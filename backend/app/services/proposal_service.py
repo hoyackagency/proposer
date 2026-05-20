@@ -1,0 +1,65 @@
+import json
+from uuid import UUID
+
+from sqlmodel import Session, select
+
+from app.models import Campaign, Client, CrossExamination, GeneratedDocument, PainChainAnalysis, PricingModel, Proposal, QARecord
+
+
+def proposal_detail(session: Session, proposal: Proposal) -> dict:
+    qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
+    cross = session.exec(
+        select(CrossExamination).where(CrossExamination.proposal_id == proposal.id).order_by(CrossExamination.created_at.desc())
+    ).first()
+    pain = session.exec(
+        select(PainChainAnalysis).where(PainChainAnalysis.proposal_id == proposal.id).order_by(PainChainAnalysis.created_at.desc())
+    ).first()
+    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all()
+    documents = session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal.id)).all()
+    client = session.get(Client, proposal.client_id)
+    campaign_ids = _loads(proposal.campaign_ids_json) if proposal.campaign_ids_json else []
+    campaigns = []
+    for campaign_id in campaign_ids if isinstance(campaign_ids, list) else []:
+        campaign = session.get(Campaign, campaign_id)
+        if campaign:
+            campaigns.append(campaign.model_dump(mode="json"))
+    return {
+        **proposal.model_dump(),
+        "client": client.model_dump(mode="json") if client else None,
+        "campaigns": campaigns,
+        "qa_records": [record.model_dump(mode="json") for record in qa_records],
+        "cross_examination": _cross_to_dict(cross) if cross else None,
+        "pain_chain_analysis": _pain_to_dict(pain) if pain else None,
+        "pricing": [record.model_dump(mode="json") for record in pricing],
+        "documents": [record.model_dump(mode="json") for record in documents],
+    }
+
+
+def _loads(value: str) -> list | dict:
+    return json.loads(value or "[]")
+
+
+def _cross_to_dict(record: CrossExamination) -> dict:
+    return {
+        "id": str(record.id),
+        "inconsistencies": _loads(record.inconsistencies_json),
+        "missing_information": _loads(record.missing_information_json),
+        "assumptions": _loads(record.assumptions_json),
+        "risks": _loads(record.risks_json),
+        "clarifying_questions": _loads(record.clarifying_questions_json),
+        "confidence_score": record.confidence_score,
+    }
+
+
+def _pain_to_dict(record: PainChainAnalysis) -> dict:
+    return {
+        "id": str(record.id),
+        "surface_pain": _loads(record.surface_pain_json),
+        "operational_pain": _loads(record.operational_pain_json),
+        "financial_pain": _loads(record.financial_pain_json),
+        "strategic_pain": _loads(record.strategic_pain_json),
+        "emotional_pain": _loads(record.emotional_pain_json),
+        "decision_pain": _loads(record.decision_pain_json),
+        "root_causes": _loads(record.root_causes_json),
+        "pain_to_solution_map": _loads(record.pain_to_solution_map_json),
+    }

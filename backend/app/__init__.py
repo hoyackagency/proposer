@@ -1,0 +1,1 @@
+"""Hoyack proposal writing backend."""

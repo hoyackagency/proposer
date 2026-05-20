@@ -1,0 +1,126 @@
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
+from sqlmodel import select
+
+from app.api.deps import SessionDep
+from app.models import (
+    AgentRun,
+    CrossExamination,
+    GeneratedDocument,
+    PainChainAnalysis,
+    PricingModel,
+    Proposal,
+    QARecord,
+    Transcript,
+)
+from app.schemas.proposal import ProposalCreate, ProposalRead, ProposalUpdate
+from app.schemas.qa import QARecordCreate, QARecordRead
+from app.services.msa_template_service import resolve_msa_path
+from app.services.proposal_service import proposal_detail
+
+router = APIRouter(prefix="/proposals", tags=["proposals"])
+
+
+@router.post("", response_model=ProposalRead)
+def create_proposal(payload: ProposalCreate, session: SessionDep) -> Proposal:
+    _validate_msa_template(payload.msa_template)
+    proposal = Proposal.model_validate(payload)
+    session.add(proposal)
+    session.commit()
+    session.refresh(proposal)
+    return proposal
+
+
+@router.get("", response_model=list[ProposalRead])
+def list_proposals(session: SessionDep) -> list[Proposal]:
+    return list(session.exec(select(Proposal).order_by(Proposal.created_at.desc())).all())
+
+
+@router.get("/{proposal_id}")
+def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return proposal_detail(session, proposal)
+
+
+@router.patch("/{proposal_id}", response_model=ProposalRead)
+def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: SessionDep) -> Proposal:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    data = payload.model_dump(exclude_unset=True)
+    if "msa_template" in data:
+        _validate_msa_template(data["msa_template"])
+    for key, value in data.items():
+        setattr(proposal, key, value)
+    proposal.updated_at = datetime.now(timezone.utc)
+    session.add(proposal)
+    session.commit()
+    session.refresh(proposal)
+    return proposal
+
+
+@router.delete("/{proposal_id}")
+def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+
+    documents = list(session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all())
+    for model in (AgentRun, CrossExamination, PainChainAnalysis, PricingModel, QARecord, Transcript):
+        for record in session.exec(select(model).where(model.proposal_id == proposal_id)).all():
+            session.delete(record)
+    for document in documents:
+        _delete_generated_file(document.storage_key)
+        session.delete(document)
+    session.delete(proposal)
+    session.commit()
+    return {"status": "deleted", "proposal_id": str(proposal_id)}
+
+
+@router.post("/{proposal_id}/qa", response_model=QARecordRead)
+def create_qa_record(proposal_id: UUID, payload: QARecordCreate, session: SessionDep) -> QARecord:
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    record = QARecord(proposal_id=proposal_id, **payload.model_dump())
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    return record
+
+
+@router.get("/{proposal_id}/qa", response_model=list[QARecordRead])
+def list_qa_records(proposal_id: UUID, session: SessionDep) -> list[QARecord]:
+    return list(session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all())
+
+
+def _validate_msa_template(filename: str | None) -> None:
+    try:
+        path = resolve_msa_path(filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not path.exists():
+        raise HTTPException(status_code=400, detail="MSA template not found")
+
+
+def _delete_generated_file(storage_key: str) -> None:
+    path = Path(storage_key)
+    if not path.is_absolute():
+        path = Path.cwd() / path
+
+    generated_root = (Path.cwd() / "generated_documents").resolve()
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return
+
+    if generated_root not in resolved.parents or not resolved.is_file():
+        return
+
+    resolved.unlink(missing_ok=True)
+    if resolved.suffix == ".pdf":
+        resolved.with_suffix(".print.html").unlink(missing_ok=True)

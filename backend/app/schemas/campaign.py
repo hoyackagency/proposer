@@ -1,0 +1,36 @@
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
+
+
+class CampaignCreate(BaseModel):
+    name: str
+    description: str | None = None
+    philosophy: str | None = None
+    tools_json: str = "[]"
+    workflow_schema_json: str = "{}"
+    pricing_schema_json: str = "{}"
+    default_pricing_method: str = "auto"
+    default_billing_rate: float = 125
+    is_active: bool = True
+
+
+class CampaignUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    philosophy: str | None = None
+    tools_json: str | None = None
+    workflow_schema_json: str | None = None
+    pricing_schema_json: str | None = None
+    default_pricing_method: str | None = None
+    default_billing_rate: float | None = None
+    is_active: bool | None = None
+
+
+class CampaignRead(CampaignCreate):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    created_at: datetime
+    updated_at: datetime

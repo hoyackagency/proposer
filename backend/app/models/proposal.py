@@ -1,0 +1,22 @@
+from datetime import datetime, timezone
+from uuid import UUID, uuid4
+
+from sqlmodel import Field, SQLModel
+
+
+class Proposal(SQLModel, table=True):
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    client_id: UUID = Field(foreign_key="client.id", index=True)
+    title: str
+    project_name: str | None = None
+    status: str = Field(default="draft", index=True)
+    version: str = "1.0"
+    prepared_by: str = "Brandon Cross"
+    input_mode: str = "interactive"
+    notes: str | None = None
+    msa_template: str = "MSA-2024.md"
+    campaign_ids_json: str = "[]"
+    pricing_method: str = "auto"
+    billing_rate_override: float | None = None
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

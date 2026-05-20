@@ -1,0 +1,1556 @@
+import React, { useEffect, useMemo, useState } from "react";
+import ReactDOM from "react-dom/client";
+import {
+  Badge,
+  Box,
+  Button,
+  ChakraProvider,
+  Container,
+  Divider,
+  FormControl,
+  FormLabel,
+  Grid,
+  Heading,
+  HStack,
+  IconButton,
+  Input,
+  Stack,
+  Table,
+  Tbody,
+  Td,
+  Text,
+  Textarea,
+  Th,
+  Thead,
+  Tr,
+  useToast,
+} from "@chakra-ui/react";
+import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Trash2 } from "lucide-react";
+import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import { AgentConfig, AgentRun, api, Campaign, Client, GeneratedDocument, MSATemplate, Proposal } from "./api/client";
+import "./styles.css";
+
+const queryClient = new QueryClient();
+
+const LLM_PRESETS = [
+  { label: "OpenAI GPT-5.5", provider: "openai", model: "gpt-5.5" },
+  { label: "OpenAI GPT-5.4", provider: "openai", model: "gpt-5.4" },
+  { label: "OpenAI GPT-5.4 Mini", provider: "openai", model: "gpt-5.4-mini" },
+  { label: "Anthropic Claude Sonnet", provider: "anthropic", model: "claude-sonnet-4-6" },
+  { label: "DeepSeek V4 Pro", provider: "deepseek", model: "deepseek-v4-pro" },
+  { label: "Grok 4.3", provider: "grok", model: "grok-4.3" },
+  { label: "Perplexity Sonar", provider: "perplexity", model: "sonar" },
+  { label: "Ollama Local", provider: "ollama", model: "llama3.1" },
+];
+
+const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama"];
+
+function App() {
+  return (
+    <ChakraProvider>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
+          <AppShell />
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ChakraProvider>
+  );
+}
+
+function AppShell() {
+  return (
+    <Container maxW="1240px" py={8}>
+      <HStack justify="space-between" align="start" mb={6}>
+        <Box>
+          <Heading size="lg">Hoyack Proposer</Heading>
+          <Text color="gray.600">Proposal workspace MVP</Text>
+        </Box>
+        <Badge colorScheme="green">FastAPI vertical slice</Badge>
+      </HStack>
+      <HStack className="top-nav" spacing={2} mb={6} flexWrap="wrap">
+        <NavLink to="/proposals" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Proposals</NavLink>
+        <NavLink to="/clients" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Clients</NavLink>
+        <NavLink to="/campaigns" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Campaigns</NavLink>
+        <NavLink to="/agents" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Agents</NavLink>
+      </HStack>
+      <Routes>
+        <Route path="/" element={<Navigate to="/proposals" replace />} />
+        <Route path="/proposals" element={<ProposalsView />} />
+        <Route path="/proposals/:proposalId" element={<ProposalRoute />} />
+        <Route path="/clients" element={<ClientsView />} />
+        <Route path="/campaigns" element={<CampaignsView />} />
+        <Route path="/agents" element={<AgentsView />} />
+        <Route path="*" element={<Navigate to="/proposals" replace />} />
+      </Routes>
+    </Container>
+  );
+}
+
+function ClientsView() {
+  return (
+    <Grid templateColumns={{ base: "1fr", lg: "360px 1fr" }} gap={6}>
+      <CreateClient />
+      <ClientManager />
+    </Grid>
+  );
+}
+
+function CampaignsView() {
+  return <CampaignManager />;
+}
+
+function AgentsView() {
+  return <AgentConfigManager />;
+}
+
+function ProposalsView() {
+  const navigate = useNavigate();
+  return (
+    <Grid templateColumns={{ base: "1fr", lg: "360px 1fr" }} gap={6}>
+      <CreateProposal onCreated={(id) => navigate(`/proposals/${id}`)} />
+      <ProposalList />
+    </Grid>
+  );
+}
+
+function ProposalRoute() {
+  const { proposalId } = useParams();
+  if (!proposalId) return <Navigate to="/proposals" replace />;
+  return <ProposalWorkspace proposalId={proposalId} />;
+}
+
+function CreateClient() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [companyName, setCompanyName] = useState("");
+  const [contactName, setContactName] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [address, setAddress] = useState("");
+  const [billingRate, setBillingRate] = useState("125");
+  const mutation = useMutation({
+    mutationFn: () =>
+      api.createClient({
+        company_name: companyName,
+        contact_name: contactName || undefined,
+        contact_email: contactEmail || undefined,
+        address: address || undefined,
+        billing_rate: Number(billingRate) || 125,
+      }),
+    onSuccess: () => {
+      setCompanyName("");
+      setContactName("");
+      setContactEmail("");
+      setAddress("");
+      setBillingRate("125");
+      queryClient.invalidateQueries({ queryKey: ["clients"] });
+      toast({ status: "success", title: "Client created" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Client creation failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  return (
+    <Panel title="New Client">
+      <Stack spacing={3}>
+        <Input placeholder="Company name" value={companyName} onChange={(event) => setCompanyName(event.target.value)} />
+        <Input placeholder="Contact name" value={contactName} onChange={(event) => setContactName(event.target.value)} />
+        <Input placeholder="Contact email" value={contactEmail} onChange={(event) => setContactEmail(event.target.value)} />
+        <Textarea rows={3} placeholder="Client address" value={address} onChange={(event) => setAddress(event.target.value)} />
+        <Input
+          type="number"
+          min={0}
+          step={5}
+          placeholder="Blended billing rate"
+          value={billingRate}
+          onChange={(event) => setBillingRate(event.target.value)}
+        />
+        <Button colorScheme="blue" onClick={() => mutation.mutate()} isDisabled={!companyName} isLoading={mutation.isPending}>
+          Create Client
+        </Button>
+      </Stack>
+    </Panel>
+  );
+}
+
+function ClientManager() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const clients = useQuery({ queryKey: ["clients"], queryFn: api.clients });
+  const [selectedClientId, setSelectedClientId] = useState("");
+  const selectedClient = useMemo(
+    () => (clients.data ?? []).find((client) => client.id === selectedClientId) ?? null,
+    [clients.data, selectedClientId],
+  );
+  const [form, setForm] = useState({
+    company_name: "",
+    contact_name: "",
+    contact_email: "",
+    address: "",
+    website: "",
+    known_context: "",
+    billing_rate: "125",
+  });
+
+  useEffect(() => {
+    if (!selectedClient) return;
+    setForm({
+      company_name: selectedClient.company_name ?? "",
+      contact_name: selectedClient.contact_name ?? "",
+      contact_email: selectedClient.contact_email ?? "",
+      address: selectedClient.address ?? "",
+      website: selectedClient.website ?? "",
+      known_context: selectedClient.known_context ?? "",
+      billing_rate: String(selectedClient.billing_rate ?? 125),
+    });
+  }, [selectedClient]);
+
+  const updateMutation = useMutation({
+    mutationFn: () => api.updateClient(selectedClientId, { ...form, billing_rate: Number(form.billing_rate) || 125 }),
+    onSuccess: (client) => {
+      queryClient.invalidateQueries({ queryKey: ["clients"] });
+      queryClient.invalidateQueries({ queryKey: ["proposals"] });
+      queryClient.invalidateQueries({ queryKey: ["proposal"] });
+      toast({ status: "success", title: `${client.company_name} updated` });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Client update failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+
+  return (
+    <Panel title="Client Details">
+      <Stack spacing={3}>
+        <select className="select" value={selectedClientId} onChange={(event) => setSelectedClientId(event.target.value)}>
+          <option value="">Select client to edit</option>
+          {(clients.data ?? []).map((client: Client) => (
+            <option key={client.id} value={client.id}>
+              {client.company_name}
+            </option>
+          ))}
+        </select>
+        {selectedClient && (
+          <>
+            <Input value={form.company_name} onChange={(event) => setForm((current) => ({ ...current, company_name: event.target.value }))} />
+            <Input
+              placeholder="Contact name"
+              value={form.contact_name}
+              onChange={(event) => setForm((current) => ({ ...current, contact_name: event.target.value }))}
+            />
+            <Input
+              placeholder="Contact email"
+              value={form.contact_email}
+              onChange={(event) => setForm((current) => ({ ...current, contact_email: event.target.value }))}
+            />
+            <Textarea
+              rows={3}
+              placeholder="Client address"
+              value={form.address}
+              onChange={(event) => setForm((current) => ({ ...current, address: event.target.value }))}
+            />
+            <Input
+              placeholder="Website"
+              value={form.website}
+              onChange={(event) => setForm((current) => ({ ...current, website: event.target.value }))}
+            />
+            <Textarea
+              rows={4}
+              placeholder="Client context"
+              value={form.known_context}
+              onChange={(event) => setForm((current) => ({ ...current, known_context: event.target.value }))}
+            />
+            <Input
+              type="number"
+              min={0}
+              step={5}
+              placeholder="Blended billing rate"
+              value={form.billing_rate}
+              onChange={(event) => setForm((current) => ({ ...current, billing_rate: event.target.value }))}
+            />
+            <Button colorScheme="blue" onClick={() => updateMutation.mutate()} isDisabled={!form.company_name} isLoading={updateMutation.isPending}>
+              Save Client Details
+            </Button>
+          </>
+        )}
+      </Stack>
+    </Panel>
+  );
+}
+
+function CampaignManager() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
+  const [name, setName] = useState("");
+  const [rate, setRate] = useState("125");
+  const [philosophy, setPhilosophy] = useState("");
+  const createMutation = useMutation({
+    mutationFn: () =>
+      api.createCampaign({
+        name,
+        default_billing_rate: Number(rate) || 125,
+        default_pricing_method: "auto",
+        philosophy: philosophy || undefined,
+      }),
+    onSuccess: () => {
+      setName("");
+      setRate("125");
+      setPhilosophy("");
+      queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+      toast({ status: "success", title: "Campaign created" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Campaign creation failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  return (
+    <Panel title="Campaigns">
+      <Stack spacing={3}>
+        <select className="select" value="">
+          <option value="">{(campaigns.data ?? []).length ? "Available campaigns" : "No campaigns yet"}</option>
+          {(campaigns.data ?? []).map((campaign) => (
+            <option key={campaign.id} value={campaign.id}>
+              {campaign.name} - {campaign.default_pricing_method} @ ${campaign.default_billing_rate}/hr
+            </option>
+          ))}
+        </select>
+        <Input placeholder="New campaign name" value={name} onChange={(event) => setName(event.target.value)} />
+        <Input type="number" min={0} step={5} placeholder="Default billing rate" value={rate} onChange={(event) => setRate(event.target.value)} />
+        <Textarea rows={3} placeholder="Campaign philosophy" value={philosophy} onChange={(event) => setPhilosophy(event.target.value)} />
+        <Button colorScheme="blue" onClick={() => createMutation.mutate()} isDisabled={!name} isLoading={createMutation.isPending}>
+          Create Campaign
+        </Button>
+      </Stack>
+    </Panel>
+  );
+}
+
+function AgentConfigManager() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const configs = useQuery({ queryKey: ["agent-configs"], queryFn: api.agentConfigs });
+  const [selectedConfigId, setSelectedConfigId] = useState("");
+  const selectedConfig = useMemo(
+    () => (configs.data ?? []).find((config) => config.id === selectedConfigId) ?? null,
+    [configs.data, selectedConfigId],
+  );
+  const [form, setForm] = useState({
+    name: "",
+    agent_key: "proposal_writer",
+    description: "",
+    settings_json: "{}",
+    is_active: true,
+  });
+  const [newName, setNewName] = useState("");
+
+  useEffect(() => {
+    if (!selectedConfig) return;
+    setForm({
+      name: selectedConfig.name,
+      agent_key: selectedConfig.agent_key,
+      description: selectedConfig.description ?? "",
+      settings_json: formatJsonText(selectedConfig.settings_json),
+      is_active: selectedConfig.is_active,
+    });
+  }, [selectedConfig]);
+
+  const updateMutation = useMutation({
+    mutationFn: () =>
+      api.updateAgentConfig(selectedConfigId, {
+        ...form,
+        settings_json: normalizeJsonText(form.settings_json),
+      }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["agent-configs"] });
+      toast({ status: "success", title: "Agent settings saved" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Agent settings failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const createMutation = useMutation({
+    mutationFn: () =>
+      api.createAgentConfig({
+        name: newName,
+        agent_key: "proposal_writer",
+        description: "Custom proposal writer configuration.",
+        settings_json: "{}",
+        is_active: false,
+      }),
+    onSuccess: (config) => {
+      setNewName("");
+      setSelectedConfigId(config.id);
+      queryClient.invalidateQueries({ queryKey: ["agent-configs"] });
+      toast({ status: "success", title: "Agent config created" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Agent config creation failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+
+  return (
+    <Grid templateColumns={{ base: "1fr", lg: "360px 1fr" }} gap={6}>
+      <Panel title="Agent Configs">
+        <Stack spacing={3}>
+          <select className="select" value={selectedConfigId} onChange={(event) => setSelectedConfigId(event.target.value)}>
+            <option value="">Select config</option>
+            {(configs.data ?? []).map((config: AgentConfig) => (
+              <option key={config.id} value={config.id}>
+                {config.name} - {config.agent_key}{config.is_active ? " (Active)" : ""}
+              </option>
+            ))}
+          </select>
+          <Input placeholder="New config name" value={newName} onChange={(event) => setNewName(event.target.value)} />
+          <Button colorScheme="blue" onClick={() => createMutation.mutate()} isDisabled={!newName} isLoading={createMutation.isPending}>
+            Create Config
+          </Button>
+        </Stack>
+      </Panel>
+      <Panel title="Agent Settings">
+        {selectedConfig ? (
+          <Stack spacing={3}>
+            <Input value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} />
+            <select className="select" value={form.agent_key} onChange={(event) => setForm((current) => ({ ...current, agent_key: event.target.value }))}>
+              <option value="proposal_writer">Proposal Writer Crew</option>
+              <option value="pricing_model_expert">Pricing Model Expert</option>
+              <option value="adversarial_estimator">Adversarial Estimator</option>
+            </select>
+            <Textarea rows={3} value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} placeholder="Description" />
+            <label>
+              <input
+                type="checkbox"
+                checked={form.is_active}
+                onChange={(event) => setForm((current) => ({ ...current, is_active: event.target.checked }))}
+              />{" "}
+              Active
+            </label>
+            <Textarea
+              className="large-textarea"
+              value={form.settings_json}
+              onChange={(event) => setForm((current) => ({ ...current, settings_json: event.target.value }))}
+              placeholder="JSON settings"
+            />
+            <Button colorScheme="blue" onClick={() => updateMutation.mutate()} isLoading={updateMutation.isPending}>
+              Save Agent Settings
+            </Button>
+          </Stack>
+        ) : (
+          <Text color="gray.600">Select an agent config to edit CrewAI variables and defaults.</Text>
+        )}
+      </Panel>
+    </Grid>
+  );
+}
+
+function CreateProposal({ onCreated }: { onCreated: (id: string) => void }) {
+  const queryClient = useQueryClient();
+  const clients = useQuery({ queryKey: ["clients"], queryFn: api.clients });
+  const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
+  const [clientId, setClientId] = useState("");
+  const [campaignIds, setCampaignIds] = useState<string[]>([]);
+  const [pricingMethod, setPricingMethod] = useState("auto");
+  const [billingRateOverride, setBillingRateOverride] = useState("");
+  const [title, setTitle] = useState("");
+  const mutation = useMutation({
+    mutationFn: () =>
+      api.createProposal({
+        client_id: clientId,
+        title,
+        campaign_ids_json: JSON.stringify(campaignIds),
+        pricing_method: pricingMethod,
+        billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+      }),
+    onSuccess: (proposal) => {
+      setTitle("");
+      setCampaignIds([]);
+      setPricingMethod("auto");
+      setBillingRateOverride("");
+      queryClient.invalidateQueries({ queryKey: ["proposals"] });
+      onCreated(proposal.id);
+    },
+  });
+  return (
+    <Panel title="New Proposal">
+      <Stack spacing={3}>
+        <select className="select" value={clientId} onChange={(event) => setClientId(event.target.value)}>
+          <option value="">Select client</option>
+          {(clients.data ?? []).map((client) => (
+            <option key={client.id} value={client.id}>
+              {client.company_name}
+            </option>
+          ))}
+        </select>
+        <select
+          className="select"
+          multiple
+          value={campaignIds}
+          onChange={(event) => setCampaignIds(Array.from(event.currentTarget.selectedOptions).map((option) => option.value))}
+        >
+          {(campaigns.data ?? []).map((campaign) => (
+            <option key={campaign.id} value={campaign.id}>
+              {campaign.name}
+            </option>
+          ))}
+        </select>
+        <select className="select" value={pricingMethod} onChange={(event) => setPricingMethod(event.target.value)}>
+          <option value="auto">Auto-select pricing</option>
+          <option value="t_and_m">Time & Materials</option>
+          <option value="fixed_price">Fixed Price</option>
+          <option value="value_pricing">Value Pricing</option>
+          <option value="subscription">Subscription</option>
+          <option value="license">License</option>
+        </select>
+        <Input type="number" min={0} step={5} placeholder="Optional rate override" value={billingRateOverride} onChange={(event) => setBillingRateOverride(event.target.value)} />
+        <Input placeholder="Proposal title" value={title} onChange={(event) => setTitle(event.target.value)} />
+        <Button colorScheme="blue" onClick={() => mutation.mutate()} isDisabled={!clientId || !title} isLoading={mutation.isPending}>
+          Create Proposal
+        </Button>
+      </Stack>
+    </Panel>
+  );
+}
+
+function ProposalList() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const navigate = useNavigate();
+  const proposals = useQuery({ queryKey: ["proposals"], queryFn: api.proposals });
+  const clients = useQuery({ queryKey: ["clients"], queryFn: api.clients });
+  const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
+  const clientNames = useMemo(
+    () => new Map((clients.data ?? []).map((client: Client) => [client.id, client.company_name])),
+    [clients.data],
+  );
+  const campaignNames = useMemo(
+    () => new Map((campaigns.data ?? []).map((campaign: Campaign) => [campaign.id, campaign.name])),
+    [campaigns.data],
+  );
+  const proposalCampaignNames = (proposal: Proposal) => {
+    const names = parseJsonArray(proposal.campaign_ids_json).map((id) => campaignNames.get(id)).filter(Boolean);
+    return names.length ? names.join(", ") : "None";
+  };
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => api.deleteProposal(id),
+    onSuccess: (_, id) => {
+      queryClient.invalidateQueries({ queryKey: ["proposals"] });
+      queryClient.removeQueries({ queryKey: ["proposal", id] });
+      queryClient.removeQueries({ queryKey: ["proposal-writer-run", id] });
+      queryClient.removeQueries({ queryKey: ["interview", id] });
+      toast({ status: "success", title: "Proposal deleted" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Delete failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  return (
+    <Panel title="Proposals">
+      {(proposals.data ?? []).length ? (
+        <Table variant="simple" size="sm">
+          <Thead>
+            <Tr>
+              <Th>Proposal</Th>
+              <Th>Client</Th>
+              <Th>Campaign</Th>
+              <Th>Status</Th>
+              <Th textAlign="right">Delete</Th>
+            </Tr>
+          </Thead>
+          <Tbody>
+            {(proposals.data ?? []).map((proposal: Proposal) => (
+              <Tr key={proposal.id} className="clickable-row" onClick={() => navigate(`/proposals/${proposal.id}`)}>
+                <Td fontWeight="700">{proposal.title}</Td>
+                <Td>{clientNames.get(proposal.client_id) ?? "Unknown client"}</Td>
+                <Td>{proposalCampaignNames(proposal)}</Td>
+                <Td><Badge>{proposal.status}</Badge></Td>
+                <Td textAlign="right" onClick={(event) => event.stopPropagation()}>
+                  <IconButton
+                    aria-label={`Delete ${proposal.title}`}
+                    icon={<Trash2 size={16} />}
+                    colorScheme="red"
+                    variant="ghost"
+                    size="sm"
+                    isLoading={deleteMutation.isPending && deleteMutation.variables === proposal.id}
+                    onClick={() => {
+                      if (window.confirm(`Delete proposal draft "${proposal.title}"? This will also remove generated exports for this proposal.`)) {
+                        deleteMutation.mutate(proposal.id);
+                      }
+                    }}
+                  />
+                </Td>
+              </Tr>
+            ))}
+          </Tbody>
+        </Table>
+      ) : (
+        <Text color="gray.500">No proposals yet.</Text>
+      )}
+    </Panel>
+  );
+}
+
+function ProposalWorkspace({ proposalId }: { proposalId: string }) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const [answer, setAnswer] = useState("");
+  const [generalInput, setGeneralInput] = useState("");
+  const [transcriptInput, setTranscriptInput] = useState("");
+  const [constraints, setConstraints] = useState("");
+  const [constraintNotes, setConstraintNotes] = useState("");
+  const [msaFilename, setMsaFilename] = useState("");
+  const [openGeneratorPanels, setOpenGeneratorPanels] = useState<Record<string, boolean>>({
+    transcript: false,
+    general: true,
+    constraints: true,
+    constraintNotes: false,
+  });
+  const [llmPreset, setLlmPreset] = useState("OpenAI GPT-5.5");
+  const [llmProvider, setLlmProvider] = useState("openai");
+  const [llmModel, setLlmModel] = useState("gpt-5.5");
+  const [reasoningEffort, setReasoningEffort] = useState("medium");
+  const [workspaceCampaignIds, setWorkspaceCampaignIds] = useState<string[]>([]);
+  const [pricingMethod, setPricingMethod] = useState("auto");
+  const [billingRateOverride, setBillingRateOverride] = useState("");
+  const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
+  const [latestDocument, setLatestDocument] = useState<GeneratedDocument | null>(null);
+  const [previewMode, setPreviewMode] = useState<"markdown" | "pdf">("markdown");
+  const [previewRevision, setPreviewRevision] = useState(Date.now().toString());
+  const proposal = useQuery({ queryKey: ["proposal", proposalId], queryFn: () => api.proposal(proposalId) });
+  const status = useQuery({ queryKey: ["interview", proposalId], queryFn: () => api.interviewStatus(proposalId) });
+  const latestWriterRun = useQuery({
+    queryKey: ["proposal-writer-run", proposalId],
+    queryFn: () => api.latestProposalWriterRun(proposalId),
+    retry: false,
+  });
+  const msaTemplates = useQuery({ queryKey: ["msa-templates"], queryFn: api.msaTemplates });
+  const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
+  const existingInput = useMemo(() => findQaAnswer(proposal.data?.qa_records, "meeting_notes"), [proposal.data?.qa_records]);
+  const visibleRun = latestRun ?? latestWriterRun.data ?? null;
+  const outputDraft = useMemo(() => parseDraft(visibleRun?.output_json), [visibleRun]);
+
+  useEffect(() => {
+    setGeneralInput(existingInput);
+  }, [existingInput, proposalId]);
+
+  useEffect(() => {
+    setMsaFilename(proposal.data?.msa_template ?? "MSA-2024.md");
+  }, [proposal.data?.msa_template, proposalId]);
+
+  useEffect(() => {
+    if (!proposal.data) return;
+    setWorkspaceCampaignIds(parseJsonArray(proposal.data.campaign_ids_json));
+    setPricingMethod(proposal.data.pricing_method ?? "auto");
+    setBillingRateOverride(proposal.data.billing_rate_override ? String(proposal.data.billing_rate_override) : "");
+  }, [proposal.data, proposalId]);
+
+  useEffect(() => {
+    setConstraints("");
+    setConstraintNotes("");
+    setTranscriptInput("");
+    setLatestRun(null);
+    setLatestDocument(null);
+  }, [proposalId]);
+
+  const smartformInput = useMemo(() => formatSmartformInput(proposal.data?.qa_records), [proposal.data?.qa_records]);
+  const combinedInput = useMemo(
+    () => combineBlocks([
+      ["Smartform Interrogation", smartformInput],
+      ["Transcript Import", transcriptInput],
+      ["General Input", generalInput],
+    ]),
+    [smartformInput, transcriptInput, generalInput],
+  );
+  const combinedConstraints = useMemo(
+    () => combineBlocks([
+      ["Explicit Constraints", constraints],
+      ["Additional Constraint Notes", constraintNotes],
+    ]),
+    [constraints, constraintNotes],
+  );
+
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["proposal", proposalId] });
+    queryClient.invalidateQueries({ queryKey: ["interview", proposalId] });
+    queryClient.invalidateQueries({ queryKey: ["proposal-writer-run", proposalId] });
+  };
+  const answerMutation = useMutation({
+    mutationFn: () => api.answerInterview(proposalId, answer),
+    onSuccess: () => {
+      setAnswer("");
+      refresh();
+    },
+  });
+  const action = (fn: () => Promise<unknown>, title: string) =>
+    fn().then(() => {
+      refresh();
+      toast({ status: "success", title });
+    });
+  const writeMutation = useMutation({
+    mutationFn: async () => {
+      await api.updateProposal(proposalId, {
+        campaign_ids_json: JSON.stringify(workspaceCampaignIds),
+        pricing_method: pricingMethod,
+        billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+      });
+      return api.writeFromInput(proposalId, {
+        input_text: combinedInput,
+        adversarial_constraints: combinedConstraints,
+        force_llm: true,
+        allow_research_plan: true,
+        llm_provider: llmProvider,
+        llm_model: llmModel,
+        reasoning_effort: reasoningEffort,
+        pricing_method: pricingMethod,
+        billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+      });
+    },
+    onSuccess: (run) => {
+      setLatestRun(run);
+      setLatestDocument(null);
+      refresh();
+      toast({ status: "success", title: "Proposal generated" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Proposal generation failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const exportMutation = useMutation({
+    mutationFn: (format: "md" | "pdf" | "docx") => {
+      if (format === "md") return api.markdown(proposalId);
+      if (format === "pdf") return api.pdf(proposalId);
+      return api.docx(proposalId);
+    },
+    onSuccess: (document) => {
+      setLatestDocument(document);
+      refresh();
+      toast({ status: "success", title: `${document.format.toUpperCase()} exported` });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Export failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const pdfPreviewMutation = useMutation({
+    mutationFn: () => api.pdf(proposalId),
+    onSuccess: (document) => {
+      setLatestDocument(document);
+      setPreviewMode("pdf");
+      refresh();
+      toast({ status: "success", title: "PDF preview refreshed" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "PDF preview failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const updateMsaMutation = useMutation({
+    mutationFn: (filename: string) => api.updateProposal(proposalId, { msa_template: filename }),
+    onSuccess: (updated) => {
+      setMsaFilename(updated.msa_template);
+      refresh();
+      toast({ status: "success", title: "MSA selected" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "MSA selection failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const updateProposalSettingsMutation = useMutation({
+    mutationFn: () =>
+      api.updateProposal(proposalId, {
+        campaign_ids_json: JSON.stringify(workspaceCampaignIds),
+        pricing_method: pricingMethod,
+        billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+      }),
+    onSuccess: () => {
+      refresh();
+      toast({ status: "success", title: "Proposal pricing settings saved" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Settings save failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const createMsaMutation = useMutation({
+    mutationFn: (body: { filename: string; content: string }) => api.createMsaTemplate(body),
+    onSuccess: (template) => {
+      queryClient.invalidateQueries({ queryKey: ["msa-templates"] });
+      updateMsaMutation.mutate(template.filename);
+      toast({ status: "success", title: "MSA added" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "MSA upload failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const deleteMsaMutation = useMutation({
+    mutationFn: (filename: string) => api.deleteMsaTemplate(filename),
+    onSuccess: (_, filename) => {
+      queryClient.invalidateQueries({ queryKey: ["msa-templates"] });
+      if (msaFilename === filename) {
+        updateMsaMutation.mutate("MSA-2024.md");
+      }
+      toast({ status: "success", title: "MSA removed" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "MSA removal failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const uploadClientLogoMutation = useMutation({
+    mutationFn: (file: File) => api.uploadClientLogo(proposal.data!.client_id, file),
+    onSuccess: () => {
+      refresh();
+      toast({ status: "success", title: "Client logo uploaded" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Logo upload failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const nextQuestion = status.data?.next_question as { question?: string } | null | undefined;
+  const toggleGeneratorPanel = (key: string) => setOpenGeneratorPanels((current) => ({ ...current, [key]: !current[key] }));
+  return (
+    <Stack spacing={5}>
+      <Panel title={proposal.data?.title ?? "Proposal"}>
+        <HStack spacing={3}>
+          <Badge>{proposal.data?.status}</Badge>
+          <Badge>v{proposal.data?.version}</Badge>
+          <Badge>{proposal.data?.input_mode}</Badge>
+          <Badge>{proposal.data?.msa_template ?? "MSA-2024.md"}</Badge>
+          <Badge>{proposal.data?.pricing_method ?? "auto"}</Badge>
+        </HStack>
+      </Panel>
+      <Panel title="Campaign & Pricing Settings">
+        <Stack spacing={3}>
+          <FormControl>
+            <FormLabel>Campaigns</FormLabel>
+            <select
+              className="select"
+              multiple
+              value={workspaceCampaignIds}
+              onChange={(event) => setWorkspaceCampaignIds(Array.from(event.currentTarget.selectedOptions).map((option) => option.value))}
+            >
+              {(campaigns.data ?? []).map((campaign: Campaign) => (
+                <option key={campaign.id} value={campaign.id}>
+                  {campaign.name}
+                </option>
+              ))}
+            </select>
+          </FormControl>
+          <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
+            <FormControl>
+              <FormLabel>Pricing Method</FormLabel>
+              <select className="select" value={pricingMethod} onChange={(event) => setPricingMethod(event.target.value)}>
+                <option value="auto">Auto-select pricing</option>
+                <option value="t_and_m">Time & Materials</option>
+                <option value="fixed_price">Fixed Price</option>
+                <option value="value_pricing">Value Pricing</option>
+                <option value="subscription">Subscription</option>
+                <option value="license">License</option>
+              </select>
+            </FormControl>
+            <FormControl>
+              <FormLabel>Blended Rate Override</FormLabel>
+              <Input type="number" min={0} step={5} value={billingRateOverride} onChange={(event) => setBillingRateOverride(event.target.value)} placeholder="Use client/campaign default" />
+            </FormControl>
+          </Grid>
+          <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
+            Save Pricing Settings
+          </Button>
+        </Stack>
+      </Panel>
+      <Panel title="Contract Selector">
+        <Stack spacing={3}>
+          <FormControl>
+            <FormLabel>MSA Collection</FormLabel>
+            <select
+              className="select"
+              value={msaFilename}
+              onChange={(event) => updateMsaMutation.mutate(event.target.value)}
+              disabled={updateMsaMutation.isPending}
+            >
+              {(msaTemplates.data ?? []).map((template: MSATemplate) => (
+                <option key={template.filename} value={template.filename}>
+                  {template.label}{template.is_default ? " (Default)" : ""}
+                </option>
+              ))}
+            </select>
+          </FormControl>
+          <HStack flexWrap="wrap">
+            <Input
+              type="file"
+              accept=".md,.txt"
+              onChange={(event) => importMsaTemplate(event.currentTarget.files, createMsaMutation.mutate)}
+            />
+            <Button
+              colorScheme="red"
+              variant="outline"
+              isDisabled={!msaFilename || msaFilename === "MSA-2024.md"}
+              isLoading={deleteMsaMutation.isPending}
+              onClick={() => deleteMsaMutation.mutate(msaFilename)}
+            >
+              Remove Selected MSA
+            </Button>
+          </HStack>
+          <Text color="gray.600">
+            The selected MSA is appended after the Executive Summary in Markdown, PDF, and DOCX exports.
+          </Text>
+        </Stack>
+      </Panel>
+      <Panel title="Client Branding">
+        <Stack spacing={3}>
+          <HStack spacing={3} flexWrap="wrap">
+            <Input
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp"
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0];
+                if (file && proposal.data?.client_id) uploadClientLogoMutation.mutate(file);
+                event.currentTarget.value = "";
+              }}
+            />
+            {proposal.data?.client?.logo_path && <Badge colorScheme="green">Logo uploaded</Badge>}
+          </HStack>
+          <Text color="gray.600">
+            When present, the client logo is placed above the Hoyack logo on the proposal cover page.
+          </Text>
+        </Stack>
+      </Panel>
+      <Panel title="Interactive Discovery">
+        <Stack spacing={3}>
+          <Text fontWeight="600">{nextQuestion?.question ?? "Discovery interview complete."}</Text>
+          <Textarea value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Answer the current discovery question" />
+          <Button colorScheme="blue" onClick={() => answerMutation.mutate()} isDisabled={!answer || !nextQuestion} isLoading={answerMutation.isPending}>
+            Save Answer
+          </Button>
+        </Stack>
+      </Panel>
+      <Panel title="Proposal Generator">
+        <Stack spacing={4}>
+          <Box>
+            <Heading size="xs" mb={2}>Smartform Interrogation</Heading>
+            <Text color="gray.600" mb={3}>
+              Discovery answers are automatically included as structured input when you generate.
+            </Text>
+            <Box className="smartform-summary">
+              <Text fontWeight="600">{Number(status.data?.answered_count ?? 0)} / {Number(status.data?.total_count ?? 0)} answers captured</Text>
+              <Text color="gray.600">{nextQuestion?.question ?? "Smartform complete."}</Text>
+            </Box>
+          </Box>
+          <Box>
+            <Heading size="xs" mb={2}>LLM Selection</Heading>
+            <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
+              <FormControl>
+                <FormLabel>Preset</FormLabel>
+                <select
+                  className="select"
+                  value={llmPreset}
+                  onChange={(event) => {
+                    const preset = LLM_PRESETS.find((item) => item.label === event.target.value);
+                    setLlmPreset(event.target.value);
+                    if (preset) {
+                      setLlmProvider(preset.provider);
+                      setLlmModel(preset.model);
+                    }
+                  }}
+                >
+                  {LLM_PRESETS.map((preset) => (
+                    <option key={preset.label} value={preset.label}>
+                      {preset.label}
+                    </option>
+                  ))}
+                  <option value="Custom">Custom</option>
+                </select>
+              </FormControl>
+              <FormControl>
+                <FormLabel>Provider</FormLabel>
+                <select
+                  className="select"
+                  value={llmProvider}
+                  onChange={(event) => {
+                    setLlmProvider(event.target.value);
+                    setLlmPreset("Custom");
+                  }}
+                >
+                  {LLM_PROVIDERS.map((provider) => (
+                    <option key={provider} value={provider}>
+                      {provider}
+                    </option>
+                  ))}
+                </select>
+              </FormControl>
+              <FormControl>
+                <FormLabel>Model</FormLabel>
+                <Input
+                  value={llmModel}
+                  onChange={(event) => {
+                    setLlmModel(event.target.value);
+                    setLlmPreset("Custom");
+                  }}
+                  placeholder="gpt-5.5"
+                />
+              </FormControl>
+              <FormControl>
+                <FormLabel>Reasoning Effort</FormLabel>
+                <select className="select" value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                </select>
+              </FormControl>
+            </Grid>
+          </Box>
+          <CollapsibleSection
+            title="Transcript Import"
+            isOpen={openGeneratorPanels.transcript}
+            onToggle={() => toggleGeneratorPanel("transcript")}
+            meta={transcriptInput ? `${transcriptInput.length.toLocaleString()} chars` : "empty"}
+          >
+            <Input
+              type="file"
+              accept=".txt,.md,.csv,.json,.log"
+              mb={2}
+              onChange={(event) => importFiles(event.currentTarget.files, setTranscriptInput)}
+            />
+            <Textarea
+              className="large-textarea"
+              value={transcriptInput}
+              onChange={(event) => setTranscriptInput(event.target.value)}
+              placeholder="Import or paste transcript text, call notes, or conversation exports."
+            />
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="General Input"
+            isOpen={openGeneratorPanels.general}
+            onToggle={() => toggleGeneratorPanel("general")}
+            meta={generalInput ? `${generalInput.length.toLocaleString()} chars` : "empty"}
+          >
+            <Textarea
+              className="large-textarea"
+              value={generalInput}
+              onChange={(event) => setGeneralInput(event.target.value)}
+              placeholder="Paste meeting notes, requirements, raw notes, or material like inputs/meeting-notes.md."
+            />
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Explicit Constraints"
+            isOpen={openGeneratorPanels.constraints}
+            onToggle={() => toggleGeneratorPanel("constraints")}
+            meta={constraints ? `${constraints.length.toLocaleString()} chars` : "empty"}
+          >
+            <Textarea
+              className="constraints-textarea"
+              value={constraints}
+              onChange={(event) => setConstraints(event.target.value)}
+              placeholder="Paste pricing constraints, scope limits, email commitments, client objections, budget signals, or adversarial notes."
+            />
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Additional Conversation Data for Constraints"
+            isOpen={openGeneratorPanels.constraintNotes}
+            onToggle={() => toggleGeneratorPanel("constraintNotes")}
+            meta={constraintNotes ? `${constraintNotes.length.toLocaleString()} chars` : "empty"}
+          >
+            <Input
+              type="file"
+              accept=".txt,.md,.csv,.json,.log"
+              multiple
+              mb={2}
+              onChange={(event) => importFiles(event.currentTarget.files, setConstraintNotes)}
+            />
+            <Textarea
+              className="constraints-textarea"
+              value={constraintNotes}
+              onChange={(event) => setConstraintNotes(event.target.value)}
+              placeholder="Upload or paste extra emails, conversations, or notes. The writer will treat these as adversarial constraint material."
+            />
+          </CollapsibleSection>
+          <Box className="input-meter">
+            <Text>{combinedInput.length.toLocaleString()} input characters</Text>
+            <Text>{combinedConstraints.length.toLocaleString()} constraint characters</Text>
+          </Box>
+          <HStack flexWrap="wrap">
+            <Button colorScheme="blue" onClick={() => writeMutation.mutate()} isDisabled={!combinedInput.trim()} isLoading={writeMutation.isPending}>
+              Generate Proposal
+            </Button>
+            <Button onClick={() => exportMutation.mutate("md")} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
+              Export .md
+            </Button>
+            <Button onClick={() => exportMutation.mutate("pdf")} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
+              Export PDF
+            </Button>
+            <Button onClick={() => exportMutation.mutate("docx")} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
+              Export DOCX
+            </Button>
+          </HStack>
+          <Panel title="Proposal Preview">
+            <Stack spacing={3}>
+              <HStack flexWrap="wrap">
+                <Button
+                  size="sm"
+                  colorScheme={previewMode === "markdown" ? "blue" : "gray"}
+                  variant={previewMode === "markdown" ? "solid" : "outline"}
+                  onClick={() => {
+                    setPreviewMode("markdown");
+                    setPreviewRevision(Date.now().toString());
+                  }}
+                  isDisabled={!outputDraft && !proposal.data?.documents?.length}
+                >
+                  Readable Preview
+                </Button>
+                <Button
+                  size="sm"
+                  colorScheme={previewMode === "pdf" ? "blue" : "gray"}
+                  variant={previewMode === "pdf" ? "solid" : "outline"}
+                  onClick={() => {
+                    const latestPdf = latestDocument?.format === "pdf" ? latestDocument : latestGeneratedDocument(proposal.data?.documents, "pdf");
+                    if (latestPdf) {
+                      setLatestDocument(latestPdf);
+                      setPreviewMode("pdf");
+                    } else {
+                      pdfPreviewMutation.mutate();
+                    }
+                  }}
+                  isLoading={pdfPreviewMutation.isPending}
+                  isDisabled={!outputDraft && !proposal.data?.documents?.length}
+                >
+                  PDF Preview
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => pdfPreviewMutation.mutate()} isLoading={pdfPreviewMutation.isPending} isDisabled={!outputDraft && !proposal.data?.documents?.length}>
+                  Refresh PDF Preview
+                </Button>
+              </HStack>
+              {previewMode === "markdown" ? (
+                <iframe className="proposal-preview-frame" title="Readable proposal preview" src={api.previewUrl(proposalId, `${visibleRun?.id ?? ""}-${previewRevision}`)} />
+              ) : (
+                <PdfPreviewFrame proposalId={proposalId} document={latestDocument?.format === "pdf" ? latestDocument : latestGeneratedDocument(proposal.data?.documents, "pdf")} />
+              )}
+            </Stack>
+          </Panel>
+          {latestRun && (
+            <HStack spacing={3}>
+              <Badge colorScheme={latestRun.status === "completed" ? "green" : "orange"}>{latestRun.status}</Badge>
+              <Badge>{latestRun.model_used}</Badge>
+            </HStack>
+          )}
+          {!latestRun && latestWriterRun.data && (
+            <HStack spacing={3}>
+              <Badge colorScheme={latestWriterRun.data.status === "completed" ? "green" : "orange"}>{latestWriterRun.data.status}</Badge>
+              <Badge>{latestWriterRun.data.model_used}</Badge>
+              <Badge>saved draft</Badge>
+            </HStack>
+          )}
+          {latestDocument && (
+            <Box className="download-box">
+              <Text fontWeight="600">{latestDocument.filename}</Text>
+              <a href={api.downloadUrl(proposalId, latestDocument.id)} target="_blank" rel="noreferrer">
+                Open generated file
+              </a>
+            </Box>
+          )}
+          {outputDraft && (
+            <ProposalEditor
+              draft={outputDraft}
+              proposalId={proposalId}
+              beforeRegenerate={() =>
+                api.updateProposal(proposalId, {
+                  campaign_ids_json: JSON.stringify(workspaceCampaignIds),
+                  pricing_method: pricingMethod,
+                  billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+                })
+              }
+              onSaved={(run) => {
+                setLatestRun(run);
+                setLatestDocument(null);
+                refresh();
+              }}
+            />
+          )}
+        </Stack>
+      </Panel>
+      <Panel title="MVP Actions">
+        <HStack flexWrap="wrap">
+          <Button onClick={() => action(() => api.crossExamine(proposalId), "Cross-examination complete")}>Cross-Examine</Button>
+          <Button onClick={() => action(() => api.painChain(proposalId), "Pain chain generated")}>Pain Chain</Button>
+          <Button onClick={() => action(() => api.tAndM(proposalId, 1, billingRateOverride ? Number(billingRateOverride) : proposal.data?.client?.billing_rate ?? 125), "Pricing generated")}>T&M Pricing</Button>
+          <Button colorScheme="blue" onClick={() => action(() => api.markdown(proposalId), "Markdown generated")}>Generate Markdown</Button>
+          <Button colorScheme="blue" variant="outline" onClick={() => action(() => api.pdf(proposalId), "PDF generated")}>Generate PDF</Button>
+        </HStack>
+      </Panel>
+      <Panel title="Proposal Record">
+        <pre className="json">{JSON.stringify(proposal.data, null, 2)}</pre>
+      </Panel>
+    </Stack>
+  );
+}
+
+function ProposalEditor({
+  draft,
+  proposalId,
+  beforeRegenerate,
+  onSaved,
+}: {
+  draft: Record<string, unknown>;
+  proposalId: string;
+  beforeRegenerate?: () => Promise<unknown>;
+  onSaved: (run: AgentRun) => void;
+}) {
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const [sectionValues, setSectionValues] = useState<Record<string, string>>({});
+  const [regenInstructions, setRegenInstructions] = useState<Record<string, string>>({});
+  const [openSections, setOpenSections] = useState<Record<string, boolean>>({
+    overview_objectives: false,
+    issues_you_face: false,
+    solutions_that_define_success: false,
+    scope_limitations: false,
+    pricing: true,
+    executive_summary: false,
+  });
+  const estimatedRows = (value: string, minimum: number) => Math.max(minimum, Math.ceil(value.length / 95));
+  const sections: Array<{ title: string; key: string; value: string; rows: number }> = [
+    { title: "Overview & Objectives", key: "overview_objectives", value: stringDraftField(draft.overview_objectives), rows: 10 },
+    { title: "Issues You Face", key: "issues_you_face", value: stringDraftField(draft.issues_you_face), rows: 10 },
+    { title: "Solutions That Define Success", key: "solutions_that_define_success", value: stringDraftField(draft.solutions_that_define_success), rows: 14 },
+    { title: "Scope Limitations (Phase 1)", key: "scope_limitations", value: scopeToText(draft.scope_limitations), rows: 10 },
+    { title: "Pricing", key: "pricing", value: stringDraftField(draft.pricing), rows: 10 },
+    { title: "Executive Summary", key: "executive_summary", value: stringDraftField(draft.executive_summary), rows: 10 },
+  ];
+  useEffect(() => {
+    setSectionValues(Object.fromEntries(sections.map((section) => [section.key, section.value])));
+  }, [draft]);
+  const toggleSection = (key: string) => setOpenSections((current) => ({ ...current, [key]: !current[key] }));
+
+  const saveMutation = useMutation({
+    mutationFn: () => api.updateProposalDraft(proposalId, draftUpdateFromEditor(sectionValues)),
+    onSuccess: (run) => {
+      onSaved(run);
+      queryClient.invalidateQueries({ queryKey: ["proposal-writer-run", proposalId] });
+      toast({ status: "success", title: "Draft saved" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Save failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const regenerateMutation = useMutation({
+    mutationFn: async (sectionKey: string) => {
+      await beforeRegenerate?.();
+      return api.regenerateProposalSection(proposalId, {
+        section_key: sectionKey,
+        instruction: regenInstructions[sectionKey],
+      });
+    },
+    onSuccess: (run) => {
+      onSaved(run);
+      queryClient.invalidateQueries({ queryKey: ["proposal-writer-run", proposalId] });
+      toast({ status: "success", title: "Section regenerated" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Regeneration failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+
+  return (
+    <Box className="preview">
+      <HStack justify="space-between" align="center" mb={3}>
+        <Heading size="sm">Generated Output</Heading>
+        <Button colorScheme="blue" onClick={() => saveMutation.mutate()} isLoading={saveMutation.isPending}>
+          Save Edits
+        </Button>
+      </HStack>
+      <Stack spacing={4}>
+        {sections.map((section) => (
+          <CollapsibleSection
+            key={section.key}
+            title={section.title}
+            isOpen={openSections[section.key] ?? false}
+            onToggle={() => toggleSection(section.key)}
+            meta={`${(sectionValues[section.key] ?? section.value).length.toLocaleString()} chars`}
+          >
+            <HStack justify="flex-end" align="center" mb={2}>
+              <Button size="sm" variant="outline" onClick={() => regenerateMutation.mutate(section.key)} isLoading={regenerateMutation.isPending}>
+                Regenerate Section
+              </Button>
+            </HStack>
+            {section.key === "pricing" && (
+              <PricingTableEditor
+                markdown={sectionValues.pricing ?? section.value}
+                onReplace={(nextMarkdown) => setSectionValues((current) => ({ ...current, pricing: nextMarkdown }))}
+              />
+            )}
+            <Textarea
+              className="editor-textarea"
+              rows={estimatedRows(sectionValues[section.key] ?? section.value, section.rows)}
+              value={sectionValues[section.key] ?? section.value}
+              onChange={(event) => setSectionValues((current) => ({ ...current, [section.key]: event.target.value }))}
+            />
+            <Input
+              mt={2}
+              value={regenInstructions[section.key] ?? ""}
+              onChange={(event) => setRegenInstructions((current) => ({ ...current, [section.key]: event.target.value }))}
+              placeholder="Optional regeneration instruction for this section"
+            />
+          </CollapsibleSection>
+        ))}
+      </Stack>
+    </Box>
+  );
+}
+
+function PdfPreviewFrame({ proposalId, document }: { proposalId: string; document?: GeneratedDocument | null }) {
+  if (!document) {
+    return <Text color="gray.600">No PDF preview has been generated yet.</Text>;
+  }
+  return <iframe className="proposal-preview-frame pdf-preview-frame" title="PDF proposal preview" src={api.downloadUrl(proposalId, document.id)} />;
+}
+
+type PricingRow = {
+  milestone: string;
+  scope: string;
+  hours: string;
+  estimate: string;
+  notes: string;
+};
+
+function PricingTableEditor({ markdown, onReplace }: { markdown: string; onReplace: (markdown: string) => void }) {
+  const [rows, setRows] = useState<PricingRow[]>([]);
+  useEffect(() => {
+    setRows(parsePricingRows(markdown));
+  }, [markdown]);
+
+  const updateRow = (index: number, key: keyof PricingRow, value: string) => {
+    setRows((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, [key]: value } : row)));
+  };
+  const replaceTable = () => onReplace(replacePricingTable(markdown, rows));
+
+  return (
+    <Box borderWidth="1px" borderColor="gray.200" borderRadius="8px" p={3} mb={3}>
+      <HStack justify="space-between" mb={3}>
+        <Text fontWeight="600">Pricing Table</Text>
+        <HStack>
+          <Button size="sm" variant="outline" onClick={() => setRows((current) => [...current, { milestone: "", scope: "", hours: "", estimate: "", notes: "" }])}>
+            Add Row
+          </Button>
+          <Button size="sm" colorScheme="blue" onClick={replaceTable}>
+            Replace Pricing Table
+          </Button>
+        </HStack>
+      </HStack>
+      <Stack spacing={3}>
+        {rows.map((row, index) => (
+          <Grid key={index} templateColumns={{ base: "1fr", xl: "1fr 2fr 90px 120px 1.5fr 80px" }} gap={2}>
+            <Input placeholder="Milestone" value={row.milestone} onChange={(event) => updateRow(index, "milestone", event.target.value)} />
+            <Input placeholder="Scope" value={row.scope} onChange={(event) => updateRow(index, "scope", event.target.value)} />
+            <Input placeholder="Hours" value={row.hours} onChange={(event) => updateRow(index, "hours", event.target.value)} />
+            <Input placeholder="Estimate" value={row.estimate} onChange={(event) => updateRow(index, "estimate", event.target.value)} />
+            <Input placeholder="Notes" value={row.notes} onChange={(event) => updateRow(index, "notes", event.target.value)} />
+            <Button size="sm" colorScheme="red" variant="outline" onClick={() => setRows((current) => current.filter((_, rowIndex) => rowIndex !== index))}>
+              Remove
+            </Button>
+          </Grid>
+        ))}
+        {!rows.length && <Text color="gray.600">No pricing table detected. Add rows, then replace the pricing table.</Text>}
+      </Stack>
+    </Box>
+  );
+}
+
+function CollapsibleSection({
+  title,
+  meta,
+  isOpen,
+  onToggle,
+  children,
+}: {
+  title: string;
+  meta?: string;
+  isOpen: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <Box className="collapsible-section">
+      <Button className="collapsible-trigger" variant="ghost" onClick={onToggle}>
+        <HStack justify="space-between" width="100%">
+          <HStack>
+            <Text className="collapse-icon">{isOpen ? "v" : ">"}</Text>
+            <Text fontWeight="700">{title}</Text>
+          </HStack>
+          {meta && <Text color="gray.500" fontSize="sm">{meta}</Text>}
+        </HStack>
+      </Button>
+      {isOpen && <Box className="collapsible-body">{children}</Box>}
+    </Box>
+  );
+}
+
+function stringDraftField(value: unknown): string {
+  return typeof value === "string" ? value : String(value ?? "");
+}
+
+function scopeToText(value: unknown): string {
+  if (Array.isArray(value)) return value.map((item) => `- ${item}`).join("\n");
+  return stringDraftField(value);
+}
+
+function draftUpdateFromEditor(values: Record<string, string>) {
+  return {
+    overview_objectives: values.overview_objectives ?? "",
+    issues_you_face: values.issues_you_face ?? "",
+    solutions_that_define_success: values.solutions_that_define_success ?? "",
+    scope_limitations: textToScope(values.scope_limitations ?? ""),
+    pricing: values.pricing ?? "",
+    executive_summary: values.executive_summary ?? "",
+  };
+}
+
+function textToScope(value: string): string[] {
+  return value
+    .split("\n")
+    .map((line) => line.trim().replace(/^[-*]\s+/, ""))
+    .filter(Boolean);
+}
+
+function parsePricingRows(markdown: string): PricingRow[] {
+  const lines = markdown.split("\n");
+  const start = lines.findIndex((line) => /^\|\s*Milestone\s*\|\s*Scope\s*\|\s*Hours\s*\|\s*Estimate\s*\|\s*Notes\s*\|/i.test(line.trim()));
+  if (start < 0 || start + 2 >= lines.length) return [];
+  const rows: PricingRow[] = [];
+  for (let index = start + 2; index < lines.length; index += 1) {
+    const line = lines[index].trim();
+    if (!line.startsWith("|")) break;
+    const cells = splitMarkdownRow(line);
+    if (cells.length < 5) break;
+    rows.push({
+      milestone: cells[0],
+      scope: cells[1],
+      hours: cells[2],
+      estimate: cells[3],
+      notes: cells[4],
+    });
+  }
+  return rows;
+}
+
+function replacePricingTable(markdown: string, rows: PricingRow[]): string {
+  const lines = markdown.split("\n");
+  const table = [
+    "| Milestone | Scope | Hours | Estimate | Notes |",
+    "| --- | --- | ---: | ---: | --- |",
+    ...rows.map((row) => `| ${tableCell(row.milestone)} | ${tableCell(row.scope)} | ${tableCell(row.hours)} | ${tableCell(row.estimate)} | ${tableCell(row.notes)} |`),
+  ];
+  const start = lines.findIndex((line) => /^\|\s*Milestone\s*\|\s*Scope\s*\|\s*Hours\s*\|\s*Estimate\s*\|\s*Notes\s*\|/i.test(line.trim()));
+  if (start < 0) return [table.join("\n"), markdown.trim()].filter(Boolean).join("\n\n");
+  let end = start + 1;
+  while (end < lines.length && lines[end].trim().startsWith("|")) end += 1;
+  return [...lines.slice(0, start), ...table, ...lines.slice(end)].join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function splitMarkdownRow(line: string): string[] {
+  return line
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.replace(/\\\|/g, "|").trim());
+}
+
+function tableCell(value: string): string {
+  return value.replace(/\n/g, " ").replace(/\|/g, "\\|").trim();
+}
+
+function latestGeneratedDocument(documents: Array<Record<string, unknown>> | undefined, format: string): GeneratedDocument | null {
+  const matches = (documents ?? [])
+    .filter((document) => document.format === format)
+    .sort((left, right) => String(right.created_at ?? "").localeCompare(String(left.created_at ?? "")));
+  return (matches[0] as GeneratedDocument | undefined) ?? null;
+}
+
+function parseJsonArray(value: string | undefined): string[] {
+  if (!value) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function formatJsonText(value: string): string {
+  try {
+    return JSON.stringify(JSON.parse(value || "{}"), null, 2);
+  } catch {
+    return value || "{}";
+  }
+}
+
+function normalizeJsonText(value: string): string {
+  return JSON.stringify(JSON.parse(value || "{}"), null, 2);
+}
+
+function findQaAnswer(records: Array<Record<string, unknown>> | undefined, key: string): string {
+  const record = records?.find((item) => item.question_key === key);
+  return typeof record?.answer === "string" ? record.answer : "";
+}
+
+function parseDraft(outputJson: string | undefined): Record<string, unknown> | null {
+  if (!outputJson) return null;
+  try {
+    return JSON.parse(outputJson) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function formatSmartformInput(records: Array<Record<string, unknown>> | undefined): string {
+  const usable = (records ?? []).filter((record) => record.question_key !== "meeting_notes" && typeof record.answer === "string");
+  if (!usable.length) return "";
+  return usable
+    .map((record) => {
+      const question = typeof record.question === "string" ? record.question : String(record.question_key ?? "Question");
+      return `Q: ${question}\nA: ${record.answer}`;
+    })
+    .join("\n\n");
+}
+
+function combineBlocks(blocks: Array<[string, string]>): string {
+  return blocks
+    .map(([label, value]) => [label, value.trim()] as const)
+    .filter(([, value]) => value.length > 0)
+    .map(([label, value]) => `## ${label}\n\n${value}`)
+    .join("\n\n---\n\n");
+}
+
+async function importFiles(files: FileList | null, setter: React.Dispatch<React.SetStateAction<string>>) {
+  if (!files?.length) return;
+  const imported = await Promise.all(
+    Array.from(files).map(async (file) => {
+      const text = await file.text();
+      return `## Imported: ${file.name}\n\n${text}`;
+    }),
+  );
+  setter((current) => [current.trim(), ...imported].filter(Boolean).join("\n\n---\n\n"));
+}
+
+async function importMsaTemplate(files: FileList | null, save: (body: { filename: string; content: string }) => void) {
+  const file = files?.[0];
+  if (!file) return;
+  save({ filename: file.name, content: await file.text() });
+}
+
+function EmptyState() {
+  return (
+    <Panel title="Workspace">
+      <Text color="gray.600">Create or select a proposal to start the discovery workflow.</Text>
+    </Panel>
+  );
+}
+
+function Panel({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <Box borderWidth="1px" borderColor="gray.200" borderRadius="8px" bg="white" p={4}>
+      <Heading size="sm" mb={3}>{title}</Heading>
+      <Divider mb={3} />
+      {children}
+    </Box>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);

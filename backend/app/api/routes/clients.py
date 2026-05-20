@@ -1,0 +1,76 @@
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from sqlmodel import select
+
+from app.api.deps import SessionDep
+from app.core.config import get_settings
+from app.models import Client
+from app.schemas.client import ClientCreate, ClientRead, ClientUpdate
+
+router = APIRouter(prefix="/clients", tags=["clients"])
+
+
+@router.post("", response_model=ClientRead)
+def create_client(payload: ClientCreate, session: SessionDep) -> Client:
+    client = Client.model_validate(payload)
+    session.add(client)
+    session.commit()
+    session.refresh(client)
+    return client
+
+
+@router.get("", response_model=list[ClientRead])
+def list_clients(session: SessionDep) -> list[Client]:
+    return list(session.exec(select(Client).order_by(Client.created_at.desc())).all())
+
+
+@router.get("/{client_id}", response_model=ClientRead)
+def get_client(client_id: UUID, session: SessionDep) -> Client:
+    client = session.get(Client, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return client
+
+
+@router.patch("/{client_id}", response_model=ClientRead)
+def update_client(client_id: UUID, payload: ClientUpdate, session: SessionDep) -> Client:
+    client = session.get(Client, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(client, key, value)
+    client.updated_at = datetime.now(timezone.utc)
+    session.add(client)
+    session.commit()
+    session.refresh(client)
+    return client
+
+
+@router.post("/{client_id}/logo", response_model=ClientRead)
+async def upload_client_logo(client_id: UUID, session: SessionDep, logo: UploadFile = File(...)) -> Client:
+    client = session.get(Client, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    suffix = Path(logo.filename or "").suffix.lower()
+    if suffix not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(status_code=400, detail="Client logo must be a PNG, JPG, JPEG, or WEBP file")
+
+    content = await logo.read()
+    if len(content) > 2_500_000:
+        raise HTTPException(status_code=400, detail="Client logo must be smaller than 2.5MB")
+
+    output_dir = Path(get_settings().client_assets_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    path = output_dir / f"{client_id}{suffix}"
+    path.write_bytes(content)
+
+    client.logo_path = str(path)
+    client.updated_at = datetime.now(timezone.utc)
+    session.add(client)
+    session.commit()
+    session.refresh(client)
+    return client

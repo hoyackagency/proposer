@@ -1,0 +1,77 @@
+from functools import lru_cache
+import os
+from pathlib import Path
+
+from dotenv import dotenv_values
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    project_name: str = "Hoyack Proposal Writing System"
+    api_v1_prefix: str = "/api/v1"
+    database_url: str = "sqlite:///./proposer.db"
+    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
+    cors_origin_regex: str = r"http://.*:(5173|5174)"
+    generated_documents_dir: str = "generated_documents"
+    client_assets_dir: str = "client_assets"
+    proposal_writer_model: str = "gpt-5.5"
+    proposal_writer_reasoning_effort: str = "medium"
+
+
+LLM_PROVIDER_ENV_KEYS = {
+    "openai": ["OPENAI_API_KEY", "openai-api-key", "openai_api_key"],
+    "anthropic": ["ANTHROPIC_API_KEY", "anthropic-api-key", "anthropic_api_key"],
+    "deepseek": ["DEEPSEEK_API_KEY", "deepseek-api-key", "deepseek_api_key"],
+    "grok": ["XAI_API_KEY", "GROK_API_KEY", "grok-api-key", "xai-api-key", "grok_api_key"],
+    "perplexity": ["PERPLEXITY_API_KEY", "PERPLEXITYAI_API_KEY", "perplexity-api-key", "perplexity_api_key"],
+    "ollama": ["OLLAMA_API_KEY", "ollama-api-key", "ollama_api_key"],
+    "manus": ["MANUS_API_KEY", "manus-api-key", "manus_api_key"],
+}
+
+LLM_PROVIDER_ENV_EXPORTS = {
+    "openai": ["OPENAI_API_KEY"],
+    "anthropic": ["ANTHROPIC_API_KEY"],
+    "deepseek": ["DEEPSEEK_API_KEY"],
+    "grok": ["XAI_API_KEY", "GROK_API_KEY"],
+    "perplexity": ["PERPLEXITY_API_KEY", "PERPLEXITYAI_API_KEY"],
+    "ollama": ["OLLAMA_API_KEY"],
+    "manus": ["MANUS_API_KEY"],
+}
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+def get_llm_api_key(provider: str) -> str | None:
+    """Load a provider key from either conventional or existing repo env names."""
+    provider_key = provider.lower().strip()
+    key_names = LLM_PROVIDER_ENV_KEYS.get(provider_key, [])
+    for env_path in [REPO_ROOT / ".env", REPO_ROOT / "backend" / ".env"]:
+        if not env_path.exists():
+            continue
+        values = dotenv_values(env_path)
+        for key_name in key_names:
+            value = values.get(key_name)
+            if value:
+                return value
+    return None
+
+
+def configure_llm_provider_env(provider: str) -> bool:
+    """Expose repo-local provider keys under names LiteLLM/CrewAI commonly read."""
+    key = get_llm_api_key(provider)
+    if not key:
+        return False
+    for env_name in LLM_PROVIDER_ENV_EXPORTS.get(provider.lower().strip(), []):
+        os.environ[env_name] = key
+    return True
+
+
+def get_openai_api_key() -> str | None:
+    return get_llm_api_key("openai")

@@ -1,0 +1,1454 @@
+import html
+import base64
+import mimetypes
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from uuid import UUID
+from datetime import datetime
+
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Inches, Pt, RGBColor
+from pypdf import PdfReader
+from sqlmodel import Session, select
+
+from app.core.config import get_settings
+from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
+from app.schemas.proposal_writer import ProposalDraft
+from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
+from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+from app.services.proposal_writer_service import latest_proposal_draft
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+LOGO_PATH = REPO_ROOT / "assets" / "logo-light.png"
+BRAND_BLUE = RGBColor(68, 99, 244)
+TOC_ITEMS = [
+    "Document Version History",
+    "Overview & Objectives",
+    "Issues You Face",
+    "Solutions That Define Success",
+    "Scope Limitations (Phase 1)",
+    "Pricing",
+    "Executive Summary",
+    "Master Services Agreement",
+]
+
+
+def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
+    settings = get_settings()
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
+    client = session.get(Client, proposal.client_id)
+    qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
+    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
+    draft = latest_proposal_draft(session, proposal_id)
+
+    output_dir = Path(settings.generated_documents_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{proposal.title.lower().replace(' ', '-')}-{proposal.version}.docx"
+    path = output_dir / filename
+    toc_pages = _build_toc_pages_from_pdf_layout(proposal, client, qa, pricing, draft, output_dir, path.stem)
+
+    doc = Document()
+    _set_document_defaults(doc)
+    _add_docx_footer(doc)
+    _add_cover_page(doc, proposal, client)
+    _add_table_of_contents(doc, toc_pages)
+    _add_version_history(doc, proposal)
+
+    _add_section_heading(doc, "Overview & Objectives", page_break_before=True)
+    if draft:
+        _add_multiline_text(doc, draft.overview_objectives)
+    else:
+        _add_answer(doc, qa, "what_need_to_accomplish")
+        _add_answer(doc, qa, "what_using_today")
+        _add_answer(doc, qa, "why_need_this")
+
+    _add_section_heading(doc, "Issues You Face", page_break_before=True)
+    if draft:
+        _add_multiline_text(doc, draft.issues_you_face)
+    else:
+        _add_answer(doc, qa, "what_is_your_pain")
+        _add_answer(doc, qa, "where_are_the_problems")
+
+    _add_section_heading(doc, "Solutions That Define Success", page_break_before=True)
+    if draft:
+        _add_multiline_text(doc, draft.solutions_that_define_success)
+    else:
+        _add_answer(doc, qa, "what_will_it_take")
+        _add_answer(doc, qa, "how_will_this_solve")
+        _add_answer(doc, qa, "alternatives_tradeoffs")
+
+    _add_section_heading(doc, "Scope Limitations (Phase 1)")
+    doc.add_paragraph("Phase 1 should focus on the smallest useful version of the automation:")
+    scope_items = draft.scope_limitations if draft else [
+        "Create a wrapper around the current Pencil Copies workflow.",
+        "Support designer chat-to-spec through a Teams-based assistant.",
+        "Train the assistant on inventory, catalog, and vendor information.",
+        "Generate a Pencil Copy/BOM from a controlled template.",
+        "Integrate with Microsoft 365/SharePoint file structure.",
+        "Leave Chief Architect and broader vendor-ordering automation outside the first phase.",
+    ]
+    for item in scope_items:
+        doc.add_paragraph(item, style="List Bullet")
+
+    _add_section_heading(doc, "Pricing", page_break_before=True)
+    if draft:
+        _add_multiline_text(doc, draft.pricing)
+    elif pricing:
+        table = doc.add_table(rows=1, cols=2)
+        table.style = "Table Grid"
+        table.rows[0].cells[0].text = "Item"
+        table.rows[0].cells[1].text = "Amount"
+        for label, value in [
+            ("Recommended model", pricing.model_type),
+            ("Total project budget", f"${pricing.total_project_budget:,.2f}"),
+            ("Project deposit", f"${pricing.deposit_amount:,.2f}"),
+            ("Weekly burn", f"${pricing.weekly_burn:,.2f}"),
+            ("Timeline", f"{pricing.timeline_weeks} weeks"),
+        ]:
+            row = table.add_row().cells
+            row[0].text = label
+            row[1].text = value
+        _format_docx_table(table)
+        doc.add_paragraph(pricing.pricing_rationale)
+    else:
+        doc.add_paragraph("Pricing should be finalized after the value model and delivery phase are confirmed.")
+
+    _add_section_heading(doc, "Executive Summary", page_break_before=True)
+    if draft:
+        _add_multiline_text(doc, draft.executive_summary)
+    else:
+        _add_deterministic_executive_summary(doc, client, qa)
+
+    doc.add_page_break()
+    _append_msa(doc, proposal.msa_template, client)
+    doc.save(path)
+
+    record = GeneratedDocument(
+        proposal_id=proposal_id,
+        format="docx",
+        storage_key=str(path),
+        filename=filename,
+        version=proposal.version,
+    )
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    return record
+
+
+def render_preview_html(session: Session, proposal_id: UUID) -> str:
+    settings = get_settings()
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
+    client = session.get(Client, proposal.client_id)
+    qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
+    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
+    draft = latest_proposal_draft(session, proposal_id)
+    output_dir = Path(settings.generated_documents_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir)
+    return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True)
+
+
+def generate_markdown(session: Session, proposal_id: UUID) -> GeneratedDocument:
+    settings = get_settings()
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
+    client = session.get(Client, proposal.client_id)
+    qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
+    pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
+    draft = latest_proposal_draft(session, proposal_id)
+
+    output_dir = Path(settings.generated_documents_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{_slug(proposal.title)}-{proposal.version}.md"
+    path = output_dir / filename
+
+    path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir), encoding="utf-8")
+    record = GeneratedDocument(
+        proposal_id=proposal_id,
+        format="md",
+        storage_key=str(path),
+        filename=filename,
+        version=proposal.version,
+    )
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    return record
+
+
+def generate_pdf(session: Session, proposal_id: UUID) -> GeneratedDocument:
+    settings = get_settings()
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
+
+    markdown_document = generate_markdown(session, proposal_id)
+    markdown_path = Path(markdown_document.storage_key)
+    if not markdown_path.exists():
+        raise ValueError(f"Markdown source not found: {markdown_path}")
+
+    output_dir = Path(settings.generated_documents_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"{Path(markdown_document.filename).stem}.pdf"
+    pdf_path = output_dir / filename
+    html_path = output_dir / f"{Path(markdown_document.filename).stem}.print.html"
+    draft_pdf_path = output_dir / f"{Path(markdown_document.filename).stem}.draft.pdf"
+
+    html_path.write_text(_markdown_to_print_html(markdown_path), encoding="utf-8")
+    _render_html_to_pdf(html_path, draft_pdf_path)
+    toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
+    draft_pdf_path.unlink(missing_ok=True)
+    html_path.write_text(_markdown_to_print_html(markdown_path, toc_pages=toc_pages), encoding="utf-8")
+    _render_html_to_pdf(html_path, pdf_path)
+    _validate_generated_pdf_layout(pdf_path)
+
+    record = GeneratedDocument(
+        proposal_id=proposal_id,
+        format="pdf",
+        storage_key=str(pdf_path),
+        filename=filename,
+        version=proposal.version,
+    )
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    return record
+
+
+def _render_markdown(
+    proposal: Proposal,
+    client: Client | None,
+    qa: list[QARecord],
+    pricing: PricingModel | None,
+    draft: ProposalDraft | None,
+    output_dir: Path,
+) -> str:
+    client_name = client.company_name if client else "Client"
+    logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir)
+    client_logo_ref = _markdown_asset_ref(client.logo_path, output_dir) if client and client.logo_path else None
+    lines = []
+    if client_logo_ref:
+        lines.extend([f'<p align="center"><img src="{client_logo_ref}" alt="Client Logo" width="260" /></p>', ""])
+    lines.extend([
+        f'<p align="center"><img src="{logo_ref}" alt="Hoyack" width="520" /></p>',
+        "",
+        f"# {proposal.title}",
+        "",
+        "Proposal For:  ",
+        f"**{client_name}**",
+        "",
+        '<p class="cover-prepared"><strong>Prepared by: Brandon Cross</strong></p>',
+        '<p class="cover-contact">Hoyack, LLC</p>',
+        '<p class="cover-contact">118 Broadway</p>',
+        '<p class="cover-contact">Suite 221</p>',
+        '<p class="cover-contact">San Antonio, Texas 78205</p>',
+        '<p class="cover-url"><a href="http://www.hoyack.com/">www.hoyack.com</a></p>',
+        "",
+        f"Prepared {datetime.now().strftime('%B %-d, %Y')}",
+        "",
+        "# Table of Contents",
+        "",
+        *[f"- [{item}](#{_anchor_for_heading(item)})" for item in TOC_ITEMS],
+        "",
+        "# Document Version History",
+        "",
+        "| Date | Version | Author | Description |",
+        "| --- | --- | --- | --- |",
+        f"| {datetime.now().strftime('%-m/%-d/%Y')} | {proposal.version} | Brandon Cross | Initial Draft |",
+        "",
+        "# Overview & Objectives",
+        "",
+        _markdown_section_text(
+            draft.overview_objectives if draft else None,
+            [_answer_text(qa, "what_need_to_accomplish"), _answer_text(qa, "what_using_today"), _answer_text(qa, "why_need_this")],
+        ),
+        "",
+        "# Issues You Face",
+        "",
+        _markdown_section_text(
+            draft.issues_you_face if draft else None,
+            [_answer_text(qa, "what_is_your_pain"), _answer_text(qa, "where_are_the_problems")],
+        ),
+        "",
+        "# Solutions That Define Success",
+        "",
+        _markdown_section_text(
+            draft.solutions_that_define_success if draft else None,
+            [_answer_text(qa, "what_will_it_take"), _answer_text(qa, "how_will_this_solve"), _answer_text(qa, "alternatives_tradeoffs")],
+        ),
+        "",
+        "# Scope Limitations (Phase 1)",
+        "",
+        "Phase 1 should focus on the smallest useful version of the automation:",
+        "",
+    ])
+    scope_items = draft.scope_limitations if draft else [
+        "Create a wrapper around the current Pencil Copies workflow.",
+        "Support designer chat-to-spec through a Teams-based assistant.",
+        "Train the assistant on inventory, catalog, and vendor information.",
+        "Generate a Pencil Copy/BOM from a controlled template.",
+        "Integrate with Microsoft 365/SharePoint file structure.",
+        "Leave Chief Architect and broader vendor-ordering automation outside the first phase.",
+    ]
+    lines.extend([f"- {item}" for item in scope_items])
+    lines.extend(["", "# Pricing", ""])
+    if draft:
+        lines.append(draft.pricing)
+    elif pricing:
+        lines.extend(
+            [
+                "| Item | Amount |",
+                "| --- | --- |",
+                f"| Recommended model | {pricing.model_type} |",
+                f"| Total project budget | ${pricing.total_project_budget:,.2f} |",
+                f"| Project deposit | ${pricing.deposit_amount:,.2f} |",
+                f"| Weekly burn | ${pricing.weekly_burn:,.2f} |",
+                f"| Timeline | {pricing.timeline_weeks} weeks |",
+                "",
+                pricing.pricing_rationale,
+            ]
+        )
+    else:
+        lines.append("Pricing should be finalized after the value model and delivery phase are confirmed.")
+
+    lines.extend(["", "# Executive Summary", ""])
+    if draft:
+        lines.append(draft.executive_summary)
+    else:
+        lines.append(_deterministic_executive_summary_markdown(client, qa))
+
+    lines.extend(["", "---", ""])
+    lines.append(_msa_markdown(proposal.msa_template, client))
+    return "\n".join(_rstrip_lines(lines)).strip() + "\n"
+
+
+def _latest_document(session: Session, proposal_id: UUID, document_format: str) -> GeneratedDocument | None:
+    return session.exec(
+        select(GeneratedDocument)
+        .where(GeneratedDocument.proposal_id == proposal_id, GeneratedDocument.format == document_format)
+        .order_by(GeneratedDocument.created_at.desc())
+    ).first()
+
+
+def _anchor_for_heading(value: str) -> str:
+    anchor = value.lower()
+    anchor = re.sub(r"[^\w\s-]", "", anchor)
+    return re.sub(r"\s+", "-", anchor).strip("-")
+
+
+def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
+    reader = PdfReader(str(pdf_path))
+    pages = [page.extract_text() or "" for page in reader.pages]
+    toc_pages: dict[str, int] = {}
+    for item in TOC_ITEMS:
+        page_number = _first_heading_page(pages, item)
+        if page_number is not None:
+            toc_pages[item] = page_number
+    return toc_pages
+
+
+def _first_heading_page(pages: list[str], marker: str) -> int | None:
+    pattern = re.compile(rf"(^|\n)\s*{re.escape(marker)}\s*(\n|$)")
+    start_page = 2 if marker == "Document Version History" else 3
+    for index, raw_text in enumerate(pages[start_page - 1 :], start=start_page):
+        text = raw_text.replace("\ufb01", "fi").replace("\ufb02", "fl")
+        if pattern.search(text):
+            return index
+    for index, raw_text in enumerate(pages[start_page - 1 :], start=start_page):
+        text = raw_text.replace("\ufb01", "fi").replace("\ufb02", "fl")
+        if marker in text:
+            return index
+    return None
+
+
+def _build_toc_pages_from_pdf_layout(
+    proposal: Proposal,
+    client: Client | None,
+    qa: list[QARecord],
+    pricing: PricingModel | None,
+    draft: ProposalDraft | None,
+    output_dir: Path,
+    stem: str,
+) -> dict[str, int]:
+    markdown_path = output_dir / f"{stem}.docx-toc.md"
+    html_path = output_dir / f"{stem}.docx-toc.html"
+    pdf_path = output_dir / f"{stem}.docx-toc.pdf"
+    try:
+        markdown_path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir), encoding="utf-8")
+        html_path.write_text(_markdown_to_print_html(markdown_path), encoding="utf-8")
+        _render_html_to_pdf(html_path, pdf_path)
+        return _extract_pdf_toc_pages(pdf_path)
+    except Exception:
+        return {}
+    finally:
+        markdown_path.unlink(missing_ok=True)
+        html_path.unlink(missing_ok=True)
+        pdf_path.unlink(missing_ok=True)
+
+
+def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None) -> str:
+    markdown = markdown_path.read_text(encoding="utf-8")
+    return _markdown_text_to_print_html(markdown, markdown_path.parent, markdown_path.stem, toc_pages=toc_pages)
+
+
+def _markdown_text_to_print_html(
+    markdown: str,
+    base_dir: Path,
+    title: str,
+    toc_pages: dict[str, int] | None = None,
+    preview: bool = False,
+) -> str:
+    body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages)
+    preview_css = """
+html {
+  background: #eef2f7;
+}
+body {
+  background: #fff;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
+  margin: 24px auto;
+  max-width: 8.5in;
+  min-height: 11in;
+  padding: 0.65in 0.72in 0.82in;
+}
+.cover, .version-history, .section, .msa {
+  border-top: 1px solid #e5e7eb;
+  margin-top: 0.32in;
+  padding-top: 0.22in;
+}
+.cover {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0.1in;
+}
+""" if preview else ""
+    return f"""<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>{html.escape(title)}</title>
+<style>
+@page {{
+  size: Letter;
+  margin: 0.65in 0.72in 0.82in 0.72in;
+  @bottom-center {{
+    color: #6b7280;
+    content: "- page " counter(page) " of " counter(pages) " -";
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 9pt;
+  }}
+}}
+@page:first {{
+  @bottom-center {{
+    content: "";
+  }}
+}}
+* {{ box-sizing: border-box; }}
+body {{
+  color: #1f2937;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 12pt;
+  line-height: 1.24;
+}}
+h1 {{
+  color: #4463f4;
+  font-size: 20pt;
+  line-height: 1.12;
+  margin: 0 0 0.16in;
+  page-break-after: avoid;
+}}
+h2, h3 {{
+  color: #1f2937;
+  page-break-after: avoid;
+}}
+p {{
+  margin: 0 0 0.095in;
+  orphans: 3;
+  widows: 3;
+}}
+ul, ol {{
+  margin: 0 0 0.11in 0.24in;
+  padding-left: 0.2in;
+}}
+li {{
+  margin: 0 0 0.055in;
+}}
+table {{
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.08in 0 0.18in;
+  page-break-inside: avoid;
+}}
+th, td {{
+  border: 1px solid #d1d5db;
+  padding: 6px 8px;
+  vertical-align: top;
+}}
+th {{
+  background: #eef2ff;
+  color: #1f2937;
+  font-weight: 700;
+}}
+.msa table td {{
+  padding: 12px 10px;
+}}
+.msa table tr:nth-last-child(-n+2) td {{
+  padding-bottom: 20px;
+}}
+.toc-table {{
+  border-collapse: collapse;
+  margin-bottom: 0.22in;
+  margin-top: 0.12in;
+  width: 100%;
+}}
+.toc-table td {{
+  border: 0;
+  border-bottom: 1px dotted #cbd5e1;
+  padding: 5px 0;
+}}
+.toc-table td:last-child {{
+  text-align: right;
+  width: 0.7in;
+}}
+a {{ color: #3152d9; }}
+hr {{
+  border: 0;
+  border-top: 1px solid #d1d5db;
+  margin: 0.2in 0;
+}}
+.brand-line {{
+  color: #4463f4;
+  font-size: 18pt;
+  font-weight: 700;
+  text-align: center;
+  margin-top: 0.15in;
+}}
+.logo {{
+  display: block;
+  height: auto;
+  margin: 0.16in auto 0.28in;
+  max-width: 5.2in;
+}}
+.client-logo {{
+  display: block;
+  height: auto;
+  margin: 0 auto 0.16in;
+  max-height: 1.1in;
+  max-width: 3.25in;
+  object-fit: contain;
+}}
+.page-break {{
+  break-before: page;
+  page-break-before: always;
+}}
+.proposal-title {{
+  color: #111827;
+  font-size: 24pt;
+  text-align: center;
+  margin-top: 0.2in;
+}}
+.cover {{
+  text-align: center;
+  page-break-after: always;
+  padding-top: 0.28in;
+}}
+.cover h1 {{
+  margin-top: 0.22in;
+}}
+.cover p {{
+  margin-bottom: 0.08in;
+}}
+.cover-prepared {{
+  font-weight: 700;
+  margin: 0.2in 0 0.16in;
+}}
+.cover-contact {{
+  margin: 0 0 0.02in;
+}}
+.cover-url {{
+  margin: 0.16in 0 0.18in;
+}}
+.signature-block {{
+  margin-top: 0.18in;
+}}
+.signature-block p {{
+  margin: 0 0 0.025in;
+}}
+.signature-block .signature-spacer {{
+  height: 0.13in;
+}}
+.version-history {{
+  page-break-after: always;
+}}
+.toc {{
+  page-break-after: auto;
+}}
+.section {{
+  break-before: page;
+  page-break-before: always;
+}}
+.section h1 {{
+  margin-top: 0;
+}}
+.section.issues {{
+  font-size: 10.7pt;
+  line-height: 1.13;
+}}
+.section.issues p {{
+  margin-bottom: 0.062in;
+}}
+.section.scope {{
+  break-before: auto;
+  page-break-before: auto;
+  font-size: 9.8pt;
+  line-height: 1.15;
+}}
+.section.scope h1 {{
+  font-size: 18pt;
+}}
+.section.scope li {{
+  margin-bottom: 0.035in;
+}}
+.section.pricing {{
+  font-size: 11.6pt;
+  line-height: 1.16;
+}}
+.section.pricing p {{
+  margin-bottom: 0.062in;
+}}
+.msa {{
+  break-before: page;
+  page-break-before: always;
+  font-size: 9.4pt;
+  line-height: 1.18;
+}}
+.msa h1 {{
+  font-size: 16pt;
+}}
+{preview_css}
+</style>
+</head>
+<body>
+{body}
+</body>
+</html>
+"""
+
+
+def _parse_markdown(markdown: str, base_dir: Path, toc_pages: dict[str, int] | None = None) -> str:
+    lines = markdown.splitlines()
+    output: list[str] = []
+    paragraph: list[str] = []
+    list_type: str | None = None
+    table_rows: list[list[str]] = []
+    in_msa = False
+    section_open = False
+    signature_open = False
+    in_toc = False
+    toc_written = False
+    top_level_heading_index = 0
+
+    def flush_paragraph() -> None:
+        nonlocal paragraph
+        if paragraph:
+            output.append(f"<p>{_inline_markdown(' '.join(paragraph), base_dir)}</p>")
+            paragraph = []
+
+    def flush_list() -> None:
+        nonlocal list_type
+        if list_type:
+            output.append(f"</{list_type}>")
+            list_type = None
+
+    def flush_table() -> None:
+        nonlocal table_rows
+        if not table_rows:
+            return
+        rows = table_rows
+        table_rows = []
+        if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
+            header, body_rows = rows[0], rows[2:]
+        else:
+            header, body_rows = None, rows
+        output.append("<table>")
+        if header:
+            output.append("<thead><tr>" + "".join(f"<th>{_inline_markdown(cell, base_dir)}</th>" for cell in header) + "</tr></thead>")
+        output.append("<tbody>")
+        for row in body_rows:
+            output.append("<tr>" + "".join(f"<td>{_inline_markdown(cell, base_dir)}</td>" for cell in row) + "</tr>")
+        output.append("</tbody></table>")
+
+    def flush_all() -> None:
+        flush_paragraph()
+        flush_list()
+        flush_table()
+
+    def close_section() -> None:
+        nonlocal section_open
+        if section_open:
+            output.append("</section>")
+            section_open = False
+
+    def close_signature() -> None:
+        nonlocal signature_open
+        if signature_open:
+            output.append("</div>")
+            signature_open = False
+
+    def write_toc() -> None:
+        nonlocal toc_written
+        if toc_written:
+            return
+        output.append('<table class="toc-table">')
+        for item in TOC_ITEMS:
+            page = toc_pages.get(item, "") if toc_pages else ""
+            output.append(f"<tr><td>{html.escape(item)}</td><td>{html.escape(str(page))}</td></tr>")
+        output.append("</table>")
+        toc_written = True
+
+    for raw_line in lines:
+        line = raw_line.rstrip()
+        if signature_open:
+            if line.strip():
+                output.append(f"<p>{_inline_markdown(line.strip(), base_dir)}</p>")
+                if line.strip() == "https://calendly.com/hoyack":
+                    close_signature()
+            else:
+                output.append('<div class="signature-spacer"></div>')
+            continue
+
+        if line.strip().startswith("|") and line.strip().endswith("|"):
+            flush_paragraph()
+            flush_list()
+            table_rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+            continue
+        flush_table()
+
+        if not line.strip():
+            flush_paragraph()
+            flush_list()
+            continue
+
+        image_match = re.fullmatch(r'<p align="center"><img src="([^"]+)" alt="([^"]*)" width="([^"]+)" /></p>', line.strip())
+        if image_match:
+            flush_all()
+            src, alt, _width = image_match.groups()
+            logo_class = "client-logo" if "client" in alt.lower() else "logo"
+            output.append(f'<img class="{logo_class}" src="{_asset_uri(src, base_dir)}" alt="{html.escape(alt)}">')
+            continue
+
+        if line.strip().startswith("<!--"):
+            continue
+
+        raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())
+        if raw_paragraph:
+            flush_all()
+            class_name, content = raw_paragraph.groups()
+            output.append(f'<p class="{html.escape(class_name)}">{content}</p>')
+            continue
+
+        brand_match = re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
+        if brand_match:
+            flush_all()
+            output.append(f'<p class="brand-line">{html.escape(brand_match.group(1))}</p>')
+            continue
+
+        if line.startswith("#"):
+            flush_all()
+            level = min(len(line) - len(line.lstrip("#")), 3)
+            if level == 1:
+                top_level_heading_index += 1
+            text = _clean_markdown(line[level:].strip())
+            if in_toc and text != "Table of Contents":
+                write_toc()
+                in_toc = False
+            class_name = _section_class(text, in_msa, top_level_heading_index)
+            if text == "Master Services Agreement":
+                in_msa = True
+                class_name = "msa"
+            if level == 1 and class_name:
+                close_section()
+                output.append(f'<section class="{class_name}">')
+                section_open = True
+                output.append(f"<h1>{html.escape(text)}</h1>")
+            else:
+                output.append(f"<h{level}>{html.escape(text)}</h{level}>")
+            if text == "Table of Contents":
+                in_toc = True
+            continue
+
+        bullet = re.match(r"^[-*]\s+(.*)$", line.strip())
+        numbered = re.match(r"^\d+\.\s+(.*)$", line.strip())
+        if in_toc and (bullet or numbered):
+            continue
+        if bullet or numbered:
+            flush_paragraph()
+            tag = "ul" if bullet else "ol"
+            if list_type != tag:
+                flush_list()
+                output.append(f"<{tag}>")
+                list_type = tag
+            item = bullet.group(1) if bullet else numbered.group(1)
+            output.append(f"<li>{_inline_markdown(item, base_dir)}</li>")
+            continue
+
+        if line.strip() == "---":
+            flush_all()
+            output.append("<hr>")
+            continue
+
+        if line.strip() == "-Brandon Cross":
+            flush_all()
+            output.append('<div class="signature-block">')
+            output.append("<p>-Brandon Cross</p>")
+            signature_open = True
+            continue
+
+        paragraph.append(line.strip())
+
+    flush_all()
+    if in_toc:
+        write_toc()
+    close_signature()
+    close_section()
+    return "\n".join(output)
+
+
+def _section_class(text: str, in_msa: bool, heading_index: int) -> str:
+    if in_msa:
+        return ""
+    if text == "Document Version History":
+        return "version-history"
+    if text == "Table of Contents":
+        return "toc"
+    if text == "Scope Limitations (Phase 1)":
+        return "section scope"
+    if text == "Pricing":
+        return "section pricing"
+    if text == "Issues You Face":
+        return "section issues"
+    if text in {"Overview & Objectives", "Solutions That Define Success", "Executive Summary"}:
+        return "section"
+    if heading_index == 1:
+        return "cover"
+    return ""
+
+
+def _inline_markdown(value: str, base_dir: Path) -> str:
+    escaped = html.escape(_unescape_markdown_literals(value))
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
+    escaped = re.sub(r"\[(.+?)\]\((.+?)\)", lambda match: f'<a href="{html.escape(match.group(2))}">{match.group(1)}</a>', escaped)
+    escaped = escaped.replace("  ", "<br>")
+    return escaped
+
+
+def _unescape_markdown_literals(value: str) -> str:
+    return value.replace("\\_", "_").replace("\\#", "#")
+
+
+def _asset_uri(src: str, base_dir: Path) -> str:
+    path = (base_dir / src).resolve()
+    if not path.exists():
+        return html.escape(src)
+    mime_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f"data:{mime_type};base64,{encoded}"
+
+
+def _markdown_asset_ref(asset_path: str | Path | None, output_dir: Path) -> str:
+    if not asset_path:
+        return ""
+    path = Path(asset_path)
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    try:
+        return Path(os.path.relpath(path.resolve(), output_dir.resolve())).as_posix()
+    except OSError:
+        return str(asset_path)
+
+
+def _layout_validation_warnings(draft: ProposalDraft | None) -> list[str]:
+    if not draft:
+        return ["no writer draft available"]
+    warnings: list[str] = []
+    section_limits = {
+        "Overview & Objectives": (draft.overview_objectives, 3100),
+        "Issues You Face": (draft.issues_you_face, 3000),
+        "Solutions That Define Success": (draft.solutions_that_define_success, 4300),
+        "Executive Summary": (draft.executive_summary, 2900),
+    }
+    for label, (value, limit) in section_limits.items():
+        length = len(_plain_text_for_layout(value))
+        if length > limit:
+            warnings.append(f"{label} estimated overflow: {length} chars over {limit} char target")
+    return warnings or ["proposal sections within print layout targets"]
+
+
+def _plain_text_for_layout(value: str) -> str:
+    text = re.sub(r"\|.*\|", " ", value)
+    text = re.sub(r"[*_#`>\-]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _validate_generated_pdf_layout(pdf_path: Path) -> None:
+    reader = PdfReader(str(pdf_path))
+    page_text = [_normalize_pdf_text(page.extract_text() or "") for page in reader.pages]
+    issues_page = _first_content_page_containing(page_text, "Issues You Face")
+    solutions_page = _first_content_page_containing(page_text, "Solutions That Define Success")
+    if issues_page is not None and solutions_page is not None and solutions_page > issues_page + 1:
+        raise RuntimeError("PDF layout validation failed: Issues You Face spilled beyond one printed page.")
+
+
+def _first_content_page_containing(pages: list[str], marker: str) -> int | None:
+    for index, text in enumerate(pages[3:], start=3):
+        if marker in text:
+            return index
+    return None
+
+
+def _normalize_pdf_text(value: str) -> str:
+    return value.replace("\ufb01", "fi").replace("\ufb02", "fl").replace("\n", " ")
+
+
+def _render_html_to_pdf(html_path: Path, pdf_path: Path) -> None:
+    chromium = shutil.which("chromium") or shutil.which("google-chrome") or shutil.which("chromium-browser")
+    if not chromium:
+        raise RuntimeError("Chromium was not found; PDF rendering requires chromium or google-chrome.")
+    subprocess.run(
+        [
+            chromium,
+            "--headless",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--print-to-pdf-no-header",
+            "--no-pdf-header-footer",
+            f"--print-to-pdf={pdf_path.resolve()}",
+            html_path.resolve().as_uri(),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _markdown_section_text(primary: str | None, fallback_parts: list[str | None]) -> str:
+    if primary:
+        return primary.strip()
+    return "\n\n".join(part.strip() for part in fallback_parts if part and part.strip())
+
+
+def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QARecord]) -> str:
+    contact = client.contact_name.split()[0] if client and client.contact_name else "Client"
+    pain = _executive_pain_summary(_answer_text(qa, "what_is_your_pain"))
+    solution = _executive_solution_summary(_answer_text(qa, "how_will_this_solve"))
+    outcome = _executive_outcome_summary(_answer_text(qa, "why_should_you_do_this"))
+    return (
+        f"{contact},\n\n"
+        "Thank you for the opportunity to provide this proposal.\n\n"
+        f"After reviewing what we discussed, the core issue appears to be {pain}. Today, the creative design process is "
+        "supported by a lot of manual research, spreadsheet work, vendor lookup, and follow-up tracking.\n\n"
+        f"To solve this, I recommend {solution}. This gives us a practical first phase that improves the order-origination "
+        "process without forcing your team to replace the systems and habits that already work.\n\n"
+        f"The reason to do this now is straightforward: {outcome}. Once the first phase is working, we can evaluate the "
+        "next set of automations around purchase orders, QuickBooks, warehouse receiving, claims, reporting, and vendor "
+        "inventory crawling.\n\n"
+        "To get started, I would send over an invoice for the project deposit and schedule a kickoff meeting. From there, "
+        "we would collect the required access, finalize the workflow details, and begin execution.\n\n"
+        f"{EXECUTIVE_SIGNATURE_BLOCK}"
+    )
+
+
+def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None) -> str:
+    return _populate_msa_customer_fields(read_msa_template(msa_template), client)
+
+
+def _populate_msa_customer_fields(msa_text: str, client: Client | None) -> str:
+    if not client:
+        return msa_text
+    customer_name = _escape_msa_value(client.company_name)
+    customer_address = _escape_msa_value(client.address)
+    if customer_name:
+        msa_text = re.sub(
+            r"and\s+\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_",
+            f"and {customer_name}",
+            msa_text,
+            count=1,
+        )
+        msa_text = msa_text.replace("| Customer | Hoyack LLC |", f"| {customer_name} | Hoyack LLC |")
+    if customer_address:
+        msa_text = re.sub(
+            r"with offices located at\s+\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_",
+            f"with offices located at {customer_address}",
+            msa_text,
+            count=1,
+        )
+    return msa_text
+
+
+def _escape_msa_value(value: str | None) -> str:
+    if not value:
+        return ""
+    return re.sub(r"\s+", " ", value.replace("\\", "").strip())
+
+
+def _slug(value: str) -> str:
+    return "-".join(value.lower().replace("/", " ").split())
+
+
+def _rstrip_lines(lines: list[str]) -> list[str]:
+    return [line.rstrip() if isinstance(line, str) else line for line in lines]
+
+
+def _set_document_defaults(doc: Document) -> None:
+    section = doc.sections[0]
+    section.different_first_page_header_footer = True
+    section.top_margin = Inches(0.75)
+    section.bottom_margin = Inches(0.75)
+    section.left_margin = Inches(0.8)
+    section.right_margin = Inches(0.8)
+    style = doc.styles["Normal"]
+    style.font.name = "Aptos"
+    style.font.size = Pt(10.5)
+
+
+def _add_docx_footer(doc: Document) -> None:
+    footer = doc.sections[0].footer
+    paragraph = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    paragraph.add_run("- page ")
+    _add_field(paragraph, "PAGE")
+    paragraph.add_run(" of ")
+    _add_field(paragraph, "NUMPAGES")
+    paragraph.add_run(" -")
+    for run in paragraph.runs:
+        run.font.size = Pt(9)
+        run.font.color.rgb = RGBColor(107, 114, 128)
+
+
+def _add_field(paragraph, field_name: str) -> None:
+    run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instr = OxmlElement("w:instrText")
+    instr.set(qn("xml:space"), "preserve")
+    instr.text = field_name
+    separate = OxmlElement("w:fldChar")
+    separate.set(qn("w:fldCharType"), "separate")
+    text = OxmlElement("w:t")
+    text.text = "1"
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    run._r.extend([begin, instr, separate, text, end])
+
+
+def _add_complex_field(paragraph, instruction: str, placeholder: str) -> None:
+    run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instr = OxmlElement("w:instrText")
+    instr.set(qn("xml:space"), "preserve")
+    instr.text = instruction
+    separate = OxmlElement("w:fldChar")
+    separate.set(qn("w:fldCharType"), "separate")
+    text = OxmlElement("w:t")
+    text.text = placeholder
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    run._r.extend([begin, instr, separate, text, end])
+
+
+def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None) -> None:
+    client_name = client.company_name if client else "Client"
+    client_logo = Path(client.logo_path) if client and client.logo_path else None
+    if client_logo and client_logo.exists():
+        logo = _add_centered_paragraph(doc)
+        logo.add_run().add_picture(str(client_logo), height=Inches(1.0))
+    if LOGO_PATH.exists():
+        logo = _add_centered_paragraph(doc)
+        logo.add_run().add_picture(str(LOGO_PATH), width=Inches(4.9))
+    _add_cover_spacer(doc, 6)
+    title = _add_centered_paragraph(doc, after=4)
+    run = title.add_run(proposal.title)
+    run.bold = True
+    run.font.size = Pt(24)
+    run.font.color.rgb = RGBColor(34, 34, 34)
+    _add_cover_spacer(doc, 3)
+    proposal_for = _add_centered_paragraph(doc, after=1)
+    proposal_for.add_run("Proposal For:").bold = True
+    _add_brand_text(doc, client_name)
+    _add_cover_spacer(doc, 6)
+    prepared = _add_centered_paragraph(doc, after=6)
+    prepared.add_run("Prepared by: Brandon Cross").bold = True
+    company = _add_centered_paragraph(doc, after=0)
+    company.add_run("Hoyack, LLC\n")
+    company.add_run("118 Broadway\n")
+    company.add_run("Suite 221\n")
+    company.add_run("San Antonio, Texas 78205")
+    _add_cover_spacer(doc, 6)
+    website = _add_centered_paragraph(doc, after=6)
+    website.add_run("www.hoyack.com")
+    version = _add_centered_paragraph(doc, after=0)
+    version.add_run(f"Prepared {datetime.now().strftime('%B %-d, %Y')}").bold = True
+    doc.add_page_break()
+
+
+def _add_centered_paragraph(doc: Document, after: int = 0):
+    paragraph = doc.add_paragraph()
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    paragraph.paragraph_format.space_before = Pt(0)
+    paragraph.paragraph_format.space_after = Pt(after)
+    return paragraph
+
+
+def _add_cover_spacer(doc: Document, points: int) -> None:
+    paragraph = _add_centered_paragraph(doc, after=points)
+    run = paragraph.add_run("")
+    run.font.size = Pt(1)
+
+
+def _add_brand_text(doc: Document, text: str) -> None:
+    paragraph = _add_centered_paragraph(doc, after=0)
+    run = paragraph.add_run(text)
+    run.bold = True
+    run.font.size = Pt(18)
+    run.font.color.rgb = BRAND_BLUE
+
+
+def _add_table_of_contents(doc: Document, toc_pages: dict[str, int] | None = None) -> None:
+    _add_section_heading(doc, "Table of Contents")
+    table = doc.add_table(rows=0, cols=2)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = True
+    for item in TOC_ITEMS:
+        row = table.add_row().cells
+        row[0].text = item
+        row[1].text = str(toc_pages.get(item, "")) if toc_pages else ""
+        for paragraph in row[1].paragraphs:
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    spacer = doc.add_paragraph()
+    spacer.paragraph_format.space_after = Pt(12)
+
+
+def _add_version_history(doc: Document, proposal: Proposal) -> None:
+    _add_section_heading(doc, "Document Version History")
+    table = doc.add_table(rows=1, cols=4)
+    table.style = "Table Grid"
+    for cell, value in zip(table.rows[0].cells, ["Date", "Version", "Author", "Description"], strict=True):
+        cell.text = value
+    row = table.add_row().cells
+    row[0].text = datetime.now().strftime("%-m/%-d/%Y")
+    row[1].text = proposal.version
+    row[2].text = "Brandon Cross"
+    row[3].text = "Initial Draft"
+    _format_docx_table(table)
+    doc.add_paragraph()
+
+
+def _add_section_heading(doc: Document, text: str, level: int = 1, page_break_before: bool = False) -> None:
+    if page_break_before:
+        doc.add_page_break()
+    heading = doc.add_heading(text, level=level)
+    for run in heading.runs:
+        run.font.color.rgb = BRAND_BLUE if level == 1 else RGBColor(34, 34, 34)
+
+
+def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None) -> None:
+    _add_section_heading(doc, "Master Services Agreement")
+    seen_msa_heading = False
+    pending_table: list[list[str]] = []
+
+    def flush_table() -> None:
+        nonlocal pending_table
+        if not pending_table:
+            return
+        rows = pending_table
+        pending_table = []
+        if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
+            rows = [rows[0], *rows[2:]]
+        if not rows:
+            return
+        table = doc.add_table(rows=1, cols=len(rows[0]))
+        table.style = "Table Grid"
+        for index, value in enumerate(rows[0]):
+            _set_cell_markdown_text(table.rows[0].cells[index], value)
+        for row_values in rows[1:]:
+            row = table.add_row().cells
+            for index, value in enumerate(row_values[: len(row)]):
+                _set_cell_markdown_text(row[index], value)
+        _format_docx_table(table)
+        _format_msa_table(table)
+
+    msa_path = resolve_msa_path(msa_template)
+    if not msa_path.exists():
+        doc.add_paragraph("MSA template not found.")
+        return
+    for raw_line in _populate_msa_customer_fields(msa_path.read_text(encoding="utf-8"), client).splitlines():
+        line = _clean_markdown(raw_line)
+        if not line or line == "#":
+            flush_table()
+            continue
+        if line.startswith("|") and line.endswith("|"):
+            pending_table.append([cell.strip() for cell in line.strip("|").split("|")])
+            continue
+        flush_table()
+        if line.startswith("# "):
+            heading = _clean_markdown(line[2:])
+            if heading == "Master Services Agreement" and not seen_msa_heading:
+                seen_msa_heading = True
+                continue
+            _add_section_heading(doc, heading, level=1)
+        elif line.startswith("## "):
+            _add_section_heading(doc, _clean_markdown(line[3:]), level=2)
+        elif line.startswith("### "):
+            _add_section_heading(doc, _clean_markdown(line[4:]), level=3)
+        elif line.lstrip().startswith(("- ", "* ")):
+            doc.add_paragraph(_clean_markdown(line.lstrip()[2:]), style="List Bullet")
+        elif line.lstrip()[:2].replace(".", "").isdigit() and "." in line.lstrip()[:4]:
+            doc.add_paragraph(line.lstrip(), style="List Number")
+        else:
+            doc.add_paragraph(line)
+    flush_table()
+
+
+def _format_docx_table(table, header: bool = True) -> None:
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    table.autofit = True
+    for row_index, row in enumerate(table.rows):
+        row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+        row.height = Inches(0.28)
+        for cell in row.cells:
+            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
+            _set_cell_margins(cell, top=90, bottom=90, start=110, end=110)
+            if header and row_index == 0:
+                _shade_cell(cell, "EEF2FF")
+            for paragraph in cell.paragraphs:
+                paragraph.paragraph_format.space_before = Pt(0)
+                paragraph.paragraph_format.space_after = Pt(2)
+                for run in paragraph.runs:
+                    run.font.size = Pt(9)
+                    if header and row_index == 0:
+                        run.bold = True
+                        run.font.color.rgb = RGBColor(31, 41, 55)
+
+    _apply_pricing_column_widths(table)
+
+
+def _apply_pricing_column_widths(table) -> None:
+    if not table.rows or len(table.rows[0].cells) != 5:
+        return
+    headings = [cell.text.strip().lower() for cell in table.rows[0].cells]
+    if headings != ["milestone", "scope", "hours", "estimate", "notes"]:
+        return
+    widths = [1.15, 2.45, 0.58, 0.82, 1.35]
+    for row in table.rows:
+        for cell, width in zip(row.cells, widths, strict=True):
+            cell.width = Inches(width)
+            tc_w = cell._tc.get_or_add_tcPr().first_child_found_in("w:tcW")
+            if tc_w is None:
+                tc_w = OxmlElement("w:tcW")
+                cell._tc.get_or_add_tcPr().append(tc_w)
+            tc_w.set(qn("w:w"), str(int(width * 1440)))
+            tc_w.set(qn("w:type"), "dxa")
+
+
+def _shade_cell(cell, fill: str) -> None:
+    tc_pr = cell._tc.get_or_add_tcPr()
+    shading = tc_pr.find(qn("w:shd"))
+    if shading is None:
+        shading = OxmlElement("w:shd")
+        tc_pr.append(shading)
+    shading.set(qn("w:fill"), fill)
+
+
+def _format_msa_table(table) -> None:
+    if len(table.rows[0].cells) < 2 or table.rows[0].cells[1].text != "Hoyack LLC":
+        return
+    _format_docx_table(table, header=False)
+    for row in table.rows:
+        row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+        row.height = Inches(0.36)
+        for cell in row.cells:
+            _set_cell_margins(cell, top=140, bottom=140, start=120, end=120)
+    for row in table.rows:
+        if not any(cell.text.strip() for cell in row.cells):
+            row.height = Inches(0.72)
+
+
+def _set_cell_markdown_text(cell, value: str) -> None:
+    paragraph = cell.paragraphs[0]
+    paragraph.clear()
+    text = value.strip()
+    while text:
+        match = re.search(r"\*\*(.+?)\*\*", text)
+        if not match:
+            paragraph.add_run(_clean_markdown(text))
+            break
+        if match.start():
+            paragraph.add_run(_clean_markdown(text[: match.start()]))
+        bold_run = paragraph.add_run(_clean_markdown(match.group(1)))
+        bold_run.bold = True
+        text = text[match.end() :]
+
+
+def _set_cell_margins(cell, top: int, bottom: int, start: int, end: int) -> None:
+    tc_pr = cell._tc.get_or_add_tcPr()
+    tc_mar = tc_pr.first_child_found_in("w:tcMar")
+    if tc_mar is None:
+        tc_mar = OxmlElement("w:tcMar")
+        tc_pr.append(tc_mar)
+    for margin_name, value in {"top": top, "bottom": bottom, "start": start, "end": end}.items():
+        node = tc_mar.find(qn(f"w:{margin_name}"))
+        if node is None:
+            node = OxmlElement(f"w:{margin_name}")
+            tc_mar.append(node)
+        node.set(qn("w:w"), str(value))
+        node.set(qn("w:type"), "dxa")
+
+
+def _clean_markdown(value: str) -> str:
+    return (
+        value.replace("**", "")
+        .replace("\\_", "_")
+        .replace("\\#", "#")
+        .replace("\\", "")
+        .strip()
+    )
+
+
+def _answer_text(records: list[QARecord], key: str) -> str | None:
+    record = next((item for item in records if item.question_key == key), None)
+    return record.answer if record else None
+
+
+def _add_answer(doc: Document, records: list[QARecord], key: str) -> None:
+    answer = _answer_text(records, key)
+    if answer:
+        doc.add_paragraph(answer)
+
+
+def _add_multiline_text(doc: Document, text: str) -> None:
+    pending_table: list[list[str]] = []
+    in_signature = False
+
+    def flush_table() -> None:
+        nonlocal pending_table
+        if not pending_table:
+            return
+        rows = pending_table
+        pending_table = []
+        if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
+            rows = [rows[0], *rows[2:]]
+        if not rows:
+            return
+        table = doc.add_table(rows=1, cols=len(rows[0]))
+        table.style = "Table Grid"
+        for index, value in enumerate(rows[0]):
+            table.rows[0].cells[index].text = _clean_markdown(value)
+        for row_values in rows[1:]:
+            row = table.add_row().cells
+            for index, value in enumerate(row_values[: len(row)]):
+                row[index].text = _clean_markdown(value)
+        _format_docx_table(table)
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if in_signature:
+            if stripped:
+                doc.add_paragraph(_clean_markdown(stripped))
+            else:
+                doc.add_paragraph()
+            continue
+        if stripped == "-Brandon Cross":
+            flush_table()
+            doc.add_paragraph(stripped)
+            in_signature = True
+            continue
+        if stripped.startswith("|") and stripped.endswith("|"):
+            pending_table.append([cell.strip() for cell in stripped.strip("|").split("|")])
+            continue
+        flush_table()
+        bullet = re.match(r"^[-*]\s+(.*)$", stripped)
+        numbered = re.match(r"^\d+\.\s+(.*)$", stripped)
+        if bullet:
+            doc.add_paragraph(_clean_markdown(bullet.group(1)), style="List Bullet")
+        elif numbered:
+            doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number")
+        elif stripped:
+            doc.add_paragraph(_clean_markdown(stripped))
+    flush_table()
+
+
+def _add_deterministic_executive_summary(doc: Document, client: Client | None, qa: list[QARecord]) -> None:
+    contact = client.contact_name.split()[0] if client and client.contact_name else "Client"
+    pain = _executive_pain_summary(_answer_text(qa, "what_is_your_pain"))
+    solution = _executive_solution_summary(_answer_text(qa, "how_will_this_solve"))
+    outcome = _executive_outcome_summary(_answer_text(qa, "why_should_you_do_this"))
+    doc.add_paragraph(f"{contact},")
+    doc.add_paragraph("Thank you for the opportunity to provide this proposal.")
+    doc.add_paragraph(
+        f"After reviewing what we discussed, the core issue appears to be {pain}. "
+        f"Today, the creative design process is supported by a lot of manual research, spreadsheet work, vendor lookup, "
+        f"and follow-up tracking."
+    )
+    doc.add_paragraph(
+        f"To solve this, I recommend {solution}. This gives us a practical first phase that improves the order-origination "
+        f"process without forcing your team to replace the systems and habits that already work."
+    )
+    doc.add_paragraph(
+        f"The reason to do this now is straightforward: {outcome}. "
+        "Once the first phase is working, we can evaluate the next set of automations around purchase orders, QuickBooks, "
+        "warehouse receiving, claims, reporting, and vendor inventory crawling."
+    )
+    doc.add_paragraph(
+        "To get started, I would send over an invoice for the project deposit and schedule a kickoff meeting. "
+        "From there, we would collect the required access, finalize the workflow details, and begin execution."
+    )
+    signature = doc.add_paragraph()
+    for line in EXECUTIVE_SIGNATURE_BLOCK.splitlines():
+        signature.add_run(f"{line}\n")
+
+
+def _executive_pain_summary(answer: str | None) -> str:
+    if not answer:
+        return "the operational pain we discussed"
+    if "Pencil Copies" in answer:
+        return (
+            "that the Pencil Copies process depends on manual catalog research, repeated data entry, "
+            "vendor-specific ordering steps, QuickBooks entry, purchase tracking, and follow-up documentation"
+        )
+    return answer.rstrip(".")
+
+
+def _executive_solution_summary(answer: str | None) -> str:
+    if not answer:
+        return "a practical first phase around the current workflow"
+    if "researcher assistant" in answer or "Pencil Copy" in answer:
+        return (
+            "an agentic AI harness that gives designers a researcher assistant, captures structured product information, "
+            "and uses that output to help create the Pencil Copy/BOM from a template"
+        )
+    return answer.rstrip(".")
+
+
+def _executive_outcome_summary(answer: str | None) -> str:
+    if not answer:
+        return "it reduces operational drag while preserving the current workflow"
+    if "Finishing Touches" in answer and "protects the creative design process" in answer:
+        return (
+            "it protects the creative design process while reducing operational drag around research, data entry, "
+            "ordering, and tracking"
+        )
+    return answer.rstrip(".")

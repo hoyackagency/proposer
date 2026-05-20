@@ -1,0 +1,30 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+node_modules/
+dist/
+.env
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.tsbuildinfo
+
+# Sensitive/non-source project materials
+docs/
+assets/
+inputs/
+backend/generated_documents/
+backend/client_assets/
+generated_documents/
+client_assets/
+
+# Local agent/runtime state
+.codex/
+.crewai-data/
+backend/.crewai-data/
+
+backend/proposer.db
+backend/hoyack_proposer_backend.egg-info/

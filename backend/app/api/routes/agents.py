@@ -1,0 +1,162 @@
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
+from sqlmodel import select
+
+from app.api.deps import SessionDep
+from app.models import AgentRun, Proposal, QARecord
+from app.schemas.agent import AgentRunRead
+from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
+from app.services.agent_service import run_cross_examination, run_pain_chain
+from app.services.proposal_writer_service import regenerate_proposal_section, run_proposal_writer, update_latest_proposal_draft
+from app.services.proposal_service import _cross_to_dict, _pain_to_dict
+
+router = APIRouter(prefix="/proposals/{proposal_id}/agents", tags=["agents"])
+
+
+@router.post("/cross-examine")
+def cross_examine(proposal_id: UUID, session: SessionDep) -> dict:
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return _cross_to_dict(run_cross_examination(session, proposal_id))
+
+
+@router.post("/pain-chain")
+def pain_chain(proposal_id: UUID, session: SessionDep) -> dict:
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return _pain_to_dict(run_pain_chain(session, proposal_id))
+
+
+@router.post("/research")
+def research(proposal_id: UUID, session: SessionDep) -> dict:
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return {"status": "deferred", "message": "Deep research is planned for Phase 4."}
+
+
+@router.post("/scope")
+def scope(proposal_id: UUID, session: SessionDep) -> dict:
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return {"status": "deferred", "message": "Scope writer agent is planned after the core proposal draft path."}
+
+
+@router.post("/pricing")
+def pricing(proposal_id: UUID, session: SessionDep) -> dict:
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    return {"status": "deferred", "message": "Use the pricing endpoints for deterministic MVP calculators."}
+
+
+@router.post("/write-proposal", response_model=AgentRunRead)
+def write_proposal(
+    proposal_id: UUID,
+    session: SessionDep,
+    payload: ProposalWriterRequest | None = None,
+) -> AgentRun:
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    try:
+        return run_proposal_writer(session, proposal_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {exc}") from exc
+
+
+@router.post("/write-from-input", response_model=AgentRunRead)
+def write_proposal_from_input(
+    proposal_id: UUID,
+    session: SessionDep,
+    payload: ProposalWriterInputRequest,
+) -> AgentRun:
+    if session.get(Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    _upsert_input_record(session, proposal_id, payload.input_text)
+    writer_payload = ProposalWriterRequest(
+        target_budget=payload.target_budget,
+        adversarial_constraints=payload.adversarial_constraints,
+        allow_research_plan=payload.allow_research_plan,
+        force_llm=payload.force_llm,
+        llm_provider=payload.llm_provider,
+        llm_model=payload.llm_model,
+        reasoning_effort=payload.reasoning_effort,
+        pricing_method=payload.pricing_method,
+        billing_rate_override=payload.billing_rate_override,
+    )
+    try:
+        return run_proposal_writer(session, proposal_id, writer_payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {exc}") from exc
+
+
+@router.get("/runs", response_model=list[AgentRunRead])
+def list_agent_runs(proposal_id: UUID, session: SessionDep) -> list[AgentRun]:
+    return list(session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal_id)).all())
+
+
+@router.get("/runs/latest/proposal-writer", response_model=AgentRunRead)
+def latest_proposal_writer_run(proposal_id: UUID, session: SessionDep) -> AgentRun:
+    run = session.exec(
+        select(AgentRun)
+        .where(AgentRun.proposal_id == proposal_id, AgentRun.agent_name == "proposal_writer")
+        .order_by(AgentRun.created_at.desc())
+    ).first()
+    if run is None:
+        raise HTTPException(status_code=404, detail="Proposal writer run not found")
+    return run
+
+
+@router.patch("/draft", response_model=AgentRunRead)
+def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: ProposalDraftUpdate) -> AgentRun:
+    try:
+        return update_latest_proposal_draft(session, proposal_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/draft/regenerate-section", response_model=AgentRunRead)
+def regenerate_draft_section(
+    proposal_id: UUID,
+    session: SessionDep,
+    payload: ProposalSectionRegenerateRequest,
+) -> AgentRun:
+    try:
+        return regenerate_proposal_section(session, proposal_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Section regeneration failed: {exc}") from exc
+
+
+@router.get("/runs/{agent_run_id}", response_model=AgentRunRead)
+def get_agent_run(proposal_id: UUID, agent_run_id: UUID, session: SessionDep) -> AgentRun:
+    run = session.get(AgentRun, agent_run_id)
+    if run is None or run.proposal_id != proposal_id:
+        raise HTTPException(status_code=404, detail="Agent run not found")
+    return run
+
+
+def _upsert_input_record(session: SessionDep, proposal_id: UUID, input_text: str) -> QARecord:
+    record = session.exec(
+        select(QARecord).where(QARecord.proposal_id == proposal_id, QARecord.question_key == "meeting_notes")
+    ).first()
+    if record is None:
+        record = QARecord(
+            proposal_id=proposal_id,
+            section="discovery",
+            question_key="meeting_notes",
+            question="Meeting notes and requirements",
+            answer=input_text,
+            source="pasted-input",
+        )
+    else:
+        record.answer = input_text
+        record.source = "pasted-input"
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    return record
