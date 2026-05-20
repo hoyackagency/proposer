@@ -64,4 +64,11 @@ def download_document(proposal_id: UUID, document_id: UUID, session: SessionDep)
     document = session.get(GeneratedDocument, document_id)
     if document is None or document.proposal_id != proposal_id:
         raise HTTPException(status_code=404, detail="Document not found")
+    if document.format == "pdf":
+        return FileResponse(
+            document.storage_key,
+            filename=document.filename,
+            media_type="application/pdf",
+            content_disposition_type="inline",
+        )
     return FileResponse(document.storage_key, filename=document.filename)

@@ -38,6 +38,16 @@ TOC_ITEMS = [
     "Executive Summary",
     "Master Services Agreement",
 ]
+PACKABLE_EXPORT_SECTIONS = [
+    "Overview & Objectives",
+    "Issues You Face",
+    "Solutions That Define Success",
+    "Scope Limitations (Phase 1)",
+    "Pricing",
+    "Executive Summary",
+]
+PAGE_UNIT_CAPACITY = 3300
+SECTION_HEADING_UNITS = 240
 
 
 def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
@@ -63,6 +73,9 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     _add_table_of_contents(doc, toc_pages)
     _add_version_history(doc, proposal)
 
+    docx_sections = _docx_export_sections(qa, pricing, draft)
+    compact_headings = _compact_headings_for_sections(docx_sections)
+
     _add_section_heading(doc, "Overview & Objectives", page_break_before=True)
     if draft:
         _add_multiline_text(doc, draft.overview_objectives)
@@ -71,14 +84,14 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
         _add_answer(doc, qa, "what_using_today")
         _add_answer(doc, qa, "why_need_this")
 
-    _add_section_heading(doc, "Issues You Face", page_break_before=True)
+    _add_section_heading(doc, "Issues You Face", page_break_before="Issues You Face" not in compact_headings)
     if draft:
         _add_multiline_text(doc, draft.issues_you_face)
     else:
         _add_answer(doc, qa, "what_is_your_pain")
         _add_answer(doc, qa, "where_are_the_problems")
 
-    _add_section_heading(doc, "Solutions That Define Success", page_break_before=True)
+    _add_section_heading(doc, "Solutions That Define Success", page_break_before="Solutions That Define Success" not in compact_headings)
     if draft:
         _add_multiline_text(doc, draft.solutions_that_define_success)
     else:
@@ -86,7 +99,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
         _add_answer(doc, qa, "how_will_this_solve")
         _add_answer(doc, qa, "alternatives_tradeoffs")
 
-    _add_section_heading(doc, "Scope Limitations (Phase 1)")
+    _add_section_heading(doc, "Scope Limitations (Phase 1)", page_break_before="Scope Limitations (Phase 1)" not in compact_headings)
     doc.add_paragraph("Phase 1 should focus on the smallest useful version of the automation:")
     scope_items = draft.scope_limitations if draft else [
         "Create a wrapper around the current Pencil Copies workflow.",
@@ -99,7 +112,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     for item in scope_items:
         doc.add_paragraph(item, style="List Bullet")
 
-    _add_section_heading(doc, "Pricing", page_break_before=True)
+    _add_section_heading(doc, "Pricing", page_break_before="Pricing" not in compact_headings)
     if draft:
         _add_multiline_text(doc, draft.pricing)
     elif pricing:
@@ -122,7 +135,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     else:
         doc.add_paragraph("Pricing should be finalized after the value model and delivery phase are confirmed.")
 
-    _add_section_heading(doc, "Executive Summary", page_break_before=True)
+    _add_section_heading(doc, "Executive Summary", page_break_before="Executive Summary" not in compact_headings)
     if draft:
         _add_multiline_text(doc, draft.executive_summary)
     else:
@@ -349,6 +362,98 @@ def _anchor_for_heading(value: str) -> str:
     return re.sub(r"\s+", "-", anchor).strip("-")
 
 
+def _docx_export_sections(qa: list[QARecord], pricing: PricingModel | None, draft: ProposalDraft | None) -> list[tuple[str, str]]:
+    if draft:
+        pricing_text = draft.pricing
+    elif pricing:
+        pricing_text = "\n".join(
+            [
+                "| Item | Amount |",
+                "| --- | --- |",
+                f"| Recommended model | {pricing.model_type} |",
+                f"| Total project budget | ${pricing.total_project_budget:,.2f} |",
+                f"| Project deposit | ${pricing.deposit_amount:,.2f} |",
+                f"| Weekly burn | ${pricing.weekly_burn:,.2f} |",
+                f"| Timeline | {pricing.timeline_weeks} weeks |",
+                pricing.pricing_rationale,
+            ]
+        )
+    else:
+        pricing_text = "Pricing should be finalized after the value model and delivery phase are confirmed."
+
+    scope_items = draft.scope_limitations if draft else [
+        "Create a wrapper around the current Pencil Copies workflow.",
+        "Support designer chat-to-spec through a Teams-based assistant.",
+        "Train the assistant on inventory, catalog, and vendor information.",
+        "Generate a Pencil Copy/BOM from a controlled template.",
+        "Integrate with Microsoft 365/SharePoint file structure.",
+        "Leave Chief Architect and broader vendor-ordering automation outside the first phase.",
+    ]
+    scope_text = "Phase 1 should focus on the smallest useful version of the automation:\n" + "\n".join(f"- {item}" for item in scope_items)
+
+    return [
+        (
+            "Overview & Objectives",
+            draft.overview_objectives if draft else "\n".join(filter(None, [_answer_text(qa, "what_need_to_accomplish"), _answer_text(qa, "what_using_today"), _answer_text(qa, "why_need_this")])),
+        ),
+        (
+            "Issues You Face",
+            draft.issues_you_face if draft else "\n".join(filter(None, [_answer_text(qa, "what_is_your_pain"), _answer_text(qa, "where_are_the_problems")])),
+        ),
+        (
+            "Solutions That Define Success",
+            draft.solutions_that_define_success if draft else "\n".join(filter(None, [_answer_text(qa, "what_will_it_take"), _answer_text(qa, "how_will_this_solve"), _answer_text(qa, "alternatives_tradeoffs")])),
+        ),
+        ("Scope Limitations (Phase 1)", scope_text),
+        ("Pricing", pricing_text),
+        ("Executive Summary", draft.executive_summary if draft else ""),
+    ]
+
+
+def _compact_headings_for_markdown(markdown: str) -> set[str]:
+    sections = _extract_markdown_sections(markdown)
+    return _compact_headings_for_sections([(heading, sections.get(heading, "")) for heading in PACKABLE_EXPORT_SECTIONS])
+
+
+def _extract_markdown_sections(markdown: str) -> dict[str, str]:
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in markdown.splitlines():
+        match = re.match(r"^#\s+(.+?)\s*$", line)
+        if match:
+            heading = _clean_markdown(match.group(1))
+            current = heading if heading in PACKABLE_EXPORT_SECTIONS else None
+            if current:
+                sections.setdefault(current, [])
+            continue
+        if current:
+            sections[current].append(line)
+    return {heading: "\n".join(lines).strip() for heading, lines in sections.items()}
+
+
+def _compact_headings_for_sections(sections: list[tuple[str, str]]) -> set[str]:
+    compact: set[str] = set()
+    used_units = 0
+    for index, (heading, body) in enumerate(sections):
+        units = _estimate_print_units(heading, body)
+        if index == 0:
+            used_units = units
+            continue
+        if used_units and used_units + units <= PAGE_UNIT_CAPACITY:
+            compact.add(heading)
+            used_units += units
+        else:
+            used_units = units
+    return compact
+
+
+def _estimate_print_units(heading: str, body: str) -> int:
+    table_rows = sum(1 for line in body.splitlines() if line.strip().startswith("|") and line.strip().endswith("|"))
+    list_rows = sum(1 for line in body.splitlines() if re.match(r"^\s*[-*]\s+", line))
+    paragraph_text = _plain_text_for_layout(body)
+    return SECTION_HEADING_UNITS + len(paragraph_text) + (table_rows * 150) + (list_rows * 70) + (120 if heading == "Pricing" else 0)
+
+
 def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
     reader = PdfReader(str(pdf_path))
     pages = [page.extract_text() or "" for page in reader.pages]
@@ -411,7 +516,8 @@ def _markdown_text_to_print_html(
     toc_pages: dict[str, int] | None = None,
     preview: bool = False,
 ) -> str:
-    body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages)
+    compact_headings = _compact_headings_for_markdown(markdown)
+    body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings)
     preview_css = """
 html {
   background: #eef2f7;
@@ -600,6 +706,11 @@ hr {{
   break-before: page;
   page-break-before: always;
 }}
+.section.compact {{
+  break-before: auto;
+  page-break-before: auto;
+  margin-top: 0.16in;
+}}
 .section h1 {{
   margin-top: 0;
 }}
@@ -648,7 +759,12 @@ hr {{
 """
 
 
-def _parse_markdown(markdown: str, base_dir: Path, toc_pages: dict[str, int] | None = None) -> str:
+def _parse_markdown(
+    markdown: str,
+    base_dir: Path,
+    toc_pages: dict[str, int] | None = None,
+    compact_headings: set[str] | None = None,
+) -> str:
     lines = markdown.splitlines()
     output: list[str] = []
     paragraph: list[str] = []
@@ -775,7 +891,7 @@ def _parse_markdown(markdown: str, base_dir: Path, toc_pages: dict[str, int] | N
             if in_toc and text != "Table of Contents":
                 write_toc()
                 in_toc = False
-            class_name = _section_class(text, in_msa, top_level_heading_index)
+            class_name = _section_class(text, in_msa, top_level_heading_index, compact_headings or set())
             if text == "Master Services Agreement":
                 in_msa = True
                 class_name = "msa"
@@ -827,7 +943,7 @@ def _parse_markdown(markdown: str, base_dir: Path, toc_pages: dict[str, int] | N
     return "\n".join(output)
 
 
-def _section_class(text: str, in_msa: bool, heading_index: int) -> str:
+def _section_class(text: str, in_msa: bool, heading_index: int, compact_headings: set[str]) -> str:
     if in_msa:
         return ""
     if text == "Document Version History":
@@ -835,16 +951,20 @@ def _section_class(text: str, in_msa: bool, heading_index: int) -> str:
     if text == "Table of Contents":
         return "toc"
     if text == "Scope Limitations (Phase 1)":
-        return "section scope"
+        return _section_class_with_compact("section scope", text, compact_headings)
     if text == "Pricing":
-        return "section pricing"
+        return _section_class_with_compact("section pricing", text, compact_headings)
     if text == "Issues You Face":
-        return "section issues"
+        return _section_class_with_compact("section issues", text, compact_headings)
     if text in {"Overview & Objectives", "Solutions That Define Success", "Executive Summary"}:
-        return "section"
+        return _section_class_with_compact("section", text, compact_headings)
     if heading_index == 1:
         return "cover"
     return ""
+
+
+def _section_class_with_compact(class_name: str, heading: str, compact_headings: set[str]) -> str:
+    return f"{class_name} compact" if heading in compact_headings else class_name
 
 
 def _inline_markdown(value: str, base_dir: Path) -> str:

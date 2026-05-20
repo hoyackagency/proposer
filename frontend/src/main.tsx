@@ -598,9 +598,12 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [constraintNotes, setConstraintNotes] = useState("");
   const [msaFilename, setMsaFilename] = useState("");
   const [openGeneratorPanels, setOpenGeneratorPanels] = useState<Record<string, boolean>>({
+    discovery: false,
+    smartform: false,
+    llm: false,
     transcript: false,
-    general: true,
-    constraints: true,
+    general: false,
+    constraints: false,
     constraintNotes: false,
   });
   const [llmPreset, setLlmPreset] = useState("OpenAI GPT-5.5");
@@ -813,115 +816,30 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           <Badge>{proposal.data?.pricing_method ?? "auto"}</Badge>
         </HStack>
       </Panel>
-      <Panel title="Campaign & Pricing Settings">
-        <Stack spacing={3}>
-          <FormControl>
-            <FormLabel>Campaigns</FormLabel>
-            <select
-              className="select"
-              multiple
-              value={workspaceCampaignIds}
-              onChange={(event) => setWorkspaceCampaignIds(Array.from(event.currentTarget.selectedOptions).map((option) => option.value))}
-            >
-              {(campaigns.data ?? []).map((campaign: Campaign) => (
-                <option key={campaign.id} value={campaign.id}>
-                  {campaign.name}
-                </option>
-              ))}
-            </select>
-          </FormControl>
-          <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
-            <FormControl>
-              <FormLabel>Pricing Method</FormLabel>
-              <select className="select" value={pricingMethod} onChange={(event) => setPricingMethod(event.target.value)}>
-                <option value="auto">Auto-select pricing</option>
-                <option value="t_and_m">Time & Materials</option>
-                <option value="fixed_price">Fixed Price</option>
-                <option value="value_pricing">Value Pricing</option>
-                <option value="subscription">Subscription</option>
-                <option value="license">License</option>
-              </select>
-            </FormControl>
-            <FormControl>
-              <FormLabel>Blended Rate Override</FormLabel>
-              <Input type="number" min={0} step={5} value={billingRateOverride} onChange={(event) => setBillingRateOverride(event.target.value)} placeholder="Use client/campaign default" />
-            </FormControl>
-          </Grid>
-          <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
-            Save Pricing Settings
-          </Button>
-        </Stack>
-      </Panel>
-      <Panel title="Contract Selector">
-        <Stack spacing={3}>
-          <FormControl>
-            <FormLabel>MSA Collection</FormLabel>
-            <select
-              className="select"
-              value={msaFilename}
-              onChange={(event) => updateMsaMutation.mutate(event.target.value)}
-              disabled={updateMsaMutation.isPending}
-            >
-              {(msaTemplates.data ?? []).map((template: MSATemplate) => (
-                <option key={template.filename} value={template.filename}>
-                  {template.label}{template.is_default ? " (Default)" : ""}
-                </option>
-              ))}
-            </select>
-          </FormControl>
-          <HStack flexWrap="wrap">
-            <Input
-              type="file"
-              accept=".md,.txt"
-              onChange={(event) => importMsaTemplate(event.currentTarget.files, createMsaMutation.mutate)}
-            />
-            <Button
-              colorScheme="red"
-              variant="outline"
-              isDisabled={!msaFilename || msaFilename === "MSA-2024.md"}
-              isLoading={deleteMsaMutation.isPending}
-              onClick={() => deleteMsaMutation.mutate(msaFilename)}
-            >
-              Remove Selected MSA
-            </Button>
-          </HStack>
-          <Text color="gray.600">
-            The selected MSA is appended after the Executive Summary in Markdown, PDF, and DOCX exports.
-          </Text>
-        </Stack>
-      </Panel>
-      <Panel title="Client Branding">
-        <Stack spacing={3}>
-          <HStack spacing={3} flexWrap="wrap">
-            <Input
-              type="file"
-              accept=".png,.jpg,.jpeg,.webp"
-              onChange={(event) => {
-                const file = event.currentTarget.files?.[0];
-                if (file && proposal.data?.client_id) uploadClientLogoMutation.mutate(file);
-                event.currentTarget.value = "";
-              }}
-            />
-            {proposal.data?.client?.logo_path && <Badge colorScheme="green">Logo uploaded</Badge>}
-          </HStack>
-          <Text color="gray.600">
-            When present, the client logo is placed above the Hoyack logo on the proposal cover page.
-          </Text>
-        </Stack>
-      </Panel>
       <Panel title="Interactive Discovery">
-        <Stack spacing={3}>
-          <Text fontWeight="600">{nextQuestion?.question ?? "Discovery interview complete."}</Text>
-          <Textarea value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Answer the current discovery question" />
-          <Button colorScheme="blue" onClick={() => answerMutation.mutate()} isDisabled={!answer || !nextQuestion} isLoading={answerMutation.isPending}>
-            Save Answer
-          </Button>
-        </Stack>
+        <CollapsibleSection
+          title="Discovery Answer Input"
+          isOpen={openGeneratorPanels.discovery}
+          onToggle={() => toggleGeneratorPanel("discovery")}
+          meta={nextQuestion?.question ? "open question" : "complete"}
+        >
+          <Stack spacing={3}>
+            <Text fontWeight="600">{nextQuestion?.question ?? "Discovery interview complete."}</Text>
+            <Textarea value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Answer the current discovery question" />
+            <Button colorScheme="blue" onClick={() => answerMutation.mutate()} isDisabled={!answer || !nextQuestion} isLoading={answerMutation.isPending}>
+              Save Answer
+            </Button>
+          </Stack>
+        </CollapsibleSection>
       </Panel>
       <Panel title="Proposal Generator">
         <Stack spacing={4}>
-          <Box>
-            <Heading size="xs" mb={2}>Smartform Interrogation</Heading>
+          <CollapsibleSection
+            title="Smartform Interrogation"
+            isOpen={openGeneratorPanels.smartform}
+            onToggle={() => toggleGeneratorPanel("smartform")}
+            meta={`${Number(status.data?.answered_count ?? 0)} / ${Number(status.data?.total_count ?? 0)} answers`}
+          >
             <Text color="gray.600" mb={3}>
               Discovery answers are automatically included as structured input when you generate.
             </Text>
@@ -929,9 +847,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               <Text fontWeight="600">{Number(status.data?.answered_count ?? 0)} / {Number(status.data?.total_count ?? 0)} answers captured</Text>
               <Text color="gray.600">{nextQuestion?.question ?? "Smartform complete."}</Text>
             </Box>
-          </Box>
-          <Box>
-            <Heading size="xs" mb={2}>LLM Selection</Heading>
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="LLM Selection"
+            isOpen={openGeneratorPanels.llm}
+            onToggle={() => toggleGeneratorPanel("llm")}
+            meta={`${llmProvider} / ${llmModel}`}
+          >
             <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
               <FormControl>
                 <FormLabel>Preset</FormLabel>
@@ -993,7 +915,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                 </select>
               </FormControl>
             </Grid>
-          </Box>
+          </CollapsibleSection>
           <CollapsibleSection
             title="Transcript Import"
             isOpen={openGeneratorPanels.transcript}
@@ -1117,7 +1039,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               {previewMode === "markdown" ? (
                 <iframe className="proposal-preview-frame" title="Readable proposal preview" src={api.previewUrl(proposalId, `${visibleRun?.id ?? ""}-${previewRevision}`)} />
               ) : (
-                <PdfPreviewFrame proposalId={proposalId} document={latestDocument?.format === "pdf" ? latestDocument : latestGeneratedDocument(proposal.data?.documents, "pdf")} />
+                <PdfPreviewLink proposalId={proposalId} document={latestDocument?.format === "pdf" ? latestDocument : latestGeneratedDocument(proposal.data?.documents, "pdf")} />
               )}
             </Stack>
           </Panel>
@@ -1171,8 +1093,125 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           <Button colorScheme="blue" variant="outline" onClick={() => action(() => api.pdf(proposalId), "PDF generated")}>Generate PDF</Button>
         </HStack>
       </Panel>
+      <Panel title="Proposal Settings">
+        <Stack spacing={4}>
+          <CollapsibleSection
+            title="Campaign & Pricing"
+            isOpen={openGeneratorPanels.settingsPricing ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsPricing")}
+            meta={`${pricingMethod}${billingRateOverride ? ` @ $${billingRateOverride}/hr` : ""}`}
+          >
+            <Stack spacing={3}>
+              <FormControl>
+                <FormLabel>Campaigns</FormLabel>
+                <select
+                  className="select"
+                  multiple
+                  value={workspaceCampaignIds}
+                  onChange={(event) => setWorkspaceCampaignIds(Array.from(event.currentTarget.selectedOptions).map((option) => option.value))}
+                >
+                  {(campaigns.data ?? []).map((campaign: Campaign) => (
+                    <option key={campaign.id} value={campaign.id}>
+                      {campaign.name}
+                    </option>
+                  ))}
+                </select>
+              </FormControl>
+              <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
+                <FormControl>
+                  <FormLabel>Pricing Method</FormLabel>
+                  <select className="select" value={pricingMethod} onChange={(event) => setPricingMethod(event.target.value)}>
+                    <option value="auto">Auto-select pricing</option>
+                    <option value="t_and_m">Time & Materials</option>
+                    <option value="fixed_price">Fixed Price</option>
+                    <option value="value_pricing">Value Pricing</option>
+                    <option value="subscription">Subscription</option>
+                    <option value="license">License</option>
+                  </select>
+                </FormControl>
+                <FormControl>
+                  <FormLabel>Blended Rate Override</FormLabel>
+                  <Input type="number" min={0} step={5} value={billingRateOverride} onChange={(event) => setBillingRateOverride(event.target.value)} placeholder="Use client/campaign default" />
+                </FormControl>
+              </Grid>
+              <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
+                Save Pricing Settings
+              </Button>
+            </Stack>
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Contract Selector"
+            isOpen={openGeneratorPanels.settingsContract ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsContract")}
+            meta={msaFilename || "MSA-2024.md"}
+          >
+            <Stack spacing={3}>
+              <FormControl>
+                <FormLabel>MSA Collection</FormLabel>
+                <select
+                  className="select"
+                  value={msaFilename}
+                  onChange={(event) => updateMsaMutation.mutate(event.target.value)}
+                  disabled={updateMsaMutation.isPending}
+                >
+                  {(msaTemplates.data ?? []).map((template: MSATemplate) => (
+                    <option key={template.filename} value={template.filename}>
+                      {template.label}{template.is_default ? " (Default)" : ""}
+                    </option>
+                  ))}
+                </select>
+              </FormControl>
+              <HStack flexWrap="wrap">
+                <Input
+                  type="file"
+                  accept=".md,.txt"
+                  onChange={(event) => importMsaTemplate(event.currentTarget.files, createMsaMutation.mutate)}
+                />
+                <Button
+                  colorScheme="red"
+                  variant="outline"
+                  isDisabled={!msaFilename || msaFilename === "MSA-2024.md"}
+                  isLoading={deleteMsaMutation.isPending}
+                  onClick={() => deleteMsaMutation.mutate(msaFilename)}
+                >
+                  Remove Selected MSA
+                </Button>
+              </HStack>
+              <Text color="gray.600">
+                The selected MSA is appended after the Executive Summary in Markdown, PDF, and DOCX exports.
+              </Text>
+            </Stack>
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Client Branding"
+            isOpen={openGeneratorPanels.settingsBranding ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsBranding")}
+            meta={proposal.data?.client?.logo_path ? "logo uploaded" : "no logo"}
+          >
+            <Stack spacing={3}>
+              <HStack spacing={3} flexWrap="wrap">
+                <Input
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.webp"
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0];
+                    if (file && proposal.data?.client_id) uploadClientLogoMutation.mutate(file);
+                    event.currentTarget.value = "";
+                  }}
+                />
+                {proposal.data?.client?.logo_path && <Badge colorScheme="green">Logo uploaded</Badge>}
+              </HStack>
+              <Text color="gray.600">
+                When present, the client logo is placed above the Hoyack logo on the proposal cover page.
+              </Text>
+            </Stack>
+          </CollapsibleSection>
+        </Stack>
+      </Panel>
       <Panel title="Proposal Record">
-        <pre className="json">{JSON.stringify(proposal.data, null, 2)}</pre>
+        <CollapsibleSection title="Raw Proposal JSON" isOpen={openGeneratorPanels.proposalRecord ?? false} onToggle={() => toggleGeneratorPanel("proposalRecord")} meta="debug">
+          <pre className="json">{JSON.stringify(proposal.data, null, 2)}</pre>
+        </CollapsibleSection>
       </Panel>
     </Stack>
   );
@@ -1291,11 +1330,18 @@ function ProposalEditor({
   );
 }
 
-function PdfPreviewFrame({ proposalId, document }: { proposalId: string; document?: GeneratedDocument | null }) {
+function PdfPreviewLink({ proposalId, document }: { proposalId: string; document?: GeneratedDocument | null }) {
   if (!document) {
     return <Text color="gray.600">No PDF preview has been generated yet.</Text>;
   }
-  return <iframe className="proposal-preview-frame pdf-preview-frame" title="PDF proposal preview" src={api.downloadUrl(proposalId, document.id)} />;
+  return (
+    <Box className="pdf-preview-link-box">
+      <Text fontWeight="600">{document.filename}</Text>
+      <Button as="a" href={api.downloadUrl(proposalId, document.id)} target="_blank" rel="noreferrer" colorScheme="blue">
+        Open PDF Preview
+      </Button>
+    </Box>
+  );
 }
 
 type PricingRow = {
