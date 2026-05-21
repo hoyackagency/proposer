@@ -1,7 +1,11 @@
 import json
+import logging
 import math
 import os
 import re
+import time
+import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -40,6 +44,8 @@ DEFAULT_BILLING_RATE = 125
 DEFAULT_WEEKLY_HOURS = 15
 
 DEFAULT_LLM_PROVIDER = "openai"
+GENERATION_LOG_PATH = Path("logs") / "proposal_writer.jsonl"
+LOGGER = logging.getLogger("app.proposal_writer")
 LITELLM_PROVIDER_PREFIX = {
     "openai": "openai",
     "anthropic": "anthropic",
@@ -56,6 +62,7 @@ def run_proposal_writer(
     proposal_id: UUID,
     request: ProposalWriterRequest | None = None,
 ) -> AgentRun:
+    started = time.perf_counter()
     request = request or ProposalWriterRequest()
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -63,52 +70,247 @@ def run_proposal_writer(
     client = session.get(Client, proposal.client_id)
     qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
+    llm_config: dict[str, str | bool] | None = None
+    run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
+    _log_generation_event(
+        "proposal_writer.start",
+        run=run,
+        proposal=proposal,
+        client=client,
+        request=request,
+        qa_count=len(qa_records),
+        latest_pricing_id=str(pricing.id) if pricing else None,
+    )
 
     try:
+        stage_started = time.perf_counter()
         llm_config = _resolve_llm_config(request)
+        _log_generation_event(
+            "proposal_writer.llm_resolved",
+            run=run,
+            proposal=proposal,
+            client=client,
+            request=request,
+            elapsed_ms=_elapsed_ms(stage_started),
+            llm_provider=llm_config["provider"],
+            llm_model=llm_config["model_name"],
+            model_string=llm_config["model_string"],
+            reasoning_effort=llm_config["reasoning_effort"],
+        )
+        stage_started = time.perf_counter()
+        raw_draft = _run_crewai_writer(proposal, client, qa_records, pricing, request, run_id=run.id)
+        _log_generation_event(
+            "proposal_writer.crewai_completed",
+            run=run,
+            proposal=proposal,
+            client=client,
+            request=request,
+            elapsed_ms=_elapsed_ms(stage_started),
+        )
+        stage_started = time.perf_counter()
         draft = _finalize_client_facing_draft(
-            _sanitize_client_facing_draft(_run_crewai_writer(proposal, client, qa_records, pricing, request)),
+            _sanitize_client_facing_draft(raw_draft),
             client,
+        )
+        _log_generation_event(
+            "proposal_writer.draft_finalized",
+            run=run,
+            proposal=proposal,
+            client=client,
+            request=request,
+            elapsed_ms=_elapsed_ms(stage_started),
+            output_chars=len(draft.model_dump_json()),
         )
         status = "completed"
         error_message = None
-        model_used = llm_config["model_string"]
+        model_used = str(llm_config["model_string"])
     except Exception as exc:
+        _log_generation_event(
+            "proposal_writer.error",
+            run=run,
+            proposal=proposal,
+            client=client,
+            request=request,
+            elapsed_ms=_elapsed_ms(started),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            traceback=traceback.format_exc(limit=8),
+        )
         if request.force_llm:
+            run.status = "failed"
+            run.error_message = f"{type(exc).__name__}: {exc}"
+            run.completed_at = datetime.now(timezone.utc)
+            session.add(run)
+            session.commit()
+            session.refresh(run)
             raise
+        stage_started = time.perf_counter()
         draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client)
+        _log_generation_event(
+            "proposal_writer.fallback_completed",
+            run=run,
+            proposal=proposal,
+            client=client,
+            request=request,
+            elapsed_ms=_elapsed_ms(stage_started),
+        )
         status = "fallback"
         error_message = str(exc)
         model_used = "deterministic-fallback"
 
+    stage_started = time.perf_counter()
     cost_model_record = _save_ai_cost_model(session, proposal_id, draft.pricing_model)
+    _log_generation_event(
+        "proposal_writer.cost_model_saved",
+        run=run,
+        proposal=proposal,
+        client=client,
+        request=request,
+        elapsed_ms=_elapsed_ms(stage_started),
+        pricing_model_id=str(cost_model_record.id) if cost_model_record else None,
+    )
 
+    run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status))
+    run.output_json = draft.model_dump_json()
+    run.model_used = model_used
+    run.status = status
+    run.error_message = error_message
+    run.completed_at = datetime.now(timezone.utc)
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    _log_generation_event(
+        "proposal_writer.completed",
+        run=run,
+        proposal=proposal,
+        client=client,
+        request=request,
+        elapsed_ms=_elapsed_ms(started),
+        status=status,
+        model_used=model_used,
+    )
+    return run
+
+
+def _create_running_writer_run(
+    session: Session,
+    proposal: Proposal,
+    client: Client | None,
+    qa_records: list[QARecord],
+    pricing: PricingModel | None,
+    request: ProposalWriterRequest,
+) -> AgentRun:
     run = AgentRun(
-        proposal_id=proposal_id,
+        proposal_id=proposal.id,
         agent_name="proposal_writer",
         input_json=json.dumps(
             {
-                "target_budget": request.target_budget,
-                "adversarial_constraints": request.adversarial_constraints,
-                "allow_research_plan": request.allow_research_plan,
+                "status": "running",
                 "proposal_title": proposal.title,
-                "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
-                "llm_provider": llm_config["provider"] if status == "completed" else request.llm_provider,
-                "llm_model": llm_config["model_name"] if status == "completed" else request.llm_model,
-                "reasoning_effort": llm_config["reasoning_effort"] if status == "completed" else request.reasoning_effort,
+                "client_id": str(client.id) if client else None,
+                "client_company": client.company_name if client else None,
+                "qa_record_count": len(qa_records),
+                "latest_pricing_id": str(pricing.id) if pricing else None,
+                "target_budget": request.target_budget,
+                "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
+                "allow_research_plan": request.allow_research_plan,
+                "force_llm": request.force_llm,
+                "llm_provider": request.llm_provider,
+                "llm_model": request.llm_model,
+                "reasoning_effort": request.reasoning_effort,
                 "pricing_method": request.pricing_method,
                 "billing_rate_override": request.billing_rate_override,
             }
         ),
-        output_json=draft.model_dump_json(),
-        model_used=model_used,
-        status=status,
-        error_message=error_message,
+        output_json="{}",
+        model_used="pending",
+        status="running",
+        completed_at=None,
     )
     session.add(run)
     session.commit()
     session.refresh(run)
     return run
+
+
+def _writer_run_input_payload(
+    request: ProposalWriterRequest,
+    proposal: Proposal,
+    cost_model_record: PricingModel | None,
+    llm_config: dict[str, str | bool] | None,
+    status: str,
+) -> dict:
+    return {
+        "target_budget": request.target_budget,
+        "adversarial_constraints": request.adversarial_constraints,
+        "allow_research_plan": request.allow_research_plan,
+        "proposal_title": proposal.title,
+        "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
+        "llm_provider": llm_config["provider"] if llm_config and status == "completed" else request.llm_provider,
+        "llm_model": llm_config["model_name"] if llm_config and status == "completed" else request.llm_model,
+        "reasoning_effort": llm_config["reasoning_effort"] if llm_config and status == "completed" else request.reasoning_effort,
+        "pricing_method": request.pricing_method,
+        "billing_rate_override": request.billing_rate_override,
+    }
+
+
+def _elapsed_ms(started: float) -> int:
+    return round((time.perf_counter() - started) * 1000)
+
+
+def _log_generation_event(event: str, **payload: object) -> None:
+    record = _json_safe_log_record(event, payload)
+    LOGGER.info("%s %s", event, json.dumps(record, sort_keys=True))
+    try:
+        GENERATION_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with GENERATION_LOG_PATH.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+    except Exception:
+        LOGGER.exception("failed to write proposal generation log")
+
+
+def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:
+    run = payload.pop("run", None)
+    proposal = payload.pop("proposal", None)
+    client = payload.pop("client", None)
+    request = payload.pop("request", None)
+    record: dict[str, object] = {
+        "event": event,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    if isinstance(run, AgentRun):
+        record["agent_run_id"] = str(run.id)
+        record["agent_status"] = run.status
+    if isinstance(proposal, Proposal):
+        record["proposal_id"] = str(proposal.id)
+        record["proposal_title"] = proposal.title
+        record["pricing_method"] = proposal.pricing_method
+        record["campaign_ids_json"] = proposal.campaign_ids_json
+        record["billing_rate_override"] = proposal.billing_rate_override
+    if isinstance(client, Client):
+        record["client_id"] = str(client.id)
+        record["client_company"] = client.company_name
+        record["client_billing_rate"] = client.billing_rate
+    if isinstance(request, ProposalWriterRequest):
+        record["request"] = {
+            "target_budget": request.target_budget,
+            "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
+            "allow_research_plan": request.allow_research_plan,
+            "force_llm": request.force_llm,
+            "llm_provider": request.llm_provider,
+            "llm_model": request.llm_model,
+            "reasoning_effort": request.reasoning_effort,
+            "pricing_method": request.pricing_method,
+            "billing_rate_override": request.billing_rate_override,
+        }
+    for key, value in payload.items():
+        if key == "traceback" and isinstance(value, str):
+            record[key] = value[-6000:]
+        elif isinstance(value, (str, int, float, bool)) or value is None:
+            record[key] = value
+        else:
+            record[key] = str(value)
+    return record
 
 
 def latest_proposal_draft(session: Session, proposal_id: UUID) -> ProposalDraft | None:
@@ -351,13 +553,41 @@ def _run_crewai_writer(
     qa_records: list[QARecord],
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
+    run_id: UUID | None = None,
 ) -> ProposalDraft:
+    started = time.perf_counter()
     llm_config = _resolve_llm_config(request)
+    _log_generation_event(
+        "crewai_writer.configure_provider.start",
+        proposal=proposal,
+        client=client,
+        request=request,
+        agent_run_id=str(run_id) if run_id else None,
+        llm_provider=llm_config["provider"],
+        model_string=llm_config["model_string"],
+    )
     _configure_crewai_provider_env(llm_config["provider"])
+    _log_generation_event(
+        "crewai_writer.configure_provider.completed",
+        proposal=proposal,
+        client=client,
+        request=request,
+        agent_run_id=str(run_id) if run_id else None,
+        elapsed_ms=_elapsed_ms(started),
+    )
     os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
     os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
 
+    stage_started = time.perf_counter()
     from crewai import Agent, Crew, LLM, Process, Task
+    _log_generation_event(
+        "crewai_writer.imported",
+        proposal=proposal,
+        client=client,
+        request=request,
+        agent_run_id=str(run_id) if run_id else None,
+        elapsed_ms=_elapsed_ms(stage_started),
+    )
 
     llm_kwargs = {
         "model": llm_config["model_string"],
@@ -366,8 +596,19 @@ def _run_crewai_writer(
         llm_kwargs["reasoning_effort"] = llm_config["reasoning_effort"]
     else:
         llm_kwargs["temperature"] = 0.2
+    stage_started = time.perf_counter()
     llm = LLM(**llm_kwargs)
     context = _proposal_context(proposal, client, qa_records, pricing, request)
+    _log_generation_event(
+        "crewai_writer.context_built",
+        proposal=proposal,
+        client=client,
+        request=request,
+        agent_run_id=str(run_id) if run_id else None,
+        elapsed_ms=_elapsed_ms(stage_started),
+        context_chars=len(context),
+        qa_count=len(qa_records),
+    )
 
     adversarial_estimator = Agent(
         role="Adversarial Proposal Estimator",
@@ -476,8 +717,36 @@ def _run_crewai_writer(
         process=Process.sequential,
         verbose=False,
     )
+    _log_generation_event(
+        "crewai_writer.kickoff.start",
+        proposal=proposal,
+        client=client,
+        request=request,
+        agent_run_id=str(run_id) if run_id else None,
+        task_count=3,
+        agent_count=3,
+        elapsed_ms=_elapsed_ms(started),
+    )
+    stage_started = time.perf_counter()
     result = crew.kickoff()
+    _log_generation_event(
+        "crewai_writer.kickoff.completed",
+        proposal=proposal,
+        client=client,
+        request=request,
+        agent_run_id=str(run_id) if run_id else None,
+        elapsed_ms=_elapsed_ms(stage_started),
+        total_elapsed_ms=_elapsed_ms(started),
+    )
     raw = getattr(result, "raw", None) or str(result)
+    _log_generation_event(
+        "crewai_writer.parse.start",
+        proposal=proposal,
+        client=client,
+        request=request,
+        agent_run_id=str(run_id) if run_id else None,
+        raw_chars=len(raw),
+    )
     return ProposalDraft.model_validate_json(_extract_json(raw))
 
 
@@ -604,7 +873,7 @@ Writing rules:
 - If a constraint overrides a prior estimate or pricing object, do not tell the client about the override. Use the constraint as the proposal fact.
 - Client-facing sections are the armor. They must be clear, specific, defensible, and fit inside the MSA framework.
 - Do not render internal adversarial debate, superseded estimates, prompt instructions, or implementation notes into the client-facing proposal.
-- For Finishing Touches, do not imply full QuickBooks, PO database, claims automation, vendor-site crawling, or warehouse tracking are included unless the scope and budget explicitly support them.
+- Do not imply full downstream systems, reporting, claims, data migration, crawling, or third-party integration work is included unless the scope and budget explicitly support it.
 - Research tasks are internal planning support unless explicitly requested for the client-facing proposal.
 - Executive Summary requirements:
   - Start with a grateful thank-you to the client contact by name when known.
@@ -657,7 +926,7 @@ def _fallback_draft(
         scope_limitations=[
             f"Keep Phase 1 constrained to work that fits within {budget_text}.",
             "Treat this as planning, workflow design, data review, and a small proof-of-concept unless a larger budget is approved.",
-            "Do not include production QuickBooks automation, vendor ordering, warehouse tracking, or vendor-site crawling in this phase.",
+            "Do not include production integrations, data migration, reporting, or downstream automation unless explicitly approved for this phase.",
         ],
         pricing=(
             "| Milestone | Scope | Hours | Estimate | Notes |\n"
@@ -667,19 +936,19 @@ def _fallback_draft(
             "Additional work should be approved in writing before Hoyack expands beyond the agreed first-phase scope."
         ),
         executive_summary=(
-            "Thank you for the opportunity to provide this proposal. The practical first step is to narrow the work to the "
-            "order-origination problem, validate the workflow, and prove that a researcher-style assistant can help generate "
-            "clean Pencil Copy/BOM data before expanding into downstream systems."
+            "Thank you for the opportunity to provide this proposal. The practical first step is to confirm the target "
+            "workflow, define the first approved delivery increment, and prove value against clear acceptance criteria "
+            "before expanding into additional systems or downstream automation."
         ),
         adversarial_estimate_notes=[
             "The current scope should be challenged against the available pricing, time, and cash-flow constraints.",
             constraints_note or "No external adversarial constraints were provided.",
-            "The proposal must explicitly defer downstream QuickBooks, PO, claims, and crawling work.",
+            "The proposal must explicitly defer downstream systems, reporting, data migration, and unapproved integrations.",
         ],
         research_plan=[
-            "Validate SharePoint folder structure and Microsoft 365 permissions.",
-            "Review sample Pencil Copies, Material Order Forms, and Excel proposal templates.",
-            "Identify the top vendor catalogs and login constraints before promising inventory crawling.",
+            "Validate the source materials, target workflow, system access requirements, and stakeholder review process.",
+            "Review representative examples of the inputs and outputs the first delivery increment must support.",
+            "Identify integration, data quality, security, and acceptance risks before promising downstream automation.",
         ],
         pricing_model=cost_model,
     )

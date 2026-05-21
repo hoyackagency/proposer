@@ -14,6 +14,7 @@ import {
   HStack,
   IconButton,
   Input,
+  Switch,
   Stack,
   Table,
   Tbody,
@@ -45,6 +46,26 @@ const LLM_PRESETS = [
 ];
 
 const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama"];
+const LIST_PAGE_SIZE = 10;
+
+function usePagedItems<T>(items: T[], pageSize = LIST_PAGE_SIZE) {
+  const [page, setPage] = useState(1);
+  const pageCount = Math.max(1, Math.ceil(items.length / pageSize));
+
+  useEffect(() => {
+    setPage((current) => Math.min(current, pageCount));
+  }, [pageCount]);
+
+  const start = (page - 1) * pageSize;
+  return {
+    page,
+    pageCount,
+    setPage,
+    items: items.slice(start, start + pageSize),
+    start,
+    total: items.length,
+  };
+}
 
 function App() {
   return (
@@ -177,6 +198,7 @@ function ClientManager() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const clients = useQuery({ queryKey: ["clients"], queryFn: api.clients });
+  const pagedClients = usePagedItems(clients.data ?? []);
   const [selectedClientId, setSelectedClientId] = useState("");
   const selectedClient = useMemo(
     () => (clients.data ?? []).find((client) => client.id === selectedClientId) ?? null,
@@ -221,16 +243,50 @@ function ClientManager() {
   return (
     <Panel title="Client Details">
       <Stack spacing={3}>
-        <select className="select" value={selectedClientId} onChange={(event) => setSelectedClientId(event.target.value)}>
-          <option value="">Select client to edit</option>
-          {(clients.data ?? []).map((client: Client) => (
-            <option key={client.id} value={client.id}>
-              {client.company_name}
-            </option>
-          ))}
-        </select>
+        {(clients.data ?? []).length ? (
+          <>
+            <Box overflowX="auto">
+              <Table variant="simple" size="sm">
+                <Thead>
+                  <Tr>
+                    <Th>Client</Th>
+                    <Th>Contact</Th>
+                    <Th>Email</Th>
+                    <Th textAlign="right">Rate</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {pagedClients.items.map((client: Client) => (
+                    <Tr
+                      key={client.id}
+                      className="clickable-row"
+                      bg={client.id === selectedClientId ? "blue.50" : undefined}
+                      onClick={() => setSelectedClientId(client.id)}
+                    >
+                      <Td fontWeight="700">{client.company_name}</Td>
+                      <Td>{client.contact_name || "None"}</Td>
+                      <Td>{client.contact_email || "None"}</Td>
+                      <Td textAlign="right">${client.billing_rate}/hr</Td>
+                    </Tr>
+                  ))}
+                </Tbody>
+              </Table>
+            </Box>
+            <PaginationControls
+              page={pagedClients.page}
+              pageCount={pagedClients.pageCount}
+              total={pagedClients.total}
+              start={pagedClients.start}
+              pageSize={LIST_PAGE_SIZE}
+              onPageChange={pagedClients.setPage}
+            />
+          </>
+        ) : (
+          <Text color="gray.500">No clients yet.</Text>
+        )}
         {selectedClient && (
           <>
+            <Divider />
             <Input value={form.company_name} onChange={(event) => setForm((current) => ({ ...current, company_name: event.target.value }))} />
             <Input
               placeholder="Contact name"
@@ -281,6 +337,7 @@ function CampaignManager() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
+  const pagedCampaigns = usePagedItems(campaigns.data ?? []);
   const [name, setName] = useState("");
   const [rate, setRate] = useState("125");
   const [philosophy, setPhilosophy] = useState("");
@@ -304,24 +361,54 @@ function CampaignManager() {
     },
   });
   return (
-    <Panel title="Campaigns">
-      <Stack spacing={3}>
-        <select className="select" value="">
-          <option value="">{(campaigns.data ?? []).length ? "Available campaigns" : "No campaigns yet"}</option>
-          {(campaigns.data ?? []).map((campaign) => (
-            <option key={campaign.id} value={campaign.id}>
-              {campaign.name} - {campaign.default_pricing_method} @ ${campaign.default_billing_rate}/hr
-            </option>
-          ))}
-        </select>
-        <Input placeholder="New campaign name" value={name} onChange={(event) => setName(event.target.value)} />
-        <Input type="number" min={0} step={5} placeholder="Default billing rate" value={rate} onChange={(event) => setRate(event.target.value)} />
-        <Textarea rows={3} placeholder="Campaign philosophy" value={philosophy} onChange={(event) => setPhilosophy(event.target.value)} />
-        <Button colorScheme="blue" onClick={() => createMutation.mutate()} isDisabled={!name} isLoading={createMutation.isPending}>
-          Create Campaign
-        </Button>
-      </Stack>
-    </Panel>
+    <Grid templateColumns={{ base: "1fr", lg: "360px 1fr" }} gap={6}>
+      <Panel title="New Campaign">
+        <Stack spacing={3}>
+          <Input placeholder="New campaign name" value={name} onChange={(event) => setName(event.target.value)} />
+          <Input type="number" min={0} step={5} placeholder="Default billing rate" value={rate} onChange={(event) => setRate(event.target.value)} />
+          <Textarea rows={3} placeholder="Campaign philosophy" value={philosophy} onChange={(event) => setPhilosophy(event.target.value)} />
+          <Button colorScheme="blue" onClick={() => createMutation.mutate()} isDisabled={!name} isLoading={createMutation.isPending}>
+            Create Campaign
+          </Button>
+        </Stack>
+      </Panel>
+      <Panel title="Campaigns">
+        {(campaigns.data ?? []).length ? (
+          <Stack spacing={3}>
+            <Box overflowX="auto">
+              <Table variant="simple" size="sm">
+                <Thead>
+                  <Tr>
+                    <Th>Campaign</Th>
+                    <Th>Pricing</Th>
+                    <Th textAlign="right">Rate</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {pagedCampaigns.items.map((campaign: Campaign) => (
+                    <Tr key={campaign.id}>
+                      <Td fontWeight="700">{campaign.name}</Td>
+                      <Td>{campaign.default_pricing_method}</Td>
+                      <Td textAlign="right">${campaign.default_billing_rate}/hr</Td>
+                    </Tr>
+                  ))}
+                </Tbody>
+              </Table>
+            </Box>
+            <PaginationControls
+              page={pagedCampaigns.page}
+              pageCount={pagedCampaigns.pageCount}
+              total={pagedCampaigns.total}
+              start={pagedCampaigns.start}
+              pageSize={LIST_PAGE_SIZE}
+              onPageChange={pagedCampaigns.setPage}
+            />
+          </Stack>
+        ) : (
+          <Text color="gray.500">No campaigns yet.</Text>
+        )}
+      </Panel>
+    </Grid>
   );
 }
 
@@ -329,6 +416,7 @@ function AgentConfigManager() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const configs = useQuery({ queryKey: ["agent-configs"], queryFn: api.agentConfigs });
+  const pagedConfigs = usePagedItems(configs.data ?? []);
   const [selectedConfigId, setSelectedConfigId] = useState("");
   const selectedConfig = useMemo(
     () => (configs.data ?? []).find((config) => config.id === selectedConfigId) ?? null,
@@ -392,14 +480,47 @@ function AgentConfigManager() {
     <Grid templateColumns={{ base: "1fr", lg: "360px 1fr" }} gap={6}>
       <Panel title="Agent Configs">
         <Stack spacing={3}>
-          <select className="select" value={selectedConfigId} onChange={(event) => setSelectedConfigId(event.target.value)}>
-            <option value="">Select config</option>
-            {(configs.data ?? []).map((config: AgentConfig) => (
-              <option key={config.id} value={config.id}>
-                {config.name} - {config.agent_key}{config.is_active ? " (Active)" : ""}
-              </option>
-            ))}
-          </select>
+          {(configs.data ?? []).length ? (
+            <>
+              <Box overflowX="auto">
+                <Table variant="simple" size="sm">
+                  <Thead>
+                    <Tr>
+                      <Th>Config</Th>
+                      <Th>Status</Th>
+                    </Tr>
+                  </Thead>
+                  <Tbody>
+                    {pagedConfigs.items.map((config: AgentConfig) => (
+                      <Tr
+                        key={config.id}
+                        className="clickable-row"
+                        bg={config.id === selectedConfigId ? "blue.50" : undefined}
+                        onClick={() => setSelectedConfigId(config.id)}
+                      >
+                        <Td>
+                          <Text fontWeight="700">{config.name}</Text>
+                          <Text color="gray.600" fontSize="sm">{config.agent_key}</Text>
+                        </Td>
+                        <Td><Badge colorScheme={config.is_active ? "green" : "gray"}>{config.is_active ? "Active" : "Off"}</Badge></Td>
+                      </Tr>
+                    ))}
+                  </Tbody>
+                </Table>
+              </Box>
+              <PaginationControls
+                page={pagedConfigs.page}
+                pageCount={pagedConfigs.pageCount}
+                total={pagedConfigs.total}
+                start={pagedConfigs.start}
+                pageSize={LIST_PAGE_SIZE}
+                onPageChange={pagedConfigs.setPage}
+              />
+            </>
+          ) : (
+            <Text color="gray.500">No agent configs yet.</Text>
+          )}
+          <Divider />
           <Input placeholder="New config name" value={newName} onChange={(event) => setNewName(event.target.value)} />
           <Button colorScheme="blue" onClick={() => createMutation.mutate()} isDisabled={!newName} isLoading={createMutation.isPending}>
             Create Config
@@ -517,6 +638,7 @@ function ProposalList() {
   const proposals = useQuery({ queryKey: ["proposals"], queryFn: api.proposals });
   const clients = useQuery({ queryKey: ["clients"], queryFn: api.clients });
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
+  const pagedProposals = usePagedItems(proposals.data ?? []);
   const clientNames = useMemo(
     () => new Map((clients.data ?? []).map((client: Client) => [client.id, client.company_name])),
     [clients.data],
@@ -545,46 +667,95 @@ function ProposalList() {
   return (
     <Panel title="Proposals">
       {(proposals.data ?? []).length ? (
-        <Table variant="simple" size="sm">
-          <Thead>
-            <Tr>
-              <Th>Proposal</Th>
-              <Th>Client</Th>
-              <Th>Campaign</Th>
-              <Th>Status</Th>
-              <Th textAlign="right">Delete</Th>
-            </Tr>
-          </Thead>
-          <Tbody>
-            {(proposals.data ?? []).map((proposal: Proposal) => (
-              <Tr key={proposal.id} className="clickable-row" onClick={() => navigate(`/proposals/${proposal.id}`)}>
-                <Td fontWeight="700">{proposal.title}</Td>
-                <Td>{clientNames.get(proposal.client_id) ?? "Unknown client"}</Td>
-                <Td>{proposalCampaignNames(proposal)}</Td>
-                <Td><Badge>{proposal.status}</Badge></Td>
-                <Td textAlign="right" onClick={(event) => event.stopPropagation()}>
-                  <IconButton
-                    aria-label={`Delete ${proposal.title}`}
-                    icon={<Trash2 size={16} />}
-                    colorScheme="red"
-                    variant="ghost"
-                    size="sm"
-                    isLoading={deleteMutation.isPending && deleteMutation.variables === proposal.id}
-                    onClick={() => {
-                      if (window.confirm(`Delete proposal draft "${proposal.title}"? This will also remove generated exports for this proposal.`)) {
-                        deleteMutation.mutate(proposal.id);
-                      }
-                    }}
-                  />
-                </Td>
-              </Tr>
-            ))}
-          </Tbody>
-        </Table>
+        <Stack spacing={3}>
+          <Box overflowX="auto">
+            <Table variant="simple" size="sm">
+              <Thead>
+                <Tr>
+                  <Th>Proposal</Th>
+                  <Th>Client</Th>
+                  <Th>Campaign</Th>
+                  <Th>Status</Th>
+                  <Th textAlign="right">Delete</Th>
+                </Tr>
+              </Thead>
+              <Tbody>
+                {pagedProposals.items.map((proposal: Proposal) => (
+                  <Tr key={proposal.id} className="clickable-row" onClick={() => navigate(`/proposals/${proposal.id}`)}>
+                    <Td fontWeight="700">{proposal.title}</Td>
+                    <Td>{clientNames.get(proposal.client_id) ?? "Unknown client"}</Td>
+                    <Td>{proposalCampaignNames(proposal)}</Td>
+                    <Td><Badge>{proposal.status}</Badge></Td>
+                    <Td textAlign="right" onClick={(event) => event.stopPropagation()}>
+                      <IconButton
+                        aria-label={`Delete ${proposal.title}`}
+                        icon={<Trash2 size={16} />}
+                        colorScheme="red"
+                        variant="ghost"
+                        size="sm"
+                        isLoading={deleteMutation.isPending && deleteMutation.variables === proposal.id}
+                        onClick={() => {
+                          if (window.confirm(`Delete proposal draft "${proposal.title}"? This will also remove generated exports for this proposal.`)) {
+                            deleteMutation.mutate(proposal.id);
+                          }
+                        }}
+                      />
+                    </Td>
+                  </Tr>
+                ))}
+              </Tbody>
+            </Table>
+          </Box>
+          <PaginationControls
+            page={pagedProposals.page}
+            pageCount={pagedProposals.pageCount}
+            total={pagedProposals.total}
+            start={pagedProposals.start}
+            pageSize={LIST_PAGE_SIZE}
+            onPageChange={pagedProposals.setPage}
+          />
+        </Stack>
       ) : (
         <Text color="gray.500">No proposals yet.</Text>
       )}
     </Panel>
+  );
+}
+
+function PaginationControls({
+  page,
+  pageCount,
+  total,
+  start,
+  pageSize,
+  onPageChange,
+}: {
+  page: number;
+  pageCount: number;
+  total: number;
+  start: number;
+  pageSize: number;
+  onPageChange: (page: number) => void;
+}) {
+  if (total <= pageSize) return null;
+  const end = Math.min(start + pageSize, total);
+  return (
+    <HStack justify="space-between" align="center">
+      <Text color="gray.600" fontSize="sm">
+        Showing {start + 1}-{end} of {total}
+      </Text>
+      <HStack>
+        <Button size="sm" variant="outline" onClick={() => onPageChange(Math.max(1, page - 1))} isDisabled={page <= 1}>
+          Previous
+        </Button>
+        <Text color="gray.600" fontSize="sm">
+          Page {page} of {pageCount}
+        </Text>
+        <Button size="sm" variant="outline" onClick={() => onPageChange(Math.min(pageCount, page + 1))} isDisabled={page >= pageCount}>
+          Next
+        </Button>
+      </HStack>
+    </HStack>
   );
 }
 
@@ -613,6 +784,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [workspaceCampaignIds, setWorkspaceCampaignIds] = useState<string[]>([]);
   const [pricingMethod, setPricingMethod] = useState("auto");
   const [billingRateOverride, setBillingRateOverride] = useState("");
+  const [upworkSafe, setUpworkSafe] = useState(false);
   const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
   const [latestDocument, setLatestDocument] = useState<GeneratedDocument | null>(null);
   const [previewMode, setPreviewMode] = useState<"markdown" | "pdf">("markdown");
@@ -643,6 +815,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setWorkspaceCampaignIds(parseJsonArray(proposal.data.campaign_ids_json));
     setPricingMethod(proposal.data.pricing_method ?? "auto");
     setBillingRateOverride(proposal.data.billing_rate_override ? String(proposal.data.billing_rate_override) : "");
+    setUpworkSafe(Boolean(proposal.data.upwork_safe));
   }, [proposal.data, proposalId]);
 
   useEffect(() => {
@@ -693,6 +866,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         campaign_ids_json: JSON.stringify(workspaceCampaignIds),
         pricing_method: pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+        upwork_safe: upworkSafe,
       });
       return api.writeFromInput(proposalId, {
         input_text: combinedInput,
@@ -760,6 +934,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         campaign_ids_json: JSON.stringify(workspaceCampaignIds),
         pricing_method: pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+        upwork_safe: upworkSafe,
       }),
     onSuccess: () => {
       refresh();
@@ -1073,6 +1248,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   campaign_ids_json: JSON.stringify(workspaceCampaignIds),
                   pricing_method: pricingMethod,
                   billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+                  upwork_safe: upworkSafe,
                 })
               }
               onSaved={(run) => {
@@ -1136,6 +1312,27 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               </Grid>
               <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
                 Save Pricing Settings
+              </Button>
+            </Stack>
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Upwork Safe"
+            isOpen={openGeneratorPanels.settingsUpwork ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsUpwork")}
+            meta={upworkSafe ? "enabled" : "off"}
+          >
+            <Stack spacing={3}>
+              <HStack justify="space-between" align="center">
+                <Box>
+                  <Text fontWeight="600">Upwork Safe</Text>
+                  <Text color="gray.600">
+                    Masks mailing addresses, emails, phone numbers, website links, and scheduling links in generated exports and previews.
+                  </Text>
+                </Box>
+                <Switch isChecked={upworkSafe} onChange={(event) => setUpworkSafe(event.target.checked)} />
+              </HStack>
+              <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
+                Save Upwork Safe Setting
               </Button>
             </Stack>
           </CollapsibleSection>

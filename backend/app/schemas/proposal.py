@@ -14,6 +14,7 @@ class ProposalCreate(BaseModel):
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
     billing_rate_override: float | None = None
+    upwork_safe: bool = False
 
 
 class ProposalUpdate(BaseModel):
@@ -27,6 +28,7 @@ class ProposalUpdate(BaseModel):
     campaign_ids_json: str | None = None
     pricing_method: str | None = None
     billing_rate_override: float | None = None
+    upwork_safe: bool | None = None
 
 
 class ProposalRead(BaseModel):
@@ -45,6 +47,7 @@ class ProposalRead(BaseModel):
     campaign_ids_json: str
     pricing_method: str
     billing_rate_override: float | None
+    upwork_safe: bool
     created_at: datetime
     updated_at: datetime
 

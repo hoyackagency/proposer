@@ -73,12 +73,12 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     _add_table_of_contents(doc, toc_pages)
     _add_version_history(doc, proposal)
 
-    docx_sections = _docx_export_sections(qa, pricing, draft)
+    docx_sections = _docx_export_sections(proposal, qa, pricing, draft)
     compact_headings = _compact_headings_for_sections(docx_sections)
 
     _add_section_heading(doc, "Overview & Objectives", page_break_before=True)
     if draft:
-        _add_multiline_text(doc, draft.overview_objectives)
+        _add_multiline_text(doc, _upwork_safe_text(draft.overview_objectives, proposal, client))
     else:
         _add_answer(doc, qa, "what_need_to_accomplish")
         _add_answer(doc, qa, "what_using_today")
@@ -86,35 +86,28 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
 
     _add_section_heading(doc, "Issues You Face", page_break_before="Issues You Face" not in compact_headings)
     if draft:
-        _add_multiline_text(doc, draft.issues_you_face)
+        _add_multiline_text(doc, _upwork_safe_text(draft.issues_you_face, proposal, client))
     else:
         _add_answer(doc, qa, "what_is_your_pain")
         _add_answer(doc, qa, "where_are_the_problems")
 
     _add_section_heading(doc, "Solutions That Define Success", page_break_before="Solutions That Define Success" not in compact_headings)
     if draft:
-        _add_multiline_text(doc, draft.solutions_that_define_success)
+        _add_multiline_text(doc, _upwork_safe_text(draft.solutions_that_define_success, proposal, client))
     else:
         _add_answer(doc, qa, "what_will_it_take")
         _add_answer(doc, qa, "how_will_this_solve")
         _add_answer(doc, qa, "alternatives_tradeoffs")
 
     _add_section_heading(doc, "Scope Limitations (Phase 1)", page_break_before="Scope Limitations (Phase 1)" not in compact_headings)
-    doc.add_paragraph("Phase 1 should focus on the smallest useful version of the automation:")
-    scope_items = draft.scope_limitations if draft else [
-        "Create a wrapper around the current Pencil Copies workflow.",
-        "Support designer chat-to-spec through a Teams-based assistant.",
-        "Train the assistant on inventory, catalog, and vendor information.",
-        "Generate a Pencil Copy/BOM from a controlled template.",
-        "Integrate with Microsoft 365/SharePoint file structure.",
-        "Leave Chief Architect and broader vendor-ordering automation outside the first phase.",
-    ]
+    doc.add_paragraph(_default_scope_intro(proposal))
+    scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
     for item in scope_items:
         doc.add_paragraph(item, style="List Bullet")
 
     _add_section_heading(doc, "Pricing", page_break_before="Pricing" not in compact_headings)
     if draft:
-        _add_multiline_text(doc, draft.pricing)
+        _add_multiline_text(doc, _upwork_safe_text(draft.pricing, proposal, client))
     elif pricing:
         table = doc.add_table(rows=1, cols=2)
         table.style = "Table Grid"
@@ -137,12 +130,12 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
 
     _add_section_heading(doc, "Executive Summary", page_break_before="Executive Summary" not in compact_headings)
     if draft:
-        _add_multiline_text(doc, draft.executive_summary)
+        _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client))
     else:
         _add_deterministic_executive_summary(doc, client, qa)
 
     doc.add_page_break()
-    _append_msa(doc, proposal.msa_template, client)
+    _append_msa(doc, proposal.msa_template, client, proposal)
     doc.save(path)
 
     record = GeneratedDocument(
@@ -265,10 +258,10 @@ def _render_markdown(
         "",
         '<p class="cover-prepared"><strong>Prepared by: Brandon Cross</strong></p>',
         '<p class="cover-contact">Hoyack, LLC</p>',
-        '<p class="cover-contact">118 Broadway</p>',
-        '<p class="cover-contact">Suite 221</p>',
-        '<p class="cover-contact">San Antonio, Texas 78205</p>',
-        '<p class="cover-url"><a href="http://www.hoyack.com/">www.hoyack.com</a></p>',
+        f'<p class="cover-contact">{_upwork_safe_value("118 Broadway", proposal)}</p>',
+        f'<p class="cover-contact">{_upwork_safe_value("Suite 221", proposal)}</p>',
+        f'<p class="cover-contact">{_upwork_safe_value("San Antonio, Texas 78205", proposal)}</p>',
+        _cover_url_line(proposal),
         "",
         f"Prepared {datetime.now().strftime('%B %-d, %Y')}",
         "",
@@ -305,17 +298,10 @@ def _render_markdown(
         "",
         "# Scope Limitations (Phase 1)",
         "",
-        "Phase 1 should focus on the smallest useful version of the automation:",
+        _default_scope_intro(proposal),
         "",
     ])
-    scope_items = draft.scope_limitations if draft else [
-        "Create a wrapper around the current Pencil Copies workflow.",
-        "Support designer chat-to-spec through a Teams-based assistant.",
-        "Train the assistant on inventory, catalog, and vendor information.",
-        "Generate a Pencil Copy/BOM from a controlled template.",
-        "Integrate with Microsoft 365/SharePoint file structure.",
-        "Leave Chief Architect and broader vendor-ordering automation outside the first phase.",
-    ]
+    scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
     lines.extend([f"- {item}" for item in scope_items])
     lines.extend(["", "# Pricing", ""])
     if draft:
@@ -339,13 +325,14 @@ def _render_markdown(
 
     lines.extend(["", "# Executive Summary", ""])
     if draft:
-        lines.append(draft.executive_summary)
+        lines.append(_upwork_safe_text(draft.executive_summary, proposal, client))
     else:
-        lines.append(_deterministic_executive_summary_markdown(client, qa))
+        lines.append(_upwork_safe_text(_deterministic_executive_summary_markdown(client, qa), proposal, client))
 
     lines.extend(["", "---", ""])
-    lines.append(_msa_markdown(proposal.msa_template, client))
-    return "\n".join(_rstrip_lines(lines)).strip() + "\n"
+    lines.append(_msa_markdown(proposal.msa_template, client, proposal))
+    rendered = "\n".join(_rstrip_lines(lines)).strip() + "\n"
+    return _upwork_safe_text(rendered, proposal, client)
 
 
 def _latest_document(session: Session, proposal_id: UUID, document_format: str) -> GeneratedDocument | None:
@@ -362,7 +349,7 @@ def _anchor_for_heading(value: str) -> str:
     return re.sub(r"\s+", "-", anchor).strip("-")
 
 
-def _docx_export_sections(qa: list[QARecord], pricing: PricingModel | None, draft: ProposalDraft | None) -> list[tuple[str, str]]:
+def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing: PricingModel | None, draft: ProposalDraft | None) -> list[tuple[str, str]]:
     if draft:
         pricing_text = draft.pricing
     elif pricing:
@@ -381,15 +368,8 @@ def _docx_export_sections(qa: list[QARecord], pricing: PricingModel | None, draf
     else:
         pricing_text = "Pricing should be finalized after the value model and delivery phase are confirmed."
 
-    scope_items = draft.scope_limitations if draft else [
-        "Create a wrapper around the current Pencil Copies workflow.",
-        "Support designer chat-to-spec through a Teams-based assistant.",
-        "Train the assistant on inventory, catalog, and vendor information.",
-        "Generate a Pencil Copy/BOM from a controlled template.",
-        "Integrate with Microsoft 365/SharePoint file structure.",
-        "Leave Chief Architect and broader vendor-ordering automation outside the first phase.",
-    ]
-    scope_text = "Phase 1 should focus on the smallest useful version of the automation:\n" + "\n".join(f"- {item}" for item in scope_items)
+    scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
+    scope_text = _default_scope_intro(proposal) + "\n" + "\n".join(f"- {item}" for item in scope_items)
 
     return [
         (
@@ -722,10 +702,12 @@ hr {{
   margin-bottom: 0.062in;
 }}
 .section.scope {{
-  break-before: auto;
-  page-break-before: auto;
   font-size: 9.8pt;
   line-height: 1.15;
+}}
+.section.scope.compact {{
+  break-before: auto;
+  page-break-before: auto;
 }}
 .section.scope h1 {{
   font-size: 18pt;
@@ -1030,6 +1012,10 @@ def _validate_generated_pdf_layout(pdf_path: Path) -> None:
     solutions_page = _first_content_page_containing(page_text, "Solutions That Define Success")
     if issues_page is not None and solutions_page is not None and solutions_page > issues_page + 1:
         raise RuntimeError("PDF layout validation failed: Issues You Face spilled beyond one printed page.")
+    scope_page = _first_content_page_containing(page_text, "Scope Limitations (Phase 1)")
+    pricing_page = _first_content_page_containing(page_text, "Pricing")
+    if scope_page is not None and pricing_page is not None and pricing_page > scope_page + 1:
+        raise RuntimeError("PDF layout validation failed: Scope Limitations spilled beyond one printed page.")
 
 
 def _first_content_page_containing(pages: list[str], marker: str) -> int | None:
@@ -1064,6 +1050,23 @@ def _render_html_to_pdf(html_path: Path, pdf_path: Path) -> None:
     )
 
 
+def _default_scope_intro(proposal: Proposal | None) -> str:
+    project = proposal.title if proposal and proposal.title else "this engagement"
+    return f"Phase 1 should focus on the smallest useful version of {project}:"
+
+
+def _default_scope_items(proposal: Proposal | None) -> list[str]:
+    project = proposal.title if proposal and proposal.title else "the proposed work"
+    return [
+        f"Confirm the business objective, target users, inputs, outputs, and approval criteria for {project}.",
+        "Document the current workflow, data sources, handoffs, and constraints before implementation begins.",
+        "Deliver only the first approved implementation increment unless a broader scope is explicitly authorized.",
+        "Keep integrations limited to systems, credentials, and data sources confirmed during kickoff.",
+        "Defer downstream automation, reporting, data migration, and third-party integrations that are not specifically approved for this phase.",
+        "Use written change approval before adding new workflows, systems, users, or deliverables.",
+    ]
+
+
 def _markdown_section_text(primary: str | None, fallback_parts: list[str | None]) -> str:
     if primary:
         return primary.strip()
@@ -1078,21 +1081,21 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
     return (
         f"{contact},\n\n"
         "Thank you for the opportunity to provide this proposal.\n\n"
-        f"After reviewing what we discussed, the core issue appears to be {pain}. Today, the creative design process is "
-        "supported by a lot of manual research, spreadsheet work, vendor lookup, and follow-up tracking.\n\n"
-        f"To solve this, I recommend {solution}. This gives us a practical first phase that improves the order-origination "
-        "process without forcing your team to replace the systems and habits that already work.\n\n"
-        f"The reason to do this now is straightforward: {outcome}. Once the first phase is working, we can evaluate the "
-        "next set of automations around purchase orders, QuickBooks, warehouse receiving, claims, reporting, and vendor "
-        "inventory crawling.\n\n"
-        "To get started, I would send over an invoice for the project deposit and schedule a kickoff meeting. From there, "
-        "we would collect the required access, finalize the workflow details, and begin execution.\n\n"
+        f"Based on the information available in this workspace, the core issue appears to be {pain}. "
+        "The first step should be a controlled phase that confirms the workflow, defines the deliverables, and avoids "
+        "adding scope that has not been validated with your team.\n\n"
+        f"To solve this, I recommend {solution}. This gives us a practical first phase with clear boundaries, a reviewable "
+        "delivery path, and room to expand only after the initial work is approved.\n\n"
+        f"The reason to do this now is straightforward: {outcome}. Once the first phase is accepted, we can evaluate "
+        "additional automation, integration, reporting, or product work as separate approved scope.\n\n"
+        "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
+        "After that, Hoyack can begin execution against the approved first-phase scope.\n\n"
         f"{EXECUTIVE_SIGNATURE_BLOCK}"
     )
 
 
-def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None) -> str:
-    return _populate_msa_customer_fields(read_msa_template(msa_template), client)
+def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None) -> str:
+    return _upwork_safe_text(_populate_msa_customer_fields(read_msa_template(msa_template), client), proposal, client)
 
 
 def _populate_msa_customer_fields(msa_text: str, client: Client | None) -> str:
@@ -1122,6 +1125,54 @@ def _escape_msa_value(value: str | None) -> str:
     if not value:
         return ""
     return re.sub(r"\s+", " ", value.replace("\\", "").strip())
+
+
+UPWORK_PLACEHOLDER = "##########"
+
+
+def _cover_url_line(proposal: Proposal) -> str:
+    if proposal.upwork_safe:
+        return f'<p class="cover-url">{UPWORK_PLACEHOLDER}</p>'
+    return '<p class="cover-url"><a href="http://www.hoyack.com/">www.hoyack.com</a></p>'
+
+
+def _upwork_safe_value(value: str, proposal: Proposal | None) -> str:
+    return UPWORK_PLACEHOLDER if proposal and proposal.upwork_safe else value
+
+
+def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | None = None) -> str:
+    if not proposal or not proposal.upwork_safe:
+        return value
+    sanitized = value
+    address_values = [
+        "118 Broadway, #221, San Antonio TX 78205",
+        "118 Broadway, Suite 221, San Antonio, Texas 78205",
+        "118 Broadway, Suite 221 San Antonio, Texas 78205",
+        "118 Broadway",
+        "Suite 221",
+        "San Antonio, Texas 78205",
+        "San Antonio TX 78205",
+        client.address if client else None,
+    ]
+    for address in address_values:
+        if address:
+            sanitized = sanitized.replace(address, UPWORK_PLACEHOLDER)
+            sanitized = sanitized.replace(_escape_msa_value(address), UPWORK_PLACEHOLDER)
+    sanitized = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", UPWORK_PLACEHOLDER, sanitized)
+    sanitized = re.sub(r"(?i)https?://calendly\.com/[^\s)<>]+", UPWORK_PLACEHOLDER, sanitized)
+    sanitized = re.sub(r"(?i)\b(?:https?://|www\.)[^\s)<>]+", UPWORK_PLACEHOLDER, sanitized)
+    sanitized = re.sub(
+        r"(?x)(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}(?:\s*-\s*(?:Cell|Office|Mobile|Phone))?",
+        UPWORK_PLACEHOLDER,
+        sanitized,
+    )
+    sanitized = re.sub(
+        r"with offices located at\s+[^()|\n]+",
+        f"with offices located at {UPWORK_PLACEHOLDER} ",
+        sanitized,
+        flags=re.IGNORECASE,
+    )
+    return sanitized
 
 
 def _slug(value: str) -> str:
@@ -1214,12 +1265,12 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None) ->
     prepared.add_run("Prepared by: Brandon Cross").bold = True
     company = _add_centered_paragraph(doc, after=0)
     company.add_run("Hoyack, LLC\n")
-    company.add_run("118 Broadway\n")
-    company.add_run("Suite 221\n")
-    company.add_run("San Antonio, Texas 78205")
+    company.add_run(f"{_upwork_safe_value('118 Broadway', proposal)}\n")
+    company.add_run(f"{_upwork_safe_value('Suite 221', proposal)}\n")
+    company.add_run(_upwork_safe_value("San Antonio, Texas 78205", proposal))
     _add_cover_spacer(doc, 6)
     website = _add_centered_paragraph(doc, after=6)
-    website.add_run("www.hoyack.com")
+    website.add_run(_upwork_safe_value("www.hoyack.com", proposal))
     version = _add_centered_paragraph(doc, after=0)
     version.add_run(f"Prepared {datetime.now().strftime('%B %-d, %Y')}").bold = True
     doc.add_page_break()
@@ -1285,7 +1336,7 @@ def _add_section_heading(doc: Document, text: str, level: int = 1, page_break_be
         run.font.color.rgb = BRAND_BLUE if level == 1 else RGBColor(34, 34, 34)
 
 
-def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None) -> None:
+def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None) -> None:
     _add_section_heading(doc, "Master Services Agreement")
     seen_msa_heading = False
     pending_table: list[list[str]] = []
@@ -1315,7 +1366,8 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
     if not msa_path.exists():
         doc.add_paragraph("MSA template not found.")
         return
-    for raw_line in _populate_msa_customer_fields(msa_path.read_text(encoding="utf-8"), client).splitlines():
+    msa_text = _upwork_safe_text(_populate_msa_customer_fields(msa_path.read_text(encoding="utf-8"), client), proposal, client)
+    for raw_line in msa_text.splitlines():
         line = _clean_markdown(raw_line)
         if not line or line == "#":
             flush_table()
@@ -1519,22 +1571,22 @@ def _add_deterministic_executive_summary(doc: Document, client: Client | None, q
     doc.add_paragraph(f"{contact},")
     doc.add_paragraph("Thank you for the opportunity to provide this proposal.")
     doc.add_paragraph(
-        f"After reviewing what we discussed, the core issue appears to be {pain}. "
-        f"Today, the creative design process is supported by a lot of manual research, spreadsheet work, vendor lookup, "
-        f"and follow-up tracking."
+        f"Based on the information available in this workspace, the core issue appears to be {pain}. "
+        "The first step should be a controlled phase that confirms the workflow, defines the deliverables, and avoids "
+        "adding scope that has not been validated with your team."
     )
     doc.add_paragraph(
-        f"To solve this, I recommend {solution}. This gives us a practical first phase that improves the order-origination "
-        f"process without forcing your team to replace the systems and habits that already work."
+        f"To solve this, I recommend {solution}. This gives us a practical first phase with clear boundaries, a reviewable "
+        "delivery path, and room to expand only after the initial work is approved."
     )
     doc.add_paragraph(
         f"The reason to do this now is straightforward: {outcome}. "
-        "Once the first phase is working, we can evaluate the next set of automations around purchase orders, QuickBooks, "
-        "warehouse receiving, claims, reporting, and vendor inventory crawling."
+        "Once the first phase is accepted, we can evaluate additional automation, integration, reporting, or product work "
+        "as separate approved scope."
     )
     doc.add_paragraph(
-        "To get started, I would send over an invoice for the project deposit and schedule a kickoff meeting. "
-        "From there, we would collect the required access, finalize the workflow details, and begin execution."
+        "To get started, we should confirm the kickoff date, required access, source materials, and acceptance criteria. "
+        "After that, Hoyack can begin execution against the approved first-phase scope."
     )
     signature = doc.add_paragraph()
     for line in EXECUTIVE_SIGNATURE_BLOCK.splitlines():
@@ -1543,7 +1595,7 @@ def _add_deterministic_executive_summary(doc: Document, client: Client | None, q
 
 def _executive_pain_summary(answer: str | None) -> str:
     if not answer:
-        return "the operational pain we discussed"
+        return "the business problem that still needs to be fully documented"
     if "Pencil Copies" in answer:
         return (
             "that the Pencil Copies process depends on manual catalog research, repeated data entry, "
@@ -1554,7 +1606,7 @@ def _executive_pain_summary(answer: str | None) -> str:
 
 def _executive_solution_summary(answer: str | None) -> str:
     if not answer:
-        return "a practical first phase around the current workflow"
+        return "a practical first phase around the confirmed requirements and workflow"
     if "researcher assistant" in answer or "Pencil Copy" in answer:
         return (
             "an agentic AI harness that gives designers a researcher assistant, captures structured product information, "
@@ -1565,7 +1617,7 @@ def _executive_solution_summary(answer: str | None) -> str:
 
 def _executive_outcome_summary(answer: str | None) -> str:
     if not answer:
-        return "it reduces operational drag while preserving the current workflow"
+        return "it gives the project a clear start, measurable acceptance criteria, and controlled scope"
     if "Finishing Touches" in answer and "protects the creative design process" in answer:
         return (
             "it protects the creative design process while reducing operational drag around research, data entry, "

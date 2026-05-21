@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
@@ -12,6 +13,7 @@ from app.services.proposal_writer_service import regenerate_proposal_section, ru
 from app.services.proposal_service import _cross_to_dict, _pain_to_dict
 
 router = APIRouter(prefix="/proposals/{proposal_id}/agents", tags=["agents"])
+LOGGER = logging.getLogger("app.agents")
 
 
 @router.post("/cross-examine")
@@ -73,7 +75,18 @@ def write_proposal_from_input(
 ) -> AgentRun:
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    LOGGER.info(
+        "write_from_input.received proposal_id=%s input_chars=%s constraint_chars=%s provider=%s model=%s pricing_method=%s force_llm=%s",
+        proposal_id,
+        len(payload.input_text or ""),
+        len(payload.adversarial_constraints or ""),
+        payload.llm_provider,
+        payload.llm_model,
+        payload.pricing_method,
+        payload.force_llm,
+    )
     _upsert_input_record(session, proposal_id, payload.input_text)
+    LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
     writer_payload = ProposalWriterRequest(
         target_budget=payload.target_budget,
         adversarial_constraints=payload.adversarial_constraints,
@@ -86,10 +99,14 @@ def write_proposal_from_input(
         billing_rate_override=payload.billing_rate_override,
     )
     try:
-        return run_proposal_writer(session, proposal_id, writer_payload)
+        run = run_proposal_writer(session, proposal_id, writer_payload)
+        LOGGER.info("write_from_input.completed proposal_id=%s agent_run_id=%s status=%s", proposal_id, run.id, run.status)
+        return run
     except ValueError as exc:
+        LOGGER.warning("write_from_input.value_error proposal_id=%s error=%s", proposal_id, exc)
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
+        LOGGER.exception("write_from_input.failed proposal_id=%s", proposal_id)
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {exc}") from exc
 
 

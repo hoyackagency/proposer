@@ -1,5 +1,5 @@
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api/v1";
-const REQUEST_TIMEOUT_MS = 180_000;
+const REQUEST_TIMEOUT_MS = 600_000;
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const controller = new AbortController();
@@ -20,7 +20,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     return response.json() as Promise<T>;
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("Request timed out. The model provider did not return within 3 minutes.");
+      throw new Error("Request timed out. The model provider did not return within 10 minutes.");
     }
     throw error;
   } finally {
@@ -44,7 +44,7 @@ async function uploadRequest<T>(path: string, body: FormData): Promise<T> {
     return response.json() as Promise<T>;
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("Request timed out. The server did not return within 3 minutes.");
+      throw new Error("Request timed out. The server did not return within 10 minutes.");
     }
     throw error;
   } finally {
@@ -81,6 +81,7 @@ export type Proposal = {
   campaign_ids_json: string;
   pricing_method: string;
   billing_rate_override?: number | null;
+  upwork_safe: boolean;
 };
 
 export type ProposalDetail = Proposal & {
@@ -179,7 +180,7 @@ export const api = {
   createProposal: (body: { client_id: string; title: string; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),
   proposal: (id: string) => request<ProposalDetail>(`/proposals/${id}`),
-  updateProposal: (id: string, body: Partial<Pick<Proposal, "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override">>) =>
+  updateProposal: (id: string, body: Partial<Pick<Proposal, "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe">>) =>
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteProposal: (id: string) => request<Record<string, unknown>>(`/proposals/${id}`, { method: "DELETE" }),
   msaTemplates: () => request<MSATemplate[]>("/msa-templates"),

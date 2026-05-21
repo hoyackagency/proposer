@@ -33,6 +33,8 @@ def _run_lightweight_migrations() -> None:
             connection.execute(text("ALTER TABLE proposal ADD COLUMN pricing_method VARCHAR DEFAULT 'auto' NOT NULL"))
         if "billing_rate_override" not in columns:
             connection.execute(text("ALTER TABLE proposal ADD COLUMN billing_rate_override FLOAT"))
+        if "upwork_safe" not in columns:
+            connection.execute(text("ALTER TABLE proposal ADD COLUMN upwork_safe BOOLEAN DEFAULT 0 NOT NULL"))
         client_columns = {column["name"] for column in inspect(connection).get_columns("client")}
         if "logo_path" not in client_columns:
             connection.execute(text("ALTER TABLE client ADD COLUMN logo_path VARCHAR"))
