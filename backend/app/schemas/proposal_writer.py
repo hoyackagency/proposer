@@ -41,10 +41,13 @@ class ProposalWriterRequest(BaseModel):
     llm_provider: str | None = Field(default=None, description="LLM provider to use for CrewAI generation.")
     llm_model: str | None = Field(default=None, description="Provider model name to use for CrewAI generation.")
     reasoning_effort: str | None = Field(default=None, description="Reasoning effort for providers/models that support it.")
+    thinking_mode: str | None = Field(default=None, description="Provider thinking mode such as off, adaptive, or manual.")
+    thinking_budget_tokens: int | None = Field(default=None, ge=1024, description="Manual Anthropic thinking token budget.")
+    research_mode: str | None = Field(default=None, description="Internal research depth mode such as off, plan, or deep.")
     pricing_method: str | None = Field(default=None, description="Pricing method such as auto, t_and_m, fixed_price, value_pricing, subscription, or license.")
     billing_rate_override: float | None = Field(default=None, description="Optional blended billing rate override for this proposal generation.")
 
-    @field_validator("llm_provider", "llm_model", "reasoning_effort", "pricing_method")
+    @field_validator("llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "research_mode", "pricing_method")
     @classmethod
     def normalize_blank_strings(cls, value: str | None) -> str | None:
         if value is None:

@@ -52,7 +52,23 @@ def get_llm_api_key(provider: str) -> str | None:
     """Load a provider key from either conventional or existing repo env names."""
     provider_key = provider.lower().strip()
     key_names = LLM_PROVIDER_ENV_KEYS.get(provider_key, [])
-    for env_path in [REPO_ROOT / ".env", REPO_ROOT / "backend" / ".env"]:
+    for key_name in key_names:
+        value = os.environ.get(key_name)
+        if value:
+            return value
+    env_paths = [
+        Path.cwd() / ".env",
+        Path(__file__).resolve().parents[2] / ".env",
+        REPO_ROOT / ".env",
+        REPO_ROOT / "backend" / ".env",
+        Path("/app/.env"),
+    ]
+    seen_paths: set[Path] = set()
+    for env_path in env_paths:
+        env_path = env_path.resolve()
+        if env_path in seen_paths:
+            continue
+        seen_paths.add(env_path)
         if not env_path.exists():
             continue
         values = dotenv_values(env_path)

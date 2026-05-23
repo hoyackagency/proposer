@@ -1,0 +1,14 @@
+.env
+.crewai-data/
+.pytest_cache/
+__pycache__/
+*.pyc
+*.db
+*.sqlite
+*.sqlite3
+*.log
+*.jsonl
+generated_documents/
+client_assets/
+logs/
+hoyack_proposer_backend.egg-info/

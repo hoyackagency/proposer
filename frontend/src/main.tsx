@@ -29,7 +29,7 @@ import {
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import { AgentConfig, AgentRun, api, Campaign, Client, GeneratedDocument, MSATemplate, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, GeneratedDocument, MSATemplate, Proposal } from "./api/client";
 import "./styles.css";
 
 const queryClient = new QueryClient();
@@ -38,7 +38,9 @@ const LLM_PRESETS = [
   { label: "OpenAI GPT-5.5", provider: "openai", model: "gpt-5.5" },
   { label: "OpenAI GPT-5.4", provider: "openai", model: "gpt-5.4" },
   { label: "OpenAI GPT-5.4 Mini", provider: "openai", model: "gpt-5.4-mini" },
-  { label: "Anthropic Claude Sonnet", provider: "anthropic", model: "claude-sonnet-4-6" },
+  { label: "Anthropic Claude Opus 4.7", provider: "anthropic", model: "claude-opus-4-7" },
+  { label: "Anthropic Claude Opus 4.6", provider: "anthropic", model: "claude-opus-4-6" },
+  { label: "Anthropic Claude Sonnet 4.6", provider: "anthropic", model: "claude-sonnet-4-6" },
   { label: "DeepSeek V4 Pro", provider: "deepseek", model: "deepseek-v4-pro" },
   { label: "Grok 4.3", provider: "grok", model: "grok-4.3" },
   { label: "Perplexity Sonar", provider: "perplexity", model: "sonar" },
@@ -47,6 +49,13 @@ const LLM_PRESETS = [
 
 const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama"];
 const LIST_PAGE_SIZE = 10;
+const CHART_COLORS = ["#3152d9", "#14b8a6", "#f59e0b", "#ef4444", "#64748b", "#8b5cf6"];
+
+function defaultThinkingMode(provider: string, model: string) {
+  if (provider !== "anthropic") return "off";
+  if (model === "claude-opus-4-7") return "adaptive";
+  return "manual";
+}
 
 function usePagedItems<T>(items: T[], pageSize = LIST_PAGE_SIZE) {
   const [page, setPage] = useState(1);
@@ -90,13 +99,15 @@ function AppShell() {
         <Badge colorScheme="green">FastAPI vertical slice</Badge>
       </HStack>
       <HStack className="top-nav" spacing={2} mb={6} flexWrap="wrap">
+        <NavLink to="/dashboard" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Dashboard</NavLink>
         <NavLink to="/proposals" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Proposals</NavLink>
         <NavLink to="/clients" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Clients</NavLink>
         <NavLink to="/campaigns" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Campaigns</NavLink>
         <NavLink to="/agents" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Agents</NavLink>
       </HStack>
       <Routes>
-        <Route path="/" element={<Navigate to="/proposals" replace />} />
+        <Route path="/" element={<Navigate to="/dashboard" replace />} />
+        <Route path="/dashboard" element={<DashboardView />} />
         <Route path="/proposals" element={<ProposalsView />} />
         <Route path="/proposals/:proposalId" element={<ProposalRoute />} />
         <Route path="/clients" element={<ClientsView />} />
@@ -106,6 +117,176 @@ function AppShell() {
       </Routes>
     </Container>
   );
+}
+
+function DashboardView() {
+  const navigate = useNavigate();
+  const dashboard = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard });
+  const data = dashboard.data;
+  const totals = data?.totals;
+  return (
+    <Stack spacing={5}>
+      <Grid templateColumns={{ base: "1fr", md: "repeat(4, 1fr)" }} gap={4}>
+        <MetricCard label="Pipeline Value" value={formatCurrency(totals?.pipeline_value ?? 0)} />
+        <MetricCard label="Proposals" value={String(totals?.proposal_count ?? 0)} subValue={`${totals?.priced_proposal_count ?? 0} priced`} />
+        <MetricCard label="Clients" value={String(totals?.client_count ?? 0)} />
+        <MetricCard label="Average Priced Value" value={formatCurrency(totals?.average_priced_value ?? 0)} />
+      </Grid>
+      <Grid templateColumns={{ base: "1fr", xl: "1.1fr 0.9fr" }} gap={5}>
+        <Panel title="Pipeline">
+          {dashboard.isLoading ? (
+            <Text color="gray.600">Loading dashboard...</Text>
+          ) : data?.pipeline.length ? (
+            <Grid templateColumns={{ base: "1fr", md: "300px 1fr" }} gap={5} alignItems="center">
+              <DonutChart buckets={data.pipeline} totalValue={totals?.pipeline_value ?? 0} centerLabel="Pipeline" centerValue={formatCurrency(totals?.pipeline_value ?? 0)} />
+              <Stack spacing={3}>
+                {data.pipeline.map((bucket, index) => (
+                  <DashboardLegendRow key={bucket.label} bucket={bucket} color={CHART_COLORS[index % CHART_COLORS.length]} total={totals?.pipeline_value ?? 0} />
+                ))}
+              </Stack>
+            </Grid>
+          ) : (
+            <Text color="gray.500">No proposal pipeline yet.</Text>
+          )}
+        </Panel>
+        <Panel title="Proposal Activity">
+          <Grid templateColumns="1fr 1fr" gap={3}>
+            <MetricCard label="Generated Docs" value={String(totals?.generated_document_count ?? 0)} compact />
+            <MetricCard label="Generated Proposals" value={String(totals?.generated_proposal_count ?? 0)} compact />
+          </Grid>
+          <Box mt={4}>
+            <Text fontWeight="700" mb={2}>Pricing Mix</Text>
+            <Stack spacing={2}>
+              {(data?.pricing_methods ?? []).map((bucket, index) => (
+                <DashboardBar key={bucket.label} bucket={bucket} color={CHART_COLORS[index % CHART_COLORS.length]} total={totals?.pipeline_value ?? 0} />
+              ))}
+            </Stack>
+          </Box>
+        </Panel>
+      </Grid>
+      <Grid templateColumns={{ base: "1fr", xl: "0.9fr 1.1fr" }} gap={5}>
+        <Panel title="Top Clients">
+          {(data?.top_clients ?? []).length ? (
+            <Stack spacing={2}>
+              {(data?.top_clients ?? []).map((client, index) => (
+                <DashboardBar
+                  key={client.client_id}
+                  bucket={{ label: client.client, value: client.value, count: client.count }}
+                  color={CHART_COLORS[index % CHART_COLORS.length]}
+                  total={totals?.pipeline_value ?? 0}
+                />
+              ))}
+            </Stack>
+          ) : (
+            <Text color="gray.500">Client value will appear after proposals are priced.</Text>
+          )}
+        </Panel>
+        <Panel title="Recent Proposals">
+          {(data?.recent_proposals ?? []).length ? (
+            <Box overflowX="auto">
+              <Table size="sm">
+                <Thead>
+                  <Tr>
+                    <Th>Proposal</Th>
+                    <Th>Client</Th>
+                    <Th>Status</Th>
+                    <Th isNumeric>Value</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {(data?.recent_proposals ?? []).map((proposal) => (
+                    <Tr key={proposal.id} className="clickable-row" onClick={() => navigate(`/proposals/${proposal.id}`)}>
+                      <Td fontWeight="700">{proposal.title}</Td>
+                      <Td>{proposal.client}</Td>
+                      <Td><Badge>{proposal.status}</Badge></Td>
+                      <Td isNumeric>{formatCurrency(proposal.value)}</Td>
+                    </Tr>
+                  ))}
+                </Tbody>
+              </Table>
+            </Box>
+          ) : (
+            <Text color="gray.500">No recent proposals.</Text>
+          )}
+        </Panel>
+      </Grid>
+    </Stack>
+  );
+}
+
+function MetricCard({ label, value, subValue, compact = false }: { label: string; value: string; subValue?: string; compact?: boolean }) {
+  return (
+    <Box className={`metric-card ${compact ? "compact" : ""}`}>
+      <Text className="metric-label">{label}</Text>
+      <Text className="metric-value">{value}</Text>
+      {subValue && <Text className="metric-subvalue">{subValue}</Text>}
+    </Box>
+  );
+}
+
+function DonutChart({ buckets, totalValue, centerLabel, centerValue }: { buckets: DashboardBucket[]; totalValue: number; centerLabel: string; centerValue: string }) {
+  const chartTotal = totalValue > 0 ? totalValue : buckets.reduce((sum, bucket) => sum + bucket.count, 0);
+  let cursor = 0;
+  const segments = buckets.map((bucket, index) => {
+    const amount = totalValue > 0 ? bucket.value : bucket.count;
+    const start = cursor;
+    const end = cursor + (chartTotal ? (amount / chartTotal) * 100 : 0);
+    cursor = end;
+    return `${CHART_COLORS[index % CHART_COLORS.length]} ${start}% ${end}%`;
+  });
+  return (
+    <Box className="donut-wrap">
+      <Box className="donut-chart" style={{ background: `conic-gradient(${segments.join(", ") || "#e2e8f0 0% 100%"})` }}>
+        <Box className="donut-hole">
+          <Text className="donut-label">{centerLabel}</Text>
+          <Text className="donut-value">{centerValue}</Text>
+        </Box>
+      </Box>
+    </Box>
+  );
+}
+
+function DashboardLegendRow({ bucket, color, total }: { bucket: DashboardBucket; color: string; total: number }) {
+  const percent = total > 0 ? Math.round((bucket.value / total) * 100) : 0;
+  return (
+    <HStack justify="space-between" className="dashboard-legend-row">
+      <HStack>
+        <Box className="legend-swatch" style={{ background: color }} />
+        <Box>
+          <Text fontWeight="700">{titleize(bucket.label)}</Text>
+          <Text color="gray.600" fontSize="sm">{bucket.count} proposal{bucket.count === 1 ? "" : "s"}</Text>
+        </Box>
+      </HStack>
+      <Box textAlign="right">
+        <Text fontWeight="700">{formatCurrency(bucket.value)}</Text>
+        <Text color="gray.600" fontSize="sm">{percent}%</Text>
+      </Box>
+    </HStack>
+  );
+}
+
+function DashboardBar({ bucket, color, total }: { bucket: DashboardBucket; color: string; total: number }) {
+  const percent = total > 0 ? Math.max(4, Math.round((bucket.value / total) * 100)) : 0;
+  return (
+    <Box>
+      <HStack justify="space-between" mb={1}>
+        <Text fontWeight="700">{titleize(bucket.label)}</Text>
+        <Text color="gray.700">{formatCurrency(bucket.value)}</Text>
+      </HStack>
+      <Box className="dashboard-bar-track">
+        <Box className="dashboard-bar-fill" style={{ width: `${percent}%`, background: color }} />
+      </Box>
+      <Text color="gray.600" fontSize="sm">{bucket.count} proposal{bucket.count === 1 ? "" : "s"}</Text>
+    </Box>
+  );
+}
+
+function formatCurrency(value: number) {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(value || 0);
+}
+
+function titleize(value: string) {
+  return value.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function ClientsView() {
@@ -781,6 +962,9 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [llmProvider, setLlmProvider] = useState("openai");
   const [llmModel, setLlmModel] = useState("gpt-5.5");
   const [reasoningEffort, setReasoningEffort] = useState("medium");
+  const [thinkingMode, setThinkingMode] = useState("off");
+  const [thinkingBudgetTokens, setThinkingBudgetTokens] = useState("2048");
+  const [researchMode, setResearchMode] = useState("plan");
   const [workspaceCampaignIds, setWorkspaceCampaignIds] = useState<string[]>([]);
   const [pricingMethod, setPricingMethod] = useState("auto");
   const [billingRateOverride, setBillingRateOverride] = useState("");
@@ -872,10 +1056,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         input_text: combinedInput,
         adversarial_constraints: combinedConstraints,
         force_llm: true,
-        allow_research_plan: true,
+        allow_research_plan: researchMode !== "off",
         llm_provider: llmProvider,
         llm_model: llmModel,
         reasoning_effort: reasoningEffort,
+        thinking_mode: thinkingMode,
+        thinking_budget_tokens: thinkingMode === "manual" ? Number(thinkingBudgetTokens) : null,
+        research_mode: researchMode,
         pricing_method: pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
       });
@@ -1027,7 +1214,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             title="LLM Selection"
             isOpen={openGeneratorPanels.llm}
             onToggle={() => toggleGeneratorPanel("llm")}
-            meta={`${llmProvider} / ${llmModel}`}
+            meta={`${llmProvider} / ${llmModel} / ${thinkingMode} / ${researchMode}`}
           >
             <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
               <FormControl>
@@ -1041,6 +1228,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                     if (preset) {
                       setLlmProvider(preset.provider);
                       setLlmModel(preset.model);
+                      setThinkingMode(defaultThinkingMode(preset.provider, preset.model));
                     }
                   }}
                 >
@@ -1058,8 +1246,10 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   className="select"
                   value={llmProvider}
                   onChange={(event) => {
-                    setLlmProvider(event.target.value);
+                    const provider = event.target.value;
+                    setLlmProvider(provider);
                     setLlmPreset("Custom");
+                    setThinkingMode(defaultThinkingMode(provider, llmModel));
                   }}
                 >
                   {LLM_PROVIDERS.map((provider) => (
@@ -1074,8 +1264,10 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                 <Input
                   value={llmModel}
                   onChange={(event) => {
-                    setLlmModel(event.target.value);
+                    const model = event.target.value;
+                    setLlmModel(model);
                     setLlmPreset("Custom");
+                    setThinkingMode(defaultThinkingMode(llmProvider, model));
                   }}
                   placeholder="gpt-5.5"
                 />
@@ -1087,6 +1279,33 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   <option value="medium">medium</option>
                   <option value="high">high</option>
                   <option value="xhigh">xhigh</option>
+                </select>
+              </FormControl>
+              <FormControl>
+                <FormLabel>Thinking Mode</FormLabel>
+                <select className="select" value={thinkingMode} onChange={(event) => setThinkingMode(event.target.value)}>
+                  <option value="off">off</option>
+                  <option value="adaptive">adaptive</option>
+                  <option value="manual">manual budget</option>
+                </select>
+              </FormControl>
+              <FormControl>
+                <FormLabel>Thinking Budget Tokens</FormLabel>
+                <Input
+                  type="number"
+                  min={1024}
+                  step={1024}
+                  value={thinkingBudgetTokens}
+                  onChange={(event) => setThinkingBudgetTokens(event.target.value)}
+                  isDisabled={thinkingMode !== "manual"}
+                />
+              </FormControl>
+              <FormControl>
+                <FormLabel>Research Mode</FormLabel>
+                <select className="select" value={researchMode} onChange={(event) => setResearchMode(event.target.value)}>
+                  <option value="off">off</option>
+                  <option value="plan">internal plan</option>
+                  <option value="deep">deep internal plan</option>
                 </select>
               </FormControl>
             </Grid>

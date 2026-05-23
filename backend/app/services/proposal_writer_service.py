@@ -70,7 +70,7 @@ def run_proposal_writer(
     client = session.get(Client, proposal.client_id)
     qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
-    llm_config: dict[str, str | bool] | None = None
+    llm_config: dict[str, object] | None = None
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
     _log_generation_event(
         "proposal_writer.start",
@@ -96,6 +96,7 @@ def run_proposal_writer(
             llm_model=llm_config["model_name"],
             model_string=llm_config["model_string"],
             reasoning_effort=llm_config["reasoning_effort"],
+            thinking=llm_config["thinking"],
         )
         stage_started = time.perf_counter()
         raw_draft = _run_crewai_writer(proposal, client, qa_records, pricing, request, run_id=run.id)
@@ -111,6 +112,7 @@ def run_proposal_writer(
         draft = _finalize_client_facing_draft(
             _sanitize_client_facing_draft(raw_draft),
             client,
+            request,
         )
         _log_generation_event(
             "proposal_writer.draft_finalized",
@@ -145,7 +147,7 @@ def run_proposal_writer(
             session.refresh(run)
             raise
         stage_started = time.perf_counter()
-        draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client)
+        draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request)
         _log_generation_event(
             "proposal_writer.fallback_completed",
             run=run,
@@ -218,6 +220,9 @@ def _create_running_writer_run(
                 "llm_provider": request.llm_provider,
                 "llm_model": request.llm_model,
                 "reasoning_effort": request.reasoning_effort,
+                "thinking_mode": request.thinking_mode,
+                "thinking_budget_tokens": request.thinking_budget_tokens,
+                "research_mode": request.research_mode,
                 "pricing_method": request.pricing_method,
                 "billing_rate_override": request.billing_rate_override,
             }
@@ -237,7 +242,7 @@ def _writer_run_input_payload(
     request: ProposalWriterRequest,
     proposal: Proposal,
     cost_model_record: PricingModel | None,
-    llm_config: dict[str, str | bool] | None,
+    llm_config: dict[str, object] | None,
     status: str,
 ) -> dict:
     return {
@@ -249,6 +254,9 @@ def _writer_run_input_payload(
         "llm_provider": llm_config["provider"] if llm_config and status == "completed" else request.llm_provider,
         "llm_model": llm_config["model_name"] if llm_config and status == "completed" else request.llm_model,
         "reasoning_effort": llm_config["reasoning_effort"] if llm_config and status == "completed" else request.reasoning_effort,
+        "thinking_mode": request.thinking_mode,
+        "thinking_budget_tokens": request.thinking_budget_tokens,
+        "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
     }
@@ -300,6 +308,9 @@ def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:
             "llm_provider": request.llm_provider,
             "llm_model": request.llm_model,
             "reasoning_effort": request.reasoning_effort,
+            "thinking_mode": request.thinking_mode,
+            "thinking_budget_tokens": request.thinking_budget_tokens,
+            "research_mode": request.research_mode,
             "pricing_method": request.pricing_method,
             "billing_rate_override": request.billing_rate_override,
         }
@@ -318,9 +329,7 @@ def latest_proposal_draft(session: Session, proposal_id: UUID) -> ProposalDraft 
     if run is None:
         return None
     try:
-        proposal = session.get(Proposal, proposal_id)
-        client = session.get(Client, proposal.client_id) if proposal else None
-        return _finalize_client_facing_draft(ProposalDraft.model_validate_json(run.output_json), client)
+        return ProposalDraft.model_validate_json(run.output_json)
     except ValidationError:
         return None
 
@@ -446,7 +455,7 @@ def _regenerate_pricing_section(
     data = current.model_dump()
     if normalized:
         data["pricing_model"] = normalized.model_dump()
-        data["pricing"] = _render_pricing_model_markdown(normalized)
+        data["pricing"] = _render_pricing_model_markdown(normalized, _payment_terms_for_request(writer_request))
     merged = ProposalDraft.model_validate(data)
     cost_model_record = _save_ai_cost_model(session, proposal_id, normalized)
     return _save_draft_run(
@@ -461,6 +470,9 @@ def _regenerate_pricing_section(
             "llm_provider": writer_request.llm_provider,
             "llm_model": writer_request.llm_model,
             "reasoning_effort": writer_request.reasoning_effort,
+            "thinking_mode": writer_request.thinking_mode,
+            "thinking_budget_tokens": writer_request.thinking_budget_tokens,
+            "research_mode": writer_request.research_mode,
         },
         status="section-regenerated",
         model_used=model_used,
@@ -505,12 +517,15 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         llm_provider=data.get("llm_provider"),
         llm_model=data.get("llm_model"),
         reasoning_effort=data.get("reasoning_effort"),
+        thinking_mode=data.get("thinking_mode"),
+        thinking_budget_tokens=data.get("thinking_budget_tokens"),
+        research_mode=data.get("research_mode"),
         pricing_method=data.get("pricing_method"),
         billing_rate_override=data.get("billing_rate_override"),
     )
 
 
-def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, str | bool]:
+def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:
     settings = get_settings()
     agent_settings = _active_agent_settings("proposal_writer")
     provider = (request.llm_provider or agent_settings.get("llm_provider") or DEFAULT_LLM_PROVIDER).lower().strip()
@@ -520,14 +535,105 @@ def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, str | bool]
 
     prefix = LITELLM_PROVIDER_PREFIX[provider]
     model_string = model_name if "/" in model_name else f"{prefix}/{model_name}"
+    thinking = _anthropic_thinking_config(provider, model_name, request)
     supports_reasoning_effort = provider == "openai" and model_name.startswith("gpt-5")
     return {
         "provider": provider,
         "model_name": model_name,
         "model_string": model_string,
-        "reasoning_effort": request.reasoning_effort or agent_settings.get("reasoning_effort") or settings.proposal_writer_reasoning_effort,
+        "reasoning_effort": _normalized_reasoning_effort(request.reasoning_effort or agent_settings.get("reasoning_effort") or settings.proposal_writer_reasoning_effort),
+        "anthropic_effort": _normalized_anthropic_effort(request.reasoning_effort or agent_settings.get("reasoning_effort") or settings.proposal_writer_reasoning_effort),
         "supports_reasoning_effort": supports_reasoning_effort,
+        "thinking": thinking,
     }
+
+
+def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
+    llm_kwargs: dict[str, object] = {"model": llm_config["model_string"]}
+    thinking = llm_config.get("thinking")
+    if thinking:
+        if isinstance(thinking, dict) and thinking.get("type") == "adaptive":
+            llm_kwargs["max_tokens"] = 16000
+            llm_kwargs["_post_init_thinking"] = thinking
+            llm_kwargs["_anthropic_output_config"] = {"effort": llm_config["anthropic_effort"]}
+            return llm_kwargs
+        llm_kwargs["thinking"] = thinking
+        if isinstance(thinking, dict) and thinking.get("type") == "enabled":
+            budget = int(thinking.get("budget_tokens") or 1024)
+            llm_kwargs["max_tokens"] = max(4096, budget + 4096)
+        return llm_kwargs
+    if llm_config.get("supports_reasoning_effort"):
+        llm_kwargs["reasoning_effort"] = llm_config["reasoning_effort"]
+    else:
+        llm_kwargs["temperature"] = 0.2
+    return llm_kwargs
+
+
+def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
+    llm_kwargs = _crewai_llm_kwargs(llm_config)
+    post_init_thinking = llm_kwargs.pop("_post_init_thinking", None)
+    output_config = llm_kwargs.pop("_anthropic_output_config", None)
+    llm = llm_cls(**llm_kwargs)
+    if post_init_thinking:
+        # CrewAI's current Anthropic pydantic schema has not caught up to adaptive thinking.
+        # Assign after construction so the native Anthropic provider still sends the supported API payload.
+        setattr(llm, "thinking", post_init_thinking)
+    if output_config:
+        _attach_anthropic_output_config(llm, output_config)
+    return llm
+
+
+def _attach_anthropic_output_config(llm: object, output_config: object) -> None:
+    prepare = getattr(llm, "_prepare_completion_params", None)
+    if not callable(prepare):
+        return
+
+    def prepare_with_output_config(*args: object, **kwargs: object) -> dict[str, object]:
+        params = prepare(*args, **kwargs)
+        if isinstance(params, dict):
+            extra_body = params.get("extra_body")
+            if not isinstance(extra_body, dict):
+                extra_body = {}
+            extra_body["output_config"] = output_config
+            params["extra_body"] = extra_body
+        return params
+
+    setattr(llm, "_prepare_completion_params", prepare_with_output_config)
+
+
+def _normalized_reasoning_effort(value: str | None) -> str:
+    effort = (value or "medium").lower().strip()
+    return "high" if effort in {"xhigh", "extra_high", "extra-high"} else effort
+
+
+def _normalized_anthropic_effort(value: str | None) -> str:
+    effort = (value or "high").lower().strip()
+    if effort in {"low", "medium", "high", "xhigh", "max"}:
+        return effort
+    if effort in {"extra_high", "extra-high"}:
+        return "xhigh"
+    return "high"
+
+
+def _anthropic_thinking_config(provider: str, model_name: str, request: ProposalWriterRequest) -> dict | None:
+    if provider != "anthropic":
+        return None
+    mode = (request.thinking_mode or "off").lower().strip()
+    if mode in {"", "off", "disabled", "none"}:
+        return None
+    if mode == "adaptive" or model_name == "claude-opus-4-7":
+        return {"type": "adaptive", "display": "omitted"}
+    budget = request.thinking_budget_tokens or _thinking_budget_from_effort(request.reasoning_effort)
+    return {"type": "enabled", "budget_tokens": max(1024, int(budget))}
+
+
+def _thinking_budget_from_effort(effort: str | None) -> int:
+    return {
+        "low": 1024,
+        "medium": 2048,
+        "high": 4096,
+        "xhigh": 8192,
+    }.get((effort or "medium").lower().strip(), 2048)
 
 
 def _configure_crewai_provider_env(provider: str) -> None:
@@ -589,15 +695,8 @@ def _run_crewai_writer(
         elapsed_ms=_elapsed_ms(stage_started),
     )
 
-    llm_kwargs = {
-        "model": llm_config["model_string"],
-    }
-    if llm_config["supports_reasoning_effort"]:
-        llm_kwargs["reasoning_effort"] = llm_config["reasoning_effort"]
-    else:
-        llm_kwargs["temperature"] = 0.2
     stage_started = time.perf_counter()
-    llm = LLM(**llm_kwargs)
+    llm = _build_crewai_llm(LLM, llm_config)
     context = _proposal_context(proposal, client, qa_records, pricing, request)
     _log_generation_event(
         "crewai_writer.context_built",
@@ -647,6 +746,7 @@ def _run_crewai_writer(
             "use those as the controlling scope/pricing facts and define the smallest honest phase. "
             "Identify what must be excluded. Do not invent a budget that is not present in the proposal context. "
             "Do not invent phase durations, hour ranges, fixed caps, or dollar ranges that are not explicitly present in the context, except direct arithmetic from an explicit hourly rate and explicit hours. "
+            "Do not mark explicit In Scope, required, critical, must include, or most important items as exclusions. Protected scope may be simplified, but it must remain in scope unless the user explicitly removes it. "
             "This adversarial memo is internal only; it may discuss overridden estimates or conflicting assumptions, but the final client-facing proposal must not. "
             "Never frame a controlling constraint as a conflict in the client-facing proposal; simply write the proposal around the controlling constraint.\n\n"
             f"{context}"
@@ -667,7 +767,8 @@ def _run_crewai_writer(
             "weekly_burn must equal recommended_weekly_hours multiplied by billing_rate. "
             "timeline_weeks must be the ceiling of total_hours divided by recommended_weekly_hours, with a minimum of 1. "
             "For each milestone, estimate must equal hours multiplied by billing_rate. total_hours and total_budget must equal the milestone totals. "
-            "If a budget cap or expectation is lower than the full estimated scope, shrink scope to fit the cap by deferring lower-priority work. "
+            "If a budget cap or expectation is lower than the full estimated scope, shrink optional or lower-priority work to fit the cap. "
+            "Do not defer explicit In Scope, required, critical, must include, or most important items. Reduce optional/stretch work, implementation depth, integrations, polish, or post-MVP scope before cutting protected scope. "
             "Record deferred work in deferred_items and keep the client-facing milestone scope aligned to the constrained budget. "
             "Use constraints fairly as controlling facts. Do not mention discarded, overridden, prior, or conflicting estimates. "
             "Do not invent unsupported features or downstream automation that the constraints do not support.\n\n"
@@ -692,6 +793,8 @@ def _run_crewai_writer(
             "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
             "If target_budget is present, pricing_model must use that budget and scope must fit it. "
             "If adversarial constraints are present, apply them faithfully as controlling facts in pricing and scope. "
+            "Explicit In Scope, required, critical, must include, or most important items are protected scope. Do not put protected scope in scope_limitations or pricing_model.deferred_items unless the user explicitly removes it. "
+            "If budget pressure exists, reduce optional/stretch work, integrations, implementation depth, or polish before removing protected scope. "
             "Do not mention discarded, overridden, internal, prior, default, legacy, or conflicting estimates in client-facing fields. "
             "Do not say phrases like 'current pricing record', 'existing estimate', 'should not be sent', 'conflicts with', or 'original estimate'. "
             "Do not add constraints that are not in the provided context. "
@@ -765,12 +868,7 @@ def _run_crewai_pricing_modeler(
 
     from crewai import Agent, Crew, LLM, Process, Task
 
-    llm_kwargs = {"model": llm_config["model_string"]}
-    if llm_config["supports_reasoning_effort"]:
-        llm_kwargs["reasoning_effort"] = llm_config["reasoning_effort"]
-    else:
-        llm_kwargs["temperature"] = 0.2
-    llm = LLM(**llm_kwargs)
+    llm = _build_crewai_llm(LLM, llm_config)
     context = _proposal_context(proposal, client, qa_records, pricing, request)
     current_context = f"""
 Current proposal draft:
@@ -802,7 +900,8 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
             "Use the client billing_rate from context as the blended billing rate. If absent, use 125. "
             "Use the selected pricing method from context. For t_and_m, estimate hours and multiply by the blended billing rate. "
             "Default recommended_weekly_hours to 15 unless constraints set a different delivery pace. "
-            "If budget constraints are lower than the estimated work, shrink scope and place lower-priority work in deferred_items. "
+            "If budget constraints are lower than the estimated work, shrink optional/stretch work and implementation depth before placing lower-priority work in deferred_items. "
+            "Do not defer explicit In Scope, required, critical, must include, or most important items unless the user explicitly removes them. "
             "Do not expose internal conflicts, discarded estimates, or old pricing assumptions.\n\n"
             "For AI Automation / AI Harness campaign work, create granular milestones for base harness setup, system connections, workflow design, skill creation, and iteration turns. "
             "Use campaign pricing assumptions where applicable: base harness setup hours per agent, system connection hours each, workflow design hours per skill, skill build hours each, and iteration hours each.\n\n"
@@ -837,6 +936,7 @@ def _proposal_context(
     campaign_text = "\n".join(campaign.model_dump_json() for campaign in campaigns) or "[]"
     pricing_method = request.pricing_method or proposal.pricing_method or _campaign_pricing_method(campaigns)
     agent_settings = _active_agent_settings("proposal_writer")
+    research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
     return f"""
 Client: {client_text}
 Proposal: {proposal.model_dump_json()}
@@ -847,6 +947,7 @@ Active proposal writer agent settings:
 Internal fallback pricing object: {pricing_text}
 Client blended billing rate: ${billing_rate:,.2f}/hour
 Selected pricing method: {pricing_method}
+Research mode: {research_mode}
 Default delivery pace: {float(agent_settings.get("default_weekly_hours", DEFAULT_WEEKLY_HOURS)):g} hours/week unless constraints specify otherwise.
 Target client budget: {request.target_budget if request.target_budget is not None else "not provided"}
 Adversarial constraints:
@@ -868,13 +969,19 @@ Writing rules:
 - Use the selected pricing method. If it is auto, choose the method that best fits the campaign, constraints, and scope.
 - Default to a prospect-friendly burn plan of 15 hours per week unless timing constraints require a different pace.
 - Hoyack can internally deliver in 100-hour/two-week sprint windows, but the client-facing burn recommendation should generally fit 10-20 hours per week unless constraints say otherwise.
-- If budget constraints are lower than the full estimated work, shrink scope and defer lower-priority work rather than exceeding the budget.
+- Explicit In Scope, required, critical, must include, or most important items are protected scope.
+- Do not move protected scope into exclusions, scope limitations, or deferred items unless the user explicitly removes it.
+- If budget constraints are lower than the full estimated work, shrink optional/stretch work, integrations, implementation depth, polish, or post-MVP scope rather than removing protected scope.
+- If the protected scope still cannot fit the budget, keep the protected items in scope and state the implementation will be lean, controlled, and delivered within the approved hours.
 - Treat later constraints as controlling. Do not discuss older/default pricing that has been overridden.
 - If a constraint overrides a prior estimate or pricing object, do not tell the client about the override. Use the constraint as the proposal fact.
 - Client-facing sections are the armor. They must be clear, specific, defensible, and fit inside the MSA framework.
 - Do not render internal adversarial debate, superseded estimates, prompt instructions, or implementation notes into the client-facing proposal.
 - Do not imply full downstream systems, reporting, claims, data migration, crawling, or third-party integration work is included unless the scope and budget explicitly support it.
 - Research tasks are internal planning support unless explicitly requested for the client-facing proposal.
+- Research mode off means research_plan must be an empty array.
+- Research mode plan means research_plan should list concise internal validation and discovery tasks.
+- Research mode deep means research_plan should include deeper internal research tasks, source targets, and adversarial validation checks. Do not pretend live external research was completed; list the exact research work to perform unless the context already contains the facts.
 - Executive Summary requirements:
   - Start with a grateful thank-you to the client contact by name when known.
   - Reassure the client that Hoyack is the right partner for this scope because the work is practical, controlled, and grounded in their real workflow.
@@ -891,7 +998,7 @@ Writing rules:
   - Render client-facing milestone detail only. Do not include internal task-level estimates in the proposal.
   - For AI Automation campaigns, prefer separate milestone rows for base harness setup, system connections, workflow design, skill build, and iteration turns when those activities are in scope.
   - Keep the table to 2-5 rows and keep notes short.
-  - After the table, include this exact payment-terms statement once: {PRICING_PAYMENT_TERMS}
+  - After the table, include this exact payment-terms statement once: {_payment_terms_for_request(request)}
   - Keep any other post-table text to at most one short sentence about approval, pacing, or change control.
 
 Page-fill targets for 12 point proposal formatting:
@@ -932,7 +1039,7 @@ def _fallback_draft(
             "| Milestone | Scope | Hours | Estimate | Notes |\n"
             "| --- | --- | ---: | ---: | --- |\n"
             f"| Phase 1 kickoff and workflow mapping | Confirm the first workflow, required inputs, review points, and boundaries. | {cost_model.milestones[0].hours:g} | {budget_text} | Keep the first step constrained and reviewable. |\n\n"
-            f"{PRICING_PAYMENT_TERMS}\n\n"
+            f"{_payment_terms_for_request(request)}\n\n"
             "Additional work should be approved in writing before Hoyack expands beyond the agreed first-phase scope."
         ),
         executive_summary=(
@@ -1035,14 +1142,15 @@ def _strengthen_executive_summary(draft: ProposalDraft, client: Client | None) -
     return ProposalDraft.model_validate(data)
 
 
-def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None) -> ProposalDraft:
+def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, request: ProposalWriterRequest | None = None) -> ProposalDraft:
     data = _strengthen_executive_summary(draft, client).model_dump()
     pricing_model = _normalize_pricing_model(draft.pricing_model, _client_billing_rate(client))
+    payment_terms = _payment_terms_for_request(request)
     if pricing_model:
         data["pricing_model"] = pricing_model.model_dump()
-        data["pricing"] = _render_pricing_model_markdown(pricing_model)
+        data["pricing"] = _render_pricing_model_markdown(pricing_model, payment_terms)
     else:
-        data["pricing"] = _ensure_pricing_payment_terms(str(data["pricing"]).strip())
+        data["pricing"] = _ensure_pricing_payment_terms(str(data["pricing"]).strip(), payment_terms)
     return ProposalDraft.model_validate(data)
 
 
@@ -1088,7 +1196,7 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
     )
 
 
-def _render_pricing_model_markdown(cost_model: PricingCostModel) -> str:
+def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: str = PRICING_PAYMENT_TERMS) -> str:
     lines = [
         "| Milestone | Scope | Hours | Estimate | Notes |",
         "| --- | --- | ---: | ---: | --- |",
@@ -1113,7 +1221,7 @@ def _render_pricing_model_markdown(cost_model: PricingCostModel) -> str:
             f"| Recommended weekly burn | {cost_model.recommended_weekly_hours:g} hrs/week (${cost_model.weekly_burn:,.0f}/week) |",
             f"| Estimated timeline | {cost_model.timeline_weeks} weeks |",
             "",
-            PRICING_PAYMENT_TERMS,
+            payment_terms,
             "",
             "Additional work should be approved in writing before Hoyack expands beyond the agreed scope.",
         ]
@@ -1125,14 +1233,34 @@ def _table_cell(value: str) -> str:
     return str(value).replace("|", "\\|").replace("\n", " ").strip()
 
 
-def _ensure_pricing_payment_terms(pricing: str) -> str:
+def _payment_terms_for_request(request: ProposalWriterRequest | None) -> str:
+    if request is None or not request.adversarial_constraints:
+        return PRICING_PAYMENT_TERMS
+    constraints = request.adversarial_constraints.lower()
+    no_deposit = bool(re.search(r"\b(no|without)\s+(project\s+)?deposit\b", constraints))
+    substantial_completion = "substantial completion" in constraints
+    days_match = re.search(r"\bnet\s*(\d{1,3})\b", constraints) or re.search(r"\b(?:due|payment due|terms?)\D{0,20}(\d{1,3})\s*days?\b", constraints)
+    due_days = int(days_match.group(1)) if days_match else None
+
+    if no_deposit and substantial_completion and due_days:
+        return (
+            "Payment terms: Hoyack will not invoice a project deposit for this engagement. "
+            f"Hoyack will invoice upon substantial completion, with payment due {due_days} days after substantial completion."
+        )
+    if substantial_completion and due_days:
+        return f"Payment terms: Hoyack will invoice upon substantial completion, with payment due {due_days} days after substantial completion."
+    if no_deposit:
+        return "Payment terms: Hoyack will not invoice a project deposit for this engagement. Remaining payment timing will follow the approved proposal terms."
+    return PRICING_PAYMENT_TERMS
+
+
+def _ensure_pricing_payment_terms(pricing: str, payment_terms: str = PRICING_PAYMENT_TERMS) -> str:
     without_duplicate_terms = re.sub(
-        r"(?is)\n*\s*Payment terms:\s*Hoyack will invoice 20% of the approved project budget up front as a project deposit\.\s*"
-        r"After kickoff, Hoyack will invoice monthly based on time accrued\.?",
+        r"(?is)\n*\s*Payment terms:.*?(?=\n\n|$)",
         "",
         pricing,
     ).strip()
-    return f"{without_duplicate_terms}\n\n{PRICING_PAYMENT_TERMS}"
+    return f"{without_duplicate_terms}\n\n{payment_terms}"
 
 
 def _ensure_executive_signature(summary: str) -> str:

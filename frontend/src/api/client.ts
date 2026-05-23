@@ -155,7 +155,41 @@ export type AgentConfig = {
   is_active: boolean;
 };
 
+export type DashboardBucket = {
+  label: string;
+  value: number;
+  count: number;
+};
+
+export type DashboardRecentProposal = {
+  id: string;
+  title: string;
+  client: string;
+  status: string;
+  pricing_method: string;
+  value: number;
+  updated_at: string;
+  campaign_ids: string[];
+};
+
+export type DashboardSummary = {
+  totals: {
+    pipeline_value: number;
+    proposal_count: number;
+    priced_proposal_count: number;
+    client_count: number;
+    generated_document_count: number;
+    generated_proposal_count: number;
+    average_priced_value: number;
+  };
+  pipeline: DashboardBucket[];
+  pricing_methods: DashboardBucket[];
+  top_clients: Array<{ client_id: string; client: string; value: number; count: number }>;
+  recent_proposals: DashboardRecentProposal[];
+};
+
 export const api = {
+  dashboard: () => request<DashboardSummary>("/dashboard/summary"),
   clients: () => request<Client[]>("/clients"),
   createClient: (body: Partial<Client> & { company_name: string }) =>
     request<Client>("/clients", { method: "POST", body: JSON.stringify(body) }),
@@ -204,6 +238,9 @@ export const api = {
       llm_provider?: string;
       llm_model?: string;
       reasoning_effort?: string;
+      thinking_mode?: string;
+      thinking_budget_tokens?: number | null;
+      research_mode?: string;
       pricing_method?: string;
       billing_rate_override?: number | null;
     },
