@@ -1,0 +1,81 @@
+"""Client (company) tools."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ..client import ProposerClient
+from ._util import compact
+
+
+def register(mcp: Any, client: ProposerClient) -> None:
+    @mcp.tool()
+    def list_clients() -> list:
+        """List all clients (companies), newest first."""
+        return client.get("/clients")
+
+    @mcp.tool()
+    def get_client(client_id: str) -> dict:
+        """Get one client by id."""
+        return client.get(f"/clients/{client_id}")
+
+    @mcp.tool()
+    def create_client(
+        company_name: str,
+        contact_name: str | None = None,
+        contact_email: str | None = None,
+        contact_title: str | None = None,
+        address: str | None = None,
+        industry: str | None = None,
+        website: str | None = None,
+        location: str | None = None,
+        known_context: str | None = None,
+        billing_rate: float = 125,
+    ) -> dict:
+        """Create a client. Only company_name is required.
+
+        billing_rate is the client's blended hourly rate used in pricing (default 125).
+        known_context is freeform background the proposal writer can use.
+        """
+        body = compact(
+            company_name=company_name,
+            contact_name=contact_name,
+            contact_email=contact_email,
+            contact_title=contact_title,
+            address=address,
+            industry=industry,
+            website=website,
+            location=location,
+            known_context=known_context,
+            billing_rate=billing_rate,
+        )
+        return client.post("/clients", json=body)
+
+    @mcp.tool()
+    def update_client(
+        client_id: str,
+        company_name: str | None = None,
+        contact_name: str | None = None,
+        contact_email: str | None = None,
+        contact_title: str | None = None,
+        address: str | None = None,
+        industry: str | None = None,
+        website: str | None = None,
+        location: str | None = None,
+        known_context: str | None = None,
+        billing_rate: float | None = None,
+    ) -> dict:
+        """Update fields on an existing client. Only provided fields change."""
+        body = compact(
+            company_name=company_name,
+            contact_name=contact_name,
+            contact_email=contact_email,
+            contact_title=contact_title,
+            address=address,
+            industry=industry,
+            website=website,
+            location=location,
+            known_context=known_context,
+            billing_rate=billing_rate,
+        )
+        return client.patch(f"/clients/{client_id}", json=body)

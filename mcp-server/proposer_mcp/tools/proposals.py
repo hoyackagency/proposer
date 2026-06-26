@@ -1,0 +1,92 @@
+"""Proposal CRUD tools."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from ..client import ProposerClient
+from ._util import compact
+
+
+def register(mcp: Any, client: ProposerClient) -> None:
+    @mcp.tool()
+    def list_proposals() -> list:
+        """List all proposals, newest first."""
+        return client.get("/proposals")
+
+    @mcp.tool()
+    def get_proposal(proposal_id: str) -> dict:
+        """Get full proposal detail: settings, Q&A records, cross-examination, pain-chain,
+        pricing, generated documents, and resolved campaigns."""
+        return client.get(f"/proposals/{proposal_id}")
+
+    @mcp.tool()
+    def create_proposal(
+        client_id: str,
+        title: str,
+        project_name: str | None = None,
+        campaign_ids: list[str] | None = None,
+        pricing_method: str = "auto",
+        msa_template: str = "MSA-2024.md",
+        billing_rate_override: float | None = None,
+        upwork_safe: bool = False,
+        notes: str | None = None,
+        input_mode: str = "interactive",
+    ) -> dict:
+        """Create a proposal for a client.
+
+        campaign_ids: ids of campaigns to attach (their voice, themes, deliverables, and pricing
+        assumptions drive the writer). pricing_method: auto, t_and_m, fixed_price, value_pricing,
+        subscription, or license. msa_template: a filename from list_msa_templates.
+        upwork_safe masks Hoyack contact details in exports.
+        """
+        body = compact(
+            client_id=client_id,
+            title=title,
+            project_name=project_name,
+            campaign_ids_json=json.dumps(campaign_ids) if campaign_ids is not None else None,
+            pricing_method=pricing_method,
+            msa_template=msa_template,
+            billing_rate_override=billing_rate_override,
+            upwork_safe=upwork_safe,
+            notes=notes,
+            input_mode=input_mode,
+        )
+        return client.post("/proposals", json=body)
+
+    @mcp.tool()
+    def update_proposal(
+        proposal_id: str,
+        title: str | None = None,
+        project_name: str | None = None,
+        status: str | None = None,
+        notes: str | None = None,
+        msa_template: str | None = None,
+        campaign_ids: list[str] | None = None,
+        pricing_method: str | None = None,
+        billing_rate_override: float | None = None,
+        upwork_safe: bool | None = None,
+    ) -> dict:
+        """Update a proposal. Only provided fields change.
+
+        status must be one of: draft, sent, pending, accepted, declined.
+        campaign_ids replaces the attached campaign set.
+        """
+        body = compact(
+            title=title,
+            project_name=project_name,
+            status=status,
+            notes=notes,
+            msa_template=msa_template,
+            campaign_ids_json=json.dumps(campaign_ids) if campaign_ids is not None else None,
+            pricing_method=pricing_method,
+            billing_rate_override=billing_rate_override,
+            upwork_safe=upwork_safe,
+        )
+        return client.patch(f"/proposals/{proposal_id}", json=body)
+
+    @mcp.tool()
+    def delete_proposal(proposal_id: str) -> dict:
+        """Delete a proposal and its related records and generated documents. This cannot be undone."""
+        return client.delete(f"/proposals/{proposal_id}")

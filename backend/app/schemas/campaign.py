@@ -11,6 +11,12 @@ class CampaignCreate(BaseModel):
     tools_json: str = "[]"
     workflow_schema_json: str = "{}"
     pricing_schema_json: str = "{}"
+    voice_and_tone: str | None = None
+    win_themes_json: str = "[]"
+    target_client_profile: str | None = None
+    default_deliverables_json: str = "[]"
+    default_exclusions_json: str = "[]"
+    default_pricing_table_json: str = "[]"
     default_pricing_method: str = "auto"
     default_billing_rate: float = 125
     is_active: bool = True
@@ -23,6 +29,12 @@ class CampaignUpdate(BaseModel):
     tools_json: str | None = None
     workflow_schema_json: str | None = None
     pricing_schema_json: str | None = None
+    voice_and_tone: str | None = None
+    win_themes_json: str | None = None
+    target_client_profile: str | None = None
+    default_deliverables_json: str | None = None
+    default_exclusions_json: str | None = None
+    default_pricing_table_json: str | None = None
     default_pricing_method: str | None = None
     default_billing_rate: float | None = None
     is_active: bool | None = None

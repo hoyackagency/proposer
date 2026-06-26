@@ -1,0 +1,169 @@
+"""Authoring tools: enrichment agents, the proposal writer, and draft editing."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ..client import ProposerClient
+from ._util import compact
+
+
+def _writer_options(
+    *,
+    target_budget: float | None,
+    adversarial_constraints: str | None,
+    pricing_method: str | None,
+    billing_rate_override: float | None,
+    force_llm: bool,
+    allow_research_plan: bool,
+    research_mode: str | None,
+    llm_provider: str | None,
+    llm_model: str | None,
+    reasoning_effort: str | None,
+    thinking_mode: str | None,
+) -> dict[str, Any]:
+    return compact(
+        target_budget=target_budget,
+        adversarial_constraints=adversarial_constraints,
+        pricing_method=pricing_method,
+        billing_rate_override=billing_rate_override,
+        force_llm=force_llm,
+        allow_research_plan=allow_research_plan,
+        research_mode=research_mode,
+        llm_provider=llm_provider,
+        llm_model=llm_model,
+        reasoning_effort=reasoning_effort,
+        thinking_mode=thinking_mode,
+    )
+
+
+def register(mcp: Any, client: ProposerClient) -> None:
+    @mcp.tool()
+    def run_cross_examination(proposal_id: str) -> dict:
+        """Run the cross-examination agent to pressure-test the gathered discovery before writing."""
+        return client.post(f"/proposals/{proposal_id}/agents/cross-examine")
+
+    @mcp.tool()
+    def run_pain_chain(proposal_id: str) -> dict:
+        """Run the pain-chain agent to map the client's problem chain (pain -> cause -> impact)."""
+        return client.post(f"/proposals/{proposal_id}/agents/pain-chain")
+
+    @mcp.tool()
+    def write_proposal_from_input(
+        proposal_id: str,
+        input_text: str,
+        target_budget: float | None = None,
+        adversarial_constraints: str | None = None,
+        pricing_method: str | None = None,
+        billing_rate_override: float | None = None,
+        force_llm: bool = False,
+        allow_research_plan: bool = True,
+        research_mode: str | None = None,
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
+        reasoning_effort: str | None = None,
+        thinking_mode: str | None = None,
+    ) -> dict:
+        """Generate a proposal draft directly from pasted notes (the fast path).
+
+        input_text is raw discovery notes / requirements / a transcript. It is saved and fed to the
+        writer along with the attached campaign(s). target_budget caps pricing; adversarial_constraints
+        are objections/budget signals applied as controlling facts. Set force_llm=true to require the
+        LLM path (otherwise a deterministic fallback may be used). Returns the agent run with the draft.
+        """
+        body = {
+            "input_text": input_text,
+            **_writer_options(
+                target_budget=target_budget,
+                adversarial_constraints=adversarial_constraints,
+                pricing_method=pricing_method,
+                billing_rate_override=billing_rate_override,
+                force_llm=force_llm,
+                allow_research_plan=allow_research_plan,
+                research_mode=research_mode,
+                llm_provider=llm_provider,
+                llm_model=llm_model,
+                reasoning_effort=reasoning_effort,
+                thinking_mode=thinking_mode,
+            ),
+        }
+        return client.post(f"/proposals/{proposal_id}/agents/write-from-input", json=body)
+
+    @mcp.tool()
+    def write_proposal(
+        proposal_id: str,
+        target_budget: float | None = None,
+        adversarial_constraints: str | None = None,
+        pricing_method: str | None = None,
+        billing_rate_override: float | None = None,
+        force_llm: bool = False,
+        allow_research_plan: bool = True,
+        research_mode: str | None = None,
+        llm_provider: str | None = None,
+        llm_model: str | None = None,
+        reasoning_effort: str | None = None,
+        thinking_mode: str | None = None,
+    ) -> dict:
+        """Generate a proposal draft from the proposal's stored Q&A (the guided path).
+
+        Use this after the interview is complete (and optionally cross-examination / pain-chain).
+        Returns the agent run with the structured draft.
+        """
+        body = _writer_options(
+            target_budget=target_budget,
+            adversarial_constraints=adversarial_constraints,
+            pricing_method=pricing_method,
+            billing_rate_override=billing_rate_override,
+            force_llm=force_llm,
+            allow_research_plan=allow_research_plan,
+            research_mode=research_mode,
+            llm_provider=llm_provider,
+            llm_model=llm_model,
+            reasoning_effort=reasoning_effort,
+            thinking_mode=thinking_mode,
+        )
+        return client.post(f"/proposals/{proposal_id}/agents/write-proposal", json=body)
+
+    @mcp.tool()
+    def get_latest_draft(proposal_id: str) -> dict:
+        """Return the most recent proposal-writer run (the current draft) for review."""
+        return client.get(f"/proposals/{proposal_id}/agents/runs/latest/proposal-writer")
+
+    @mcp.tool()
+    def list_agent_runs(proposal_id: str) -> list:
+        """List all agent runs for a proposal (writer, edits, enrichment), newest first."""
+        return client.get(f"/proposals/{proposal_id}/agents/runs")
+
+    @mcp.tool()
+    def update_draft(
+        proposal_id: str,
+        overview_objectives: str | None = None,
+        issues_you_face: str | None = None,
+        solutions_that_define_success: str | None = None,
+        scope_limitations: list[str] | None = None,
+        pricing: str | None = None,
+        executive_summary: str | None = None,
+    ) -> dict:
+        """Manually edit sections of the latest draft. Only provided sections change.
+
+        scope_limitations is a list of strings; the other fields are prose. Saves a new edit run.
+        """
+        body = compact(
+            overview_objectives=overview_objectives,
+            issues_you_face=issues_you_face,
+            solutions_that_define_success=solutions_that_define_success,
+            scope_limitations=scope_limitations,
+            pricing=pricing,
+            executive_summary=executive_summary,
+        )
+        return client.patch(f"/proposals/{proposal_id}/agents/draft", json=body)
+
+    @mcp.tool()
+    def regenerate_section(proposal_id: str, section_key: str, instruction: str | None = None) -> dict:
+        """Regenerate one draft section with the writer.
+
+        section_key is one of: overview_objectives, issues_you_face,
+        solutions_that_define_success, pricing, executive_summary. instruction optionally guides it.
+        """
+        body = compact(section_key=section_key, instruction=instruction)
+        return client.post(f"/proposals/{proposal_id}/agents/draft/regenerate-section", json=body)

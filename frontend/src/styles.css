@@ -12,6 +12,12 @@ body {
   background: #fff;
 }
 
+.status-select {
+  min-width: 120px;
+  min-height: 34px;
+  padding: 0 8px;
+}
+
 .top-nav {
   border-bottom: 1px solid #e2e8f0;
   padding-bottom: 12px;

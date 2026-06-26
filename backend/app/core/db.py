@@ -16,6 +16,7 @@ engine = create_engine(settings.database_url, connect_args=connect_args)
 def init_db() -> None:
     SQLModel.metadata.create_all(engine)
     _run_lightweight_migrations()
+    _ensure_campaign_columns()
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
 
@@ -44,6 +45,28 @@ def _run_lightweight_migrations() -> None:
             connection.execute(text("ALTER TABLE client ADD COLUMN address VARCHAR"))
         if "billing_rate" not in client_columns:
             connection.execute(text("ALTER TABLE client ADD COLUMN billing_rate FLOAT DEFAULT 125 NOT NULL"))
+
+
+def _ensure_campaign_columns() -> None:
+    """Add new campaign columns to existing tables on any backend (SQLite or Postgres).
+
+    The generic ``ALTER TABLE ... ADD COLUMN`` statements are valid on both engines, and the
+    inspector check keeps this idempotent. Kept separate from the SQLite-only migrations because
+    the Docker stack runs Postgres, where ``create_all`` will not add columns to an existing table.
+    """
+    new_columns = {
+        "voice_and_tone": "ALTER TABLE campaign ADD COLUMN voice_and_tone VARCHAR",
+        "win_themes_json": "ALTER TABLE campaign ADD COLUMN win_themes_json VARCHAR DEFAULT '[]' NOT NULL",
+        "target_client_profile": "ALTER TABLE campaign ADD COLUMN target_client_profile VARCHAR",
+        "default_deliverables_json": "ALTER TABLE campaign ADD COLUMN default_deliverables_json VARCHAR DEFAULT '[]' NOT NULL",
+        "default_exclusions_json": "ALTER TABLE campaign ADD COLUMN default_exclusions_json VARCHAR DEFAULT '[]' NOT NULL",
+        "default_pricing_table_json": "ALTER TABLE campaign ADD COLUMN default_pricing_table_json VARCHAR DEFAULT '[]' NOT NULL",
+    }
+    with engine.begin() as connection:
+        existing = {column["name"] for column in inspect(connection).get_columns("campaign")}
+        for name, statement in new_columns.items():
+            if name not in existing:
+                connection.execute(text(statement))
 
 
 def _ensure_default_campaigns() -> None:
@@ -75,6 +98,46 @@ def _ensure_default_campaigns() -> None:
                     "default_weekly_hours": 15,
                     "client_facing_columns": ["Milestone", "Scope", "Hours", "Estimate", "Notes"],
                 }
+            ),
+            voice_and_tone=(
+                "Founder-led, practical, and confident. Speak plainly about real workflows, avoid hype, "
+                "and frame automation as controlled, incremental delivery the client stays in charge of."
+            ),
+            win_themes_json=json.dumps(
+                [
+                    "Practical first workflow before broad rollout",
+                    "Controlled, auditable delivery units instead of a black-box build",
+                    "Connect only the systems the skill needs, nothing speculative",
+                    "Founder-led delivery with direct accountability",
+                ]
+            ),
+            target_client_profile=(
+                "Small to mid-sized operators drowning in manual, repetitive back-office work across Microsoft 365 "
+                "and finance tools, whose owner or ops lead wants automation without a heavy IT project."
+            ),
+            default_deliverables_json=json.dumps(
+                [
+                    "Base AI harness installed and configured",
+                    "Required system connections for the first skill",
+                    "One designed and iterated automation skill",
+                    "Handoff notes and a path for the next skill",
+                ]
+            ),
+            default_exclusions_json=json.dumps(
+                [
+                    "Downstream reporting dashboards unless explicitly scoped",
+                    "Data migration or cleanup of historical records",
+                    "Third-party integrations beyond the systems named in scope",
+                ]
+            ),
+            default_pricing_table_json=json.dumps(
+                [
+                    {"milestone": "Base AI Harness Setup", "scope": "Install and configure the base agent harness", "hours": 4, "estimate": 500, "notes": "Per agent"},
+                    {"milestone": "System Connections", "scope": "Connect the systems required for the first skill", "hours": 4, "estimate": 500, "notes": "~2 hrs per system"},
+                    {"milestone": "Workflow Design", "scope": "Design the first automation skill workflow", "hours": 4, "estimate": 500, "notes": "Per skill"},
+                    {"milestone": "Skill Build", "scope": "Build the first automation skill", "hours": 8, "estimate": 1000, "notes": "Per skill"},
+                    {"milestone": "Iteration", "scope": "One controlled iteration turn", "hours": 6, "estimate": 750, "notes": "Adjust to feedback"},
+                ]
             ),
             default_pricing_method="t_and_m",
             default_billing_rate=125,

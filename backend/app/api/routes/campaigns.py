@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -5,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from sqlmodel import select
 
 from app.api.deps import SessionDep
-from app.models import Campaign
+from app.models import Campaign, Proposal
 from app.schemas.campaign import CampaignCreate, CampaignRead, CampaignUpdate
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
@@ -25,6 +26,14 @@ def list_campaigns(session: SessionDep) -> list[Campaign]:
     return list(session.exec(select(Campaign).order_by(Campaign.name)).all())
 
 
+@router.get("/{campaign_id}", response_model=CampaignRead)
+def get_campaign(campaign_id: UUID, session: SessionDep) -> Campaign:
+    campaign = session.get(Campaign, campaign_id)
+    if campaign is None:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    return campaign
+
+
 @router.patch("/{campaign_id}", response_model=CampaignRead)
 def update_campaign(campaign_id: UUID, payload: CampaignUpdate, session: SessionDep) -> Campaign:
     campaign = session.get(Campaign, campaign_id)
@@ -37,3 +46,35 @@ def update_campaign(campaign_id: UUID, payload: CampaignUpdate, session: Session
     session.commit()
     session.refresh(campaign)
     return campaign
+
+
+@router.delete("/{campaign_id}")
+def delete_campaign(campaign_id: UUID, session: SessionDep) -> dict:
+    campaign = session.get(Campaign, campaign_id)
+    if campaign is None:
+        raise HTTPException(status_code=404, detail="Campaign not found")
+    in_use = _count_proposals_using_campaign(session, campaign_id)
+    if in_use:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Campaign is in use by {in_use} proposal(s). "
+                "Detach it from those proposals or deactivate it instead of deleting."
+            ),
+        )
+    session.delete(campaign)
+    session.commit()
+    return {"status": "deleted", "campaign_id": str(campaign_id)}
+
+
+def _count_proposals_using_campaign(session: SessionDep, campaign_id: UUID) -> int:
+    target = str(campaign_id)
+    count = 0
+    for proposal in session.exec(select(Proposal)).all():
+        try:
+            ids = json.loads(proposal.campaign_ids_json or "[]")
+        except json.JSONDecodeError:
+            continue
+        if isinstance(ids, list) and target in {str(value) for value in ids}:
+            count += 1
+    return count

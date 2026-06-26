@@ -50,6 +50,7 @@ const LLM_PRESETS = [
 const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama"];
 const LIST_PAGE_SIZE = 10;
 const CHART_COLORS = ["#3152d9", "#14b8a6", "#f59e0b", "#ef4444", "#64748b", "#8b5cf6"];
+const PROPOSAL_STATUSES = ["draft", "sent", "pending", "accepted", "declined"];
 
 function defaultThinkingMode(provider: string, model: string) {
   if (provider !== "anthropic") return "off";
@@ -103,6 +104,7 @@ function AppShell() {
         <NavLink to="/proposals" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Proposals</NavLink>
         <NavLink to="/clients" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Clients</NavLink>
         <NavLink to="/campaigns" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Campaigns</NavLink>
+        <NavLink to="/contracts" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Contracts</NavLink>
         <NavLink to="/agents" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Agents</NavLink>
       </HStack>
       <Routes>
@@ -112,6 +114,7 @@ function AppShell() {
         <Route path="/proposals/:proposalId" element={<ProposalRoute />} />
         <Route path="/clients" element={<ClientsView />} />
         <Route path="/campaigns" element={<CampaignsView />} />
+        <Route path="/contracts" element={<ContractsView />} />
         <Route path="/agents" element={<AgentsView />} />
         <Route path="*" element={<Navigate to="/proposals" replace />} />
       </Routes>
@@ -198,7 +201,7 @@ function DashboardView() {
                     <Tr key={proposal.id} className="clickable-row" onClick={() => navigate(`/proposals/${proposal.id}`)}>
                       <Td fontWeight="700">{proposal.title}</Td>
                       <Td>{proposal.client}</Td>
-                      <Td><Badge>{proposal.status}</Badge></Td>
+                      <Td><Badge colorScheme={proposalStatusColor(proposal.status)}>{proposal.status}</Badge></Td>
                       <Td isNumeric>{formatCurrency(proposal.value)}</Td>
                     </Tr>
                   ))}
@@ -287,6 +290,21 @@ function formatCurrency(value: number) {
 
 function titleize(value: string) {
   return value.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function proposalStatusColor(status?: string) {
+  switch (status) {
+    case "accepted":
+      return "green";
+    case "declined":
+      return "red";
+    case "sent":
+      return "blue";
+    case "pending":
+      return "orange";
+    default:
+      return "gray";
+  }
 }
 
 function ClientsView() {
@@ -514,83 +532,655 @@ function ClientManager() {
   );
 }
 
+const CAMPAIGN_PRICING_METHODS = ["auto", "t_and_m", "fixed_price", "value_pricing", "subscription", "license"];
+const DEFAULT_PRICING_COLUMNS = ["Milestone", "Scope", "Hours", "Estimate", "Notes"];
+
+type CampaignPricingRow = { milestone: string; scope: string; hours: string; estimate: string; notes: string };
+type WorkflowEntry = { key: string; value: string };
+
+type CampaignFormState = {
+  name: string;
+  description: string;
+  philosophy: string;
+  voice_and_tone: string;
+  target_client_profile: string;
+  default_pricing_method: string;
+  default_billing_rate: string;
+  default_weekly_hours: string;
+  is_active: boolean;
+  tools: string[];
+  win_themes: string[];
+  deliverables: string[];
+  exclusions: string[];
+  client_facing_columns: string[];
+  workflow: WorkflowEntry[];
+  pricing_table: CampaignPricingRow[];
+};
+
+function parseStringArray(raw?: string | null): string[] {
+  try {
+    const value = JSON.parse(raw || "[]");
+    return Array.isArray(value) ? value.map((item) => String(item)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function parsePlainObject(raw?: string | null): Record<string, unknown> {
+  try {
+    const value = JSON.parse(raw || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function campaignToForm(campaign?: Campaign | null): CampaignFormState {
+  const pricingSchema = parsePlainObject(campaign?.pricing_schema_json);
+  const workflow = parsePlainObject(campaign?.workflow_schema_json);
+  const columns = pricingSchema.client_facing_columns;
+  return {
+    name: campaign?.name ?? "",
+    description: campaign?.description ?? "",
+    philosophy: campaign?.philosophy ?? "",
+    voice_and_tone: campaign?.voice_and_tone ?? "",
+    target_client_profile: campaign?.target_client_profile ?? "",
+    default_pricing_method: campaign?.default_pricing_method ?? "auto",
+    default_billing_rate: String(campaign?.default_billing_rate ?? 125),
+    default_weekly_hours: pricingSchema.default_weekly_hours != null ? String(pricingSchema.default_weekly_hours) : "15",
+    is_active: campaign?.is_active ?? true,
+    tools: parseStringArray(campaign?.tools_json),
+    win_themes: parseStringArray(campaign?.win_themes_json),
+    deliverables: parseStringArray(campaign?.default_deliverables_json),
+    exclusions: parseStringArray(campaign?.default_exclusions_json),
+    client_facing_columns: Array.isArray(columns) ? columns.map((item) => String(item)) : [...DEFAULT_PRICING_COLUMNS],
+    workflow: Object.entries(workflow).map(([key, value]) => ({ key, value: String(value) })),
+    pricing_table: [],
+  };
+}
+
+function campaignPricingRows(campaign?: Campaign | null): CampaignPricingRow[] {
+  try {
+    const value = JSON.parse(campaign?.default_pricing_table_json || "[]");
+    if (!Array.isArray(value)) return [];
+    return value.map((row) => ({
+      milestone: String(row?.milestone ?? ""),
+      scope: String(row?.scope ?? ""),
+      hours: row?.hours != null ? String(row.hours) : "",
+      estimate: row?.estimate != null ? String(row.estimate) : "",
+      notes: String(row?.notes ?? ""),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function formToCampaignPayload(form: CampaignFormState, source?: Campaign | null): Partial<Campaign> & { name: string } {
+  const pricingSchema = parsePlainObject(source?.pricing_schema_json);
+  pricingSchema.default_weekly_hours = Number(form.default_weekly_hours) || 0;
+  pricingSchema.client_facing_columns = form.client_facing_columns.map((item) => item.trim()).filter(Boolean);
+  const workflow: Record<string, number> = {};
+  for (const entry of form.workflow) {
+    const key = entry.key.trim();
+    if (key) workflow[key] = Number(entry.value) || 0;
+  }
+  const pricingTable = form.pricing_table
+    .filter((row) => row.milestone.trim() || row.scope.trim())
+    .map((row) => ({
+      milestone: row.milestone,
+      scope: row.scope,
+      hours: Number(row.hours) || 0,
+      estimate: Number(row.estimate) || 0,
+      notes: row.notes,
+    }));
+  return {
+    name: form.name,
+    description: form.description || null,
+    philosophy: form.philosophy || null,
+    voice_and_tone: form.voice_and_tone || null,
+    target_client_profile: form.target_client_profile || null,
+    default_pricing_method: form.default_pricing_method,
+    default_billing_rate: Number(form.default_billing_rate) || 125,
+    is_active: form.is_active,
+    tools_json: JSON.stringify(form.tools.map((item) => item.trim()).filter(Boolean)),
+    win_themes_json: JSON.stringify(form.win_themes.map((item) => item.trim()).filter(Boolean)),
+    default_deliverables_json: JSON.stringify(form.deliverables.map((item) => item.trim()).filter(Boolean)),
+    default_exclusions_json: JSON.stringify(form.exclusions.map((item) => item.trim()).filter(Boolean)),
+    default_pricing_table_json: JSON.stringify(pricingTable),
+    workflow_schema_json: JSON.stringify(workflow),
+    pricing_schema_json: JSON.stringify(pricingSchema),
+  };
+}
+
+function StringListEditor({
+  label,
+  items,
+  placeholder,
+  onChange,
+}: {
+  label: string;
+  items: string[];
+  placeholder?: string;
+  onChange: (next: string[]) => void;
+}) {
+  return (
+    <FormControl>
+      <FormLabel>{label}</FormLabel>
+      <Stack spacing={2}>
+        {items.map((item, index) => (
+          <HStack key={index}>
+            <Input
+              size="sm"
+              value={item}
+              placeholder={placeholder}
+              onChange={(event) => {
+                const next = [...items];
+                next[index] = event.target.value;
+                onChange(next);
+              }}
+            />
+            <IconButton
+              aria-label="Remove item"
+              size="sm"
+              variant="ghost"
+              icon={<Trash2 size={16} />}
+              onClick={() => onChange(items.filter((_, i) => i !== index))}
+            />
+          </HStack>
+        ))}
+        <Button size="xs" variant="outline" alignSelf="start" onClick={() => onChange([...items, ""])}>
+          Add
+        </Button>
+      </Stack>
+    </FormControl>
+  );
+}
+
+function WorkflowAssumptionsEditor({ entries, onChange }: { entries: WorkflowEntry[]; onChange: (next: WorkflowEntry[]) => void }) {
+  return (
+    <FormControl>
+      <FormLabel>Workflow hour assumptions</FormLabel>
+      <Stack spacing={2}>
+        {entries.map((entry, index) => (
+          <HStack key={index}>
+            <Input
+              size="sm"
+              flex="2"
+              value={entry.key}
+              placeholder="assumption_key"
+              onChange={(event) => {
+                const next = [...entries];
+                next[index] = { ...next[index], key: event.target.value };
+                onChange(next);
+              }}
+            />
+            <Input
+              size="sm"
+              flex="1"
+              type="number"
+              value={entry.value}
+              placeholder="hours"
+              onChange={(event) => {
+                const next = [...entries];
+                next[index] = { ...next[index], value: event.target.value };
+                onChange(next);
+              }}
+            />
+            <IconButton
+              aria-label="Remove assumption"
+              size="sm"
+              variant="ghost"
+              icon={<Trash2 size={16} />}
+              onClick={() => onChange(entries.filter((_, i) => i !== index))}
+            />
+          </HStack>
+        ))}
+        <Button size="xs" variant="outline" alignSelf="start" onClick={() => onChange([...entries, { key: "", value: "" }])}>
+          Add assumption
+        </Button>
+      </Stack>
+    </FormControl>
+  );
+}
+
+function CampaignPricingTableEditor({ rows, onChange }: { rows: CampaignPricingRow[]; onChange: (next: CampaignPricingRow[]) => void }) {
+  const update = (index: number, field: keyof CampaignPricingRow, value: string) => {
+    const next = [...rows];
+    next[index] = { ...next[index], [field]: value };
+    onChange(next);
+  };
+  return (
+    <FormControl>
+      <FormLabel>Default pricing table</FormLabel>
+      <Stack spacing={2}>
+        {rows.map((row, index) => (
+          <HStack key={index} align="start">
+            <Input size="sm" flex="2" placeholder="Milestone" value={row.milestone} onChange={(e) => update(index, "milestone", e.target.value)} />
+            <Input size="sm" flex="3" placeholder="Scope" value={row.scope} onChange={(e) => update(index, "scope", e.target.value)} />
+            <Input size="sm" flex="1" type="number" placeholder="Hrs" value={row.hours} onChange={(e) => update(index, "hours", e.target.value)} />
+            <Input size="sm" flex="1" type="number" placeholder="$" value={row.estimate} onChange={(e) => update(index, "estimate", e.target.value)} />
+            <Input size="sm" flex="2" placeholder="Notes" value={row.notes} onChange={(e) => update(index, "notes", e.target.value)} />
+            <IconButton
+              aria-label="Remove row"
+              size="sm"
+              variant="ghost"
+              icon={<Trash2 size={16} />}
+              onClick={() => onChange(rows.filter((_, i) => i !== index))}
+            />
+          </HStack>
+        ))}
+        <Button
+          size="xs"
+          variant="outline"
+          alignSelf="start"
+          onClick={() => onChange([...rows, { milestone: "", scope: "", hours: "", estimate: "", notes: "" }])}
+        >
+          Add row
+        </Button>
+      </Stack>
+    </FormControl>
+  );
+}
+
 function CampaignManager() {
   const queryClient = useQueryClient();
   const toast = useToast();
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
   const pagedCampaigns = usePagedItems(campaigns.data ?? []);
-  const [name, setName] = useState("");
-  const [rate, setRate] = useState("125");
-  const [philosophy, setPhilosophy] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [form, setForm] = useState<CampaignFormState>(() => campaignToForm(null));
+
+  const selectedCampaign = useMemo(
+    () => (campaigns.data ?? []).find((campaign) => campaign.id === selectedId) ?? null,
+    [campaigns.data, selectedId],
+  );
+
+  const loadCampaign = (campaign: Campaign | null) => {
+    setSelectedId(campaign?.id ?? null);
+    setForm({ ...campaignToForm(campaign), pricing_table: campaignPricingRows(campaign) });
+  };
+
+  const patch = (changes: Partial<CampaignFormState>) => setForm((current) => ({ ...current, ...changes }));
+
+  const onMutationError = (error: unknown, title: string) =>
+    toast({ status: "error", title, description: error instanceof Error ? error.message : "Unknown error" });
+
   const createMutation = useMutation({
-    mutationFn: () =>
-      api.createCampaign({
-        name,
-        default_billing_rate: Number(rate) || 125,
-        default_pricing_method: "auto",
-        philosophy: philosophy || undefined,
-      }),
-    onSuccess: () => {
-      setName("");
-      setRate("125");
-      setPhilosophy("");
+    mutationFn: () => api.createCampaign(formToCampaignPayload(form, null)),
+    onSuccess: (campaign) => {
       queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+      loadCampaign(campaign);
       toast({ status: "success", title: "Campaign created" });
     },
-    onError: (error) => {
-      toast({ status: "error", title: "Campaign creation failed", description: error instanceof Error ? error.message : "Unknown error" });
-    },
+    onError: (error) => onMutationError(error, "Campaign creation failed"),
   });
+
+  const updateMutation = useMutation({
+    mutationFn: () => api.updateCampaign(selectedId as string, formToCampaignPayload(form, selectedCampaign)),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+      toast({ status: "success", title: "Campaign saved" });
+    },
+    onError: (error) => onMutationError(error, "Campaign save failed"),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: () => api.deleteCampaign(selectedId as string),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["campaigns"] });
+      loadCampaign(null);
+      toast({ status: "success", title: "Campaign deleted" });
+    },
+    onError: (error) => onMutationError(error, "Campaign delete failed"),
+  });
+
   return (
-    <Grid templateColumns={{ base: "1fr", lg: "360px 1fr" }} gap={6}>
-      <Panel title="New Campaign">
+    <Grid templateColumns={{ base: "1fr", lg: "320px 1fr" }} gap={6} alignItems="start">
+      <Panel title="Campaigns">
         <Stack spacing={3}>
-          <Input placeholder="New campaign name" value={name} onChange={(event) => setName(event.target.value)} />
-          <Input type="number" min={0} step={5} placeholder="Default billing rate" value={rate} onChange={(event) => setRate(event.target.value)} />
-          <Textarea rows={3} placeholder="Campaign philosophy" value={philosophy} onChange={(event) => setPhilosophy(event.target.value)} />
-          <Button colorScheme="blue" onClick={() => createMutation.mutate()} isDisabled={!name} isLoading={createMutation.isPending}>
-            Create Campaign
+          <Button colorScheme="blue" size="sm" onClick={() => loadCampaign(null)}>
+            + New Campaign
           </Button>
+          {(campaigns.data ?? []).length ? (
+            <Stack spacing={2}>
+              {pagedCampaigns.items.map((campaign: Campaign) => (
+                <Box
+                  key={campaign.id}
+                  as="button"
+                  textAlign="left"
+                  borderWidth="1px"
+                  borderColor={campaign.id === selectedId ? "blue.400" : "gray.200"}
+                  bg={campaign.id === selectedId ? "blue.50" : "white"}
+                  borderRadius="6px"
+                  p={3}
+                  onClick={() => loadCampaign(campaign)}
+                >
+                  <HStack justify="space-between">
+                    <Text fontWeight="700">{campaign.name}</Text>
+                    {!campaign.is_active && <Badge colorScheme="gray">inactive</Badge>}
+                  </HStack>
+                  <Text color="gray.600" fontSize="sm">
+                    {campaign.default_pricing_method} · ${campaign.default_billing_rate}/hr
+                  </Text>
+                </Box>
+              ))}
+              <PaginationControls
+                page={pagedCampaigns.page}
+                pageCount={pagedCampaigns.pageCount}
+                total={pagedCampaigns.total}
+                start={pagedCampaigns.start}
+                pageSize={LIST_PAGE_SIZE}
+                onPageChange={pagedCampaigns.setPage}
+              />
+            </Stack>
+          ) : (
+            <Text color="gray.500">No campaigns yet.</Text>
+          )}
         </Stack>
       </Panel>
-      <Panel title="Campaigns">
-        {(campaigns.data ?? []).length ? (
-          <Stack spacing={3}>
-            <Box overflowX="auto">
-              <Table variant="simple" size="sm">
-                <Thead>
-                  <Tr>
-                    <Th>Campaign</Th>
-                    <Th>Pricing</Th>
-                    <Th textAlign="right">Rate</Th>
-                  </Tr>
-                </Thead>
-                <Tbody>
-                  {pagedCampaigns.items.map((campaign: Campaign) => (
-                    <Tr key={campaign.id}>
-                      <Td fontWeight="700">{campaign.name}</Td>
-                      <Td>{campaign.default_pricing_method}</Td>
-                      <Td textAlign="right">${campaign.default_billing_rate}/hr</Td>
-                    </Tr>
-                  ))}
-                </Tbody>
-              </Table>
-            </Box>
-            <PaginationControls
-              page={pagedCampaigns.page}
-              pageCount={pagedCampaigns.pageCount}
-              total={pagedCampaigns.total}
-              start={pagedCampaigns.start}
-              pageSize={LIST_PAGE_SIZE}
-              onPageChange={pagedCampaigns.setPage}
-            />
+
+      <Panel title={selectedId ? `Edit: ${selectedCampaign?.name ?? ""}` : "New Campaign"}>
+        <Stack spacing={4}>
+          <FormControl>
+            <FormLabel>Name</FormLabel>
+            <Input value={form.name} onChange={(e) => patch({ name: e.target.value })} />
+          </FormControl>
+          <FormControl>
+            <FormLabel>Description</FormLabel>
+            <Textarea rows={2} value={form.description} onChange={(e) => patch({ description: e.target.value })} />
+          </FormControl>
+          <FormControl>
+            <FormLabel>Philosophy</FormLabel>
+            <Textarea rows={3} value={form.philosophy} onChange={(e) => patch({ philosophy: e.target.value })} />
+          </FormControl>
+
+          <Heading size="xs" color="gray.500" textTransform="uppercase">LLM guidance</Heading>
+          <FormControl>
+            <FormLabel>Voice &amp; tone</FormLabel>
+            <Textarea rows={2} placeholder="How proposals for this campaign should sound" value={form.voice_and_tone} onChange={(e) => patch({ voice_and_tone: e.target.value })} />
+          </FormControl>
+          <FormControl>
+            <FormLabel>Target client profile</FormLabel>
+            <Textarea rows={2} placeholder="Who this campaign is for" value={form.target_client_profile} onChange={(e) => patch({ target_client_profile: e.target.value })} />
+          </FormControl>
+          <StringListEditor label="Win themes / value props" items={form.win_themes} placeholder="A differentiator to emphasize" onChange={(win_themes) => patch({ win_themes })} />
+          <StringListEditor label="Tools / stack" items={form.tools} placeholder="e.g. CrewAI" onChange={(tools) => patch({ tools })} />
+          <StringListEditor label="Default deliverables" items={form.deliverables} placeholder="A typical deliverable" onChange={(deliverables) => patch({ deliverables })} />
+          <StringListEditor label="Default exclusions" items={form.exclusions} placeholder="A standard exclusion" onChange={(exclusions) => patch({ exclusions })} />
+
+          <Heading size="xs" color="gray.500" textTransform="uppercase">Pricing &amp; workflow</Heading>
+          <HStack align="start" spacing={4} flexWrap="wrap">
+            <FormControl maxW="220px">
+              <FormLabel>Default pricing method</FormLabel>
+              <select className="select" value={form.default_pricing_method} onChange={(e) => patch({ default_pricing_method: e.target.value })}>
+                {CAMPAIGN_PRICING_METHODS.map((method) => (
+                  <option key={method} value={method}>{method}</option>
+                ))}
+              </select>
+            </FormControl>
+            <FormControl maxW="160px">
+              <FormLabel>Billing rate ($/hr)</FormLabel>
+              <Input type="number" min={0} step={5} value={form.default_billing_rate} onChange={(e) => patch({ default_billing_rate: e.target.value })} />
+            </FormControl>
+            <FormControl maxW="160px">
+              <FormLabel>Weekly hours</FormLabel>
+              <Input type="number" min={0} step={1} value={form.default_weekly_hours} onChange={(e) => patch({ default_weekly_hours: e.target.value })} />
+            </FormControl>
+          </HStack>
+          <StringListEditor label="Client-facing pricing columns" items={form.client_facing_columns} placeholder="Column header" onChange={(client_facing_columns) => patch({ client_facing_columns })} />
+          <WorkflowAssumptionsEditor entries={form.workflow} onChange={(workflow) => patch({ workflow })} />
+          <CampaignPricingTableEditor rows={form.pricing_table} onChange={(pricing_table) => patch({ pricing_table })} />
+
+          <FormControl display="flex" alignItems="center" gap={3}>
+            <FormLabel mb={0}>Active</FormLabel>
+            <Switch isChecked={form.is_active} onChange={(e) => patch({ is_active: e.target.checked })} />
+          </FormControl>
+
+          <HStack justify="space-between" pt={2}>
+            <HStack>
+              {selectedId ? (
+                <Button colorScheme="blue" onClick={() => updateMutation.mutate()} isDisabled={!form.name} isLoading={updateMutation.isPending}>
+                  Save Changes
+                </Button>
+              ) : (
+                <Button colorScheme="blue" onClick={() => createMutation.mutate()} isDisabled={!form.name} isLoading={createMutation.isPending}>
+                  Create Campaign
+                </Button>
+              )}
+              <Button variant="ghost" onClick={() => loadCampaign(null)}>
+                Reset
+              </Button>
+            </HStack>
+            {selectedId && (
+              <Button
+                colorScheme="red"
+                variant="outline"
+                onClick={() => {
+                  if (window.confirm(`Delete campaign "${form.name}"?`)) deleteMutation.mutate();
+                }}
+                isLoading={deleteMutation.isPending}
+              >
+                Delete
+              </Button>
+            )}
+          </HStack>
+        </Stack>
+      </Panel>
+    </Grid>
+  );
+}
+
+const NEW_CONTRACT_BOILERPLATE = "# Master Services Agreement\n\nThis Master Services Agreement (the “Agreement”) is by and between Hoyack LLC and \\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_ (“Customer”).\n";
+
+function ContractManager() {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const templates = useQuery({ queryKey: ["msa-templates"], queryFn: api.msaTemplates });
+  const clients = useQuery({ queryKey: ["clients"], queryFn: api.clients });
+
+  const [isNew, setIsNew] = useState(false);
+  const [selectedFilename, setSelectedFilename] = useState<string | null>(null);
+  const [filename, setFilename] = useState("");
+  const [content, setContent] = useState("");
+  const [previewClientId, setPreviewClientId] = useState("");
+  const [preview, setPreview] = useState<{ client: string | null; is_sample: boolean; content: string } | null>(null);
+
+  const isDefault = selectedFilename === "MSA-2024.md";
+
+  const onError = (error: unknown, title: string) =>
+    toast({ status: "error", title, description: error instanceof Error ? error.message : "Unknown error" });
+
+  const loadContent = useMutation({
+    mutationFn: (name: string) => api.msaTemplate(name),
+    onSuccess: (data) => setContent(data.content),
+    onError: (error) => onError(error, "Could not load template"),
+  });
+
+  const selectTemplate = (name: string) => {
+    setIsNew(false);
+    setSelectedFilename(name);
+    setFilename(name);
+    setPreview(null);
+    loadContent.mutate(name);
+  };
+
+  const startNew = () => {
+    setIsNew(true);
+    setSelectedFilename(null);
+    setFilename("");
+    setContent(NEW_CONTRACT_BOILERPLATE);
+    setPreview(null);
+  };
+
+  const saveMutation = useMutation({
+    mutationFn: () => api.updateMsaTemplate({ filename, content }),
+    onSuccess: (template) => {
+      queryClient.invalidateQueries({ queryKey: ["msa-templates"] });
+      setIsNew(false);
+      setSelectedFilename(template.filename);
+      setFilename(template.filename);
+      toast({ status: "success", title: "Contract saved" });
+    },
+    onError: (error) => onError(error, "Save failed"),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (name: string) => api.deleteMsaTemplate(name),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["msa-templates"] });
+      setSelectedFilename(null);
+      setFilename("");
+      setContent("");
+      toast({ status: "success", title: "Contract deleted" });
+    },
+    onError: (error) => onError(error, "Delete failed"),
+  });
+
+  const renameMutation = useMutation({
+    mutationFn: (newName: string) => api.renameMsaTemplate(selectedFilename as string, newName),
+    onSuccess: (template) => {
+      queryClient.invalidateQueries({ queryKey: ["msa-templates"] });
+      setSelectedFilename(template.filename);
+      setFilename(template.filename);
+      toast({ status: "success", title: "Contract renamed" });
+    },
+    onError: (error) => onError(error, "Rename failed"),
+  });
+
+  const previewMutation = useMutation({
+    mutationFn: () => api.previewMsaTemplate(selectedFilename as string, previewClientId || undefined),
+    onSuccess: (data) => setPreview(data),
+    onError: (error) => onError(error, "Preview failed"),
+  });
+
+  const editorTitle = isNew ? "New Contract" : selectedFilename ? `Edit: ${selectedFilename}` : "Select a contract";
+
+  return (
+    <Grid templateColumns={{ base: "1fr", lg: "320px 1fr" }} gap={6} alignItems="start">
+      <Panel title="Contracts (MSA)">
+        <Stack spacing={3}>
+          <Button colorScheme="blue" size="sm" onClick={startNew}>
+            + New Contract
+          </Button>
+          {(templates.data ?? []).length ? (
+            <Stack spacing={2}>
+              {(templates.data ?? []).map((template: MSATemplate) => (
+                <Box
+                  key={template.filename}
+                  as="button"
+                  textAlign="left"
+                  borderWidth="1px"
+                  borderColor={template.filename === selectedFilename ? "blue.400" : "gray.200"}
+                  bg={template.filename === selectedFilename ? "blue.50" : "white"}
+                  borderRadius="6px"
+                  p={3}
+                  onClick={() => selectTemplate(template.filename)}
+                >
+                  <HStack justify="space-between">
+                    <Text fontWeight="700">{template.label}</Text>
+                    {template.is_default && <Badge colorScheme="green">default</Badge>}
+                  </HStack>
+                  <Text color="gray.600" fontSize="sm">{template.filename}</Text>
+                </Box>
+              ))}
+            </Stack>
+          ) : (
+            <Text color="gray.500">No contracts yet.</Text>
+          )}
+        </Stack>
+      </Panel>
+
+      <Panel title={editorTitle}>
+        {isNew || selectedFilename ? (
+          <Stack spacing={4}>
+            <FormControl>
+              <FormLabel>Filename</FormLabel>
+              <Input
+                value={filename}
+                placeholder="MSA - My Variant.md"
+                isReadOnly={!isNew}
+                onChange={(e) => setFilename(e.target.value)}
+              />
+            </FormControl>
+            <FormControl>
+              <FormLabel>Content (Markdown)</FormLabel>
+              <Textarea
+                rows={18}
+                fontFamily="mono"
+                fontSize="sm"
+                value={content}
+                isDisabled={loadContent.isPending}
+                onChange={(e) => setContent(e.target.value)}
+              />
+            </FormControl>
+
+            <HStack justify="space-between" flexWrap="wrap" gap={2}>
+              <Button colorScheme="blue" onClick={() => saveMutation.mutate()} isDisabled={!filename || !content} isLoading={saveMutation.isPending}>
+                {isNew ? "Create Contract" : "Save Changes"}
+              </Button>
+              {selectedFilename && !isNew && (
+                <HStack>
+                  <Button
+                    variant="outline"
+                    isDisabled={isDefault}
+                    onClick={() => {
+                      const next = window.prompt("Rename contract to (filename):", selectedFilename);
+                      if (next && next.trim()) renameMutation.mutate(next.trim());
+                    }}
+                    isLoading={renameMutation.isPending}
+                  >
+                    Rename
+                  </Button>
+                  <Button
+                    colorScheme="red"
+                    variant="outline"
+                    isDisabled={isDefault}
+                    onClick={() => {
+                      if (window.confirm(`Delete contract "${selectedFilename}"?`)) deleteMutation.mutate(selectedFilename);
+                    }}
+                    isLoading={deleteMutation.isPending}
+                  >
+                    Delete
+                  </Button>
+                </HStack>
+              )}
+            </HStack>
+
+            {selectedFilename && !isNew && (
+              <Box borderTopWidth="1px" borderColor="gray.200" pt={4}>
+                <Heading size="xs" color="gray.500" textTransform="uppercase" mb={2}>Placeholder preview</Heading>
+                <HStack flexWrap="wrap" gap={2}>
+                  <select className="select" value={previewClientId} onChange={(e) => setPreviewClientId(e.target.value)} style={{ maxWidth: 260 }}>
+                    <option value="">Sample client</option>
+                    {(clients.data ?? []).map((client: Client) => (
+                      <option key={client.id} value={client.id}>{client.company_name}</option>
+                    ))}
+                  </select>
+                  <Button variant="outline" onClick={() => previewMutation.mutate()} isLoading={previewMutation.isPending}>
+                    Preview placeholders
+                  </Button>
+                </HStack>
+                {preview && (
+                  <Box mt={3}>
+                    <Text color="gray.600" fontSize="sm" mb={1}>
+                      Populated with: {preview.client ?? "sample"} {preview.is_sample ? "(sample)" : ""}
+                    </Text>
+                    <Textarea rows={12} fontFamily="mono" fontSize="sm" isReadOnly value={preview.content} />
+                  </Box>
+                )}
+              </Box>
+            )}
           </Stack>
         ) : (
-          <Text color="gray.500">No campaigns yet.</Text>
+          <Text color="gray.600">Select a contract to view and edit, or create a new one.</Text>
         )}
       </Panel>
     </Grid>
   );
+}
+
+function ContractsView() {
+  return <ContractManager />;
 }
 
 function AgentConfigManager() {
@@ -845,6 +1435,17 @@ function ProposalList() {
       toast({ status: "error", title: "Delete failed", description: error instanceof Error ? error.message : "Unknown error" });
     },
   });
+  const statusMutation = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) => api.updateProposal(id, { status }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["proposals"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      toast({ status: "success", title: "Proposal status updated" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Status update failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
   return (
     <Panel title="Proposals">
       {(proposals.data ?? []).length ? (
@@ -866,7 +1467,20 @@ function ProposalList() {
                     <Td fontWeight="700">{proposal.title}</Td>
                     <Td>{clientNames.get(proposal.client_id) ?? "Unknown client"}</Td>
                     <Td>{proposalCampaignNames(proposal)}</Td>
-                    <Td><Badge>{proposal.status}</Badge></Td>
+                    <Td onClick={(event) => event.stopPropagation()}>
+                      <select
+                        className="select status-select"
+                        value={proposal.status}
+                        disabled={statusMutation.isPending && statusMutation.variables?.id === proposal.id}
+                        onChange={(event) => statusMutation.mutate({ id: proposal.id, status: event.target.value })}
+                      >
+                        {PROPOSAL_STATUSES.map((status) => (
+                          <option key={status} value={status}>
+                            {titleize(status)}
+                          </option>
+                        ))}
+                      </select>
+                    </Td>
                     <Td textAlign="right" onClick={(event) => event.stopPropagation()}>
                       <IconButton
                         aria-label={`Delete ${proposal.title}`}
@@ -966,6 +1580,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [thinkingBudgetTokens, setThinkingBudgetTokens] = useState("2048");
   const [researchMode, setResearchMode] = useState("plan");
   const [workspaceCampaignIds, setWorkspaceCampaignIds] = useState<string[]>([]);
+  const [proposalStatus, setProposalStatus] = useState("draft");
   const [pricingMethod, setPricingMethod] = useState("auto");
   const [billingRateOverride, setBillingRateOverride] = useState("");
   const [upworkSafe, setUpworkSafe] = useState(false);
@@ -997,6 +1612,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   useEffect(() => {
     if (!proposal.data) return;
     setWorkspaceCampaignIds(parseJsonArray(proposal.data.campaign_ids_json));
+    setProposalStatus(proposal.data.status ?? "draft");
     setPricingMethod(proposal.data.pricing_method ?? "auto");
     setBillingRateOverride(proposal.data.billing_rate_override ? String(proposal.data.billing_rate_override) : "");
     setUpworkSafe(Boolean(proposal.data.upwork_safe));
@@ -1031,6 +1647,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     queryClient.invalidateQueries({ queryKey: ["proposal", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["interview", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["proposal-writer-run", proposalId] });
+    queryClient.invalidateQueries({ queryKey: ["proposals"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard"] });
   };
   const answerMutation = useMutation({
     mutationFn: () => api.answerInterview(proposalId, answer),
@@ -1048,6 +1666,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     mutationFn: async () => {
       await api.updateProposal(proposalId, {
         campaign_ids_json: JSON.stringify(workspaceCampaignIds),
+        status: proposalStatus,
         pricing_method: pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         upwork_safe: upworkSafe,
@@ -1119,13 +1738,14 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     mutationFn: () =>
       api.updateProposal(proposalId, {
         campaign_ids_json: JSON.stringify(workspaceCampaignIds),
+        status: proposalStatus,
         pricing_method: pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         upwork_safe: upworkSafe,
       }),
     onSuccess: () => {
       refresh();
-      toast({ status: "success", title: "Proposal pricing settings saved" });
+      toast({ status: "success", title: "Proposal settings saved" });
     },
     onError: (error) => {
       toast({ status: "error", title: "Settings save failed", description: error instanceof Error ? error.message : "Unknown error" });
@@ -1171,7 +1791,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     <Stack spacing={5}>
       <Panel title={proposal.data?.title ?? "Proposal"}>
         <HStack spacing={3}>
-          <Badge>{proposal.data?.status}</Badge>
+          <Badge colorScheme={proposalStatusColor(proposal.data?.status)}>{proposal.data?.status}</Badge>
           <Badge>v{proposal.data?.version}</Badge>
           <Badge>{proposal.data?.input_mode}</Badge>
           <Badge>{proposal.data?.msa_template ?? "MSA-2024.md"}</Badge>
@@ -1465,6 +2085,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               beforeRegenerate={() =>
                 api.updateProposal(proposalId, {
                   campaign_ids_json: JSON.stringify(workspaceCampaignIds),
+                  status: proposalStatus,
                   pricing_method: pricingMethod,
                   billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
                   upwork_safe: upworkSafe,
@@ -1490,6 +2111,28 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       </Panel>
       <Panel title="Proposal Settings">
         <Stack spacing={4}>
+          <CollapsibleSection
+            title="Status"
+            isOpen={openGeneratorPanels.settingsStatus ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsStatus")}
+            meta={titleize(proposalStatus)}
+          >
+            <Stack spacing={3}>
+              <FormControl>
+                <FormLabel>Proposal Status</FormLabel>
+                <select className="select" value={proposalStatus} onChange={(event) => setProposalStatus(event.target.value)}>
+                  {PROPOSAL_STATUSES.map((status) => (
+                    <option key={status} value={status}>
+                      {titleize(status)}
+                    </option>
+                  ))}
+                </select>
+              </FormControl>
+              <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
+                Save Status
+              </Button>
+            </Stack>
+          </CollapsibleSection>
           <CollapsibleSection
             title="Campaign & Pricing"
             isOpen={openGeneratorPanels.settingsPricing ?? false}

@@ -1,7 +1,10 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
+
+
+PROPOSAL_STATUSES = {"draft", "sent", "pending", "accepted", "declined"}
 
 
 class ProposalCreate(BaseModel):
@@ -29,6 +32,16 @@ class ProposalUpdate(BaseModel):
     pricing_method: str | None = None
     billing_rate_override: float | None = None
     upwork_safe: bool | None = None
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip().lower()
+        if normalized not in PROPOSAL_STATUSES:
+            raise ValueError(f"status must be one of: {', '.join(sorted(PROPOSAL_STATUSES))}")
+        return normalized
 
 
 class ProposalRead(BaseModel):

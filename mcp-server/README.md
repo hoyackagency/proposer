@@ -1,0 +1,93 @@
+# Hoyack Proposer MCP Server
+
+An [MCP](https://modelcontextprotocol.io) server that exposes the Hoyack proposal-writing app as
+tools, so an AI assistant (Claude Desktop / Claude Code) can drive the whole workflow: manage
+clients, campaigns, and contracts, run discovery, generate and edit proposal drafts, and produce
+DOCX/PDF/Markdown deliverables.
+
+It is a thin layer over the app's REST API — it makes HTTP calls to the backend, so the backend
+must be running (locally or in Docker).
+
+## Requirements
+
+- The Proposer backend reachable over HTTP (default `http://localhost:8000/api/v1`, e.g. `docker compose up`).
+- Python 3.11+.
+
+## Install
+
+```bash
+cd mcp-server
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .
+```
+
+This installs the `proposer-mcp` console command (and `python -m proposer_mcp`).
+
+## Configuration
+
+Environment variables (all optional):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PROPOSER_API_BASE` | `http://localhost:8000/api/v1` | Base URL of the Proposer REST API |
+| `PROPOSER_API_TIMEOUT` | `600` | Per-request timeout (seconds); large because proposal writing calls an LLM |
+
+## Register with Claude
+
+### Claude Code (CLI)
+
+```bash
+claude mcp add proposer \
+  --env PROPOSER_API_BASE=http://localhost:8000/api/v1 \
+  -- /home/hoyack/work/proposer/mcp-server/.venv/bin/proposer-mcp
+```
+
+### Claude Desktop
+
+Add the contents of [`claude-mcp-config.example.json`](./claude-mcp-config.example.json) to your
+`claude_desktop_config.json`, then restart Claude Desktop.
+
+## Tools
+
+Clients: `list_clients`, `get_client`, `create_client`, `update_client`
+
+Campaigns (reusable proposal blueprints — voice, win themes, deliverables, pricing assumptions):
+`list_campaigns`, `get_campaign`, `create_campaign`, `update_campaign`, `delete_campaign`
+(list/dict fields are passed natively and serialized for you)
+
+Agent configs: `list_agent_configs`, `create_agent_config`, `update_agent_config`
+
+Proposals: `list_proposals`, `get_proposal`, `create_proposal`, `update_proposal`, `delete_proposal`
+
+Discovery: `interview_status`, `answer_interview_question`
+
+Authoring: `run_cross_examination`, `run_pain_chain`, `write_proposal_from_input`,
+`write_proposal`, `get_latest_draft`, `list_agent_runs`, `update_draft`, `regenerate_section`
+
+Documents: `generate_document`, `list_documents`, `get_document_preview`,
+`get_document_download_url`
+
+Reference: `dashboard_summary`, `list_msa_templates`, `get_msa_template`, `preview_msa_template`
+
+Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposal`
+(requires `FIREFLIES_API_KEY` in the backend `.env`)
+
+## Typical flow
+
+1. `list_clients` / `create_client`, `list_campaigns` — pick a client and a campaign.
+2. `create_proposal(client_id, title, campaign_ids=[...])`.
+3. Discovery: `write_proposal_from_input` with pasted notes, **or** loop
+   `interview_status` → `answer_interview_question`.
+4. (Optional) `run_cross_examination`, `run_pain_chain`.
+5. `write_proposal` / `write_proposal_from_input` → `get_latest_draft` → `update_draft` /
+   `regenerate_section`.
+6. `generate_document(proposal_id, format="docx")` and share via `get_document_download_url`.
+
+## Run directly (debugging)
+
+```bash
+PROPOSER_API_BASE=http://localhost:8000/api/v1 proposer-mcp
+```
+
+It speaks MCP over stdio, so it will appear to "hang" waiting for a client — that's expected.

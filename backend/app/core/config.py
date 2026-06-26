@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     client_assets_dir: str = "client_assets"
     proposal_writer_model: str = "gpt-5.5"
     proposal_writer_reasoning_effort: str = "medium"
+    fireflies_api_key: str | None = None
+    fireflies_graphql_url: str = "https://api.fireflies.ai/graphql"
 
 
 LLM_PROVIDER_ENV_KEYS = {

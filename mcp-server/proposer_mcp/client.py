@@ -1,0 +1,72 @@
+"""Thin synchronous HTTP client wrapping the Proposer REST API."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import httpx
+
+from .config import get_base_url, get_timeout
+
+
+class ProposerError(RuntimeError):
+    """Raised when the Proposer API returns an error or is unreachable.
+
+    The message is surfaced to the MCP client as the tool error.
+    """
+
+
+class ProposerClient:
+    """Wraps httpx with base URL, timeout, and friendly error extraction."""
+
+    def __init__(self, base_url: str | None = None, timeout: float | None = None) -> None:
+        self.base_url = (base_url or get_base_url()).rstrip("/")
+        self._client = httpx.Client(base_url=self.base_url, timeout=timeout or get_timeout())
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: Any | None = None,
+    ) -> Any:
+        try:
+            response = self._client.request(method, path, params=params, json=json)
+        except httpx.HTTPError as exc:
+            raise ProposerError(
+                f"Could not reach the Proposer API at {self.base_url} ({method} {path}): {exc}. "
+                "Is the backend running? Set PROPOSER_API_BASE if it lives elsewhere."
+            ) from exc
+
+        if response.status_code >= 400:
+            raise ProposerError(f"{method} {path} -> {response.status_code}: {self._detail(response)}")
+
+        if response.status_code == 204 or not response.content:
+            return {"ok": True}
+
+        if "application/json" in response.headers.get("content-type", ""):
+            return response.json()
+        return response.text
+
+    @staticmethod
+    def _detail(response: httpx.Response) -> str:
+        try:
+            payload = response.json()
+        except ValueError:
+            return response.text or response.reason_phrase
+        if isinstance(payload, dict) and "detail" in payload:
+            return str(payload["detail"])
+        return response.text
+
+    def get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
+        return self.request("GET", path, params=params)
+
+    def post(self, path: str, *, json: Any | None = None) -> Any:
+        return self.request("POST", path, json=json)
+
+    def patch(self, path: str, *, json: Any | None = None) -> Any:
+        return self.request("PATCH", path, json=json)
+
+    def delete(self, path: str) -> Any:
+        return self.request("DELETE", path)

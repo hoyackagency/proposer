@@ -102,9 +102,23 @@ export type Campaign = {
   tools_json: string;
   workflow_schema_json: string;
   pricing_schema_json: string;
+  voice_and_tone?: string | null;
+  win_themes_json: string;
+  target_client_profile?: string | null;
+  default_deliverables_json: string;
+  default_exclusions_json: string;
+  default_pricing_table_json: string;
   default_pricing_method: string;
   default_billing_rate: number;
   is_active: boolean;
+};
+
+export type PricingTableRow = {
+  milestone: string;
+  scope: string;
+  hours: number | string;
+  estimate: number | string;
+  notes: string;
 };
 
 export type GeneratedDocument = {
@@ -196,10 +210,13 @@ export const api = {
   updateClient: (id: string, body: Partial<Client>) =>
     request<Client>(`/clients/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   campaigns: () => request<Campaign[]>("/campaigns"),
+  campaign: (id: string) => request<Campaign>(`/campaigns/${id}`),
   createCampaign: (body: Partial<Campaign> & { name: string }) =>
     request<Campaign>("/campaigns", { method: "POST", body: JSON.stringify(body) }),
   updateCampaign: (id: string, body: Partial<Campaign>) =>
     request<Campaign>(`/campaigns/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteCampaign: (id: string) =>
+    request<Record<string, unknown>>(`/campaigns/${id}`, { method: "DELETE" }),
   agentConfigs: () => request<AgentConfig[]>("/agent-configs"),
   createAgentConfig: (body: Partial<AgentConfig> & { name: string; agent_key: string }) =>
     request<AgentConfig>("/agent-configs", { method: "POST", body: JSON.stringify(body) }),
@@ -218,8 +235,21 @@ export const api = {
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteProposal: (id: string) => request<Record<string, unknown>>(`/proposals/${id}`, { method: "DELETE" }),
   msaTemplates: () => request<MSATemplate[]>("/msa-templates"),
+  msaTemplate: (filename: string) =>
+    request<{ filename: string; content: string }>(`/msa-templates/${encodeURIComponent(filename)}`),
   createMsaTemplate: (body: { filename: string; content: string }) =>
     request<MSATemplate>("/msa-templates", { method: "POST", body: JSON.stringify(body) }),
+  updateMsaTemplate: (body: { filename: string; content: string }) =>
+    request<MSATemplate>("/msa-templates", { method: "POST", body: JSON.stringify(body) }),
+  renameMsaTemplate: (filename: string, newFilename: string) =>
+    request<MSATemplate>(`/msa-templates/${encodeURIComponent(filename)}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ new_filename: newFilename }),
+    }),
+  previewMsaTemplate: (filename: string, clientId?: string) =>
+    request<{ filename: string; client: string | null; is_sample: boolean; content: string }>(
+      `/msa-templates/${encodeURIComponent(filename)}/preview${clientId ? `?client_id=${encodeURIComponent(clientId)}` : ""}`,
+    ),
   deleteMsaTemplate: (filename: string) =>
     request<Record<string, unknown>>(`/msa-templates/${encodeURIComponent(filename)}`, { method: "DELETE" }),
   interviewStatus: (id: string) => request<Record<string, unknown>>(`/proposals/${id}/interview/status`),

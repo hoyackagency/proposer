@@ -50,6 +50,25 @@ def delete_msa_template(filename: str) -> None:
     path.unlink()
 
 
+def rename_msa_template(filename: str, new_filename: str) -> MSATemplateRead:
+    safe_name = sanitize_msa_filename(filename)
+    if safe_name == DEFAULT_MSA_FILENAME:
+        raise ValueError("The default MSA cannot be renamed.")
+    source = resolve_msa_path(safe_name)
+    if not source.exists():
+        raise FileNotFoundError(safe_name)
+    safe_new_name = sanitize_msa_filename(new_filename)
+    if safe_new_name == DEFAULT_MSA_FILENAME:
+        raise ValueError("Cannot overwrite the default MSA.")
+    if safe_new_name == safe_name:
+        return MSATemplateRead(filename=safe_name, label=_label_from_filename(safe_name), is_default=False)
+    destination = resolve_msa_path(safe_new_name)
+    if destination.exists():
+        raise ValueError(f"An MSA named {safe_new_name} already exists.")
+    source.rename(destination)
+    return MSATemplateRead(filename=safe_new_name, label=_label_from_filename(safe_new_name), is_default=False)
+
+
 def resolve_msa_path(filename: str | None) -> Path:
     safe_name = sanitize_msa_filename(filename or DEFAULT_MSA_FILENAME)
     path = (DOCS_DIR / safe_name).resolve()

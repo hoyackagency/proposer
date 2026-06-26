@@ -10,3 +10,7 @@ class MSATemplateRead(BaseModel):
 class MSATemplateCreate(BaseModel):
     filename: str
     content: str
+
+
+class MSATemplateRename(BaseModel):
+    new_filename: str

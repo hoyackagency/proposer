@@ -1,12 +1,17 @@
 import json
 
+import pytest
+from fastapi import HTTPException
 from sqlmodel import Session, SQLModel, create_engine
 
-from app.models import Client, PricingModel, Proposal, QARecord
+from app.models import Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.pricing import TAndMPricingRequest
 from app.schemas.proposal_writer import PricingCostModel, ProposalDraft, ProposalDraftUpdate, ProposalWriterRequest
 from docx import Document
 
+from app.api.routes.campaigns import delete_campaign, get_campaign
+from app.api.routes.msa_templates import preview_template, rename_template
+import app.services.msa_template_service as msa_template_service
 from app.services.document_service import _markdown_to_print_html, _populate_msa_customer_fields, generate_docx, generate_markdown
 from app.services.pricing_service import create_t_and_m_pricing
 import app.services.proposal_writer_service as proposal_writer_service
@@ -342,6 +347,123 @@ def test_ai_cost_model_is_persisted_to_pricing_model() -> None:
         assert record.deposit_percentage == 0.20
         outputs = json.loads(record.value_outputs_json)
         assert outputs["milestones"][0]["tasks"][0]["task"] == "Interview review"
+
+
+def test_campaign_context_block_renders_structured_guidance() -> None:
+    campaign = Campaign(
+        name="AI Automation",
+        philosophy="Start with one practical workflow.",
+        voice_and_tone="Founder-led and confident.",
+        target_client_profile="SMB operators drowning in manual work.",
+        win_themes_json=json.dumps(["Controlled delivery units", "Founder-led accountability"]),
+        tools_json=json.dumps(["CrewAI", "Microsoft 365"]),
+        workflow_schema_json=json.dumps({"base_harness_setup_hours_per_agent": 4}),
+        default_deliverables_json=json.dumps(["Base AI harness installed"]),
+        default_exclusions_json=json.dumps(["Data migration"]),
+        default_pricing_table_json=json.dumps(
+            [{"milestone": "Base AI Harness Setup", "scope": "Install harness", "hours": 4, "estimate": 500, "notes": "Per agent"}]
+        ),
+    )
+
+    block = proposal_writer_service._campaign_context_block([campaign])
+
+    assert "Campaign: AI Automation" in block
+    assert "Philosophy: Start with one practical workflow." in block
+    assert "Voice & tone" in block and "Founder-led and confident." in block
+    assert "- Controlled delivery units" in block
+    assert "base_harness_setup_hours_per_agent: 4" in block
+    assert "| Base AI Harness Setup | Install harness | 4 | 500 | Per agent |" in block
+    assert "- Base AI harness installed" in block
+    assert "- Data migration" in block
+
+
+def test_campaign_context_block_handles_no_campaign() -> None:
+    assert proposal_writer_service._campaign_context_block([]) == "No campaign selected for this proposal."
+
+
+def test_get_campaign_returns_404_when_missing() -> None:
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        campaign = Campaign(name="Solo")
+        session.add(campaign)
+        session.commit()
+        session.refresh(campaign)
+
+        assert get_campaign(campaign.id, session).name == "Solo"
+
+        from uuid import uuid4
+
+        with pytest.raises(HTTPException) as exc:
+            get_campaign(uuid4(), session)
+        assert exc.value.status_code == 404
+
+
+def test_delete_campaign_blocks_when_in_use() -> None:
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        client = Client(company_name="Acme")
+        session.add(client)
+        session.commit()
+        session.refresh(client)
+
+        unused = Campaign(name="Unused")
+        used = Campaign(name="Used")
+        session.add(unused)
+        session.add(used)
+        session.commit()
+        session.refresh(unused)
+        session.refresh(used)
+
+        session.add(
+            Proposal(client_id=client.id, title="Has Campaign", campaign_ids_json=json.dumps([str(used.id)]))
+        )
+        session.commit()
+
+        # In use -> 409
+        with pytest.raises(HTTPException) as exc:
+            delete_campaign(used.id, session)
+        assert exc.value.status_code == 409
+        assert session.get(Campaign, used.id) is not None
+
+        # Unused -> deletes
+        result = delete_campaign(unused.id, session)
+        assert result["status"] == "deleted"
+        assert session.get(Campaign, unused.id) is None
+
+
+def test_msa_rename_moves_file_and_protects_default(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(msa_template_service, "DOCS_DIR", tmp_path)
+    source = tmp_path / "MSA Custom.md"
+    source.write_text("# Master Services Agreement\n\nCustom body.\n", encoding="utf-8")
+
+    renamed = msa_template_service.rename_msa_template("MSA Custom.md", "MSA Renamed.md")
+
+    assert renamed.filename == "MSA Renamed.md"
+    assert (tmp_path / "MSA Renamed.md").exists()
+    assert not source.exists()
+
+    with pytest.raises(ValueError):
+        msa_template_service.rename_msa_template("MSA-2024.md", "Whatever.md")
+
+
+def test_msa_preview_populates_sample_client(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(msa_template_service, "DOCS_DIR", tmp_path)
+    template = (
+        'This Master Services Agreement is by and between Hoyack LLC, a TEXAS LLC with offices located at '
+        '118 Broadway, \\#221, San Antonio TX 78205 (“Hoyack”), and '
+        '\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_, a company (“Customer”).'
+    )
+    (tmp_path / "MSA Sample.md").write_text(template, encoding="utf-8")
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        result = preview_template("MSA Sample.md", session, client_id=None)
+
+    assert result["is_sample"] is True
+    assert result["client"] == "Sample Client, Inc."
+    assert "and Sample Client, Inc." in result["content"]
 
 
 def test_update_latest_proposal_draft_saves_edit_run() -> None:

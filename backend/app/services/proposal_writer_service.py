@@ -772,9 +772,10 @@ def _run_crewai_writer(
             "Record deferred work in deferred_items and keep the client-facing milestone scope aligned to the constrained budget. "
             "Use constraints fairly as controlling facts. Do not mention discarded, overridden, prior, or conflicting estimates. "
             "Do not invent unsupported features or downstream automation that the constraints do not support.\n\n"
-            "For AI Automation / AI Harness campaign work, avoid one giant milestone. Break the work into granular milestones that reflect: "
-            "base AI harness install/configuration, system connections at the campaign hours-per-system assumption, process workflow design per skill, "
-            "skill creation per skill, and iteration turns when requested or implied. A single skill may remain one milestone, but system setup and integrations should not be hidden inside it.\n\n"
+            "When the proposal context includes a selected campaign, avoid one giant milestone. Use the campaign's workflow hour assumptions "
+            "and default pricing table to break the work into granular milestones that mirror its delivery units (for example: base setup/harness install, "
+            "system connections at the campaign hours-per-system assumption, workflow/process design per unit, build per unit, and iteration turns when requested or implied). "
+            "A single unit may remain one milestone, but setup and integrations should not be hidden inside it.\n\n"
             f"{context}"
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
@@ -903,8 +904,8 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
             "If budget constraints are lower than the estimated work, shrink optional/stretch work and implementation depth before placing lower-priority work in deferred_items. "
             "Do not defer explicit In Scope, required, critical, must include, or most important items unless the user explicitly removes them. "
             "Do not expose internal conflicts, discarded estimates, or old pricing assumptions.\n\n"
-            "For AI Automation / AI Harness campaign work, create granular milestones for base harness setup, system connections, workflow design, skill creation, and iteration turns. "
-            "Use campaign pricing assumptions where applicable: base harness setup hours per agent, system connection hours each, workflow design hours per skill, skill build hours each, and iteration hours each.\n\n"
+            "When the context includes a selected campaign, create granular milestones that follow the campaign's workflow hour assumptions and default pricing table "
+            "rather than a single lump milestone. Apply the campaign's hour-per-unit assumptions where applicable.\n\n"
             f"{context}\n\n{current_context}"
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
@@ -933,7 +934,7 @@ def _proposal_context(
     pricing_text = pricing.model_dump_json() if pricing else "{}"
     billing_rate = _effective_billing_rate(client, request, proposal)
     campaigns = _proposal_campaigns(proposal)
-    campaign_text = "\n".join(campaign.model_dump_json() for campaign in campaigns) or "[]"
+    campaign_text = _campaign_context_block(campaigns)
     pricing_method = request.pricing_method or proposal.pricing_method or _campaign_pricing_method(campaigns)
     agent_settings = _active_agent_settings("proposal_writer")
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
@@ -958,6 +959,9 @@ Discovery record:
 
 Writing rules:
 - Preserve Hoyack's founder-led, practical style.
+- If a campaign is selected, follow its guidance: write in the campaign's voice & tone, lead with its win themes, frame the work for its target client profile, and default scope to its deliverables and exclusions unless the discovery record explicitly overrides them.
+- If a campaign is selected, use its default pricing table and workflow hour assumptions as the starting point for the pricing model, then adapt to the actual scope, constraints, and budget. Do not copy campaign rows that the scope does not support.
+- Do not name the campaign, expose its raw assumptions, or mention "campaign" in client-facing sections. Treat campaign guidance as internal direction.
 - Be honest about budget/scope tension.
 - Do not invent budget constraints, meeting facts, commitments, or client objections that are not in the provided context.
 - Do not invent client budgets, caps, rates, deadlines, or commitments.
@@ -1335,6 +1339,88 @@ def _proposal_campaigns(proposal: Proposal) -> list[Campaign]:
 
 def _campaign_pricing_method(campaigns: list[Campaign]) -> str:
     return campaigns[0].default_pricing_method if campaigns else "auto"
+
+
+def _loads_list(raw: str | None) -> list:
+    try:
+        value = json.loads(raw or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _loads_dict(raw: str | None) -> dict:
+    try:
+        value = json.loads(raw or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _campaign_context_block(campaigns: list[Campaign]) -> str:
+    """Render selected campaigns as readable, labeled guidance for the LLM (not raw JSON)."""
+    if not campaigns:
+        return "No campaign selected for this proposal."
+    blocks: list[str] = []
+    for campaign in campaigns:
+        lines = [f"### Campaign: {campaign.name}"]
+        if campaign.description:
+            lines.append(f"Description: {campaign.description}")
+        if campaign.philosophy:
+            lines.append(f"Philosophy: {campaign.philosophy}")
+        if campaign.voice_and_tone:
+            lines.append(f"Voice & tone (apply to the writing): {campaign.voice_and_tone}")
+        if campaign.target_client_profile:
+            lines.append(f"Target client profile: {campaign.target_client_profile}")
+
+        win_themes = _loads_list(campaign.win_themes_json)
+        if win_themes:
+            lines.append("Win themes to emphasize:")
+            lines.extend(f"- {theme}" for theme in win_themes)
+
+        tools = _loads_list(campaign.tools_json)
+        if tools:
+            lines.append(f"Tools / stack: {', '.join(str(tool) for tool in tools)}")
+
+        workflow = _loads_dict(campaign.workflow_schema_json)
+        if workflow:
+            lines.append("Workflow hour assumptions:")
+            lines.extend(f"- {key}: {value}" for key, value in workflow.items())
+
+        pricing_schema = _loads_dict(campaign.pricing_schema_json)
+        if pricing_schema:
+            lines.append("Pricing schema:")
+            lines.extend(f"- {key}: {value}" for key, value in pricing_schema.items())
+
+        pricing_table = _loads_list(campaign.default_pricing_table_json)
+        if pricing_table:
+            lines.append("Default pricing table (starting point — adapt to scope and constraints):")
+            lines.append("| Milestone | Scope | Hours | Estimate | Notes |")
+            lines.append("| --- | --- | --- | --- | --- |")
+            for row in pricing_table:
+                if not isinstance(row, dict):
+                    continue
+                lines.append(
+                    f"| {row.get('milestone', '')} | {row.get('scope', '')} | "
+                    f"{row.get('hours', '')} | {row.get('estimate', '')} | {row.get('notes', '')} |"
+                )
+
+        deliverables = _loads_list(campaign.default_deliverables_json)
+        if deliverables:
+            lines.append("Default deliverables (default into scope unless discovery overrides):")
+            lines.extend(f"- {item}" for item in deliverables)
+
+        exclusions = _loads_list(campaign.default_exclusions_json)
+        if exclusions:
+            lines.append("Default exclusions:")
+            lines.extend(f"- {item}" for item in exclusions)
+
+        lines.append(
+            f"Default pricing method: {campaign.default_pricing_method}; "
+            f"default billing rate: ${campaign.default_billing_rate:,.2f}/hour."
+        )
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
 
 
 def _remove_internal_language(value: str) -> str:
