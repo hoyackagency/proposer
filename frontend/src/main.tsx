@@ -14,6 +14,7 @@ import {
   HStack,
   IconButton,
   Input,
+  Spinner,
   Switch,
   Stack,
   Table,
@@ -38,14 +39,20 @@ const LLM_PRESETS = [
   { label: "OpenAI GPT-5.5", provider: "openai", model: "gpt-5.5" },
   { label: "OpenAI GPT-5.4", provider: "openai", model: "gpt-5.4" },
   { label: "OpenAI GPT-5.4 Mini", provider: "openai", model: "gpt-5.4-mini" },
+  { label: "Anthropic Claude Opus 4.8", provider: "anthropic", model: "claude-opus-4-8" },
   { label: "Anthropic Claude Opus 4.7", provider: "anthropic", model: "claude-opus-4-7" },
-  { label: "Anthropic Claude Opus 4.6", provider: "anthropic", model: "claude-opus-4-6" },
+  { label: "Anthropic Claude Sonnet 5", provider: "anthropic", model: "claude-sonnet-5" },
   { label: "Anthropic Claude Sonnet 4.6", provider: "anthropic", model: "claude-sonnet-4-6" },
+  { label: "Anthropic Claude Haiku 4.5", provider: "anthropic", model: "claude-haiku-4-5" },
   { label: "DeepSeek V4 Pro", provider: "deepseek", model: "deepseek-v4-pro" },
   { label: "Grok 4.3", provider: "grok", model: "grok-4.3" },
   { label: "Perplexity Sonar", provider: "perplexity", model: "sonar" },
   { label: "Ollama Local", provider: "ollama", model: "llama3.1" },
 ];
+
+// Anthropic models that only accept adaptive thinking; a manual budget_tokens
+// config is rejected with a 400 on these.
+const ANTHROPIC_ADAPTIVE_ONLY = /claude-(opus-4-[678]|sonnet-4-6|sonnet-5|fable|mythos)/;
 
 const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama"];
 const LIST_PAGE_SIZE = 10;
@@ -54,7 +61,7 @@ const PROPOSAL_STATUSES = ["draft", "sent", "pending", "accepted", "declined"];
 
 function defaultThinkingMode(provider: string, model: string) {
   if (provider !== "anthropic") return "off";
-  if (model === "claude-opus-4-7") return "adaptive";
+  if (ANTHROPIC_ADAPTIVE_ONLY.test(model)) return "adaptive";
   return "manual";
 }
 
@@ -1594,12 +1601,22 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     queryKey: ["proposal-writer-run", proposalId],
     queryFn: () => api.latestProposalWriterRun(proposalId),
     retry: false,
+    // Poll while a generation run is executing so the page recovers even after
+    // a mid-run refresh (the write request itself can take several minutes).
+    refetchInterval: (query) => (query.state.data?.status === "running" ? 4000 : false),
   });
   const msaTemplates = useQuery({ queryKey: ["msa-templates"], queryFn: api.msaTemplates });
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
   const existingInput = useMemo(() => findQaAnswer(proposal.data?.qa_records, "meeting_notes"), [proposal.data?.qa_records]);
   const visibleRun = latestRun ?? latestWriterRun.data ?? null;
-  const outputDraft = useMemo(() => parseDraft(visibleRun?.output_json), [visibleRun]);
+  const runInProgress = visibleRun?.status === "running";
+  const outputDraft = useMemo(() => (runInProgress ? null : parseDraft(visibleRun?.output_json)), [visibleRun, runInProgress]);
+
+  // Reload the preview iframe when an in-flight run finishes; the run id alone
+  // does not change between "running" and "completed".
+  useEffect(() => {
+    if (!runInProgress) setPreviewRevision(Date.now().toString());
+  }, [runInProgress, visibleRun?.id]);
 
   useEffect(() => {
     setGeneralInput(existingInput);
@@ -1807,7 +1824,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         >
           <Stack spacing={3}>
             <Text fontWeight="600">{nextQuestion?.question ?? "Discovery interview complete."}</Text>
-            <Textarea value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Answer the current discovery question" />
+            <Input
+              type="file"
+              accept=".txt,.md,.csv,.json,.log"
+              multiple
+              onChange={(event) => importFiles(event.currentTarget.files, setAnswer)}
+            />
+            <Textarea value={answer} onChange={(event) => setAnswer(event.target.value)} placeholder="Answer the current discovery question, or upload supporting documents" />
             <Button colorScheme="blue" onClick={() => answerMutation.mutate()} isDisabled={!answer || !nextQuestion} isLoading={answerMutation.isPending}>
               Save Answer
             </Button>
@@ -1955,11 +1978,18 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             onToggle={() => toggleGeneratorPanel("general")}
             meta={generalInput ? `${generalInput.length.toLocaleString()} chars` : "empty"}
           >
+            <Input
+              type="file"
+              accept=".txt,.md,.csv,.json,.log"
+              multiple
+              mb={2}
+              onChange={(event) => importFiles(event.currentTarget.files, setGeneralInput)}
+            />
             <Textarea
               className="large-textarea"
               value={generalInput}
               onChange={(event) => setGeneralInput(event.target.value)}
-              placeholder="Paste meeting notes, requirements, raw notes, or material like inputs/meeting-notes.md."
+              placeholder="Upload documents or paste meeting notes, requirements, raw notes, or material like inputs/meeting-notes.md."
             />
           </CollapsibleSection>
           <CollapsibleSection
@@ -2015,6 +2045,18 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           </HStack>
           <Panel title="Proposal Preview">
             <Stack spacing={3}>
+              {(writeMutation.isPending || runInProgress) && (
+                <HStack className="generation-banner" spacing={3}>
+                  <Spinner size="sm" color="blue.500" />
+                  <Box>
+                    <Text fontWeight="700">Generating proposal…</Text>
+                    <Text color="gray.600" fontSize="sm">
+                      The writer crew is drafting all sections. This can take several minutes; the preview below only shows
+                      placeholder content until it finishes.
+                    </Text>
+                  </Box>
+                </HStack>
+              )}
               <HStack flexWrap="wrap">
                 <Button
                   size="sm"
@@ -2594,7 +2636,9 @@ function findQaAnswer(records: Array<Record<string, unknown>> | undefined, key: 
 function parseDraft(outputJson: string | undefined): Record<string, unknown> | null {
   if (!outputJson) return null;
   try {
-    return JSON.parse(outputJson) as Record<string, unknown>;
+    const parsed = JSON.parse(outputJson) as Record<string, unknown>;
+    // A running or failed run stores "{}" — treat that as no draft.
+    return Object.keys(parsed).length ? parsed : null;
   } catch {
     return null;
   }

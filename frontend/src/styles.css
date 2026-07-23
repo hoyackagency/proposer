@@ -131,6 +131,13 @@ body {
   font-weight: 600;
 }
 
+.generation-banner {
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
+  padding: 12px;
+  background: #eff6ff;
+}
+
 .smartform-summary,
 .input-meter {
   border: 1px solid #e2e8f0;

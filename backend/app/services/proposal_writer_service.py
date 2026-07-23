@@ -564,6 +564,10 @@ def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
         return llm_kwargs
     if llm_config.get("supports_reasoning_effort"):
         llm_kwargs["reasoning_effort"] = llm_config["reasoning_effort"]
+    elif llm_config["provider"] == "anthropic" and ANTHROPIC_ADAPTIVE_ONLY_RE.search(str(llm_config["model_name"])):
+        # temperature/top_p/top_k are rejected with a 400 on these models;
+        # steer output depth with the effort parameter instead.
+        llm_kwargs["_anthropic_output_config"] = {"effort": llm_config["anthropic_effort"]}
     else:
         llm_kwargs["temperature"] = 0.2
     return llm_kwargs
@@ -615,13 +619,18 @@ def _normalized_anthropic_effort(value: str | None) -> str:
     return "high"
 
 
+# Models where {"type": "enabled", "budget_tokens": N} is rejected with a 400;
+# adaptive thinking is the only supported thinking mode on these.
+ANTHROPIC_ADAPTIVE_ONLY_RE = re.compile(r"claude-(opus-4-[678]|sonnet-4-6|sonnet-5|fable|mythos)")
+
+
 def _anthropic_thinking_config(provider: str, model_name: str, request: ProposalWriterRequest) -> dict | None:
     if provider != "anthropic":
         return None
     mode = (request.thinking_mode or "off").lower().strip()
     if mode in {"", "off", "disabled", "none"}:
         return None
-    if mode == "adaptive" or model_name == "claude-opus-4-7":
+    if mode == "adaptive" or ANTHROPIC_ADAPTIVE_ONLY_RE.search(model_name):
         return {"type": "adaptive", "display": "omitted"}
     budget = request.thinking_budget_tokens or _thinking_budget_from_effort(request.reasoning_effort)
     return {"type": "enabled", "budget_tokens": max(1024, int(budget))}
