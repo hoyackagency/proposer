@@ -227,6 +227,11 @@ export const api = {
     body.append("logo", logo);
     return uploadRequest<Client>(`/clients/${clientId}/logo`, body);
   },
+  extractImportText: (file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return uploadRequest<{ filename: string; text: string }>("/imports/extract-text", body);
+  },
   proposals: () => request<Proposal[]>("/proposals"),
   createProposal: (body: { client_id: string; title: string; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),

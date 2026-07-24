@@ -1826,7 +1826,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             <Text fontWeight="600">{nextQuestion?.question ?? "Discovery interview complete."}</Text>
             <Input
               type="file"
-              accept=".txt,.md,.csv,.json,.log"
+              accept=".txt,.md,.csv,.json,.log,.docx"
               multiple
               onChange={(event) => importFiles(event.currentTarget.files, setAnswer)}
             />
@@ -1961,7 +1961,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           >
             <Input
               type="file"
-              accept=".txt,.md,.csv,.json,.log"
+              accept=".txt,.md,.csv,.json,.log,.docx"
               mb={2}
               onChange={(event) => importFiles(event.currentTarget.files, setTranscriptInput)}
             />
@@ -1980,7 +1980,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           >
             <Input
               type="file"
-              accept=".txt,.md,.csv,.json,.log"
+              accept=".txt,.md,.csv,.json,.log,.docx"
               multiple
               mb={2}
               onChange={(event) => importFiles(event.currentTarget.files, setGeneralInput)}
@@ -2013,7 +2013,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           >
             <Input
               type="file"
-              accept=".txt,.md,.csv,.json,.log"
+              accept=".txt,.md,.csv,.json,.log,.docx"
               multiple
               mb={2}
               onChange={(event) => importFiles(event.currentTarget.files, setConstraintNotes)}
@@ -2665,13 +2665,31 @@ function combineBlocks(blocks: Array<[string, string]>): string {
 
 async function importFiles(files: FileList | null, setter: React.Dispatch<React.SetStateAction<string>>) {
   if (!files?.length) return;
+  const failures: string[] = [];
   const imported = await Promise.all(
     Array.from(files).map(async (file) => {
-      const text = await file.text();
-      return `## Imported: ${file.name}\n\n${text}`;
+      try {
+        const text = await readImportFileText(file);
+        return `## Imported: ${file.name}\n\n${text}`;
+      } catch (error) {
+        failures.push(`${file.name}: ${error instanceof Error ? error.message : "import failed"}`);
+        return "";
+      }
     }),
   );
   setter((current) => [current.trim(), ...imported].filter(Boolean).join("\n\n---\n\n"));
+  if (failures.length) {
+    window.alert(`Some files could not be imported:\n${failures.join("\n")}`);
+  }
+}
+
+async function readImportFileText(file: File): Promise<string> {
+  if (/\.docx$/i.test(file.name)) {
+    const result = await api.extractImportText(file);
+    return result.text;
+  }
+  // Strip NUL bytes so an unexpected binary file cannot poison the input text.
+  return (await file.text()).replace(/\u0000/g, "");
 }
 
 async function importMsaTemplate(files: FileList | null, save: (body: { filename: string; content: string }) => void) {

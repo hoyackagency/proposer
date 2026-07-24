@@ -511,3 +511,58 @@ def test_update_latest_proposal_draft_saves_edit_run() -> None:
         assert run.status == "edited"
         assert edited.overview_objectives == "New overview"
         assert edited.scope_limitations == ["Edited scope"]
+
+
+def test_upsert_input_record_strips_nul_bytes() -> None:
+    from app.api.routes.agents import _upsert_input_record
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        client = Client(company_name="Acme", contact_name="Alex")
+        session.add(client)
+        session.commit()
+        session.refresh(client)
+        proposal = Proposal(client_id=client.id, title="Acme Automation Proposal")
+        session.add(proposal)
+        session.commit()
+        session.refresh(proposal)
+
+        record = _upsert_input_record(session, proposal.id, "notes\x00with\x00binary")
+
+        assert "\x00" not in record.answer
+        assert record.answer == "noteswithbinary"
+
+
+def test_extract_import_text_from_docx() -> None:
+    from io import BytesIO
+
+    from app.services.import_service import extract_import_text
+
+    buffer = BytesIO()
+    doc = Document()
+    doc.add_paragraph("Kickoff meeting notes")
+    table = doc.add_table(rows=1, cols=2)
+    table.rows[0].cells[0].text = "Budget"
+    table.rows[0].cells[1].text = "12000"
+    doc.save(buffer)
+
+    text = extract_import_text("notes.docx", buffer.getvalue())
+
+    assert "Kickoff meeting notes" in text
+    assert "Budget" in text
+    assert "12000" in text
+    assert "\x00" not in text
+
+
+def test_extract_import_text_plain_text() -> None:
+    from app.services.import_service import extract_import_text
+
+    assert extract_import_text("notes.txt", b"plain notes") == "plain notes"
+
+
+def test_extract_import_text_rejects_unknown_binary() -> None:
+    from app.services.import_service import extract_import_text
+
+    with pytest.raises(ValueError):
+        extract_import_text("image.png", b"\x89PNG\r\n\x1a\x00binary")

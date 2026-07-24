@@ -9,6 +9,7 @@ from app.models import AgentRun, Proposal, QARecord
 from app.schemas.agent import AgentRunRead
 from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
 from app.services.agent_service import run_cross_examination, run_pain_chain
+from app.services.import_service import strip_nul_bytes
 from app.services.proposal_writer_service import regenerate_proposal_section, run_proposal_writer, update_latest_proposal_draft
 from app.services.proposal_service import _cross_to_dict, _pain_to_dict
 
@@ -163,6 +164,7 @@ def get_agent_run(proposal_id: UUID, agent_run_id: UUID, session: SessionDep) ->
 
 
 def _upsert_input_record(session: SessionDep, proposal_id: UUID, input_text: str) -> QARecord:
+    input_text = strip_nul_bytes(input_text)
     record = session.exec(
         select(QARecord).where(QARecord.proposal_id == proposal_id, QARecord.question_key == "meeting_notes")
     ).first()
