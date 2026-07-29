@@ -43,6 +43,7 @@ PRICING_PAYMENT_TERMS = (
 )
 DEFAULT_BILLING_RATE = 125
 DEFAULT_WEEKLY_HOURS = 15
+THUNDERSTAFF_VARIANT_KEY = "thunderstaff_subscription"
 
 DEFAULT_LLM_PROVIDER = "openai"
 GENERATION_LOG_PATH = Path("logs") / "proposal_writer.jsonl"
@@ -73,6 +74,28 @@ def run_proposal_writer(
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     llm_config: dict[str, object] | None = None
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
+
+    campaigns = _proposal_campaigns(proposal)
+    variant = variant_registry.variant_for_campaigns(campaigns)
+    if variant.key == THUNDERSTAFF_VARIANT_KEY:
+        from app.services import thunderstaff_writer_service
+
+        return thunderstaff_writer_service.run_thunderstaff_writer(
+            session=session,
+            proposal=proposal,
+            client=client,
+            qa_records=list(qa_records),
+            campaigns=campaigns,
+            request=request,
+            run=run,
+            context=_proposal_context(proposal, client, list(qa_records), pricing, request),
+            payment_terms=_payment_terms_for_request(request),
+            resolve_llm=_resolve_llm_config,
+            configure_env=_configure_crewai_provider_env,
+            build_llm=_build_crewai_llm,
+            extract_json=_extract_json,
+        )
+
     _log_generation_event(
         "proposal_writer.start",
         run=run,

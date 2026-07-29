@@ -19,6 +19,7 @@ def init_db() -> None:
     _ensure_campaign_columns()
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
+    _ensure_thunderstaff_seeds()
 
 
 def _run_lightweight_migrations() -> None:
@@ -171,6 +172,73 @@ def _ensure_default_agent_configs() -> None:
             ),
         )
         session.add(config)
+        session.commit()
+
+
+def _ensure_thunderstaff_seeds() -> None:
+    """Seed the Thunderstaff writer agent and campaign.
+
+    The agent uses its own agent_key so it can never be picked up as the active
+    config for a Hoyack proposal, which resolves by key alone.
+    """
+    with Session(engine) as session:
+        agent = session.exec(
+            select(AgentConfig).where(AgentConfig.agent_key == "thunderstaff_writer")
+        ).first()
+        if agent is None:
+            session.add(
+                AgentConfig(
+                    name="ThunderStaff Subscription Writer",
+                    agent_key="thunderstaff_writer",
+                    description="Selects connectors and writes narrative; pricing is computed deterministically.",
+                    settings_json=json.dumps(
+                        {
+                            "llm_provider": "openai",
+                            "llm_model": "gpt-5.6-sol",
+                            "reasoning_effort": "medium",
+                            "executive_summary_tone": "direct, operator-minded, benefit-led, clear call to action",
+                            "pricing_guidance": "Never write figures. Pricing is rendered from the computed model.",
+                        },
+                        indent=2,
+                    ),
+                )
+            )
+        campaign = session.exec(
+            select(Campaign).where(Campaign.name == "ThunderStaff Subscription")
+        ).first()
+        if campaign is None:
+            session.add(
+                Campaign(
+                    name="ThunderStaff Subscription",
+                    description="Operated automation platform sold as a managed monthly subscription.",
+                    philosophy=(
+                        "Sell an operated system, not a block of hours. Price from connector count and "
+                        "commitment term, and keep every figure computed rather than argued."
+                    ),
+                    variant="thunderstaff_subscription",
+                    thunderstaff_defaults_json=json.dumps(
+                        {
+                            "setup_fee": 750,
+                            "build_cost": 1875,
+                            "default_complexity": "medium",
+                            "default_term_months": 24,
+                        }
+                    ),
+                    voice_and_tone=(
+                        "Direct and operator-minded. Describe what the system does on the client's behalf "
+                        "and what it replaces. No hype, no hours."
+                    ),
+                    win_themes_json=json.dumps(
+                        [
+                            "An operated system, not a project that ends",
+                            "Flat monthly cost with no variable billing",
+                            "Connectors monitored and repaired as part of the fee",
+                            "Commit longer, pay less per month",
+                        ]
+                    ),
+                    default_pricing_method="subscription",
+                )
+            )
         session.commit()
 
 

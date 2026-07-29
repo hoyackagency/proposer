@@ -1,10 +1,14 @@
 from app.models import Campaign
 from app.services.variants.base import ProposalVariant
 from app.services.variants.hoyack import HOYACK
+from app.services.variants.thunderstaff import THUNDERSTAFF
 
 DEFAULT_VARIANT_KEY = HOYACK.key
 
-_VARIANTS: dict[str, ProposalVariant] = {HOYACK.key: HOYACK}
+_VARIANTS: dict[str, ProposalVariant] = {
+    HOYACK.key: HOYACK,
+    THUNDERSTAFF.key: THUNDERSTAFF,
+}
 
 
 def register(variant: ProposalVariant) -> None:

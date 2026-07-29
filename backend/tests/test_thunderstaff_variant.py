@@ -1,0 +1,162 @@
+from app.models import Campaign
+from app.schemas.thunderstaff import ThunderstaffDraft
+from app.services.pricing.roi import compute_roi
+from app.services.pricing.thunderstaff import compute_pricing
+from app.services.variants import registry
+from app.services.variants.thunderstaff import CONNECTOR_TAXONOMY, render_pricing_section
+
+
+def _canonical_pricing():
+    return compute_pricing(
+        connector_count=15, complexity="medium", term_months=24,
+        build_cost=1875, setup_fee=750,
+    )
+
+
+def test_thunderstaff_variant_has_isolated_agent_key() -> None:
+    ts = registry.get_variant("thunderstaff_subscription")
+    hoyack = registry.get_variant("hoyack_consultative")
+    assert ts.agent_key == "thunderstaff_writer"
+    assert hoyack.agent_key == "proposal_writer"
+    assert ts.agent_key != hoyack.agent_key
+
+
+def test_thunderstaff_variant_uses_its_own_draft_model() -> None:
+    ts = registry.get_variant("thunderstaff_subscription")
+    assert ts.draft_model is ThunderstaffDraft
+
+
+def test_campaign_selects_thunderstaff_variant() -> None:
+    campaign = Campaign(name="Thunderstaff Subscription", variant="thunderstaff_subscription")
+    assert registry.variant_for_campaigns([campaign]).key == "thunderstaff_subscription"
+
+
+def test_hoyack_campaign_still_wins_default() -> None:
+    assert registry.variant_for_campaigns([Campaign(name="AI Automation")]).key == "hoyack_consultative"
+
+
+def test_taxonomy_has_eight_categories_and_omits_legacy_slot_weights() -> None:
+    assert len(CONNECTOR_TAXONOMY) == 8
+    for category in CONNECTOR_TAXONOMY:
+        assert category["items"]
+        for item in category["items"]:
+            assert set(item) == {"id", "label", "tip"}, item
+
+
+def test_rendered_pricing_contains_computed_figures() -> None:
+    md = render_pricing_section(_canonical_pricing(), None)
+    assert "$1,953.73" in md
+    assert "$750.00" in md
+    assert "$47,639.52" in md
+    assert "$2,084.00" in md
+
+
+def test_rendered_pricing_carries_no_legacy_engine_artifacts() -> None:
+    md = render_pricing_section(_canonical_pricing(), None)
+    # $1,000-per-slot build value and the 15% management rate belong to
+    # quote-core.ts, which is not the pricing authority here.
+    assert "$1,000" not in md
+    assert "15%" not in md
+    assert "$15,000" not in md
+
+
+def test_rendered_pricing_shows_all_three_terms() -> None:
+    md = render_pricing_section(_canonical_pricing(), None)
+    for label in ("12 months", "24 months", "36 months"):
+        assert label in md
+
+
+def test_roi_section_omitted_with_visible_note_when_inputs_missing() -> None:
+    md = render_pricing_section(_canonical_pricing(), None)
+    assert "Return on Investment" in md
+    assert "discovery" in md.lower()
+    # No invented numbers in the omission note.
+    assert "payback" not in md.lower().split("return on investment")[1]
+
+
+def test_roi_section_rendered_when_inputs_present() -> None:
+    pricing = _canonical_pricing()
+    roi = compute_roi(
+        basis="salary", rate=65000, employees=3, wasted_hrs_per_day=2.0,
+        monthly_cost=pricing.monthly_shown, setup_fee=pricing.setup_fee,
+    )
+    md = render_pricing_section(pricing, roi)
+    assert "$4,875.60" in md
+    assert "$2,921.87" in md
+
+
+def test_writing_rules_forbid_the_model_from_writing_money() -> None:
+    ts = registry.get_variant("thunderstaff_subscription")
+    rules = ts.render_writing_rules("PAYMENT TERMS HERE", "SIGNATURE HERE")
+    lowered = rules.lower()
+    assert "do not write" in lowered or "never write" in lowered
+    assert "dollar" in lowered
+    assert "SIGNATURE HERE" in rules
+
+
+def _qa(key: str, answer: str):
+    from uuid import uuid4
+    from app.models import QARecord
+    return QARecord(proposal_id=uuid4(), section="roi", question_key=key,
+                    question=key, answer=answer)
+
+
+def test_build_draft_computes_pricing_and_leaves_no_model_written_figures() -> None:
+    from app.schemas.thunderstaff import ThunderstaffConnector
+    from app.services.thunderstaff_writer_service import (
+        ThunderstaffWriterOutput, build_draft, campaign_defaults,
+    )
+
+    output = ThunderstaffWriterOutput(
+        connectors=[
+            ThunderstaffConnector(label=f"c{i}", category="Business Apps", complexity="medium")
+            for i in range(15)
+        ],
+        overview_objectives="o", issues_you_face="i",
+        solutions_that_define_success="s", scope_limitations=["x"],
+        executive_summary="e",
+    )
+    draft = build_draft(output, campaign_defaults([]), [])
+    assert draft.subscription_pricing is not None
+    assert draft.subscription_pricing.connector_count == 15
+    assert draft.subscription_pricing.monthly_shown == 1953.73
+    assert "$1,953.73" in draft.pricing
+    assert draft.roi is None
+
+
+def test_roi_built_from_discovery_when_all_four_inputs_present() -> None:
+    from app.services.thunderstaff_writer_service import roi_from_discovery
+    roi = roi_from_discovery(
+        [_qa("roi_employees", "3"), _qa("roi_pay_basis", "salary"),
+         _qa("roi_rate", "$65,000"), _qa("roi_wasted_hours", "2.0")],
+        monthly_cost=1953.73, setup_fee=750,
+    )
+    assert roi is not None
+    assert roi.monthly_savings == 4875.60
+
+
+def test_roi_is_none_when_any_discovery_input_missing() -> None:
+    from app.services.thunderstaff_writer_service import roi_from_discovery
+    partial = [_qa("roi_employees", "3"), _qa("roi_pay_basis", "salary"),
+               _qa("roi_rate", "65000")]
+    assert roi_from_discovery(partial, monthly_cost=1953.73, setup_fee=750) is None
+
+
+def test_campaign_defaults_override_module_defaults() -> None:
+    import json
+    from app.models import Campaign
+    from app.services.thunderstaff_writer_service import campaign_defaults
+    campaign = Campaign(
+        name="TS", variant="thunderstaff_subscription",
+        thunderstaff_defaults_json=json.dumps({"setup_fee": 1500, "default_term_months": 36}),
+    )
+    defaults = campaign_defaults([campaign])
+    assert defaults["setup_fee"] == 1500
+    assert defaults["default_term_months"] == 36
+    assert defaults["build_cost"] == 1875
+
+
+def test_malformed_campaign_defaults_json_falls_back_safely() -> None:
+    from app.models import Campaign
+    from app.services.thunderstaff_writer_service import DEFAULTS, campaign_defaults
+    assert campaign_defaults([Campaign(name="TS", thunderstaff_defaults_json="{not json")]) == DEFAULTS

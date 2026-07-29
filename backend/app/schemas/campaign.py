@@ -19,6 +19,8 @@ class CampaignCreate(BaseModel):
     default_pricing_table_json: str = "[]"
     default_pricing_method: str = "auto"
     default_billing_rate: float = 125
+    variant: str = "hoyack_consultative"
+    thunderstaff_defaults_json: str = "{}"
     is_active: bool = True
 
 
@@ -37,6 +39,8 @@ class CampaignUpdate(BaseModel):
     default_pricing_table_json: str | None = None
     default_pricing_method: str | None = None
     default_billing_rate: float | None = None
+    variant: str | None = None
+    thunderstaff_defaults_json: str | None = None
     is_active: bool | None = None
 
 

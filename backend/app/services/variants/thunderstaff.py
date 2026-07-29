@@ -1,0 +1,246 @@
+"""The Thunderstaff subscription variant.
+
+Two-stage generation: the model selects connectors and writes narrative, then
+Python computes every figure and renders the pricing section. The model never
+writes a dollar amount.
+
+The connector taxonomy below is ported from quote-core.ts ``categories`` as
+pure data. That file's header forbids the current pricing flow from importing
+PRICE_PER_SLOT, MGMT_RATE, the term build multipliers, or computeQuote -- none
+are touched here. In particular the per-item ``slots`` weight is deliberately
+dropped: it is a legacy build-pricing input with no meaning under
+recurring-pricing, where every connector counts as one.
+"""
+
+from app.schemas.thunderstaff import ThunderstaffDraft, ThunderstaffPricingModel, ThunderstaffRoi
+from app.services.variants.base import ProposalVariant
+
+KEY = "thunderstaff_subscription"
+AGENT_KEY = "thunderstaff_writer"
+
+CONNECTOR_TAXONOMY: list[dict] = [
+    {
+        "category": "Email & Messaging",
+        "items": [
+            {"id": "email_inbox", "label": "Email inbox", "tip": "Read, triage, and send from your inbox."},
+            {"id": "sms", "label": "SMS / text", "tip": "Two-way SMS / text messaging."},
+            {"id": "team_chat", "label": "Team chat — Slack / Teams", "tip": "Slack or Microsoft Teams messages and alerts."},
+            {"id": "voice_phone", "label": "Voice / phone — RingCentral / Twilio", "tip": "Phone via RingCentral or Twilio."},
+            {"id": "whatsapp", "label": "WhatsApp / messaging app", "tip": "WhatsApp and other messaging apps."},
+        ],
+    },
+    {
+        "category": "Documents & Files",
+        "items": [
+            {"id": "pdf_ocr", "label": "PDF parsing & OCR", "tip": "Parse and OCR PDFs and scanned documents."},
+            {"id": "spreadsheet", "label": "Spreadsheet read / write — Excel / Sheets", "tip": "Read and write Excel or Google Sheets."},
+            {"id": "doc_storage", "label": "Document storage — Drive / SharePoint / Dropbox", "tip": "Drive, SharePoint, Dropbox, OneDrive, or Box."},
+            {"id": "doc_gen", "label": "Document generation — contracts, reports", "tip": "Generate contracts and reports from templates."},
+            {"id": "esign", "label": "E-signature — DocuSign", "tip": "E-signature via DocuSign."},
+        ],
+    },
+    {
+        "category": "Business Apps",
+        "items": [
+            {"id": "crm", "label": "CRM — Salesforce / HubSpot / Twenty", "tip": "Salesforce, HubSpot, or Twenty CRM."},
+            {"id": "erp", "label": "ERP / Accounting — NetSuite / QuickBooks / Sage", "tip": "NetSuite, QuickBooks, or Sage accounting."},
+            {"id": "proj_mgmt", "label": "Project / task management", "tip": "Project and task management tools."},
+            {"id": "helpdesk", "label": "Helpdesk / ticketing", "tip": "Helpdesk and ticketing systems."},
+            {"id": "calendar", "label": "Calendar / scheduling", "tip": "Calendar and scheduling."},
+            {"id": "hr_payroll", "label": "HR / payroll", "tip": "HR and payroll platforms."},
+            {"id": "marketing", "label": "Marketing / email platform", "tip": "Marketing and email platforms."},
+        ],
+    },
+    {
+        "category": "Web & Portals",
+        "items": [
+            {"id": "vendor_portal", "label": "Vendor / supplier portal", "tip": "Browser automation for portals with no API."},
+            {"id": "web_scraping", "label": "Website monitoring / scraping", "tip": "Website monitoring and scraping."},
+            {"id": "web_form", "label": "Web form fill / submission", "tip": "Automated web form fill and submission."},
+            {"id": "gov_portal", "label": "Customer / government portal — permits, claims", "tip": "Customer or government portals — permits, claims."},
+        ],
+    },
+    {
+        "category": "Databases & Custom Systems",
+        "items": [
+            {"id": "sql_db", "label": "SQL / database read-write", "tip": "Read and write SQL databases."},
+            {"id": "rest_api", "label": "Internal REST API", "tip": "Internal REST API endpoints."},
+            {"id": "webhook", "label": "Webhook in / out", "tip": "Inbound and outbound webhooks."},
+            {"id": "data_warehouse", "label": "Data warehouse", "tip": "Data warehouse connections."},
+        ],
+    },
+    {
+        "category": "Desktop & Legacy",
+        "items": [
+            {"id": "fat_client", "label": "Desktop / fat-client app — e.g. Sage 100", "tip": "Desktop / fat-client apps like Sage 100."},
+            {"id": "thin_client", "label": "Virtual desktop / thin-client — Citrix", "tip": "Virtual desktop / thin-client via Citrix."},
+            {"id": "legacy_terminal", "label": "Legacy / terminal system", "tip": "Legacy or terminal systems."},
+        ],
+    },
+    {
+        "category": "Commerce & Payments",
+        "items": [
+            {"id": "stripe", "label": "Payment processor — Stripe", "tip": "Payment processing via Stripe."},
+            {"id": "ecommerce", "label": "E-commerce — Shopify / Woo", "tip": "Shopify or WooCommerce storefronts."},
+            {"id": "invoicing", "label": "Invoicing / billing", "tip": "Invoicing and billing systems."},
+        ],
+    },
+    {
+        "category": "Voice AI",
+        "items": [
+            {"id": "inbound_voice", "label": "Inbound voice agent", "tip": "Inbound voice agent (Iris-class)."},
+            {"id": "outbound_voice", "label": "Outbound voice campaign", "tip": "Outbound voice campaigns."},
+            {"id": "call_transcription", "label": "Call transcription / logging", "tip": "Call transcription and logging."},
+        ],
+    },
+]
+
+
+def _usd(value: float) -> str:
+    return f"${value:,.2f}"
+
+
+def taxonomy_for_prompt() -> str:
+    lines = []
+    for category in CONNECTOR_TAXONOMY:
+        lines.append(f"{category['category']}:")
+        for item in category["items"]:
+            lines.append(f"  - {item['id']}: {item['label']} — {item['tip']}")
+    return "\n".join(lines)
+
+
+def render_pricing_section(
+    pricing: ThunderstaffPricingModel,
+    roi: ThunderstaffRoi | None,
+    payment_terms: str = "",
+) -> str:
+    """Render the client-facing pricing section entirely from computed values."""
+    connectors_line = f"{pricing.connector_count} × {_usd(pricing.tier_price)} ({pricing.complexity} complexity)"
+    connectors_total = pricing.base_monthly - pricing.platform_fee
+    discount_amount = pricing.base_monthly - pricing.recurring_monthly
+
+    parts = [
+        "## Pricing Model",
+        "",
+        "The engagement is priced as a managed subscription: a one-time setup fee to establish "
+        f"the environment, then a flat monthly fee covering the platform and all "
+        f"{pricing.connector_count} connectors. There is no separate build invoice — the build "
+        "is amortized into the monthly fee across the commitment term.",
+        "",
+        "### How the Monthly Fee Is Computed",
+        "",
+        "| Component | Calculation | Monthly |",
+        "|---|---|---|",
+        f"| Platform fee | flat | {_usd(pricing.platform_fee)} |",
+        f"| Connectors | {connectors_line} | {_usd(connectors_total)} |",
+        f"| Base monthly | | {_usd(pricing.base_monthly)} |",
+    ]
+    if discount_amount > 0:
+        parts.append(
+            f"| {pricing.term_months}-month commitment | −{pricing.discount_rate:.0%} | "
+            f"−{_usd(discount_amount)} |"
+        )
+    if pricing.amortized_monthly > 0:
+        parts.append(
+            f"| Amortized build | {_usd(pricing.build_cost)} ÷ {pricing.term_months} | "
+            f"{_usd(pricing.amortized_monthly)} |"
+        )
+    parts += [
+        f"| **Total monthly** | | **{_usd(pricing.monthly_shown)}** |",
+        "",
+        "### Term Options",
+        "",
+        "| Term | Monthly | Setup (Day 1) | Contract Total |",
+        "|---|---|---|---|",
+    ]
+    for row in pricing.term_comparison:
+        star = " ⭐" if row.term_months == pricing.term_months else ""
+        parts.append(
+            f"| {row.term_months} months{star} | {_usd(row.monthly_shown)} | "
+            f"{_usd(row.setup_fee)} | {_usd(row.contract_total)} |"
+        )
+    parts += [
+        "",
+        "### Payment Schedule",
+        "",
+        "| Milestone | Amount | Timing |",
+        "|---|---|---|",
+        f"| Contract execution | {_usd(pricing.setup_fee)} setup fee | Due at signing |",
+        f"| Monthly subscription | {_usd(pricing.monthly_shown)}/mo | Begins 30 days after contract execution |",
+        "",
+        "There are no milestone invoices, no hourly billing, and no variable charges. "
+        "Work outside the named connector scope requires a written Change Order.",
+        "",
+        "### Return on Investment",
+        "",
+    ]
+    if roi is None:
+        parts.append(
+            "A labor-savings analysis is not included in this proposal because discovery did "
+            "not establish the three inputs it requires: headcount performing the work, their "
+            "pay basis, and hours lost per day. Supply those and this section can be produced "
+            "with the same rigor as the pricing above."
+        )
+    else:
+        parts += [
+            "| Measure | Amount |",
+            "|---|---|",
+            f"| Burdened hourly cost | {_usd(roi.burdened_hourly)} |",
+            f"| Hours recaptured per month | {roi.recaptured_hrs_month:,.0f} |",
+            f"| Monthly labor savings | {_usd(roi.monthly_savings)} |",
+            f"| Monthly subscription cost | {_usd(roi.monthly_cost)} |",
+            f"| **Net monthly benefit** | **{_usd(roi.net_monthly)}** |",
+            f"| Net annual benefit | {_usd(roi.annual_savings)} |",
+        ]
+        if roi.payback_months is not None:
+            parts.append(f"| Payback period | {roi.payback_months:,.1f} months |")
+        parts += [
+            "",
+            f"Figures assume {roi.employees} staff losing {roi.wasted_hrs_per_day:g} hours per day "
+            f"across {20} working days per month, at a {1.3:g}× burden multiplier. Sales "
+            "execution and adoption remain your downstream variables.",
+        ]
+    if payment_terms:
+        parts += ["", payment_terms]
+    return "\n".join(parts)
+
+
+def render_writing_rules(payment_terms: str, signature_block: str) -> str:
+    return f"""Writing rules:
+- Write for a ThunderStaff subscription engagement, not a consulting project. The client is buying an operated system, not a block of hours.
+- Never write a dollar amount, a percentage, a monthly fee, a contract total, a term discount, or an hour estimate anywhere in any section. All pricing is computed separately and appended after you finish. Writing any figure yourself will contradict the computed pricing.
+- Do not describe the work in hours, weeks of effort, milestones, sprints, or a delivery schedule tied to billing.
+- Select connectors only from the supplied taxonomy. Use the exact ids given. Do not invent connectors.
+- For each selected connector, give an advisory complexity of low, medium, or high with a one-line reason. This is guidance for the operator only; it does not set the price.
+- Base the connector selection strictly on systems named or clearly implied in the discovery record. Do not pad the list.
+- Be honest when the discovery record does not establish something. Do not fill gaps with assumptions.
+- Do not name the campaign, expose its raw assumptions, or mention "campaign" in client-facing sections. Treat campaign guidance as internal direction.
+- Explicit In Scope, required, critical, must include, or most important items are protected scope. Do not move them into exclusions.
+- Scope Limitations must state clearly what the subscription does not cover, including third-party subscription, API, usage, telephony, hosting, and data-license charges, and any portal that blocks automation.
+- Client-facing sections must be clear, specific, defensible, and fit inside the MSA framework.
+- Do not render internal notes, prompt instructions, or implementation detail into the client-facing proposal.
+- Executive Summary requirements:
+  - Start with a grateful thank-you to the client contact by name when known.
+  - State plainly what the subscription operates on their behalf and why that is worth more than the manual process it replaces.
+  - Describe the commitment in words only — the reader will see the computed figures in the pricing section.
+  - End with a direct call to action, such as approving the proposal, confirming the kickoff session, or authorizing the environment setup.
+  - End with this exact signature block:
+{signature_block}
+- Pricing section requirements:
+  - Leave the pricing field as an empty string. The pricing section is generated deterministically and will replace whatever you put there.
+  - Payment terms are handled by the generated section: {payment_terms}
+
+Page-fill targets for 12 point proposal formatting:
+- Overview & Objectives should aim for 1,800-2,600 characters.
+- Issues You Face should aim for 1,800-2,500 characters and must stay under 2,800 characters.
+- Solutions That Define Success must fill one full page. Aim for 3,000-4,200 characters.
+- Executive Summary should aim for 1,800-2,600 characters.
+- If you cannot support a longer section from the provided facts, expand by explaining implications, tradeoffs, assumptions, and operating controls rather than inventing facts."""
+
+
+THUNDERSTAFF = ProposalVariant(
+    key=KEY,
+    agent_key=AGENT_KEY,
+    draft_model=ThunderstaffDraft,
+    render_writing_rules=render_writing_rules,
+)

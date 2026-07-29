@@ -1,0 +1,229 @@
+"""Two-stage generation for Thunderstaff subscription proposals.
+
+Stage 1 asks the model for connector selection plus narrative sections and
+nothing else. Stage 2 computes every figure in Python and renders the pricing
+section. The model never writes a dollar amount.
+
+Unlike the Hoyack path there is no deterministic fallback. The Hoyack fallback
+emits an hours-based consultative template; for a subscription deal that would
+be a plausible-looking wrong proposal delivered silently. Failures here are
+recorded as failed runs instead.
+"""
+
+import json
+import os
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from pydantic import BaseModel
+from sqlmodel import Session
+
+from app.models import AgentRun, Campaign, Client, Proposal, QARecord
+from app.schemas.proposal_writer import ProposalWriterRequest
+from app.schemas.thunderstaff import (
+    ThunderstaffConnector,
+    ThunderstaffDraft,
+    ThunderstaffRoi,
+)
+from app.services.pricing.roi import compute_roi
+from app.services.pricing.thunderstaff import compute_pricing
+from app.services.variants.thunderstaff import render_pricing_section, taxonomy_for_prompt
+
+DEFAULTS = {
+    "setup_fee": 750.0,
+    "build_cost": 1875.0,
+    "default_complexity": "medium",
+    "default_term_months": 24,
+}
+
+# Discovery keys the ROI model needs. Absent or unparseable -> no ROI section.
+ROI_QA_KEYS = {
+    "employees": ("roi_employees", "affected_headcount", "employees"),
+    "pay_basis": ("roi_pay_basis", "pay_basis"),
+    "rate": ("roi_rate", "pay_rate", "salary", "hourly_rate"),
+    "wasted_hrs_per_day": ("roi_wasted_hours", "wasted_hours_per_day", "hours_lost_per_day"),
+}
+
+
+class ThunderstaffWriterOutput(BaseModel):
+    """What stage 1 is allowed to produce. Note: no pricing field."""
+
+    connectors: list[ThunderstaffConnector]
+    overview_objectives: str
+    issues_you_face: str
+    solutions_that_define_success: str
+    scope_limitations: list[str]
+    executive_summary: str
+
+
+def campaign_defaults(campaigns: list[Campaign]) -> dict:
+    """Merge Thunderstaff defaults from the first campaign that supplies them."""
+    merged = dict(DEFAULTS)
+    for campaign in campaigns:
+        raw = getattr(campaign, "thunderstaff_defaults_json", "") or "{}"
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            merged.update({k: v for k, v in parsed.items() if v is not None})
+    return merged
+
+
+def _answer(qa_records: list[QARecord], keys: tuple[str, ...]) -> str | None:
+    for record in qa_records:
+        if record.question_key in keys and (record.answer or "").strip():
+            return record.answer.strip()
+    return None
+
+
+def roi_from_discovery(
+    qa_records: list[QARecord],
+    monthly_cost: float,
+    setup_fee: float,
+) -> ThunderstaffRoi | None:
+    """Build ROI inputs from discovery, or None. Never guesses a missing value."""
+    employees = _answer(qa_records, ROI_QA_KEYS["employees"])
+    basis = _answer(qa_records, ROI_QA_KEYS["pay_basis"])
+    rate = _answer(qa_records, ROI_QA_KEYS["rate"])
+    wasted = _answer(qa_records, ROI_QA_KEYS["wasted_hrs_per_day"])
+    if not (employees and basis and rate and wasted):
+        return None
+    try:
+        parsed_employees = int(float(employees.replace(",", "")))
+        parsed_rate = float(rate.replace(",", "").lstrip("$"))
+        parsed_wasted = float(wasted)
+    except (ValueError, AttributeError):
+        return None
+    return compute_roi(
+        basis=basis.strip().lower(),
+        rate=parsed_rate,
+        employees=parsed_employees,
+        wasted_hrs_per_day=parsed_wasted,
+        monthly_cost=monthly_cost,
+        setup_fee=setup_fee,
+    )
+
+
+def build_draft(
+    output: ThunderstaffWriterOutput,
+    defaults: dict,
+    qa_records: list[QARecord],
+    payment_terms: str = "",
+) -> ThunderstaffDraft:
+    """Stage 2: compute pricing and ROI, render the pricing section."""
+    pricing = compute_pricing(
+        connector_count=len(output.connectors),
+        complexity=str(defaults["default_complexity"]),
+        term_months=int(defaults["default_term_months"]),
+        build_cost=float(defaults["build_cost"]),
+        setup_fee=float(defaults["setup_fee"]),
+    )
+    pricing = pricing.model_copy(update={"connectors": output.connectors})
+    roi = roi_from_discovery(qa_records, pricing.monthly_shown, pricing.setup_fee)
+    return ThunderstaffDraft(
+        overview_objectives=output.overview_objectives,
+        issues_you_face=output.issues_you_face,
+        solutions_that_define_success=output.solutions_that_define_success,
+        scope_limitations=output.scope_limitations,
+        pricing=render_pricing_section(pricing, roi, payment_terms),
+        executive_summary=output.executive_summary,
+        subscription_pricing=pricing,
+        roi=roi,
+    )
+
+
+def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, configure_env, build_llm, extract_json):
+    """Single-agent crew: connectors plus narrative, no figures."""
+    llm_config = resolve_llm(request)
+    configure_env(llm_config["provider"])
+    os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
+    os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
+
+    from crewai import Agent, Crew, Process, Task, LLM
+
+    llm = build_llm(LLM, llm_config)
+    writer = Agent(
+        role="ThunderStaff Subscription Proposal Writer",
+        goal=(
+            "Select the connectors this engagement requires and write the client-facing "
+            "narrative. Never write any dollar amount, percentage, or hour estimate."
+        ),
+        backstory=(
+            "You write subscription proposals for an operated automation platform. Pricing is "
+            "computed by a separate deterministic engine, so any figure you write would "
+            "contradict the real numbers."
+        ),
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+    )
+    task = Task(
+        description=(
+            f"{context}\n\nConnector taxonomy (use these exact ids):\n{taxonomy_for_prompt()}\n\n"
+            "Return a single JSON object with keys: connectors (array of "
+            "{label, category, complexity}), overview_objectives, issues_you_face, "
+            "solutions_that_define_success, scope_limitations (array of strings), "
+            "executive_summary."
+        ),
+        expected_output="A single JSON object matching the described shape. No prose outside the JSON.",
+        agent=writer,
+    )
+    crew = Crew(agents=[writer], tasks=[task], process=Process.sequential, verbose=False)
+    result = crew.kickoff()
+    raw = getattr(result, "raw", None) or str(result)
+    return ThunderstaffWriterOutput.model_validate_json(extract_json(raw))
+
+
+def run_thunderstaff_writer(
+    session: Session,
+    proposal: Proposal,
+    client: Client | None,
+    qa_records: list[QARecord],
+    campaigns: list[Campaign],
+    request: ProposalWriterRequest,
+    run: AgentRun,
+    context: str,
+    payment_terms: str,
+    resolve_llm,
+    configure_env,
+    build_llm,
+    extract_json,
+) -> AgentRun:
+    """Generate a subscription proposal. Fails loudly rather than falling back."""
+    started = time.perf_counter()
+    defaults = campaign_defaults(campaigns)
+    try:
+        output = _stage_one(context, request, resolve_llm, configure_env, build_llm, extract_json)
+        draft = build_draft(output, defaults, qa_records, payment_terms)
+        status = "completed"
+        error_message = None
+        model_used = str(resolve_llm(request)["model_string"])
+        run.output_json = draft.model_dump_json()
+    except Exception as exc:
+        # Includes ThunderstaffPricingError. No fallback draft: the Hoyack
+        # fallback is hours-based and would silently ship a consultative
+        # proposal for a subscription deal.
+        status = "failed"
+        error_message = f"{type(exc).__name__}: {exc}"
+        model_used = "thunderstaff-failed"
+
+    run.input_json = json.dumps(
+        {
+            "variant": "thunderstaff_subscription",
+            "proposal_title": proposal.title,
+            "client_id": str(client.id) if client else None,
+            "defaults": defaults,
+            "status": status,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+    )
+    run.model_used = model_used
+    run.status = status
+    run.error_message = error_message
+    run.completed_at = datetime.now(timezone.utc)
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return run
