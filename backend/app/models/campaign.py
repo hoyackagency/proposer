@@ -20,6 +20,8 @@ class Campaign(SQLModel, table=True):
     default_pricing_table_json: str = "[]"
     default_pricing_method: str = "auto"
     default_billing_rate: float = 125
+    variant: str = Field(default="hoyack_consultative", index=True)
+    thunderstaff_defaults_json: str = "{}"
     is_active: bool = True
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

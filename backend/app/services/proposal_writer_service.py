@@ -16,6 +16,7 @@ from sqlmodel import Session, select
 from app.core.config import configure_llm_provider_env, get_llm_api_key, get_openai_api_key, get_settings
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import PricingCostModel, ProposalDraft, ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterRequest
+from app.services.variants import registry as variant_registry
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -956,7 +957,12 @@ def _proposal_context(
     campaigns = _proposal_campaigns(proposal)
     campaign_text = _campaign_context_block(campaigns)
     pricing_method = request.pricing_method or proposal.pricing_method or _campaign_pricing_method(campaigns)
-    agent_settings = _active_agent_settings("proposal_writer")
+    variant = variant_registry.variant_for_campaigns(campaigns)
+    agent_settings = _active_agent_settings(variant.agent_key)
+    writing_rules = variant.render_writing_rules(
+        _payment_terms_for_request(request),
+        EXECUTIVE_SIGNATURE_BLOCK,
+    )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
     return f"""
 Client: {client_text}
@@ -977,62 +983,7 @@ Adversarial constraints:
 Discovery record:
 {qa}
 
-Writing rules:
-- Preserve Hoyack's founder-led, practical style.
-- If a campaign is selected, follow its guidance: write in the campaign's voice & tone, lead with its win themes, frame the work for its target client profile, and default scope to its deliverables and exclusions unless the discovery record explicitly overrides them.
-- If a campaign is selected, use its default pricing table and workflow hour assumptions as the starting point for the pricing model, then adapt to the actual scope, constraints, and budget. Do not copy campaign rows that the scope does not support.
-- Do not name the campaign, expose its raw assumptions, or mention "campaign" in client-facing sections. Treat campaign guidance as internal direction.
-- Be honest about budget/scope tension.
-- Do not invent budget constraints, meeting facts, commitments, or client objections that are not in the provided context.
-- Do not invent client budgets, caps, rates, deadlines, or commitments.
-- The Pricing Model Expert may estimate delivery hours from the supported scope, but must use the client billing rate and record constraint rationale.
-- Outside the structured pricing model, if process mapping is described qualitatively with no hours, do not assign it a casual hour range or dollar range in prose.
-- If constraints include a lower hourly rate or initial mapping phase, reflect that in pricing and phase design.
-- Use the client's blended billing rate for cost calculations unless constraints explicitly override it.
-- If a proposal-level billing_rate_override is present, use it as the blended billing rate.
-- Use the selected pricing method. If it is auto, choose the method that best fits the campaign, constraints, and scope.
-- Default to a prospect-friendly burn plan of 15 hours per week unless timing constraints require a different pace.
-- Hoyack can internally deliver in 100-hour/two-week sprint windows, but the client-facing burn recommendation should generally fit 10-20 hours per week unless constraints say otherwise.
-- Explicit In Scope, required, critical, must include, or most important items are protected scope.
-- Do not move protected scope into exclusions, scope limitations, or deferred items unless the user explicitly removes it.
-- If budget constraints are lower than the full estimated work, shrink optional/stretch work, integrations, implementation depth, polish, or post-MVP scope rather than removing protected scope.
-- If the protected scope still cannot fit the budget, keep the protected items in scope and state the implementation will be lean, controlled, and delivered within the approved hours.
-- Treat later constraints as controlling. Do not discuss older/default pricing that has been overridden.
-- If a constraint overrides a prior estimate or pricing object, do not tell the client about the override. Use the constraint as the proposal fact.
-- Client-facing sections are the armor. They must be clear, specific, defensible, and fit inside the MSA framework.
-- Do not render internal adversarial debate, superseded estimates, prompt instructions, or implementation notes into the client-facing proposal.
-- Do not imply full downstream systems, reporting, claims, data migration, crawling, or third-party integration work is included unless the scope and budget explicitly support it.
-- Research tasks are internal planning support unless explicitly requested for the client-facing proposal.
-- Research mode off means research_plan must be an empty array.
-- Research mode plan means research_plan should list concise internal validation and discovery tasks.
-- Research mode deep means research_plan should include deeper internal research tasks, source targets, and adversarial validation checks. Do not pretend live external research was completed; list the exact research work to perform unless the context already contains the facts.
-- Executive Summary requirements:
-  - Start with a grateful thank-you to the client contact by name when known.
-  - Reassure the client that Hoyack is the right partner for this scope because the work is practical, controlled, and grounded in their real workflow.
-  - Hype the business upside of the approved scope: speed, clarity, reduced manual effort, better structure, safer handoffs, and a foundation for future automation where supported by the facts.
-  - Define the scope in plain business terms so the excitement does not blur boundaries.
-  - End with a direct call to action, such as approving the proposal, confirming the first working session, sending the required source materials, or authorizing kickoff.
-  - Do not end passively. The client should know the exact next step.
-  - End with this exact signature block:
-{EXECUTIVE_SIGNATURE_BLOCK}
-- Pricing section requirements:
-  - Pricing is a scannable milestone page, not a persuasive essay.
-  - Use a Markdown table with columns: Milestone, Scope, Hours, Estimate, Notes.
-  - Base milestones on the project requirements, constraints, and determined scope of work.
-  - Render client-facing milestone detail only. Do not include internal task-level estimates in the proposal.
-  - For AI Automation campaigns, prefer separate milestone rows for base harness setup, system connections, workflow design, skill build, and iteration turns when those activities are in scope.
-  - Keep the table to 2-5 rows and keep notes short.
-  - After the table, include this exact payment-terms statement once: {_payment_terms_for_request(request)}
-  - Keep any other post-table text to at most one short sentence about approval, pacing, or change control.
-
-Page-fill targets for 12 point proposal formatting:
-- Assume one full page is roughly 3,000-3,600 characters of prose after headings, depending on bullets and whitespace.
-- Overview & Objectives should aim for 1,800-2,600 characters.
-- Issues You Face should aim for 1,800-2,500 characters and must stay under 2,800 characters so it does not spill onto a second printed page.
-- Solutions That Define Success must fill one full page. Aim for 3,000-4,200 characters.
-- Pricing should be one of the easiest pages to digest. Aim for a concise milestone table plus 0-2 short sentences, generally 900-1,700 characters.
-- Executive Summary should be a light page. Aim for 1,800-2,600 characters, roughly 60%-80% of a page.
-- If you cannot support a longer section from the provided facts, expand by explaining implications, tradeoffs, assumptions, and review controls rather than inventing facts.
+{writing_rules}
 """
 
 

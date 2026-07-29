@@ -61,6 +61,8 @@ def _ensure_campaign_columns() -> None:
         "default_deliverables_json": "ALTER TABLE campaign ADD COLUMN default_deliverables_json VARCHAR DEFAULT '[]' NOT NULL",
         "default_exclusions_json": "ALTER TABLE campaign ADD COLUMN default_exclusions_json VARCHAR DEFAULT '[]' NOT NULL",
         "default_pricing_table_json": "ALTER TABLE campaign ADD COLUMN default_pricing_table_json VARCHAR DEFAULT '[]' NOT NULL",
+        "variant": "ALTER TABLE campaign ADD COLUMN variant VARCHAR DEFAULT 'hoyack_consultative' NOT NULL",
+        "thunderstaff_defaults_json": "ALTER TABLE campaign ADD COLUMN thunderstaff_defaults_json VARCHAR DEFAULT '{}' NOT NULL",
     }
     with engine.begin() as connection:
         existing = {column["name"] for column in inspect(connection).get_columns("campaign")}
