@@ -1,0 +1,205 @@
+{
+  "$defs": {
+    "PricingCostModel": {
+      "properties": {
+        "billing_rate": {
+          "default": 125,
+          "title": "Billing Rate",
+          "type": "number"
+        },
+        "recommended_weekly_hours": {
+          "default": 15,
+          "title": "Recommended Weekly Hours",
+          "type": "number"
+        },
+        "weekly_burn": {
+          "default": 1875,
+          "title": "Weekly Burn",
+          "type": "number"
+        },
+        "timeline_weeks": {
+          "default": 1,
+          "title": "Timeline Weeks",
+          "type": "integer"
+        },
+        "total_hours": {
+          "default": 0,
+          "title": "Total Hours",
+          "type": "number"
+        },
+        "total_budget": {
+          "default": 0,
+          "title": "Total Budget",
+          "type": "number"
+        },
+        "milestones": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PricingMilestoneEstimate"
+          },
+          "title": "Milestones",
+          "type": "array"
+        },
+        "deferred_items": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Deferred Items",
+          "type": "array"
+        },
+        "constraint_rationale": {
+          "default": "",
+          "title": "Constraint Rationale",
+          "type": "string"
+        }
+      },
+      "title": "PricingCostModel",
+      "type": "object"
+    },
+    "PricingMilestoneEstimate": {
+      "properties": {
+        "milestone": {
+          "title": "Milestone",
+          "type": "string"
+        },
+        "scope": {
+          "title": "Scope",
+          "type": "string"
+        },
+        "tasks": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PricingTaskEstimate"
+          },
+          "title": "Tasks",
+          "type": "array"
+        },
+        "hours": {
+          "title": "Hours",
+          "type": "number"
+        },
+        "estimate": {
+          "title": "Estimate",
+          "type": "number"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "required": [
+        "milestone",
+        "scope",
+        "hours",
+        "estimate"
+      ],
+      "title": "PricingMilestoneEstimate",
+      "type": "object"
+    },
+    "PricingTaskEstimate": {
+      "properties": {
+        "task": {
+          "title": "Task",
+          "type": "string"
+        },
+        "hours": {
+          "title": "Hours",
+          "type": "number"
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Notes"
+        }
+      },
+      "required": [
+        "task",
+        "hours"
+      ],
+      "title": "PricingTaskEstimate",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "overview_objectives": {
+      "title": "Overview Objectives",
+      "type": "string"
+    },
+    "issues_you_face": {
+      "title": "Issues You Face",
+      "type": "string"
+    },
+    "solutions_that_define_success": {
+      "title": "Solutions That Define Success",
+      "type": "string"
+    },
+    "scope_limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Scope Limitations",
+      "type": "array"
+    },
+    "pricing": {
+      "title": "Pricing",
+      "type": "string"
+    },
+    "executive_summary": {
+      "title": "Executive Summary",
+      "type": "string"
+    },
+    "adversarial_estimate_notes": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Adversarial Estimate Notes",
+      "type": "array"
+    },
+    "research_plan": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Research Plan",
+      "type": "array"
+    },
+    "pricing_model": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PricingCostModel"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "overview_objectives",
+    "issues_you_face",
+    "solutions_that_define_success",
+    "scope_limitations",
+    "pricing",
+    "executive_summary",
+    "adversarial_estimate_notes"
+  ],
+  "title": "ProposalDraft",
+  "type": "object"
+}
