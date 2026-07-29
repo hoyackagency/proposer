@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -16,7 +17,7 @@ from app.models import (
     QARecord,
     Transcript,
 )
-from app.schemas.proposal import ProposalCreate, ProposalRead, ProposalUpdate
+from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.msa_template_service import resolve_msa_path
 from app.services.proposal_service import proposal_detail
@@ -29,6 +30,74 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> Proposal:
     _validate_msa_template(payload.msa_template)
     proposal = Proposal.model_validate(payload)
     session.add(proposal)
+    session.commit()
+    session.refresh(proposal)
+    return proposal
+
+
+@router.post("/import", response_model=ProposalRead)
+def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Proposal:
+    """Commit a reviewed ScanReport as a new proposal.
+
+    Narrative sections and QA records are imported. Everything the scanner put
+    in ``reference_only`` -- observed pricing, detected MSA text -- is stored on
+    the draft run for audit and never reaches a client-facing section; a new
+    proposal recomputes its own pricing.
+    """
+    _validate_msa_template(payload.msa_template)
+    report = payload.report
+    proposal = Proposal(
+        client_id=payload.client_id,
+        title=payload.title or report.get("title") or "Imported Proposal",
+        msa_template=payload.msa_template,
+        input_mode="imported",
+        notes=payload.notes,
+    )
+    session.add(proposal)
+    session.commit()
+    session.refresh(proposal)
+
+    for record in report.get("qa_records", []):
+        session.add(
+            QARecord(
+                proposal_id=proposal.id,
+                section=record.get("section", "imported"),
+                question_key=record.get("question_key", "imported"),
+                question=record.get("question", "Imported section"),
+                answer=record.get("answer", ""),
+            )
+        )
+
+    sections = report.get("sections", {})
+    draft = {
+        "overview_objectives": sections.get("overview_objectives", ""),
+        "issues_you_face": sections.get("issues_you_face", ""),
+        "solutions_that_define_success": sections.get("solutions_that_define_success", ""),
+        "scope_limitations": report.get("scope_limitations", []),
+        "pricing": "",
+        "executive_summary": sections.get("executive_summary", ""),
+        "adversarial_estimate_notes": [],
+        "research_plan": [],
+        "pricing_model": None,
+    }
+    session.add(
+        AgentRun(
+            proposal_id=proposal.id,
+            agent_name="proposal_writer",
+            input_json=json.dumps(
+                {
+                    "source": "import",
+                    "filename": payload.filename,
+                    "reference_only": report.get("reference_only", {}),
+                    "flagged_figures": report.get("flagged_figures", []),
+                    "unmapped": report.get("unmapped", []),
+                }
+            ),
+            output_json=json.dumps(draft),
+            model_used="imported",
+            status="completed",
+        )
+    )
     session.commit()
     session.refresh(proposal)
     return proposal

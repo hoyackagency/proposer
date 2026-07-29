@@ -72,3 +72,18 @@ class ProposalDetail(ProposalRead):
     pricing: list[dict]
     documents: list[dict]
     campaigns: list[dict] = []
+
+
+class ProposalImportRequest(BaseModel):
+    """A reviewed ScanReport plus the metadata needed to create a proposal.
+
+    ``report`` is the ``report`` object returned by /imports/scan-proposal,
+    optionally edited by the operator before committing.
+    """
+
+    client_id: UUID
+    report: dict
+    title: str | None = None
+    filename: str | None = None
+    notes: str | None = None
+    msa_template: str = "MSA-2024.md"
