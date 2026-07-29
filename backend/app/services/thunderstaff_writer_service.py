@@ -27,7 +27,7 @@ from app.schemas.thunderstaff import (
     ThunderstaffRoi,
 )
 from app.services.pricing.roi import compute_roi
-from app.services.pricing.thunderstaff import compute_pricing
+from app.services.pricing.thunderstaff import TIER_PRICE, compute_pricing_from_mix
 from app.services.variants.thunderstaff import render_pricing_section, taxonomy_for_prompt
 
 DEFAULTS = {
@@ -106,6 +106,26 @@ def roi_from_discovery(
     )
 
 
+def complexity_mix(
+    connectors: list[ThunderstaffConnector],
+    fallback: str = "medium",
+) -> dict[str, int]:
+    """Count connectors per tier, using each connector's own complexity.
+
+    A connector whose complexity the model returned as something other than
+    low/medium/high falls back to the campaign default rather than being
+    dropped, because dropping it would silently undercount and underprice.
+    """
+    counts: dict[str, int] = {}
+    default = fallback if fallback in TIER_PRICE else "medium"
+    for connector in connectors:
+        tier = (connector.complexity or "").strip().lower()
+        if tier not in TIER_PRICE:
+            tier = default
+        counts[tier] = counts.get(tier, 0) + 1
+    return counts
+
+
 def build_draft(
     output: ThunderstaffWriterOutput,
     defaults: dict,
@@ -113,9 +133,8 @@ def build_draft(
     payment_terms: str = "",
 ) -> ThunderstaffDraft:
     """Stage 2: compute pricing and ROI, render the pricing section."""
-    pricing = compute_pricing(
-        connector_count=len(output.connectors),
-        complexity=str(defaults["default_complexity"]),
+    pricing = compute_pricing_from_mix(
+        complexity_mix=complexity_mix(output.connectors, str(defaults["default_complexity"])),
         term_months=int(defaults["default_term_months"]),
         build_cost=float(defaults["build_cost"]),
         setup_fee=float(defaults["setup_fee"]),

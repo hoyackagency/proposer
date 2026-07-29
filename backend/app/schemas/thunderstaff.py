@@ -37,8 +37,12 @@ class ThunderstaffTermRow(BaseModel):
 class ThunderstaffPricingModel(BaseModel):
     connector_count: int
     complexity: str
+    #: Connector counts per tier when priced from a mix, e.g.
+    #: {"high": 6, "medium": 6, "low": 3}. Empty for single-complexity deals.
+    complexity_mix: dict[str, int] = Field(default_factory=dict)
     term_months: int
     platform_fee: float
+    #: Per-connector tier price, or the blended average when priced from a mix.
     tier_price: float
     base_monthly: float
     discount_rate: float

@@ -17,6 +17,7 @@ from app.services.pricing.thunderstaff import (
     TIER_PRICE,
     ThunderstaffPricingError,
     compute_pricing,
+    compute_pricing_from_mix,
     money,
 )
 
@@ -204,3 +205,55 @@ def test_roi_rejects_hourly_rate_above_bound() -> None:
         basis="hourly", rate=1001, employees=1, wasted_hrs_per_day=1.0,
         monthly_cost=100, setup_fee=0,
     ) is None
+
+
+REFERENCE_MIX = {"high": 6, "medium": 6, "low": 3}
+
+
+def test_reference_15_connector_mix_matches_expected_pricing() -> None:
+    """The Territory Harness scope: 6 High, 6 Medium, 3 Low across 15 units."""
+    p = compute_pricing_from_mix(
+        complexity_mix=REFERENCE_MIX, term_months=24, build_cost=1875, setup_fee=750,
+    )
+    assert p.connector_count == 15
+    assert p.complexity == "mixed"
+    assert p.base_monthly == 2234.00      # 299 + 6×159 + 6×119 + 3×89
+    assert p.recurring_monthly == 2010.60
+    assert p.monthly_shown == 2088.73
+    assert p.contract_total == 50879.52
+
+
+def test_mix_pricing_beats_flat_medium_for_the_same_count() -> None:
+    """A flat deal complexity undercharges a High-weighted engagement."""
+    mixed = compute_pricing_from_mix(REFERENCE_MIX, 24, 1875, 750)
+    flat = compute_pricing(
+        connector_count=15, complexity="medium", term_months=24,
+        build_cost=1875, setup_fee=750,
+    )
+    assert mixed.contract_total > flat.contract_total
+    assert round(mixed.contract_total - flat.contract_total, 2) == 3240.00
+
+
+def test_single_tier_mix_agrees_with_the_parity_path() -> None:
+    """compute_pricing stays the TypeScript parity path; the mix must not diverge."""
+    mixed = compute_pricing_from_mix({"medium": 15}, 24, 1875, 750)
+    flat = compute_pricing(
+        connector_count=15, complexity="medium", term_months=24,
+        build_cost=1875, setup_fee=750,
+    )
+    assert mixed.base_monthly == flat.base_monthly
+    assert mixed.monthly_shown == flat.monthly_shown
+    assert mixed.contract_total == flat.contract_total
+    assert mixed.complexity == "medium"
+
+
+def test_zero_count_tiers_are_dropped_from_the_mix() -> None:
+    p = compute_pricing_from_mix({"high": 2, "medium": 0, "low": 0}, 12, 0, 0)
+    assert p.complexity_mix == {"high": 2}
+    assert p.complexity == "high"
+
+
+@pytest.mark.parametrize("mix", [{}, {"extreme": 3}, {"high": -1}, {"high": 0}])
+def test_invalid_mix_raises(mix) -> None:
+    with pytest.raises(ThunderstaffPricingError):
+        compute_pricing_from_mix(mix, 24, 0, 0)

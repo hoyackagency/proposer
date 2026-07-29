@@ -13,6 +13,7 @@ recurring-pricing, where every connector counts as one.
 """
 
 from app.schemas.thunderstaff import ThunderstaffDraft, ThunderstaffPricingModel, ThunderstaffRoi
+from app.services.pricing.thunderstaff import TIER_PRICE
 from app.services.variants.base import ProposalVariant
 
 KEY = "thunderstaff_subscription"
@@ -115,9 +116,30 @@ def render_pricing_section(
     payment_terms: str = "",
 ) -> str:
     """Render the client-facing pricing section entirely from computed values."""
-    connectors_line = f"{pricing.connector_count} × {_usd(pricing.tier_price)} ({pricing.complexity} complexity)"
     connectors_total = pricing.base_monthly - pricing.platform_fee
     discount_amount = pricing.base_monthly - pricing.recurring_monthly
+
+    if pricing.complexity_mix and len(pricing.complexity_mix) > 1:
+        # Show each tier on its own row so the client can see what drives cost.
+        connector_rows = [
+            (
+                f"Connectors — {tier} complexity",
+                f"{count} × {_usd(TIER_PRICE[tier])}",
+                _usd(TIER_PRICE[tier] * count),
+            )
+            for tier, count in sorted(
+                pricing.complexity_mix.items(),
+                key=lambda item: -TIER_PRICE[item[0]],
+            )
+        ]
+    else:
+        connector_rows = [
+            (
+                "Connectors",
+                f"{pricing.connector_count} × {_usd(pricing.tier_price)} ({pricing.complexity} complexity)",
+                _usd(connectors_total),
+            )
+        ]
 
     parts = [
         "## Pricing Model",
@@ -132,9 +154,9 @@ def render_pricing_section(
         "| Component | Calculation | Monthly |",
         "|---|---|---|",
         f"| Platform fee | flat | {_usd(pricing.platform_fee)} |",
-        f"| Connectors | {connectors_line} | {_usd(connectors_total)} |",
-        f"| Base monthly | | {_usd(pricing.base_monthly)} |",
     ]
+    parts += [f"| {label} | {calc} | {amount} |" for label, calc, amount in connector_rows]
+    parts.append(f"| Base monthly | | {_usd(pricing.base_monthly)} |")
     if discount_amount > 0:
         parts.append(
             f"| {pricing.term_months}-month commitment | −{pricing.discount_rate:.0%} | "
@@ -210,9 +232,12 @@ def render_writing_rules(payment_terms: str, signature_block: str) -> str:
 - Write for a ThunderStaff subscription engagement, not a consulting project. The client is buying an operated system, not a block of hours.
 - Never write a dollar amount, a percentage, a monthly fee, a contract total, a term discount, or an hour estimate anywhere in any section. All pricing is computed separately and appended after you finish. Writing any figure yourself will contradict the computed pricing.
 - Do not describe the work in hours, weeks of effort, milestones, sprints, or a delivery schedule tied to billing.
-- Select connectors only from the supplied taxonomy. Use the exact ids given. Do not invent connectors.
-- For each selected connector, give an advisory complexity of low, medium, or high with a one-line reason. This is guidance for the operator only; it does not set the price.
-- Base the connector selection strictly on systems named or clearly implied in the discovery record. Do not pad the list.
+- Enumerate connectors as named delivery units, the way a scope-of-work table does: "CAD Ingestion Connector", "Amenity Sweep Connector", "Identity Resolution Engine". One connector is one buildable, separately maintainable unit.
+- Count delivery units, not integration types. A single adapter serving eight county sources is ONE connector; a permit adapter serving seven municipal portals is ONE connector. But an ingestion adapter, an enrichment engine, a scoring engine, and an operator UI are FOUR connectors even if several speak HTTP.
+- Do not collapse distinct delivery units because they share a transport. Anything that is separately built, separately monitored, and separately repairable is its own connector.
+- The supplied taxonomy is a prompt for what kinds of integration exist. It is a checklist for coverage, not a menu to pick from, and its ids are not connector names.
+- Give every connector a complexity of low, medium, or high. This directly sets the price, so judge it honestly: low is a scheduled poll or a flat export, medium is a bidirectional API integration, high is a multi-source adapter, a browser-automation portal connector, an enrichment or inference engine, or an operator-facing application surface.
+- Base the connector list strictly on scope named or clearly implied in the discovery record. Do not pad the list, and do not omit a delivery unit the scope requires.
 - Be honest when the discovery record does not establish something. Do not fill gaps with assumptions.
 - Do not name the campaign, expose its raw assumptions, or mention "campaign" in client-facing sections. Treat campaign guidance as internal direction.
 - Explicit In Scope, required, critical, must include, or most important items are protected scope. Do not move them into exclusions.

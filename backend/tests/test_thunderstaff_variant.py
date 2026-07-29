@@ -185,3 +185,58 @@ def test_thunderstaff_draft_satisfies_the_shared_draft_reader_contract() -> None
     assert reread.pricing == draft.pricing
     assert reread.executive_summary == "e"
     assert reread.scope_limitations == ["x"]
+
+
+def test_complexity_mix_counts_each_connectors_own_tier() -> None:
+    from app.schemas.thunderstaff import ThunderstaffConnector
+    from app.services.thunderstaff_writer_service import complexity_mix
+    connectors = (
+        [ThunderstaffConnector(label=f"h{i}", category="c", complexity="high") for i in range(6)]
+        + [ThunderstaffConnector(label=f"m{i}", category="c", complexity="Medium") for i in range(6)]
+        + [ThunderstaffConnector(label=f"l{i}", category="c", complexity=" low ") for i in range(3)]
+    )
+    assert complexity_mix(connectors) == {"high": 6, "medium": 6, "low": 3}
+
+
+def test_unrecognized_complexity_falls_back_rather_than_dropping_a_connector() -> None:
+    """Dropping it would silently undercount and underprice the deal."""
+    from app.schemas.thunderstaff import ThunderstaffConnector
+    from app.services.thunderstaff_writer_service import complexity_mix
+    connectors = [
+        ThunderstaffConnector(label="a", category="c", complexity="extreme"),
+        ThunderstaffConnector(label="b", category="c", complexity="high"),
+    ]
+    mix = complexity_mix(connectors, fallback="medium")
+    assert sum(mix.values()) == 2
+    assert mix == {"medium": 1, "high": 1}
+
+
+def test_build_draft_prices_the_reference_scope_correctly() -> None:
+    from app.schemas.thunderstaff import ThunderstaffConnector
+    from app.services.thunderstaff_writer_service import (
+        ThunderstaffWriterOutput, build_draft, campaign_defaults,
+    )
+    connectors = (
+        [ThunderstaffConnector(label=f"h{i}", category="c", complexity="high") for i in range(6)]
+        + [ThunderstaffConnector(label=f"m{i}", category="c", complexity="medium") for i in range(6)]
+        + [ThunderstaffConnector(label=f"l{i}", category="c", complexity="low") for i in range(3)]
+    )
+    output = ThunderstaffWriterOutput(
+        connectors=connectors, overview_objectives="o", issues_you_face="i",
+        solutions_that_define_success="s", scope_limitations=["x"], executive_summary="e",
+    )
+    draft = build_draft(output, campaign_defaults([]), [])
+    assert draft.subscription_pricing.connector_count == 15
+    assert draft.subscription_pricing.monthly_shown == 2088.73
+    assert draft.subscription_pricing.contract_total == 50879.52
+    assert "$2,088.73" in draft.pricing
+
+
+def test_mixed_pricing_renders_a_row_per_tier() -> None:
+    from app.services.pricing.thunderstaff import compute_pricing_from_mix
+    md = render_pricing_section(
+        compute_pricing_from_mix({"high": 6, "medium": 6, "low": 3}, 24, 1875, 750), None,
+    )
+    assert "high complexity" in md
+    assert "6 × $159.00" in md
+    assert "3 × $89.00" in md
