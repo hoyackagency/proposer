@@ -1,0 +1,206 @@
+"""Parity tests against Thunderstaff's TypeScript pricing authority.
+
+The Python port must agree with shared/recurring-pricing.ts and
+shared/roi-economics.ts to the cent. Where those files reject input, the port
+must reject it too -- never estimate, never partially compute.
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from app.services.pricing.roi import compute_roi
+from app.services.pricing.thunderstaff import (
+    PLATFORM_FEE,
+    TERM_DISCOUNT,
+    TIER_PRICE,
+    ThunderstaffPricingError,
+    compute_pricing,
+    money,
+)
+
+
+def test_money_rounds_half_up_not_bankers() -> None:
+    # roundCurrency in TypeScript is Math.round((v + EPSILON) * 100) / 100.
+    # Python's round(78.125, 2) is 78.12 -- banker's rounding -- which would
+    # silently disagree with the site on the canonical 24-month deal.
+    assert money(78.125) == 78.13
+    assert money(0.005) == 0.01
+    assert money(2.675) == 2.68
+
+
+def test_constants_match_recurring_pricing_ts() -> None:
+    assert PLATFORM_FEE == 299
+    assert TIER_PRICE == {"low": 89, "medium": 119, "high": 159}
+    assert TERM_DISCOUNT == {12: 0.0, 24: 0.10, 36: 0.15}
+
+
+def test_canonical_15_connector_medium_24_month_deal() -> None:
+    p = compute_pricing(
+        connector_count=15, complexity="medium", term_months=24,
+        build_cost=1875, setup_fee=750,
+    )
+    assert p.base_monthly == 2084.00
+    assert p.recurring_monthly == 1875.60
+    assert p.amortized_monthly == 78.13
+    assert p.monthly_shown == 1953.73
+    assert p.setup_fee == 750.00
+    assert p.contract_total == 47639.52
+
+
+def test_twelve_month_term_has_no_discount() -> None:
+    p = compute_pricing(
+        connector_count=15, complexity="medium", term_months=12,
+        build_cost=0, setup_fee=0,
+    )
+    assert p.discount_rate == 0.0
+    assert p.recurring_monthly == p.base_monthly == 2084.00
+
+
+def test_thirty_six_month_term_discounts_fifteen_percent() -> None:
+    p = compute_pricing(
+        connector_count=15, complexity="medium", term_months=36,
+        build_cost=0, setup_fee=0,
+    )
+    assert p.recurring_monthly == money(2084.00 * 0.85)
+
+
+@pytest.mark.parametrize("complexity,tier", [("low", 89), ("medium", 119), ("high", 159)])
+def test_tier_prices_match_recurring_pricing_ts(complexity, tier) -> None:
+    p = compute_pricing(
+        connector_count=1, complexity=complexity, term_months=12,
+        build_cost=0, setup_fee=0,
+    )
+    assert p.tier_price == tier
+    assert p.base_monthly == money(PLATFORM_FEE + tier)
+
+
+def test_term_comparison_covers_all_three_terms() -> None:
+    p = compute_pricing(
+        connector_count=15, complexity="medium", term_months=24,
+        build_cost=1875, setup_fee=750,
+    )
+    assert [row.term_months for row in p.term_comparison] == [12, 24, 36]
+    selected = next(r for r in p.term_comparison if r.term_months == 24)
+    assert selected.monthly_shown == p.monthly_shown
+    assert selected.contract_total == p.contract_total
+
+
+def test_no_annual_prepay_discount_is_applied() -> None:
+    """The legacy engine's 10% prepay is deliberately out of scope."""
+    p = compute_pricing(
+        connector_count=10, complexity="low", term_months=12,
+        build_cost=0, setup_fee=0,
+    )
+    assert p.monthly_shown == money(PLATFORM_FEE + 10 * 89)
+
+
+@pytest.mark.parametrize("override", [
+    {"connector_count": 0},
+    {"connector_count": -1},
+    {"connector_count": 1.5},
+    {"complexity": "extreme"},
+    {"term_months": 18},
+    {"term_months": 0},
+    {"build_cost": -1},
+    {"setup_fee": -1},
+])
+def test_invalid_inputs_raise_rather_than_guess(override) -> None:
+    base = {"connector_count": 5, "complexity": "medium", "term_months": 24,
+            "build_cost": 0, "setup_fee": 0}
+    with pytest.raises(ThunderstaffPricingError):
+        compute_pricing(**{**base, **override})
+
+
+def test_matches_typescript_reference_output_exactly() -> None:
+    """Parity against values produced by the real recurring-pricing.ts.
+
+    Regenerate with:
+        node --input-type=module -e '
+          const m = await import("./shared/recurring-pricing.ts");
+          ...computeRecurringPricing(n, complexity, term)...'
+    run from the thunderstaff-landing-page checkout (Node 24 strips TS types
+    natively). Any drift here means the site and proposals would quote
+    different prices for the same deal.
+    """
+    reference = json.loads((Path(__file__).parent / "ts_parity_reference.json").read_text())
+    assert reference, "reference fixture is empty"
+    for case in reference:
+        p = compute_pricing(
+            connector_count=case["n"], complexity=case["c"], term_months=case["t"],
+            build_cost=0, setup_fee=0,
+        )
+        assert p.base_monthly == case["base"], case
+        assert p.recurring_monthly == case["recurring"], case
+
+
+def test_roi_salary_basis_matches_worked_example() -> None:
+    roi = compute_roi(
+        basis="salary", rate=65000, employees=3, wasted_hrs_per_day=2.0,
+        monthly_cost=1953.73, setup_fee=750,
+    )
+    assert roi is not None
+    assert roi.burdened_hourly == 40.63
+    assert roi.recaptured_hrs_month == 120.0
+    assert roi.monthly_savings == 4875.60
+    assert roi.net_monthly == 2921.87
+    assert roi.payback_months == money(750 / 2921.87)
+
+
+def test_roi_hourly_basis_applies_burden_multiplier() -> None:
+    roi = compute_roi(
+        basis="hourly", rate=40, employees=1, wasted_hrs_per_day=1.0,
+        monthly_cost=100, setup_fee=0,
+    )
+    assert roi is not None
+    assert roi.burdened_hourly == 52.00
+
+
+def test_roi_already_burdened_rate_is_not_multiplied_again() -> None:
+    roi = compute_roi(
+        basis="hourly", rate=40, employees=1, wasted_hrs_per_day=1.0,
+        monthly_cost=100, setup_fee=0, already_burdened=True,
+    )
+    assert roi is not None
+    assert roi.burdened_hourly == 40.00
+
+
+def test_roi_payback_is_none_when_cost_exceeds_savings() -> None:
+    roi = compute_roi(
+        basis="hourly", rate=20, employees=1, wasted_hrs_per_day=1.0,
+        monthly_cost=99_999, setup_fee=750,
+    )
+    assert roi is not None
+    assert roi.net_monthly < 0
+    assert roi.payback_months is None
+
+
+@pytest.mark.parametrize("override", [
+    {"employees": 0},
+    {"employees": 1001},
+    {"wasted_hrs_per_day": 0},
+    {"wasted_hrs_per_day": 7.0},
+    {"basis": "equity"},
+    {"rate": 0},
+    {"rate": -5},
+])
+def test_roi_returns_none_on_invalid_input_never_estimates(override) -> None:
+    base = {"basis": "salary", "rate": 65000, "employees": 3,
+            "wasted_hrs_per_day": 2.0, "monthly_cost": 1953.73, "setup_fee": 750}
+    assert compute_roi(**{**base, **override}) is None
+
+
+@pytest.mark.parametrize("rate", [2079, 2_080_001])
+def test_roi_rejects_salary_outside_parse_bounds(rate) -> None:
+    assert compute_roi(
+        basis="salary", rate=rate, employees=1, wasted_hrs_per_day=1.0,
+        monthly_cost=100, setup_fee=0,
+    ) is None
+
+
+def test_roi_rejects_hourly_rate_above_bound() -> None:
+    assert compute_roi(
+        basis="hourly", rate=1001, employees=1, wasted_hrs_per_day=1.0,
+        monthly_cost=100, setup_fee=0,
+    ) is None
