@@ -36,9 +36,14 @@ import "./styles.css";
 const queryClient = new QueryClient();
 
 const LLM_PRESETS = [
+  { label: "OpenAI GPT-5.6 Sol", provider: "openai", model: "gpt-5.6-sol" },
+  { label: "OpenAI GPT-5.6 Terra", provider: "openai", model: "gpt-5.6-terra" },
+  { label: "OpenAI GPT-5.6 Luna", provider: "openai", model: "gpt-5.6-luna" },
   { label: "OpenAI GPT-5.5", provider: "openai", model: "gpt-5.5" },
   { label: "OpenAI GPT-5.4", provider: "openai", model: "gpt-5.4" },
   { label: "OpenAI GPT-5.4 Mini", provider: "openai", model: "gpt-5.4-mini" },
+  { label: "Anthropic Claude Opus 5", provider: "anthropic", model: "claude-opus-5" },
+  { label: "Anthropic Claude Fable 5", provider: "anthropic", model: "claude-fable-5" },
   { label: "Anthropic Claude Opus 4.8", provider: "anthropic", model: "claude-opus-4-8" },
   { label: "Anthropic Claude Opus 4.7", provider: "anthropic", model: "claude-opus-4-7" },
   { label: "Anthropic Claude Sonnet 5", provider: "anthropic", model: "claude-sonnet-5" },
@@ -52,7 +57,7 @@ const LLM_PRESETS = [
 
 // Anthropic models that only accept adaptive thinking; a manual budget_tokens
 // config is rejected with a 400 on these.
-const ANTHROPIC_ADAPTIVE_ONLY = /claude-(opus-4-[678]|sonnet-4-6|sonnet-5|fable|mythos)/;
+const ANTHROPIC_ADAPTIVE_ONLY = /claude-(opus-4-[678]|opus-5|sonnet-4-6|sonnet-5|fable|mythos)/;
 
 const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama"];
 const LIST_PAGE_SIZE = 10;
@@ -1579,9 +1584,9 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     constraints: false,
     constraintNotes: false,
   });
-  const [llmPreset, setLlmPreset] = useState("OpenAI GPT-5.5");
+  const [llmPreset, setLlmPreset] = useState("OpenAI GPT-5.6 Sol");
   const [llmProvider, setLlmProvider] = useState("openai");
-  const [llmModel, setLlmModel] = useState("gpt-5.5");
+  const [llmModel, setLlmModel] = useState("gpt-5.6-sol");
   const [reasoningEffort, setReasoningEffort] = useState("medium");
   const [thinkingMode, setThinkingMode] = useState("off");
   const [thinkingBudgetTokens, setThinkingBudgetTokens] = useState("2048");
@@ -1922,6 +1927,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   <option value="medium">medium</option>
                   <option value="high">high</option>
                   <option value="xhigh">xhigh</option>
+                  <option value="max">max</option>
                 </select>
               </FormControl>
               <FormControl>

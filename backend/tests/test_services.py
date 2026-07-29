@@ -566,3 +566,60 @@ def test_extract_import_text_rejects_unknown_binary() -> None:
 
     with pytest.raises(ValueError):
         extract_import_text("image.png", b"\x89PNG\r\n\x1a\x00binary")
+
+
+def test_reasoning_effort_passthrough_for_gpt_5_6() -> None:
+    assert proposal_writer_service._normalized_reasoning_effort("xhigh", "gpt-5.6-sol") == "xhigh"
+    assert proposal_writer_service._normalized_reasoning_effort("max", "gpt-5.6-terra") == "max"
+    assert proposal_writer_service._normalized_reasoning_effort("low", "gpt-5.6-luna") == "low"
+    # Older GPT-5.x models keep the conservative clamp
+    assert proposal_writer_service._normalized_reasoning_effort("xhigh", "gpt-5.5") == "high"
+    assert proposal_writer_service._normalized_reasoning_effort("max", "gpt-5.4") == "high"
+
+
+def test_adaptive_only_regex_covers_opus_5_and_fable_5() -> None:
+    assert proposal_writer_service.ANTHROPIC_ADAPTIVE_ONLY_RE.search("claude-opus-5")
+    assert proposal_writer_service.ANTHROPIC_ADAPTIVE_ONLY_RE.search("claude-fable-5")
+    assert proposal_writer_service.ANTHROPIC_ADAPTIVE_ONLY_RE.search("claude-opus-4-8")
+    assert not proposal_writer_service.ANTHROPIC_ADAPTIVE_ONLY_RE.search("claude-haiku-4-5")
+
+
+def test_crewai_kwargs_gpt_5_6_sends_full_effort_range() -> None:
+    kwargs = proposal_writer_service._crewai_llm_kwargs(
+        {
+            "provider": "openai",
+            "model_name": "gpt-5.6-sol",
+            "model_string": "openai/gpt-5.6-sol",
+            "reasoning_effort": "xhigh",
+            "anthropic_effort": "xhigh",
+            "supports_reasoning_effort": True,
+            "thinking": None,
+        }
+    )
+    assert kwargs["reasoning_effort"] == "xhigh"
+    assert "temperature" not in kwargs
+
+
+def test_crewai_kwargs_opus_5_uses_effort_output_config() -> None:
+    kwargs = proposal_writer_service._crewai_llm_kwargs(
+        {
+            "provider": "anthropic",
+            "model_name": "claude-opus-5",
+            "model_string": "anthropic/claude-opus-5",
+            "reasoning_effort": "max",
+            "anthropic_effort": "max",
+            "supports_reasoning_effort": False,
+            "thinking": {"type": "adaptive", "display": "omitted"},
+        }
+    )
+    assert kwargs["_anthropic_output_config"] == {"effort": "max"}
+    assert kwargs["_post_init_thinking"] == {"type": "adaptive", "display": "omitted"}
+    assert "temperature" not in kwargs
+
+
+def test_anthropic_thinking_config_adaptive_for_opus_5() -> None:
+    request = ProposalWriterRequest(thinking_mode="manual", thinking_budget_tokens=2048)
+    config = proposal_writer_service._anthropic_thinking_config("anthropic", "claude-opus-5", request)
+    assert config == {"type": "adaptive", "display": "omitted"}
+    fable = proposal_writer_service._anthropic_thinking_config("anthropic", "claude-fable-5", ProposalWriterRequest(thinking_mode="adaptive"))
+    assert fable == {"type": "adaptive", "display": "omitted"}

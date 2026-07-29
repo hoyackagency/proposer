@@ -541,7 +541,7 @@ def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:
         "provider": provider,
         "model_name": model_name,
         "model_string": model_string,
-        "reasoning_effort": _normalized_reasoning_effort(request.reasoning_effort or agent_settings.get("reasoning_effort") or settings.proposal_writer_reasoning_effort),
+        "reasoning_effort": _normalized_reasoning_effort(request.reasoning_effort or agent_settings.get("reasoning_effort") or settings.proposal_writer_reasoning_effort, model_name),
         "anthropic_effort": _normalized_anthropic_effort(request.reasoning_effort or agent_settings.get("reasoning_effort") or settings.proposal_writer_reasoning_effort),
         "supports_reasoning_effort": supports_reasoning_effort,
         "thinking": thinking,
@@ -590,6 +590,7 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
 def _attach_anthropic_output_config(llm: object, output_config: object) -> None:
     prepare = getattr(llm, "_prepare_completion_params", None)
     if not callable(prepare):
+        LOGGER.warning("CrewAI LLM has no _prepare_completion_params hook; output_config %s will not be sent to Anthropic", output_config)
         return
 
     def prepare_with_output_config(*args: object, **kwargs: object) -> dict[str, object]:
@@ -605,9 +606,18 @@ def _attach_anthropic_output_config(llm: object, output_config: object) -> None:
     setattr(llm, "_prepare_completion_params", prepare_with_output_config)
 
 
-def _normalized_reasoning_effort(value: str | None) -> str:
+# GPT-5.6 (Sol/Terra/Luna) accepts the extended effort range none/low/medium/high/xhigh/max;
+# older GPT-5.x models reject xhigh/max, so clamp those to high.
+OPENAI_EXTENDED_EFFORT_RE = re.compile(r"gpt-5\.6")
+
+
+def _normalized_reasoning_effort(value: str | None, model_name: str = "") -> str:
     effort = (value or "medium").lower().strip()
-    return "high" if effort in {"xhigh", "extra_high", "extra-high"} else effort
+    if effort in {"extra_high", "extra-high"}:
+        effort = "xhigh"
+    if effort in {"xhigh", "max"} and not OPENAI_EXTENDED_EFFORT_RE.search(model_name):
+        return "high"
+    return effort
 
 
 def _normalized_anthropic_effort(value: str | None) -> str:
@@ -621,7 +631,7 @@ def _normalized_anthropic_effort(value: str | None) -> str:
 
 # Models where {"type": "enabled", "budget_tokens": N} is rejected with a 400;
 # adaptive thinking is the only supported thinking mode on these.
-ANTHROPIC_ADAPTIVE_ONLY_RE = re.compile(r"claude-(opus-4-[678]|sonnet-4-6|sonnet-5|fable|mythos)")
+ANTHROPIC_ADAPTIVE_ONLY_RE = re.compile(r"claude-(opus-4-[678]|opus-5|sonnet-4-6|sonnet-5|fable|mythos)")
 
 
 def _anthropic_thinking_config(provider: str, model_name: str, request: ProposalWriterRequest) -> dict | None:
@@ -642,6 +652,7 @@ def _thinking_budget_from_effort(effort: str | None) -> int:
         "medium": 2048,
         "high": 4096,
         "xhigh": 8192,
+        "max": 16384,
     }.get((effort or "medium").lower().strip(), 2048)
 
 

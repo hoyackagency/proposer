@@ -158,7 +158,7 @@ def _ensure_default_agent_configs() -> None:
             settings_json=json.dumps(
                 {
                     "llm_provider": "openai",
-                    "llm_model": "gpt-5.5",
+                    "llm_model": "gpt-5.6-sol",
                     "reasoning_effort": "medium",
                     "default_weekly_hours": 15,
                     "pricing_table_columns": ["Milestone", "Scope", "Hours", "Estimate", "Notes"],

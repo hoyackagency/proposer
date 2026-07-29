@@ -18,7 +18,7 @@ class Settings(BaseSettings):
     cors_origin_regex: str = r"http://.*:(5173|5174)"
     generated_documents_dir: str = "generated_documents"
     client_assets_dir: str = "client_assets"
-    proposal_writer_model: str = "gpt-5.5"
+    proposal_writer_model: str = "gpt-5.6-sol"
     proposal_writer_reasoning_effort: str = "medium"
     fireflies_api_key: str | None = None
     fireflies_graphql_url: str = "https://api.fireflies.ai/graphql"
