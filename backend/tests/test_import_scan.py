@@ -108,3 +108,57 @@ def test_empty_document_scans_without_error() -> None:
     report = scan_proposal_text("")
     assert report.sections == {}
     assert report.unmapped == []
+
+
+def test_handles_level_two_headings_from_word_exports() -> None:
+    """Splitting only at level 1 returned nothing at all -- silent data loss."""
+    r = scan_proposal_text(
+        "## 1. Overview & Objectives\n\nA.\n\n## 2. Issues You Face\n\nB.\n\n## 6. Pricing\n\nC.\n"
+    )
+    assert r.sections["overview_objectives"] == "A."
+    assert r.sections["issues_you_face"] == "B."
+    assert r.reference_only["pricing_observed"] == "C."
+
+
+@pytest.mark.parametrize("heading", [
+    "# Overview & Objectives:",
+    "# Section 1 - Overview & Objectives",
+    "# OVERVIEW & OBJECTIVES",
+    "# **IV. Overview and Objectives**",
+    "# 1) Overview & Objectives",
+])
+def test_heading_noise_does_not_break_matching(heading) -> None:
+    r = scan_proposal_text(f"# Doc Title\n\n{heading}\n\nBody text.\n")
+    assert r.sections.get("overview_objectives") == "Body text.", r.unmapped
+
+
+def test_unfamiliar_wording_maps_by_keyword_and_is_flagged_low_confidence() -> None:
+    r = scan_proposal_text(
+        "# Acme Proposal\n\n# The Opportunity\n\nA.\n\n# What Is Broken Today\n\nB.\n\n"
+        "# How We Will Fix It\n\nC.\n\n# Investment\n\nD.\n\n# In Closing\n\nE.\n"
+    )
+    assert r.sections["overview_objectives"] == "A."
+    assert r.sections["issues_you_face"] == "B."
+    assert r.sections["solutions_that_define_success"] == "C."
+    assert r.sections["executive_summary"] == "E."
+    assert r.reference_only["pricing_observed"] == "D."
+    assert r.unmapped == []
+    mapped_by_keyword = {d["heading"] for d in r.low_confidence}
+    assert "The Opportunity" in mapped_by_keyword
+
+
+def test_genuinely_unknown_heading_still_reported() -> None:
+    r = scan_proposal_text("# Overview\n\nA.\n\n# Wombat Husbandry Policy\n\nB.\n")
+    assert r.unmapped == ["Wombat Husbandry Policy"]
+
+
+def test_a_section_with_a_real_body_is_never_swallowed_as_the_title() -> None:
+    """The old rule absorbed the first unmatched heading silently."""
+    body = "x" * 500
+    r = scan_proposal_text(f"# Wombat Husbandry Policy\n\n{body}\n")
+    assert r.title is None
+    assert r.unmapped == ["Wombat Husbandry Policy"]
+
+
+def test_exact_synonym_matches_are_not_marked_low_confidence(report) -> None:
+    assert report.low_confidence == []
