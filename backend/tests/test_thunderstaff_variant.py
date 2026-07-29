@@ -160,3 +160,28 @@ def test_malformed_campaign_defaults_json_falls_back_safely() -> None:
     from app.models import Campaign
     from app.services.thunderstaff_writer_service import DEFAULTS, campaign_defaults
     assert campaign_defaults([Campaign(name="TS", thunderstaff_defaults_json="{not json")]) == DEFAULTS
+
+
+def test_thunderstaff_draft_satisfies_the_shared_draft_reader_contract() -> None:
+    """document_service and the section editor load runs via ProposalDraft.
+
+    That call returns None on any validation failure, which renders an empty
+    document with no error surfaced. A Thunderstaff draft must validate.
+    """
+    from app.schemas.proposal_writer import ProposalDraft
+    from app.schemas.thunderstaff import ThunderstaffConnector
+    from app.services.thunderstaff_writer_service import (
+        ThunderstaffWriterOutput, build_draft, campaign_defaults,
+    )
+
+    output = ThunderstaffWriterOutput(
+        connectors=[ThunderstaffConnector(label="c", category="Business Apps", complexity="medium")],
+        overview_objectives="o", issues_you_face="i",
+        solutions_that_define_success="s", scope_limitations=["x"],
+        executive_summary="e",
+    )
+    draft = build_draft(output, campaign_defaults([]), [])
+    reread = ProposalDraft.model_validate_json(draft.model_dump_json())
+    assert reread.pricing == draft.pricing
+    assert reread.executive_summary == "e"
+    assert reread.scope_limitations == ["x"]

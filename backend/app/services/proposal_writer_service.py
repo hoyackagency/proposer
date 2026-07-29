@@ -354,7 +354,14 @@ def latest_proposal_draft(session: Session, proposal_id: UUID) -> ProposalDraft 
         return None
     try:
         return ProposalDraft.model_validate_json(run.output_json)
-    except ValidationError:
+    except ValidationError as exc:
+        # Returning None here renders an empty document with no error anywhere
+        # in the UI, so make the cause visible in the logs at least.
+        LOGGER.warning(
+            "stored draft for proposal %s (run %s, model %s) does not validate as ProposalDraft; "
+            "document generation will produce an empty proposal: %s",
+            proposal_id, run.id, run.model_used, exc,
+        )
         return None
 
 

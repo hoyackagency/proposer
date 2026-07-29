@@ -70,6 +70,13 @@ class ThunderstaffDraft(BaseModel):
 
     Same six narrative sections as the Hoyack draft, but the pricing section is
     rendered from ``subscription_pricing`` rather than written by the model.
+
+    ``adversarial_estimate_notes`` and ``research_plan`` carry no meaning for a
+    subscription deal, but they are part of the contract every draft reader
+    expects: document_service and the section editor both load a stored run via
+    ProposalDraft.model_validate_json, which returns None on any validation
+    failure. Omitting these fields renders an empty document with no error
+    surfaced anywhere. They stay, defaulted and unused.
     """
 
     overview_objectives: str
@@ -78,5 +85,7 @@ class ThunderstaffDraft(BaseModel):
     scope_limitations: list[str]
     pricing: str
     executive_summary: str
+    adversarial_estimate_notes: list[str] = Field(default_factory=list)
+    research_plan: list[str] = Field(default_factory=list)
     subscription_pricing: ThunderstaffPricingModel | None = None
     roi: ThunderstaffRoi | None = None
