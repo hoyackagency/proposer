@@ -55,16 +55,20 @@ def _term_figures(
     term_months: int,
     build_cost: float,
     setup_fee: float,
+    monthly_credit: float = 0.0,
 ) -> dict[str, float]:
     discount_rate = TERM_DISCOUNT[term_months]
     recurring_monthly = money(base_monthly * (1 - discount_rate))
     amortized_monthly = money(build_cost / term_months)
-    monthly_shown = money(recurring_monthly + amortized_monthly)
+    # Clamp at zero: a credit larger than the fee means a free month, never a
+    # negative invoice.
+    monthly_shown = money(max(0.0, recurring_monthly + amortized_monthly - monthly_credit))
     contract_total = money(money(monthly_shown * term_months) + setup_fee)
     return {
         "discount_rate": discount_rate,
         "recurring_monthly": recurring_monthly,
         "amortized_monthly": amortized_monthly,
+        "monthly_credit": money(monthly_credit),
         "monthly_shown": monthly_shown,
         "setup_fee": money(setup_fee),
         "contract_total": contract_total,
@@ -124,6 +128,8 @@ def compute_pricing_from_mix(
     term_months: int,
     build_cost: float,
     setup_fee: float,
+    build_credit: float = 0.0,
+    monthly_credit: float = 0.0,
 ) -> ThunderstaffPricingModel:
     """Price a deal whose connectors span more than one complexity tier.
 
@@ -148,6 +154,13 @@ def compute_pricing_from_mix(
         raise ThunderstaffPricingError(f"term_months must be one of {sorted(TERM_DISCOUNT)}")
     if build_cost < 0 or setup_fee < 0:
         raise ThunderstaffPricingError("build_cost and setup_fee must be >= 0")
+    if build_credit < 0 or monthly_credit < 0:
+        raise ThunderstaffPricingError("build_credit and monthly_credit must be >= 0")
+    if build_credit > setup_fee:
+        raise ThunderstaffPricingError(
+            f"build_credit ({build_credit}) exceeds the build price ({setup_fee}); "
+            "a credit larger than the fee would imply paying the client"
+        )
 
     connector_count = sum(complexity_mix.values())
     if connector_count < 1:
@@ -155,7 +168,11 @@ def compute_pricing_from_mix(
 
     connector_subtotal = sum(TIER_PRICE[tier] * count for tier, count in complexity_mix.items())
     base_monthly = money(PLATFORM_FEE + connector_subtotal)
-    selected = _term_figures(base_monthly, term_months, build_cost, setup_fee)
+    # setup_fee carries the list build price; the net due at execution is what
+    # remains after the credit, and that net is what the term totals use.
+    build_list_cost = money(setup_fee)
+    net_setup = money(build_list_cost - build_credit)
+    selected = _term_figures(base_monthly, term_months, build_cost, net_setup, monthly_credit)
 
     checked = [base_monthly, *(v for k, v in selected.items() if k != "discount_rate")]
     if not all(_cent_safe(value) for value in checked):
@@ -171,10 +188,12 @@ def compute_pricing_from_mix(
         tier_price=money(connector_subtotal / connector_count),
         base_monthly=base_monthly,
         build_cost=money(build_cost),
+        build_list_cost=build_list_cost,
+        build_credit=money(build_credit),
         term_comparison=[
             ThunderstaffTermRow(
                 term_months=months,
-                **_term_figures(base_monthly, months, build_cost, setup_fee),
+                **_term_figures(base_monthly, months, build_cost, net_setup, monthly_credit),
             )
             for months in sorted(TERM_DISCOUNT)
         ],

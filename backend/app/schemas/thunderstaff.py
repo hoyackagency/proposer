@@ -29,6 +29,7 @@ class ThunderstaffTermRow(BaseModel):
     discount_rate: float
     recurring_monthly: float
     amortized_monthly: float
+    monthly_credit: float = 0.0
     monthly_shown: float
     setup_fee: float
     contract_total: float
@@ -49,7 +50,15 @@ class ThunderstaffPricingModel(BaseModel):
     recurring_monthly: float
     build_cost: float
     amortized_monthly: float
+    #: Founding-partner discount applied to the monthly fee, shown as a line item.
+    #: A discount the client cannot see reads as an arbitrary price.
+    monthly_credit: float = 0.0
     monthly_shown: float
+    #: List build price before any credit. Zero when the deal has no build fee.
+    build_list_cost: float = 0.0
+    #: Credit against the build, e.g. a founding-partner or referral credit.
+    build_credit: float = 0.0
+    #: Net amount due at execution: build_list_cost - build_credit.
     setup_fee: float
     contract_total: float
     connectors: list[ThunderstaffConnector] = Field(default_factory=list)

@@ -114,6 +114,8 @@ def render_pricing_section(
     pricing: ThunderstaffPricingModel,
     roi: ThunderstaffRoi | None,
     payment_terms: str = "",
+    commercial_terms: str = "",
+    include_roi_note: bool = True,
 ) -> str:
     """Render the client-facing pricing section entirely from computed values."""
     connectors_total = pricing.base_monthly - pricing.platform_fee
@@ -141,13 +143,23 @@ def render_pricing_section(
             )
         ]
 
+    if pricing.amortized_monthly > 0:
+        intro = (
+            "The engagement is priced as a managed subscription: a one-time setup fee to establish "
+            f"the environment, then a flat monthly fee covering the platform and all "
+            f"{pricing.connector_count} connectors. There is no separate build invoice — the build "
+            "is amortized into the monthly fee across the commitment term."
+        )
+    else:
+        intro = (
+            "The engagement is priced as a managed subscription: a one-time build investment due at "
+            f"execution, then a flat monthly fee covering the platform and all "
+            f"{pricing.connector_count} connectors for the {pricing.term_months}-month term."
+        )
     parts = [
         "## Pricing Model",
         "",
-        "The engagement is priced as a managed subscription: a one-time setup fee to establish "
-        f"the environment, then a flat monthly fee covering the platform and all "
-        f"{pricing.connector_count} connectors. There is no separate build invoice — the build "
-        "is amortized into the monthly fee across the commitment term.",
+        intro,
         "",
         "### How the Monthly Fee Is Computed",
         "",
@@ -167,36 +179,67 @@ def render_pricing_section(
             f"| Amortized build | {_usd(pricing.build_cost)} ÷ {pricing.term_months} | "
             f"{_usd(pricing.amortized_monthly)} |"
         )
-    parts += [
-        f"| **Total monthly** | | **{_usd(pricing.monthly_shown)}** |",
-        "",
-        "### Term Options",
-        "",
-        "| Term | Monthly | Setup (Day 1) | Contract Total |",
-        "|---|---|---|---|",
-    ]
-    for row in pricing.term_comparison:
-        star = " ⭐" if row.term_months == pricing.term_months else ""
+    if pricing.monthly_credit > 0:
+        pre_credit = pricing.recurring_monthly + pricing.amortized_monthly
+        pct = pricing.monthly_credit / pre_credit if pre_credit else 0
         parts.append(
-            f"| {row.term_months} months{star} | {_usd(row.monthly_shown)} | "
-            f"{_usd(row.setup_fee)} | {_usd(row.contract_total)} |"
+            f"| Founding partner credit | −{pct:.0%} | −{_usd(pricing.monthly_credit)} |"
         )
+    parts.append(f"| **Total monthly** | | **{_usd(pricing.monthly_shown)}** |")
+
+    # A negotiated credit belongs to the term it was negotiated for. Applying it
+    # across the comparison advertises terms that are not on offer, and because
+    # longer terms carry a lower list price it makes the committed term look
+    # like the worst option.
+    if pricing.monthly_credit == 0:
+        parts += [
+            "",
+            "### Term Options",
+            "",
+            "| Term | Monthly | Setup (Day 1) | Contract Total |",
+            "|---|---|---|---|",
+        ]
+        for row in pricing.term_comparison:
+            star = " ⭐" if row.term_months == pricing.term_months else ""
+            parts.append(
+                f"| {row.term_months} months{star} | {_usd(row.monthly_shown)} | "
+                f"{_usd(row.setup_fee)} | {_usd(row.contract_total)} |"
+            )
+    parts += [
+        "",
+        "### Build Investment",
+        "",
+        "| Component | Amount |",
+        "|---|---|",
+    ]
+    if pricing.build_credit > 0:
+        parts += [
+            f"| Build (as specified) | {_usd(pricing.build_list_cost)} |",
+            f"| Founding partner credit | −{_usd(pricing.build_credit)} |",
+            f"| **Due at execution** | **{_usd(pricing.setup_fee)}** |",
+        ]
+    else:
+        parts.append(f"| **Due at execution** | **{_usd(pricing.setup_fee)}** |")
     parts += [
         "",
         "### Payment Schedule",
         "",
         "| Milestone | Amount | Timing |",
         "|---|---|---|",
-        f"| Contract execution | {_usd(pricing.setup_fee)} setup fee | Due at signing |",
+        f"| Contract execution | {_usd(pricing.setup_fee)} | Due at signing |",
         f"| Monthly subscription | {_usd(pricing.monthly_shown)}/mo | Begins 30 days after contract execution |",
+        f"| **{pricing.term_months}-month contract total** | **{_usd(pricing.contract_total)}** | |",
         "",
         "There are no milestone invoices, no hourly billing, and no variable charges. "
         "Work outside the named connector scope requires a written Change Order.",
         "",
-        "### Return on Investment",
-        "",
     ]
-    if roi is None:
+    if roi is None and not include_roi_note:
+        # ROI lives in a separate report for some engagements; an omission note
+        # would read as an apology for a gap that is not one.
+        pass
+    elif roi is None:
+        parts += ["### Return on Investment", ""]
         parts.append(
             "A labor-savings analysis is not included in this proposal because discovery did "
             "not establish the three inputs it requires: headcount performing the work, their "
@@ -205,6 +248,8 @@ def render_pricing_section(
         )
     else:
         parts += [
+            "### Return on Investment",
+            "",
             "| Measure | Amount |",
             "|---|---|",
             f"| Burdened hourly cost | {_usd(roi.burdened_hourly)} |",
@@ -224,6 +269,10 @@ def render_pricing_section(
         ]
     if payment_terms:
         parts += ["", payment_terms]
+    if commercial_terms:
+        # Operator-authored and appended verbatim. These clauses are legally
+        # operative, so the writer never generates or paraphrases them.
+        parts += ["", commercial_terms.strip()]
     return "\n".join(parts)
 
 

@@ -240,3 +240,50 @@ def test_mixed_pricing_renders_a_row_per_tier() -> None:
     assert "high complexity" in md
     assert "6 × $159.00" in md
     assert "3 × $89.00" in md
+
+
+def _founding_partner_pricing():
+    from app.services.pricing.thunderstaff import compute_pricing_from_mix
+    return compute_pricing_from_mix(
+        {"low": 5}, 12, 0, 10_000, build_credit=7_500, monthly_credit=544,
+    )
+
+
+def test_discounted_deal_hides_term_options() -> None:
+    """A negotiated credit belongs to its term; other terms are not on offer."""
+    md = render_pricing_section(_founding_partner_pricing(), None)
+    assert "Term Options" not in md
+    assert "$125.60" not in md   # 24mo with the same credit applied
+    assert "$88.40" not in md    # 36mo
+
+
+def test_undiscounted_deal_still_shows_term_options() -> None:
+    from app.services.pricing.thunderstaff import compute_pricing_from_mix
+    md = render_pricing_section(compute_pricing_from_mix({"low": 5}, 12, 0, 0), None)
+    assert "Term Options" in md
+
+
+def test_intro_does_not_claim_amortization_when_there_is_none() -> None:
+    md = render_pricing_section(_founding_partner_pricing(), None)
+    assert "amortized into the monthly fee" not in md
+    assert "due at execution" in md.lower()
+
+
+def test_build_credit_is_shown_as_a_line_item() -> None:
+    md = render_pricing_section(_founding_partner_pricing(), None)
+    assert "$10,000.00" in md
+    assert "−$7,500.00" in md
+    assert "$2,500.00" in md
+    assert "−$544.00" in md
+    assert "$200.00" in md
+
+
+def test_commercial_terms_are_appended_verbatim() -> None:
+    terms = "### Clawback\n\nRepay the full $7,500 within 30 days."
+    md = render_pricing_section(_founding_partner_pricing(), None, commercial_terms=terms)
+    assert terms in md
+
+
+def test_roi_note_can_be_suppressed() -> None:
+    md = render_pricing_section(_founding_partner_pricing(), None, include_roi_note=False)
+    assert "Return on Investment" not in md

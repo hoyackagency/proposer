@@ -257,3 +257,54 @@ def test_zero_count_tiers_are_dropped_from_the_mix() -> None:
 def test_invalid_mix_raises(mix) -> None:
     with pytest.raises(ThunderstaffPricingError):
         compute_pricing_from_mix(mix, 24, 0, 0)
+
+
+POWERHOUSE = {"complexity_mix": {"low": 5}, "term_months": 12,
+              "build_cost": 0, "setup_fee": 10_000,
+              "build_credit": 7_500, "monthly_credit": 544}
+
+
+def test_powerhouse_founding_partner_deal() -> None:
+    p = compute_pricing_from_mix(**POWERHOUSE)
+    assert p.connector_count == 5
+    assert p.base_monthly == 744.00          # 299 + 5 x 89
+    assert p.recurring_monthly == 744.00     # 12mo carries no term discount
+    assert p.monthly_credit == 544.00
+    assert p.monthly_shown == 200.00
+    assert p.build_list_cost == 10_000.00
+    assert p.build_credit == 7_500.00
+    assert p.setup_fee == 2_500.00           # net due at execution
+    assert p.contract_total == 4_900.00      # 2500 + 200 x 12
+
+
+def test_credits_default_to_zero_and_change_nothing() -> None:
+    with_defaults = compute_pricing_from_mix({"low": 5}, 12, 0, 0)
+    assert with_defaults.monthly_credit == 0.0
+    assert with_defaults.build_credit == 0.0
+    assert with_defaults.monthly_shown == 744.00
+
+
+def test_monthly_credit_cannot_produce_a_negative_invoice() -> None:
+    p = compute_pricing_from_mix({"low": 1}, 12, 0, 0, monthly_credit=99_999)
+    assert p.monthly_shown == 0.00
+    assert p.contract_total == 0.00
+
+
+def test_build_credit_larger_than_the_build_is_rejected() -> None:
+    with pytest.raises(ThunderstaffPricingError):
+        compute_pricing_from_mix({"low": 5}, 12, 0, 1_000, build_credit=5_000)
+
+
+@pytest.mark.parametrize("override", [{"build_credit": -1}, {"monthly_credit": -1}])
+def test_negative_credits_raise(override) -> None:
+    with pytest.raises(ThunderstaffPricingError):
+        compute_pricing_from_mix(**{**POWERHOUSE, **override})
+
+
+def test_term_comparison_applies_the_same_credits() -> None:
+    p = compute_pricing_from_mix(**POWERHOUSE)
+    twelve = next(r for r in p.term_comparison if r.term_months == 12)
+    assert twelve.monthly_shown == p.monthly_shown
+    assert twelve.contract_total == p.contract_total
+    for row in p.term_comparison:
+        assert row.setup_fee == 2_500.00
