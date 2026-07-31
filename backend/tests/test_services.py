@@ -623,3 +623,43 @@ def test_anthropic_thinking_config_adaptive_for_opus_5() -> None:
     assert config == {"type": "adaptive", "display": "omitted"}
     fable = proposal_writer_service._anthropic_thinking_config("anthropic", "claude-fable-5", ProposalWriterRequest(thinking_mode="adaptive"))
     assert fable == {"type": "adaptive", "display": "omitted"}
+
+
+def test_docx_safe_image_passes_through_native_formats(tmp_path) -> None:
+    from app.services.document_service import _docx_safe_image
+    png = tmp_path / "logo.png"
+    png.write_bytes(b"not really a png, but the suffix is native")
+    assert _docx_safe_image(png) == png
+
+
+def test_docx_safe_image_converts_webp_to_png(tmp_path) -> None:
+    """python-docx cannot embed WEBP; browsers can, so preview hid this."""
+    from PIL import Image
+
+    from app.services.document_service import _docx_safe_image
+    webp = tmp_path / "logo.webp"
+    Image.new("RGB", (10, 10), "red").save(webp, format="WEBP")
+    converted = _docx_safe_image(webp)
+    assert converted is not None
+    assert converted.suffix == ".png"
+    assert converted.exists()
+    with Image.open(converted) as image:
+        assert image.format == "PNG"
+
+
+def test_docx_safe_image_returns_none_for_unreadable_files(tmp_path) -> None:
+    from app.services.document_service import _docx_safe_image
+    junk = tmp_path / "logo.webp"
+    junk.write_bytes(b"this is not an image at all")
+    assert _docx_safe_image(junk) is None
+
+
+def test_add_picture_safely_never_raises_on_a_bad_image(tmp_path) -> None:
+    """An unexportable proposal is worse than a missing logo."""
+    from docx import Document as DocxDocument
+
+    from app.services.document_service import _add_picture_safely
+    junk = tmp_path / "logo.webp"
+    junk.write_bytes(b"garbage")
+    doc = DocxDocument()
+    _add_picture_safely(doc, junk)  # must not raise

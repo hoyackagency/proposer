@@ -1,5 +1,6 @@
 import html
 import base64
+import logging
 import mimetypes
 import os
 import re
@@ -1241,15 +1242,58 @@ def _add_complex_field(paragraph, instruction: str, placeholder: str) -> None:
     run._r.extend([begin, instr, separate, text, end])
 
 
+LOGGER = logging.getLogger("app.document_service")
+
+# python-docx embeds only these. Browsers render far more, which is why a WEBP
+# logo previews fine in HTML and PDF but blows up the DOCX export.
+DOCX_NATIVE_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff"}
+
+
+def _docx_safe_image(path: Path) -> Path | None:
+    """Return an image python-docx can embed, converting when necessary.
+
+    Returns None when the file cannot be read at all, so the caller can skip it
+    rather than fail the whole export.
+    """
+    if path.suffix.lower() in DOCX_NATIVE_IMAGE_SUFFIXES:
+        return path
+    converted = path.with_suffix(".docx.png")
+    if converted.exists() and converted.stat().st_mtime >= path.stat().st_mtime:
+        return converted
+    try:
+        from PIL import Image
+
+        with Image.open(path) as image:
+            image.convert("RGBA").save(converted, format="PNG")
+        return converted
+    except Exception as exc:
+        LOGGER.warning("could not convert %s for DOCX embedding: %s", path, exc)
+        return None
+
+
+def _add_picture_safely(doc: Document, path: Path, **size: object) -> None:
+    """Embed an image, skipping it if it cannot be embedded.
+
+    A logo that python-docx rejects previously raised UnrecognizedImageError and
+    returned a 500 for the whole export. A missing logo is a cosmetic problem;
+    an unexportable proposal is not.
+    """
+    usable = _docx_safe_image(path)
+    if usable is None:
+        return
+    try:
+        _add_centered_paragraph(doc).add_run().add_picture(str(usable), **size)
+    except Exception as exc:
+        LOGGER.warning("skipping unembeddable image %s: %s", usable, exc)
+
+
 def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None) -> None:
     client_name = client.company_name if client else "Client"
     client_logo = Path(client.logo_path) if client and client.logo_path else None
     if client_logo and client_logo.exists():
-        logo = _add_centered_paragraph(doc)
-        logo.add_run().add_picture(str(client_logo), height=Inches(1.0))
+        _add_picture_safely(doc, client_logo, height=Inches(1.0))
     if LOGO_PATH.exists():
-        logo = _add_centered_paragraph(doc)
-        logo.add_run().add_picture(str(LOGO_PATH), width=Inches(4.9))
+        _add_picture_safely(doc, LOGO_PATH, width=Inches(4.9))
     _add_cover_spacer(doc, 6)
     title = _add_centered_paragraph(doc, after=4)
     run = title.add_run(proposal.title)
