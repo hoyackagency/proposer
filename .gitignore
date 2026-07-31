@@ -32,3 +32,5 @@ backend/.crewai-data/
 backend/proposer.db
 backend/hoyack_proposer_backend.egg-info/
 *.egg-info/
+
+temp/
