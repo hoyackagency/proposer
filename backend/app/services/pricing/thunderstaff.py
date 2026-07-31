@@ -130,6 +130,9 @@ def compute_pricing_from_mix(
     setup_fee: float,
     build_credit: float = 0.0,
     monthly_credit: float = 0.0,
+    platform_fee: float | None = None,
+    connector_rate: float | None = None,
+    partner_discount_pct: float = 0.0,
 ) -> ThunderstaffPricingModel:
     """Price a deal whose connectors span more than one complexity tier.
 
@@ -166,11 +169,34 @@ def compute_pricing_from_mix(
     if connector_count < 1:
         raise ThunderstaffPricingError("complexity_mix must total at least one connector")
 
-    connector_subtotal = sum(TIER_PRICE[tier] * count for tier, count in complexity_mix.items())
-    base_monthly = money(PLATFORM_FEE + connector_subtotal)
+    if not 0.0 <= partner_discount_pct < 1.0:
+        raise ThunderstaffPricingError("partner_discount_pct must be >= 0 and < 1")
+    if platform_fee is not None and platform_fee < 0:
+        raise ThunderstaffPricingError("platform_fee must be >= 0")
+    if connector_rate is not None and connector_rate <= 0:
+        raise ThunderstaffPricingError("connector_rate must be > 0")
+
+    effective_platform = PLATFORM_FEE if platform_fee is None else platform_fee
+    if connector_rate is None:
+        connector_subtotal = sum(TIER_PRICE[tier] * count for tier, count in complexity_mix.items())
+    else:
+        # A negotiated flat per-connector rate replaces the tier table entirely.
+        connector_subtotal = connector_rate * connector_count
+    base_monthly = money(effective_platform + connector_subtotal)
     # setup_fee carries the list build price; the net due at execution is what
     # remains after the credit, and that net is what the term totals use.
     build_list_cost = money(setup_fee)
+    if partner_discount_pct:
+        # A single negotiated percentage drives both credits, so the build and
+        # the monthly always discount by the same stated rate.
+        if not build_credit:
+            build_credit = money(build_list_cost * partner_discount_pct)
+        if not monthly_credit:
+            pre_credit = money(
+                money(base_monthly * (1 - TERM_DISCOUNT[term_months]))
+                + money(build_cost / term_months)
+            )
+            monthly_credit = money(pre_credit * partner_discount_pct)
     net_setup = money(build_list_cost - build_credit)
     selected = _term_figures(base_monthly, term_months, build_cost, net_setup, monthly_credit)
 
@@ -184,7 +210,7 @@ def compute_pricing_from_mix(
         complexity=next(iter(populated)) if len(populated) == 1 else "mixed",
         complexity_mix=populated,
         term_months=term_months,
-        platform_fee=float(PLATFORM_FEE),
+        platform_fee=money(effective_platform),
         tier_price=money(connector_subtotal / connector_count),
         base_monthly=base_monthly,
         build_cost=money(build_cost),

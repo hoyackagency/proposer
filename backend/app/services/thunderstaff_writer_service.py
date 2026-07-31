@@ -138,6 +138,13 @@ def build_draft(
         term_months=int(defaults["default_term_months"]),
         build_cost=float(defaults["build_cost"]),
         setup_fee=float(defaults["setup_fee"]),
+        platform_fee=(
+            None if defaults.get("platform_fee") is None else float(defaults["platform_fee"])
+        ),
+        connector_rate=(
+            None if defaults.get("connector_rate") is None else float(defaults["connector_rate"])
+        ),
+        partner_discount_pct=float(defaults.get("partner_discount_pct", 0.0) or 0.0),
     )
     pricing = pricing.model_copy(update={"connectors": output.connectors})
     roi = roi_from_discovery(qa_records, pricing.monthly_shown, pricing.setup_fee)
@@ -146,7 +153,13 @@ def build_draft(
         issues_you_face=output.issues_you_face,
         solutions_that_define_success=output.solutions_that_define_success,
         scope_limitations=output.scope_limitations,
-        pricing=render_pricing_section(pricing, roi, payment_terms),
+        pricing=render_pricing_section(
+            pricing,
+            roi,
+            payment_terms,
+            commercial_terms=str(defaults.get("commercial_terms", "") or ""),
+            include_roi_note=bool(defaults.get("include_roi_note", True)),
+        ),
         executive_summary=output.executive_summary,
         subscription_pricing=pricing,
         roi=roi,

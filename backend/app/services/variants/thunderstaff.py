@@ -151,10 +151,15 @@ def render_pricing_section(
             "is amortized into the monthly fee across the commitment term."
         )
     else:
+        covers = (
+            f"all {pricing.connector_count} connectors"
+            if pricing.platform_fee == 0
+            else f"the platform and all {pricing.connector_count} connectors"
+        )
         intro = (
             "The engagement is priced as a managed subscription: a one-time build investment due at "
-            f"execution, then a flat monthly fee covering the platform and all "
-            f"{pricing.connector_count} connectors for the {pricing.term_months}-month term."
+            f"execution, then a flat monthly fee covering {covers} for the "
+            f"{pricing.term_months}-month term."
         )
     parts = [
         "## Pricing Model",
@@ -165,8 +170,9 @@ def render_pricing_section(
         "",
         "| Component | Calculation | Monthly |",
         "|---|---|---|",
-        f"| Platform fee | flat | {_usd(pricing.platform_fee)} |",
     ]
+    if pricing.platform_fee > 0:
+        parts.append(f"| Platform fee | flat | {_usd(pricing.platform_fee)} |")
     parts += [f"| {label} | {calc} | {amount} |" for label, calc, amount in connector_rows]
     parts.append(f"| Base monthly | | {_usd(pricing.base_monthly)} |")
     if discount_amount > 0:

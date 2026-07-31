@@ -239,6 +239,51 @@ def _ensure_thunderstaff_seeds() -> None:
                     default_pricing_method="subscription",
                 )
             )
+        founding = session.exec(
+            select(Campaign).where(Campaign.name == "Founding Design Partner")
+        ).first()
+        if founding is None:
+            session.add(
+                Campaign(
+                    name="Founding Design Partner",
+                    description=(
+                        "Discounted founding-partner subscription traded for referral commitment. "
+                        "Flat per-connector rate, no platform fee, one discount applied to both "
+                        "the build and the monthly."
+                    ),
+                    philosophy=(
+                        "Trade price for proof and referrals. Show list price and the credit as "
+                        "separate lines so the discount reads as partnership, not as an arbitrary "
+                        "number. Keep the term short enough that the referral commitment stays real."
+                    ),
+                    variant="thunderstaff_subscription",
+                    thunderstaff_defaults_json=json.dumps(
+                        {
+                            "setup_fee": 5000,
+                            "build_cost": 0,
+                            "platform_fee": 0,
+                            "connector_rate": 100,
+                            "partner_discount_pct": 0.5,
+                            "default_complexity": "medium",
+                            "default_term_months": 12,
+                            "include_roi_note": False,
+                        }
+                    ),
+                    voice_and_tone=(
+                        "Direct and partnership-minded. The client is getting a real discount for "
+                        "real obligations; say both plainly."
+                    ),
+                    win_themes_json=json.dumps(
+                        [
+                            "Founding partner pricing in exchange for referrals",
+                            "List price and credit shown transparently",
+                            "Short term so both sides can reassess",
+                            "Operated service, not a project that ends",
+                        ]
+                    ),
+                    default_pricing_method="subscription",
+                )
+            )
         session.commit()
 
 

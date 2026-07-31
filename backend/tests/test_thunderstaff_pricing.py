@@ -308,3 +308,60 @@ def test_term_comparison_applies_the_same_credits() -> None:
     assert twelve.contract_total == p.contract_total
     for row in p.term_comparison:
         assert row.setup_fee == 2_500.00
+
+
+FOUNDING_PROFILE = dict(
+    complexity_mix={"medium": 4}, term_months=12, build_cost=0, setup_fee=5_000,
+    platform_fee=0, connector_rate=100, partner_discount_pct=0.50,
+)
+
+
+def test_founding_design_partner_profile() -> None:
+    p = compute_pricing_from_mix(**FOUNDING_PROFILE)
+    assert p.connector_count == 4
+    assert p.platform_fee == 0.00        # no platform fee in this profile
+    assert p.tier_price == 100.00        # flat rate replaces the tier table
+    assert p.base_monthly == 400.00      # 4 x 100, no platform fee
+    assert p.monthly_credit == 200.00    # 50%
+    assert p.monthly_shown == 200.00
+    assert p.build_list_cost == 5_000.00
+    assert p.build_credit == 2_500.00    # 50%
+    assert p.setup_fee == 2_500.00
+    assert p.contract_total == 4_900.00  # 2500 + 200 x 12
+
+
+def test_flat_connector_rate_overrides_the_tier_table() -> None:
+    """A negotiated rate must ignore per-tier pricing entirely."""
+    mixed = compute_pricing_from_mix(
+        {"high": 2, "low": 2}, 12, 0, 0, platform_fee=0, connector_rate=100,
+    )
+    assert mixed.base_monthly == 400.00   # not 2x159 + 2x89
+
+
+def test_partner_discount_applies_equally_to_build_and_monthly() -> None:
+    p = compute_pricing_from_mix(**FOUNDING_PROFILE)
+    assert p.build_credit / p.build_list_cost == 0.50
+    assert p.monthly_credit / p.recurring_monthly == 0.50
+
+
+def test_explicit_credits_win_over_the_percentage() -> None:
+    p = compute_pricing_from_mix(**{**FOUNDING_PROFILE, "monthly_credit": 100})
+    assert p.monthly_credit == 100.00
+    assert p.monthly_shown == 300.00
+
+
+def test_platform_fee_defaults_to_the_standard_when_unset() -> None:
+    p = compute_pricing_from_mix({"medium": 4}, 12, 0, 0)
+    assert p.platform_fee == 299.00
+    assert p.base_monthly == money(299 + 4 * 119)
+
+
+@pytest.mark.parametrize("override", [
+    {"partner_discount_pct": 1.0},
+    {"partner_discount_pct": -0.1},
+    {"platform_fee": -1},
+    {"connector_rate": 0},
+])
+def test_invalid_profile_values_raise(override) -> None:
+    with pytest.raises(ThunderstaffPricingError):
+        compute_pricing_from_mix(**{**FOUNDING_PROFILE, **override})
