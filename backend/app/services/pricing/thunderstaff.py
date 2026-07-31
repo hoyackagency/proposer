@@ -16,7 +16,11 @@ Both come from campaign defaults and are overridable per proposal.
 
 from decimal import ROUND_HALF_UP, Decimal
 
-from app.schemas.thunderstaff import ThunderstaffPricingModel, ThunderstaffTermRow
+from app.schemas.thunderstaff import (
+    ThunderstaffLineItem,
+    ThunderstaffPricingModel,
+    ThunderstaffTermRow,
+)
 
 PLATFORM_FEE = 299
 TIER_PRICE = {"low": 89, "medium": 119, "high": 159}
@@ -216,6 +220,85 @@ def compute_pricing_from_mix(
         build_cost=money(build_cost),
         build_list_cost=build_list_cost,
         build_credit=money(build_credit),
+        term_comparison=[
+            ThunderstaffTermRow(
+                term_months=months,
+                **_term_figures(base_monthly, months, build_cost, net_setup, monthly_credit),
+            )
+            for months in sorted(TERM_DISCOUNT)
+        ],
+        **selected,
+    )
+
+
+def compute_pricing_from_line_items(
+    line_items: list[dict],
+    term_months: int,
+    platform_fee: float,
+    build_cost: float = 0.0,
+    setup_fee: float = 0.0,
+    build_credit: float = 0.0,
+    monthly_credit: float = 0.0,
+) -> ThunderstaffPricingModel:
+    """Price a deal quoted as explicitly named monthly lines.
+
+    Some engagements are not uniform: a large enrichment engine may carry its
+    own negotiated price beside ordinary tier-priced connectors. Forcing those
+    through a single tier rate would either overcharge the small connectors or
+    undercharge the large one.
+
+    Each item is {"label": str, "amount": float, "complexity": str | None}.
+    """
+    if not line_items:
+        raise ThunderstaffPricingError("line_items must contain at least one entry")
+    parsed: list[ThunderstaffLineItem] = []
+    for raw in line_items:
+        label = str(raw.get("label", "")).strip()
+        if not label:
+            raise ThunderstaffPricingError("every line item needs a label")
+        amount = raw.get("amount")
+        if not isinstance(amount, (int, float)) or isinstance(amount, bool) or amount < 0:
+            raise ThunderstaffPricingError(f"line item {label!r} needs an amount >= 0")
+        parsed.append(
+            ThunderstaffLineItem(label=label, amount=money(amount), complexity=raw.get("complexity"))
+        )
+    if term_months not in TERM_DISCOUNT:
+        raise ThunderstaffPricingError(f"term_months must be one of {sorted(TERM_DISCOUNT)}")
+    if platform_fee < 0 or build_cost < 0 or setup_fee < 0:
+        raise ThunderstaffPricingError("platform_fee, build_cost, and setup_fee must be >= 0")
+    if build_credit < 0 or monthly_credit < 0:
+        raise ThunderstaffPricingError("credits must be >= 0")
+    if build_credit > setup_fee:
+        raise ThunderstaffPricingError("build_credit exceeds the build price")
+
+    connector_subtotal = sum(item.amount for item in parsed)
+    base_monthly = money(platform_fee + connector_subtotal)
+    build_list_cost = money(setup_fee)
+    net_setup = money(build_list_cost - build_credit)
+    selected = _term_figures(base_monthly, term_months, build_cost, net_setup, monthly_credit)
+
+    checked = [base_monthly, *(v for k, v in selected.items() if k != "discount_rate")]
+    if not all(_cent_safe(value) for value in checked):
+        raise ThunderstaffPricingError("computed pricing is not cent-safe")
+
+    counts: dict[str, int] = {}
+    for item in parsed:
+        tier = (item.complexity or "").strip().lower()
+        if tier in TIER_PRICE:
+            counts[tier] = counts.get(tier, 0) + 1
+
+    return ThunderstaffPricingModel(
+        connector_count=len(parsed),
+        complexity=next(iter(counts)) if len(counts) == 1 else "mixed",
+        complexity_mix=counts,
+        term_months=term_months,
+        platform_fee=money(platform_fee),
+        tier_price=money(connector_subtotal / len(parsed)),
+        base_monthly=base_monthly,
+        build_cost=money(build_cost),
+        build_list_cost=build_list_cost,
+        build_credit=money(build_credit),
+        line_items=parsed,
         term_comparison=[
             ThunderstaffTermRow(
                 term_months=months,

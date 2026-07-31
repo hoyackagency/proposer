@@ -365,3 +365,53 @@ def test_platform_fee_defaults_to_the_standard_when_unset() -> None:
 def test_invalid_profile_values_raise(override) -> None:
     with pytest.raises(ThunderstaffPricingError):
         compute_pricing_from_mix(**{**FOUNDING_PROFILE, **override})
+
+
+
+BATH_PLANET_LINES = [
+    {"label": "Lead Enrichment & Scoring Engine", "amount": 800, "complexity": "medium"},
+    {"label": "CRM Integration Connector", "amount": 200, "complexity": "high"},
+    {"label": "Direct Mail & QR Tracking Connector", "amount": 200, "complexity": "high"},
+    {"label": "Slack Alerting & Remarketing Handoff", "amount": 150, "complexity": "medium"},
+]
+
+
+def test_bath_planet_line_item_deal() -> None:
+    from app.services.pricing.thunderstaff import compute_pricing_from_line_items
+    p = compute_pricing_from_line_items(BATH_PLANET_LINES, term_months=12, platform_fee=500)
+    assert p.platform_fee == 500.00
+    assert p.base_monthly == 1_850.00     # 500 + 800 + 200 + 200 + 150
+    assert p.recurring_monthly == 1_850.00  # 12mo carries no term discount
+    assert p.monthly_shown == 1_850.00
+    assert p.setup_fee == 0.00            # no build fee
+    assert p.contract_total == 22_200.00  # 1850 x 12
+    assert p.connector_count == 4
+    assert p.complexity_mix == {"medium": 2, "high": 2}
+
+
+def test_line_items_are_preserved_in_order() -> None:
+    from app.services.pricing.thunderstaff import compute_pricing_from_line_items
+    p = compute_pricing_from_line_items(BATH_PLANET_LINES, 12, 500)
+    assert [i.label for i in p.line_items] == [i["label"] for i in BATH_PLANET_LINES]
+    assert [i.amount for i in p.line_items] == [800.0, 200.0, 200.0, 150.0]
+
+
+def test_line_item_totals_are_not_forced_through_a_tier_rate() -> None:
+    """The $800 engine and the $150 connector are both 'medium'."""
+    from app.services.pricing.thunderstaff import compute_pricing_from_line_items
+    p = compute_pricing_from_line_items(BATH_PLANET_LINES, 12, 500)
+    mediums = [i.amount for i in p.line_items if i.complexity == "medium"]
+    assert sorted(mediums) == [150.0, 800.0]
+
+
+@pytest.mark.parametrize("items", [
+    [],
+    [{"label": "", "amount": 100}],
+    [{"label": "x"}],
+    [{"label": "x", "amount": -5}],
+    [{"label": "x", "amount": "free"}],
+])
+def test_invalid_line_items_raise(items) -> None:
+    from app.services.pricing.thunderstaff import compute_pricing_from_line_items
+    with pytest.raises(ThunderstaffPricingError):
+        compute_pricing_from_line_items(items, 12, 500)

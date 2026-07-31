@@ -287,3 +287,54 @@ def test_commercial_terms_are_appended_verbatim() -> None:
 def test_roi_note_can_be_suppressed() -> None:
     md = render_pricing_section(_founding_partner_pricing(), None, include_roi_note=False)
     assert "Return on Investment" not in md
+
+
+BATH_PLANET_LINES = [
+    {"label": "Lead Enrichment & Scoring Engine", "amount": 800, "complexity": "medium"},
+    {"label": "CRM Integration Connector", "amount": 200, "complexity": "high"},
+    {"label": "Direct Mail & QR Tracking Connector", "amount": 200, "complexity": "high"},
+    {"label": "Slack Alerting & Remarketing Handoff", "amount": 150, "complexity": "medium"},
+]
+
+
+def _line_item_pricing():
+    from app.services.pricing.thunderstaff import compute_pricing_from_line_items
+    return compute_pricing_from_line_items(BATH_PLANET_LINES, 12, 500)
+
+
+def test_line_items_render_as_named_rows() -> None:
+    md = render_pricing_section(_line_item_pricing(), None)
+    for label, amount in [
+        ("Lead Enrichment & Scoring Engine", "$800.00"),
+        ("CRM Integration Connector", "$200.00"),
+        ("Slack Alerting & Remarketing Handoff", "$150.00"),
+    ]:
+        assert label in md
+        assert amount in md
+    assert "$500.00" in md
+    assert "$1,850.00" in md
+
+
+def test_no_build_deal_does_not_claim_a_build_investment() -> None:
+    md = render_pricing_section(_line_item_pricing(), None)
+    assert "build investment due" not in md
+    assert "Build Investment" not in md
+    assert "no build fee" in md
+
+
+def test_first_month_at_signing_payment_schedule() -> None:
+    md = render_pricing_section(_line_item_pricing(), None, first_month_due_at_signing=True)
+    assert "First month, due at signing" in md
+    assert "Months 2–12" in md
+    assert "$22,200.00" in md
+
+
+def test_term_options_can_be_suppressed_for_single_term_deals() -> None:
+    md = render_pricing_section(_line_item_pricing(), None, show_term_options=False)
+    assert "Term Options" not in md
+
+
+def test_redundant_base_monthly_row_is_omitted_when_nothing_is_deducted() -> None:
+    md = render_pricing_section(_line_item_pricing(), None)
+    assert "Base monthly" not in md
+    assert "**Total monthly** | | **$1,850.00**" in md

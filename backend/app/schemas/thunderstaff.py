@@ -22,6 +22,19 @@ class ThunderstaffConnector(BaseModel):
     complexity: str
 
 
+class ThunderstaffLineItem(BaseModel):
+    """One explicitly priced monthly line.
+
+    Used when a deal is quoted as named lines rather than a uniform tier rate --
+    e.g. a large enrichment engine that carries its own negotiated price
+    alongside ordinary tier-priced connectors.
+    """
+
+    label: str
+    amount: float
+    complexity: str | None = None
+
+
 class ThunderstaffTermRow(BaseModel):
     """One row of the 12/24/36-month comparison table."""
 
@@ -62,6 +75,9 @@ class ThunderstaffPricingModel(BaseModel):
     setup_fee: float
     contract_total: float
     connectors: list[ThunderstaffConnector] = Field(default_factory=list)
+    #: Explicit per-line pricing. When present the renderer shows these instead
+    #: of tier-aggregated rows.
+    line_items: list[ThunderstaffLineItem] = Field(default_factory=list)
     term_comparison: list[ThunderstaffTermRow] = Field(default_factory=list)
 
 

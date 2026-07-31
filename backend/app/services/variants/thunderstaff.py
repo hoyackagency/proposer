@@ -116,12 +116,23 @@ def render_pricing_section(
     payment_terms: str = "",
     commercial_terms: str = "",
     include_roi_note: bool = True,
+    show_term_options: bool = True,
+    first_month_due_at_signing: bool = False,
 ) -> str:
     """Render the client-facing pricing section entirely from computed values."""
     connectors_total = pricing.base_monthly - pricing.platform_fee
     discount_amount = pricing.base_monthly - pricing.recurring_monthly
 
-    if pricing.complexity_mix and len(pricing.complexity_mix) > 1:
+    if pricing.line_items:
+        connector_rows = [
+            (
+                item.label,
+                f"{item.complexity} complexity" if item.complexity else "",
+                _usd(item.amount),
+            )
+            for item in pricing.line_items
+        ]
+    elif pricing.complexity_mix and len(pricing.complexity_mix) > 1:
         # Show each tier on its own row so the client can see what drives cost.
         connector_rows = [
             (
@@ -156,11 +167,17 @@ def render_pricing_section(
             if pricing.platform_fee == 0
             else f"the platform and all {pricing.connector_count} connectors"
         )
-        intro = (
-            "The engagement is priced as a managed subscription: a one-time build investment due at "
-            f"execution, then a flat monthly fee covering {covers} for the "
-            f"{pricing.term_months}-month term."
-        )
+        if pricing.build_list_cost == 0 and pricing.setup_fee == 0:
+            intro = (
+                "The engagement is priced as a pure monthly subscription with no build fee: a flat "
+                f"monthly fee covering {covers} for the {pricing.term_months}-month term."
+            )
+        else:
+            intro = (
+                "The engagement is priced as a managed subscription: a one-time build investment due "
+                f"at execution, then a flat monthly fee covering {covers} for the "
+                f"{pricing.term_months}-month term."
+            )
     parts = [
         "## Pricing Model",
         "",
@@ -174,7 +191,9 @@ def render_pricing_section(
     if pricing.platform_fee > 0:
         parts.append(f"| Platform fee | flat | {_usd(pricing.platform_fee)} |")
     parts += [f"| {label} | {calc} | {amount} |" for label, calc, amount in connector_rows]
-    parts.append(f"| Base monthly | | {_usd(pricing.base_monthly)} |")
+    # A subtotal row only earns its place when something is deducted below it.
+    if pricing.base_monthly != pricing.monthly_shown:
+        parts.append(f"| Base monthly | | {_usd(pricing.base_monthly)} |")
     if discount_amount > 0:
         parts.append(
             f"| {pricing.term_months}-month commitment | −{pricing.discount_rate:.0%} | "
@@ -197,7 +216,7 @@ def render_pricing_section(
     # across the comparison advertises terms that are not on offer, and because
     # longer terms carry a lower list price it makes the committed term look
     # like the worst option.
-    if pricing.monthly_credit == 0:
+    if pricing.monthly_credit == 0 and show_term_options:
         parts += [
             "",
             "### Term Options",
@@ -213,18 +232,16 @@ def render_pricing_section(
             )
     parts += [
         "",
-        "### Build Investment",
-        "",
-        "| Component | Amount |",
-        "|---|---|",
     ]
+    if pricing.build_list_cost > 0 or pricing.setup_fee > 0:
+        parts += ["### Build Investment", "", "| Component | Amount |", "|---|---|"]
     if pricing.build_credit > 0:
         parts += [
             f"| Build (as specified) | {_usd(pricing.build_list_cost)} |",
             f"| Founding partner credit | −{_usd(pricing.build_credit)} |",
             f"| **Due at execution** | **{_usd(pricing.setup_fee)}** |",
         ]
-    else:
+    elif pricing.setup_fee > 0:
         parts.append(f"| **Due at execution** | **{_usd(pricing.setup_fee)}** |")
     parts += [
         "",
@@ -232,8 +249,22 @@ def render_pricing_section(
         "",
         "| Milestone | Amount | Timing |",
         "|---|---|---|",
-        f"| Contract execution | {_usd(pricing.setup_fee)} | Due at signing |",
-        f"| Monthly subscription | {_usd(pricing.monthly_shown)}/mo | Begins 30 days after contract execution |",
+    ]
+    if first_month_due_at_signing:
+        # No build fee: the first month is what is collected at signing, and the
+        # term total already includes it.
+        parts += [
+            f"| Contract execution | {_usd(pricing.monthly_shown)} | First month, due at signing |",
+            f"| Monthly subscription | {_usd(pricing.monthly_shown)}/mo | Months 2–{pricing.term_months} |",
+        ]
+    else:
+        if pricing.setup_fee > 0:
+            parts.append(f"| Contract execution | {_usd(pricing.setup_fee)} | Due at signing |")
+        parts.append(
+            f"| Monthly subscription | {_usd(pricing.monthly_shown)}/mo | "
+            "Begins 30 days after contract execution |"
+        )
+    parts += [
         f"| **{pricing.term_months}-month contract total** | **{_usd(pricing.contract_total)}** | |",
         "",
         "There are no milestone invoices, no hourly billing, and no variable charges. "
