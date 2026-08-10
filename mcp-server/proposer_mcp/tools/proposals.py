@@ -31,6 +31,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         msa_template: str = "MSA-2024.md",
         billing_rate_override: float | None = None,
         upwork_safe: bool = False,
+        hide_scope_limitations: bool = False,
         notes: str | None = None,
         input_mode: str = "interactive",
     ) -> dict:
@@ -40,6 +41,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         assumptions drive the writer). pricing_method: auto, t_and_m, fixed_price, value_pricing,
         subscription, or license. msa_template: a filename from list_msa_templates.
         upwork_safe masks Hoyack contact details in exports.
+        hide_scope_limitations omits the Scope Limitations section and its table-of-contents
+        entry from exports and previews; the draft keeps its scope limitations either way.
         """
         body = compact(
             client_id=client_id,
@@ -50,6 +53,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             msa_template=msa_template,
             billing_rate_override=billing_rate_override,
             upwork_safe=upwork_safe,
+            hide_scope_limitations=hide_scope_limitations,
             notes=notes,
             input_mode=input_mode,
         )
@@ -67,6 +71,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         pricing_method: str | None = None,
         billing_rate_override: float | None = None,
         upwork_safe: bool | None = None,
+        hide_scope_limitations: bool | None = None,
     ) -> dict:
         """Update a proposal. Only provided fields change.
 
@@ -83,6 +88,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             pricing_method=pricing_method,
             billing_rate_override=billing_rate_override,
             upwork_safe=upwork_safe,
+            hide_scope_limitations=hide_scope_limitations,
         )
         return client.patch(f"/proposals/{proposal_id}", json=body)
 

@@ -82,6 +82,7 @@ export type Proposal = {
   pricing_method: string;
   billing_rate_override?: number | null;
   upwork_safe: boolean;
+  hide_scope_limitations: boolean;
 };
 
 export type ProposalDetail = Proposal & {
@@ -236,7 +237,7 @@ export const api = {
   createProposal: (body: { client_id: string; title: string; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),
   proposal: (id: string) => request<ProposalDetail>(`/proposals/${id}`),
-  updateProposal: (id: string, body: Partial<Pick<Proposal, "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe">>) =>
+  updateProposal: (id: string, body: Partial<Pick<Proposal, "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "hide_scope_limitations">>) =>
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteProposal: (id: string) => request<Record<string, unknown>>(`/proposals/${id}`, { method: "DELETE" }),
   msaTemplates: () => request<MSATemplate[]>("/msa-templates"),

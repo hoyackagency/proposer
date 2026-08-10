@@ -18,6 +18,7 @@ class ProposalCreate(BaseModel):
     pricing_method: str = "auto"
     billing_rate_override: float | None = None
     upwork_safe: bool = False
+    hide_scope_limitations: bool = False
 
 
 class ProposalUpdate(BaseModel):
@@ -32,6 +33,7 @@ class ProposalUpdate(BaseModel):
     pricing_method: str | None = None
     billing_rate_override: float | None = None
     upwork_safe: bool | None = None
+    hide_scope_limitations: bool | None = None
 
     @field_validator("status")
     @classmethod
@@ -61,6 +63,7 @@ class ProposalRead(BaseModel):
     pricing_method: str
     billing_rate_override: float | None
     upwork_safe: bool
+    hide_scope_limitations: bool
     created_at: datetime
     updated_at: datetime
 

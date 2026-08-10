@@ -1,6 +1,6 @@
 
 Client: {"id":"00000000-0000-0000-0000-0000000000c1","company_name":"Golden Co","contact_name":"Pat Golden","billing_rate":125.0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","contact_email":null,"contact_title":null,"address":null,"industry":null,"website":null,"location":null,"known_context":null,"logo_path":null}
-Proposal: {"id":"00000000-0000-0000-0000-0000000000d1","client_id":"00000000-0000-0000-0000-0000000000c1","title":"Golden Proposal","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","project_name":null,"status":"draft","version":"1.0","prepared_by":"Brandon Cross","input_mode":"interactive","notes":null,"msa_template":"MSA-2024.md","campaign_ids_json":"[]","pricing_method":"auto","billing_rate_override":null,"upwork_safe":false}
+Proposal: {"id":"00000000-0000-0000-0000-0000000000d1","client_id":"00000000-0000-0000-0000-0000000000c1","title":"Golden Proposal","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","project_name":null,"status":"draft","version":"1.0","prepared_by":"Brandon Cross","input_mode":"interactive","notes":null,"msa_template":"MSA-2024.md","campaign_ids_json":"[]","pricing_method":"auto","billing_rate_override":null,"upwork_safe":false,"hide_scope_limitations":false}
 Campaigns:
 No campaign selected for this proposal.
 Active proposal writer agent settings:

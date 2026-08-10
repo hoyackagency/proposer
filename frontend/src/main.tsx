@@ -1596,6 +1596,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [pricingMethod, setPricingMethod] = useState("auto");
   const [billingRateOverride, setBillingRateOverride] = useState("");
   const [upworkSafe, setUpworkSafe] = useState(false);
+  const [hideScopeLimitations, setHideScopeLimitations] = useState(false);
   const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
   const [latestDocument, setLatestDocument] = useState<GeneratedDocument | null>(null);
   const [previewMode, setPreviewMode] = useState<"markdown" | "pdf">("markdown");
@@ -1638,6 +1639,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setPricingMethod(proposal.data.pricing_method ?? "auto");
     setBillingRateOverride(proposal.data.billing_rate_override ? String(proposal.data.billing_rate_override) : "");
     setUpworkSafe(Boolean(proposal.data.upwork_safe));
+    setHideScopeLimitations(Boolean(proposal.data.hide_scope_limitations));
   }, [proposal.data, proposalId]);
 
   useEffect(() => {
@@ -1692,6 +1694,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         pricing_method: pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         upwork_safe: upworkSafe,
+        hide_scope_limitations: hideScopeLimitations,
       });
       return api.writeFromInput(proposalId, {
         input_text: combinedInput,
@@ -1764,6 +1767,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         pricing_method: pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         upwork_safe: upworkSafe,
+        hide_scope_limitations: hideScopeLimitations,
       }),
     onSuccess: () => {
       refresh();
@@ -2137,6 +2141,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   pricing_method: pricingMethod,
                   billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
                   upwork_safe: upworkSafe,
+                  hide_scope_limitations: hideScopeLimitations,
                 })
               }
               onSaved={(run) => {
@@ -2243,6 +2248,32 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               </HStack>
               <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
                 Save Upwork Safe Setting
+              </Button>
+            </Stack>
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Scope Limitations"
+            isOpen={openGeneratorPanels.settingsScope ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsScope")}
+            meta={hideScopeLimitations ? "hidden" : "shown"}
+          >
+            <Stack spacing={3}>
+              <HStack justify="space-between" align="center">
+                <Box>
+                  <Text fontWeight="600">Hide Scope Limitations section</Text>
+                  <Text color="gray.600">
+                    Omits the Scope Limitations section and its table-of-contents entry from generated
+                    exports and previews. The draft still keeps its scope limitations, so turning this
+                    back off restores the section without regenerating.
+                  </Text>
+                </Box>
+                <Switch
+                  isChecked={hideScopeLimitations}
+                  onChange={(event) => setHideScopeLimitations(event.target.checked)}
+                />
+              </HStack>
+              <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
+                Save Scope Limitations Setting
               </Button>
             </Stack>
           </CollapsibleSection>

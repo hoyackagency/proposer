@@ -49,6 +49,18 @@ PACKABLE_EXPORT_SECTIONS = [
 ]
 PAGE_UNIT_CAPACITY = 3300
 SECTION_HEADING_UNITS = 240
+SCOPE_SECTION_HEADING = "Scope Limitations (Phase 1)"
+
+
+def _scope_hidden(proposal: Proposal | None) -> bool:
+    """True when this proposal suppresses the Scope Limitations section from exports."""
+    return bool(proposal is not None and getattr(proposal, "hide_scope_limitations", False))
+
+
+def _toc_items(proposal: Proposal | None) -> list[str]:
+    if _scope_hidden(proposal):
+        return [item for item in TOC_ITEMS if item != SCOPE_SECTION_HEADING]
+    return list(TOC_ITEMS)
 
 
 def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
@@ -71,7 +83,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     _set_document_defaults(doc)
     _add_docx_footer(doc)
     _add_cover_page(doc, proposal, client)
-    _add_table_of_contents(doc, toc_pages)
+    _add_table_of_contents(doc, toc_pages, toc_items=_toc_items(proposal))
     _add_version_history(doc, proposal)
 
     docx_sections = _docx_export_sections(proposal, qa, pricing, draft)
@@ -100,11 +112,12 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
         _add_answer(doc, qa, "how_will_this_solve")
         _add_answer(doc, qa, "alternatives_tradeoffs")
 
-    _add_section_heading(doc, "Scope Limitations (Phase 1)", page_break_before="Scope Limitations (Phase 1)" not in compact_headings)
-    doc.add_paragraph(_default_scope_intro(proposal))
-    scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
-    for item in scope_items:
-        doc.add_paragraph(item, style="List Bullet")
+    if not _scope_hidden(proposal):
+        _add_section_heading(doc, SCOPE_SECTION_HEADING, page_break_before=SCOPE_SECTION_HEADING not in compact_headings)
+        doc.add_paragraph(_default_scope_intro(proposal))
+        scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
+        for item in scope_items:
+            doc.add_paragraph(item, style="List Bullet")
 
     _add_section_heading(doc, "Pricing", page_break_before="Pricing" not in compact_headings)
     if draft:
@@ -268,7 +281,7 @@ def _render_markdown(
         "",
         "# Table of Contents",
         "",
-        *[f"- [{item}](#{_anchor_for_heading(item)})" for item in TOC_ITEMS],
+        *[f"- [{item}](#{_anchor_for_heading(item)})" for item in _toc_items(proposal)],
         "",
         "# Document Version History",
         "",
@@ -297,13 +310,11 @@ def _render_markdown(
             [_answer_text(qa, "what_will_it_take"), _answer_text(qa, "how_will_this_solve"), _answer_text(qa, "alternatives_tradeoffs")],
         ),
         "",
-        "# Scope Limitations (Phase 1)",
-        "",
-        _default_scope_intro(proposal),
-        "",
     ])
-    scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
-    lines.extend([f"- {item}" for item in scope_items])
+    if not _scope_hidden(proposal):
+        lines.extend([f"# {SCOPE_SECTION_HEADING}", "", _default_scope_intro(proposal), ""])
+        scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
+        lines.extend([f"- {item}" for item in scope_items])
     lines.extend(["", "# Pricing", ""])
     if draft:
         lines.append(draft.pricing)
@@ -372,7 +383,7 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
     scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
     scope_text = _default_scope_intro(proposal) + "\n" + "\n".join(f"- {item}" for item in scope_items)
 
-    return [
+    sections = [
         (
             "Overview & Objectives",
             draft.overview_objectives if draft else "\n".join(filter(None, [_answer_text(qa, "what_need_to_accomplish"), _answer_text(qa, "what_using_today"), _answer_text(qa, "why_need_this")])),
@@ -385,15 +396,21 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
             "Solutions That Define Success",
             draft.solutions_that_define_success if draft else "\n".join(filter(None, [_answer_text(qa, "what_will_it_take"), _answer_text(qa, "how_will_this_solve"), _answer_text(qa, "alternatives_tradeoffs")])),
         ),
-        ("Scope Limitations (Phase 1)", scope_text),
+        (SCOPE_SECTION_HEADING, scope_text),
         ("Pricing", pricing_text),
         ("Executive Summary", draft.executive_summary if draft else ""),
     ]
+    if _scope_hidden(proposal):
+        return [entry for entry in sections if entry[0] != SCOPE_SECTION_HEADING]
+    return sections
 
 
 def _compact_headings_for_markdown(markdown: str) -> set[str]:
     sections = _extract_markdown_sections(markdown)
-    return _compact_headings_for_sections([(heading, sections.get(heading, "")) for heading in PACKABLE_EXPORT_SECTIONS])
+    # Only score headings the document actually contains; a suppressed section must not
+    # consume phantom page units and push its neighbours onto the wrong page.
+    present = [heading for heading in PACKABLE_EXPORT_SECTIONS if heading in sections]
+    return _compact_headings_for_sections([(heading, sections[heading]) for heading in present])
 
 
 def _extract_markdown_sections(markdown: str) -> dict[str, str]:
@@ -749,6 +766,14 @@ def _parse_markdown(
     compact_headings: set[str] | None = None,
 ) -> str:
     lines = markdown.splitlines()
+    # Build the printed TOC from the headings this document actually contains, so a
+    # suppressed section (e.g. Scope Limitations) never leaves an orphan TOC row.
+    present_headings = {
+        _clean_markdown(match.group(1))
+        for match in (re.match(r"^#\s+(.+?)\s*$", line) for line in lines)
+        if match
+    }
+    toc_items = [item for item in TOC_ITEMS if item in present_headings]
     output: list[str] = []
     paragraph: list[str] = []
     list_type: str | None = None
@@ -812,7 +837,7 @@ def _parse_markdown(
         if toc_written:
             return
         output.append('<table class="toc-table">')
-        for item in TOC_ITEMS:
+        for item in toc_items:
             page = toc_pages.get(item, "") if toc_pages else ""
             output.append(f"<tr><td>{html.escape(item)}</td><td>{html.escape(str(page))}</td></tr>")
         output.append("</table>")
@@ -1342,12 +1367,16 @@ def _add_brand_text(doc: Document, text: str) -> None:
     run.font.color.rgb = BRAND_BLUE
 
 
-def _add_table_of_contents(doc: Document, toc_pages: dict[str, int] | None = None) -> None:
+def _add_table_of_contents(
+    doc: Document,
+    toc_pages: dict[str, int] | None = None,
+    toc_items: list[str] | None = None,
+) -> None:
     _add_section_heading(doc, "Table of Contents")
     table = doc.add_table(rows=0, cols=2)
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.autofit = True
-    for item in TOC_ITEMS:
+    for item in toc_items if toc_items is not None else TOC_ITEMS:
         row = table.add_row().cells
         row[0].text = item
         row[1].text = str(toc_pages.get(item, "")) if toc_pages else ""

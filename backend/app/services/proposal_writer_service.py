@@ -1101,7 +1101,9 @@ def _fallback_cost_model(budget: float, billing_rate: float) -> PricingCostModel
 INTERNAL_ONLY_PATTERNS = [
     r"(?i)\b(current|existing|original|prior)\s+(pricing\s+)?record\b[^.]*\.",
     r"(?i)\b(current|existing|original|prior)\s+(estimate|pricing|budget)\b[^.]*\b(conflict|conflicts|overridden|discarded|should not be sent)\b[^.]*\.",
-    r"(?i)\b100[- ]hour\b[^.]*\.",
+    # Only strips Hoyack's internal sprint-window phrasing. It must NOT fire on a genuine
+    # 100-hour phase or allocation, which is ordinary client-facing scope.
+    r"(?i)\b100[- ]hours?\b[^.]*\b(?:sprints?|windows?|blocks?|internal|internally|default)\b[^.]*\.",
     r"(?i)\$12,500[^.]*\b(conflict|should not be sent|record|overridden)\b[^.]*\.",
 ]
 

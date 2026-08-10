@@ -16,6 +16,7 @@ engine = create_engine(settings.database_url, connect_args=connect_args)
 def init_db() -> None:
     SQLModel.metadata.create_all(engine)
     _run_lightweight_migrations()
+    _ensure_proposal_columns()
     _ensure_campaign_columns()
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
@@ -46,6 +47,25 @@ def _run_lightweight_migrations() -> None:
             connection.execute(text("ALTER TABLE client ADD COLUMN address VARCHAR"))
         if "billing_rate" not in client_columns:
             connection.execute(text("ALTER TABLE client ADD COLUMN billing_rate FLOAT DEFAULT 125 NOT NULL"))
+
+
+def _ensure_proposal_columns() -> None:
+    """Add new proposal columns to existing tables on any backend (SQLite or Postgres).
+
+    Same rationale as ``_ensure_campaign_columns``: the Docker stack runs Postgres, where
+    ``create_all`` will not add columns to a table that already exists. ``DEFAULT FALSE`` is
+    valid on both engines, unlike the ``DEFAULT 0`` used by the SQLite-only migrations above.
+    """
+    new_columns = {
+        "hide_scope_limitations": (
+            "ALTER TABLE proposal ADD COLUMN hide_scope_limitations BOOLEAN DEFAULT FALSE NOT NULL"
+        ),
+    }
+    with engine.begin() as connection:
+        existing = {column["name"] for column in inspect(connection).get_columns("proposal")}
+        for name, statement in new_columns.items():
+            if name not in existing:
+                connection.execute(text(statement))
 
 
 def _ensure_campaign_columns() -> None:

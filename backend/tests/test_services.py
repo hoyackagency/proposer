@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -663,3 +664,103 @@ def test_add_picture_safely_never_raises_on_a_bad_image(tmp_path) -> None:
     junk.write_bytes(b"garbage")
     doc = DocxDocument()
     _add_picture_safely(doc, junk)  # must not raise
+
+
+def _seeded_proposal_session(engine, *, hide_scope: bool):
+    """Client + proposal + a full draft, shared by the scope-suppression tests."""
+    session = Session(engine)
+    client = Client(company_name="Acme", contact_name="Alex")
+    session.add(client)
+    session.commit()
+    session.refresh(client)
+
+    proposal = Proposal(client_id=client.id, title="Acme Automation Proposal", hide_scope_limitations=hide_scope)
+    session.add(proposal)
+    session.commit()
+    session.refresh(proposal)
+
+    draft = ProposalDraft(
+        overview_objectives="Overview body.",
+        issues_you_face="Issues body.",
+        solutions_that_define_success="Solutions body.",
+        scope_limitations=["A limitation that must not be rendered when hidden."],
+        pricing="| Milestone | Scope | Hours | Estimate | Notes |\n| --- | --- | ---: | ---: | --- |\n| M1 | S | 8 | $1,000 | n |",
+        executive_summary="Summary body.",
+        adversarial_estimate_notes=[],
+    )
+    proposal_writer_service._save_draft_run(
+        session, proposal.id, draft, input_json={}, status="completed", model_used="test"
+    )
+    return session, proposal
+
+
+def test_scope_limitations_rendered_by_default(monkeypatch) -> None:
+    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    session, proposal = _seeded_proposal_session(engine, hide_scope=False)
+    with session:
+        text = open(generate_markdown(session, proposal.id).storage_key, encoding="utf-8").read()
+        assert "# Scope Limitations (Phase 1)" in text
+        assert "A limitation that must not be rendered when hidden." in text
+        assert "- [Scope Limitations (Phase 1)](#scope-limitations-phase-1)" in text
+
+
+def test_hide_scope_limitations_removes_section_and_toc_entry(monkeypatch) -> None:
+    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    session, proposal = _seeded_proposal_session(engine, hide_scope=True)
+    with session:
+        text = open(generate_markdown(session, proposal.id).storage_key, encoding="utf-8").read()
+        assert "Scope Limitations" not in text
+        assert "A limitation that must not be rendered when hidden." not in text
+        # Neighbouring sections and the rest of the TOC survive.
+        for kept in ("# Solutions That Define Success", "# Pricing", "# Executive Summary"):
+            assert kept in text
+
+        document = generate_docx(session, proposal.id)
+        doc = Document(document.storage_key)
+        body = "\n".join(p.text for p in doc.paragraphs)
+        for table in doc.tables:
+            for row in table.rows:
+                body += "\n" + " | ".join(cell.text for cell in row.cells)
+        assert "Scope Limitations" not in body
+        assert "A limitation that must not be rendered when hidden." not in body
+        assert "Pricing" in body and "Executive Summary" in body
+
+
+def test_hide_scope_limitations_html_toc_drops_the_row(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    session, proposal = _seeded_proposal_session(engine, hide_scope=True)
+    with session:
+        markdown_path = Path(generate_markdown(session, proposal.id).storage_key)
+    html = _markdown_to_print_html(markdown_path, toc_pages={"Pricing": 5})
+    assert "Scope Limitations" not in html
+    assert "Pricing" in html
+
+
+def test_internal_sprint_language_is_still_stripped() -> None:
+    """The 100-hour rule exists to remove Hoyack's internal sprint-window language."""
+    from app.services.proposal_writer_service import _remove_internal_language
+
+    leaked = "We will deliver the work. Hoyack can internally deliver in 100-hour sprint windows. Then we ship."
+    assert "sprint" not in _remove_internal_language(leaked)
+    assert "We will deliver the work." in _remove_internal_language(leaked)
+
+
+def test_client_facing_100_hour_phase_survives_sanitization() -> None:
+    """A real 100-hour phase is client-facing scope, not leaked internal language.
+
+    Regression: the unconditional 100-hour pattern deleted the entire sentence, turning
+    "Phase 1 is a firm 100-hour, $12,500 scope." into a dangling "Phase 1 is a firm".
+    """
+    from app.services.proposal_writer_service import _remove_internal_language
+
+    real = "Phase 1 is a firm 100-hour, $12,500 scope. It begins immediately."
+    assert _remove_internal_language(real) == real
+
+    allocation = "Phase 2 is a provisional 100-hour, $12,500 allocation."
+    assert _remove_internal_language(allocation) == allocation
