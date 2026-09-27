@@ -168,6 +168,8 @@ def list_qa_records(proposal_id: UUID, session: SessionDep) -> list[QARecord]:
 
 
 def _validate_msa_template(filename: str | None) -> None:
+    if (filename or "").strip().lower() in {"", "none"}:
+        return
     try:
         path = resolve_msa_path(filename)
     except ValueError as exc:

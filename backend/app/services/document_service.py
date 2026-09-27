@@ -57,10 +57,23 @@ def _scope_hidden(proposal: Proposal | None) -> bool:
     return bool(proposal is not None and getattr(proposal, "hide_scope_limitations", False))
 
 
+MSA_SECTION_HEADING = "Master Services Agreement"
+
+
+def _msa_hidden(proposal: Proposal | None) -> bool:
+    """True when this proposal opts out of the MSA (msa_template blank or 'none')."""
+    if proposal is None:
+        return False
+    return (proposal.msa_template or "").strip().lower() in {"", "none"}
+
+
 def _toc_items(proposal: Proposal | None) -> list[str]:
+    items = list(TOC_ITEMS)
     if _scope_hidden(proposal):
-        return [item for item in TOC_ITEMS if item != SCOPE_SECTION_HEADING]
-    return list(TOC_ITEMS)
+        items = [item for item in items if item != SCOPE_SECTION_HEADING]
+    if _msa_hidden(proposal):
+        items = [item for item in items if item != MSA_SECTION_HEADING]
+    return items
 
 
 def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
@@ -148,8 +161,9 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     else:
         _add_deterministic_executive_summary(doc, client, qa)
 
-    doc.add_page_break()
-    _append_msa(doc, proposal.msa_template, client, proposal)
+    if not _msa_hidden(proposal):
+        doc.add_page_break()
+        _append_msa(doc, proposal.msa_template, client, proposal)
     doc.save(path)
 
     record = GeneratedDocument(
@@ -341,8 +355,9 @@ def _render_markdown(
     else:
         lines.append(_upwork_safe_text(_deterministic_executive_summary_markdown(client, qa), proposal, client))
 
-    lines.extend(["", "---", ""])
-    lines.append(_msa_markdown(proposal.msa_template, client, proposal))
+    if not _msa_hidden(proposal):
+        lines.extend(["", "---", ""])
+        lines.append(_msa_markdown(proposal.msa_template, client, proposal))
     rendered = "\n".join(_rstrip_lines(lines)).strip() + "\n"
     return _upwork_safe_text(rendered, proposal, client)
 
