@@ -14,8 +14,8 @@ class Settings(BaseSettings):
     project_name: str = "Hoyack Proposal Writing System"
     api_v1_prefix: str = "/api/v1"
     database_url: str = "sqlite:///./proposer.db"
-    cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
-    cors_origin_regex: str = r"http://.*:(5173|5174)"
+    cors_origins: list[str] = ["http://localhost:5175", "http://127.0.0.1:5175"]
+    cors_origin_regex: str = r"http://.*:(5173|5174|5175)"
     generated_documents_dir: str = "generated_documents"
     client_assets_dir: str = "client_assets"
     proposal_writer_model: str = "gpt-5.6-sol"

@@ -22,7 +22,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-proposer}:${POSTGRES_PASSWORD:-proposer_dev_password}@db:5432/${POSTGRES_DB:-proposer}
       GENERATED_DOCUMENTS_DIR: /app/generated_documents
       CLIENT_ASSETS_DIR: /app/client_assets
-      CORS_ORIGIN_REGEX: http://.*:(5173|5174)
+      CORS_ORIGIN_REGEX: http://.*:(5173|5174|5175)
     ports:
       - "8000:8000"
     volumes:
@@ -44,7 +44,7 @@ services:
       VITE_API_BASE: /api/v1
       VITE_PROXY_TARGET: http://backend:8000
     ports:
-      - "5173:5173"
+      - "5175:5175"
     depends_on:
       - backend
 

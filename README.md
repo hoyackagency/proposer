@@ -39,7 +39,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`.
+Open `http://localhost:5175`.
 
 ## Docker Compose
 
@@ -49,7 +49,7 @@ docker compose up --build
 
 Backend: `http://localhost:8000`
 
-Frontend: `http://localhost:5173`
+Frontend: `http://localhost:5175`
 
 The compose group runs:
 
