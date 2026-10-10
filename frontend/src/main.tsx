@@ -565,6 +565,88 @@ const PLANNING_GROUP_LABELS: Record<string, string> = {
   estimation: "Estimation",
 };
 
+// The planning scope editor keeps counts as strings while the user types; they are
+// coerced (never NaN) when a scope is quoted, saved or sent as an override.
+type PlanningScopeForm = {
+  functional_areas: string;
+  has_ux: boolean;
+  ux_views: string;
+  prototype: boolean;
+  external_integrations: string;
+  research_items: string;
+  compliance_or_nfr: boolean;
+  repos_or_locations: string;
+  approx_loc_k: string;
+  client_hard_specs: boolean;
+  rationale: string;
+};
+const DEFAULT_PLANNING_SCOPE_FORM: PlanningScopeForm = {
+  functional_areas: "1",
+  has_ux: true,
+  ux_views: "0",
+  prototype: false,
+  external_integrations: "0",
+  research_items: "0",
+  compliance_or_nfr: false,
+  repos_or_locations: "0",
+  approx_loc_k: "0",
+  client_hard_specs: false,
+  rationale: "",
+};
+
+function countField(value: unknown, fallback: number, min = 0): number {
+  const parsed = Math.floor(Number(value));
+  return Number.isFinite(parsed) && parsed >= min ? parsed : fallback;
+}
+
+function planningScopeFormFrom(raw: Record<string, unknown>): PlanningScopeForm {
+  return {
+    functional_areas: String(countField(raw.functional_areas, 1, 1)),
+    has_ux: raw.has_ux === undefined ? true : Boolean(raw.has_ux),
+    ux_views: String(countField(raw.ux_views, 0)),
+    prototype: Boolean(raw.prototype),
+    external_integrations: String(countField(raw.external_integrations, 0)),
+    research_items: String(countField(raw.research_items, 0)),
+    compliance_or_nfr: Boolean(raw.compliance_or_nfr),
+    repos_or_locations: String(countField(raw.repos_or_locations, 0)),
+    approx_loc_k: String(countField(raw.approx_loc_k, 0)),
+    client_hard_specs: Boolean(raw.client_hard_specs),
+    rationale: typeof raw.rationale === "string" ? raw.rationale : "",
+  };
+}
+
+function planningScopeFromForm(form: PlanningScopeForm, engagementKind: string, tier: string): PlanningScopeInputs {
+  return {
+    engagement_kind: engagementKind as PlanningScopeInputs["engagement_kind"],
+    tier: (tier || null) as PlanningScopeInputs["tier"],
+    functional_areas: countField(form.functional_areas, 1, 1),
+    has_ux: form.has_ux,
+    ux_views: countField(form.ux_views, 0),
+    prototype: form.prototype,
+    external_integrations: countField(form.external_integrations, 0),
+    research_items: countField(form.research_items, 0),
+    compliance_or_nfr: form.compliance_or_nfr,
+    repos_or_locations: countField(form.repos_or_locations, 0),
+    approx_loc_k: countField(form.approx_loc_k, 0),
+    client_hard_specs: form.client_hard_specs,
+    rationale: form.rationale,
+  };
+}
+
+// The request helper throws Error(<response body>), which FastAPI writes as
+// {"detail": ...}; surface the detail itself when the body parses.
+function errorDetail(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  try {
+    const parsed = JSON.parse(message) as { detail?: unknown };
+    if (typeof parsed?.detail === "string") return parsed.detail;
+    if (parsed?.detail !== undefined) return JSON.stringify(parsed.detail);
+  } catch {
+    // not a JSON body
+  }
+  return message || "Unknown error";
+}
+
 type CampaignPricingRow = { milestone: string; scope: string; hours: string; estimate: string; notes: string };
 type WorkflowEntry = { key: string; value: string };
 
@@ -1616,6 +1698,10 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [engagementKind, setEngagementKind] = useState("");
   const [planningTier, setPlanningTier] = useState("");
   const [planningSeededFor, setPlanningSeededFor] = useState<string | null>(null);
+  const [planningScopeForm, setPlanningScopeForm] = useState<PlanningScopeForm>(DEFAULT_PLANNING_SCOPE_FORM);
+  const [planningScopeSeededFor, setPlanningScopeSeededFor] = useState<string | null>(null);
+  const [planningScopeMode, setPlanningScopeMode] = useState<"ai" | "manual">("ai");
+  const [planningQuote, setPlanningQuote] = useState<PlanningPricingTable | null>(null);
   const [upworkSafe, setUpworkSafe] = useState(false);
   const [hideScopeLimitations, setHideScopeLimitations] = useState(false);
   const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
@@ -1670,6 +1756,10 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setEngagementKind("");
     setPlanningTier("");
     setPlanningSeededFor(null);
+    setPlanningScopeForm(DEFAULT_PLANNING_SCOPE_FORM);
+    setPlanningScopeSeededFor(null);
+    setPlanningScopeMode("ai");
+    setPlanningQuote(null);
   }, [proposalId]);
 
   // Seed the planning controls once per proposal from its latest run; later runs
@@ -1685,6 +1775,22 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     }
     setPlanningSeededFor(proposalId);
   }, [latestWriterRun.data, planningSeededFor, proposalId]);
+
+  // Prefill the scope editor once per proposal from the latest completed run's
+  // planning_scope; later runs must not overwrite counts the user has typed. Reads
+  // the query (not visibleRun) so a stale latestRun from the previous proposal
+  // cannot seed the new one; a running run is skipped so its completion seeds.
+  useEffect(() => {
+    if (planningScopeSeededFor === proposalId || !latestWriterRun.data || latestWriterRun.data.status === "running") return;
+    const scope = parseDraft(latestWriterRun.data.output_json)?.planning_scope;
+    if (scope && typeof scope === "object") setPlanningScopeForm(planningScopeFormFrom(scope as Record<string, unknown>));
+    setPlanningScopeSeededFor(proposalId);
+  }, [latestWriterRun.data, planningScopeSeededFor, proposalId]);
+
+  // A quote is only valid for the kind and tier it was priced with.
+  useEffect(() => {
+    setPlanningQuote(null);
+  }, [engagementKind, planningTier]);
 
   useEffect(() => {
     setConstraints("");
@@ -1710,6 +1816,19 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     ]),
     [constraints, constraintNotes],
   );
+  // The rate a planning scope is quoted at: the override typed here, else the
+  // saved override, else the client's rate. Proposer never picks a rate itself.
+  const effectivePlanningRate = Number(billingRateOverride) || proposal.data?.billing_rate_override || proposal.data?.client?.billing_rate || 0;
+  const hasPlanningRate = effectivePlanningRate > 0;
+  const updatePlanningScope = (patch: Partial<PlanningScopeForm>) => {
+    setPlanningScopeForm((current) => ({ ...current, ...patch }));
+    setPlanningQuote(null);
+  };
+  const planningScopeMeta = engagementKind
+    ? `${countField(planningScopeForm.functional_areas, 1, 1)} areas · ${countField(planningScopeForm.ux_views, 0)} views${
+        planningQuote ? ` · quoted $${Math.round(planningQuote.fixed_fee).toLocaleString()}` : ""
+      }`
+    : "no planning engagement";
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ["proposal", proposalId] });
@@ -1755,6 +1874,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         engagement_kind: engagementKind || null,
         planning_tier: planningTier || null,
+        planning_scope_override:
+          engagementKind && planningScopeMode === "manual" ? planningScopeFromForm(planningScopeForm, engagementKind, planningTier) : undefined,
       });
     },
     onSuccess: (run) => {
@@ -1765,6 +1886,23 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     },
     onError: (error) => {
       toast({ status: "error", title: "Proposal generation failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const planningQuoteMutation = useMutation({
+    mutationFn: () => api.planningQuote(planningScopeFromForm(planningScopeForm, engagementKind, planningTier), effectivePlanningRate),
+    onSuccess: (table) => setPlanningQuote(table),
+    onError: (error) => {
+      toast({ status: "error", title: "Planning quote failed", description: errorDetail(error) });
+    },
+  });
+  const planningPricingMutation = useMutation({
+    mutationFn: () => api.planningPricing(proposalId, planningScopeFromForm(planningScopeForm, engagementKind, planningTier), effectivePlanningRate),
+    onSuccess: () => {
+      refresh();
+      toast({ status: "success", title: "Planning pricing saved" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Planning pricing failed", description: errorDetail(error) });
     },
   });
   const exportMutation = useMutation({
@@ -2314,6 +2452,103 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                 Save Pricing Settings
               </Button>
             </Stack>
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Planning scope & quote"
+            isOpen={openGeneratorPanels.settingsPlanningScope ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsPlanningScope")}
+            meta={planningScopeMeta}
+          >
+            {!engagementKind ? (
+              <Text fontSize="sm" color="gray.600">
+                Choose a planning engagement kind in Campaign &amp; Pricing to size and quote a scope.
+              </Text>
+            ) : (
+              <Stack spacing={3}>
+                <Grid templateColumns={{ base: "1fr", md: "1fr 1fr 1fr" }} gap={3}>
+                  <FormControl>
+                    <FormLabel>Functional areas</FormLabel>
+                    <Input type="number" min={1} step={1} value={planningScopeForm.functional_areas} onChange={(event) => updatePlanningScope({ functional_areas: event.target.value })} />
+                  </FormControl>
+                  <FormControl>
+                    <FormLabel>UX views</FormLabel>
+                    <Input type="number" min={0} step={1} value={planningScopeForm.ux_views} onChange={(event) => updatePlanningScope({ ux_views: event.target.value })} />
+                  </FormControl>
+                  <FormControl>
+                    <FormLabel>External integrations</FormLabel>
+                    <Input type="number" min={0} step={1} value={planningScopeForm.external_integrations} onChange={(event) => updatePlanningScope({ external_integrations: event.target.value })} />
+                  </FormControl>
+                  <FormControl>
+                    <FormLabel>Research items</FormLabel>
+                    <Input type="number" min={0} step={1} value={planningScopeForm.research_items} onChange={(event) => updatePlanningScope({ research_items: event.target.value })} />
+                  </FormControl>
+                  <FormControl>
+                    <FormLabel>Repos / locations</FormLabel>
+                    <Input type="number" min={0} step={1} value={planningScopeForm.repos_or_locations} onChange={(event) => updatePlanningScope({ repos_or_locations: event.target.value })} />
+                  </FormControl>
+                  <FormControl>
+                    <FormLabel>Existing code (thousands of lines)</FormLabel>
+                    <Input type="number" min={0} step={1} value={planningScopeForm.approx_loc_k} onChange={(event) => updatePlanningScope({ approx_loc_k: event.target.value })} />
+                  </FormControl>
+                </Grid>
+                <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
+                  <FormControl display="flex" alignItems="center" gap={3}>
+                    <FormLabel mb={0}>Has a user experience</FormLabel>
+                    <Switch isChecked={planningScopeForm.has_ux} onChange={(event) => updatePlanningScope({ has_ux: event.target.checked })} />
+                  </FormControl>
+                  <FormControl display="flex" alignItems="center" gap={3}>
+                    <FormLabel mb={0}>Non-functional prototype</FormLabel>
+                    <Switch isChecked={planningScopeForm.prototype} onChange={(event) => updatePlanningScope({ prototype: event.target.checked })} />
+                  </FormControl>
+                  <FormControl display="flex" alignItems="center" gap={3}>
+                    <FormLabel mb={0}>Compliance / NFR document</FormLabel>
+                    <Switch isChecked={planningScopeForm.compliance_or_nfr} onChange={(event) => updatePlanningScope({ compliance_or_nfr: event.target.checked })} />
+                  </FormControl>
+                  <FormControl display="flex" alignItems="center" gap={3}>
+                    <FormLabel mb={0}>Client supplies hard specs</FormLabel>
+                    <Switch isChecked={planningScopeForm.client_hard_specs} onChange={(event) => updatePlanningScope({ client_hard_specs: event.target.checked })} />
+                  </FormControl>
+                </Grid>
+                <Text fontSize="sm" color="gray.600">
+                  Audits need at least one repo/location and carry no views or prototype; a prototype needs views.
+                </Text>
+                <FormControl>
+                  <FormLabel>Rationale</FormLabel>
+                  <Textarea
+                    rows={3}
+                    value={planningScopeForm.rationale}
+                    onChange={(event) => updatePlanningScope({ rationale: event.target.value })}
+                    placeholder="One paragraph: why these counts, with the evidence behind them"
+                  />
+                </FormControl>
+                <FormControl display="flex" alignItems="center" gap={3}>
+                  <Switch isChecked={planningScopeMode === "manual"} onChange={(event) => setPlanningScopeMode(event.target.checked ? "manual" : "ai")} />
+                  <FormLabel mb={0}>Generate from these counts (skip AI sizing)</FormLabel>
+                </FormControl>
+                <Text fontSize="sm" color="gray.600">
+                  {planningScopeMode === "manual"
+                    ? "Generate Proposal prices exactly these counts; the writer does not size the scope from the input."
+                    : "Generate Proposal lets the writer size the scope from the input; these counts are used only by the buttons below."}
+                </Text>
+                <HStack flexWrap="wrap" spacing={3}>
+                  <Button colorScheme="blue" variant="outline" onClick={() => planningQuoteMutation.mutate()} isLoading={planningQuoteMutation.isPending} isDisabled={!hasPlanningRate}>
+                    Quote scope
+                  </Button>
+                  <Button colorScheme="blue" onClick={() => planningPricingMutation.mutate()} isLoading={planningPricingMutation.isPending} isDisabled={!hasPlanningRate}>
+                    Save as pricing row
+                  </Button>
+                  <Text fontSize="sm" color={hasPlanningRate ? "gray.600" : "red.500"}>
+                    {hasPlanningRate ? `Quoting at $${effectivePlanningRate}/hr` : "A billing rate is required: set a rate override above or a billing rate on the client."}
+                  </Text>
+                </HStack>
+                {planningQuote && (
+                  <Box>
+                    <Text fontSize="xs" color="gray.500" mb={1}>Quote (not saved)</Text>
+                    <PlanningTableView table={planningQuote} />
+                  </Box>
+                )}
+              </Stack>
+            )}
           </CollapsibleSection>
           <CollapsibleSection
             title="Upwork Safe"

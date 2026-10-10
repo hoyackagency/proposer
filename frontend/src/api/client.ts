@@ -333,6 +333,7 @@ export const api = {
       billing_rate_override?: number | null;
       engagement_kind?: string | null;
       planning_tier?: string | null;
+      planning_scope_override?: PlanningScopeInputs | null;
     },
   ) =>
     request<AgentRun>(`/proposals/${id}/agents/write-from-input`, {
@@ -352,6 +353,11 @@ export const api = {
   planningCatalog: () => request<Record<string, unknown>>("/pricing/planning/catalog"),
   planningQuote: (scope: PlanningScopeInputs, billing_rate: number) =>
     request<PlanningPricingTable>("/pricing/planning/quote", { method: "POST", body: JSON.stringify({ scope, billing_rate }) }),
+  planningPricing: (proposalId: string, scope: PlanningScopeInputs, billing_rate?: number | null) =>
+    request<Record<string, unknown>>(`/proposals/${proposalId}/pricing/planning`, {
+      method: "POST",
+      body: JSON.stringify({ scope, billing_rate: billing_rate ?? null }),
+    }),
   markdown: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/markdown`, { method: "POST" }),
   pdf: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/pdf`, { method: "POST" }),
   docx: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/docx`, { method: "POST" }),
