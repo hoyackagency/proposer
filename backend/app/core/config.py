@@ -23,6 +23,16 @@ class Settings(BaseSettings):
     fireflies_api_key: str | None = None
     fireflies_graphql_url: str = "https://api.fireflies.ai/graphql"
 
+    # Planning-engagement pricing (docs/planning-audit-pricing.md 3.10). Catalog
+    # hours are stated at factor 5; the factor is applied as 5.0 / this value.
+    planning_efficiency_factor: float = 5.0
+    planning_sprint_hours: int = 100
+    planning_poc_floor_hours: int = 16
+    planning_max_hours: int = 1000
+    planning_historical_fee_band_low: float = 1000
+    planning_historical_fee_band_high: float = 100000
+    planning_catalog_version: str = "2026-10-09.1"
+
 
 LLM_PROVIDER_ENV_KEYS = {
     "openai": ["OPENAI_API_KEY", "openai-api-key", "openai_api_key"],
