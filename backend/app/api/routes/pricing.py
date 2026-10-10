@@ -5,8 +5,10 @@ from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models import PricingModel, Proposal
+from app.schemas.planning import PlanningProposalPricingRequest
 from app.schemas.pricing import LaborValuePricingRequest, PricingRead, TAndMPricingRequest
-from app.services.pricing_service import create_labor_value_pricing, create_t_and_m_pricing
+from app.services.pricing.planning import PlanningPricingError
+from app.services.pricing_service import create_labor_value_pricing, create_planning_pricing, create_t_and_m_pricing
 
 router = APIRouter(prefix="/proposals/{proposal_id}/pricing", tags=["pricing"])
 
@@ -23,6 +25,17 @@ def labor_value(proposal_id: UUID, payload: LaborValuePricingRequest, session: S
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     return create_labor_value_pricing(session, proposal_id, payload)
+
+
+@router.post("/planning", response_model=PricingRead)
+def planning(proposal_id: UUID, payload: PlanningProposalPricingRequest, session: SessionDep) -> PricingModel:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    try:
+        return create_planning_pricing(session, proposal, payload)
+    except PlanningPricingError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/lost-opportunity")
