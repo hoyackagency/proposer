@@ -77,7 +77,7 @@ def write_proposal_from_input(
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     LOGGER.info(
-        "write_from_input.received proposal_id=%s input_chars=%s constraint_chars=%s provider=%s model=%s pricing_method=%s thinking_mode=%s research_mode=%s force_llm=%s",
+        "write_from_input.received proposal_id=%s input_chars=%s constraint_chars=%s provider=%s model=%s pricing_method=%s thinking_mode=%s research_mode=%s force_llm=%s engagement_kind=%s",
         proposal_id,
         len(payload.input_text or ""),
         len(payload.adversarial_constraints or ""),
@@ -87,6 +87,7 @@ def write_proposal_from_input(
         payload.thinking_mode,
         payload.research_mode,
         payload.force_llm,
+        payload.engagement_kind,
     )
     _upsert_input_record(session, proposal_id, payload.input_text)
     LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
@@ -103,6 +104,9 @@ def write_proposal_from_input(
         research_mode=payload.research_mode,
         pricing_method=payload.pricing_method,
         billing_rate_override=payload.billing_rate_override,
+        engagement_kind=payload.engagement_kind,
+        planning_tier=payload.planning_tier,
+        planning_scope_override=payload.planning_scope_override,
     )
     try:
         run = run_proposal_writer(session, proposal_id, writer_payload)

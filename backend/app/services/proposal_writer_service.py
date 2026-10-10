@@ -15,7 +15,15 @@ from sqlmodel import Session, select
 
 from app.core.config import configure_llm_provider_env, get_llm_api_key, get_openai_api_key, get_settings
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
-from app.schemas.proposal_writer import PricingCostModel, ProposalDraft, ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterRequest
+from app.schemas.proposal_writer import (
+    PLANNING_ENGAGEMENT_KINDS,
+    PlanningDraft,
+    PricingCostModel,
+    ProposalDraft,
+    ProposalDraftUpdate,
+    ProposalSectionRegenerateRequest,
+    ProposalWriterRequest,
+)
 from app.services.variants import registry as variant_registry
 
 
@@ -44,6 +52,75 @@ PRICING_PAYMENT_TERMS = (
 DEFAULT_BILLING_RATE = 125
 DEFAULT_WEEKLY_HOURS = 15
 THUNDERSTAFF_VARIANT_KEY = "thunderstaff_subscription"
+
+PLANNING_RULES_BLOCK = """
+
+Planning engagement rules:
+- For planning engagements, the only price in the document is the planning fixed fee; implementation and remediation are described as later, separately priced work.
+- Do not invent any dollar figure, hour total, phase duration, or implementation price. The pricing section is rendered deterministically from the planning table and presents exactly that fee and those deliverables.
+- solutions_that_define_success must describe the planning deliverables and their sequence (requirements, specifications, prototype where included, code planning, PRDs, story-point estimation) and state that implementation is scoped and priced from the planning output.
+- If the client requires a binding implementation total up front, say plainly that this proposal offers the planning engagement and that implementation pricing follows planning. Still state no implementation price."""
+
+
+def _is_planning_request(request: ProposalWriterRequest | None) -> bool:
+    return bool(request is not None and request.engagement_kind in PLANNING_ENGAGEMENT_KINDS)
+
+
+def _planning_request_fields(request: ProposalWriterRequest) -> dict:
+    """Planning keys for run input payloads. Empty for non-planning runs so existing payloads do not change."""
+    if request.engagement_kind is None and request.planning_tier is None and request.planning_scope_override is None:
+        return {}
+    return {
+        "engagement_kind": request.engagement_kind,
+        "planning_tier": request.planning_tier,
+        "planning_scope_override": request.planning_scope_override.model_dump() if request.planning_scope_override else None,
+    }
+
+
+def _planning_identity_from_output(run: AgentRun) -> dict:
+    """Recover the planning kind (and a requested tier) from a stored planning table.
+
+    Derived runs written by older code, or by callers that dropped the request
+    keys, still identify themselves as planning through output_json.
+    """
+    try:
+        table = json.loads(run.output_json or "{}").get("planning_table")
+    except (json.JSONDecodeError, AttributeError):
+        return {}
+    if not isinstance(table, dict) or table.get("engagement_kind") not in PLANNING_ENGAGEMENT_KINDS:
+        return {}
+    identity = {"engagement_kind": table["engagement_kind"]}
+    if table.get("tier_source") == "requested" and table.get("tier"):
+        identity["planning_tier"] = table["tier"]
+    return identity
+
+
+def _inherited_request_fields(latest_run: AgentRun) -> dict:
+    """Request keys a derived run (edit, section regeneration) must carry.
+
+    A planning proposal stays a planning proposal across edits: without these
+    keys a later "regenerate pricing" would fall into the Hoyack pricing
+    modeler or _fallback_cost_model and invent a price. Empty for non-planning
+    runs so their derived-run payloads do not change.
+    """
+    request = _writer_request_from_run(latest_run)
+    if not _is_planning_request(request):
+        return {}
+    return {
+        **_planning_request_fields(request),
+        "pricing_method": request.pricing_method,
+        "billing_rate_override": request.billing_rate_override,
+        "target_budget": request.target_budget,
+        "adversarial_constraints": request.adversarial_constraints,
+        "allow_research_plan": request.allow_research_plan,
+        "llm_provider": request.llm_provider,
+        "llm_model": request.llm_model,
+        "reasoning_effort": request.reasoning_effort,
+        "thinking_mode": request.thinking_mode,
+        "thinking_budget_tokens": request.thinking_budget_tokens,
+        "research_mode": request.research_mode,
+    }
+
 
 DEFAULT_LLM_PROVIDER = "openai"
 GENERATION_LOG_PATH = Path("logs") / "proposal_writer.jsonl"
@@ -226,31 +303,31 @@ def _create_running_writer_run(
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
 ) -> AgentRun:
+    payload = {
+        "status": "running",
+        "proposal_title": proposal.title,
+        "client_id": str(client.id) if client else None,
+        "client_company": client.company_name if client else None,
+        "qa_record_count": len(qa_records),
+        "latest_pricing_id": str(pricing.id) if pricing else None,
+        "target_budget": request.target_budget,
+        "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
+        "allow_research_plan": request.allow_research_plan,
+        "force_llm": request.force_llm,
+        "llm_provider": request.llm_provider,
+        "llm_model": request.llm_model,
+        "reasoning_effort": request.reasoning_effort,
+        "thinking_mode": request.thinking_mode,
+        "thinking_budget_tokens": request.thinking_budget_tokens,
+        "research_mode": request.research_mode,
+        "pricing_method": request.pricing_method,
+        "billing_rate_override": request.billing_rate_override,
+    }
+    payload.update(_planning_request_fields(request))
     run = AgentRun(
         proposal_id=proposal.id,
         agent_name="proposal_writer",
-        input_json=json.dumps(
-            {
-                "status": "running",
-                "proposal_title": proposal.title,
-                "client_id": str(client.id) if client else None,
-                "client_company": client.company_name if client else None,
-                "qa_record_count": len(qa_records),
-                "latest_pricing_id": str(pricing.id) if pricing else None,
-                "target_budget": request.target_budget,
-                "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
-                "allow_research_plan": request.allow_research_plan,
-                "force_llm": request.force_llm,
-                "llm_provider": request.llm_provider,
-                "llm_model": request.llm_model,
-                "reasoning_effort": request.reasoning_effort,
-                "thinking_mode": request.thinking_mode,
-                "thinking_budget_tokens": request.thinking_budget_tokens,
-                "research_mode": request.research_mode,
-                "pricing_method": request.pricing_method,
-                "billing_rate_override": request.billing_rate_override,
-            }
-        ),
+        input_json=json.dumps(payload),
         output_json="{}",
         model_used="pending",
         status="running",
@@ -269,7 +346,7 @@ def _writer_run_input_payload(
     llm_config: dict[str, object] | None,
     status: str,
 ) -> dict:
-    return {
+    payload = {
         "target_budget": request.target_budget,
         "adversarial_constraints": request.adversarial_constraints,
         "allow_research_plan": request.allow_research_plan,
@@ -284,6 +361,8 @@ def _writer_run_input_payload(
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
     }
+    payload.update(_planning_request_fields(request))
+    return payload
 
 
 def _elapsed_ms(started: float) -> int:
@@ -338,6 +417,7 @@ def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:
             "pricing_method": request.pricing_method,
             "billing_rate_override": request.billing_rate_override,
         }
+        record["request"].update(_planning_request_fields(request))
     for key, value in payload.items():
         if key == "traceback" and isinstance(value, str):
             record[key] = value[-6000:]
@@ -375,7 +455,9 @@ def update_latest_proposal_draft(
     latest_run = _latest_writer_run(session, proposal_id)
     if latest_run is None:
         raise ValueError("Proposal writer run not found")
-    draft = ProposalDraft.model_validate_json(latest_run.output_json)
+    raw = json.loads(latest_run.output_json)
+    draft = ProposalDraft.model_validate(raw)
+    extra_fields = {key: value for key, value in raw.items() if key not in ProposalDraft.model_fields}
     data = draft.model_dump()
     update_data = update.model_dump(exclude_unset=True)
     for key, value in update_data.items():
@@ -386,9 +468,10 @@ def update_latest_proposal_draft(
         session,
         proposal_id,
         updated,
-        input_json={"edited_from_run_id": str(latest_run.id), "edit_fields": list(update_data.keys())},
+        input_json={"edited_from_run_id": str(latest_run.id), "edit_fields": list(update_data.keys()), **_inherited_request_fields(latest_run)},
         status="edited",
         model_used=latest_run.model_used,
+        extra_fields=extra_fields or None,
     )
 
 
@@ -445,12 +528,14 @@ def _save_draft_run(
     input_json: dict,
     status: str,
     model_used: str,
+    extra_fields: dict | None = None,
 ) -> AgentRun:
+    output_json = draft.model_dump_json() if not extra_fields else json.dumps({**extra_fields, **draft.model_dump()})
     run = AgentRun(
         proposal_id=proposal_id,
         agent_name="proposal_writer",
         input_json=json.dumps(input_json),
-        output_json=draft.model_dump_json(),
+        output_json=output_json,
         model_used=model_used,
         status=status,
     )
@@ -540,6 +625,10 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         data = json.loads(run.input_json)
     except json.JSONDecodeError:
         data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if data.get("engagement_kind") is None:
+        data.update(_planning_identity_from_output(run))
     return ProposalWriterRequest(
         target_budget=data.get("target_budget"),
         adversarial_constraints=data.get("adversarial_constraints"),
@@ -553,6 +642,9 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         research_mode=data.get("research_mode"),
         pricing_method=data.get("pricing_method"),
         billing_rate_override=data.get("billing_rate_override"),
+        engagement_kind=data.get("engagement_kind"),
+        planning_tier=data.get("planning_tier"),
+        planning_scope_override=data.get("planning_scope_override"),
     )
 
 
@@ -979,6 +1071,7 @@ def _proposal_context(
     qa_records: list[QARecord],
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
+    planning_block: str | None = None,
 ) -> str:
     qa = "\n".join(f"- {record.question}: {record.answer}" for record in qa_records)
     client_text = client.model_dump_json() if client else "{}"
@@ -987,13 +1080,25 @@ def _proposal_context(
     campaigns = _proposal_campaigns(proposal)
     campaign_text = _campaign_context_block(campaigns)
     pricing_method = request.pricing_method or proposal.pricing_method or _campaign_pricing_method(campaigns)
-    variant = variant_registry.variant_for_campaigns(campaigns)
+    # A planning request is one path: the Hoyack rules carry it even when the
+    # proposal's campaign names another variant (Thunderstaff).
+    variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
     agent_settings = _active_agent_settings(variant.agent_key)
     writing_rules = variant.render_writing_rules(
         _payment_terms_for_request(request),
         EXECUTIVE_SIGNATURE_BLOCK,
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
+    planning_suffix = ""
+    planning_rules = ""
+    if _is_planning_request(request):
+        pricing_method = "fixed_price"
+        planning_suffix = (
+            f"\nEngagement kind: planning ({request.engagement_kind}). You are scoping a fixed-price planning engagement. "
+            "Emit planning_scope counts; do not emit any dollar figure, hour total, phase duration or implementation price."
+            + (f"\n{planning_block.strip()}" if planning_block else "")
+        )
+        planning_rules = PLANNING_RULES_BLOCK
     return f"""
 Client: {client_text}
 Proposal: {proposal.model_dump_json()}
@@ -1003,7 +1108,7 @@ Active proposal writer agent settings:
 {json.dumps(agent_settings, indent=2)}
 Internal fallback pricing object: {pricing_text}
 Client blended billing rate: ${billing_rate:,.2f}/hour
-Selected pricing method: {pricing_method}
+Selected pricing method: {pricing_method}{planning_suffix}
 Research mode: {research_mode}
 Default delivery pace: {float(agent_settings.get("default_weekly_hours", DEFAULT_WEEKLY_HOURS)):g} hours/week unless constraints specify otherwise.
 Target client budget: {request.target_budget if request.target_budget is not None else "not provided"}
@@ -1013,7 +1118,7 @@ Adversarial constraints:
 Discovery record:
 {qa}
 
-{writing_rules}
+{writing_rules}{planning_rules}
 """
 
 

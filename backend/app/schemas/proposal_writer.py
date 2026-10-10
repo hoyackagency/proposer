@@ -1,6 +1,11 @@
 import json
+from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.schemas.planning import PLANNING_KINDS, PlanningPricingTable, PlanningScopeInputs
+
+PLANNING_ENGAGEMENT_KINDS = PLANNING_KINDS
 
 
 class PricingTaskEstimate(BaseModel):
@@ -46,6 +51,12 @@ class ProposalWriterRequest(BaseModel):
     research_mode: str | None = Field(default=None, description="Internal research depth mode such as off, plan, or deep.")
     pricing_method: str | None = Field(default=None, description="Pricing method such as auto, t_and_m, fixed_price, value_pricing, subscription, or license.")
     billing_rate_override: float | None = Field(default=None, description="Optional blended billing rate override for this proposal generation.")
+    engagement_kind: Literal["greenfield", "brownfield", "audit", "implementation"] | None = Field(
+        default=None,
+        description="greenfield, brownfield, or audit prices a fixed-price planning engagement from the planning catalog; implementation or None keeps the existing writer paths.",
+    )
+    planning_tier: Literal["poc", "sprint", "program"] | None = Field(default=None, description="Force the planning tier instead of letting the calculator decide.")
+    planning_scope_override: PlanningScopeInputs | None = Field(default=None, description="Hand the planning counts in directly and skip the scope-sizing model.")
 
     @field_validator("llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "research_mode", "pricing_method")
     @classmethod
@@ -54,6 +65,23 @@ class ProposalWriterRequest(BaseModel):
             return None
         stripped = value.strip()
         return stripped or None
+
+    @field_validator("engagement_kind", "planning_tier", mode="before")
+    @classmethod
+    def blank_planning_strings_are_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def force_fixed_price_for_planning(self) -> "ProposalWriterRequest":
+        if self.engagement_kind in PLANNING_ENGAGEMENT_KINDS:
+            if self.pricing_method not in (None, "auto", "fixed_price"):
+                raise ValueError(
+                    f"pricing_method must be fixed_price for a {self.engagement_kind} planning engagement, not {self.pricing_method}"
+                )
+            self.pricing_method = "fixed_price"
+        return self
 
 
 class ProposalWriterInputRequest(ProposalWriterRequest):
@@ -110,3 +138,15 @@ def stringify_text(value: object) -> str:
     if isinstance(value, dict):
         return "\n".join(f"{key}: {item}" for key, item in value.items())
     return json.dumps(value, indent=2)
+
+
+class PlanningDraft(ProposalDraft):
+    """A ProposalDraft plus the deterministic planning table behind its pricing.
+
+    A subclass so ProposalDraft's JSON schema, pinned by the golden test, does
+    not change. The shared draft reader validates output_json as ProposalDraft
+    and ignores these extra keys.
+    """
+
+    planning_table: PlanningPricingTable | None = None
+    planning_scope: PlanningScopeInputs | None = None
