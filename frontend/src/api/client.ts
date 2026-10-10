@@ -168,6 +168,7 @@ export type PlanningPricingTable = {
   timeline_weeks: number;
   efficiency_factor: number;
   rounding_note: string;
+  review_scope: string;
   catalog_version: string;
   implementation_pricing_note: string;
   audit_flags: string[];

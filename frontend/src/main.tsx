@@ -1615,6 +1615,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [billingRateOverride, setBillingRateOverride] = useState("");
   const [engagementKind, setEngagementKind] = useState("");
   const [planningTier, setPlanningTier] = useState("");
+  const [planningSeededFor, setPlanningSeededFor] = useState<string | null>(null);
   const [upworkSafe, setUpworkSafe] = useState(false);
   const [hideScopeLimitations, setHideScopeLimitations] = useState(false);
   const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
@@ -1663,14 +1664,19 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setHideScopeLimitations(Boolean(proposal.data.hide_scope_limitations));
   }, [proposal.data, proposalId]);
 
+  // Seed the planning controls once per proposal from its latest run; later runs
+  // (draft saves, regenerations) must not overwrite a choice the user has not generated with yet.
   useEffect(() => {
-    const input = parseDraft(latestWriterRun.data?.input_json);
+    if (planningSeededFor === proposalId || !latestWriterRun.data) return;
+    const input = parseDraft(latestWriterRun.data.input_json);
     const kind = typeof input?.engagement_kind === "string" ? input.engagement_kind : "";
-    if (PLANNING_KINDS.some((option) => option.value === kind)) {
+    if (kind && PLANNING_KINDS.some((option) => option.value === kind)) {
       setEngagementKind(kind);
       setPlanningTier(typeof input?.planning_tier === "string" ? input.planning_tier : "");
+      setPricingMethod("fixed_price");
     }
-  }, [latestWriterRun.data?.id, proposalId]);
+    setPlanningSeededFor(proposalId);
+  }, [latestWriterRun.data, planningSeededFor, proposalId]);
 
   useEffect(() => {
     setConstraints("");
@@ -1678,6 +1684,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setTranscriptInput("");
     setLatestRun(null);
     setLatestDocument(null);
+    setEngagementKind("");
+    setPlanningTier("");
   }, [proposalId]);
 
   const smartformInput = useMemo(() => formatSmartformInput(proposal.data?.qa_records), [proposal.data?.qa_records]);
@@ -2274,6 +2282,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                       const kind = event.target.value;
                       setEngagementKind(kind);
                       if (kind) setPricingMethod("fixed_price");
+                      else setPlanningTier("");
                     }}
                   >
                     {PLANNING_KINDS.map((option) => (
@@ -2513,7 +2522,7 @@ function ProposalEditor({
                 Regenerate Section
               </Button>
             </HStack>
-            {section.key === "pricing" && (
+            {section.key === "pricing" && !draft.planning_table && (
               <PricingTableEditor
                 markdown={sectionValues.pricing ?? section.value}
                 onReplace={(nextMarkdown) => setSectionValues((current) => ({ ...current, pricing: nextMarkdown }))}
@@ -2616,7 +2625,7 @@ function planningItemCaption(item: PlanningLineItem, scope: PlanningScopeInputs)
   if (item.key === "research") return `${item.label} (${qty} items)`;
   if (item.key === "inventory" || item.key === "audit_findings") return `${item.label} (${qty} repos/locations)`;
   if (item.key === "inventory_loc") return `${item.label} (~${round2(qty * 100)}k lines)`;
-  if (item.key === "frd") return `${item.label} (${scope.functional_areas} functional areas)`;
+  if (item.key === "frd") return `${item.label} (${scope.functional_areas} functional area${scope.functional_areas === 1 ? "" : "s"})`;
   return item.label;
 }
 
@@ -2657,7 +2666,7 @@ function PlanningTableView({ table }: { table: PlanningPricingTable }) {
           })}
           <Tr>
             <Td fontWeight="600">Review and iteration</Td>
-            <Td>{table.rounding_note}</Td>
+            <Td>{table.review_scope}</Td>
             <Td isNumeric>{reviewHours}</Td>
           </Tr>
         </Tbody>

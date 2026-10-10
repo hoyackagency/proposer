@@ -14,7 +14,11 @@ router = APIRouter(prefix="/pricing/planning", tags=["planning-pricing"])
 
 @router.get("/catalog", response_model=PlanningCatalogRead)
 def planning_catalog() -> PlanningCatalogRead:
-    return catalog_payload()
+    try:
+        return catalog_payload()
+    except PlanningPricingError as exc:
+        # The PLANNING_* settings are server configuration, so this is a server error, not a client one.
+        raise HTTPException(status_code=500, detail=f"planning settings are invalid: {exc}") from exc
 
 
 @router.post("/quote", response_model=PlanningPricingTable)

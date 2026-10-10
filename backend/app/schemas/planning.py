@@ -82,6 +82,7 @@ class PlanningPricingTable(BaseModel):
     timeline_weeks: int
     efficiency_factor: float
     rounding_note: str
+    review_scope: str = Field(default="", description="Client-facing text for the review-and-iteration row; the same string in the document and the UI.")
     catalog_version: str
     implementation_pricing_note: str
     audit_flags: list[str] = []

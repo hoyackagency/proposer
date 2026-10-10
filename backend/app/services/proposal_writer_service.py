@@ -15,7 +15,7 @@ from sqlmodel import Session, select
 
 from app.core.config import configure_llm_provider_env, get_llm_api_key, get_openai_api_key, get_settings
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
-from app.schemas.planning import PlanningPricingTable
+from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import (
     PLANNING_ENGAGEMENT_KINDS,
     PlanningDraft,
@@ -94,6 +94,40 @@ def _planning_identity_from_output(run: AgentRun) -> dict:
     if table.get("tier_source") == "requested" and table.get("tier"):
         identity["planning_tier"] = table["tier"]
     return identity
+
+
+# Keys a planning draft carries beside the ProposalDraft fields. Only these survive
+# an edit or a section regeneration; a Thunderstaff draft's extras are dropped on
+# edit exactly as they were before planning existed.
+PLANNING_DRAFT_EXTRA_KEYS = ("planning_table", "planning_scope")
+
+
+def _planning_extra_fields(raw: dict) -> dict:
+    return {key: raw[key] for key in PLANNING_DRAFT_EXTRA_KEYS if raw.get(key) is not None}
+
+
+def _planning_review(draft: ProposalDraft, extra_fields: dict | None) -> tuple[str | None, str | None, dict]:
+    """Re-run the planning price guard on a derived (edited or merged) draft.
+
+    The fresh run's guard judged the fresh draft; an edit or a merge produces a new
+    client-facing text, so the draft that is actually saved is what gets checked
+    (spec 3.7.5: a human looks, nothing is silently dropped). Returns
+    (status or None, error_message or None, input_json fields).
+    """
+    table_data = (extra_fields or {}).get("planning_table")
+    if not table_data:
+        return None, None, {}
+    from app.services import planning_writer_service
+
+    table = PlanningPricingTable.model_validate(table_data)
+    reasons = planning_writer_service.unexpected_amounts(
+        draft,
+        planning_writer_service.allowed_amounts(table),
+        planning_writer_service.pricing_allowed_amounts(table),
+    )
+    if reasons:
+        return "needs_review", f"{planning_writer_service.UNEXPECTED_PRICE_REASON}: " + "; ".join(reasons), {"review_reasons": reasons}
+    return None, None, {"review_reasons": []}
 
 
 def _inherited_request_fields(latest_run: AgentRun) -> dict:
@@ -471,21 +505,28 @@ def update_latest_proposal_draft(
         raise ValueError("Proposal writer run not found")
     raw = json.loads(latest_run.output_json)
     draft = ProposalDraft.model_validate(raw)
-    extra_fields = {key: value for key, value in raw.items() if key not in ProposalDraft.model_fields}
+    extra_fields = _planning_extra_fields(raw)
     data = draft.model_dump()
     update_data = update.model_dump(exclude_unset=True)
     for key, value in update_data.items():
         if key in EDITABLE_DRAFT_FIELDS and value is not None:
             data[key] = value
     updated = ProposalDraft.model_validate(data)
+    status, error_message, review_fields = _planning_review(updated, extra_fields)
     return _save_draft_run(
         session,
         proposal_id,
         updated,
-        input_json={"edited_from_run_id": str(latest_run.id), "edit_fields": list(update_data.keys()), **_inherited_request_fields(latest_run)},
-        status="edited",
+        input_json={
+            "edited_from_run_id": str(latest_run.id),
+            "edit_fields": list(update_data.keys()),
+            **_inherited_request_fields(latest_run),
+            **review_fields,
+        },
+        status=status or "edited",
         model_used=latest_run.model_used,
         extra_fields=extra_fields or None,
+        error_message=error_message,
     )
 
 
@@ -508,40 +549,35 @@ def regenerate_proposal_section(
     planning = _is_planning_request(writer_request)
     if section_key == "pricing" and not planning:
         return _regenerate_pricing_section(session, proposal_id, current, latest_run, writer_request, request.instruction)
+    current_raw = json.loads(latest_run.output_json)
+    if planning and section_key != "pricing" and writer_request.planning_scope_override is None:
+        # Regenerating a narrative section must not re-size (and so re-price) the plan:
+        # reuse the stored counts so the fee is reproduced deterministically without a sizing call.
+        stored_scope = current_raw.get("planning_scope")
+        if isinstance(stored_scope, dict):
+            try:
+                writer_request.planning_scope_override = PlanningScopeInputs.model_validate(stored_scope)
+            except ValidationError:
+                pass
     regenerated_run = run_proposal_writer(session, proposal_id, writer_request)
     if planning and regenerated_run.status == "failed":
         raise ValueError(f"Planning regeneration failed: {regenerated_run.error_message}")
     regenerated_raw = json.loads(regenerated_run.output_json)
     regenerated = ProposalDraft.model_validate(regenerated_raw)
-    current_raw = json.loads(latest_run.output_json)
-    extra_fields = {key: value for key, value in current_raw.items() if key not in ProposalDraft.model_fields}
+    extra_fields = _planning_extra_fields(current_raw)
     data = current.model_dump()
     data[section_key] = getattr(regenerated, section_key)
-    if planning and section_key == "pricing":
-        data["pricing_model"] = regenerated_raw.get("pricing_model")
-        for key in ("planning_table", "planning_scope"):
-            if key in regenerated_raw:
-                extra_fields[key] = regenerated_raw[key]
+    planning_fields: dict = {}
+    if planning:
+        planning_fields = {"pricing_model_id": _loads_dict(regenerated_run.input_json).get("pricing_model_id")}
+        if section_key == "pricing":
+            data["pricing_model"] = regenerated_raw.get("pricing_model")
+            extra_fields.update(_planning_extra_fields(regenerated_raw))
     merged = ProposalDraft.model_validate(data)
-    status, error_message = "section-regenerated", None
-    review_fields: dict = {}
-    if planning and extra_fields.get("planning_table"):
-        # The fresh run's guard judged the fresh draft, not this merge: a stray figure in
-        # the merged section would otherwise be saved as a clean section-regenerated run,
-        # and a flag on a field that was not merged would wrongly carry over. Check the
-        # draft that is actually saved (spec 3.7.5: a human looks).
-        from app.services import planning_writer_service
-
-        table = PlanningPricingTable.model_validate(extra_fields["planning_table"])
-        review_reasons = planning_writer_service.unexpected_amounts(
-            merged,
-            planning_writer_service.allowed_amounts(table),
-            planning_writer_service.pricing_allowed_amounts(table),
-        )
-        review_fields = {"review_reasons": review_reasons}
-        if review_reasons:
-            status = "needs_review"
-            error_message = f"{planning_writer_service.UNEXPECTED_PRICE_REASON}: " + "; ".join(review_reasons)
+    # The fresh run's guard judged the fresh draft, not this merge: a stray figure in the
+    # merged section would otherwise be saved as a clean run, and a flag on a field that
+    # was not merged would wrongly carry over. Check the draft that is actually saved.
+    status, error_message, review_fields = _planning_review(merged, extra_fields)
     return _save_draft_run(
         session,
         proposal_id,
@@ -552,9 +588,10 @@ def regenerate_proposal_section(
             "section_key": section_key,
             "instruction": request.instruction,
             **_inherited_request_fields(latest_run),
+            **planning_fields,
             **review_fields,
         },
-        status=status,
+        status=status or "section-regenerated",
         model_used=regenerated_run.model_used,
         extra_fields=extra_fields or None,
         error_message=error_message,
@@ -579,7 +616,11 @@ def _save_draft_run(
     extra_fields: dict | None = None,
     error_message: str | None = None,
 ) -> AgentRun:
-    output_json = draft.model_dump_json() if not extra_fields else json.dumps({**extra_fields, **draft.model_dump()})
+    output_json = (
+        draft.model_dump_json()
+        if not extra_fields
+        else json.dumps({**extra_fields, **draft.model_dump()}, ensure_ascii=False, separators=(",", ":"))
+    )
     run = AgentRun(
         proposal_id=proposal_id,
         agent_name="proposal_writer",

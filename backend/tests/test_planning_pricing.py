@@ -20,8 +20,10 @@ from app.services.pricing.planning import (
     PlanningPricingError,
     PlanningRules,
     catalog_payload,
+    item_caption,
     planning_table_to_cost_model,
     price_planning_scope,
+    review_row_scope,
 )
 
 
@@ -318,3 +320,45 @@ def test_catalog_payload_describes_the_rules() -> None:
     scaled = catalog_payload(PlanningRules(3.0, 100, 16, 1000, (1000.0, 100000.0), "v"))
     views = next(item for item in scaled.items if item.key == "ux_views")
     assert abs(views.unit_hours - 0.833) < 0.001
+
+
+def test_rate_ceiling_and_invalid_rules_raise() -> None:
+    with pytest.raises(PlanningPricingError, match="billing_rate"):
+        price_planning_scope(poc_plan(), 1e30, rules=RULES)
+    with pytest.raises(PlanningPricingError, match="billing_rate"):
+        price_planning_scope(poc_plan(), 10_001, rules=RULES)
+    assert price_planning_scope(poc_plan(), 10_000, rules=RULES).fixed_fee == 240000
+    with pytest.raises(PlanningPricingError, match="efficiency"):
+        PlanningRules(0.0, 100, 16, 1000, (1000.0, 100000.0), "v")
+    with pytest.raises(PlanningPricingError, match="efficiency"):
+        catalog_payload(PlanningRules(-1.0, 100, 16, 1000, (1000.0, 100000.0), "v"))
+    with pytest.raises(PlanningPricingError, match="positive"):
+        PlanningRules(5.0, 0, 16, 1000, (1000.0, 100000.0), "v")
+
+
+def test_review_scope_and_rounding_note_follow_the_tier() -> None:
+    tiny = PlanningScopeInputs(engagement_kind="greenfield", tier="poc", functional_areas=1, has_ux=False)
+    floor = price_planning_scope(tiny, 150, rules=RULES)
+    assert floor.review_scope.endswith("billed at the 16-hour minimum for a planning proof of concept.")
+    assert "(2 days)" in floor.rounding_note
+    assert price_planning_scope(poc_plan(), 150, rules=RULES).review_scope.endswith("rounded up to whole days.")
+    sprint = price_planning_scope(typical_saas(), 150, rules=RULES)
+    assert sprint.review_scope.endswith("billed as one full planning sprint.")
+    assert review_row_scope(sprint) == sprint.review_scope
+    half = price_planning_scope(typical_saas(ux_views=40), 150, rules=RULES)
+    assert half.review_scope.endswith("rounded up to the next half sprint.")
+    assert "(1.5 sprints)" in half.rounding_note
+    program = price_planning_scope(typical_saas(tier="program", ux_views=0, prototype=False), 150, rules=RULES)
+    assert program.billed_hours == 100
+    assert program.review_scope.endswith("rounded up to whole planning sprints.")
+    assert "(1 sprint)" in program.rounding_note
+    tall_floor = PlanningRules(5.0, 100, 24, 1000, (1000.0, 100000.0), "v")
+    assert "24-hour minimum" in price_planning_scope(tiny, 150, rules=tall_floor).review_scope
+
+
+def test_item_caption_pluralises_a_single_functional_area() -> None:
+    single = price_planning_scope(PlanningScopeInputs(engagement_kind="greenfield", tier="poc", functional_areas=1, has_ux=False), 150, rules=RULES)
+    frd = next(item for item in single.line_items if item.key == "frd")
+    assert item_caption(frd, single.scope) == "Functional requirements document (1 functional area)"
+    eight = price_planning_scope(typical_saas(), 150, rules=RULES)
+    assert item_caption(next(item for item in eight.line_items if item.key == "frd"), eight.scope) == "Functional requirements document (8 functional areas)"

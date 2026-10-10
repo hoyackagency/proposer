@@ -427,3 +427,66 @@ def test_regeneration_flagged_only_on_an_unmerged_field_saves_a_clean_run(sessio
     # The fresh run was flagged on the field that was not merged; only the saved draft decides the status.
     source = session.get(AgentRun, UUID(json.loads(regenerated.input_json)["source_regeneration_run_id"]))
     assert source.status == "needs_review"
+
+
+def test_update_latest_draft_output_is_unchanged_for_thunderstaff_drafts(session) -> None:
+    """Thunderstaff extras were dropped on edit before planning existed; they still are."""
+    proposal = seed(session)
+    raw = {**narrative().model_dump(), "subscription_pricing": {"monthly_shown": 1953.73}, "roi": None}
+    original = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", input_json="{}", output_json=json.dumps(raw), model_used="fake", status="completed")
+    session.add(original)
+    session.commit()
+    updated = pws.update_latest_proposal_draft(session, proposal.id, ProposalDraftUpdate(overview_objectives="Edited."))
+    assert updated.output_json == narrative().model_copy(update={"overview_objectives": "Edited."}).model_dump_json()
+    assert json.loads(updated.input_json) == {"edited_from_run_id": str(original.id), "edit_fields": ["overview_objectives"]}
+
+
+def test_manual_edit_rechecks_the_planning_price_guard(session, fake_llm) -> None:
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(issues_you_face="Implementation is roughly $40,000."))
+    proposal = seed(session)
+    flagged = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    assert flagged.status == "needs_review"
+    still = pws.update_latest_proposal_draft(session, proposal.id, ProposalDraftUpdate(overview_objectives="Edited a different field."))
+    assert still.status == "needs_review"
+    assert still.error_message == f"{UNEXPECTED_PRICE_REASON}: issues_you_face: $40,000"
+    assert json.loads(still.input_json)["review_reasons"] == ["issues_you_face: $40,000"]
+    cleaned = pws.update_latest_proposal_draft(session, proposal.id, ProposalDraftUpdate(issues_you_face="No figures here."))
+    assert cleaned.status == "edited" and cleaned.error_message is None
+    assert json.loads(cleaned.input_json)["review_reasons"] == []
+    assert json.loads(cleaned.output_json)["planning_table"]["fixed_fee"] == 15000
+
+
+def test_regenerating_a_narrative_section_reuses_the_stored_scope(session, fake_llm) -> None:
+    proposal = seed(session)
+    first = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+
+    def explode(context, request, kind):
+        raise AssertionError("regenerating a narrative section must not re-size the plan")
+
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", explode)
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(overview_objectives="Regenerated overview."))
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
+    stored = json.loads(regenerated.output_json)
+    assert stored["overview_objectives"] == "Regenerated overview."
+    assert stored["planning_table"] == json.loads(first.output_json)["planning_table"]
+    rows = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all()
+    assert len(rows) == 2 and {row.model_type for row in rows} == {"planning_fixed"}
+    merged_input = json.loads(regenerated.input_json)
+    assert merged_input["pricing_model_id"] in {str(row.id) for row in rows}
+    assert merged_input["planning_scope_override"] is None
+
+
+def test_planning_run_without_any_rate_fails_instead_of_guessing(session, fake_llm) -> None:
+    client = Client(company_name="No Rate Co", contact_name="Pat", billing_rate=0)
+    session.add(client)
+    session.commit()
+    proposal = Proposal(client_id=client.id, title="Planning")
+    session.add(proposal)
+    session.commit()
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    assert run.status == "failed" and "billing rate" in run.error_message
+    assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).first() is None
+    ok = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", billing_rate_override=150))
+    assert ok.status == "completed"
+    assert json.loads(ok.output_json)["planning_table"]["billing_rate"] == 150

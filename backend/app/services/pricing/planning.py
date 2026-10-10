@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from app.core.config import get_settings
 from app.schemas.planning import (
@@ -28,6 +29,9 @@ from app.schemas.planning import (
     PlanningScopeInputs,
 )
 from app.services.pricing.money import money, round_half_up
+
+if TYPE_CHECKING:
+    from app.schemas.proposal_writer import PricingCostModel
 
 GROUPS: tuple[str, ...] = ("discovery", "design_specs", "code_planning", "estimation")
 GROUP_LABELS = {
@@ -44,6 +48,7 @@ DAY_HOURS = 8
 PROGRAM_THRESHOLD_HOURS = 150        # calculator-selected sprint with raw hours above this is a program
 AUDIT_SPRINT_THRESHOLD_HOURS = 50    # calculator-selected audit at or above this raw figure is a sprint
 DEPOSIT_PCT = 0.20
+MAX_BILLING_RATE = 10_000          # above this the rate is a typo, not a rate-card value
 
 IMPLEMENTATION_PRICING_NOTE = (
     "Implementation is not priced here. The planning engagement produces the PRDs and story points "
@@ -105,6 +110,12 @@ class PlanningRules:
     max_hours: int
     historical_fee_band: tuple[float, float]
     catalog_version: str
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.efficiency_factor) or self.efficiency_factor <= 0:
+            raise PlanningPricingError("efficiency factor must be positive")
+        if self.sprint_hours <= 0 or self.poc_floor_hours <= 0 or self.max_hours <= 0:
+            raise PlanningPricingError("sprint hours, POC floor and ceiling must be positive")
 
     @classmethod
     def from_settings(cls, efficiency_factor: float | None = None) -> "PlanningRules":
@@ -242,6 +253,8 @@ def _validate(scope: PlanningScopeInputs, billing_rate: float, rules: PlanningRu
             raise PlanningPricingError("audit engagements carry no UX views and no prototype")
     if not isinstance(billing_rate, (int, float)) or isinstance(billing_rate, bool) or not math.isfinite(billing_rate) or billing_rate <= 0:
         raise PlanningPricingError("billing_rate must be a positive number; the calculator never picks a rate")
+    if billing_rate > MAX_BILLING_RATE:
+        raise PlanningPricingError(f"billing_rate {billing_rate:g} is above {MAX_BILLING_RATE:,}/hour; that is not a rate-card value")
     if not math.isfinite(rules.efficiency_factor) or rules.efficiency_factor <= 0:
         raise PlanningPricingError("efficiency factor must be positive")
 
@@ -253,18 +266,37 @@ def _rounding_note(tier: str, tier_source: str, subtotal: float, review: float, 
     )
     if tier == "poc":
         if billed == rules.poc_floor_hours and raw <= rules.poc_floor_hours:
-            tail = f"; billed at the {rules.poc_floor_hours} billed-hour proof-of-concept floor (two days)"
+            tail = f"; billed at the {rules.poc_floor_hours} billed-hour proof-of-concept floor ({rules.poc_floor_hours // DAY_HOURS} days)"
         else:
             tail = f"; rounded up to the next full day of {DAY_HOURS} hours, {billed} billed hours"
     elif tier == "sprint":
         if billed == rules.sprint_hours:
             tail = f"; billed as one full planning sprint of {billed} billed hours, the minimum for a true planning engagement"
         else:
-            tail = f"; rounded up to the next half sprint, {billed} billed hours ({billed / rules.sprint_hours:g} sprints)"
+            tail = f"; rounded up to the next half sprint, {billed} billed hours ({_sprints_text(billed, rules)})"
     else:
-        tail = f"; rounded up to the next full sprint, {billed} billed hours ({billed / rules.sprint_hours:g} sprints) as a planning program"
+        tail = f"; rounded up to the next full sprint, {billed} billed hours ({_sprints_text(billed, rules)}) as a planning program"
     source = "tier requested" if tier_source == "requested" else "tier selected by the calculator"
     return f"{basis}{tail}. Tier: {tier} ({source})."
+
+
+def _sprints_text(billed: int, rules: PlanningRules) -> str:
+    sprints = billed / rules.sprint_hours
+    return f"{sprints:g} sprint" if sprints == 1 else f"{sprints:g} sprints"
+
+
+def _review_scope(tier: str, billed: int, rules: PlanningRules) -> str:
+    """Client-facing text for the review-and-iteration row (document and UI share it)."""
+    base = "Review and iteration with maximum-thinking models"
+    if tier == "poc":
+        if billed <= rules.poc_floor_hours:
+            return f"{base}; billed at the {rules.poc_floor_hours}-hour minimum for a planning proof of concept."
+        return f"{base}; rounded up to whole days."
+    if tier == "sprint":
+        if billed == rules.sprint_hours:
+            return f"{base}; billed as one full planning sprint."
+        return f"{base}; rounded up to the next half sprint."
+    return f"{base}; rounded up to whole planning sprints."
 
 
 def price_planning_scope(
@@ -324,6 +356,7 @@ def price_planning_scope(
         timeline_weeks=timeline_weeks,
         efficiency_factor=rules.efficiency_factor,
         rounding_note=_rounding_note(tier, tier_source, subtotal, review, raw, billed, rules),
+        review_scope=_review_scope(tier, billed, rules),
         catalog_version=rules.catalog_version,
         implementation_pricing_note=AUDIT_PRICING_NOTE if scope.engagement_kind == "audit" else IMPLEMENTATION_PRICING_NOTE,
         audit_flags=flags,
@@ -344,7 +377,8 @@ def item_caption(item: PlanningLineItem, scope: PlanningScopeInputs) -> str:
     if item.key == "inventory_loc":
         return f"{item.label} (~{qty * 100:g}k lines)"
     if item.key == "frd":
-        return f"{item.label} ({scope.functional_areas} functional areas)"
+        areas = scope.functional_areas
+        return f"{item.label} ({areas} functional area{'' if areas == 1 else 's'})"
     return item.label
 
 
@@ -355,19 +389,11 @@ def review_row_hours(table: PlanningPricingTable) -> float:
 
 
 def review_row_scope(table: PlanningPricingTable) -> str:
-    base = "Review and iteration with maximum-thinking models"
-    if table.tier == "poc":
-        if table.billed_hours <= 16:
-            return f"{base}; billed at the two-day minimum for a planning proof of concept."
-        return f"{base}; rounded up to whole days."
-    if table.tier == "sprint":
-        if table.sprints == 1:
-            return f"{base}; billed as one full planning sprint."
-        return f"{base}; rounded up to the next half sprint."
-    return f"{base}; rounded up to whole planning sprints."
+    """The review row's client-facing text, computed when the table was priced."""
+    return table.review_scope
 
 
-def planning_table_to_cost_model(table: PlanningPricingTable):
+def planning_table_to_cost_model(table: PlanningPricingTable) -> PricingCostModel:
     """Map the table onto the writer's PricingCostModel so the rest of the app keeps working.
 
     One milestone per deliverable group that has included items, in catalog

@@ -103,3 +103,23 @@ def test_write_from_input_rejects_t_and_m_with_a_planning_kind(client) -> None:
     )
     assert response.status_code == 422
     assert "fixed_price" in response.text
+
+
+def test_absurd_billing_rate_is_a_422_not_a_500(client) -> None:
+    api, proposal_id = client
+    assert api.post("/api/v1/pricing/planning/quote", json={"scope": SAAS, "billing_rate": 1e30}).status_code == 422
+    assert api.post(f"/api/v1/proposals/{proposal_id}/pricing/planning", json={"scope": SAAS, "billing_rate": 1e30}).status_code == 422
+
+
+def test_proposal_without_any_rate_cannot_be_priced(client) -> None:
+    api, _ = client
+    db = next(app.dependency_overrides[get_session]())
+    owner = Client(company_name="No Rate Co", billing_rate=0)
+    db.add(owner)
+    db.commit()
+    proposal = Proposal(client_id=owner.id, title="Unrated")
+    db.add(proposal)
+    db.commit()
+    response = api.post(f"/api/v1/proposals/{proposal.id}/pricing/planning", json={"scope": SAAS})
+    assert response.status_code == 422 and "billing rate" in response.text
+    assert api.post(f"/api/v1/proposals/{proposal.id}/pricing/planning", json={"scope": SAAS, "billing_rate": 150}).status_code == 200
