@@ -14,13 +14,12 @@ TypeScript source:
 Both come from campaign defaults and are overridable per proposal.
 """
 
-from decimal import ROUND_HALF_UP, Decimal
-
 from app.schemas.thunderstaff import (
     ThunderstaffLineItem,
     ThunderstaffPricingModel,
     ThunderstaffTermRow,
 )
+from app.services.pricing.money import money  # noqa: F401  (re-exported; tests import it from here)
 
 PLATFORM_FEE = 299
 TIER_PRICE = {"low": 89, "medium": 119, "high": 159}
@@ -37,17 +36,6 @@ class ThunderstaffPricingError(ValueError):
     invite a caller to fall back to guessed pricing, so we raise and let the
     writer surface a failed run.
     """
-
-
-def money(value: float | int) -> float:
-    """Round to cents, half-up.
-
-    Must NOT be Python's round(), which is banker's rounding: round(78.125, 2)
-    is 78.12, while roundCurrency in TypeScript gives 78.13. That exact value
-    is the amortized monthly on the canonical 24-month deal, so the two
-    implementations would disagree on the very first case.
-    """
-    return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def _cent_safe(value: float) -> bool:
