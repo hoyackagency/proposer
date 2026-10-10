@@ -1783,7 +1783,10 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   useEffect(() => {
     if (planningScopeSeededFor === proposalId || !latestWriterRun.data || latestWriterRun.data.status === "running") return;
     const scope = parseDraft(latestWriterRun.data.output_json)?.planning_scope;
-    if (scope && typeof scope === "object") setPlanningScopeForm(planningScopeFormFrom(scope as Record<string, unknown>));
+    if (scope && typeof scope === "object") {
+      setPlanningScopeForm(planningScopeFormFrom(scope as Record<string, unknown>));
+      setPlanningQuote(null);
+    }
     setPlanningScopeSeededFor(proposalId);
   }, [latestWriterRun.data, planningScopeSeededFor, proposalId]);
 
@@ -1818,14 +1821,15 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   );
   // The rate a planning scope is quoted at: the override typed here, else the
   // saved override, else the client's rate. Proposer never picks a rate itself.
-  const effectivePlanningRate = Number(billingRateOverride) || proposal.data?.billing_rate_override || proposal.data?.client?.billing_rate || 0;
+  // The override field mirrors the saved proposal override, so a blank field means "no override" for Quote and Generate alike.
+  const effectivePlanningRate = Number(billingRateOverride) || proposal.data?.client?.billing_rate || 0;
   const hasPlanningRate = effectivePlanningRate > 0;
   const updatePlanningScope = (patch: Partial<PlanningScopeForm>) => {
     setPlanningScopeForm((current) => ({ ...current, ...patch }));
     setPlanningQuote(null);
   };
   const planningScopeMeta = engagementKind
-    ? `${countField(planningScopeForm.functional_areas, 1, 1)} areas · ${countField(planningScopeForm.ux_views, 0)} views${
+    ? `${countField(planningScopeForm.functional_areas, 1, 1)} area${countField(planningScopeForm.functional_areas, 1, 1) === 1 ? "" : "s"} · ${countField(planningScopeForm.ux_views, 0)} view${countField(planningScopeForm.ux_views, 0) === 1 ? "" : "s"}${
         planningQuote ? ` · quoted $${Math.round(planningQuote.fixed_fee).toLocaleString()}` : ""
       }`
     : "no planning engagement";
@@ -1882,7 +1886,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       setLatestRun(run);
       setLatestDocument(null);
       refresh();
-      toast({ status: "success", title: "Proposal generated" });
+      if (run.status === "failed") {
+        toast({ status: "error", title: "Proposal generation failed", description: run.error_message ?? "Unknown error" });
+      } else if (run.status === "needs_review") {
+        toast({ status: "warning", title: "Proposal generated, needs review", description: run.error_message ?? "" });
+      } else {
+        toast({ status: "success", title: "Proposal generated" });
+      }
     },
     onError: (error) => {
       toast({ status: "error", title: "Proposal generation failed", description: error instanceof Error ? error.message : "Unknown error" });
