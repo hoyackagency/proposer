@@ -30,7 +30,7 @@ import {
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, GeneratedDocument, MSATemplate, PlanningPricingTable, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, GeneratedDocument, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
 
 const queryClient = new QueryClient();
@@ -2603,12 +2603,29 @@ function PricingTableEditor({ markdown, onReplace }: { markdown: string; onRepla
   );
 }
 
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+// Mirrors item_caption in backend/app/services/pricing/planning.py so the workspace
+// table reads the same as the client document.
+function planningItemCaption(item: PlanningLineItem, scope: PlanningScopeInputs): string {
+  const qty = item.quantity;
+  if (item.key === "ux_views" || item.key === "prototype") return `${item.label} (${qty} views)`;
+  if (item.key === "backend_spec" && qty) return `${item.label} (${qty} integrations)`;
+  if (item.key === "research") return `${item.label} (${qty} items)`;
+  if (item.key === "inventory" || item.key === "audit_findings") return `${item.label} (${qty} repos/locations)`;
+  if (item.key === "inventory_loc") return `${item.label} (~${round2(qty * 100)}k lines)`;
+  if (item.key === "frd") return `${item.label} (${scope.functional_areas} functional areas)`;
+  return item.label;
+}
+
 function PlanningTableView({ table }: { table: PlanningPricingTable }) {
   const groups = Object.keys(PLANNING_GROUP_LABELS)
     .map((group) => ({ group, items: table.line_items.filter((item) => item.included && item.group === group) }))
     .filter((entry) => entry.items.length > 0);
   const itemized = groups.reduce((sum, entry) => sum + entry.items.reduce((inner, item) => inner + item.hours, 0), 0);
-  const reviewHours = Math.round((table.billed_hours - itemized) * 100) / 100;
+  const reviewHours = round2(table.billed_hours - itemized);
   const usd = (value: number) => `$${value.toLocaleString(undefined, { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
   return (
     <Box borderWidth="1px" borderRadius="md" p={4}>
@@ -2628,13 +2645,16 @@ function PlanningTableView({ table }: { table: PlanningPricingTable }) {
           <Tr><Th>Deliverable group</Th><Th>Deliverables</Th><Th isNumeric>Hours</Th></Tr>
         </Thead>
         <Tbody>
-          {groups.map((entry) => (
-            <Tr key={entry.group}>
-              <Td fontWeight="600">{PLANNING_GROUP_LABELS[entry.group]}</Td>
-              <Td>{entry.items.map((item) => `${item.label}${item.unit !== "fixed" && item.quantity ? ` (${item.quantity} ${item.unit}${item.quantity === 1 ? "" : "s"})` : ""}`).join("; ")}</Td>
-              <Td isNumeric>{entry.items.reduce((sum, item) => sum + item.hours, 0)}</Td>
-            </Tr>
-          ))}
+          {groups.map((entry) => {
+            const hours = round2(entry.items.reduce((sum, item) => sum + item.hours, 0));
+            return (
+              <Tr key={entry.group}>
+                <Td fontWeight="600">{PLANNING_GROUP_LABELS[entry.group]}</Td>
+                <Td>{entry.items.map((item) => planningItemCaption(item, table.scope)).join("; ")}</Td>
+                <Td isNumeric>{hours}</Td>
+              </Tr>
+            );
+          })}
           <Tr>
             <Td fontWeight="600">Review and iteration</Td>
             <Td>{table.rounding_note}</Td>
