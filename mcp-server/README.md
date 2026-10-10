@@ -70,6 +70,12 @@ Documents: `generate_document`, `list_documents`, `get_document_preview`,
 
 Reference: `dashboard_summary`, `list_msa_templates`, `get_msa_template`, `preview_msa_template`
 
+Planning pricing (fixed-price greenfield / brownfield / audit engagements): `get_planning_catalog`,
+`quote_planning_scope` price a scope without a proposal. Pass `engagement_kind`
+(and optionally `planning_tier`, `planning_scope_override`) to `write_proposal_from_input` /
+`write_proposal` to have Proposer size the scope and price it from the planning catalog;
+implementation is never priced in a planning proposal.
+
 Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposal`
 (requires `FIREFLIES_API_KEY` in the backend `.env`)
 
@@ -81,7 +87,8 @@ Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposa
    `interview_status` → `answer_interview_question`.
 4. (Optional) `run_cross_examination`, `run_pain_chain`.
 5. `write_proposal` / `write_proposal_from_input` → `get_latest_draft` → `update_draft` /
-   `regenerate_section`.
+   `regenerate_section` (add `engagement_kind=greenfield|brownfield|audit` for a fixed-price
+   planning engagement; the draft then carries `planning_table` and no implementation price).
 6. `generate_document(proposal_id, format="docx")` and share via `get_document_download_url`.
 
 ## Run directly (debugging)
