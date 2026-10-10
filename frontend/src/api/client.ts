@@ -122,6 +122,57 @@ export type PricingTableRow = {
   notes: string;
 };
 
+export type PlanningScopeInputs = {
+  engagement_kind: "greenfield" | "brownfield" | "audit";
+  tier?: "poc" | "sprint" | "program" | null;
+  functional_areas: number;
+  has_ux: boolean;
+  ux_views: number;
+  prototype: boolean;
+  external_integrations: number;
+  research_items: number;
+  compliance_or_nfr: boolean;
+  repos_or_locations: number;
+  approx_loc_k: number;
+  client_hard_specs: boolean;
+  rationale: string;
+};
+
+export type PlanningLineItem = {
+  key: string;
+  label: string;
+  group: string;
+  quantity: number;
+  unit: string;
+  fixed_hours: number;
+  unit_hours: number;
+  hours: number;
+  included: boolean;
+  basis: string;
+};
+
+export type PlanningPricingTable = {
+  engagement_kind: string;
+  tier: string;
+  tier_source: string;
+  billing_rate: number;
+  scope: PlanningScopeInputs;
+  line_items: PlanningLineItem[];
+  subtotal_hours: number;
+  review_iteration_pct: number;
+  review_iteration_hours: number;
+  raw_hours: number;
+  billed_hours: number;
+  fixed_fee: number;
+  sprints: number;
+  timeline_weeks: number;
+  efficiency_factor: number;
+  rounding_note: string;
+  catalog_version: string;
+  implementation_pricing_note: string;
+  audit_flags: string[];
+};
+
 export type GeneratedDocument = {
   id: string;
   proposal_id: string;
@@ -279,6 +330,8 @@ export const api = {
       research_mode?: string;
       pricing_method?: string;
       billing_rate_override?: number | null;
+      engagement_kind?: string | null;
+      planning_tier?: string | null;
     },
   ) =>
     request<AgentRun>(`/proposals/${id}/agents/write-from-input`, {
@@ -295,6 +348,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ sprint_blocks, hourly_rate: hourlyRate, deposit_percentage: 0.25 }),
     }),
+  planningCatalog: () => request<Record<string, unknown>>("/pricing/planning/catalog"),
+  planningQuote: (scope: PlanningScopeInputs, billing_rate: number) =>
+    request<PlanningPricingTable>("/pricing/planning/quote", { method: "POST", body: JSON.stringify({ scope, billing_rate }) }),
   markdown: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/markdown`, { method: "POST" }),
   pdf: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/pdf`, { method: "POST" }),
   docx: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/docx`, { method: "POST" }),

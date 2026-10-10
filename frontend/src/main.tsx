@@ -30,7 +30,7 @@ import {
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, GeneratedDocument, MSATemplate, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, GeneratedDocument, MSATemplate, PlanningPricingTable, Proposal } from "./api/client";
 import "./styles.css";
 
 const queryClient = new QueryClient();
@@ -546,6 +546,24 @@ function ClientManager() {
 
 const CAMPAIGN_PRICING_METHODS = ["auto", "t_and_m", "fixed_price", "value_pricing", "subscription", "license"];
 const DEFAULT_PRICING_COLUMNS = ["Milestone", "Scope", "Hours", "Estimate", "Notes"];
+const PLANNING_KINDS = [
+  { value: "", label: "Not a planning engagement" },
+  { value: "greenfield", label: "Greenfield planning" },
+  { value: "brownfield", label: "Brownfield planning" },
+  { value: "audit", label: "Technical audit" },
+];
+const PLANNING_TIERS = [
+  { value: "", label: "Let the calculator decide" },
+  { value: "poc", label: "POC plan (16 h floor, day rounding)" },
+  { value: "sprint", label: "Planning sprint (100 h minimum)" },
+  { value: "program", label: "Planning program (full sprints)" },
+];
+const PLANNING_GROUP_LABELS: Record<string, string> = {
+  discovery: "Discovery and requirements",
+  design_specs: "Design specifications",
+  code_planning: "Code planning",
+  estimation: "Estimation",
+};
 
 type CampaignPricingRow = { milestone: string; scope: string; hours: string; estimate: string; notes: string };
 type WorkflowEntry = { key: string; value: string };
@@ -1595,6 +1613,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [proposalStatus, setProposalStatus] = useState("draft");
   const [pricingMethod, setPricingMethod] = useState("auto");
   const [billingRateOverride, setBillingRateOverride] = useState("");
+  const [engagementKind, setEngagementKind] = useState("");
+  const [planningTier, setPlanningTier] = useState("");
   const [upworkSafe, setUpworkSafe] = useState(false);
   const [hideScopeLimitations, setHideScopeLimitations] = useState(false);
   const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
@@ -1617,6 +1637,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const visibleRun = latestRun ?? latestWriterRun.data ?? null;
   const runInProgress = visibleRun?.status === "running";
   const outputDraft = useMemo(() => (runInProgress ? null : parseDraft(visibleRun?.output_json)), [visibleRun, runInProgress]);
+  const planningTable = outputDraft?.planning_table as PlanningPricingTable | undefined;
 
   // Reload the preview iframe when an in-flight run finishes; the run id alone
   // does not change between "running" and "completed".
@@ -1641,6 +1662,15 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setUpworkSafe(Boolean(proposal.data.upwork_safe));
     setHideScopeLimitations(Boolean(proposal.data.hide_scope_limitations));
   }, [proposal.data, proposalId]);
+
+  useEffect(() => {
+    const input = parseDraft(latestWriterRun.data?.input_json);
+    const kind = typeof input?.engagement_kind === "string" ? input.engagement_kind : "";
+    if (PLANNING_KINDS.some((option) => option.value === kind)) {
+      setEngagementKind(kind);
+      setPlanningTier(typeof input?.planning_tier === "string" ? input.planning_tier : "");
+    }
+  }, [latestWriterRun.data?.id, proposalId]);
 
   useEffect(() => {
     setConstraints("");
@@ -1691,7 +1721,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       await api.updateProposal(proposalId, {
         campaign_ids_json: JSON.stringify(workspaceCampaignIds),
         status: proposalStatus,
-        pricing_method: pricingMethod,
+        pricing_method: engagementKind ? "fixed_price" : pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         upwork_safe: upworkSafe,
         hide_scope_limitations: hideScopeLimitations,
@@ -1707,8 +1737,10 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         thinking_mode: thinkingMode,
         thinking_budget_tokens: thinkingMode === "manual" ? Number(thinkingBudgetTokens) : null,
         research_mode: researchMode,
-        pricing_method: pricingMethod,
+        pricing_method: engagementKind ? "fixed_price" : pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+        engagement_kind: engagementKind || null,
+        planning_tier: planningTier || null,
       });
     },
     onSuccess: (run) => {
@@ -2130,6 +2162,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               </a>
             </Box>
           )}
+          {visibleRun?.status === "needs_review" && (
+            <Box borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3}>
+              <HStack spacing={3} mb={1}><Badge colorScheme="orange">Needs review</Badge><Text fontWeight="600">A figure outside the planning fee appeared in the draft.</Text></HStack>
+              <Text fontSize="sm">{visibleRun.error_message}</Text>
+            </Box>
+          )}
+          {planningTable && <PlanningTableView table={planningTable} />}
           {outputDraft && (
             <ProposalEditor
               draft={outputDraft}
@@ -2190,7 +2229,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             title="Campaign & Pricing"
             isOpen={openGeneratorPanels.settingsPricing ?? false}
             onToggle={() => toggleGeneratorPanel("settingsPricing")}
-            meta={`${pricingMethod}${billingRateOverride ? ` @ $${billingRateOverride}/hr` : ""}`}
+            meta={`${engagementKind ? engagementKind + " planning · " : ""}${pricingMethod}${billingRateOverride ? ` @ $${billingRateOverride}/hr` : ""}`}
           >
             <Stack spacing={3}>
               <FormControl>
@@ -2211,7 +2250,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
                 <FormControl>
                   <FormLabel>Pricing Method</FormLabel>
-                  <select className="select" value={pricingMethod} onChange={(event) => setPricingMethod(event.target.value)}>
+                  <select className="select" value={pricingMethod} onChange={(event) => setPricingMethod(event.target.value)} disabled={Boolean(engagementKind)}>
                     <option value="auto">Auto-select pricing</option>
                     <option value="t_and_m">Time & Materials</option>
                     <option value="fixed_price">Fixed Price</option>
@@ -2225,6 +2264,37 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   <Input type="number" min={0} step={5} value={billingRateOverride} onChange={(event) => setBillingRateOverride(event.target.value)} placeholder="Use client/campaign default" />
                 </FormControl>
               </Grid>
+              <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
+                <FormControl>
+                  <FormLabel>Planning engagement</FormLabel>
+                  <select
+                    className="select"
+                    value={engagementKind}
+                    onChange={(event) => {
+                      const kind = event.target.value;
+                      setEngagementKind(kind);
+                      if (kind) setPricingMethod("fixed_price");
+                    }}
+                  >
+                    {PLANNING_KINDS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </FormControl>
+                <FormControl isDisabled={!engagementKind}>
+                  <FormLabel>Planning tier</FormLabel>
+                  <select className="select" value={planningTier} onChange={(event) => setPlanningTier(event.target.value)} disabled={!engagementKind}>
+                    {PLANNING_TIERS.map((option) => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                </FormControl>
+              </Grid>
+              {engagementKind && (
+                <Text fontSize="sm" color="gray.600">
+                  Fixed-price planning: the writer emits scope counts and Proposer prices them from the planning catalog. Implementation is never priced in a planning proposal.
+                </Text>
+              )}
               <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
                 Save Pricing Settings
               </Button>
@@ -2529,6 +2599,53 @@ function PricingTableEditor({ markdown, onReplace }: { markdown: string; onRepla
         ))}
         {!rows.length && <Text color="gray.600">No pricing table detected. Add rows, then replace the pricing table.</Text>}
       </Stack>
+    </Box>
+  );
+}
+
+function PlanningTableView({ table }: { table: PlanningPricingTable }) {
+  const groups = Object.keys(PLANNING_GROUP_LABELS)
+    .map((group) => ({ group, items: table.line_items.filter((item) => item.included && item.group === group) }))
+    .filter((entry) => entry.items.length > 0);
+  const itemized = groups.reduce((sum, entry) => sum + entry.items.reduce((inner, item) => inner + item.hours, 0), 0);
+  const reviewHours = Math.round((table.billed_hours - itemized) * 100) / 100;
+  const usd = (value: number) => `$${value.toLocaleString(undefined, { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 })}`;
+  return (
+    <Box borderWidth="1px" borderRadius="md" p={4}>
+      <HStack justify="space-between" mb={3} flexWrap="wrap">
+        <Heading size="sm">Planning engagement · {table.engagement_kind} {table.tier}</Heading>
+        <HStack spacing={2}>
+          <Badge colorScheme="blue">{table.billed_hours} billed hours</Badge>
+          <Badge colorScheme="green">{usd(table.fixed_fee)} fixed fee</Badge>
+          <Badge>{table.timeline_weeks} week{table.timeline_weeks === 1 ? "" : "s"}</Badge>
+          {table.audit_flags.map((flag) => (
+            <Badge key={flag} colorScheme="orange">{flag}</Badge>
+          ))}
+        </HStack>
+      </HStack>
+      <Table size="sm">
+        <Thead>
+          <Tr><Th>Deliverable group</Th><Th>Deliverables</Th><Th isNumeric>Hours</Th></Tr>
+        </Thead>
+        <Tbody>
+          {groups.map((entry) => (
+            <Tr key={entry.group}>
+              <Td fontWeight="600">{PLANNING_GROUP_LABELS[entry.group]}</Td>
+              <Td>{entry.items.map((item) => `${item.label}${item.unit !== "fixed" && item.quantity ? ` (${item.quantity} ${item.unit}${item.quantity === 1 ? "" : "s"})` : ""}`).join("; ")}</Td>
+              <Td isNumeric>{entry.items.reduce((sum, item) => sum + item.hours, 0)}</Td>
+            </Tr>
+          ))}
+          <Tr>
+            <Td fontWeight="600">Review and iteration</Td>
+            <Td>{table.rounding_note}</Td>
+            <Td isNumeric>{reviewHours}</Td>
+          </Tr>
+        </Tbody>
+      </Table>
+      <Text mt={3} fontSize="sm">
+        {usd(table.billing_rate)}/hr · {table.sprints} sprint{table.sprints === 1 ? "" : "s"} · efficiency factor {table.efficiency_factor} · catalog {table.catalog_version}
+      </Text>
+      <Text mt={2} fontSize="sm" color="gray.700">{table.implementation_pricing_note}</Text>
     </Box>
   );
 }
