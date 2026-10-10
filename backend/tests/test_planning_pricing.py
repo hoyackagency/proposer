@@ -12,6 +12,14 @@ from pydantic import ValidationError
 from app.core.config import get_settings
 from app.schemas.planning import PLANNING_KINDS, PlanningScopeInputs
 from app.services.pricing.money import money, round_half_up
+from app.services.pricing.planning import (
+    AUDIT_PRICING_NOTE,
+    CATALOG,
+    IMPLEMENTATION_PRICING_NOTE,
+    PlanningPricingError,
+    PlanningRules,
+    price_planning_scope,
+)
 
 
 def test_money_lives_in_one_place() -> None:
@@ -49,3 +57,208 @@ def test_planning_settings_defaults() -> None:
     assert settings.planning_max_hours == 1000
     assert (settings.planning_historical_fee_band_low, settings.planning_historical_fee_band_high) == (1000, 100000)
     assert settings.planning_catalog_version == "2026-10-09.1"
+
+
+RULES = PlanningRules(
+    efficiency_factor=5.0,
+    sprint_hours=100,
+    poc_floor_hours=16,
+    max_hours=1000,
+    historical_fee_band=(1000.0, 100000.0),
+    catalog_version="test-catalog",
+)
+
+
+def typical_saas(**overrides) -> PlanningScopeInputs:
+    """Spec 3.3 worked check: 8 areas, 12 views, prototype, 3 integrations, 2 research items, NFR."""
+    base = dict(
+        engagement_kind="greenfield", functional_areas=8, has_ux=True, ux_views=12, prototype=True,
+        external_integrations=3, research_items=2, compliance_or_nfr=True,
+    )
+    base.update(overrides)
+    return PlanningScopeInputs(**base)
+
+
+def poc_plan(**overrides) -> PlanningScopeInputs:
+    """Spec 3.3 POC check: 3 areas, UX, 4 views, no prototype, 1 integration."""
+    base = dict(
+        engagement_kind="greenfield", tier="poc", functional_areas=3, has_ux=True, ux_views=4,
+        prototype=False, external_integrations=1,
+    )
+    base.update(overrides)
+    return PlanningScopeInputs(**base)
+
+
+def hours_by_key(table) -> dict[str, float]:
+    return {item.key: item.hours for item in table.line_items if item.included}
+
+
+def test_poc_floor_is_sixteen_hours() -> None:
+    scope = PlanningScopeInputs(engagement_kind="greenfield", tier="poc", functional_areas=1, has_ux=False)
+    table = price_planning_scope(scope, 150, rules=RULES)
+    assert hours_by_key(table) == {"intake": 4, "frd": 4, "backend_spec": 2, "db_spec": 2}
+    assert table.subtotal_hours == 12
+    assert table.review_iteration_hours == 1.8
+    assert table.raw_hours == 13.8
+    assert table.billed_hours == 16
+    assert table.fixed_fee == 2400
+    assert table.timeline_weeks == 1
+    assert table.tier == "poc" and table.tier_source == "requested"
+    assert price_planning_scope(scope, 125, rules=RULES).fixed_fee == 2000
+
+
+def test_typical_saas_fills_one_planning_sprint() -> None:
+    table = price_planning_scope(typical_saas(), 150, rules=RULES)
+    assert hours_by_key(table) == {
+        "intake": 4, "frd": 5, "nfr": 2, "ux_spec": 3, "ux_views": 6, "prototype": 8,
+        "backend_spec": 3.5, "db_spec": 2, "research": 2, "code_planning": 16, "prds": 16, "story_points": 4,
+    }
+    assert table.subtotal_hours == 71.5
+    assert table.review_iteration_hours == 10.73
+    assert table.raw_hours == 82.23
+    assert table.tier == "sprint" and table.tier_source == "calculator"
+    assert table.billed_hours == 100
+    assert table.fixed_fee == 15000
+    assert table.sprints == 1
+    assert table.timeline_weeks == 2
+    assert table.implementation_pricing_note == IMPLEMENTATION_PRICING_NOTE
+    assert table.audit_flags == []
+
+
+def test_poc_worked_example_rounds_to_a_day() -> None:
+    table = price_planning_scope(poc_plan(), 150, rules=RULES)
+    assert table.subtotal_hours == 17.5
+    assert table.raw_hours == 20.13
+    assert table.billed_hours == 24
+    assert table.fixed_fee == 3600
+
+
+def test_poc_rounds_up_to_the_next_eight_hours() -> None:
+    assert price_planning_scope(poc_plan(research_items=1), 150, rules=RULES).billed_hours == 24   # 21.28 raw
+    assert price_planning_scope(poc_plan(research_items=5), 150, rules=RULES).billed_hours == 32   # 25.88 raw
+
+
+def test_sprint_rounds_up_to_the_next_half_sprint() -> None:
+    table = price_planning_scope(typical_saas(ux_views=40), 150, rules=RULES)
+    assert table.raw_hours == 114.43
+    assert table.tier == "sprint"
+    assert table.billed_hours == 150
+    assert table.sprints == 1.5
+    assert table.timeline_weeks == 3
+    assert table.fixed_fee == 22500
+
+
+def test_large_scope_becomes_a_program_rounded_to_full_sprints() -> None:
+    table = price_planning_scope(typical_saas(ux_views=80, functional_areas=30), 150, rules=RULES)
+    assert table.raw_hours == 165.03
+    assert table.tier == "program" and table.tier_source == "calculator"
+    assert table.billed_hours == 200
+    assert table.timeline_weeks == 4
+
+
+def test_explicit_tier_is_honoured() -> None:
+    poc = price_planning_scope(typical_saas(tier="poc"), 150, rules=RULES)
+    assert "code_planning" not in hours_by_key(poc)
+    assert poc.subtotal_hours == 35.5
+    assert poc.billed_hours == 48
+    sprint = price_planning_scope(typical_saas(ux_views=80, functional_areas=30, tier="sprint"), 150, rules=RULES)
+    assert sprint.tier == "sprint" and sprint.tier_source == "requested"
+    assert sprint.billed_hours == 200
+
+
+def test_ceiling_raises_instead_of_pricing() -> None:
+    with pytest.raises(PlanningPricingError, match="ceiling"):
+        price_planning_scope(typical_saas(ux_views=2000), 150, rules=RULES)
+
+
+@pytest.mark.parametrize(
+    "scope_kwargs, message",
+    [
+        (dict(engagement_kind="greenfield", functional_areas=2, prototype=True, ux_views=0), "prototype"),
+        (dict(engagement_kind="greenfield", functional_areas=2, has_ux=False, ux_views=3), "has_ux"),
+        (dict(engagement_kind="audit", functional_areas=2, repos_or_locations=0), "repos"),
+        (dict(engagement_kind="audit", functional_areas=2, repos_or_locations=1, ux_views=2), "audit"),
+    ],
+)
+def test_incoherent_inputs_raise(scope_kwargs, message) -> None:
+    with pytest.raises(PlanningPricingError, match=message):
+        price_planning_scope(PlanningScopeInputs(**scope_kwargs), 150, rules=RULES)
+
+
+def test_non_positive_rate_or_factor_raises() -> None:
+    with pytest.raises(PlanningPricingError, match="billing_rate"):
+        price_planning_scope(poc_plan(), 0, rules=RULES)
+    with pytest.raises(PlanningPricingError, match="efficiency"):
+        price_planning_scope(poc_plan(), 150, efficiency_factor=0, rules=RULES)
+
+
+def test_audit_kind_prices_inventory_and_findings_only() -> None:
+    scope = PlanningScopeInputs(engagement_kind="audit", functional_areas=4, repos_or_locations=2, approx_loc_k=300)
+    table = price_planning_scope(scope, 150, rules=RULES)
+    hours = hours_by_key(table)
+    assert hours["inventory"] == 16          # 2 repos x 8
+    assert hours["inventory_loc"] == 12      # 3 x 100k LOC x 4
+    assert hours["audit_findings"] == 16     # 8 + 2 x 4
+    for excluded in ("ux_spec", "ux_views", "prototype", "backend_spec", "db_spec"):
+        assert excluded not in hours
+    assert table.tier == "sprint"            # 59.8 raw before the sprint items, at or above 50
+    assert table.billed_hours == 150         # 101.2 raw with code planning, PRDs, story points
+    assert table.implementation_pricing_note == AUDIT_PRICING_NOTE
+
+
+def test_small_audit_is_a_poc() -> None:
+    scope = PlanningScopeInputs(engagement_kind="audit", functional_areas=2, repos_or_locations=1)
+    table = price_planning_scope(scope, 150, rules=RULES)
+    assert table.tier == "poc" and table.tier_source == "calculator"
+    assert table.raw_hours == 32.2
+    assert table.billed_hours == 40
+
+
+def test_brownfield_adds_inventory_to_the_greenfield_items() -> None:
+    scope = typical_saas(engagement_kind="brownfield", repos_or_locations=1, approx_loc_k=50)
+    hours = hours_by_key(price_planning_scope(scope, 150, rules=RULES))
+    assert hours["inventory"] == 8 and hours["inventory_loc"] == 2
+    assert "audit_findings" not in hours
+    assert hours["ux_spec"] == 3 and hours["backend_spec"] == 3.5
+
+
+def test_efficiency_factor_scales_every_line_item_and_is_recorded() -> None:
+    at_five = price_planning_scope(typical_saas(), 150, rules=RULES)
+    at_three = price_planning_scope(typical_saas(), 150, efficiency_factor=3.0, rules=RULES)
+    assert at_three.efficiency_factor == 3.0 and at_five.efficiency_factor == 5.0
+    for five, three in zip(at_five.line_items, at_three.line_items):
+        if five.included:
+            assert abs(three.hours - five.hours * 5 / 3) < 0.02, five.key
+    assert at_three.raw_hours > at_five.raw_hours
+
+
+def test_every_line_item_ties_to_its_fixed_and_unit_hours() -> None:
+    table = price_planning_scope(typical_saas(engagement_kind="brownfield", repos_or_locations=3, approx_loc_k=250, client_hard_specs=True), 150, efficiency_factor=3.0, rules=RULES)
+    for item in table.line_items:
+        if item.included:
+            assert abs(item.hours - (item.fixed_hours + item.unit_hours * item.quantity)) <= 0.05, item.key
+            assert item.hours > 0
+        else:
+            assert item.hours == 0 and item.quantity == 0
+
+
+def test_catalog_version_and_fee_band_flag() -> None:
+    table = price_planning_scope(poc_plan(), 150, rules=RULES)
+    assert table.catalog_version == "test-catalog"
+    assert price_planning_scope(typical_saas(), 150).catalog_version == get_settings().planning_catalog_version
+    cheap = price_planning_scope(PlanningScopeInputs(engagement_kind="greenfield", tier="poc", functional_areas=1, has_ux=False), 60, rules=RULES)
+    assert cheap.fixed_fee == 960
+    assert cheap.audit_flags == ["planning_fee_outside_historical_band"]
+
+
+def test_catalog_unit_hours_match_the_spec_table() -> None:
+    by_key = {item.key: item for item in CATALOG}
+    assert (by_key["intake"].fixed_hours, by_key["intake"].unit_hours) == (4, 0)
+    assert (by_key["frd"].fixed_hours, by_key["frd"].unit_hours) == (4, 1)
+    assert (by_key["ux_views"].fixed_hours, by_key["ux_views"].unit_hours) == (0, 0.5)
+    assert (by_key["prototype"].fixed_hours, by_key["prototype"].unit_hours) == (2, 0.5)
+    assert (by_key["backend_spec"].fixed_hours, by_key["backend_spec"].unit_hours) == (2, 0.5)
+    assert (by_key["inventory"].fixed_hours, by_key["inventory"].unit_hours) == (0, 8)
+    assert (by_key["inventory_loc"].fixed_hours, by_key["inventory_loc"].unit_hours) == (0, 4)
+    assert (by_key["audit_findings"].fixed_hours, by_key["audit_findings"].unit_hours) == (8, 4)
+    assert (by_key["code_planning"].fixed_hours, by_key["prds"].fixed_hours, by_key["story_points"].fixed_hours) == (16, 16, 4)
