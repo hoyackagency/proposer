@@ -1,10 +1,14 @@
 import json
+import math
 from uuid import UUID
 
 from sqlmodel import Session
 
-from app.models import PricingModel
+from app.models import Client, PricingModel, Proposal
+from app.schemas.planning import PlanningPricingTable, PlanningProposalPricingRequest
 from app.schemas.pricing import LaborValuePricingRequest, TAndMPricingRequest
+from app.services.pricing.money import money
+from app.services.pricing.planning import DEPOSIT_PCT, PlanningRules, price_planning_scope
 
 
 def create_t_and_m_pricing(session: Session, proposal_id: UUID, request: TAndMPricingRequest) -> PricingModel:
@@ -65,3 +69,36 @@ def create_labor_value_pricing(session: Session, proposal_id: UUID, request: Lab
     session.commit()
     session.refresh(record)
     return record
+
+
+def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPricingTable) -> PricingModel:
+    """Persist a planning table as a PricingModel row (model_type planning_fixed)."""
+    sprint_hours = PlanningRules.from_settings().sprint_hours
+    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+    record = PricingModel(
+        proposal_id=proposal_id,
+        model_type="planning_fixed",
+        hourly_rate=table.billing_rate,
+        estimated_hours=table.billed_hours,
+        sprint_blocks=max(1, math.ceil(table.billed_hours / sprint_hours)),
+        deposit_amount=deposit,
+        deposit_percentage=DEPOSIT_PCT,
+        weekly_burn=money(table.billed_hours / table.timeline_weeks * table.billing_rate),
+        timeline_weeks=table.timeline_weeks,
+        total_project_budget=table.fixed_fee,
+        value_inputs_json=table.scope.model_dump_json(),
+        value_outputs_json=table.model_dump_json(),
+        pricing_rationale=f"{table.rounding_note} {table.implementation_pricing_note}",
+    )
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    return record
+
+
+def create_planning_pricing(session: Session, proposal: Proposal, request: PlanningProposalPricingRequest) -> PricingModel:
+    """Price a scope for a proposal using the request rate, else the proposal override, else the client rate."""
+    client = session.get(Client, proposal.client_id)
+    rate = request.billing_rate or proposal.billing_rate_override or (client.billing_rate if client and client.billing_rate else 125)
+    table = price_planning_scope(request.scope, float(rate))
+    return save_planning_pricing(session, proposal.id, table)

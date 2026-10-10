@@ -1,0 +1,369 @@
+"""Fixed-price planning engagements: the LLM sizes, Python prices.
+
+Stage 1 asks the model for PlanningScopeInputs (counts) and nothing else,
+unless a human handed the counts in through planning_scope_override. Stage 2
+prices those counts deterministically (pricing.planning) and renders the
+pricing section. Stage 3 asks the model for the narrative with the rendered
+table as a controlling fact. The model never writes a figure that reaches
+the client; any stray dollar amount marks the run needs_review.
+
+As on the Thunderstaff path there is no deterministic fallback: a pricing or
+LLM failure is recorded as a failed run.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+import traceback
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+
+from sqlmodel import Session
+
+import app.services.proposal_writer_service as pws
+from app.models import AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
+from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
+from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
+from app.services.pricing.money import money, round_half_up
+from app.services.pricing.planning import (
+    CATALOG,
+    DEPOSIT_PCT,
+    GROUP_LABELS,
+    GROUPS,
+    REVIEW_GROUP_LABEL,
+    item_caption,
+    planning_table_to_cost_model,
+    price_planning_scope,
+    review_row_hours,
+    review_row_scope,
+)
+from app.services.pricing_service import save_planning_pricing
+
+CLIENT_FACING_FIELDS = (
+    "overview_objectives", "issues_you_face", "solutions_that_define_success",
+    "scope_limitations", "pricing", "executive_summary",
+)
+UNEXPECTED_PRICE_REASON = "unexpected_price_in_planning_draft"
+KIND_LABELS = {"greenfield": "Greenfield", "brownfield": "Brownfield", "audit": "Technical audit"}
+TIER_LABELS = {"poc": "proof-of-concept plan", "sprint": "planning sprint", "program": "planning program"}
+DOLLAR_RE = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)")
+
+
+def _usd(value: float) -> str:
+    return f"${value:,.0f}" if float(value).is_integer() else f"${value:,.2f}"
+
+
+# ---------------------------------------------------------------- rendering
+
+def render_planning_pricing_markdown(table: PlanningPricingTable, payment_terms: str) -> str:
+    """The pricing section: deliverable groups with hours, one fee, the fixed note, payment terms.
+
+    Never emit "100-hour ... sprint" or "100 hours": the Hoyack sanitizer deletes
+    the former and Updraft's audit flags the latter.
+    """
+    lines = ["| Deliverable group | Deliverables | Hours |", "| --- | --- | ---: |"]
+    for group in GROUPS:
+        items = [item for item in table.line_items if item.included and item.group == group]
+        if not items:
+            continue
+        hours = round_half_up(sum((Decimal(str(item.hours)) for item in items), Decimal(0)), 2)
+        deliverables = "; ".join(item_caption(item, table.scope) for item in items)
+        lines.append(f"| {GROUP_LABELS[group]} | {pws._table_cell(deliverables)} | {hours:g} |")
+    lines.append(f"| {REVIEW_GROUP_LABEL} | {pws._table_cell(review_row_scope(table))} | {review_row_hours(table):g} |")
+    weeks = table.timeline_weeks
+    lines.extend(
+        [
+            "",
+            "| Planning engagement | Detail |",
+            "| --- | ---: |",
+            f"| Engagement | {KIND_LABELS[table.engagement_kind]} {TIER_LABELS[table.tier]} |",
+            f"| Billed hours | {table.billed_hours:g} |",
+            f"| Billing rate | {_usd(table.billing_rate)}/hr |",
+            f"| Fixed planning fee | {_usd(table.fixed_fee)} |",
+            f"| Timeline | {weeks} week{'s' if weeks != 1 else ''} |",
+            "",
+            table.implementation_pricing_note,
+            "",
+            payment_terms,
+        ]
+    )
+    return "\n".join(lines)
+
+
+def planning_payment_terms(table: PlanningPricingTable, request_terms: str) -> str:
+    """The 20 % deposit split on the fixed fee, unless constraints already changed the terms."""
+    if request_terms != pws.PRICING_PAYMENT_TERMS:
+        return request_terms
+    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+    balance = money(table.fixed_fee - deposit)
+    return (
+        f"Payment terms: Hoyack will invoice {DEPOSIT_PCT:.0%} of the fixed planning fee ({_usd(deposit)}) "
+        f"up front as a project deposit. The remaining {_usd(balance)} is invoiced on delivery of the planning deliverables."
+    )
+
+
+def allowed_amounts(table: PlanningPricingTable) -> set[float]:
+    """The only dollar figures a model-written field may carry: the fee and its deposit split."""
+    deposit = money(table.fixed_fee * DEPOSIT_PCT)
+    return {money(table.fixed_fee), deposit, money(table.fixed_fee - deposit)}
+
+
+def pricing_allowed_amounts(table: PlanningPricingTable) -> set[float]:
+    """The rendered pricing section (never model-written) also prints the billing rate."""
+    return allowed_amounts(table) | {money(table.billing_rate)}
+
+
+def unexpected_amounts(draft: ProposalDraft, allowed: set[float], pricing_allowed: set[float] | None = None) -> list[str]:
+    """Every dollar figure in a client-facing field that is not permitted in that field."""
+    problems: list[str] = []
+    for field in CLIENT_FACING_FIELDS:
+        permitted = pricing_allowed if (field == "pricing" and pricing_allowed is not None) else allowed
+        value = getattr(draft, field)
+        text = "\n".join(value) if isinstance(value, list) else str(value)
+        for match in DOLLAR_RE.finditer(text):
+            amount = money(float(match.group(1).replace(",", "")))
+            if not any(abs(amount - ok) < 0.005 for ok in permitted):
+                problems.append(f"{field}: ${match.group(1)}")
+    return problems
+
+
+# ---------------------------------------------------------------- prompts
+
+def scope_sizing_block(kind: str) -> str:
+    catalog = "\n".join(f"- {item.key}: {item.label} (applies when {item.applies_when})" for item in CATALOG)
+    return (
+        f"Planning scope sizing for a {kind} engagement. The counts you emit drive these catalog items:\n{catalog}\n"
+        "Count only what the discovery record supports. Where it is silent, choose the lowest defensible count and list the assumption in rationale."
+    )
+
+
+def planning_pricing_block(table: PlanningPricingTable, pricing_markdown: str) -> str:
+    return (
+        "Controlling planning pricing facts (computed deterministically; reproduce exactly, never alter, never add figures):\n"
+        f"{pricing_markdown}\n"
+        f"Scope counts behind the table: {table.scope.model_dump_json()}"
+    )
+
+
+def _crewai():
+    os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
+    os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
+    from crewai import LLM, Agent, Crew, Process, Task
+
+    return LLM, Agent, Crew, Process, Task
+
+
+def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str) -> PlanningScopeInputs:
+    """Stage 1: counts only. Replaced in tests."""
+    llm_config = pws._resolve_llm_config(request)
+    pws._configure_crewai_provider_env(llm_config["provider"])
+    LLM, Agent, Crew, Process, Task = _crewai()
+    llm = pws._build_crewai_llm(LLM, llm_config)
+    sizer = Agent(
+        role="Planning Scope Sizer",
+        goal="Turn the discovery record into evidence-backed counts of what a planning engagement must cover.",
+        backstory=(
+            "You size planning work by counting feature areas, views, integrations, research items and existing "
+            "systems. You never price anything; a deterministic calculator prices your counts."
+        ),
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+    )
+    task = Task(
+        description=(
+            f"{context}\n\n"
+            "Return a single JSON object and nothing else, with exactly these keys: engagement_kind, tier, "
+            "functional_areas, has_ux, ux_views, prototype, external_integrations, research_items, compliance_or_nfr, "
+            "repos_or_locations, approx_loc_k, client_hard_specs, rationale.\n"
+            f'engagement_kind must be "{kind}". tier must be null unless the discovery record explicitly asks for a '
+            'small, bounded proof of concept with no implementation pricing expected, in which case it is "poc". '
+            "functional_areas is the number of distinct feature areas the functional requirements document must cover (at least 1). "
+            "ux_views is the number of distinct screens or views to mock up; has_ux is false only when there is no user interface. "
+            "prototype is true only when a clickable non-functional prototype is wanted. external_integrations counts external "
+            "APIs or frameworks to cross-connect. research_items counts algorithms or unknown logic to research. compliance_or_nfr "
+            "is true when security, compliance, scale or performance requirements need their own document. repos_or_locations and "
+            "approx_loc_k (thousands of lines) describe existing code for brownfield or audit work and are 0 for greenfield. "
+            "client_hard_specs is true when the client supplies specifications to plan against. rationale is one paragraph "
+            "explaining the counts with evidence from the record and listing every assumption. Do not output any dollar "
+            "figure, hour total, phase duration or implementation price."
+        ),
+        expected_output="A single JSON object matching the described shape. No prose outside the JSON.",
+        agent=sizer,
+    )
+    crew = Crew(agents=[sizer], tasks=[task], process=Process.sequential, verbose=False)
+    result = crew.kickoff()
+    raw = getattr(result, "raw", None) or str(result)
+    scope = PlanningScopeInputs.model_validate_json(pws._extract_json(raw))
+    return scope.model_copy(update={"engagement_kind": kind})
+
+
+def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> ProposalDraft:
+    """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
+    llm_config = pws._resolve_llm_config(request)
+    pws._configure_crewai_provider_env(llm_config["provider"])
+    LLM, Agent, Crew, Process, Task = _crewai()
+    llm = pws._build_crewai_llm(LLM, llm_config)
+    estimator = Agent(
+        role="Adversarial Planning Estimator",
+        goal="Challenge scope and assumptions so the planning engagement is honest about what it covers and what comes after.",
+        backstory=(
+            "You are a pragmatic senior delivery lead. You protect both Hoyack and the client by keeping the planning "
+            "scope bounded and by refusing to imply that planning includes or prices implementation."
+        ),
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+    )
+    writer = Agent(
+        role="Hoyack Planning Proposal Writer",
+        goal="Write a concise, founder-led proposal for a fixed-price planning engagement whose only price is the computed planning fee.",
+        backstory="You write in Brandon Cross's direct style: practical, specific, business-outcome driven, and honest about uncertainty.",
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+    )
+    memo = Task(
+        description=(
+            "Review the proposal context adversarially. Apply any adversarial constraints exactly as given. "
+            "Identify what the planning engagement must cover, what it must exclude, and how to answer a client who "
+            "asks for implementation prices up front: planning first, implementation priced from its output. "
+            "This memo is internal; the client-facing proposal must not mention it.\n\n"
+            f"{context}"
+        ),
+        expected_output="A concise internal memo on planning scope, exclusions, and risks.",
+        agent=estimator,
+    )
+    write = Task(
+        description=(
+            "Using the memo and proposal context, write the proposal as JSON only. No markdown fences. The JSON must have "
+            "exactly these keys: overview_objectives, issues_you_face, solutions_that_define_success, scope_limitations, "
+            "pricing, executive_summary, adversarial_estimate_notes, research_plan, pricing_model. "
+            "scope_limitations, adversarial_estimate_notes, and research_plan must be arrays of strings. "
+            "pricing_model must be null. pricing must be one short sentence saying the planning fee is presented in the "
+            "table (the table is rendered deterministically after generation). "
+            "overview_objectives, issues_you_face, solutions_that_define_success, and executive_summary must be polished "
+            "client-facing prose. solutions_that_define_success must walk through the planning deliverables in sequence "
+            "exactly as listed in the controlling planning pricing facts and end by stating that implementation is scoped "
+            "and priced from the planning output. Never write a dollar amount, an hour total, a phase duration or an "
+            "implementation price anywhere; the only price the client sees is the fixed planning fee in the rendered table. "
+            "The executive_summary must thank the client contact by name when available, reassure them Hoyack is the right "
+            "choice, make the planning outcome feel concrete, and close with a direct call to action, ending with this exact "
+            f"signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}\n\n"
+            f"{context}"
+        ),
+        expected_output="Valid JSON matching the requested keys.",
+        agent=writer,
+        context=[memo],
+    )
+    crew = Crew(agents=[estimator, writer], tasks=[memo, write], process=Process.sequential, verbose=False)
+    result = crew.kickoff()
+    raw = getattr(result, "raw", None) or str(result)
+    return ProposalDraft.model_validate_json(pws._extract_json(raw))
+
+
+# ---------------------------------------------------------------- the run
+
+def run_planning_writer(
+    session: Session,
+    proposal: Proposal,
+    client: Client | None,
+    qa_records: list[QARecord],
+    campaigns: list[Campaign],
+    pricing: PricingModel | None,
+    request: ProposalWriterRequest,
+    run: AgentRun,
+) -> AgentRun:
+    """Size, price, write, check, persist. Fails loudly rather than falling back."""
+    started = time.perf_counter()
+    kind = str(request.engagement_kind)
+    status, error_message, model_used = "completed", None, "pending"
+    table: PlanningPricingTable | None = None
+    scope: PlanningScopeInputs | None = None
+    record: PricingModel | None = None
+    review_reasons: list[str] = []
+    try:
+        llm_config = pws._resolve_llm_config(request)
+        model_used = str(llm_config["model_string"])
+        scope = request.planning_scope_override
+        if scope is None:
+            sizing_context = pws._proposal_context(proposal, client, qa_records, pricing, request, planning_block=scope_sizing_block(kind))
+            scope = _size_scope_with_llm(sizing_context, request, kind)
+        updates: dict = {"engagement_kind": kind}
+        if request.planning_tier:
+            updates["tier"] = request.planning_tier
+        scope = scope.model_copy(update=updates)
+        billing_rate = pws._effective_billing_rate(client, request, proposal)
+        table = price_planning_scope(scope, billing_rate)
+        payment_terms = planning_payment_terms(table, pws._payment_terms_for_request(request))
+        pricing_markdown = render_planning_pricing_markdown(table, payment_terms)
+        pws._log_generation_event(
+            "planning_writer.priced", run=run, proposal=proposal, client=client, request=request,
+            elapsed_ms=pws._elapsed_ms(started), tier=table.tier, billed_hours=table.billed_hours, fixed_fee=table.fixed_fee,
+        )
+        narrative_context = pws._proposal_context(proposal, client, qa_records, pricing, request, planning_block=planning_pricing_block(table, pricing_markdown))
+        narrative = _write_narrative_with_llm(narrative_context, request)
+        narrative = pws._strengthen_executive_summary(pws._sanitize_client_facing_draft(narrative), client)
+        draft = PlanningDraft(
+            **narrative.model_dump(exclude={"pricing", "pricing_model"}),
+            pricing=pricing_markdown,
+            pricing_model=planning_table_to_cost_model(table),
+            planning_table=table,
+            planning_scope=scope,
+        )
+        review_reasons = unexpected_amounts(draft, allowed_amounts(table), pricing_allowed_amounts(table))
+        if review_reasons:
+            status = "needs_review"
+            error_message = f"{UNEXPECTED_PRICE_REASON}: " + "; ".join(review_reasons)
+        record = save_planning_pricing(session, proposal.id, table)
+        run.output_json = draft.model_dump_json()
+    except Exception as exc:
+        pws._log_generation_event(
+            "planning_writer.error", run=run, proposal=proposal, client=client, request=request,
+            elapsed_ms=pws._elapsed_ms(started), error_type=type(exc).__name__, error_message=str(exc),
+            traceback=traceback.format_exc(limit=8),
+        )
+        status = "failed"
+        error_message = f"{type(exc).__name__}: {exc}"
+        model_used = "planning-failed"
+        run.output_json = "{}"
+
+    run.input_json = json.dumps(
+        {
+            "variant": "planning_fixed",
+            "engagement_kind": kind,
+            "planning_tier": request.planning_tier,
+            "planning_scope_override": request.planning_scope_override.model_dump() if request.planning_scope_override else None,
+            "planning_scope": scope.model_dump() if scope else None,
+            "target_budget": request.target_budget,
+            "adversarial_constraints": request.adversarial_constraints,
+            "allow_research_plan": request.allow_research_plan,
+            "proposal_title": proposal.title,
+            "client_id": str(client.id) if client else None,
+            "pricing_model_id": str(record.id) if record else None,
+            "llm_provider": request.llm_provider,
+            "llm_model": request.llm_model,
+            "reasoning_effort": request.reasoning_effort,
+            "thinking_mode": request.thinking_mode,
+            "thinking_budget_tokens": request.thinking_budget_tokens,
+            "research_mode": request.research_mode,
+            "pricing_method": "fixed_price",
+            "billing_rate_override": request.billing_rate_override,
+            "planning_audit_flags": table.audit_flags if table else [],
+            "review_reasons": review_reasons,
+            "status": status,
+            "elapsed_ms": pws._elapsed_ms(started),
+        }
+    )
+    run.model_used = model_used
+    run.status = status
+    run.error_message = error_message
+    run.completed_at = datetime.now(timezone.utc)
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return run

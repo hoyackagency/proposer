@@ -151,3 +151,244 @@ def test_update_latest_draft_output_is_unchanged_for_hoyack_drafts(session) -> N
     expected = hoyack.model_copy(update={"overview_objectives": "Edited."}).model_dump_json()
     assert updated.output_json == expected
     assert json.loads(updated.input_json) == {"edited_from_run_id": str(original.id), "edit_fields": ["overview_objectives"]}
+
+
+import re
+
+import app.services.planning_writer_service as planning_writer
+from app.models import Campaign
+from app.services.planning_writer_service import (
+    UNEXPECTED_PRICE_REASON, allowed_amounts, planning_payment_terms, pricing_allowed_amounts,
+    render_planning_pricing_markdown, unexpected_amounts,
+)
+
+FAKE_LLM = {"provider": "openai", "model_name": "fake", "model_string": "openai/fake", "reasoning_effort": "medium", "anthropic_effort": "high", "supports_reasoning_effort": False, "thinking": None}
+
+
+@pytest.fixture
+def fake_llm(monkeypatch):
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_configure_crewai_provider_env", lambda _provider: None)
+    monkeypatch.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: saas_scope(engagement_kind=kind))
+    monkeypatch.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative())
+    yield monkeypatch
+
+
+def dollar_amounts(text: str) -> set[float]:
+    return {float(m.replace(",", "")) for m in re.findall(r"\$\s?(\d[\d,]*(?:\.\d+)?)", text)}
+
+
+def test_greenfield_run_prices_from_the_catalog_and_stores_the_table(session, fake_llm) -> None:
+    proposal = seed(session)
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", force_llm=True))
+    assert run.status == "completed"
+    assert run.model_used == "openai/fake"
+    output = json.loads(run.output_json)
+    table = output["planning_table"]
+    assert table["fixed_fee"] == 15000 and table["billed_hours"] == 100 and table["tier"] == "sprint"
+    assert table["catalog_version"]
+    assert output["planning_scope"]["functional_areas"] == 8
+    assert output["pricing_model"]["total_budget"] == 15000
+    assert "$15,000" in output["pricing"] and "$150/hr" in output["pricing"]
+    assert IMPLEMENTATION_PRICING_NOTE in output["pricing"]
+    assert "Payment terms:" in output["pricing"]
+    assert dollar_amounts(output["pricing"]) <= {15000, 150, 3000, 12000}
+    assert "| Deliverable group | Deliverables | Hours |" in output["pricing"]
+    assert "Code planning" in output["pricing"] and "Review and iteration" in output["pricing"]
+    record = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).one()
+    assert record.model_type == "planning_fixed"
+    assert record.total_project_budget == 15000 and record.estimated_hours == 100 and record.hourly_rate == 150
+    assert json.loads(record.value_outputs_json)["fixed_fee"] == 15000
+    assert json.loads(record.value_inputs_json)["ux_views"] == 12
+    stored_input = json.loads(run.input_json)
+    assert stored_input["engagement_kind"] == "greenfield" and stored_input["pricing_method"] == "fixed_price"
+    assert stored_input["pricing_model_id"] == str(record.id)
+    assert pws._writer_request_from_run(run).engagement_kind == "greenfield"
+
+
+def test_executive_summary_is_strengthened_and_signed(session, fake_llm) -> None:
+    proposal = seed(session)
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    summary = json.loads(run.output_json)["executive_summary"]
+    assert summary.endswith("https://calendly.com/hoyack")
+    assert "thank you" in summary.lower()
+
+
+def test_extra_dollar_figure_marks_the_run_needs_review(session, fake_llm) -> None:
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(solutions_that_define_success="Implementation will be about $4,200."))
+    proposal = seed(session)
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    assert run.status == "needs_review"
+    assert run.error_message.startswith(f"{UNEXPECTED_PRICE_REASON}: solutions_that_define_success: $4,200")
+    assert json.loads(run.output_json)["planning_table"]["fixed_fee"] == 15000
+    assert json.loads(run.input_json)["review_reasons"] == ["solutions_that_define_success: $4,200"]
+    assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).one().model_type == "planning_fixed"
+
+
+def test_incoherent_sizing_fails_the_run_without_fallback(session, fake_llm) -> None:
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: saas_scope(prototype=True, ux_views=0))
+    proposal = seed(session)
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    assert run.status == "failed"
+    assert "PlanningPricingError" in run.error_message and "prototype" in run.error_message
+    assert run.model_used == "planning-failed"
+    assert run.output_json == "{}"
+    assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).first() is None
+
+
+def test_scope_override_skips_the_sizing_model_and_tier_override_wins(session, fake_llm) -> None:
+    def explode(context, request, kind):
+        raise AssertionError("sizing model must not run when a scope override is supplied")
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", explode)
+    proposal = seed(session)
+    request = ProposalWriterRequest(engagement_kind="greenfield", planning_tier="poc", planning_scope_override=saas_scope())
+    run = pws.run_proposal_writer(session, proposal.id, request)
+    assert run.status == "completed"
+    table = json.loads(run.output_json)["planning_table"]
+    assert table["tier"] == "poc" and table["tier_source"] == "requested" and table["billed_hours"] == 48
+    assert json.loads(run.input_json)["planning_scope_override"]["ux_views"] == 12
+
+
+def test_billing_rate_comes_from_override_then_proposal_then_client(session, fake_llm) -> None:
+    proposal = seed(session, billing_rate_override=175)
+    assert json.loads(pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield")).output_json)["planning_table"]["billing_rate"] == 175
+    assert json.loads(pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", billing_rate_override=250)).output_json)["planning_table"]["billing_rate"] == 250
+    plain = seed(session)
+    assert json.loads(pws.run_proposal_writer(session, plain.id, ProposalWriterRequest(engagement_kind="greenfield")).output_json)["planning_table"]["billing_rate"] == 150
+
+
+def test_non_round_rate_formats_cleanly(session, fake_llm) -> None:
+    proposal = seed(session, billing_rate_override=137.5)
+    request = ProposalWriterRequest(engagement_kind="greenfield", planning_tier="poc", planning_scope_override=PlanningScopeInputs(engagement_kind="greenfield", functional_areas=1, has_ux=False))
+    run = pws.run_proposal_writer(session, proposal.id, request)
+    assert run.status == "completed"
+    pricing = json.loads(run.output_json)["pricing"]
+    assert "$2,200" in pricing and "$137.50/hr" in pricing
+    assert "$440" in pricing and "$1,760" in pricing
+    assert dollar_amounts(pricing) == {2200, 137.5, 440, 1760}
+
+
+def test_constraint_payment_terms_override_the_deposit_split(session, fake_llm) -> None:
+    proposal = seed(session)
+    request = ProposalWriterRequest(engagement_kind="greenfield", adversarial_constraints="No deposit; invoice on substantial completion, net 30.")
+    run = pws.run_proposal_writer(session, proposal.id, request)
+    pricing = json.loads(run.output_json)["pricing"]
+    assert "will not invoice a project deposit" in pricing
+    assert "20% of the fixed planning fee" not in pricing
+    assert pricing.count("Payment terms:") == 1
+
+
+def test_rendered_pricing_survives_sanitizer_and_updraft_patterns(session, fake_llm) -> None:
+    proposal = seed(session)
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    output = json.loads(run.output_json)
+    assert pws._remove_internal_language(output["pricing"]) == output["pricing"]
+    assert re.search(r"100[ -]?(hours?|h)\b", run.output_json.lower()) is None
+    assert "100-hour" not in run.output_json
+
+
+def test_audit_run_uses_the_remediation_note(session, fake_llm) -> None:
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: PlanningScopeInputs(engagement_kind=kind, functional_areas=3, repos_or_locations=2, approx_loc_k=300))
+    proposal = seed(session)
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="audit"))
+    output = json.loads(run.output_json)
+    assert "Remediation is not priced here." in output["pricing"]
+    assert output["planning_table"]["engagement_kind"] == "audit"
+    assert "Findings report" in output["pricing"]
+
+
+def test_planning_kind_wins_over_thunderstaff_campaign(session, fake_llm) -> None:
+    campaign = Campaign(name="TS", variant="thunderstaff_subscription")
+    session.add(campaign)
+    session.commit()
+    proposal = seed(session, campaign_ids_json=json.dumps([str(campaign.id)]))
+    # SQLite cannot look a Campaign up by its string id (Postgres can); pin the lookup so the
+    # campaign still resolves to the Thunderstaff variant and the planning branch has to win.
+    fake_llm.setattr(pws, "_proposal_campaigns", lambda _proposal: [campaign])
+    seen: dict[str, str] = {}
+
+    def capture(context, request):
+        seen["context"] = context
+        return narrative()
+
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", capture)
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    assert run.status == "completed"
+    assert json.loads(run.output_json)["planning_table"]["fixed_fee"] == 15000
+    assert "subscription_pricing" not in json.loads(run.output_json)
+    assert "ThunderStaff subscription engagement" not in seen["context"]
+    assert "Preserve Hoyack's founder-led, practical style." in seen["context"]
+    assert "Planning engagement rules:" in seen["context"]
+
+
+def test_no_engagement_kind_never_enters_the_planning_path(session, fake_llm, monkeypatch) -> None:
+    def explode(*args, **kwargs):
+        raise AssertionError("planning path must not run without a planning engagement_kind")
+    monkeypatch.setattr(planning_writer, "run_planning_writer", explode)
+    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *args, **kwargs: narrative(pricing_model=None))
+    proposal = seed(session)
+    for request in (ProposalWriterRequest(), ProposalWriterRequest(engagement_kind="implementation", pricing_method="t_and_m")):
+        run = pws.run_proposal_writer(session, proposal.id, request)
+        assert run.status == "completed"
+        assert "planning_table" not in json.loads(run.output_json)
+
+
+def test_regenerating_pricing_on_a_planning_draft_reprices_deterministically(session, fake_llm) -> None:
+    proposal = seed(session)
+    first = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    assert json.loads(first.output_json)["planning_table"]["fixed_fee"] == 15000
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: saas_scope(ux_views=40))
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="More views."))
+    stored = json.loads(regenerated.output_json)
+    assert regenerated.status == "section-regenerated"
+    assert stored["planning_table"]["fixed_fee"] == 22500 and stored["pricing_model"]["total_budget"] == 22500
+    assert "$22,500" in stored["pricing"]
+    assert stored["overview_objectives"] == narrative().overview_objectives
+
+
+def test_regenerating_pricing_after_a_manual_edit_stays_deterministic(session, fake_llm) -> None:
+    proposal = seed(session)
+    pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", billing_rate_override=175))
+    pws.update_latest_proposal_draft(session, proposal.id, ProposalDraftUpdate(overview_objectives="Edited by hand."))
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    stored = json.loads(regenerated.output_json)
+    assert stored["planning_table"]["fixed_fee"] == 17500 and stored["planning_table"]["billing_rate"] == 175
+    assert stored["overview_objectives"] == "Edited by hand."
+    assert "$17,500" in stored["pricing"]
+    rows = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all()
+    assert len(rows) == 2 and {row.model_type for row in rows} == {"planning_fixed"}
+    # A second regeneration, now derived from the section-regenerated run, still carries the planning identity.
+    again = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"))
+    assert json.loads(again.output_json)["planning_table"]["fixed_fee"] == 17500
+    assert json.loads(again.input_json)["engagement_kind"] == "greenfield"
+    assert {row.model_type for row in session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all()} == {"planning_fixed"}
+
+
+def test_regenerating_a_narrative_section_keeps_the_planning_table(session, fake_llm) -> None:
+    proposal = seed(session)
+    pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(overview_objectives="Regenerated overview."))
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
+    stored = json.loads(regenerated.output_json)
+    assert stored["overview_objectives"] == "Regenerated overview."
+    assert stored["planning_table"]["fixed_fee"] == 15000
+
+
+def test_render_and_price_check_helpers_directly() -> None:
+    table = price_planning_scope(saas_scope(), 150, rules=RULES)
+    text = render_planning_pricing_markdown(table, planning_payment_terms(table, pws.PRICING_PAYMENT_TERMS))
+    assert "| Fixed planning fee | $15,000 |" in text
+    assert "| Billed hours | 100 |" in text
+    assert "| Timeline | 2 weeks |" in text
+    assert "| Engagement | Greenfield planning sprint |" in text
+    assert allowed_amounts(table) == {15000, 3000, 12000}
+    assert pricing_allowed_amounts(table) == {15000, 3000, 12000, 150}
+    clean = narrative(pricing=text)
+    assert unexpected_amounts(clean, allowed_amounts(table), pricing_allowed_amounts(table)) == []
+    dirty = narrative(pricing=text, executive_summary="Budget $9,999 later.", scope_limitations=["Cap at $5,000."])
+    assert unexpected_amounts(dirty, allowed_amounts(table), pricing_allowed_amounts(table)) == ["scope_limitations: $5,000", "executive_summary: $9,999"]
+    rate_leak = narrative(pricing=text, overview_objectives="At $150 an hour this fits.")
+    assert unexpected_amounts(rate_leak, allowed_amounts(table), pricing_allowed_amounts(table)) == ["overview_objectives: $150"]

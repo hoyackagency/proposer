@@ -153,6 +153,19 @@ def run_proposal_writer(
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
 
     campaigns = _proposal_campaigns(proposal)
+    if _is_planning_request(request):
+        from app.services import planning_writer_service
+
+        return planning_writer_service.run_planning_writer(
+            session=session,
+            proposal=proposal,
+            client=client,
+            qa_records=list(qa_records),
+            campaigns=campaigns,
+            pricing=pricing,
+            request=request,
+            run=run,
+        )
     variant = variant_registry.variant_for_campaigns(campaigns)
     if variant.key == THUNDERSTAFF_VARIANT_KEY:
         from app.services import thunderstaff_writer_service
@@ -491,12 +504,23 @@ def regenerate_proposal_section(
     if request.instruction:
         note = f"\n\nSection regeneration instruction for {section_key}: {request.instruction}"
         writer_request.adversarial_constraints = (writer_request.adversarial_constraints or "") + note
-    if section_key == "pricing":
+    planning = _is_planning_request(writer_request)
+    if section_key == "pricing" and not planning:
         return _regenerate_pricing_section(session, proposal_id, current, latest_run, writer_request, request.instruction)
     regenerated_run = run_proposal_writer(session, proposal_id, writer_request)
-    regenerated = ProposalDraft.model_validate_json(regenerated_run.output_json)
+    if planning and regenerated_run.status == "failed":
+        raise ValueError(f"Planning regeneration failed: {regenerated_run.error_message}")
+    regenerated_raw = json.loads(regenerated_run.output_json)
+    regenerated = ProposalDraft.model_validate(regenerated_raw)
+    current_raw = json.loads(latest_run.output_json)
+    extra_fields = {key: value for key, value in current_raw.items() if key not in ProposalDraft.model_fields}
     data = current.model_dump()
     data[section_key] = getattr(regenerated, section_key)
+    if planning and section_key == "pricing":
+        data["pricing_model"] = regenerated_raw.get("pricing_model")
+        for key in ("planning_table", "planning_scope"):
+            if key in regenerated_raw:
+                extra_fields[key] = regenerated_raw[key]
     merged = ProposalDraft.model_validate(data)
     return _save_draft_run(
         session,
@@ -507,9 +531,11 @@ def regenerate_proposal_section(
             "source_regeneration_run_id": str(regenerated_run.id),
             "section_key": section_key,
             "instruction": request.instruction,
+            **_inherited_request_fields(latest_run),
         },
         status="section-regenerated",
         model_used=regenerated_run.model_used,
+        extra_fields=extra_fields or None,
     )
 
 
