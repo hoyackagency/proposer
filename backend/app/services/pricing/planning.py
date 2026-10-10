@@ -346,3 +346,118 @@ def item_caption(item: PlanningLineItem, scope: PlanningScopeInputs) -> str:
     if item.key == "frd":
         return f"{item.label} ({scope.functional_areas} functional areas)"
     return item.label
+
+
+def review_row_hours(table: PlanningPricingTable) -> float:
+    """Billed hours not itemized by a catalog line: the 15 % review plus tier rounding."""
+    itemized = _sum_hours(table.line_items)
+    return round_half_up(Decimal(str(table.billed_hours)) - Decimal(str(itemized)), 2)
+
+
+def review_row_scope(table: PlanningPricingTable) -> str:
+    base = "Review and iteration with maximum-thinking models"
+    if table.tier == "poc":
+        if table.billed_hours <= 16:
+            return f"{base}; billed at the two-day minimum for a planning proof of concept."
+        return f"{base}; rounded up to whole days."
+    if table.tier == "sprint":
+        if table.sprints == 1:
+            return f"{base}; billed as one full planning sprint."
+        return f"{base}; rounded up to the next half sprint."
+    return f"{base}; rounded up to whole planning sprints."
+
+
+def planning_table_to_cost_model(table: PlanningPricingTable):
+    """Map the table onto the writer's PricingCostModel so the rest of the app keeps working.
+
+    One milestone per deliverable group that has included items, in catalog
+    order, then a review-and-iteration milestone carrying the hours the
+    catalog does not itemize, so milestone hours and estimates tie out to
+    billed_hours and fixed_fee exactly.
+    """
+    from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate, PricingTaskEstimate
+
+    rate = Decimal(str(table.billing_rate))
+    milestones: list[PricingMilestoneEstimate] = []
+    for group in GROUPS:
+        items = [item for item in table.line_items if item.included and item.group == group]
+        if not items:
+            continue
+        hours = _sum_hours(items)
+        milestones.append(
+            PricingMilestoneEstimate(
+                milestone=GROUP_LABELS[group],
+                scope="; ".join(item_caption(item, table.scope) for item in items),
+                tasks=[PricingTaskEstimate(task=item_caption(item, table.scope), hours=item.hours, notes=item.basis) for item in items],
+                hours=hours,
+                estimate=money(Decimal(str(hours)) * rate),
+                notes=None,
+            )
+        )
+    review_hours = review_row_hours(table)
+    review_estimate = money(Decimal(str(table.fixed_fee)) - sum((Decimal(str(m.estimate)) for m in milestones), Decimal(0)))
+    milestones.append(
+        PricingMilestoneEstimate(
+            milestone=REVIEW_GROUP_LABEL,
+            scope=review_row_scope(table),
+            tasks=[
+                PricingTaskEstimate(task="Review and iteration with maximum-thinking models", hours=table.review_iteration_hours, notes=f"{REVIEW_ITERATION_PCT:.0%} of the deliverable subtotal"),
+                PricingTaskEstimate(task="Tier rounding", hours=round_half_up(Decimal(str(review_hours)) - Decimal(str(table.review_iteration_hours)), 2), notes=table.rounding_note),
+            ],
+            hours=review_hours,
+            estimate=review_estimate,
+            notes=table.rounding_note,
+        )
+    )
+    weekly_hours = round_half_up(Decimal(str(table.billed_hours)) / Decimal(table.timeline_weeks), 2)
+    relevant = [item for item in CATALOG if table.scope.engagement_kind in item.kinds]
+    included_keys = {item.key for item in table.line_items if item.included}
+    return PricingCostModel(
+        billing_rate=table.billing_rate,
+        recommended_weekly_hours=weekly_hours,
+        weekly_burn=money(Decimal(str(weekly_hours)) * rate),
+        timeline_weeks=table.timeline_weeks,
+        total_hours=table.billed_hours,
+        total_budget=table.fixed_fee,
+        milestones=milestones,
+        deferred_items=[item.label for item in relevant if item.key not in included_keys],
+        constraint_rationale=f"{table.rounding_note} {table.implementation_pricing_note}",
+    )
+
+
+def catalog_payload(rules: PlanningRules | None = None) -> PlanningCatalogRead:
+    rules = rules or PlanningRules.from_settings()
+    scale = CALIBRATION_EFFICIENCY_FACTOR / rules.efficiency_factor
+    return PlanningCatalogRead(
+        catalog_version=rules.catalog_version,
+        efficiency_factor=rules.efficiency_factor,
+        calibration_efficiency_factor=CALIBRATION_EFFICIENCY_FACTOR,
+        review_iteration_pct=REVIEW_ITERATION_PCT,
+        groups=[{"key": group, "label": GROUP_LABELS[group]} for group in GROUPS],
+        items=[
+            PlanningCatalogItemRead(
+                key=item.key, label=item.label, group=item.group,
+                fixed_hours=round_half_up(item.fixed_hours * scale, 3),
+                unit_hours=round_half_up(item.unit_hours * scale, 3),
+                unit=item.unit, kinds=list(item.kinds), applies_when=item.applies_when,
+            )
+            for item in CATALOG
+        ],
+        tiers=list(PLANNING_TIERS),
+        floors={"poc_hours": rules.poc_floor_hours, "sprint_hours": rules.sprint_hours},
+        rounding={
+            "poc": f"round up to the next {DAY_HOURS} hours (one day); never below {rules.poc_floor_hours}",
+            "sprint": f"{rules.sprint_hours} hours when raw hours <= {rules.sprint_hours}, else round up to the next {rules.sprint_hours // 2} (half sprint)",
+            "program": f"round up to the next {rules.sprint_hours} hours (full sprint)",
+        },
+        tier_selection={
+            "requested": "an explicit tier is honoured as given",
+            "audit": f"sprint when raw hours (before code planning, PRDs and story points) >= {AUDIT_SPRINT_THRESHOLD_HOURS}, else poc",
+            "greenfield_brownfield": "sprint; poc only when explicitly requested",
+            "program": f"a calculator-selected sprint whose raw hours exceed {PROGRAM_THRESHOLD_HOURS} becomes a program",
+        },
+        ceiling_hours=rules.max_hours,
+        historical_fee_band=[rules.historical_fee_band[0], rules.historical_fee_band[1]],
+        implementation_pricing_note=IMPLEMENTATION_PRICING_NOTE,
+        audit_pricing_note=AUDIT_PRICING_NOTE,
+    )

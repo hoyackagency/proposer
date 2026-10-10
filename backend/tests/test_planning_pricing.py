@@ -16,8 +16,11 @@ from app.services.pricing.planning import (
     AUDIT_PRICING_NOTE,
     CATALOG,
     IMPLEMENTATION_PRICING_NOTE,
+    REVIEW_GROUP_LABEL,
     PlanningPricingError,
     PlanningRules,
+    catalog_payload,
+    planning_table_to_cost_model,
     price_planning_scope,
 )
 
@@ -262,3 +265,56 @@ def test_catalog_unit_hours_match_the_spec_table() -> None:
     assert (by_key["inventory_loc"].fixed_hours, by_key["inventory_loc"].unit_hours) == (0, 4)
     assert (by_key["audit_findings"].fixed_hours, by_key["audit_findings"].unit_hours) == (8, 4)
     assert (by_key["code_planning"].fixed_hours, by_key["prds"].fixed_hours, by_key["story_points"].fixed_hours) == (16, 16, 4)
+
+
+def test_sprint_table_maps_to_four_groups_plus_review_and_ties_out() -> None:
+    table = price_planning_scope(typical_saas(), 150, rules=RULES)
+    model = planning_table_to_cost_model(table)
+    assert [m.milestone for m in model.milestones] == [
+        "Discovery and requirements", "Design specifications", "Code planning", "Estimation", REVIEW_GROUP_LABEL,
+    ]
+    assert [m.hours for m in model.milestones] == [11, 24.5, 32, 4, 28.5]
+    assert sum(m.hours for m in model.milestones) == model.total_hours == 100
+    assert sum(m.estimate for m in model.milestones) == model.total_budget == 15000
+    assert model.billing_rate == 150
+    assert model.timeline_weeks == 2
+    assert model.recommended_weekly_hours == 50 and model.weekly_burn == 7500
+    assert IMPLEMENTATION_PRICING_NOTE in model.constraint_rationale
+    assert table.rounding_note in model.constraint_rationale
+    assert "Spec against client-supplied hard specs" in model.deferred_items
+    assert "Existing-system inventory" not in model.deferred_items
+    discovery = model.milestones[0]
+    assert [t.task for t in discovery.tasks] == [
+        "Specification meeting, whiteboarding, research kickoff",
+        "Functional requirements document (8 functional areas)",
+        "Non-functional requirements document",
+    ]
+
+
+def test_poc_table_maps_without_empty_groups() -> None:
+    model = planning_table_to_cost_model(price_planning_scope(poc_plan(), 150, rules=RULES))
+    assert [m.milestone for m in model.milestones] == ["Discovery and requirements", "Design specifications", REVIEW_GROUP_LABEL]
+    assert model.total_hours == 24 and model.total_budget == 3600
+    assert model.timeline_weeks == 1 and model.recommended_weekly_hours == 24
+    assert "Code planning through the agent pipeline" in model.deferred_items
+
+
+def test_mapping_ties_out_at_a_non_round_rate() -> None:
+    model = planning_table_to_cost_model(price_planning_scope(typical_saas(), 137.5, rules=RULES))
+    assert model.total_budget == 13750
+    assert round(sum(m.estimate for m in model.milestones), 2) == 13750
+
+
+def test_catalog_payload_describes_the_rules() -> None:
+    payload = catalog_payload(RULES)
+    assert payload.catalog_version == "test-catalog"
+    assert payload.efficiency_factor == 5.0
+    assert {item.key for item in payload.items} == {item.key for item in CATALOG}
+    assert payload.floors == {"poc_hours": 16, "sprint_hours": 100}
+    assert set(payload.rounding) == {"poc", "sprint", "program"}
+    assert payload.ceiling_hours == 1000
+    assert payload.historical_fee_band == [1000.0, 100000.0]
+    assert payload.implementation_pricing_note == IMPLEMENTATION_PRICING_NOTE
+    scaled = catalog_payload(PlanningRules(3.0, 100, 16, 1000, (1000.0, 100000.0), "v"))
+    views = next(item for item in scaled.items if item.key == "ux_views")
+    assert abs(views.unit_hours - 0.833) < 0.001
