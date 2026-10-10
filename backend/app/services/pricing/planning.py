@@ -66,6 +66,14 @@ class PlanningPricingError(ValueError):
     """Raised instead of returning a guessed or partial planning price."""
 
 
+class PlanningSettingsError(PlanningPricingError):
+    """The PLANNING_* server settings are invalid: a server error, never the client's."""
+
+
+def _plural(count: float, singular: str, plural: str) -> str:
+    return f"{count:g} {singular if count == 1 else plural}"
+
+
 @dataclass(frozen=True)
 class CatalogItem:
     key: str
@@ -113,9 +121,9 @@ class PlanningRules:
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.efficiency_factor) or self.efficiency_factor <= 0:
-            raise PlanningPricingError("efficiency factor must be positive")
-        if self.sprint_hours <= 0 or self.poc_floor_hours <= 0 or self.max_hours <= 0:
-            raise PlanningPricingError("sprint hours, POC floor and ceiling must be positive")
+            raise PlanningSettingsError("efficiency factor must be positive")
+        if self.sprint_hours < 2 or self.poc_floor_hours <= 0 or self.max_hours <= 0:
+            raise PlanningSettingsError("sprint hours must be at least 2 and the POC floor and ceiling must be positive")
 
     @classmethod
     def from_settings(cls, efficiency_factor: float | None = None) -> "PlanningRules":
@@ -266,7 +274,7 @@ def _rounding_note(tier: str, tier_source: str, subtotal: float, review: float, 
     )
     if tier == "poc":
         if billed == rules.poc_floor_hours and raw <= rules.poc_floor_hours:
-            tail = f"; billed at the {rules.poc_floor_hours} billed-hour proof-of-concept floor ({rules.poc_floor_hours // DAY_HOURS} days)"
+            tail = f"; billed at the {rules.poc_floor_hours} billed-hour proof-of-concept floor ({_plural(rules.poc_floor_hours / DAY_HOURS, 'day', 'days')})"
         else:
             tail = f"; rounded up to the next full day of {DAY_HOURS} hours, {billed} billed hours"
     elif tier == "sprint":
@@ -367,13 +375,13 @@ def item_caption(item: PlanningLineItem, scope: PlanningScopeInputs) -> str:
     """Client-facing label with the driving count where one exists."""
     qty = item.quantity
     if item.key in ("ux_views", "prototype"):
-        return f"{item.label} ({qty:g} views)"
+        return f"{item.label} ({_plural(qty, 'view', 'views')})"
     if item.key == "backend_spec" and qty:
-        return f"{item.label} ({qty:g} integrations)"
+        return f"{item.label} ({_plural(qty, 'integration', 'integrations')})"
     if item.key == "research":
-        return f"{item.label} ({qty:g} items)"
+        return f"{item.label} ({_plural(qty, 'item', 'items')})"
     if item.key in ("inventory", "audit_findings"):
-        return f"{item.label} ({qty:g} repos/locations)"
+        return f"{item.label} ({_plural(qty, 'repo/location', 'repos/locations')})"
     if item.key == "inventory_loc":
         return f"{item.label} (~{qty * 100:g}k lines)"
     if item.key == "frd":
@@ -389,8 +397,8 @@ def review_row_hours(table: PlanningPricingTable) -> float:
 
 
 def review_row_scope(table: PlanningPricingTable) -> str:
-    """The review row's client-facing text, computed when the table was priced."""
-    return table.review_scope
+    """The review row's client-facing text, computed when the table was priced (derived for older tables)."""
+    return table.review_scope or _review_scope(table.tier, int(table.billed_hours), PlanningRules.from_settings())
 
 
 def planning_table_to_cost_model(table: PlanningPricingTable) -> PricingCostModel:

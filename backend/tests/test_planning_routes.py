@@ -123,3 +123,16 @@ def test_proposal_without_any_rate_cannot_be_priced(client) -> None:
     response = api.post(f"/api/v1/proposals/{proposal.id}/pricing/planning", json={"scope": SAAS})
     assert response.status_code == 422 and "billing rate" in response.text
     assert api.post(f"/api/v1/proposals/{proposal.id}/pricing/planning", json={"scope": SAAS, "billing_rate": 150}).status_code == 200
+
+
+def test_invalid_planning_settings_are_a_server_error(client, monkeypatch) -> None:
+    from app.services.pricing import planning as planning_module
+
+    def broken(cls, efficiency_factor=None):
+        raise planning_module.PlanningSettingsError("efficiency factor must be positive")
+
+    monkeypatch.setattr(planning_module.PlanningRules, "from_settings", classmethod(broken))
+    api, proposal_id = client
+    assert api.get("/api/v1/pricing/planning/catalog").status_code == 500
+    assert api.post("/api/v1/pricing/planning/quote", json={"scope": SAAS, "billing_rate": 150}).status_code == 500
+    assert api.post(f"/api/v1/proposals/{proposal_id}/pricing/planning", json={"scope": SAAS}).status_code == 500

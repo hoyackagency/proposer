@@ -19,6 +19,7 @@ from app.services.pricing.planning import (
     REVIEW_GROUP_LABEL,
     PlanningPricingError,
     PlanningRules,
+    PlanningSettingsError,
     catalog_payload,
     item_caption,
     planning_table_to_cost_model,
@@ -362,3 +363,25 @@ def test_item_caption_pluralises_a_single_functional_area() -> None:
     assert item_caption(frd, single.scope) == "Functional requirements document (1 functional area)"
     eight = price_planning_scope(typical_saas(), 150, rules=RULES)
     assert item_caption(next(item for item in eight.line_items if item.key == "frd"), eight.scope) == "Functional requirements document (8 functional areas)"
+
+
+def test_settings_errors_are_distinct_and_sprint_hours_need_a_half() -> None:
+    with pytest.raises(PlanningSettingsError):
+        PlanningRules(0.0, 100, 16, 1000, (1000.0, 100000.0), "v")
+    with pytest.raises(PlanningSettingsError, match="at least 2"):
+        PlanningRules(5.0, 1, 16, 1000, (1000.0, 100000.0), "v")
+    assert issubclass(PlanningSettingsError, PlanningPricingError)
+    # Factor 10 halves the catalog: 12 h subtotal -> 6.9 raw, below a 12-hour floor.
+    twelve = PlanningRules(10.0, 100, 12, 1000, (1000.0, 100000.0), "v")
+    assert "(1.5 days)" in price_planning_scope(PlanningScopeInputs(engagement_kind="greenfield", tier="poc", functional_areas=1, has_ux=False), 150, rules=twelve).rounding_note
+
+
+def test_captions_pluralise_every_count_and_review_scope_falls_back() -> None:
+    scope = PlanningScopeInputs(engagement_kind="brownfield", tier="poc", functional_areas=1, ux_views=1, prototype=True, external_integrations=1, research_items=1, repos_or_locations=1)
+    table = price_planning_scope(scope, 150, rules=RULES)
+    captions = {item.key: item_caption(item, table.scope) for item in table.line_items if item.included}
+    assert captions["ux_views"].endswith("(1 view)") and captions["prototype"].endswith("(1 view)")
+    assert captions["backend_spec"].endswith("(1 integration)") and captions["research"].endswith("(1 item)")
+    assert captions["inventory"].endswith("(1 repo/location)")
+    older = table.model_copy(update={"review_scope": ""})
+    assert review_row_scope(older) == table.review_scope

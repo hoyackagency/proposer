@@ -119,7 +119,10 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None) -> tuple[s
         return None, None, {}
     from app.services import planning_writer_service
 
-    table = PlanningPricingTable.model_validate(table_data)
+    try:
+        table = PlanningPricingTable.model_validate(table_data)
+    except ValidationError as exc:
+        raise ValueError("stored planning table is invalid; regenerate the pricing section") from exc
     reasons = planning_writer_service.unexpected_amounts(
         draft,
         planning_writer_service.allowed_amounts(table),
@@ -557,8 +560,9 @@ def regenerate_proposal_section(
         if isinstance(stored_scope, dict):
             try:
                 writer_request.planning_scope_override = PlanningScopeInputs.model_validate(stored_scope)
-            except ValidationError:
-                pass
+            except ValidationError as exc:
+                # Never guess (spec 3.5): a bad stored scope must not silently re-size the plan.
+                raise ValueError("stored planning scope is invalid; regenerate the pricing section") from exc
     regenerated_run = run_proposal_writer(session, proposal_id, writer_request)
     if planning and regenerated_run.status == "failed":
         raise ValueError(f"Planning regeneration failed: {regenerated_run.error_message}")
@@ -569,10 +573,13 @@ def regenerate_proposal_section(
     data[section_key] = getattr(regenerated, section_key)
     planning_fields: dict = {}
     if planning:
-        planning_fields = {"pricing_model_id": _loads_dict(regenerated_run.input_json).get("pricing_model_id")}
         if section_key == "pricing":
             data["pricing_model"] = regenerated_raw.get("pricing_model")
             extra_fields.update(_planning_extra_fields(regenerated_raw))
+            planning_fields = {"pricing_model_id": _loads_dict(regenerated_run.input_json).get("pricing_model_id")}
+        else:
+            # The merged draft keeps its previous table, so it keeps the row that table was saved as.
+            planning_fields = {"pricing_model_id": _loads_dict(latest_run.input_json).get("pricing_model_id")}
     merged = ProposalDraft.model_validate(data)
     # The fresh run's guard judged the fresh draft, not this merge: a stray figure in the
     # merged section would otherwise be saved as a clean run, and a flag on a field that

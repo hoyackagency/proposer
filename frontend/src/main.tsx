@@ -1664,6 +1664,14 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setHideScopeLimitations(Boolean(proposal.data.hide_scope_limitations));
   }, [proposal.data, proposalId]);
 
+  // Clear the planning controls whenever the proposal changes. Declared before the
+  // seed effect below so that, in the same commit, the seed runs after the reset.
+  useEffect(() => {
+    setEngagementKind("");
+    setPlanningTier("");
+    setPlanningSeededFor(null);
+  }, [proposalId]);
+
   // Seed the planning controls once per proposal from its latest run; later runs
   // (draft saves, regenerations) must not overwrite a choice the user has not generated with yet.
   useEffect(() => {
@@ -1684,8 +1692,6 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setTranscriptInput("");
     setLatestRun(null);
     setLatestDocument(null);
-    setEngagementKind("");
-    setPlanningTier("");
   }, [proposalId]);
 
   const smartformInput = useMemo(() => formatSmartformInput(proposal.data?.qa_records), [proposal.data?.qa_records]);
@@ -2620,10 +2626,11 @@ function round2(value: number): number {
 // table reads the same as the client document.
 function planningItemCaption(item: PlanningLineItem, scope: PlanningScopeInputs): string {
   const qty = item.quantity;
-  if (item.key === "ux_views" || item.key === "prototype") return `${item.label} (${qty} views)`;
-  if (item.key === "backend_spec" && qty) return `${item.label} (${qty} integrations)`;
-  if (item.key === "research") return `${item.label} (${qty} items)`;
-  if (item.key === "inventory" || item.key === "audit_findings") return `${item.label} (${qty} repos/locations)`;
+  const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+  if (item.key === "ux_views" || item.key === "prototype") return `${item.label} (${plural(qty, "view", "views")})`;
+  if (item.key === "backend_spec" && qty) return `${item.label} (${plural(qty, "integration", "integrations")})`;
+  if (item.key === "research") return `${item.label} (${plural(qty, "item", "items")})`;
+  if (item.key === "inventory" || item.key === "audit_findings") return `${item.label} (${plural(qty, "repo/location", "repos/locations")})`;
   if (item.key === "inventory_loc") return `${item.label} (~${round2(qty * 100)}k lines)`;
   if (item.key === "frd") return `${item.label} (${scope.functional_areas} functional area${scope.functional_areas === 1 ? "" : "s"})`;
   return item.label;
@@ -2666,7 +2673,7 @@ function PlanningTableView({ table }: { table: PlanningPricingTable }) {
           })}
           <Tr>
             <Td fontWeight="600">Review and iteration</Td>
-            <Td>{table.review_scope}</Td>
+            <Td>{table.review_scope || table.rounding_note}</Td>
             <Td isNumeric>{reviewHours}</Td>
           </Tr>
         </Tbody>

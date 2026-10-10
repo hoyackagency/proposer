@@ -490,3 +490,17 @@ def test_planning_run_without_any_rate_fails_instead_of_guessing(session, fake_l
     ok = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", billing_rate_override=150))
     assert ok.status == "completed"
     assert json.loads(ok.output_json)["planning_table"]["billing_rate"] == 150
+
+
+def test_narrative_regeneration_keeps_the_previous_pricing_row_and_rejects_a_bad_stored_scope(session, fake_llm) -> None:
+    proposal = seed(session)
+    first = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="issues_you_face"))
+    assert json.loads(regenerated.input_json)["pricing_model_id"] == json.loads(first.input_json)["pricing_model_id"]
+    broken = json.loads(regenerated.output_json)
+    broken["planning_scope"]["functional_areas"] = 0
+    session.add(AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", input_json=regenerated.input_json, output_json=json.dumps(broken), model_used="fake", status="edited"))
+    session.commit()
+    with pytest.raises(ValueError, match="stored planning scope is invalid"):
+        pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="issues_you_face"))

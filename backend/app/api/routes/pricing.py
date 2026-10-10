@@ -7,7 +7,7 @@ from app.api.deps import SessionDep
 from app.models import PricingModel, Proposal
 from app.schemas.planning import PlanningProposalPricingRequest
 from app.schemas.pricing import LaborValuePricingRequest, PricingRead, TAndMPricingRequest
-from app.services.pricing.planning import PlanningPricingError
+from app.services.pricing.planning import PlanningPricingError, PlanningSettingsError
 from app.services.pricing_service import create_labor_value_pricing, create_planning_pricing, create_t_and_m_pricing
 
 router = APIRouter(prefix="/proposals/{proposal_id}/pricing", tags=["pricing"])
@@ -34,6 +34,8 @@ def planning(proposal_id: UUID, payload: PlanningProposalPricingRequest, session
         raise HTTPException(status_code=404, detail="Proposal not found")
     try:
         return create_planning_pricing(session, proposal, payload)
+    except PlanningSettingsError as exc:
+        raise HTTPException(status_code=500, detail=f"planning settings are invalid: {exc}") from exc
     except PlanningPricingError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
