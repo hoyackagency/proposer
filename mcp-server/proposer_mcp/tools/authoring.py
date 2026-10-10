@@ -21,6 +21,9 @@ def _writer_options(
     llm_model: str | None,
     reasoning_effort: str | None,
     thinking_mode: str | None,
+    engagement_kind: str | None,
+    planning_tier: str | None,
+    planning_scope_override: dict | None,
 ) -> dict[str, Any]:
     return compact(
         target_budget=target_budget,
@@ -34,6 +37,9 @@ def _writer_options(
         llm_model=llm_model,
         reasoning_effort=reasoning_effort,
         thinking_mode=thinking_mode,
+        engagement_kind=engagement_kind,
+        planning_tier=planning_tier,
+        planning_scope_override=planning_scope_override,
     )
 
 
@@ -63,6 +69,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         llm_model: str | None = None,
         reasoning_effort: str | None = None,
         thinking_mode: str | None = None,
+        engagement_kind: str | None = None,
+        planning_tier: str | None = None,
+        planning_scope_override: dict | None = None,
     ) -> dict:
         """Generate a proposal draft directly from pasted notes (the fast path).
 
@@ -70,6 +79,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         writer along with the attached campaign(s). target_budget caps pricing; adversarial_constraints
         are objections/budget signals applied as controlling facts. Set force_llm=true to require the
         LLM path (otherwise a deterministic fallback may be used). Returns the agent run with the draft.
+        engagement_kind=greenfield|brownfield|audit prices a fixed-price planning engagement from the planning
+        catalog (pricing_method is forced to fixed_price; the draft contains no implementation price).
+        planning_tier forces poc|sprint|program; planning_scope_override hands the counts in directly
+        (see quote_planning_scope).
         """
         body = {
             "input_text": input_text,
@@ -85,6 +98,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
                 llm_model=llm_model,
                 reasoning_effort=reasoning_effort,
                 thinking_mode=thinking_mode,
+                engagement_kind=engagement_kind,
+                planning_tier=planning_tier,
+                planning_scope_override=planning_scope_override,
             ),
         }
         return client.post(f"/proposals/{proposal_id}/agents/write-from-input", json=body)
@@ -103,6 +119,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         llm_model: str | None = None,
         reasoning_effort: str | None = None,
         thinking_mode: str | None = None,
+        engagement_kind: str | None = None,
+        planning_tier: str | None = None,
+        planning_scope_override: dict | None = None,
     ) -> dict:
         """Generate a proposal draft from the proposal's stored Q&A (the guided path).
 
@@ -121,6 +140,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
             llm_model=llm_model,
             reasoning_effort=reasoning_effort,
             thinking_mode=thinking_mode,
+            engagement_kind=engagement_kind,
+            planning_tier=planning_tier,
+            planning_scope_override=planning_scope_override,
         )
         return client.post(f"/proposals/{proposal_id}/agents/write-proposal", json=body)
 

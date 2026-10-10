@@ -1,0 +1,55 @@
+"""Planning tools are thin proxies: assert the HTTP calls they make."""
+
+import asyncio
+
+from proposer_mcp.client import ProposerClient
+from proposer_mcp.server import build_server
+
+
+class FakeClient(ProposerClient):
+    def __init__(self) -> None:  # no httpx client, no network
+        self.calls: list[tuple[str, str, dict | None, object]] = []
+
+    def request(self, method, path, *, params=None, json=None):
+        self.calls.append((method, path, params, json))
+        return {"ok": True}
+
+
+SCOPE = {"engagement_kind": "greenfield", "functional_areas": 8, "ux_views": 12, "prototype": True}
+
+
+def call(mcp, name, args):
+    return asyncio.run(mcp.call_tool(name, args))
+
+
+def tool_names(mcp) -> set[str]:
+    return {tool.name for tool in asyncio.run(mcp.list_tools())}
+
+
+def test_planning_tools_are_registered() -> None:
+    mcp = build_server(FakeClient())
+    assert {"get_planning_catalog", "quote_planning_scope", "write_proposal_from_input"} <= tool_names(mcp)
+
+
+def test_catalog_and_quote_proxy_the_stateless_endpoints() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "get_planning_catalog", {})
+    call(mcp, "quote_planning_scope", {"scope": SCOPE, "billing_rate": 150})
+    assert fake.calls[0][:2] == ("GET", "/pricing/planning/catalog")
+    assert fake.calls[1] == ("POST", "/pricing/planning/quote", None, {"scope": SCOPE, "billing_rate": 150})
+
+
+def test_write_from_input_passes_planning_fields_through() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "write_proposal_from_input", {
+        "proposal_id": "p1", "input_text": "notes", "engagement_kind": "audit", "planning_tier": "sprint",
+        "planning_scope_override": SCOPE, "billing_rate_override": 150, "force_llm": True,
+    })
+    method, path, _, body = fake.calls[0]
+    assert (method, path) == ("POST", "/proposals/p1/agents/write-from-input")
+    assert body["engagement_kind"] == "audit" and body["planning_tier"] == "sprint"
+    assert body["planning_scope_override"] == SCOPE and body["billing_rate_override"] == 150
+    call(mcp, "write_proposal_from_input", {"proposal_id": "p2", "input_text": "notes"})
+    assert "engagement_kind" not in fake.calls[1][3]
