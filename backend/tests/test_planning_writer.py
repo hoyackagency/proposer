@@ -392,3 +392,38 @@ def test_render_and_price_check_helpers_directly() -> None:
     assert unexpected_amounts(dirty, allowed_amounts(table), pricing_allowed_amounts(table)) == ["scope_limitations: $5,000", "executive_summary: $9,999"]
     rate_leak = narrative(pricing=text, overview_objectives="At $150 an hour this fits.")
     assert unexpected_amounts(rate_leak, allowed_amounts(table), pricing_allowed_amounts(table)) == ["overview_objectives: $150"]
+
+
+def test_extra_dollar_figure_in_a_regenerated_section_marks_the_run_needs_review(session, fake_llm) -> None:
+    proposal = seed(session)
+    assert pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield")).status == "completed"
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(overview_objectives="Implementation will run about $48,000 after planning."))
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
+    assert regenerated.status == "needs_review"
+    assert regenerated.error_message == f"{UNEXPECTED_PRICE_REASON}: overview_objectives: $48,000"
+    stored = json.loads(regenerated.output_json)
+    assert stored["overview_objectives"] == "Implementation will run about $48,000 after planning."
+    assert stored["planning_table"]["fixed_fee"] == 15000
+    carried = json.loads(regenerated.input_json)
+    assert carried["review_reasons"] == ["overview_objectives: $48,000"]
+    assert carried["engagement_kind"] == "greenfield"
+    # The merged run is what the UI and the document read, so the flag has to sit on it.
+    assert pws._latest_writer_run(session, proposal.id).id == regenerated.id
+    assert pws.latest_proposal_draft(session, proposal.id).overview_objectives == stored["overview_objectives"]
+
+
+def test_regeneration_flagged_only_on_an_unmerged_field_saves_a_clean_run(session, fake_llm) -> None:
+    proposal = seed(session)
+    pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(overview_objectives="Regenerated overview.", solutions_that_define_success="Implementation will be about $4,200."))
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
+    assert regenerated.status == "section-regenerated" and regenerated.error_message is None
+    stored = json.loads(regenerated.output_json)
+    assert stored["overview_objectives"] == "Regenerated overview."
+    assert stored["solutions_that_define_success"] == narrative().solutions_that_define_success
+    assert json.loads(regenerated.input_json)["review_reasons"] == []
+    # The fresh run was flagged on the field that was not merged; only the saved draft decides the status.
+    source = session.get(AgentRun, UUID(json.loads(regenerated.input_json)["source_regeneration_run_id"]))
+    assert source.status == "needs_review"

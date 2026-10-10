@@ -15,6 +15,7 @@ from sqlmodel import Session, select
 
 from app.core.config import configure_llm_provider_env, get_llm_api_key, get_openai_api_key, get_settings
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
+from app.schemas.planning import PlanningPricingTable
 from app.schemas.proposal_writer import (
     PLANNING_ENGAGEMENT_KINDS,
     PlanningDraft,
@@ -522,6 +523,25 @@ def regenerate_proposal_section(
             if key in regenerated_raw:
                 extra_fields[key] = regenerated_raw[key]
     merged = ProposalDraft.model_validate(data)
+    status, error_message = "section-regenerated", None
+    review_fields: dict = {}
+    if planning and extra_fields.get("planning_table"):
+        # The fresh run's guard judged the fresh draft, not this merge: a stray figure in
+        # the merged section would otherwise be saved as a clean section-regenerated run,
+        # and a flag on a field that was not merged would wrongly carry over. Check the
+        # draft that is actually saved (spec 3.7.5: a human looks).
+        from app.services import planning_writer_service
+
+        table = PlanningPricingTable.model_validate(extra_fields["planning_table"])
+        review_reasons = planning_writer_service.unexpected_amounts(
+            merged,
+            planning_writer_service.allowed_amounts(table),
+            planning_writer_service.pricing_allowed_amounts(table),
+        )
+        review_fields = {"review_reasons": review_reasons}
+        if review_reasons:
+            status = "needs_review"
+            error_message = f"{planning_writer_service.UNEXPECTED_PRICE_REASON}: " + "; ".join(review_reasons)
     return _save_draft_run(
         session,
         proposal_id,
@@ -532,10 +552,12 @@ def regenerate_proposal_section(
             "section_key": section_key,
             "instruction": request.instruction,
             **_inherited_request_fields(latest_run),
+            **review_fields,
         },
-        status="section-regenerated",
+        status=status,
         model_used=regenerated_run.model_used,
         extra_fields=extra_fields or None,
+        error_message=error_message,
     )
 
 
@@ -555,6 +577,7 @@ def _save_draft_run(
     status: str,
     model_used: str,
     extra_fields: dict | None = None,
+    error_message: str | None = None,
 ) -> AgentRun:
     output_json = draft.model_dump_json() if not extra_fields else json.dumps({**extra_fields, **draft.model_dump()})
     run = AgentRun(
@@ -564,6 +587,7 @@ def _save_draft_run(
         output_json=output_json,
         model_used=model_used,
         status=status,
+        error_message=error_message,
     )
     session.add(run)
     session.commit()
