@@ -34,6 +34,16 @@ class PricingCostModel(BaseModel):
     deferred_items: list[str] = []
     constraint_rationale: str = ""
 
+    @field_validator("constraint_rationale", mode="before")
+    @classmethod
+    def join_rationale_lists(cls, value: object) -> object:
+        # Models sometimes return the rationale as a list of sentences.
+        if value is None:
+            return ""
+        if isinstance(value, list):
+            return " ".join(str(item).strip() for item in value if str(item).strip())
+        return value
+
 
 class ProposalWriterRequest(BaseModel):
     target_budget: float | None = Field(default=None, description="Client's real budget constraint.")
