@@ -280,3 +280,41 @@ def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:
     llm = _real_llm(hermes(llm_model="ceo"))
     with pytest.raises(Exception, match="(?i)time"):
         llm.call("ping")
+
+
+# --- GET /api/v1/llm/hermes/health ------------------------------------------------
+
+
+def test_health_route_reports_reachability_without_the_key(hermes_env) -> None:
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+
+    seen = []
+
+    def fake_probe(url, api_key, timeout=10.0):
+        seen.append((url, api_key))
+        if url.endswith("/health"):
+            return 200, {"status": "ok"}, None
+        return 200, {"data": [{"id": "hermes-agent"}]}, None
+
+    hermes_env.setattr(llm_routes, "_probe", fake_probe)
+    body = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
+    assert body["ok"] is True and body["models"] == ["hermes-agent"]
+    assert body["profile_url"] == "http://gateway.test:8643/p/ceo/v1"
+    assert seen == [("http://gateway.test:8643/health", None), ("http://gateway.test:8643/p/ceo/v1/models", FAKE_KEY)]
+    assert FAKE_KEY not in json.dumps(body)
+
+
+def test_health_route_explains_an_unserved_profile(hermes_env) -> None:
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+
+    hermes_env.setattr(llm_routes, "_probe", lambda url, key, timeout=10.0: (200, None, None) if url.endswith("/health") else (404, None, None))
+    body = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
+    assert body["ok"] is False and body["models_status"] == 404
+    assert any("does not serve this profile" in e for e in body["errors"])
+    assert TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "../x"}).status_code == 422
