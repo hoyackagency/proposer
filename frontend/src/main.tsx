@@ -32,6 +32,7 @@ import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, GeneratedDocument, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
+import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
 
 const queryClient = new QueryClient();
 
@@ -1458,11 +1459,13 @@ function CreateProposal({ onCreated }: { onCreated: (id: string) => void }) {
   const [campaignIds, setCampaignIds] = useState<string[]>([]);
   const [pricingMethod, setPricingMethod] = useState("auto");
   const [billingRateOverride, setBillingRateOverride] = useState("");
+  const [proposalTemplate, setProposalTemplate] = useState<"default" | "gov">("default");
   const [title, setTitle] = useState("");
   const mutation = useMutation({
     mutationFn: () =>
       api.createProposal({
         client_id: clientId,
+        proposal_template: proposalTemplate,
         title,
         campaign_ids_json: JSON.stringify(campaignIds),
         pricing_method: pricingMethod,
@@ -1480,6 +1483,7 @@ function CreateProposal({ onCreated }: { onCreated: (id: string) => void }) {
   return (
     <Panel title="New Proposal">
       <Stack spacing={3}>
+        <FormControl id="new-proposal-template"><FormLabel>Proposal template</FormLabel><select id="new-proposal-template" className="select" value={proposalTemplate} onChange={e => setProposalTemplate(e.target.value as "default" | "gov")}><option value="default">Default</option><option value="gov">Gov</option></select></FormControl>
         <select className="select" value={clientId} onChange={(event) => setClientId(event.target.value)}>
           <option value="">Select client</option>
           {(clients.data ?? []).map((client) => (
@@ -2348,14 +2352,17 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               </a>
             </Box>
           )}
-          {visibleRun?.status === "needs_review" && (
+          {visibleRun?.status === "needs_review" && outputDraft?.template_key !== "gov" && (
             <Box borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3}>
               <HStack spacing={3} mb={1}><Badge colorScheme="orange">Needs review</Badge><Text fontWeight="600">A figure outside the planning fee appeared in the draft.</Text></HStack>
               <Text fontSize="sm">{visibleRun.error_message}</Text>
             </Box>
           )}
           {planningTable && <PlanningTableView table={planningTable} />}
-          {outputDraft && (
+          {outputDraft?.template_key === "gov" && (
+            <GovEditor draft={outputDraft as unknown as GovDraft} proposalId={proposalId} onSaved={run => { setLatestRun(run); setLatestDocument(null); refresh(); }} />
+          )}
+          {outputDraft && outputDraft.template_key !== "gov" && (
             <ProposalEditor
               draft={outputDraft}
               proposalId={proposalId}
@@ -2378,6 +2385,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           )}
         </Stack>
       </Panel>
+      <DraftHistory proposalId={proposalId} currentRunId={visibleRun?.id} />
       <Panel title="MVP Actions">
         <HStack flexWrap="wrap">
           <Button onClick={() => action(() => api.crossExamine(proposalId), "Cross-examination complete")}>Cross-Examine</Button>
@@ -2389,6 +2397,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       </Panel>
       <Panel title="Proposal Settings">
         <Stack spacing={4}>
+          {proposal.data && <GovSettings proposal={proposal.data} savedTemplate={outputDraft ? String(outputDraft.template_key ?? "default") : undefined} />}
           <CollapsibleSection
             title="Status"
             isOpen={openGeneratorPanels.settingsStatus ?? false}

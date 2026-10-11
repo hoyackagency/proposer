@@ -182,11 +182,20 @@ def register(mcp: Any, client: ProposerClient) -> None:
         return client.patch(f"/proposals/{proposal_id}/agents/draft", json=body)
 
     @mcp.tool()
+    def update_gov_draft(proposal_id: str, sections: list[dict] | None = None, review_items: list[dict] | None = None) -> dict:
+        """Edit a saved Gov draft, preserving history. Send the full sections array from get_latest_draft.
+
+        Pricing is computed and cannot be manually changed. Resolved review items need a resolution note.
+        """
+        return client.patch(f"/proposals/{proposal_id}/agents/draft", json=compact(template_key="gov", sections=sections, review_items=review_items))
+
+    @mcp.tool()
     def regenerate_section(proposal_id: str, section_key: str, instruction: str | None = None) -> dict:
         """Regenerate one draft section with the writer.
 
         section_key is one of: overview_objectives, issues_you_face,
-        solutions_that_define_success, pricing, executive_summary. instruction optionally guides it.
+        solutions_that_define_success, pricing, executive_summary. For Gov use the saved section id
+        (e.g. technical_approach or price_cost). instruction optionally guides it.
         """
         body = compact(section_key=section_key, instruction=instruction)
         return client.post(f"/proposals/{proposal_id}/agents/draft/regenerate-section", json=body)

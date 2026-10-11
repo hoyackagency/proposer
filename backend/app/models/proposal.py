@@ -14,6 +14,15 @@ class Proposal(SQLModel, table=True):
     prepared_by: str = "Brandon Cross"
     input_mode: str = "interactive"
     notes: str | None = None
+    proposal_template: str = "default"
+    bid_context_json: str = "{}"
+    gov_attach_msa: bool = False
+
+    @property
+    def bid_context(self) -> dict:
+        import json
+        return json.loads(self.bid_context_json or "{}")
+
     msa_template: str = "MSA-2024.md"
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"

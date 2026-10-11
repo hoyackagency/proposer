@@ -76,7 +76,24 @@ def _toc_items(proposal: Proposal | None) -> list[str]:
     return items
 
 
+def _gov_export_context(session: Session, proposal_id: UUID):
+    from app.schemas.gov import GovProposalDraft
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
+    draft = latest_proposal_draft(session, proposal_id)
+    if isinstance(draft, GovProposalDraft):
+        return proposal, draft
+    if draft is None and proposal.proposal_template == "gov":
+        raise ValueError("Generate a valid Gov draft before preview or export")
+    return None
+
+
 def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
+    gov = _gov_export_context(session, proposal_id)
+    if gov:
+        from app.services.gov_document_service import export
+        return export(session, *gov, "docx")
     settings = get_settings()
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -180,6 +197,11 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
 
 
 def render_preview_html(session: Session, proposal_id: UUID) -> str:
+    gov = _gov_export_context(session, proposal_id)
+    if gov:
+        from app.services.gov_document_service import preview
+        proposal, draft = gov
+        return preview(draft, proposal, session.get(Client, proposal.client_id))
     settings = get_settings()
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -195,6 +217,10 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
 
 
 def generate_markdown(session: Session, proposal_id: UUID) -> GeneratedDocument:
+    gov = _gov_export_context(session, proposal_id)
+    if gov:
+        from app.services.gov_document_service import export
+        return export(session, *gov, "md")
     settings = get_settings()
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -224,6 +250,10 @@ def generate_markdown(session: Session, proposal_id: UUID) -> GeneratedDocument:
 
 
 def generate_pdf(session: Session, proposal_id: UUID) -> GeneratedDocument:
+    gov = _gov_export_context(session, proposal_id)
+    if gov:
+        from app.services.gov_document_service import export
+        return export(session, *gov, "pdf")
     settings = get_settings()
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:

@@ -1,0 +1,346 @@
+"""Gov acceptance coverage using Acme's explicitly fictional RFP."""
+import json
+from pathlib import Path
+
+import pytest
+from docx import Document
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlmodel import Session, SQLModel, create_engine, select
+from sqlalchemy.pool import StaticPool
+
+from app.models import AgentRun, Client, Proposal, PricingModel, QARecord, Campaign
+from app.schemas.gov import BidContext, GovDraftUpdate, GovNarrative, GovSection, GovTable
+from app.schemas.proposal_writer import ProposalWriterRequest, ProposalSectionRegenerateRequest, PricingCostModel
+from app.services import gov_writer_service as gov, proposal_writer_service as pws, document_service as docs
+from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID, parse_draft
+
+RFP = Path(__file__).parent / "fixtures" / "acme-rfp.md"
+
+
+def acme_context():
+    return BidContext.model_validate({
+        "buyer_type": "private", "buyer_name": "Acme Manufacturing (synthetic)", "reference": "ACME-2026-017",
+        "due_date": "2026-11-20 17:00 America/Chicago", "period_of_performance": "Eight weeks after kickoff",
+        "instructions": RFP.read_text(), "evaluation_factors": "Technical fit, delivery risk, relevant experience, total price; no numeric weights supplied",
+        "required_volumes": "Separate technical and pricing volumes", "formatting": "Technical volume: 10 pages, 11-point Arial",
+        "required_forms": "Signed supplier declaration", "offeror": "Example Delivery LLC (fictional)",
+        "capabilities": "Fictional example company with document-review delivery experience.",
+        "staffing": "Proposed delivery lead and automation engineer; names uncommitted",
+        "assumptions": "Acme provides mailbox access, test data and acceptance decisions.",
+        "requirements": [{"id": f"ACME-R{i}", "text": text, "source": f"RFP 3.{i}"} for i, text in enumerate([
+            "Read PDF attachments from one Microsoft 365 shared mailbox", "Extract PO fields into review spreadsheet with buyer target 95% accuracy on 25 supplied documents",
+            "Require human approval; no production ERP posting", "Export receipt, change and approval audit trail", "Deliver handover guide and one training session"], 1)],
+        "past_performance": [{"project": "Example Parts Co pilot (fictional)", "performer_role": "Example Delivery LLC, prime contractor (fictional)", "dates": "2025", "scope": "Inbox intake and human approval queue", "result": "Pilot accepted; no measured benefit supplied", "relevance": "Similar document review workflow", "reference": ""}],
+    })
+
+
+def acme_narrative(*args, **kwargs):
+    sections = []
+    for definition in GOV_SECTIONS:
+        content = {
+            "executive_summary": "Acme seeks a controlled purchase-order intake pilot. We propose a mailbox intake queue, review spreadsheet, human approval and auditable handover.",
+            "requirements_understanding": "The pilot supports two coordinators and excludes production ERP posting. The 95% accuracy threshold on the agreed 25-document set is a buyer acceptance target.",
+            "technical_approach": "Proposed approach: read the authorized shared mailbox, extract PO fields into a review queue, require human approval, and export the audit trail. Verify each requirement against Acme's supplied samples.",
+            "management_staffing": "Proposed delivery lead and automation engineer. Weekly progress review, with access blockers escalated to the operations lead. [Input needed: committed personnel]",
+            "schedule_deliverables": "Proposed delivery in eight weeks after access is available. Operations lead reviews and accepts the pilot and handover.",
+            "quality_risk": "Validate representative documents before expansion. Keep human approval and review exceptions before marking items ready.",
+            "assumptions_exceptions": "Acme supplies mailbox access, representative test data and acceptance decisions. Production ERP posting is excluded.",
+        }.get(definition.id, "")
+        table = GovTable(columns=list(definition.columns)) if definition.columns else None
+        if definition.id == "requirements_matrix":
+            table.rows = [dict(zip(definition.columns, [r.id, r.source, r.text, r.evaluation_factor, "technical_approach", f"Demonstration and acceptance record for {r.id}", "addressed"])) for r in acme_context().requirements]
+        elif definition.id == "schedule_deliverables":
+            table.rows = [dict(zip(definition.columns, ["D1", "Intake and review pilot", "ACME-R1, ACME-R2, ACME-R3, ACME-R4", "Week 6, proposed", "Automation engineer", "Buyer-supplied 25-document test; 95% field accuracy target", "Acme operations lead"])), dict(zip(definition.columns, ["D2", "Handover and training", "ACME-R5", "Week 8, proposed", "Delivery lead", "Guide delivered and training completed", "Acme operations lead"]))]
+        elif definition.id == "quality_risk":
+            table.rows = [dict(zip(definition.columns, ["Mailbox access delayed", "ACME-R1", "Unassessed", "Confirm access before kickoff", "Delivery lead"]))]
+        sections.append(GovSection(id=definition.id, content=content, table=table, sources=["RFP 3.1–3.5"]))
+    if kwargs.get("section_id"):
+        sections = [s for s in sections if s.id == kwargs["section_id"]]
+    return GovNarrative(sections=sections, assumptions=["Buyer supplies access and test data"])
+
+
+@pytest.fixture
+def session(monkeypatch, tmp_path):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _: {"llm_provider": "openai", "llm_model": "test-model"})
+    monkeypatch.setattr(pws, "_proposal_campaigns", lambda _: [])
+    monkeypatch.setattr(gov, "_generate_narrative", acme_narrative)
+    monkeypatch.setattr(docs.get_settings(), "generated_documents_dir", str(tmp_path / "exports"))
+    with Session(engine) as db:
+        yield db
+
+
+def seed(session, context=True):
+    client = Client(company_name="Acme Manufacturing (synthetic)", contact_name="Alex Example", billing_rate=150)
+    session.add(client); session.commit()
+    proposal = Proposal(client_id=client.id, title="Synthetic Acme RFP Response", proposal_template="gov", msa_template="none", bid_context_json=acme_context().model_dump_json() if context else "{}")
+    session.add(proposal); session.commit()
+    session.add(QARecord(proposal_id=proposal.id, section="discovery", question_key="meeting_notes", question="Synthetic RFP", answer=RFP.read_text()))
+    session.add(PricingModel(proposal_id=proposal.id, model_type="t_and_m", hourly_rate=150, estimated_hours=120, total_project_budget=18000))
+    session.commit()
+    return proposal
+
+
+def generate(session, proposal):
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
+    return run, parse_draft(json.loads(run.output_json))
+
+
+def test_acme_requirements_evidence_and_pricing(session):
+    proposal = seed(session)
+    run, draft = generate(session, proposal)
+    assert draft.template_key == "gov" and draft.template_version == 1
+    assert [s.id for s in draft.sections] == [s.id for s in GOV_SECTIONS]
+    matrix = next(s for s in draft.sections if s.id == "requirements_matrix")
+    assert {r["Requirement ID"] for r in matrix.table.rows} == {f"ACME-R{i}" for i in range(1, 6)}
+    assert all(r["Source"].startswith("RFP 3.") for r in matrix.table.rows)
+    price = next(s for s in draft.sections if s.id == "price_cost")
+    assert "$18,000.00" in price.content and "deposit" not in price.content.lower()
+    assert not draft.attach_msa
+    assert run.status == "needs_review"
+    assert {"check:required_volumes", "check:required_forms", "check:formatting"} <= {r.id for r in draft.review_items}
+    assert "fictional" in next(s for s in draft.sections if s.id == "qualifications_past_performance").table.rows[0]["Project / customer"]
+
+
+def test_generic_private_bid_requires_no_federal_fields(session):
+    proposal = seed(session, context=False)
+    _, draft = generate(session, proposal)
+    text = docs.render_preview_html(session, proposal.id)
+    assert "Input needed: verified capabilities" in text
+    assert all(term not in text for term in ["CAGE:", "UEI:", "Master Services Agreement", "Issues You Face"])
+    assert not next(s for s in draft.sections if s.id == "administrative").applicable
+
+
+def test_edit_regenerate_and_template_switch_preserve_history(session, monkeypatch):
+    proposal = seed(session)
+    original, draft = generate(session, proposal)
+    summary = draft.sections[0]
+    summary.content = "Operator edited executive summary."
+    edited = pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
+    proposal.proposal_template = "default"; session.add(proposal); session.commit()
+    def regen(*args):
+        return GovNarrative(sections=[GovSection(id="technical_approach", content="Revised technical response with human approval and audit evidence.")])
+    monkeypatch.setattr(gov, "_generate_narrative", regen)
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="technical_approach"))
+    result = parse_draft(json.loads(regenerated.output_json))
+    assert result.sections[0].content == summary.content
+    assert result.pricing_snapshot == draft.pricing_snapshot
+    assert session.get(AgentRun, original.id).output_json == original.output_json
+    assert len(session.exec(select(AgentRun)).all()) == 3
+    assert "Technical Approach" in docs.render_preview_html(session, proposal.id)
+
+
+def test_cannot_edit_price_or_clear_objective_gaps(session):
+    proposal = seed(session)
+    _, draft = generate(session, proposal)
+    next(s for s in draft.sections if s.id == "price_cost").content = "$1"
+    with pytest.raises(ValueError, match="Pricing is computed"):
+        pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
+    draft = pws.latest_proposal_draft(session, proposal.id)
+    for item in draft.review_items:
+        item.resolved = True; item.resolution = "Reviewed"
+    run = pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", review_items=draft.review_items))
+    assert any(not r.resolved and r.id == "check:missing:management_staffing" for r in parse_draft(json.loads(run.output_json)).review_items)
+
+
+def test_omission_rechecks_coverage_and_ignores_legacy_hide_scope(session):
+    proposal = seed(session); proposal.hide_scope_limitations = True; session.add(proposal); session.commit()
+    _, draft = generate(session, proposal)
+    technical = next(s for s in draft.sections if s.id == "technical_approach")
+    technical.applicable = False; technical.omission_reason = "Operator omission for test"
+    pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
+    result = pws.latest_proposal_draft(session, proposal.id)
+    assert len([r for r in result.review_items if r.kind == "coverage"]) == 5
+    text = docs.render_preview_html(session, proposal.id)
+    assert "Assumptions, Dependencies, and Exceptions" in text
+    assert "4. Technical Approach" not in text
+
+
+def test_saved_unknown_version_and_failed_run_do_not_export(session, monkeypatch):
+    proposal = seed(session)
+    run, draft = generate(session, proposal)
+    raw = draft.model_dump(); raw["template_version"] = 999
+    run.output_json = json.dumps(raw); session.add(run); session.commit()
+    with pytest.raises(ValueError, match="Unsupported"):
+        docs.generate_markdown(session, proposal.id)
+    monkeypatch.setattr(gov, "_generate_narrative", lambda *a: (_ for _ in ()).throw(RuntimeError("writer unavailable")))
+    with pytest.raises(RuntimeError, match="unavailable"):
+        generate(session, proposal)
+    with pytest.raises(ValueError, match="No completed"):
+        docs.generate_docx(session, proposal.id)
+
+
+def test_no_draft_no_gov_placeholder_export(session):
+    proposal = seed(session)
+    for fn in (docs.generate_markdown, docs.generate_docx, docs.generate_pdf, docs.render_preview_html):
+        with pytest.raises(ValueError, match="valid Gov draft"):
+            fn(session, proposal.id)
+
+
+def test_markdown_docx_and_html_share_sections_prices_and_no_internal_notes(session):
+    proposal = seed(session)
+    _, draft = generate(session, proposal)
+    md = docs.generate_markdown(session, proposal.id)
+    word = docs.generate_docx(session, proposal.id)
+    html = docs.render_preview_html(session, proposal.id)
+    markdown = Path(md.storage_key).read_text()
+    doc = Document(word.storage_key)
+    text = "\n".join(p.text for p in doc.paragraphs)
+    for section in draft.sections:
+        if section.applicable:
+            assert section.title in markdown and section.title in html and section.title in text
+    for output in [markdown, html, text]:
+        assert "$18,000.00" in output and "DRAFT" in output
+        assert "check:required_volumes" not in output and "Issues You Face" not in output
+    assert doc.tables and doc.tables[0].rows[0]._tr.xpath("./w:trPr/w:tblHeader")
+    second = docs.generate_markdown(session, proposal.id)
+    assert second.storage_key != md.storage_key and Path(md.storage_key).exists()
+
+
+def test_pdf_toc_tracks_headings_not_matrix_cross_references(session):
+    import shutil
+    from pypdf import PdfReader
+    from app.services.gov_document_service import _pdf_toc_pages, _export_parts
+    if not any(shutil.which(cmd) for cmd in ["chromium", "google-chrome", "chromium-browser"]):
+        pytest.skip("PDF export requires Chromium")
+    proposal = seed(session)
+    _, draft = generate(session, proposal)
+    # Force the approach onto a later page than its repeated matrix references.
+    matrix = next(s for s in draft.sections if s.id == "requirements_matrix")
+    matrix.content = "\n\n".join(["Requirement response locations are cross-references, not section headings. " * 5] * 15)
+    pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
+    pdf = docs.generate_pdf(session, proposal.id)
+    reader = PdfReader(pdf.storage_key)
+    pages = _pdf_toc_pages(Path(pdf.storage_key), _export_parts(draft))
+    assert pages["technical_approach"] > pages["requirements_matrix"]
+    assert list(pages.values()) == sorted(pages.values())
+    assert len(pages) == len([s for s in draft.sections if s.applicable])
+    assert "DRAFT" in reader.pages[0].extract_text()
+
+
+def test_api_settings_and_draft_contract(session):
+    from app.main import app
+    from app.api.deps import get_session
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        proposal = seed(session)
+        client = TestClient(app)
+        path = f"/api/v1/proposals/{proposal.id}"
+        assert client.patch(path, json={"proposal_template": "invalid"}).status_code == 422
+        assert client.patch(path, json={"proposal_template": None}).status_code == 422
+        response = client.patch(path, json={"bid_context": acme_context().model_dump()})
+        assert response.status_code == 200 and response.json()["bid_context"]["reference"] == "ACME-2026-017"
+        assert client.get(path).json()["proposal_template"] == "gov"
+        generate(session, proposal)
+        response = client.patch(path + "/agents/draft", json={"template_key": "gov", "review_items": []})
+        assert response.status_code == 200
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_registry_and_input_validation():
+    with pytest.raises(ValidationError):
+        BidContext(requirements=[{"id": "R1", "text": "a"}, {"id": "R1", "text": "b"}])
+    with pytest.raises(ValidationError):
+        GovSection(id="technical_approach", applicable=False)
+    with pytest.raises(ValueError):
+        gov.normalize_sections([GovSection(id="invented")])
+
+
+def test_visible_heading_references_are_canonicalized_and_rendered_readably(session):
+    proposal = seed(session)
+    _, draft = generate(session, proposal)
+    matrix = next(s for s in draft.sections if s.id == "requirements_matrix")
+    matrix.table.rows[0]["Response section"] = "Technical Approach; Schedule, Deliverables, and Acceptance"
+    updated = gov.refresh_review(draft, proposal)
+    assert matrix.table.rows[0]["Response section"] == "technical_approach; schedule_deliverables"
+    assert matrix.table.rows[0]["Coverage"] == "addressed"
+    from app.services.gov_document_service import markdown
+    text = markdown(updated, proposal, session.get(Client, proposal.client_id))
+    assert "4. Technical Approach; 6. Schedule, Deliverables, and Acceptance" in text
+
+
+def test_generation_and_regeneration_keep_unrelated_model_review_items(session, monkeypatch):
+    from app.schemas.gov import ReviewItem
+    proposal = seed(session)
+    def first(*args):
+        result = acme_narrative()
+        result.review_items = [ReviewItem(id="r1", kind="evidence", section_id="management_staffing", explanation="Confirm staff")]
+        return result
+    monkeypatch.setattr(gov, "_generate_narrative", first)
+    generate(session, proposal)
+    def second(*args):
+        return GovNarrative(sections=[GovSection(id="executive_summary", content="Revised summary")], review_items=[ReviewItem(id="r1", kind="evidence", section_id="executive_summary", explanation="Confirm summary")])
+    monkeypatch.setattr(gov, "_generate_narrative", second)
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"))
+    messages = {r.explanation for r in parse_draft(json.loads(run.output_json)).review_items}
+    assert {"Confirm staff", "Confirm summary"} <= messages
+
+
+def test_masking_and_unsafe_source_text_are_not_rendered_as_html(session):
+    proposal = seed(session)
+    proposal.upwork_safe = True; session.add(proposal); session.commit()
+    _, draft = generate(session, proposal)
+    draft.sections[0].content = '<script>alert("x")</script> Contact bidder@example.com'
+    pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
+    rendered = docs.render_preview_html(session, proposal.id)
+    assert "<script>" not in rendered and "&lt;script&gt;" in rendered
+    assert "bidder@example.com" not in rendered
+    assert any(r.id == "check:contact_masking" for r in draft.review_items)
+
+
+def test_supplied_clin_labels_preserve_amounts(session):
+    proposal = seed(session)
+    context = acme_context().model_dump()
+    context["price_items"] = [{"item_id": "CLIN 0001", "description": "Acme pilot", "period": "Base period"}]
+    proposal.bid_context_json = json.dumps(context); session.add(proposal); session.commit()
+    _, draft = generate(session, proposal)
+    row = next(s for s in draft.sections if s.id == "price_cost").table.rows[0]
+    assert row["Item"] == "CLIN 0001" and row["Amount"] == "$18,000.00" and row["Quantity / unit"] == "120 hours"
+
+
+def test_existing_sqlite_migration_is_idempotent(monkeypatch):
+    from app.core import db
+    from sqlalchemy import text, inspect
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE proposal (id VARCHAR PRIMARY KEY, title VARCHAR)"))
+        connection.execute(text("INSERT INTO proposal VALUES ('1', 'Legacy')"))
+    monkeypatch.setattr(db, "engine", engine)
+    db._ensure_proposal_columns(); db._ensure_proposal_columns()
+    with engine.begin() as connection:
+        row = connection.execute(text("SELECT proposal_template, bid_context_json, gov_attach_msa FROM proposal")).one()
+    assert tuple(row) == ("default", "{}", 0)
+
+
+def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
+    from app.schemas.planning import PlanningScopeInputs
+    from app.services.pricing.planning import price_planning_scope
+    proposal = seed(session)
+    client = session.get(Client, proposal.client_id)
+    scope = PlanningScopeInputs(engagement_kind="greenfield", functional_areas=2, has_ux=False, rationale="Synthetic scope")
+    request = ProposalWriterRequest(engagement_kind="greenfield", planning_scope_override=scope)
+    price, snapshot, _, variant = gov._price(session, proposal, client, [], [], None, request, {})
+    expected = price_planning_scope(scope, 150)
+    assert snapshot["planning_table"]["fixed_fee"] == expected.fixed_fee and variant == "planning_fixed"
+    assert "deposit" not in price.content.lower()
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request: model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]}))
+    campaign = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
+    price, snapshot, _, variant = gov._price(session, proposal, client, [], [campaign], None, ProposalWriterRequest(), {})
+    expected_total = snapshot["subscription_pricing"]["contract_total"]
+    assert f"${expected_total:,.2f}" in price.content and variant == "thunderstaff_subscription"
+    assert "hour" not in json.dumps(price.model_dump()).lower()
+
+
+def test_msa_requires_opt_in_and_is_snapshotted(session, monkeypatch, tmp_path):
+    from app.services import msa_template_service
+    msa = tmp_path / "msa.md"; msa.write_text("# Contract terms\n\nOriginal unchanged terms.")
+    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _: msa)
+    proposal = seed(session); proposal.gov_attach_msa = True; proposal.msa_template = "msa.md"
+    session.add(proposal); session.commit()
+    _, draft = generate(session, proposal)
+    msa.write_text("Changed later")
+    assert draft.msa_text == "# Contract terms\n\nOriginal unchanged terms."
+    assert "Original unchanged terms" in docs.render_preview_html(session, proposal.id)

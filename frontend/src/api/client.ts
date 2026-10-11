@@ -1,3 +1,4 @@
+import type { BidContext, GovUpdate } from "../GovProposal";
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api/v1";
 const REQUEST_TIMEOUT_MS = 600_000;
 
@@ -77,6 +78,9 @@ export type Proposal = {
   prepared_by: string;
   input_mode: string;
   notes?: string;
+  proposal_template: "default" | "gov";
+  bid_context: BidContext;
+  gov_attach_msa: boolean;
   msa_template: string;
   campaign_ids_json: string;
   pricing_method: string;
@@ -286,10 +290,10 @@ export const api = {
     return uploadRequest<{ filename: string; text: string }>("/imports/extract-text", body);
   },
   proposals: () => request<Proposal[]>("/proposals"),
-  createProposal: (body: { client_id: string; title: string; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
+  createProposal: (body: { client_id: string; title: string; proposal_template?: "default" | "gov"; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),
   proposal: (id: string) => request<ProposalDetail>(`/proposals/${id}`),
-  updateProposal: (id: string, body: Partial<Pick<Proposal, "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "hide_scope_limitations">>) =>
+  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "hide_scope_limitations">>) =>
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteProposal: (id: string) => request<Record<string, unknown>>(`/proposals/${id}`, { method: "DELETE" }),
   msaTemplates: () => request<MSATemplate[]>("/msa-templates"),
@@ -341,7 +345,8 @@ export const api = {
       body: JSON.stringify(body),
     }),
   latestProposalWriterRun: (id: string) => request<AgentRun>(`/proposals/${id}/agents/runs/latest/proposal-writer`),
-  updateProposalDraft: (id: string, body: ProposalDraftUpdate) =>
+  proposalRuns: (id: string) => request<AgentRun[]>(`/proposals/${id}/agents/runs`),
+  updateProposalDraft: (id: string, body: ProposalDraftUpdate | GovUpdate) =>
     request<AgentRun>(`/proposals/${id}/agents/draft`, { method: "PATCH", body: JSON.stringify(body) }),
   regenerateProposalSection: (id: string, body: { section_key: string; instruction?: string }) =>
     request<AgentRun>(`/proposals/${id}/agents/draft/regenerate-section`, { method: "POST", body: JSON.stringify(body) }),

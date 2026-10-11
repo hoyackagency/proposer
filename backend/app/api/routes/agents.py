@@ -8,6 +8,7 @@ from sqlmodel import select
 from app.api.deps import SessionDep
 from app.models import AgentRun, Proposal, QARecord
 from app.schemas.agent import AgentRunRead
+from app.schemas.gov import GovDraftUpdate
 from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.import_service import strip_nul_bytes
@@ -145,7 +146,7 @@ def latest_proposal_writer_run(proposal_id: UUID, session: SessionDep) -> AgentR
 
 
 @router.patch("/draft", response_model=AgentRunRead)
-def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: ProposalDraftUpdate) -> AgentRun:
+def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDraftUpdate | ProposalDraftUpdate) -> AgentRun:
     try:
         return update_latest_proposal_draft(session, proposal_id, payload)
     except ValueError as exc:

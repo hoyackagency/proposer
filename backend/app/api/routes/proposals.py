@@ -28,7 +28,8 @@ router = APIRouter(prefix="/proposals", tags=["proposals"])
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> Proposal:
     _validate_msa_template(payload.msa_template)
-    proposal = Proposal.model_validate(payload)
+    proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context"}))
+    proposal.bid_context_json = payload.bid_context.model_dump_json()
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
@@ -51,6 +52,9 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
         title=payload.title or report.get("title") or "Imported Proposal",
         msa_template=payload.msa_template,
         input_mode="imported",
+        proposal_template=payload.proposal_template,
+        bid_context_json=payload.bid_context.model_dump_json(),
+        gov_attach_msa=payload.gov_attach_msa,
         notes=payload.notes,
     )
     session.add(proposal)
@@ -122,6 +126,11 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     data = payload.model_dump(exclude_unset=True)
+    for key in ("proposal_template", "bid_context", "gov_attach_msa"):
+        if key in data and data[key] is None:
+            raise HTTPException(status_code=422, detail=f"{key} cannot be null")
+    if "bid_context" in data:
+        data["bid_context_json"] = json.dumps(data.pop("bid_context"))
     if "msa_template" in data:
         _validate_msa_template(data["msa_template"])
     for key, value in data.items():

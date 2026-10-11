@@ -1,7 +1,9 @@
 from datetime import datetime
 from uuid import UUID
+from typing import Literal
+from app.schemas.gov import BidContext
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 PROPOSAL_STATUSES = {"draft", "sent", "pending", "accepted", "declined"}
@@ -13,6 +15,9 @@ class ProposalCreate(BaseModel):
     project_name: str | None = None
     input_mode: str = "interactive"
     notes: str | None = None
+    proposal_template: Literal["default", "gov"] = "default"
+    bid_context: BidContext = Field(default_factory=BidContext)
+    gov_attach_msa: bool = False
     msa_template: str = "MSA-2024.md"
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
@@ -28,6 +33,9 @@ class ProposalUpdate(BaseModel):
     version: str | None = None
     input_mode: str | None = None
     notes: str | None = None
+    proposal_template: Literal["default", "gov"] | None = None
+    bid_context: BidContext | None = None
+    gov_attach_msa: bool | None = None
     msa_template: str | None = None
     campaign_ids_json: str | None = None
     pricing_method: str | None = None
@@ -58,6 +66,9 @@ class ProposalRead(BaseModel):
     prepared_by: str
     input_mode: str
     notes: str | None
+    proposal_template: Literal["default", "gov"] = "default"
+    bid_context: BidContext = Field(default_factory=BidContext)
+    gov_attach_msa: bool = False
     msa_template: str
     campaign_ids_json: str
     pricing_method: str
@@ -89,4 +100,7 @@ class ProposalImportRequest(BaseModel):
     title: str | None = None
     filename: str | None = None
     notes: str | None = None
+    proposal_template: Literal["default", "gov"] = "default"
+    bid_context: BidContext = Field(default_factory=BidContext)
+    gov_attach_msa: bool = False
     msa_template: str = "MSA-2024.md"

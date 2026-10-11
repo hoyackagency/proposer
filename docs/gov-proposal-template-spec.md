@@ -2,7 +2,7 @@
 
 **Date:** 2026-10-11
 
-**Status:** Draft for review; implementation has not started.
+**Status:** Implemented on the Gov feature branch; see [validation report](gov-template-validation.md).
 
 **Scope:** One generic government-style proposal template, usable for any client or bid.
 
@@ -18,7 +18,7 @@ User-facing description:
 
 > Government-style structure with requirements mapping, technical approach, delivery plans, qualifications, and pricing. Use for public or private bids; tailor to any buyer instructions.
 
-This specification defines the proposed behavior and implementation boundaries. The present change adds only this document.
+This specification defines the behavior and implementation boundaries. The original specification was committed separately before implementation.
 
 ## 2. Existing implementation and gaps
 

@@ -26,6 +26,7 @@ from app.schemas.proposal_writer import (
     ProposalSectionRegenerateRequest,
     ProposalWriterRequest,
 )
+from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 
 
@@ -195,6 +196,9 @@ def run_proposal_writer(
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
 
     campaigns = _proposal_campaigns(proposal)
+    if proposal.proposal_template == "gov":
+        from app.services.gov_writer_service import run_gov_writer
+        return run_gov_writer(session, proposal, client, list(qa_records), campaigns, pricing, request, run)
     if _is_planning_request(request):
         from app.services import planning_writer_service
 
@@ -483,13 +487,20 @@ def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:
     return record
 
 
-def latest_proposal_draft(session: Session, proposal_id: UUID) -> ProposalDraft | None:
+def latest_proposal_draft(session: Session, proposal_id: UUID) -> ProposalDraft | GovProposalDraft | None:
     run = _latest_writer_run(session, proposal_id)
     if run is None:
         return None
     try:
-        return ProposalDraft.model_validate_json(run.output_json)
+        from app.services.document_profiles import parse_draft
+        if run.status in {"running", "failed"}:
+            proposal = session.get(Proposal, proposal_id)
+            if proposal and (proposal.proposal_template == "gov" or json.loads(run.input_json).get("template_key") == "gov"):
+                raise ValueError("No completed Gov draft is available; generate a proposal first")
+        return parse_draft(json.loads(run.output_json))
     except ValidationError as exc:
+        if json.loads(run.output_json).get("template_key") == "gov":
+            raise ValueError("Saved Gov draft is invalid; regenerate or restore a valid version") from exc
         # Returning None here renders an empty document with no error anywhere
         # in the UI, so make the cause visible in the logs at least.
         LOGGER.warning(
@@ -503,7 +514,7 @@ def latest_proposal_draft(session: Session, proposal_id: UUID) -> ProposalDraft 
 def update_latest_proposal_draft(
     session: Session,
     proposal_id: UUID,
-    update: ProposalDraftUpdate,
+    update: ProposalDraftUpdate | GovDraftUpdate,
 ) -> AgentRun:
     if session.get(Proposal, proposal_id) is None:
         raise ValueError("Proposal not found")
@@ -511,6 +522,11 @@ def update_latest_proposal_draft(
     if latest_run is None:
         raise ValueError("Proposal writer run not found")
     raw = json.loads(latest_run.output_json)
+    if raw.get("template_key") == "gov":
+        from app.services.gov_writer_service import update_gov_draft
+        return update_gov_draft(session, proposal_id, latest_run, update)
+    if isinstance(update, GovDraftUpdate):
+        raise ValueError("The saved draft is not a Gov draft; regenerate with Gov first")
     draft = ProposalDraft.model_validate(raw)
     extra_fields = _planning_extra_fields(raw)
     data = draft.model_dump()
@@ -542,6 +558,10 @@ def regenerate_proposal_section(
     proposal_id: UUID,
     request: ProposalSectionRegenerateRequest,
 ) -> AgentRun:
+    latest = _latest_writer_run(session, proposal_id)
+    if latest and json.loads(latest.output_json).get("template_key") == "gov":
+        from app.services.gov_writer_service import regenerate_gov_section
+        return regenerate_gov_section(session, proposal_id, latest, request)
     section_key = request.section_key
     if section_key not in EDITABLE_DRAFT_FIELDS:
         raise ValueError("Invalid proposal section.")
@@ -1272,7 +1292,7 @@ def _proposal_context(
         planning_rules = PLANNING_RULES_BLOCK
     return f"""
 Client: {client_text}
-Proposal: {proposal.model_dump_json()}
+Proposal: {proposal.model_dump_json(exclude={"proposal_template", "bid_context_json", "gov_attach_msa"})}
 Campaigns:
 {campaign_text}
 Active proposal writer agent settings:
