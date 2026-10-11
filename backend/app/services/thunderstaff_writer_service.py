@@ -231,7 +231,8 @@ def run_thunderstaff_writer(
         draft = build_draft(output, defaults, qa_records, payment_terms)
         status = "completed"
         error_message = None
-        model_used = str(resolve_llm(request).get("model_used") or resolve_llm(request)["model_string"])
+        llm_config = resolve_llm(request)
+        model_used = str(llm_config.get("model_used") or llm_config["model_string"])
         run.output_json = draft.model_dump_json()
     except Exception as exc:
         # Includes ThunderstaffPricingError. No fallback draft: the Hoyack
