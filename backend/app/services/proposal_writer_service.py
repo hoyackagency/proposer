@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
+from app.core import config as app_config
 from app.core.config import configure_llm_provider_env, get_llm_api_key, get_openai_api_key, get_settings
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
@@ -171,7 +172,10 @@ LITELLM_PROVIDER_PREFIX = {
     "xai": "xai",
     "perplexity": "perplexity",
     "ollama": "ollama",
+    # Hermes gateway API server: OpenAI-compatible, see docs/hermes-llm-provider.md.
+    "hermes": "openai",
 }
+HERMES_PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 def run_proposal_writer(
@@ -277,7 +281,7 @@ def run_proposal_writer(
         )
         status = "completed"
         error_message = None
-        model_used = str(llm_config["model_string"])
+        model_used = _llm_model_used(llm_config)
     except Exception as exc:
         _log_generation_event(
             "proposal_writer.error",
@@ -661,7 +665,7 @@ def _regenerate_pricing_section(
     try:
         cost_model = _run_crewai_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request)
         llm_config = _resolve_llm_config(writer_request)
-        model_used = llm_config["model_string"]
+        model_used = _llm_model_used(llm_config)
     except Exception:
         target_budget = writer_request.target_budget or (pricing.total_project_budget if pricing else 0)
         cost_model = _fallback_cost_model(target_budget, _effective_billing_rate(client, writer_request, proposal))
@@ -753,6 +757,8 @@ def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:
     model_name = (request.llm_model or agent_settings.get("llm_model") or settings.proposal_writer_model).strip()
     if provider not in LITELLM_PROVIDER_PREFIX:
         raise RuntimeError(f"Unsupported LLM provider for CrewAI: {provider}")
+    if provider == "hermes":
+        return _resolve_hermes_config(request, agent_settings)
 
     prefix = LITELLM_PROVIDER_PREFIX[provider]
     model_string = model_name if "/" in model_name else f"{prefix}/{model_name}"
@@ -769,8 +775,67 @@ def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:
     }
 
 
+def _resolve_hermes_config(request: ProposalWriterRequest, agent_settings: dict) -> dict[str, object]:
+    """Hermes picks its own model and settings; Proposer only chooses the profile."""
+    settings = get_settings()
+    profile = (
+        (request.llm_model if request.llm_model else None)
+        or agent_settings.get("hermes_profile")
+        or settings.hermes_profile
+        or "default"
+    ).strip()
+    if not HERMES_PROFILE_RE.match(profile):
+        raise RuntimeError(f"Invalid Hermes profile name {profile!r}: use letters, digits, '-' or '_' (e.g. 'ceo').")
+    base_url = _hermes_base_url(settings.hermes_api_base, profile)
+    api_key = app_config.get_hermes_api_key()
+    if not api_key:
+        raise RuntimeError(
+            "Hermes provider is not configured: HERMES_API_KEY is not set and no API_SERVER_KEY was found in "
+            f"{settings.hermes_api_key_file}."
+        )
+    alias = (settings.hermes_model_alias or "hermes-agent").strip()
+    return {
+        "provider": "hermes",
+        "model_name": profile,
+        "model_string": f"openai/{alias}",
+        "reasoning_effort": None,
+        "anthropic_effort": None,
+        "supports_reasoning_effort": False,
+        "thinking": None,
+        "hermes_profile": profile,
+        "base_url": base_url,
+        "api_key": api_key,
+        "timeout": settings.hermes_timeout_seconds,
+        "model_used": f"hermes/{profile}",
+    }
+
+
+def _hermes_base_url(api_base: str | None, profile: str) -> str:
+    base = (api_base or "").strip().rstrip("/")
+    if not base:
+        raise RuntimeError("Hermes provider is not configured: set HERMES_API_BASE (e.g. http://host.docker.internal:8643).")
+    if base.endswith("/v1"):
+        base = base[: -len("/v1")]
+    return f"{base}/v1" if profile == "default" else f"{base}/p/{profile}/v1"
+
+
+def _llm_model_used(llm_config: dict[str, object]) -> str:
+    """The label stored on AgentRun.model_used: hermes/<profile> for Hermes, else the model string."""
+    return str(llm_config.get("model_used") or llm_config["model_string"])
+
+
 def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
     llm_kwargs: dict[str, object] = {"model": llm_config["model_string"]}
+    if llm_config["provider"] == "hermes":
+        # No reasoning_effort, thinking or temperature: the profile owns those.
+        # CrewAI only routes "openai/<name>" natively for model names it knows, so
+        # name the provider explicitly and send the bare alias as the model.
+        llm_kwargs["model"] = str(llm_config["model_string"]).partition("/")[2]
+        llm_kwargs["provider"] = "openai"
+        llm_kwargs["base_url"] = llm_config["base_url"]
+        llm_kwargs["api_key"] = llm_config["api_key"]
+        llm_kwargs["timeout"] = llm_config["timeout"]
+        return llm_kwargs
     thinking = llm_config.get("thinking")
     if thinking:
         if isinstance(thinking, dict) and thinking.get("type") == "adaptive":
@@ -878,6 +943,14 @@ def _thinking_budget_from_effort(effort: str | None) -> int:
 
 
 def _configure_crewai_provider_env(provider: str) -> None:
+    if provider == "hermes":
+        # Nothing is exported; the key travels in crewai.LLM(api_key=...). Validate early.
+        settings = get_settings()
+        _hermes_base_url(settings.hermes_api_base, "default")
+        if not app_config.get_hermes_api_key():
+            raise RuntimeError("Hermes provider is not configured: HERMES_API_KEY / API_SERVER_KEY not found.")
+        return
+
     if provider == "openai":
         api_key = get_openai_api_key()
         if not api_key:

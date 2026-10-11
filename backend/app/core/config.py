@@ -33,6 +33,15 @@ class Settings(BaseSettings):
     planning_historical_fee_band_high: float = 100000
     planning_catalog_version: str = "2026-10-09.1"
 
+    # Hermes gateway as an OpenAI-compatible provider (docs/hermes-llm-provider.md).
+    # The key is HERMES_API_KEY (env or .env); failing that, API_SERVER_KEY is read
+    # from hermes_api_key_file (the Hermes env file mounted read-only in Docker).
+    hermes_api_base: str | None = None
+    hermes_api_key_file: str = "/run/secrets/hermes.env"
+    hermes_profile: str = "default"
+    hermes_model_alias: str = "hermes-agent"
+    hermes_timeout_seconds: float = 600.0
+
 
 LLM_PROVIDER_ENV_KEYS = {
     "openai": ["OPENAI_API_KEY", "openai-api-key", "openai_api_key"],
@@ -42,6 +51,8 @@ LLM_PROVIDER_ENV_KEYS = {
     "perplexity": ["PERPLEXITY_API_KEY", "PERPLEXITYAI_API_KEY", "perplexity-api-key", "perplexity_api_key"],
     "ollama": ["OLLAMA_API_KEY", "ollama-api-key", "ollama_api_key"],
     "manus": ["MANUS_API_KEY", "manus-api-key", "manus_api_key"],
+    # Read only, never exported: Hermes gets its key through crewai.LLM(api_key=...).
+    "hermes": ["HERMES_API_KEY", "hermes-api-key", "hermes_api_key"],
 }
 
 LLM_PROVIDER_ENV_EXPORTS = {
@@ -103,3 +114,17 @@ def configure_llm_provider_env(provider: str) -> bool:
 
 def get_openai_api_key() -> str | None:
     return get_llm_api_key("openai")
+
+
+def get_hermes_api_key() -> str | None:
+    """HERMES_API_KEY from the environment or .env, else API_SERVER_KEY from the mounted Hermes env file."""
+    key = get_llm_api_key("hermes")
+    if key:
+        return key
+    key_file = Path(get_settings().hermes_api_key_file)
+    try:
+        if not key_file.is_file():
+            return None
+        return dotenv_values(key_file).get("API_SERVER_KEY") or None
+    except OSError:
+        return None

@@ -288,7 +288,7 @@ def run_planning_writer(
     review_reasons: list[str] = []
     try:
         llm_config = pws._resolve_llm_config(request)
-        model_used = str(llm_config["model_string"])
+        model_used = pws._llm_model_used(llm_config)
         scope = request.planning_scope_override
         if scope is None:
             sizing_context = pws._proposal_context(proposal, client, qa_records, pricing, request, planning_block=scope_sizing_block(kind))
