@@ -35,9 +35,9 @@ services:
       - "8000:8000"
     volumes:
       - ./.env:/app/.env:ro
-      # Read-only: the backend reads API_SERVER_KEY from it when HERMES_API_KEY is unset.
-      # This mounts the whole Hermes env file; replace with a single-key secret later.
-      - ${HERMES_ENV_FILE:-${HOME}/.hermes/.env}:/run/secrets/hermes.env:ro
+      # Read-only, single-key file holding only API_SERVER_KEY=<the ceo profile's gateway key>.
+      # The backend reads it when HERMES_API_KEY is unset. Never mount the whole Hermes env.
+      - ${HERMES_ENV_FILE:-${HOME}/.hermes/secrets/proposer-ceo-api.env}:/run/secrets/hermes.env:ro
       - ./assets:/assets:ro
       - ./docs:/docs:ro
       - ./backend/generated_documents:/app/generated_documents
