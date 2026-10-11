@@ -53,13 +53,17 @@ const LLM_PRESETS = [
   { label: "Grok 4.3", provider: "grok", model: "grok-4.3" },
   { label: "Perplexity Sonar", provider: "perplexity", model: "sonar" },
   { label: "Ollama Local", provider: "ollama", model: "llama3.1" },
+  // Hermes picks its own model; the "model" here is the Hermes profile name.
+  { label: "Hermes (profile model)", provider: "hermes", model: "ceo" },
 ];
+
+const HERMES_DEFAULT_PROFILE = "ceo";
 
 // Anthropic models that only accept adaptive thinking; a manual budget_tokens
 // config is rejected with a 400 on these.
 const ANTHROPIC_ADAPTIVE_ONLY = /claude-(opus-4-[678]|opus-5|sonnet-4-6|sonnet-5|fable|mythos)/;
 
-const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama"];
+const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama", "hermes"];
 const LIST_PAGE_SIZE = 10;
 const CHART_COLORS = ["#3152d9", "#14b8a6", "#f59e0b", "#ef4444", "#64748b", "#8b5cf6"];
 const PROPOSAL_STATUSES = ["draft", "sent", "pending", "accepted", "declined"];
@@ -2060,7 +2064,11 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             title="LLM Selection"
             isOpen={openGeneratorPanels.llm}
             onToggle={() => toggleGeneratorPanel("llm")}
-            meta={`${llmProvider} / ${llmModel} / ${thinkingMode} / ${researchMode}`}
+            meta={
+              llmProvider === "hermes"
+                ? `hermes / profile ${llmModel || HERMES_DEFAULT_PROFILE} / ${researchMode}`
+                : `${llmProvider} / ${llmModel} / ${thinkingMode} / ${researchMode}`
+            }
           >
             <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
               <FormControl>
@@ -2093,9 +2101,16 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   value={llmProvider}
                   onChange={(event) => {
                     const provider = event.target.value;
+                    let model = llmModel;
+                    if (provider === "hermes" && llmProvider !== "hermes") {
+                      model = HERMES_DEFAULT_PROFILE;
+                    } else if (provider !== "hermes" && llmProvider === "hermes") {
+                      model = LLM_PRESETS.find((item) => item.provider === provider)?.model ?? "";
+                    }
                     setLlmProvider(provider);
+                    setLlmModel(model);
                     setLlmPreset("Custom");
-                    setThinkingMode(defaultThinkingMode(provider, llmModel));
+                    setThinkingMode(defaultThinkingMode(provider, model));
                   }}
                 >
                   {LLM_PROVIDERS.map((provider) => (
@@ -2106,7 +2121,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                 </select>
               </FormControl>
               <FormControl>
-                <FormLabel>Model</FormLabel>
+                <FormLabel>{llmProvider === "hermes" ? "Hermes profile" : "Model"}</FormLabel>
                 <Input
                   value={llmModel}
                   onChange={(event) => {
@@ -2115,9 +2130,16 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                     setLlmPreset("Custom");
                     setThinkingMode(defaultThinkingMode(llmProvider, model));
                   }}
-                  placeholder="gpt-5.5"
+                  placeholder={llmProvider === "hermes" ? HERMES_DEFAULT_PROFILE : "gpt-5.5"}
                 />
+                {llmProvider === "hermes" ? (
+                  <Text fontSize="xs" color="gray.500" mt={1}>
+                    Hermes uses this profile's configured model.
+                  </Text>
+                ) : null}
               </FormControl>
+              {llmProvider === "hermes" ? null : (
+              <>
               <FormControl>
                 <FormLabel>Reasoning Effort</FormLabel>
                 <select className="select" value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}>
@@ -2147,6 +2169,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   isDisabled={thinkingMode !== "manual"}
                 />
               </FormControl>
+              </>
+              )}
               <FormControl>
                 <FormLabel>Research Mode</FormLabel>
                 <select className="select" value={researchMode} onChange={(event) => setResearchMode(event.target.value)}>

@@ -82,7 +82,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         engagement_kind=greenfield|brownfield|audit prices a fixed-price planning engagement from the planning
         catalog (pricing_method is forced to fixed_price; the draft contains no implementation price).
         planning_tier forces poc|sprint|program; planning_scope_override hands the counts in directly
-        (see quote_planning_scope).
+        (see quote_planning_scope). llm_provider=hermes routes through the Hermes gateway and llm_model is
+        then the Hermes profile name (e.g. ceo); Hermes picks the model.
         """
         body = {
             "input_text": input_text,
