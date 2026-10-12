@@ -1111,6 +1111,35 @@ def test_gov_revision_rests_per_review_items_and_guards_sections(env, unresolved
         assert guard and all(d["decision"] == "owner_needed" for d in guard)
 
 
+def test_gov_pass_reviews_with_application_issues_are_valid_and_revised(env):
+    """Controller ruling G1: a reviewer PASS is valid even when the packet carries
+    deterministic issues; the application findings still block the round and reach the writer."""
+    raw = _gov_draft(env, unresolved=True)
+    set_draft(env, raw)
+    base = next(s for s in raw["sections"] if s["id"] == "assumptions_exceptions")["content"]
+    qualified = base + " The buyer's ERP version is assumed current until the buyer confirms it."
+    reviser = writer([("assumptions_exceptions", qualified)])
+    panel = launch(env)
+    with Session(env[0]) as s:
+        packet = json.loads(s.exec(select(ReviewRound)).one().packet_json)
+    assert packet["deterministic_issues"]  # Gov-like packet with an unresolved review item.
+    process_panel(env[0], panel, FakeTransport, reviser)  # All 16 reviewers answer PASS.
+    data = result(env, panel)
+    report = data["rounds"][0]["report"]
+    assert len(FakeTransport.calls) == 16
+    assert report["valid_reviews"] == 16 and report["coverage_complete"] is True
+    assert data["verdict"] == "BLOCKED" and data["status"] == "completed"
+    assert {f["category"] for f in report["findings"]} == {"deterministic_guard"}
+    assert len(reviser.calls) == 1
+    assert all(f["owner_evidence_required"] for f in reviser.calls[0].findings)
+    assert data["revision_status"] == "applied"
+    assert all(d["decision"] == "owner_needed" for d in data["revision"]["decisions"])
+    revised = writer_runs(env)[-1]
+    sections = {s["id"]: s for s in json.loads(revised.output_json)["sections"]}
+    assert sections["assumptions_exceptions"]["content"] == qualified
+    assert revised.status == "needs_review"
+
+
 def test_thunderstaff_extras_survive_the_revision(env):
     raw = base_raw(env)
     raw["subscription_pricing"] = {"monthly_shown": 1250.0, "term_months": 12, "setup_fee": 0.0}
@@ -1388,8 +1417,12 @@ def test_arithmetic_and_capacity_block(env):
         "sum" in f["claim"] or "hours" in f["claim"]
         for f in data["rounds"][0]["findings"]
     )
-    # Every reviewer PASS contradicts the guard and fails validation: no valid reviews.
-    assert data["status"] == "failed" and data["revision_status"] is None
+    # A reviewer PASS grants nothing, so it stays a valid review; the application's guard
+    # findings keep the round BLOCKED and still go to the writer as owner-evidence findings.
+    assert data["status"] == "completed" and data["rounds"][0]["report"]["valid_reviews"] == 16
+    assert len(FakeTransport.calls) == 16  # PASS votes are not retried.
+    assert data["revision_status"] == "no_applicable_changes"
+    assert all(d["decision"] == "owner_needed" for d in data["revision"]["decisions"])
     with Session(env[0]) as s:
         cfg = s.exec(select(AgentConfig)).first()
         c = json.loads(cfg.settings_json)

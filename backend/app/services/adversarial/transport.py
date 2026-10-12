@@ -24,7 +24,9 @@ Every finding must quote an exact substring of the package and cite proposal:lin
 Source references use the supplied document_id:line N[-M]. For omissions quote the closest
 relevant package heading; null source fields are allowed for missing evidence. Include buyer
 impact, concrete fix and how to recheck it. PASS requires completed checks, no material issues
-and no missing required evidence. Low suggestions alone do not block. Do not rewrite prices.
+and no missing required evidence. When the packet lists deterministic_issues or
+source_policy.missing_evidence, return UNVERIFIED rather than PASS. Low suggestions alone do not
+block. Do not rewrite prices.
 """
 LENSES = {
     "cto": "Technical architecture, integration contracts, data migration, security controls, reliability, scalability, technical dependencies and testable acceptance criteria. Check evidence for performance and compliance claims; never invent certifications.",

@@ -239,7 +239,7 @@ def validate_citations(result, packet):
         resolve(f.proposal_location, f.proposal_quote, True)
         if f.source_quote is not None or f.source_location is not None:
             resolve(f.source_location, f.source_quote)
-    if result.verdict == "PASS" and (
-        packet["source_policy"]["missing_evidence"] or packet["deterministic_issues"]
-    ):
-        raise ValueError("PASS contradicts required evidence or deterministic checks")
+    # A reviewer PASS no longer grants anything (one-pass review: no approval, no export gate),
+    # so a contract-valid PASS stays a valid review even when the packet has missing evidence or
+    # deterministic issues. consolidate() adds those application findings itself, which keeps
+    # the round-1 verdict BLOCKED and sends them to the writer as owner-evidence findings.
