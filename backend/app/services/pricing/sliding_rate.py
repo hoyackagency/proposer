@@ -302,3 +302,148 @@ def quote(
     if not r.feasible:
         raise SlidingRateError(r.advice or "infeasible capacity plan")
     return Quote(capacity, r, tuple(milestones), compute_fee(milestones, r, capacity.resources, plan))
+
+
+# --- Budget mode and the capacity menu (sections 5.6, 6) ---------------------------------
+
+
+def cadence_blocks(weeks: Decimal, plan: Plan) -> int:
+    """max(1, ceil(round(weeks / 2, 9)))."""
+    return max(1, int(roundup(weeks / plan.block_weeks)))
+
+
+def _budget_fixed_point(budget: Decimal, resources: int, commitment: str, payment_terms: str, m_role: Decimal, plan: Plan, committed) -> tuple[Decimal, Decimal, bool]:
+    """Steps 1-3 of section 5.6. ``committed(h)`` gives the committed hours at weekly hours h."""
+
+    def unit_at(h: Decimal) -> Decimal:
+        util = utilization(plan, h, resources, committed(h), commitment)
+        return core_unit(plan, util.u, payment_terms, m_role)
+
+    h = budget / roundup(cost(plan, plan.u_min) / (1 - plan.m_b))
+    for _ in range(int(plan.budget_iterations)):
+        h = budget / unit_at(h)
+    unit = unit_at(h)
+    h = budget / unit
+    return h, unit, unit_at(h) == unit
+
+
+def budget_rate(scope_hours: Decimal, capacity: CapacityPlan, plan: Plan, *, m_role: Decimal = Decimal(1), floor_weeks: Decimal | None = None) -> Rate:
+    """The client sets a weekly budget for known scope; R is fixed (section 5.6)."""
+    if capacity.weekly_budget is None:
+        raise SlidingRateError("budget_rate() needs a weekly_budget")
+    if scope_hours <= 0:
+        raise SlidingRateError("scope hours must be greater than 0")
+    resources = capacity.resources
+    billed_hours = billed(plan, scope_hours, resources)
+    h, unit, converged = _budget_fixed_point(
+        capacity.weekly_budget, resources, capacity.commitment, capacity.payment_terms, m_role, plan, lambda _h: billed_hours
+    )
+    weeks = billed_hours / h
+    if floor_weeks is not None and floor_weeks > weeks:
+        weeks = floor_weeks
+        h = billed_hours / weeks
+        unit = core_unit(plan, utilization(plan, h, resources, billed_hours, capacity.commitment).u, capacity.payment_terms, m_role)
+    util = utilization(plan, h, resources, billed_hours, capacity.commitment)
+    feasible = h / resources <= plan.hpr_max + FEASIBILITY_SLACK
+    return Rate(
+        scope_hours=scope_hours,
+        billed_hours=billed_hours,
+        weeks=weeks,
+        hours_per_week=h,
+        utilization=util,
+        m_role=m_role,
+        core_unit=unit,
+        premium_unit=tier_unit(plan, unit, "premium"),
+        standard_unit=standard_unit(plan),
+        feasible=feasible,
+        advice=None if feasible else "add resources: the budget buys more hours per resource than the maximum pace",
+        flags=capacity_flags(plan, resources) + (() if converged else ("budget_did_not_converge",)),
+    )
+
+
+def budget_quote(milestones: list[MilestoneInput], capacity: CapacityPlan, plan: Plan, *, m_role: Decimal = Decimal(1), floor_weeks: Decimal | None = None) -> Quote:
+    scope = sum((m.hours for m in milestones), Decimal(0))
+    r = budget_rate(scope, capacity, plan, m_role=m_role, floor_weeks=floor_weeks)
+    if not r.feasible:
+        raise SlidingRateError(r.advice or "infeasible budget")
+    return Quote(capacity, r, tuple(milestones), compute_fee(milestones, r, capacity.resources, plan))
+
+
+def retainer_rate(weekly_budget: Decimal, resources: int, weeks: Decimal, plan: Plan, *, commitment: str = "term", payment_terms: str = "standard", m_role: Decimal = Decimal(1)) -> Rate:
+    """The sheet's retainer: committed hours are h x weeks inside the fixed point."""
+    h, unit, converged = _budget_fixed_point(weekly_budget, resources, commitment, payment_terms, m_role, plan, lambda x: x * weeks)
+    billed_hours = h * weeks
+    feasible = h / resources <= plan.hpr_max + FEASIBILITY_SLACK
+    return Rate(
+        scope_hours=billed_hours,
+        billed_hours=billed_hours,
+        weeks=weeks,
+        hours_per_week=h,
+        utilization=utilization(plan, h, resources, billed_hours, commitment),
+        m_role=m_role,
+        core_unit=unit,
+        premium_unit=tier_unit(plan, unit, "premium"),
+        standard_unit=standard_unit(plan),
+        feasible=feasible,
+        advice=None if feasible else "add resources: the budget buys more hours per resource than the maximum pace",
+        flags=capacity_flags(plan, resources) + (() if converged else ("budget_did_not_converge",)),
+    )
+
+
+@dataclass(frozen=True)
+class MenuRow:
+    option_id: str
+    capacity: CapacityPlan
+    quote: Quote | None
+    selectable: bool
+    subject_to_hiring: bool = False
+    advice: str | None = None
+    vs_standard_pct: Decimal | None = None
+    fee_per_block: Decimal | None = None
+
+
+def _row(option_id: str, capacity: CapacityPlan, milestones: list[MilestoneInput], plan: Plan, m_role: Decimal,
+         floor_weeks: Decimal | None, depth: str, available_resources: int | None) -> MenuRow:
+    if depth == "estimate" and capacity.resources > 1:
+        return MenuRow(option_id, capacity, None, False, advice="two or more resources need full depth (critical-path floor)")
+    try:
+        q = (budget_quote if capacity.weekly_budget is not None else quote)(milestones, capacity, plan, m_role=m_role, floor_weeks=floor_weeks)
+    except SlidingRateError as exc:
+        return MenuRow(option_id, capacity, None, False, advice=str(exc))
+    hiring = available_resources is not None and capacity.resources > available_resources
+    review = "team_over_4" in q.rate.flags
+    vs_standard = ((q.rate.core_unit / q.rate.standard_unit - 1) * 100).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    per_block = money(q.fee.fee / cadence_blocks(q.rate.weeks, plan))
+    if hiring:
+        advice = "subject to hiring: needs owner approval before signature"
+    elif review:
+        advice = "more than 4 resources: needs owner review before signature (ISBSG row held at 1-4)"
+    else:
+        advice = None
+    return MenuRow(option_id, capacity, q, not (hiring or review), hiring, advice, vs_standard, per_block)
+
+
+def capacity_menu(
+    milestones: list[MilestoneInput],
+    plan: Plan,
+    *,
+    depth: Literal["estimate", "full"],
+    m_role: Decimal = Decimal(1),
+    requested: CapacityPlan | None = None,
+    available_resources: int | None = None,
+    floor_weeks: dict[int, Decimal] | None = None,
+    invoice_schedule: Literal["cadence", "milestone"] = "cadence",
+) -> list[MenuRow]:
+    """R = 1, 2, 3 at the default pace, term, standard terms (R = 1 only at estimate depth),
+    then the client's requested option and its budget row, if any (section 6)."""
+    floors = floor_weeks or {}
+    rows = []
+    defaults = []
+    for resources in ((1,) if depth == "estimate" else (1, 2, 3)):
+        cap = CapacityPlan(resources=resources, hours_per_resource_week=plan.hpr_default, invoice_schedule=invoice_schedule)
+        defaults.append(cap)
+        rows.append(_row(f"R{resources}", cap, milestones, plan, m_role, floors.get(resources), depth, available_resources))
+    if requested is not None and requested not in defaults:
+        option_id = "budget" if requested.weekly_budget is not None else "requested"
+        rows.append(_row(option_id, requested, milestones, plan, m_role, floors.get(requested.resources), depth, available_resources))
+    return rows
