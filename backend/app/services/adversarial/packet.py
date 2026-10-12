@@ -263,6 +263,7 @@ SOURCE_NOT_FOUND = (
 SOURCE_WITHOUT_QUOTE = "source location given without a source quote"
 # Markdown emphasis, code, heading and block-quote marks, plus backslash escapes (markdown "\*",
 # and the escaped JSON nested in calculator snapshots), are dropped before a normalised match.
+# An underscore between two letters or digits (snake_case, ids) is kept (round 6, C3).
 _DROPPED = frozenset("*_`#>\\\u200b\u200c\u200d\ufeff")
 _FOLDED = str.maketrans(
     {
@@ -271,10 +272,27 @@ _FOLDED = str.maketrans(
         **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
     }
 )
-_TAG = re.compile(r"<[^<>\n]{1,200}>")
+# Round 6 (C3): only real HTML tags (and comments) are hidden, never a "<...>" comparison.
+_HTML_TAGS = (
+    "a abbr b blockquote br caption center code col colgroup dd del div dl dt em figcaption"
+    " figure font h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p picture pre q s small source"
+    " span strike strong sub sup table tbody td tfoot th thead tr u ul"
+).split()
+_TAG = re.compile(
+    r"<!--[^\n]{0,200}?-->|</?(?:" + "|".join(_HTML_TAGS) + r")(?:\s[^<>\n]{0,200})?\s*/?>",
+    re.IGNORECASE,
+)
 _ELLIPSIS = re.compile(r"\.\.\.+|\u2026")
-# A piece of an elided quote with fewer letters/digits than this ("(ii)", "}", ",") is ignored.
-_TRIVIAL_PIECE = 3
+# Round 6 (C2): an elided quote needs at least two pieces; a piece with no letter or digit is
+# ignored and every other piece needs this many letters and digits; the matched span may be at
+# most 3x the quote's length or 12 lines.
+_ELIDED_PIECE = 12
+_ELIDED_SPAN_FACTOR = 3
+_ELIDED_SPAN_LINES = 12
+# Round 6 (C3): a quote found outside its cited lines needs this many letters and digits.
+_RELOCATED_QUOTE = 20
+# Reviewers see numbered lines ("12: text"); a quote that copies the number is read without it.
+_LINE_PREFIX = re.compile(r"(?m)^[ \t]*\d+:[ \t]?")
 _MAX_STARTS = 500
 
 
@@ -289,7 +307,11 @@ def normalise(text):
     chars, index = [], []
     space = True  # No leading space.
     for i, ch in enumerate(text):
-        if hidden[i] or ch in _DROPPED:
+        if hidden[i]:
+            continue
+        if ch in _DROPPED and not (
+            ch == "_" and 0 < i < len(text) - 1 and text[i - 1].isalnum() and text[i + 1].isalnum()
+        ):
             continue
         ch = ch.translate(_FOLDED)
         if ch.isspace():
@@ -380,41 +402,62 @@ def _in_order(haystack, pieces, lo=0, hi=None):
     return best
 
 
+def _alnum(text):
+    return sum(ch.isalnum() for ch in text)
+
+
+def _elided_span_ok(document, match, needle_length):
+    first, last = document.lines_of(document.folded[1][match[0]], document.folded[1][match[1] - 1])
+    return (
+        match[1] - match[0] <= _ELIDED_SPAN_FACTOR * needle_length
+        or last - first + 1 <= _ELIDED_SPAN_LINES
+    )
+
+
 def _resolve_in(document, quote, hint):
     """The (start line, end line) where quote resolves in document, or None.
 
     In order: exact within the hinted lines; exact anywhere (nearest the hint); normalised within
-    the hinted lines or anywhere; the elided form ("..." or "\u2026") whose non-trivial pieces all
-    appear in order in the normalised document (tightest span)."""
+    the hinted lines or anywhere; the elided form ("..." or "\u2026"): two or more pieces, each
+    with at least 12 letters and digits (pieces with none are ignored), in order in the normalised
+    document, within 3x the quote's length or 12 lines (tightest span). A match outside the hinted
+    lines needs at least 20 letters and digits in the quote (round 6, C2 and C3)."""
     hinted = document.valid(hint)
     if hinted and quote in "\n".join(document.lines[hint[0] - 1 : hint[1]]):
         return hint
+    folded, index = document.folded
+    window = document.folded_window(hint) if hinted else None
+    needle = normalise(quote)[0]
+    relocatable = _alnum(needle) >= _RELOCATED_QUOTE
+    if needle and window and folded.find(needle, *window) >= 0:
+        return hint
+    parts = _ELLIPSIS.split(quote)
+    pieces = [normalise(part)[0] for part in parts]
+    pieces = [p for p in pieces if _alnum(p) > 0]
+    elided = len(parts) > 1 and len(pieces) >= 2 and all(_alnum(p) >= _ELIDED_PIECE for p in pieces)
+    length = sum(len(p) for p in pieces) + max(0, len(pieces) - 1)
+    if elided and window:
+        match = _in_order(folded, pieces, *window)
+        if match and _elided_span_ok(document, match, length):
+            return hint
+    if not relocatable:
+        return None  # Short quotes verify only inside their cited lines.
     spans = [
         document.lines_of(at, at + len(quote) - 1)
         for at in _occurrences(document.text, quote)
     ]
     if spans:
         return _nearest(spans, hint)
-    folded, index = document.folded
-    window = document.folded_window(hint) if hinted else None
-    needle = normalise(quote)[0]
     if needle:
-        if window and folded.find(needle, *window) >= 0:
-            return hint
         spans = [
             document.lines_of(index[at], index[at + len(needle) - 1])
             for at in _occurrences(folded, needle)
         ]
         if spans:
             return _nearest(spans, hint)
-    parts = _ELLIPSIS.split(quote)
-    pieces = [normalise(part)[0] for part in parts]
-    pieces = [p for p in pieces if sum(ch.isalnum() for ch in p) >= _TRIVIAL_PIECE]
-    if len(parts) > 1 and pieces:
-        if window and _in_order(folded, pieces, *window):
-            return hint
+    if elided:
         match = _in_order(folded, pieces)
-        if match:
+        if match and _elided_span_ok(document, match, length):
             return document.lines_of(index[match[0]], index[match[1] - 1])
     return None
 
@@ -445,6 +488,7 @@ def _citation(documents, location, quote, side):
     if isinstance(parsed, str):
         return None, False, f"{side} {parsed}"
     cited, first, last = parsed
+    quote = _LINE_PREFIX.sub("", quote or "") if quote else quote
     if not quote:
         return None, False, SOURCE_WITHOUT_QUOTE
     if not any(ch.isalnum() for ch in quote):  # "**" or "|---|" cannot evidence a claim.

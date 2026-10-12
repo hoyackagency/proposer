@@ -127,8 +127,10 @@ def test_multi_location_strings_parse_and_use_the_first_document_token():
     assert comma["source_location"] == f"{QA}:10, {QA}:35"
     kept, check = verify_one(comma)
     assert kept.proposal_location == "proposal:line 40"
-    assert kept.source_location == f"{QA}:lines 10-35" and not kept.source_unverified
-    assert check["corrected_locations"] == 1
+    # Round 6 (C2): its two elided pieces sit 26 lines (about 2,900 characters) apart, more than
+    # 12 lines and 3x the quote, so the source no longer verifies; the finding is kept.
+    assert kept.source_unverified and kept.source_location is None
+    assert check["corrected_locations"] == 0 and check["source_unverified"] == 1
 
 
 @pytest.mark.parametrize(
@@ -373,3 +375,112 @@ def test_a_representative_failed_attempt_now_yields_a_valid_review(tmp_path, abs
     assert report["dropped_findings"] == citations["dropped_findings"]
     assert f"Findings dropped as unverified: {citations['dropped_findings']}" in report["summary"]
     assert report["citation_checks"][str(job_id)]["dropped_findings"] == citations["dropped_findings"]
+
+
+# ---------------------------------------------------------------- round 6 (C2, C3)
+
+
+def _packet(*documents):
+    return {
+        "documents": [{"document_id": d, "text": t} for d, t in documents],
+        "packet_sha256": "fixture",
+    }
+
+
+@pytest.mark.parametrize(
+    "quote", ["ACME ... will ... pay ... nothing", "total ... budget ... $0", "the ... and ... of"]
+)
+def test_c2_short_elided_pieces_never_verify_on_the_live_fixture(quote):
+    base = representative()["findings"][6]
+    for location in ("proposal:1", "proposal:1-400", f"{QA}:1-60"):
+        kept, check = verify_one(dict(base, source_quote=quote, source_location=location))
+        assert kept.source_unverified and kept.source_quote is None, (quote, location)
+    verified, check = verify_citations(
+        review(dict(base, proposal_quote=quote, proposal_location="proposal:1-400")), PACKET
+    )
+    assert check["dropped_findings"] == 1, quote
+
+
+def test_c2_elided_quotes_need_two_long_pieces_within_a_tight_span():
+    long_gap = "\n".join(f"Filler line {i} about buyers." for i in range(40))
+    packet = _packet(
+        (
+            "proposal",
+            "Hoyack will validate the P21 interface early.\nSome other text here.\n"
+            "The pilot keeps a human approver on every order.\n"
+            + long_gap
+            + "\nThe written report goes to the ACME CFO at the end.",
+        )
+    )
+    finding = dict(live("bold_markdown"), proposal_location="proposal:1-3")
+    ok = "Hoyack will validate the P21 ... a human approver on every order"
+    verified, check = verify_citations(review(dict(finding, proposal_quote=ok)), packet)
+    assert check["dropped_findings"] == 0
+    assert verified.findings[0].proposal_location == "proposal:lines 1-3"
+    for quote in (
+        "Hoyack will validate the P21 ...",  # one piece
+        "Hoyack will validate the P21 ... every order",  # a piece under 12 letters and digits
+        "Hoyack will validate the P21 ... goes to the ACME CFO at the end",  # 44 lines apart
+    ):
+        verified, check = verify_citations(
+            review(dict(finding, proposal_quote=quote, proposal_location="proposal:1-50")),
+            packet,
+        )
+        assert check["dropped_findings"] == 1, quote
+    # Pieces with no letter or digit are ignored.
+    spaced = "Hoyack will validate the P21 ... -- ... a human approver on every order"
+    verified, check = verify_citations(review(dict(finding, proposal_quote=spaced)), packet)
+    assert check["dropped_findings"] == 0
+
+
+def test_c3_short_quotes_verify_only_inside_their_cited_lines():
+    packet = _packet(
+        ("proposal", "Intro line.\nThe pilot has six users.\nOther text.\nRepeat line.\n"),
+        ("notes", "Discovery: six users and a P21 ERP that buyers re-key orders into.\n"),
+    )
+    finding = dict(live("bold_markdown"), source_quote=None, source_location=None)
+    inside = dict(finding, proposal_quote="six users", proposal_location="proposal:2")
+    verified, check = verify_citations(review(inside), packet)
+    assert verified.findings[0].proposal_location == "proposal:line 2"
+    outside = dict(finding, proposal_quote="six users", proposal_location="proposal:3")
+    verified, check = verify_citations(review(outside), packet)
+    assert check["dropped_findings"] == 1  # under 20 letters and digits: never relocated
+    source = dict(
+        inside, source_quote="six users and a P21 ERP that buyers", source_location="proposal:2"
+    )
+    verified, check = verify_citations(review(source), packet)
+    kept = verified.findings[0]
+    assert kept.source_location == "notes:line 1" and check["corrected_locations"] == 1
+    short_source = dict(inside, source_quote="a P21 ERP", source_location="proposal:2")
+    verified, check = verify_citations(review(short_source), packet)
+    assert verified.findings[0].source_unverified
+
+
+def test_c3_line_number_prefixes_underscores_and_comparisons():
+    packet = _packet(
+        (
+            "proposal",
+            "Heading\nSet the feature_flag before the pilot starts.\n"
+            "Orders with < 5 lines and > 2 approvers route to manual review.\n<b>Bold</b> close.",
+        )
+    )
+    finding = dict(live("bold_markdown"), source_quote=None, source_location=None)
+
+    def verifies(quote, location):
+        verified, check = verify_citations(
+            review(dict(finding, proposal_quote=quote, proposal_location=location)), packet
+        )
+        return check["dropped_findings"] == 0
+
+    # Reviewers see numbered lines; a copied "2: " prefix is not part of the quote.
+    assert verifies("2: Set the feature_flag before the pilot starts.", "proposal:2")
+    assert verifies(
+        "2: Set the feature_flag before the pilot starts.\n3: Orders with < 5 lines", "proposal:2-3"
+    )
+    # An underscore between letters is kept: "featureflag" is not "feature_flag".
+    assert verifies("feature_flag before the pilot", "proposal:2")
+    assert not verifies("featureflag before the pilot", "proposal:2")
+    # A "<...>" comparison is text, not a tag; real tags are still hidden.
+    assert verifies("Orders with < 5 lines and > 2 approvers route", "proposal:3")
+    assert not verifies("Orders with 2 approvers route to manual review", "proposal:3")
+    assert verifies("Bold close.", "proposal:4")
