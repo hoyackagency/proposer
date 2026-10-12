@@ -68,6 +68,15 @@ Authoring: `run_cross_examination`, `run_pain_chain`, `write_proposal_from_input
 Documents: `generate_document`, `list_documents`, `get_document_preview`,
 `get_document_download_url`
 
+Automatic review (read only): `get_review_status`, `get_review_report`. Every new draft gets one
+adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models). The writer then
+makes one master revision within what Hoyack offers, and that revision becomes the final draft;
+there is no second review. `get_review_status(proposal_id, run_id=None)` proxies
+`GET /proposals/{id}/automatic-review` (status, `terminal`, informational verdict and score,
+`revision_status`, `finalized_run_id`, decision counts, the owner-needed list, `panel_id`).
+`get_review_report(proposal_id, panel_id)` returns the panel's Markdown report, including the
+master revision (applied, declined as outside the offer, owner-needed, edited sections).
+
 Reference: `dashboard_summary`, `list_msa_templates`, `get_msa_template`, `preview_msa_template`
 
 Planning pricing (fixed-price greenfield / brownfield / audit engagements): `get_planning_catalog`,
@@ -86,10 +95,18 @@ Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposa
 3. Discovery: `write_proposal_from_input` with pasted notes, **or** loop
    `interview_status` → `answer_interview_question`.
 4. (Optional) `run_cross_examination`, `run_pain_chain`.
-5. `write_proposal` / `write_proposal_from_input` → `get_latest_draft` → `update_draft` /
-   `regenerate_section` (add `engagement_kind=greenfield|brownfield|audit` for a fixed-price
-   planning engagement; the draft then carries `planning_table` and no implementation price).
-6. `generate_document(proposal_id, format="docx")` and share via `get_document_download_url`.
+5. `write_proposal` / `write_proposal_from_input` (add `engagement_kind=greenfield|brownfield|audit`
+   for a fixed-price planning engagement; the draft then carries `planning_table` and no
+   implementation price).
+6. Poll `get_review_status` until `terminal` is true (one review plus one master revision, usually
+   5-10 minutes). Do not call `update_draft` / `update_gov_draft` / `regenerate_section` before
+   then: an edit becomes the latest draft and the review stops without its master revision.
+   If the status is `disabled` or `not_requested`, there is no review and the draft is already final.
+7. `get_latest_draft` returns the finalized draft; refine it with `update_draft` /
+   `regenerate_section` if needed (edits after finalization do not trigger another review).
+   Check `owner_needed` in the status, or read `get_review_report`, for findings that need a decision.
+8. `generate_document(proposal_id, format="docx")` and share via `get_document_download_url`.
+   It returns 409 only while the automatic review is in progress; the review verdict never blocks export.
 
 ## Run directly (debugging)
 

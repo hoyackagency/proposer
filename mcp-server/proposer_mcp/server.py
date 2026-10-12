@@ -16,6 +16,7 @@ from .tools import (
     planning,
     proposals,
     reference,
+    review,
 )
 
 INSTRUCTIONS = """\
@@ -28,9 +29,24 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    paste notes via write_proposal_from_input, or pull a real meeting from Fireflies
    (list_meetings -> import_meeting_to_proposal).
 4. Optionally enrich with run_cross_examination and run_pain_chain.
-5. Generate the draft (write_proposal_from_input or write_proposal), review it
-   (get_latest_draft), and refine with update_draft / regenerate_section.
-6. Produce the deliverable with generate_document (docx, markdown, or pdf).
+5. Generate the draft (write_proposal_from_input or write_proposal). Every new draft gets one
+   automatic adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models).
+   The writer then makes one master revision within what Hoyack offers, and that revision
+   becomes the final draft. There is no second review.
+   - Poll get_review_status(proposal_id) until terminal is true (one review plus one master
+     revision, usually 5-10 minutes; poll every 30-60 seconds). If status is disabled or
+     not_requested there is no review and the draft is already final. If it is still not
+     terminal after about 30 minutes, stop polling and report the status to the owner.
+   - Then get_latest_draft returns the finalized draft. owner_needed in the status lists
+     findings that need a human decision or evidence; get_review_report(proposal_id, panel_id)
+     returns the Markdown report with every finding and the master revision decisions. The
+     review verdict and score are informational and never block anything.
+   - Do not call update_draft, update_gov_draft or regenerate_section while the review is in
+     progress: an edit becomes the latest draft and the review stops without its master
+     revision. Once the draft is finalized, edits are fine and do not trigger another review.
+6. Produce the deliverable with generate_document (docx, markdown, or pdf). It returns 409
+   only while the automatic review is in progress; wait for get_review_status to be terminal
+   and retry.
 For a fixed-price planning engagement (greenfield build, brownfield takeover, or technical
 audit) pass engagement_kind to write_proposal_from_input; Proposer sizes the scope and prices
 it from the planning catalog. get_planning_catalog and quote_planning_scope price a scope
@@ -53,6 +69,7 @@ def build_server(client: ProposerClient | None = None) -> FastMCP:
         interview,
         authoring,
         documents,
+        review,
         fireflies,
     ):
         module.register(mcp, client)

@@ -84,6 +84,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         planning_tier forces poc|sprint|program; planning_scope_override hands the counts in directly
         (see quote_planning_scope). llm_provider=hermes routes through the Hermes gateway and llm_model is
         then the Hermes profile name (e.g. ceo); Hermes picks the model.
+
+        The returned run is the pre-review draft. Every new draft gets one automatic adversarial review
+        and one master revision by the writer: poll get_review_status until terminal is true, then call
+        get_latest_draft for the finalized draft. Do not edit the draft while the review is in progress.
         """
         body = {
             "input_text": input_text,
@@ -127,7 +131,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Generate a proposal draft from the proposal's stored Q&A (the guided path).
 
         Use this after the interview is complete (and optionally cross-examination / pain-chain).
-        Returns the agent run with the structured draft.
+        Returns the agent run with the structured draft. That run is the pre-review draft: every new
+        draft gets one automatic adversarial review and one master revision by the writer. Poll
+        get_review_status until terminal is true, then call get_latest_draft for the finalized draft.
+        Do not edit the draft while the review is in progress.
         """
         body = _writer_options(
             target_budget=target_budget,
@@ -149,7 +156,13 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def get_latest_draft(proposal_id: str) -> dict:
-        """Return the most recent proposal-writer run (the current draft) for review."""
+        """Return the most recent proposal-writer run (the current draft).
+
+        While the automatic review is in progress this is still the pre-review draft. Once
+        get_review_status is terminal it is the finalized draft: the writer's master revision when
+        one was applied (revision_status applied), otherwise the reviewed draft itself. Later edits
+        become the latest run in turn.
+        """
         return client.get(f"/proposals/{proposal_id}/agents/runs/latest/proposal-writer")
 
     @mcp.tool()
@@ -170,6 +183,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Manually edit sections of the latest draft. Only provided sections change.
 
         scope_limitations is a list of strings; the other fields are prose. Saves a new edit run.
+        Wait until get_review_status is terminal first: an edit made while the automatic review is in
+        progress becomes the latest draft and stops the review before its master revision. Edits
+        after the draft is finalized do not trigger another review.
         """
         body = compact(
             overview_objectives=overview_objectives,
@@ -186,6 +202,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Edit a saved Gov draft, preserving history. Send the full sections array from get_latest_draft.
 
         Pricing is computed and cannot be manually changed. Resolved review items need a resolution note.
+        Like update_draft, wait until get_review_status is terminal; later edits do not trigger another review.
         """
         return client.patch(f"/proposals/{proposal_id}/agents/draft", json=compact(template_key="gov", sections=sections, review_items=review_items))
 
@@ -196,6 +213,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         section_key is one of: overview_objectives, issues_you_face,
         solutions_that_define_success, pricing, executive_summary. For Gov use the saved section id
         (e.g. technical_approach or price_cost). instruction optionally guides it.
+        Like update_draft, wait until get_review_status is terminal; later regenerations do not trigger
+        another review.
         """
         body = compact(section_key=section_key, instruction=instruction)
         return client.post(f"/proposals/{proposal_id}/agents/draft/regenerate-section", json=body)

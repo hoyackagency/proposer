@@ -16,6 +16,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         Returns the generated-document record (id, filename, format). The selected MSA/contract is
         appended after the executive summary. Use get_document_download_url to share the file.
+        Fails with 409 ("Automatic review in progress; the finalized draft will be ready shortly.")
+        only while the one-time automatic review of the latest draft is in progress: poll
+        get_review_status until terminal is true and retry. It is never blocked after that, whatever
+        the review verdict.
         """
         fmt = format.lower().strip()
         if fmt not in _FORMATS:
