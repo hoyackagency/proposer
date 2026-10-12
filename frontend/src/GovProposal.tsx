@@ -81,9 +81,11 @@ export function DraftHistory({ proposalId, currentRunId }: { proposalId: string;
   let saved: Record<string, unknown> | null = null;
   try { saved = run ? JSON.parse(run.output_json) : null; } catch { /* Display a readable error below. */ }
   const sections: GovSection[] = saved?.template_key === "gov" ? (saved as unknown as GovDraft).sections : [];
+  // The writer's one master revision after the adversarial review carries master_revision_of.
+  const isMasterRevision = (inputJson: string) => { try { return !!(JSON.parse(inputJson) as { master_revision_of?: unknown } | null)?.master_revision_of; } catch { return false; } };
   return <Box borderWidth="1px" borderRadius="md" p={4}><details onToggle={e => setOpen(e.currentTarget.open)}><summary>Draft history</summary><Stack mt={3} spacing={3}>
     <Text fontSize="sm">Previous versions are read-only. Your current draft remains unchanged.</Text>
-    <select aria-label="Previous draft" className="select" value={selected} onChange={e => setSelected(e.target.value)}><option value="">Choose a saved version</option>{entries.map(r => <option key={r.id} value={r.id}>{new Date(r.created_at).toLocaleString()} · {r.status}{r.id === currentRunId ? " · current" : ""}</option>)}</select>
+    <select aria-label="Previous draft" className="select" value={selected} onChange={e => setSelected(e.target.value)}><option value="">Choose a saved version</option>{entries.map(r => <option key={r.id} value={r.id}>{new Date(r.created_at).toLocaleString()} · {r.status}{isMasterRevision(r.input_json) ? " · after adversarial review" : ""}{r.id === currentRunId ? " · current" : ""}</option>)}</select>
     {history.isError && <Text color="red.600">Could not load previous drafts.</Text>}
     {saved && sections.map(s => <details key={s.id}><summary>{s.title}{!s.applicable && " (omitted)"}</summary><Text whiteSpace="pre-wrap" my={3}>{s.content}</Text>{s.table && <Rows columns={s.table.columns} rows={s.table.rows} readOnly onChange={() => {}} />}</details>)}
     {saved && !sections.length && ["overview_objectives", "issues_you_face", "solutions_that_define_success", "scope_limitations", "pricing", "executive_summary"].map(key => <Box key={key}><Heading size="xs">{key.replace(/_/g, " ")}</Heading><Text whiteSpace="pre-wrap">{Array.isArray(saved![key]) ? (saved![key] as string[]).join("\n") : String(saved![key] ?? "")}</Text></Box>)}

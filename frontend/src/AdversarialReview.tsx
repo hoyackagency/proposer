@@ -1,93 +1,270 @@
 import { useEffect, useState } from "react";
 import { Badge, Box, Button, Checkbox, FormControl, FormLabel, Heading, HStack, Stack, Text, Textarea, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AgentRun, request } from "./api/client";
+import {
+  AgentRun,
+  api,
+  AutomaticReview,
+  errorDetail,
+  FindingDecision,
+  FindingDecisionKind,
+  OwnerNeededFinding,
+  request,
+  ReviewDecisionCounts,
+  ReviewFinding,
+  ReviewPanel,
+} from "./api/client";
 
-type Finding = { id: string; severity: string; category: string; location: string; claim: string; source_location: string | null; source_quote: string | null; explanation: string; client_impact: string; required_fix: string; verification_step: string; provenance: string[]; answer: string | null };
-type Attempt = { id: string; status: string; effective_model: string | null; result: { verdict: string } | null };
-type Job = { id: string; role: string; profile: string; expected_model: string; shot: number; status: string; error: string | null; attempts: Attempt[] };
-type Round = { id: string; number: number; score: number | null; verdict: string; revision_id: string; packet_hash: string; jobs: Job[]; findings: Finding[]; report: { summary?: string; dimensions?: Record<string, number>; score_explanation?: string } };
-type Panel = { id: string; status: string; verdict: string; approval_current: boolean; selected_round_id: string | null; selected_run_id: string | null; error: string | null; cancel_requested: boolean; tokens_used: number | null; reserved_tokens: number; rounds: Round[] };
-type Config = { enabled: boolean; [key: string]: unknown };
-type AutomaticResult = { status: string; terminal: boolean; panel_id: string | null; selected_run_id: string | null; selected_is_current: boolean; score: number | null; error: string | null };
-type Preflight = { ready: boolean; reviewers: { profile: string; ready: boolean; error: string | null }[] };
-const active = (p?: Panel) => !!p && ["queued", "running", "redrafting"].includes(p.status);
-const apiBase = import.meta.env.VITE_API_BASE ?? "/api/v1";
+// One-pass review: one round of 16 reviewers, then one master revision by the writer. "revising" is
+// the master revision; "redrafting" is a legacy state that stays readable.
+const ACTIVE = ["queued", "running", "revising", "redrafting"];
+const active = (p?: ReviewPanel) => !!p && ACTIVE.includes(p.status);
+const label = (value: string) => value.replace(/_/g, " ");
 
-function Concern({ finding, path, onSaved }: { finding: Finding; path: string; onSaved: () => void }) {
+// Browser validation scripts assert these titles. Each one is rendered once on the page, in its own
+// element, and no other copy here repeats them.
+const OUTCOME: Record<string, { title: string; detail: string; color: string }> = {
+  applied: { title: "Master revision applied", detail: "The writer's revision is saved as the finalized draft.", color: "green.700" },
+  not_needed: { title: "No changes needed", detail: "The review raised no findings to act on. The reviewed draft is the finalized draft.", color: "green.700" },
+  no_applicable_changes: {
+    title: "No changes needed",
+    detail: "The writer found no edit to make within what Hoyack offers. The reviewed draft is the finalized draft.",
+    color: "green.700",
+  },
+  failed: { title: "Revision failed", detail: "The reviewed draft stays the finalized draft.", color: "orange.700" },
+  skipped: { title: "Master revision skipped", detail: "Review only: the master revision is switched off. The reviewed draft stays the finalized draft.", color: "gray.700" },
+};
+
+const DECISION: Record<FindingDecisionKind, { text: string; color: string }> = {
+  apply: { text: "Applied in revision", color: "green" },
+  decline_outside_offer: { text: "Declined: outside what Hoyack offers", color: "purple" },
+  owner_needed: { text: "Owner decision", color: "orange" },
+  not_sent: { text: "Not sent to the writer", color: "gray" },
+};
+
+const PROGRESS: Record<string, string> = {
+  queued: "Waiting for the reviewer panel to start.",
+  running: "The reviewer panel is reviewing this draft.",
+  revising: "The writer is making its one master revision.",
+  redrafting: "The writer is making its one master revision.",
+  draft_running: "The draft is still being written.",
+};
+
+function countDecisions(decisions: FindingDecision[]): ReviewDecisionCounts {
+  const counts: ReviewDecisionCounts = { applied: 0, declined_outside_offer: 0, owner_needed: 0, not_sent: 0 };
+  for (const d of decisions) {
+    if (d.decision === "apply") counts.applied += 1;
+    else if (d.decision === "decline_outside_offer") counts.declined_outside_offer += 1;
+    else if (d.decision === "owner_needed") counts.owner_needed += 1;
+    else if (d.decision === "not_sent") counts.not_sent += 1;
+  }
+  return counts;
+}
+
+/** Accepts the R10 count names (applied, declined_outside_offer) and the decision-kind names (apply, decline_outside_offer). */
+function normaliseCounts(raw: Partial<Record<string, number>> | null | undefined): ReviewDecisionCounts | null {
+  if (!raw) return null;
+  return {
+    applied: raw.applied ?? raw.apply ?? 0,
+    declined_outside_offer: raw.declined_outside_offer ?? raw.decline_outside_offer ?? 0,
+    owner_needed: raw.owner_needed ?? 0,
+    not_sent: raw.not_sent ?? 0,
+  };
+}
+
+/** Owner-needed findings for a panel that is not the current draft's automatic review. */
+function ownerNeededFrom(panel: ReviewPanel): OwnerNeededFinding[] {
+  const findings = new Map(panel.rounds.flatMap(r => r.findings).map(f => [f.stable_key, f] as const));
+  return (panel.revision?.decisions ?? [])
+    .filter(d => d.decision === "owner_needed")
+    .map(d => {
+      const finding = findings.get(d.stable_key);
+      return {
+        stable_key: d.stable_key,
+        severity: d.severity ?? finding?.severity ?? "",
+        summary: d.summary ?? finding?.claim ?? finding?.explanation ?? d.stable_key,
+        rationale: d.rationale ?? "",
+      };
+    })
+    .slice(0, 20);
+}
+
+function Concern({ finding, decision, onAnswer, onSaved }: { finding: ReviewFinding; decision?: FindingDecision; onAnswer: (answer: string) => Promise<unknown>; onSaved: () => void }) {
   const [answer, setAnswer] = useState(finding.answer ?? "");
-  const save = useMutation({ mutationFn: () => request(`${path}/findings/${finding.id}/answer`, { method: "POST", body: JSON.stringify({ answer }) }), onSuccess: onSaved });
+  const save = useMutation({ mutationFn: () => onAnswer(answer), onSuccess: onSaved });
+  const tag = decision ? DECISION[decision.decision] : undefined;
   return <Box borderWidth="1px" borderRadius="md" p={3}>
-    <HStack><Badge colorScheme={finding.severity === "low" ? "gray" : "orange"}>{finding.severity}</Badge><Text fontWeight="600">{finding.category.replace(/_/g, " ")}</Text></HStack>
+    <HStack flexWrap="wrap"><Badge colorScheme={finding.severity === "low" ? "gray" : "orange"}>{finding.severity}</Badge><Text fontWeight="600">{label(finding.category)}</Text>{tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}</HStack>
     <Text mt={2}>{finding.explanation}</Text>
     <Text fontSize="sm" mt={2}><strong>{finding.location}:</strong> {finding.claim}</Text>
     {finding.source_quote && <Text fontSize="sm"><strong>{finding.source_location}:</strong> {finding.source_quote}</Text>}
     <Text mt={2}><strong>Buyer impact:</strong> {finding.client_impact}</Text>
     <Text><strong>Fix:</strong> {finding.required_fix}</Text>
     <Text><strong>Verify:</strong> {finding.verification_step}</Text>
+    {decision?.rationale && <Text mt={2} fontSize="sm"><strong>Writer:</strong> {decision.rationale}</Text>}
+    {decision?.offer_basis && <Text fontSize="sm"><strong>Offer basis:</strong> {decision.offer_basis}</Text>}
     <Text fontSize="sm" color="gray.600">{finding.provenance.length} reviewer/source records retained</Text>
-    <FormControl mt={3}><FormLabel fontSize="sm">Owner response</FormLabel><Textarea value={answer} onChange={e => setAnswer(e.target.value)} placeholder="Record evidence, an answer, or a decision. Re-review is required to resolve this concern." /></FormControl>
+    <FormControl mt={3}><FormLabel fontSize="sm">Owner response</FormLabel><Textarea value={answer} onChange={e => setAnswer(e.target.value)} placeholder="Record evidence, an answer, or a decision. It is saved as an owner note and does not start another review." /></FormControl>
     <Button mt={2} size="sm" onClick={() => save.mutate()} isDisabled={!answer.trim()} isLoading={save.isPending}>Save response</Button>
-    {save.error && <Text color="red.600" role="alert">{String(save.error)}</Text>}
+    {save.error && <Text color="red.600" role="alert">{errorDetail(save.error)}</Text>}
+  </Box>;
+}
+
+function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?: AutomaticReview }) {
+  const revision = panel.revision ?? null;
+  const status = automatic?.revision_status ?? panel.revision_status ?? revision?.status ?? null;
+  if (panel.status === "revising" || panel.status === "redrafting") {
+    return <Box borderWidth="1px" borderRadius="md" p={3}><Heading as="h3" size="sm">Master revision</Heading><Text mt={2}>In progress.</Text></Box>;
+  }
+  if (!status && !revision) {
+    if (panel.status === "failed") return <Text>No master revision: the review returned no valid reviews. The draft stays as written.</Text>;
+    if (panel.status === "cancelled") return <Text>Review cancelled before the master revision. The draft stays as written.</Text>;
+    return null;
+  }
+  const outcome = status ? OUTCOME[status] : undefined;
+  const counts = normaliseCounts(automatic?.decisions) ?? normaliseCounts(revision?.counts) ?? (revision?.decisions?.length ? countDecisions(revision.decisions) : null);
+  const decided = counts ? counts.applied + counts.declined_outside_offer + counts.owner_needed + counts.not_sent : 0;
+  const ownerNeeded = automatic ? automatic.owner_needed ?? [] : ownerNeededFrom(panel);
+  const moreOwnerNeeded = Math.max(0, (counts?.owner_needed ?? 0) - ownerNeeded.length);
+  const editsApplied = revision?.edits_applied ?? [];
+  const editsDropped = revision?.edits_dropped ?? [];
+  return <Box borderWidth="1px" borderRadius="md" p={3}>
+    <Stack spacing={2}>
+      <Heading as="h3" size="sm">Master revision</Heading>
+      {outcome ? <>
+        <Text data-testid="revision-outcome" fontWeight="700" color={outcome.color}>{outcome.title}</Text>
+        <Text fontSize="sm">{outcome.detail}</Text>
+      </> : status && <Text>Revision status: {label(status)}</Text>}
+      {revision?.summary && <Text><strong>Writer's summary:</strong> {revision.summary}</Text>}
+      {counts && decided > 0 && <Text fontSize="sm">Decisions: {counts.applied} applied · {counts.declined_outside_offer} declined as outside what Hoyack offers · {counts.owner_needed} left to the owner · {counts.not_sent} not sent (prompt limit)</Text>}
+      {editsApplied.length > 0 && <Box>
+        <Text fontWeight="600">Edited sections</Text>
+        <Stack as="ul" pl={5} spacing={0}>{editsApplied.map(e => <Text as="li" key={e.section} fontSize="sm">{label(e.section)} · {e.finding_keys.length} finding{e.finding_keys.length === 1 ? "" : "s"}</Text>)}</Stack>
+      </Box>}
+      {editsDropped.length > 0 && <Box>
+        <Text fontWeight="600">Edits not applied</Text>
+        <Stack as="ul" pl={5} spacing={0}>{editsDropped.map((e, i) => <Text as="li" key={`${e.section}-${i}`} fontSize="sm">{label(e.section)}: {e.reason}</Text>)}</Stack>
+      </Box>}
+      {ownerNeeded.length > 0 && <Box>
+        <Heading as="h4" size="xs" mb={2} data-testid="owner-decisions-needed">Owner decisions needed</Heading>
+        <Stack spacing={2}>{ownerNeeded.map(o => <Box key={o.stable_key} borderLeftWidth="3px" borderColor="orange.300" pl={3}>
+          <HStack flexWrap="wrap">{o.severity && <Badge colorScheme="orange">{o.severity}</Badge>}<Text fontWeight="600">{o.summary}</Text></HStack>
+          {o.rationale && <Text fontSize="sm">{o.rationale}</Text>}
+        </Box>)}</Stack>
+        {moreOwnerNeeded > 0 && <Text fontSize="sm" mt={2}>{moreOwnerNeeded} more in the full report.</Text>}
+      </Box>}
+      {revision && <Text fontSize="sm" color="gray.600">Revision tokens: {revision.tokens_used ?? "unknown"}{revision.tokens_used != null && revision.tokens_estimated ? " (estimated)" : ""}{revision.model_used ? ` · writer model ${revision.model_used}` : ""}</Text>}
+      {revision?.error && revision.error !== panel.error && <Text color="orange.800">{revision.error}</Text>}
+    </Stack>
   </Box>;
 }
 
 export function AdversarialReview({ proposalId, currentRunId, onSelected }: { proposalId: string; currentRunId?: string; onSelected: (run: AgentRun) => void }) {
   const query = useQueryClient(), toast = useToast();
-  const path = `/proposals/${proposalId}/adversarial-reviews`;
-  const [shots, setShots] = useState(1), [auto, setAuto] = useState(true), [gate, setGate] = useState(true);
+  const [shots, setShots] = useState<1 | 3>(1), [revise, setRevise] = useState(true);
   const [shownId, setShownId] = useState<string | null>(null);
-  const config = useQuery({ queryKey: ["adversarial-config"], queryFn: () => request<Config>("/adversarial/config") });
-  const automatic = useQuery({ queryKey: ["automatic-review", proposalId, currentRunId, config.data?.enabled], queryFn: () => request<AutomaticResult>(`/proposals/${proposalId}/automatic-review${currentRunId ? `?run_id=${currentRunId}` : ""}`), refetchInterval: q => config.data?.enabled && (!q.state.data || !q.state.data.terminal) ? 2000 : false });
-  const panels = useQuery({ queryKey: ["adversarial", proposalId, currentRunId], queryFn: () => request<Panel[]>(path), refetchInterval: q => q.state.data?.some(active) || (automatic.data && !automatic.data.terminal) || (automatic.data?.panel_id && !q.state.data?.some(p => p.id === automatic.data?.panel_id)) ? 2000 : false });
-  const shown = panels.data?.find(p => p.id === shownId) ?? panels.data?.[0];
-  const latest = panels.data?.[0];
   const [applied, setApplied] = useState<string | null>(null);
+  const config = useQuery({ queryKey: ["adversarial-config"], queryFn: api.reviewConfig });
+  const automatic = useQuery({
+    queryKey: ["automatic-review", proposalId, currentRunId, config.data?.enabled],
+    queryFn: () => api.automaticReview(proposalId, currentRunId),
+    refetchInterval: q => config.data?.enabled && (!q.state.data || !q.state.data.terminal) ? 2000 : false,
+  });
+  const auto = automatic.data;
+  const panels = useQuery({
+    queryKey: ["adversarial", proposalId, currentRunId],
+    queryFn: () => api.reviewPanels(proposalId),
+    refetchInterval: q => q.state.data?.some(active) || (auto && !auto.terminal) || (auto?.panel_id && !q.state.data?.some(p => p.id === auto.panel_id)) ? 2000 : false,
+  });
+  const panelList = panels.data ?? [];
+  const latest = panelList[0];
+  const shown = panelList.find(p => p.id === shownId) ?? panelList.find(p => p.id === auto?.panel_id) ?? latest;
+  const autoForShown = auto && shown && auto.panel_id === shown.id ? auto : undefined;
+
+  // When the one master revision is saved, show it. Fetch the latest writer run rather than the
+  // revision id: the server never replaces a concurrent edit, and the UI keeps that guarantee.
+  const finishedRunId = (auto?.terminal ? auto.revision_run_id ?? auto.selected_run_id : null) ?? (latest && !active(latest) ? latest.selected_run_id : null);
   useEffect(() => {
-    if (latest?.selected_run_id && latest.selected_run_id !== currentRunId && latest.selected_run_id !== applied && !active(latest)) {
-      // Only refresh a just-finished panel based on the currently displayed draft. The server
-      // never replaces a concurrent user edit; fetching latest keeps that guarantee in the UI.
-      setApplied(latest.selected_run_id);
+    if (finishedRunId && finishedRunId !== currentRunId && finishedRunId !== applied) {
+      setApplied(finishedRunId);
       request<AgentRun>(`/proposals/${proposalId}/agents/runs/latest/proposal-writer`).then(onSelected).catch(() => undefined);
     }
-  }, [latest?.selected_run_id, latest?.status, currentRunId, applied, proposalId, onSelected]);
+  }, [finishedRunId, currentRunId, applied, proposalId, onSelected]);
+  // A panel status change (a manual review included) can change the current draft's review result.
+  const latestStatus = latest ? `${latest.id}:${latest.status}` : "";
+  useEffect(() => {
+    if (latestStatus) void query.invalidateQueries({ queryKey: ["automatic-review", proposalId] });
+  }, [latestStatus, proposalId, query]);
+
   const refresh = () => Promise.all([query.invalidateQueries({ queryKey: ["adversarial", proposalId] }), query.invalidateQueries({ queryKey: ["automatic-review", proposalId] })]);
-  const failure = (e: Error) => toast({ status: "error", title: "Review action failed", description: e.message });
-  const start = useMutation({ mutationFn: () => request<Panel>(path, { method: "POST", body: JSON.stringify({ shots_per_role_model: shots, max_rounds: 3, auto_redraft: auto, require_pass_for_export: gate }) }), onSuccess: p => { setShownId(p.id); refresh(); }, onError: failure });
-  const cancel = useMutation({ mutationFn: () => request(`${path}/${shown?.id}/cancel`, { method: "POST" }), onSuccess: refresh, onError: failure });
-  const retry = useMutation({ mutationFn: () => request(`${path}/${shown?.id}/retry-failed`, { method: "POST" }), onSuccess: refresh, onError: failure });
-  const check = useMutation({ mutationFn: () => request<Preflight>("/adversarial/preflight", { method: "POST" }), onError: failure });
-  const enable = useMutation({ mutationFn: () => request<Config>("/adversarial/config", { method: "PUT", body: JSON.stringify({ ...config.data, enabled: true }) }), onSuccess: () => query.invalidateQueries({ queryKey: ["adversarial-config"] }), onError: failure });
+  const failure = (e: Error) => toast({ status: "error", title: "Review action failed", description: errorDetail(e) });
+  const start = useMutation({ mutationFn: () => api.startReview(proposalId, { shots_per_role_model: shots, master_revision: revise }), onSuccess: p => { setShownId(p.id); refresh(); }, onError: failure });
+  const cancel = useMutation({ mutationFn: (panelId: string) => api.cancelReview(proposalId, panelId), onSuccess: refresh, onError: failure });
+  const check = useMutation({ mutationFn: api.reviewPreflight, onError: failure });
+  const enable = useMutation({ mutationFn: () => api.updateReviewConfig({ ...config.data, enabled: true }), onSuccess: () => query.invalidateQueries({ queryKey: ["adversarial-config"] }), onError: failure });
+
+  const inProgress = active(latest) || (!!auto && !auto.terminal);
+  // One-time review: a draft (or its master revision) already linked to a panel is not reviewed again.
+  const alreadyReviewed = !!auto?.terminal && !!auto.panel_id;
+  const canStart = !!config.data?.enabled && !!currentRunId && !inProgress && !alreadyReviewed && auto?.status !== "draft_failed";
+  const editedAfterFinal = !!auto?.terminal && !!auto.finalized_run_id && auto.finalized_is_current === false;
+  // The shown panel reviewed a different draft than the one on screen (for example an owner edit after finalization).
+  const coversEarlierDraft = !!shown && !active(shown) && !!currentRunId && shown.id !== auto?.panel_id && currentRunId !== shown.base_run_id && currentRunId !== shown.selected_run_id;
+
   return <Box borderWidth="1px" borderRadius="lg" p={{ base: 3, md: 5 }}>
     <Stack spacing={4}>
       <Heading size="md">Adversarial review</Heading>
-      <Text>Review the bid from the buyer’s CEO, CFO, COO, and CTO perspectives across Sol, Astra, DeepSeek, and Grok. Combine their concerns, correct prose, and review again for up to three rounds. The best fully reviewed draft is selected; unresolved concerns remain visible.</Text>
-      {config.data?.enabled && config.data.auto_review_on_draft !== false && <Text>New drafts are reviewed automatically. The best reviewed version is saved in draft history when the review finishes.</Text>}
-      {automatic.data && automatic.data.status !== "not_requested" && <Text role="status">Automatic review: {automatic.data.status.replace(/_/g, " ")}{automatic.data.score !== null ? ` · Best score ${automatic.data.score}/100` : ""}{automatic.data.selected_is_current ? " · Best draft saved" : ""}</Text>}
-      {automatic.data?.error && <Text color="orange.800">{automatic.data.error}</Text>}
+      <Text>Every new draft gets one adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models). The writer then makes one master revision within what Hoyack offers, and that revision becomes the final draft.</Text>
+      {config.data?.enabled && config.data.auto_review_on_draft !== false && <Text fontSize="sm">Reviews start automatically for new drafts. Exports wait only while a review is in progress; edits made after finalization do not start another review.</Text>}
+      {config.data?.enabled && config.data.master_revision === false && <Text fontSize="sm" color="orange.800">The master revision is switched off: reviews are informational only.</Text>}
+
+      {auto && auto.status !== "not_requested" && <Stack spacing={1}>
+        <Text role="status" data-testid="automatic-review-status" fontWeight="600">Automatic review: {label(auto.status)}</Text>
+        {!auto.terminal && PROGRESS[auto.status] && <Text fontSize="sm">{PROGRESS[auto.status]} Exports wait until it finishes (usually 5-10 minutes).</Text>}
+        {auto.terminal && auto.panel_id && auto.verdict && <Text fontSize="sm">
+          Round 1 (informational): {auto.verdict}{auto.score !== null ? ` · ${auto.score}/100` : ""}
+          {auto.valid_reviews != null && auto.expected_reviews != null ? ` · ${auto.valid_reviews}/${auto.expected_reviews} valid reviews` : ""}
+          {auto.coverage_complete === false ? " · coverage incomplete" : ""}
+        </Text>}
+        {editedAfterFinal && <Text fontSize="sm">This draft was edited after it was finalized. Edits do not start another review.</Text>}
+        {auto.error && auto.error !== shown?.error && <Text color="orange.800">{auto.error}</Text>}
+      </Stack>}
+
       {!config.data?.enabled && <Box bg="orange.50" borderRadius="md" p={3}><Text>The reviewer panel is not enabled. All sixteen Hermes reviewer routes, model identities, and isolated settings must be verified first.</Text><HStack mt={2} flexWrap="wrap"><Button size="sm" onClick={() => check.mutate()} isLoading={check.isPending}>Check reviewer connections</Button>{check.data?.ready && <Button size="sm" onClick={() => enable.mutate()} isLoading={enable.isPending}>Enable reviewer panel</Button>}</HStack></Box>}
       {check.data && !check.data.ready && <Stack spacing={1}>{check.data.reviewers.filter(r => !r.ready).map(r => <Text key={r.profile} fontSize="sm" color="orange.800">{r.profile}: {r.error}</Text>)}</Stack>}
-      <FormControl><FormLabel>Review depth</FormLabel><select className="select" value={shots} onChange={e => setShots(Number(e.target.value))}><option value={1}>Standard: 16 reviews per round</option><option value={3}>Three shots: 48 reviews per round</option></select></FormControl>
-      <Text fontSize="sm">Up to {shots * 48} reviewer calls across three rounds, plus bounded retries and prose corrections. Each shot is a fresh review of the same revision.</Text>
-      <Checkbox isChecked={auto} onChange={e => setAuto(e.target.checked)}>Automatically correct prose and re-review (up to three rounds)</Checkbox>
-      <Checkbox isChecked={gate} onChange={e => setGate(e.target.checked)}>Require approval of the current package before exporting</Checkbox>
-      <Button alignSelf="start" colorScheme="purple" onClick={() => start.mutate()} isLoading={start.isPending} isDisabled={!config.data?.enabled || !currentRunId || active(latest)}>Start adversarial review</Button>
-      {(config.error || panels.error || automatic.error) && <Text color="red.600" role="alert">{String(config.error ?? panels.error ?? automatic.error)}</Text>}
-      {panels.data && panels.data.length > 1 && <FormControl><FormLabel>Review history</FormLabel><select className="select" value={shown?.id ?? ""} onChange={e => setShownId(e.target.value)}>{panels.data.map((p, i) => <option key={p.id} value={p.id}>Review {panels.data!.length - i} · {p.status}</option>)}</select></FormControl>}
+
+      <FormControl><FormLabel>Review depth</FormLabel><select className="select" value={shots} onChange={e => setShots(Number(e.target.value) === 3 ? 3 : 1)}><option value={1}>Standard: 16 reviews</option><option value={3}>Three shots: 48 reviews</option></select></FormControl>
+      <Text fontSize="sm">{shots * 16} reviewer calls in one round, plus bounded retries and one master revision by the writer. Each shot is a fresh review of the same draft.</Text>
+      <Checkbox isChecked={revise} onChange={e => setRevise(e.target.checked)}>Writer makes one master revision after the review</Checkbox>
+      <Button alignSelf="start" colorScheme="purple" onClick={() => start.mutate()} isLoading={start.isPending} isDisabled={!canStart}>Start adversarial review</Button>
+      {alreadyReviewed && <Text fontSize="sm" color="gray.600">This draft already had its one-time review.</Text>}
+      {(config.error || panels.error || automatic.error) && <Text color="red.600" role="alert">{errorDetail(config.error ?? panels.error ?? automatic.error)}</Text>}
+
+      {panelList.length > 1 && <FormControl><FormLabel>Review history</FormLabel><select className="select" value={shown?.id ?? ""} onChange={e => setShownId(e.target.value)}>{panelList.map((p, i) => <option key={p.id} value={p.id}>Review {panelList.length - i} · {p.status}</option>)}</select></FormControl>}
       {shown && <>
-        <HStack flexWrap="wrap"><Badge colorScheme={shown.approval_current ? "green" : "orange"}>{shown.approval_current ? "PASS · current package" : shown.verdict === "PASS" ? "Approval expired after edits" : shown.verdict}</Badge><Badge>{shown.status}</Badge>{active(shown) && <Button size="sm" onClick={() => cancel.mutate()} isLoading={cancel.isPending} isDisabled={shown.cancel_requested}>{shown.cancel_requested ? "Cancellation requested" : "Cancel review"}</Button>}<Button as="a" size="sm" href={`${apiBase}${path}/${shown.id}/report`}>Download full report</Button></HStack>
+        <HStack flexWrap="wrap">
+          <Badge>{shown.status}</Badge>
+          {active(shown) && <Button size="sm" onClick={() => cancel.mutate(shown.id)} isLoading={cancel.isPending} isDisabled={shown.cancel_requested}>{shown.cancel_requested ? "Cancellation requested" : "Cancel review"}</Button>}
+          <Button as="a" size="sm" href={api.reviewReportUrl(proposalId, shown.id)}>Download full report</Button>
+        </HStack>
+        <Text fontSize="sm" color="gray.600">The verdict and score are informational. They never hold the draft or block export.</Text>
         {shown.error && <Text color="orange.800">{shown.error}</Text>}
+        {coversEarlierDraft && <Text fontSize="sm">This review covers an earlier draft. Edits after finalization do not start another review.</Text>}
+        <RevisionSummary panel={shown} automatic={autoForShown} />
         <Text fontSize="sm">Measured tokens: {shown.tokens_used ?? "unknown / incomplete"}. Cost: unknown. Budget accounting includes conservative reservations for unmeasured calls.</Text>
-        {shown.status === "needs_review" && !shown.selected_run_id && <Button alignSelf="start" size="sm" onClick={() => retry.mutate()} isLoading={retry.isPending}>Retry eligible failed reviewers</Button>}
-        {shown.rounds.map(r => <Box key={r.id} borderWidth="1px" borderRadius="md" p={3}>
-          <HStack flexWrap="wrap"><Heading size="sm">Round {r.number}</Heading><Badge>{r.verdict}</Badge><Badge>{r.score === null ? "Scoring pending" : `${r.score}/100`}</Badge>{r.id === shown.selected_round_id && <Badge colorScheme="purple">Best reviewed draft</Badge>}</HStack>
-          <Text mt={2}>{r.jobs.filter(j => j.status === "completed").length}/{r.jobs.length} reviews complete · {r.jobs.filter(j => j.status === "failed").length} failed</Text>
-          <Box overflowX="auto" mt={3}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 500 }}><caption style={{ textAlign: "left" }}>Reviewer coverage · each cell lists its shots</caption><thead><tr><th scope="col" style={{ textAlign: "left" }}>Perspective</th>{[...new Set(r.jobs.map(j => j.expected_model))].map(m => <th scope="col" key={m} style={{ textAlign: "left", padding: 8 }}>{m}</th>)}</tr></thead><tbody>{[...new Set(r.jobs.map(j => j.role))].map(role => <tr key={role}><th scope="row" style={{ textAlign: "left" }}>{role.toUpperCase()}</th>{[...new Set(r.jobs.map(j => j.expected_model))].map(m => <td key={m} style={{ padding: 8, verticalAlign: "top" }}>{r.jobs.filter(j => j.role === role && j.expected_model === m).map(j => <Text key={j.id} fontSize="sm">{j.shot}: {j.status === "completed" ? [...j.attempts].reverse().find(a => a.status === "completed")?.result?.verdict ?? j.status : j.status}</Text>)}</td>)}</tr>)}</tbody></table></Box>
-          {r.jobs.filter(j => j.error).map(j => <Text key={j.id} fontSize="sm" color="orange.800">{j.role.toUpperCase()} / {j.expected_model}, shot {j.shot}: {j.error}</Text>)}
-          {r.report.dimensions && <Text fontSize="sm" mt={2}>{Object.entries(r.report.dimensions).map(([k, v]) => `${k}: ${v}`).join(" · ")}</Text>}
-          <details style={{ marginTop: 12 }}><summary>Score, evidence packet, and revision</summary><Text fontSize="sm">{r.report.score_explanation}</Text><Text fontSize="sm" overflowWrap="anywhere">Revision {r.revision_id} · SHA-256 {r.packet_hash}</Text><Button as="a" href={`${apiBase}${path}/${shown.id}/rounds/${r.id}/packet`} target="_blank" size="sm" mt={2}>Inspect frozen evidence and draft</Button></details>
-          <Stack mt={3} spacing={3}>{r.findings.map(f => <Concern key={f.id} finding={f} path={`${path}/${shown.id}`} onSaved={refresh} />)}</Stack>
-        </Box>)}
+        {shown.rounds.map(r => {
+          const decisions = new Map((shown.revision?.decisions ?? []).map(d => [d.stable_key, d] as const));
+          const models = [...new Set(r.jobs.map(j => j.expected_model))];
+          return <Box key={r.id} borderWidth="1px" borderRadius="md" p={3}>
+            <HStack flexWrap="wrap"><Heading as="h3" size="sm">Round {r.number}</Heading><Badge>{r.verdict}</Badge><Badge>{r.score === null ? "Scoring pending" : `${r.score}/100`}</Badge></HStack>
+            <Text mt={2}>{r.jobs.filter(j => j.status === "completed").length}/{r.jobs.length} reviews complete · {r.jobs.filter(j => j.status === "failed").length} failed</Text>
+            <Box overflowX="auto" mt={3}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 500 }}><caption style={{ textAlign: "left" }}>Reviewer coverage · each cell lists its shots</caption><thead><tr><th scope="col" style={{ textAlign: "left" }}>Perspective</th>{models.map(m => <th scope="col" key={m} style={{ textAlign: "left", padding: 8 }}>{m}</th>)}</tr></thead><tbody>{[...new Set(r.jobs.map(j => j.role))].map(role => <tr key={role}><th scope="row" style={{ textAlign: "left" }}>{role.toUpperCase()}</th>{models.map(m => <td key={m} style={{ padding: 8, verticalAlign: "top" }}>{r.jobs.filter(j => j.role === role && j.expected_model === m).map(j => <Text key={j.id} fontSize="sm">{j.shot}: {j.status === "completed" ? [...j.attempts].reverse().find(a => a.status === "completed")?.result?.verdict ?? j.status : j.status}</Text>)}</td>)}</tr>)}</tbody></table></Box>
+            {r.jobs.filter(j => j.error).map(j => <Text key={j.id} fontSize="sm" color="orange.800">{j.role.toUpperCase()} / {j.expected_model}, shot {j.shot}: {j.error}</Text>)}
+            {r.report.dimensions && <Text fontSize="sm" mt={2}>{Object.entries(r.report.dimensions).map(([k, v]) => `${k}: ${v}`).join(" · ")}</Text>}
+            <details style={{ marginTop: 12 }}><summary>Score explanation and evidence packet</summary><Text fontSize="sm">{r.report.score_explanation}</Text><Text fontSize="sm" overflowWrap="anywhere">Revision {r.revision_id} · SHA-256 {r.packet_hash}</Text><Button as="a" href={api.reviewPacketUrl(proposalId, shown.id, r.id)} target="_blank" size="sm" mt={2}>Inspect frozen evidence and draft</Button></details>
+            <Stack mt={3} spacing={3}>{r.findings.map(f => <Concern key={f.id} finding={f} decision={decisions.get(f.stable_key)} onAnswer={answer => api.answerReviewFinding(proposalId, shown.id, f.id, answer)} onSaved={refresh} />)}</Stack>
+          </Box>;
+        })}
       </>}
     </Stack>
   </Box>;

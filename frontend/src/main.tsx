@@ -31,7 +31,8 @@ import {
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
-import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, GeneratedDocument, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
+// errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
+import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, errorDetail, GeneratedDocument, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
 
@@ -637,20 +638,6 @@ function planningScopeFromForm(form: PlanningScopeForm, engagementKind: string, 
     client_hard_specs: form.client_hard_specs,
     rationale: form.rationale,
   };
-}
-
-// The request helper throws Error(<response body>), which FastAPI writes as
-// {"detail": ...}; surface the detail itself when the body parses.
-function errorDetail(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error ?? "");
-  try {
-    const parsed = JSON.parse(message) as { detail?: unknown };
-    if (typeof parsed?.detail === "string") return parsed.detail;
-    if (parsed?.detail !== undefined) return JSON.stringify(parsed.detail);
-  } catch {
-    // not a JSON body
-  }
-  return message || "Unknown error";
 }
 
 type CampaignPricingRow = { milestone: string; scope: string; hours: string; estimate: string; notes: string };
@@ -1936,7 +1923,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       toast({ status: "success", title: `${document.format.toUpperCase()} exported` });
     },
     onError: (error) => {
-      toast({ status: "error", title: "Export failed", description: error instanceof Error ? error.message : "Unknown error" });
+      // A 409 here means the one-time automatic review is still in progress.
+      toast({ status: "error", title: "Export failed", description: errorDetail(error) });
     },
   });
   const pdfPreviewMutation = useMutation({
@@ -1948,7 +1936,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       toast({ status: "success", title: "PDF preview refreshed" });
     },
     onError: (error) => {
-      toast({ status: "error", title: "PDF preview failed", description: error instanceof Error ? error.message : "Unknown error" });
+      toast({ status: "error", title: "PDF preview failed", description: errorDetail(error) });
     },
   });
   const updateMsaMutation = useMutation({
@@ -2355,7 +2343,9 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           )}
           {visibleRun?.status === "needs_review" && outputDraft?.template_key !== "gov" && (
             <Box borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3}>
-              <HStack spacing={3} mb={1}><Badge colorScheme="orange">Needs review</Badge><Text fontWeight="600">A figure outside the planning fee appeared in the draft.</Text></HStack>
+              {/* Only the planning price guard means a stray figure; other needs_review runs (for example a
+                  legacy adversarial selection) carry their own reason in error_message. */}
+              <HStack spacing={3} mb={1}><Badge colorScheme="orange">Needs review</Badge><Text fontWeight="600">{planningTable ? "A figure outside the planning fee appeared in the draft." : "This draft was saved for owner review."}</Text></HStack>
               <Text fontSize="sm">{visibleRun.error_message}</Text>
             </Box>
           )}

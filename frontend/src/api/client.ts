@@ -29,6 +29,19 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   }
 }
 
+/** Readable message from a failed request: FastAPI returns {"detail": ...} bodies. */
+export function errorDetail(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  try {
+    const parsed = JSON.parse(message) as { detail?: unknown };
+    if (typeof parsed?.detail === "string") return parsed.detail;
+    if (parsed?.detail !== undefined) return JSON.stringify(parsed.detail);
+  } catch {
+    // not a JSON body
+  }
+  return message || "Unknown error";
+}
+
 async function uploadRequest<T>(path: string, body: FormData): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -217,6 +230,165 @@ export type MSATemplate = {
   is_default: boolean;
 };
 
+// One-pass adversarial review: one review round, then one master revision by the writer.
+// Shapes follow GET /proposals/{id}/automatic-review and GET .../adversarial-reviews/{panel}.
+
+/** Statuses of GET /proposals/{id}/automatic-review. needs_review / redrafting are legacy panel states. */
+export type AutomaticReviewStatus =
+  | "queued"
+  | "running"
+  | "revising"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "blocked"
+  | "superseded"
+  | "disabled"
+  | "not_requested"
+  | "draft_running"
+  | "draft_failed"
+  | "needs_review"
+  | "redrafting";
+
+export type RevisionStatus = "not_needed" | "applied" | "no_applicable_changes" | "failed" | "skipped";
+
+export type ReviewDecisionCounts = {
+  applied: number;
+  declined_outside_offer: number;
+  owner_needed: number;
+  not_sent: number;
+};
+
+export type OwnerNeededFinding = {
+  stable_key: string;
+  severity: string;
+  summary: string;
+  rationale: string;
+};
+
+export type AutomaticReview = {
+  automatic_enabled: boolean;
+  writer_run_id: string | null;
+  status: AutomaticReviewStatus;
+  terminal: boolean;
+  panel_id: string | null;
+  /** Round-1 verdict and score are informational; they never block the draft or export. */
+  verdict: string | null;
+  score: number | null;
+  coverage_complete?: boolean | null;
+  valid_reviews?: number | null;
+  expected_reviews?: number | null;
+  revision_status?: RevisionStatus | null;
+  revision_run_id?: string | null;
+  /** Same as revision_run_id; kept for the draft refresh. */
+  selected_run_id: string | null;
+  /** The revision run when applied, otherwise the reviewed (base) run once terminal. */
+  finalized_run_id?: string | null;
+  finalized_is_current?: boolean;
+  decisions?: ReviewDecisionCounts | null;
+  /** At most 20 entries; decisions.owner_needed holds the full count. */
+  owner_needed?: OwnerNeededFinding[] | null;
+  report_path: string | null;
+  error: string | null;
+};
+
+export type FindingDecisionKind = "apply" | "decline_outside_offer" | "owner_needed" | "not_sent";
+
+export type FindingDecision = {
+  stable_key: string;
+  decision: FindingDecisionKind;
+  rationale?: string | null;
+  /** Required for decline_outside_offer: the deliverable, exclusion, constraint, budget or scope limit cited. */
+  offer_basis?: string | null;
+  severity?: string | null;
+  category?: string | null;
+  summary?: string | null;
+  /** Why the server settled on this decision (writer, missing, owner_evidence, edit_dropped, ...). */
+  source?: string | null;
+};
+
+export type MasterRevision = {
+  status: string | null;
+  run_id: string | null;
+  summary: string | null;
+  model_used?: string | null;
+  /** Decision counts keyed by decision kind (apply, decline_outside_offer, owner_needed, not_sent). */
+  counts?: Partial<Record<FindingDecisionKind, number>> | null;
+  decisions: FindingDecision[];
+  edits_applied: { section: string; finding_keys: string[] }[];
+  edits_dropped: { section: string; reason: string; finding_keys: string[] }[];
+  tokens_used: number | null;
+  tokens_estimated?: boolean;
+  error: string | null;
+};
+
+export type ReviewFinding = {
+  id: string;
+  stable_key: string;
+  severity: string;
+  category: string;
+  location: string;
+  claim: string;
+  source_location: string | null;
+  source_quote: string | null;
+  explanation: string;
+  client_impact: string;
+  required_fix: string;
+  verification_step: string;
+  provenance: string[];
+  answer: string | null;
+};
+
+export type ReviewAttempt = { id: string; status: string; effective_model: string | null; result: { verdict: string } | null };
+
+export type ReviewJob = {
+  id: string;
+  role: string;
+  profile: string;
+  expected_model: string;
+  shot: number;
+  status: string;
+  error: string | null;
+  attempts: ReviewAttempt[];
+};
+
+export type ReviewRound = {
+  id: string;
+  number: number;
+  score: number | null;
+  verdict: string;
+  revision_id: string;
+  packet_hash: string;
+  jobs: ReviewJob[];
+  findings: ReviewFinding[];
+  report: { summary?: string; dimensions?: Record<string, number>; score_explanation?: string };
+};
+
+/** Panel statuses: queued, running, revising, completed, failed, cancelled (legacy: needs_review, redrafting). */
+export type ReviewPanel = {
+  id: string;
+  /** The writer run this panel reviewed. */
+  base_run_id: string;
+  status: string;
+  verdict: string;
+  revision_status?: RevisionStatus | null;
+  selected_round_id: string | null;
+  /** The master revision run, when one was saved. */
+  selected_run_id: string | null;
+  error: string | null;
+  cancel_requested: boolean;
+  tokens_used: number | null;
+  reserved_tokens: number;
+  rounds: ReviewRound[];
+  revision?: MasterRevision | null;
+};
+
+export type ReviewConfig = { enabled: boolean; auto_review_on_draft?: boolean; master_revision?: boolean; [key: string]: unknown };
+
+export type ReviewPreflight = { ready: boolean; reviewers: { profile: string; ready: boolean; error: string | null }[] };
+
+export type StartReviewBody = { shots_per_role_model: 1 | 3; master_revision: boolean };
+
 export type AgentConfig = {
   id: string;
   name: string;
@@ -369,4 +541,22 @@ export const api = {
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,
   downloadUrl: (proposalId: string, documentId: string) => `${API_BASE}/proposals/${proposalId}/documents/${documentId}`,
+  reviewConfig: () => request<ReviewConfig>("/adversarial/config"),
+  updateReviewConfig: (body: ReviewConfig) => request<ReviewConfig>("/adversarial/config", { method: "PUT", body: JSON.stringify(body) }),
+  reviewPreflight: () => request<ReviewPreflight>("/adversarial/preflight", { method: "POST" }),
+  automaticReview: (proposalId: string, runId?: string) =>
+    request<AutomaticReview>(`/proposals/${proposalId}/automatic-review${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
+  reviewPanels: (proposalId: string) => request<ReviewPanel[]>(`/proposals/${proposalId}/adversarial-reviews`),
+  startReview: (proposalId: string, body: StartReviewBody) =>
+    request<ReviewPanel>(`/proposals/${proposalId}/adversarial-reviews`, { method: "POST", body: JSON.stringify(body) }),
+  cancelReview: (proposalId: string, panelId: string) =>
+    request<ReviewPanel>(`/proposals/${proposalId}/adversarial-reviews/${panelId}/cancel`, { method: "POST" }),
+  answerReviewFinding: (proposalId: string, panelId: string, findingId: string, answer: string) =>
+    request<Record<string, unknown>>(`/proposals/${proposalId}/adversarial-reviews/${panelId}/findings/${findingId}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ answer }),
+    }),
+  reviewReportUrl: (proposalId: string, panelId: string) => `${API_BASE}/proposals/${proposalId}/adversarial-reviews/${panelId}/report`,
+  reviewPacketUrl: (proposalId: string, panelId: string, roundId: string) =>
+    `${API_BASE}/proposals/${proposalId}/adversarial-reviews/${panelId}/rounds/${roundId}/packet`,
 };
