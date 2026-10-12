@@ -1122,7 +1122,8 @@ def test_decisions_are_normalised_exactly_once():
             FindingDecision(stable_key="k5", decision="apply", rationale="qualified"),
         ],
     )
-    decisions, counts = revision_module.normalise_decisions(prepared, revision, [], True)
+    applied = [{"section": "executive_summary", "finding_keys": ["k1", "k5"]}]
+    decisions, counts = revision_module.normalise_decisions(prepared, revision, [], applied)
     by_key = {d["stable_key"]: d for d in decisions}
     assert [d["stable_key"] for d in decisions] == ["k1", "k2", "k3", "k4", "k5", "k6"]
     assert by_key["k1"]["decision"] == "apply" and by_key["k1"]["rationale"] == "first"
@@ -1142,8 +1143,40 @@ def test_decisions_are_normalised_exactly_once():
         "not_sent": 1,
     }
     # Without an applied change, "apply" cannot stand.
-    decisions, counts = revision_module.normalise_decisions(prepared, revision, [], False)
+    decisions, counts = revision_module.normalise_decisions(prepared, revision, [], [])
     assert decisions[0]["decision"] == "owner_needed" and decisions[0]["source"] == "no_change"
+    # Nor when the applied edits never reference the finding (C09).
+    other = [{"section": "issues_you_face", "finding_keys": ["k3"]}]
+    decisions, counts = revision_module.normalise_decisions(prepared, revision, [], other)
+    assert decisions[0]["decision"] == "owner_needed" and decisions[0]["source"] == "no_edit"
+    assert decisions[0]["rationale"].startswith("Marked apply, but no applied edit")
+    assert counts["applied"] == 0
+
+
+def test_apply_without_an_edit_for_that_finding_is_owner_needed(env):
+    """C09: one edit for one finding never reports the other 'apply' findings as applied."""
+    FakeTransport.behavior = "multi"
+
+    def edits(prepared):
+        k = keys_by_quote(prepared)
+        return [
+            RevisionEdit(
+                section="issues_you_face",
+                content="Manual entry delays purchasing approvals.",
+                finding_keys=[k["Manual entry delays purchasing."]],
+            )
+        ]
+
+    reviser = writer(edits)  # Marks every finding "apply".
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    revision = data["revision"]
+    assert data["revision_status"] == "applied"
+    assert revision["counts"]["applied"] == 1 and revision["counts"]["owner_needed"] == 3
+    unedited = [d for d in revision["decisions"] if d["category"] != "clarity"]
+    assert {d["source"] for d in unedited} == {"no_edit"}
+    assert any(d["severity"] == "high" for d in unedited)
 
 
 def test_prompt_cap_drops_lowest_severity_first_and_truncates():

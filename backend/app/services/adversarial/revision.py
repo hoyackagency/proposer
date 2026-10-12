@@ -578,9 +578,12 @@ def _summary(finding: dict) -> str:
     )
 
 
-def normalise_decisions(prepared: RevisionInput, revision: MasterRevision, dropped, changed):
-    """Every sent finding decided exactly once; findings not sent are recorded as not_sent."""
+def normalise_decisions(prepared: RevisionInput, revision: MasterRevision, dropped, applied):
+    """Every sent finding decided exactly once; findings not sent are recorded as not_sent.
+
+    "apply" stands only for a finding that an applied edit lists in its finding_keys."""
     sent = {f["stable_key"]: f for f in prepared.findings}
+    edited_keys = {key for edit in applied for key in edit["finding_keys"]}
     writer = {}
     for decision in revision.decisions:
         if decision.stable_key in sent and decision.stable_key not in writer:
@@ -615,9 +618,14 @@ def normalise_decisions(prepared: RevisionInput, revision: MasterRevision, dropp
             rationale = dropped_reason[key] + (
                 "" if rationale == NO_DECISION else " Writer: " + rationale
             )
-        elif decision == "apply" and not changed:
+        elif decision == "apply" and not applied:
             decision, source = "owner_needed", "no_change"
             rationale = "Marked apply, but the revision made no applicable change. Writer: " + rationale
+        elif decision == "apply" and key not in edited_keys:
+            decision, source = "owner_needed", "no_edit"
+            rationale = (
+                "Marked apply, but no applied edit addresses this finding. Writer: " + rationale
+            )
         decisions.append(
             {
                 "stable_key": key,
@@ -669,7 +677,7 @@ def finalize(prepared: RevisionInput, output) -> SimpleNamespace:
     )
     candidate, applied, dropped = apply_edits(prepared, revision)
     changed = canonical(candidate) != canonical(prepared.raw)
-    decisions, counts = normalise_decisions(prepared, revision, dropped, changed)
+    decisions, counts = normalise_decisions(prepared, revision, dropped, applied)
     status, error, fields = resting_status(candidate)
     output_bytes = len(revision.model_dump_json().encode())
     schema_bytes = len(canonical(MasterRevision.model_json_schema()).encode())
