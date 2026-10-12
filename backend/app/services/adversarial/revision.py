@@ -465,6 +465,8 @@ def _normalise_content(edit, raw, gov, keep_signature):
 
 
 def _assert_protected(raw: dict, candidate: dict, allowed, gov: bool):
+    # The last safety net: never wider than the fixed narrative sections, whatever is passed.
+    allowed = frozenset(allowed) & (GOV_FIELDS if gov else DEFAULT_FIELDS)
     keys = set(raw) | set(candidate)
     for key in keys:
         if gov and key == "sections":

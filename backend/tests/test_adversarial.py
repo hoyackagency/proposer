@@ -1091,6 +1091,72 @@ def test_protected_change_is_refused_even_if_a_guard_is_bypassed(env):
         )
 
 
+def test_protected_change_fails_the_revision_end_to_end(env, monkeypatch):
+    """C13 (R5): if a per-edit guard ever lets a protected change through, apply_edits' final
+    assertion refuses the whole revision: no new run, the reviewed draft stays final."""
+    real_set = revision_module._set_section
+
+    def leaky_set(raw, section, content, gov):
+        real_set(raw, section, content, gov)
+        raw["pricing_model"]["total_budget"] = 1  # A guard bypass that touches pricing.
+
+    monkeypatch.setattr(revision_module, "_set_section", leaky_set)
+    FakeTransport.behavior = "negative"
+    reviser = writer([("executive_summary", "Proposed approach with buyer acceptance.")])
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    assert len(reviser.calls) == 1 and data["status"] == "completed"
+    assert data["revision_status"] == "failed"
+    assert "protected change" in data["error"] and not data["selected_run_id"]
+    assert len(writer_runs(env)) == 1
+    with Session(env[0]) as s:
+        assert json.loads(_latest_writer_run(s, env[1]).output_json)["pricing_model"][
+            "total_budget"
+        ] == 15000
+        assert delivery_guard(s, env[1]) is None
+
+
+def test_an_edit_that_fails_validation_is_dropped_and_the_rest_apply(env, monkeypatch):
+    """C13 (R5): the per-edit parse_draft drops only the bad edit."""
+    real_parse = revision_module.parse_draft
+
+    def strict_parse(raw):
+        if "BREAKS-VALIDATION" in str(raw.get("executive_summary")):
+            raise ValueError("invalid draft")
+        return real_parse(raw)
+
+    monkeypatch.setattr(revision_module, "parse_draft", strict_parse)
+    raw = base_raw(env)
+    prepared = _prepared(raw, [_finding("k1"), _finding("k2")])
+    revision = MasterRevision(
+        summary="Two edits",
+        edits=[
+            RevisionEdit(
+                section="executive_summary",
+                content="Proposed approach BREAKS-VALIDATION.",
+                finding_keys=["k1"],
+            ),
+            RevisionEdit(
+                section="issues_you_face",
+                content="Manual entry delays purchasing approvals.",
+                finding_keys=["k2"],
+            ),
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert applied == [{"section": "issues_you_face", "finding_keys": ["k2"]}]
+    assert dropped == [
+        {
+            "section": "executive_summary",
+            "reason": "The edited draft does not validate.",
+            "finding_keys": ["k1"],
+        }
+    ]
+    assert candidate["executive_summary"] == raw["executive_summary"]
+    assert candidate["issues_you_face"] == "Manual entry delays purchasing approvals."
+
+
 def test_decisions_are_normalised_exactly_once():
     raw = dict(template_key="default")
     findings = [
