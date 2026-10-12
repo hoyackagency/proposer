@@ -142,3 +142,13 @@ def test_status_docstring_and_instructions_ask_the_owner_to_read_new_wording() -
         assert "read the new wording before sending" in text
     report_doc = " ".join(descriptions["get_review_report"].split())
     assert "New wording to check before sending" in report_doc
+
+
+def test_status_docstring_explains_commitment_flags() -> None:
+    """Round 7: commitment_flags counts the writer's sentences the commitment auditor removed."""
+    mcp = build_server(FakeClient())
+    descriptions = {tool.name: tool.description for tool in asyncio.run(mcp.list_tools())}
+    text = " ".join(descriptions["get_review_status"].split())
+    assert "commitment_flags" in text
+    assert "commitment auditor" in text
+    assert "commitment audit unavailable" in text

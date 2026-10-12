@@ -42,6 +42,13 @@ def register(mcp: Any, client: ProposerClient) -> None:
         proof, so authored_count > 0 means the owner should read the new wording before sending:
         get_review_report lists it under "New wording to check before sending". The proposal stays
         a draft until the owner sends it.
+        commitment_flags is the number of the writer's own sentences that the commitment auditor
+        (a second structured call through the writer's model, after the edit guard) judged to add a
+        price, payment term, discount, guarantee, quantity, scope or other commitment Hoyack has not
+        offered; each one was removed before saving (for a prose section, that section's whole
+        edit). If the auditor fails, times out or answers invalidly, nothing is saved:
+        revision_status is failed with error "commitment audit unavailable" and the reviewed draft
+        stays final.
         verdict and score describe the single review round and are informational only: they never
         block export or set the draft status. run_id may be the reviewed draft or its master revision.
         """
