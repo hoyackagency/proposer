@@ -344,3 +344,80 @@ def test_msa_requires_opt_in_and_is_snapshotted(session, monkeypatch, tmp_path):
     msa.write_text("Changed later")
     assert draft.msa_text == "# Contract terms\n\nOriginal unchanged terms."
     assert "Original unchanged terms" in docs.render_preview_html(session, proposal.id)
+
+
+LMI_AMOUNTS = [237744.72, 150940.00, 152040.00, 103581.26, 91420.00]
+LMI_HOURS = [1485.90, 943.38, 950.25, 647.38, 571.38]
+
+
+def _explicit_context(amounts=LMI_AMOUNTS, hours=LMI_HOURS, **extra):
+    context = acme_context().model_dump()
+    context["price_items"] = [
+        {"item_id": f"M{i}", "description": f"Milestone {i}", "period": "Base", **({"amount": a} if a is not None else {}), **({"hours": h} if h is not None else {})}
+        for i, (a, h) in enumerate(zip(amounts, hours), 1)
+    ]
+    context.update(extra)
+    return context
+
+
+def _no_llm(*args, **kwargs):
+    raise AssertionError("explicit amounts must not call the estimator")
+
+
+def test_explicit_fixed_price_amounts_render_exactly_with_explicit_duration(session, monkeypatch):
+    proposal = seed(session)
+    proposal.bid_context_json = json.dumps(_explicit_context(price_duration_weeks=22.53, price_finish="Wed 31 Mar 2027"))
+    session.add(proposal); session.commit()
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    client = session.get(Client, proposal.client_id)
+    request = ProposalWriterRequest(pricing_method="fixed_price", billing_rate_override=160, target_budget=735725.98)
+    price, snapshot, source, _ = gov._price(session, proposal, client, [], [], None, request, {})
+    assert [r["Amount"] for r in price.table.rows] == ["$237,744.72", "$150,940.00", "$152,040.00", "$103,581.26", "$91,420.00"]
+    assert [r["Item"] for r in price.table.rows] == ["M1", "M2", "M3", "M4", "M5"]
+    first = price.table.rows[0]
+    assert first["Rate / unit price"] == "$237,744.72" and "1,485.9 hour-equivalents" in first["Quantity / unit"]
+    assert "/ hour" not in " ".join(r["Rate / unit price"] for r in price.table.rows)
+    assert "Total: $735,725.98" in price.content and "fixed price" in price.content
+    assert "22.53 weeks" in price.content and "Wed 31 Mar 2027" in price.content and "hours/week" not in price.content
+    assert snapshot["cost_model"]["total_budget"] == 735725.98
+    assert [m["estimate"] for m in snapshot["cost_model"]["milestones"]] == LMI_AMOUNTS
+    record = session.get(PricingModel, __import__("uuid").UUID(source))
+    assert record.total_project_budget == 735725.98
+
+
+def test_explicit_amounts_win_over_existing_record_and_hours_are_optional(session, monkeypatch):
+    proposal = seed(session)
+    proposal.pricing_method = "fixed_price"
+    proposal.bid_context_json = json.dumps(_explicit_context(amounts=[1000.01, 2000.02], hours=[None, None], price_finish="Fri 19 Feb 2027"))
+    session.add(proposal); session.commit()
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    _, draft = generate(session, proposal)
+    price = next(s for s in draft.sections if s.id == "price_cost")
+    assert [r["Amount"] for r in price.table.rows] == ["$1,000.01", "$2,000.02"]
+    assert [r["Quantity / unit"] for r in price.table.rows] == ["1 milestone", "1 milestone"]
+    assert "Total: $3,000.03" in price.content and "Fri 19 Feb 2027" in price.content
+    assert "$18,000.00" not in price.content
+
+
+def test_partial_or_non_fixed_explicit_amounts_are_rejected(session):
+    proposal = seed(session)
+    client = session.get(Client, proposal.client_id)
+    proposal.bid_context_json = json.dumps(_explicit_context(amounts=[100.0, None], hours=[None, None]))
+    with pytest.raises(ValueError, match="every price item"):
+        gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="fixed_price"), {})
+    proposal.bid_context_json = json.dumps(_explicit_context(amounts=[100.0], hours=[None]))
+    with pytest.raises(ValueError, match="fixed_price"):
+        gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="t_and_m"), {})
+
+
+def test_explicit_duration_replaces_computed_weeks_in_estimated_pricing(session, monkeypatch):
+    proposal = seed(session)
+    proposal.bid_context_json = json.dumps(_explicit_context(amounts=[], hours=[], price_duration_weeks=22.53, price_finish="Wed 31 Mar 2027"))
+    session.add(proposal); session.commit()
+    estimate = PricingCostModel.model_validate({"billing_rate": 160, "recommended_weekly_hours": 204, "milestones": [{"milestone": "M1", "scope": "All", "hours": 4597.29, "estimate": 0}]})
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request: estimate)
+    client = session.get(Client, proposal.client_id)
+    price, _, _, _ = gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="fixed_price", billing_rate_override=160), {})
+    assert price.table.rows[0]["Amount"] == "$735,566.40" and price.table.rows[0]["Quantity / unit"] == "4597.29 hours"
+    assert "Proposed duration: 22.53 weeks, finishing Wed 31 Mar 2027." in price.content
+    assert "23 weeks" not in price.content and "hours/week" not in price.content

@@ -31,6 +31,11 @@ class PriceItemLabel(StrictModel):
     description: str = ""
     period: str = ""
     assumptions: str = ""
+    # Explicit fixed-price amount for this row. When every item carries one, the Gov price
+    # table shows these amounts exactly and the estimator is not called.
+    amount: float | None = Field(default=None, gt=0)
+    # Informational hour-equivalents shown beside an explicit amount; never used to recompute it.
+    hours: float | None = Field(default=None, gt=0)
 
 
 class BidContext(StrictModel):
@@ -52,6 +57,9 @@ class BidContext(StrictModel):
     staffing: str = ""
     payment_terms: str = ""
     price_schedule: str = ""
+    # Explicit schedule for the price section's duration line (replaces ceil(hours / weekly hours)).
+    price_duration_weeks: float | None = Field(default=None, gt=0)
+    price_finish: str = ""
     assumptions: str = ""
     attachments: str = ""
     authorized_legend: str = ""

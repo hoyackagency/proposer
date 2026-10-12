@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timezone
+from decimal import ROUND_HALF_UP, Decimal
 
 from app.models import Client, Proposal
 from app.schemas.gov import (
@@ -58,6 +60,64 @@ def _table(section_id, rows, content=""):
                       table=GovTable(columns=list(definition.columns), rows=rows))
 
 
+def _cents(value) -> Decimal:
+    return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _explicit_duration(context: BidContext) -> str:
+    """The owner-supplied schedule for the duration line, or "" when none was supplied."""
+    weeks = f"{context.price_duration_weeks:g} weeks" if context.price_duration_weeks else ""
+    finish = context.price_finish.strip()
+    if weeks and finish:
+        return f"Proposed duration: {weeks}, finishing {finish}."
+    if weeks:
+        return f"Proposed duration: {weeks}."
+    return f"Proposed finish: {finish}." if finish else ""
+
+
+def _explicit_amount_price(session, proposal, client, request, context, method):
+    """Fixed-price rows taken verbatim from bid_context.price_items[].amount.
+
+    Amounts are never recomputed from hours: hours are informational hour-equivalents and the
+    total is the exact cent sum of the row amounts."""
+    from app.services import proposal_writer_service as pws
+
+    if method != "fixed_price":
+        raise ValueError("Explicit price item amounts require the fixed_price pricing method")
+    rate = request.billing_rate_override or proposal.billing_rate_override or (client.billing_rate if client else 125)
+    amounts = [_cents(item.amount) for item in context.price_items]
+    total = sum(amounts, Decimal("0.00"))
+    hours = [round(item.hours if item.hours else float(a) / rate, 2) for item, a in zip(context.price_items, amounts)]
+    total_hours = round(sum(hours), 2)
+    weeks = context.price_duration_weeks
+    cost = PricingCostModel(
+        billing_rate=rate,
+        recommended_weekly_hours=round(total_hours / weeks, 2) if weeks else PricingCostModel().recommended_weekly_hours,
+        weekly_burn=float(_cents(total / Decimal(str(weeks)))) if weeks else round(rate * PricingCostModel().recommended_weekly_hours, 2),
+        timeline_weeks=max(1, math.ceil(weeks)) if weeks else 1,
+        total_hours=total_hours,
+        total_budget=float(total),
+        milestones=[
+            {"milestone": item.item_id, "scope": item.description or item.item_id, "hours": h, "estimate": float(a),
+             "notes": "Explicit fixed price" + (f"; {item.hours:g} hour-equivalents (informational)" if item.hours else "")}
+            for item, a, h in zip(context.price_items, amounts, hours)
+        ],
+        constraint_rationale="Explicit fixed-price amounts supplied with the bid context.",
+    )
+    record = pws._save_ai_cost_model(session, proposal.id, cost)
+    rows = [
+        dict(zip(GOV_BY_ID["price_cost"].columns, [
+            item.item_id, item.description or item.item_id,
+            f"1 milestone ({item.hours:,g} hour-equivalents)" if item.hours else "1 milestone",
+            f"${a:,.2f}", f"${a:,.2f}", "Fixed price", "",
+        ]))
+        for item, a in zip(context.price_items, amounts)
+    ]
+    duration = _explicit_duration(context)
+    content = f"Pricing basis: fixed price. Total: ${total:,.2f}." + (f" {duration}" if duration else "") + f"\n\n{context.payment_terms}"
+    return rows, content, {"cost_model": cost.model_dump()}, str(record.id)
+
+
 def _price(session, proposal, client, qa, campaigns, pricing, request, evidence):
     """Resolve existing calculators before composing a Gov narrative."""
     from app.services import proposal_writer_service as pws
@@ -72,8 +132,12 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
 
     variant = variant_for_campaigns(campaigns).key
     rows = []
-    terms = BidContext.model_validate(proposal.bid_context).payment_terms
+    context = BidContext.model_validate(proposal.bid_context)
+    terms = context.payment_terms
     snapshot = {}
+    supplied = [item.amount is not None for item in context.price_items]
+    if any(supplied) and not all(supplied):
+        raise ValueError("Supply an explicit amount for every price item, or for none")
     if pws._is_planning_request(request):
         scope = request.planning_scope_override or planning._size_scope_with_llm(json.dumps(evidence), request, request.engagement_kind)
         scope = scope.model_copy(update={"engagement_kind": request.engagement_kind, **({"tier": request.planning_tier} if request.planning_tier else {})})
@@ -99,6 +163,9 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         rows = [dict(zip(GOV_BY_ID["price_cost"].columns, v)) for v in values]
         content = f"Subscription pricing. Total for the {price.term_months}-month term: ${price.contract_total:,.2f}.\n\n{terms}"
         source = "thunderstaff_calculator"
+    elif context.price_items and all(supplied):
+        rows, content, snapshot, source = _explicit_amount_price(
+            session, proposal, client, request, context, request.pricing_method or proposal.pricing_method)
     elif pricing and not request.billing_rate_override and not request.target_budget and request.pricing_method in (None, "auto", proposal.pricing_method):
         # Explicit existing pricing is authoritative, including value/subscription/license quotes.
         snapshot = {"record": pricing.model_dump(mode="json")}
@@ -132,9 +199,10 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         record = pws._save_ai_cost_model(session, proposal.id, cost)
         snapshot = {"cost_model": cost.model_dump()}
         rows = [dict(zip(GOV_BY_ID["price_cost"].columns, [f"Item {i}", m.milestone + ": " + m.scope, f"{m.hours:g} hours", f"${cost.billing_rate:,.2f} / hour", f"${m.estimate:,.2f}", "Base scope", m.notes or ""])) for i, m in enumerate(cost.milestones, 1)]
-        content = f"Pricing basis: {'time and materials estimate' if method in {'auto', 't_and_m'} else 'fixed price'}. Total: ${cost.total_budget:,.2f}. Proposed duration: {cost.timeline_weeks} weeks at {cost.recommended_weekly_hours:g} hours/week.\n\n{terms}"
+        duration = _explicit_duration(context) or f"Proposed duration: {cost.timeline_weeks} weeks at {cost.recommended_weekly_hours:g} hours/week."
+        content = f"Pricing basis: {'time and materials estimate' if method in {'auto', 't_and_m'} else 'fixed price'}. Total: ${cost.total_budget:,.2f}. {duration}\n\n{terms}"
         source = str(record.id)
-    labels = BidContext.model_validate(proposal.bid_context).price_items
+    labels = context.price_items
     if labels:
         if len(labels) != len(rows):
             raise ValueError("Supplied price item labels must match the number of calculated price rows")
