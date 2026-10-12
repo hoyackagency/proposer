@@ -1,93 +1,336 @@
-# Hoyack Proposal Writing System
+# Hoyack Proposer
 
-MVP implementation of `docs/spec.md`.
+Proposer writes Hoyack client proposals. It turns discovery material (an interview, pasted notes or a
+Fireflies meeting) into a priced, structured draft, has the draft attacked once by a 16-reviewer
+adversarial panel, lets the writer make one master revision, and exports the result as DOCX, PDF or
+Markdown with an optional Master Services Agreement. A stdio MCP server exposes the same workflow to AI
+agents, including the Hermes `ceo` profile.
 
-## What Works Now
+## Architecture
 
-- FastAPI backend with SQLModel persistence.
-- Client and proposal CRUD.
-- Interactive discovery questions.
-- Transcript upload and simple extraction.
-- Cross-examination and pain-chain MVP services.
-- T&M and labor-value pricing calculators.
-- DOCX proposal generation.
-- React/TypeScript/Chakra proposal workspace shell.
+| Piece | What it is |
+|---|---|
+| `backend/` | FastAPI + SQLModel on Python 3.12. The writer runs on CrewAI (`crewai[anthropic,openai]`). PDF export shells out to headless Chromium. |
+| `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query, served by the Vite dev server on port 5175, which proxies `/api` to the backend. |
+| `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
+| Review worker | A daemon thread started in the FastAPI lifespan (`ADVERSARIAL_WORKER_ENABLED`, default on). It drains the review outbox and runs panels. |
+| `mcp-server/` | FastMCP stdio server, a thin HTTP proxy over the REST API. |
+| Hermes gateway | Optional, on the host (`127.0.0.1:8642`). It serves the `ceo` writer profile and the 16 reviewer profiles. |
 
-The agent implementations are deterministic for the MVP. CrewAI, LiteLLM, Redis-backed workers, pgvector memory, PDF export, and deep research are scaffolded or documented as follow-on phases.
+There is no Alembic. On startup `init_db()` (`backend/app/core/db.py`) runs `SQLModel.metadata.create_all`,
+then lightweight `ALTER TABLE ... ADD COLUMN` checks for columns added later to `proposal`, `campaign` and
+`reviewpanel`, then seeds the default campaigns and agent configs. New tables and columns appear on the
+next start; nothing is ever dropped.
 
-## Backend
+API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`.
+
+## Proposal templates
+
+- **Default (Hoyack consultative).** Overview and objectives, issues you face, solutions that define
+  success, scope limitations (can be hidden per proposal), pricing and an executive summary with
+  signature, followed by the MSA. Seeded campaign: *AI Automation*.
+- **Thunderstaff subscription.** Campaign variant `thunderstaff_subscription` with its own writer config
+  (`thunderstaff_writer`). It sells an operated system as a monthly subscription. Pricing is a Python port
+  of Thunderstaff's recurring-pricing and ROI code: per-connector tiers, a platform fee, the commitment
+  term, a setup fee and an amortized build cost. The ROI table is omitted when its inputs are incomplete.
+- **Founding Design Partner.** A seeded campaign on the Thunderstaff variant: flat per-connector rate, no
+  platform fee, one partner credit applied to build and monthly, and list price and credit shown as
+  separate lines.
+- **Planning and audit engagements.** Pass `engagement_kind` = `greenfield`, `brownfield` or `audit`
+  (tier `poc`, `sprint` or `program`, optional) to write a fixed-price planning proposal. The model only
+  sizes the scope; `services/pricing/planning.py` prices it from the planning catalog. The draft carries a
+  `planning_table` and never prices implementation. A planning price guard sets `needs_review` when a
+  figure outside the planning fee appears.
+- **Gov.** A proposal-level document profile (`proposal_template: "gov"`), independent of campaign and
+  provider. It has fixed sections, among them a requirements traceability matrix, technical approach,
+  staffing, schedule and acceptance, quality and risk, past performance and an engine-filled price/cost
+  section, plus linked review items. Optional bid context holds requirements, evaluation factors and
+  experience. The MSA is omitted unless `gov_attach_msa` is set. See
+  [docs/gov-proposal-template-spec.md](docs/gov-proposal-template-spec.md) and
+  [docs/gov-template-validation.md](docs/gov-template-validation.md).
+
+Every draft is an `AgentRun` (`proposal_writer`). Edits and section regenerations save new runs, so
+history is kept. Normalized proposals can be imported: `POST /api/v1/imports/scan-proposal` writes
+nothing and reports what it found, then `POST /api/v1/proposals/import` commits the reviewed report.
+
+## Campaigns
+
+A campaign is a reusable blueprint: voice and tone, win themes, target client, default deliverables and
+exclusions, a default pricing table and method, and the variant (`hoyack_consultative` or
+`thunderstaff_subscription`). Attach one or more campaigns to every proposal. The first campaign that
+names a non-default variant picks the variant.
+
+## Discovery
+
+- **Interview:** `POST /proposals/{id}/interview/start`, `/answer`, `GET /status`.
+- **Pasted notes or a transcript:** `POST /proposals/{id}/agents/write-from-input` takes raw input, plus
+  optional owner `adversarial_constraints`, provider and pricing options, and writes the draft in one
+  call. `/transcripts` stores and analyzes transcripts. `/imports/extract-text` reads `.docx` and
+  plain-text uploads.
+- **Fireflies:** `/integrations/fireflies/meetings` and `/import` pull a recorded meeting into a proposal.
+  This needs `FIREFLIES_API_KEY`.
+- **Enrichment:** `/agents/cross-examine` and `/agents/pain-chain`.
+
+## Pricing
+
+- **Per-proposal calculators** (`/proposals/{id}/pricing/...`): time and materials, labor value,
+  planning, and value pricing (lost opportunity, revenue enablement, risk reduction, strategic data
+  value). Pricing methods: `auto`, `t_and_m`, `fixed_price`, `value_pricing`, `subscription`, `license`.
+- **Default drafts:** a CrewAI pricing agent produces a cost model (hours, billing rate, budget,
+  milestones, weekly burn), which is saved as a `PricingModel` with a 20% deposit.
+- **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
+  price a scope without a proposal. The `PLANNING_*` settings tune the catalog.
+- **Thunderstaff:** subscription and ROI calculators (`services/pricing/thunderstaff.py`, `roi.py`).
+- **Not wired yet:** the phase-1 estimation engine (`backend/app/estimation/`: constants registry, SFP
+  sizing, PDR, uncertainty cone, milestones, repeatability, AI activities) and the sliding capacity-rate
+  pricing engine (`backend/app/services/pricing/sliding_rate.py` with `plan/v1_4.yaml`: budget, retainer
+  and menu quotes, invoices). They have tests, but no route or writer imports them.
+
+## LLM providers
+
+The writer provider and model come from the active agent config (Agents page) or per request. Providers
+are `openai` (the default; seeded configs use `gpt-5.6-sol`), `anthropic`, `deepseek`, `grok`,
+`perplexity`, `ollama` and `hermes`. Keys come from the environment or the repo `.env`
+(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...).
+
+**Hermes** is an OpenAI-compatible provider that goes through the single local Hermes gateway. The
+"model" is a Hermes profile name, normally `ceo`, and runs record `model_used` as `hermes/<profile>`. The
+backend calls `{HERMES_API_BASE}/p/<profile>/v1` with `HERMES_API_KEY` or, failing that, `API_SERVER_KEY`
+from the read-only file at `HERMES_API_KEY_FILE`. To check it:
 
 ```bash
-cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-uvicorn app.main:app --reload
+curl -s 'http://localhost:8000/api/v1/llm/hermes/health?profile=ceo'   # ok: true when gateway and profile answer
 ```
 
-API health check:
+Gateway topology and operations: [docs/hermes-single-gateway-operations.md](docs/hermes-single-gateway-operations.md).
+
+## Adversarial review (one pass)
+
+Every fresh draft gets **one** adversarial review by 16 Hermes reviewers: CEO, CFO, COO and CTO lenses
+across `gpt-5.6-sol`, `gpt-6-astra`, `deepseek-v4.1-flash` and `grok-4.6`, one profile each
+(`adversary-{role}-{family}`). The consolidated findings go back to the **writer**, which makes **one
+master revision** within what Hoyack offers. It applies each finding, declines it as outside the offer
+(citing the basis), or marks it `owner_needed`. The revision becomes the finalized draft. Nothing is
+re-reviewed.
+
+- The review is triggered by a transactional outbox, and only for fresh writer generations. Edits,
+  section regenerations, imports and the revision itself never trigger another review.
+- The revision may change only the narrative sections and append to scope limitations (Gov: its narrative
+  sections). Pricing and every other key stay byte-identical. A text guard drops edits containing new
+  commercial wording or figures.
+- The round-1 verdict and score are informational. They never set run status and never block export.
+- Export (DOCX, PDF, Markdown, MCP `generate_document`) returns **409** "Automatic review in progress..."
+  only while the review is queued, running or revising.
+- Before sending, the owner reads the **"New wording to check before sending"** list (the panel in the
+  workspace, the Markdown report, `authored_count` in the status). It holds the sentences the writer
+  authored rather than kept word for word, because the guard's word lists cannot catch every paraphrase.
+
+Full design: [docs/hermes-adversarial-review-implementation.md](docs/hermes-adversarial-review-implementation.md)
+and [docs/hermes-adversarial-review-swarm-spec.md](docs/hermes-adversarial-review-swarm-spec.md).
+
+### Prerequisites
+
+1. The Hermes gateway (`hermes-gateway.service`, user unit) serves `ceo` and the 16 reviewer profiles.
+2. `~/.hermes/secrets/proposer-ceo-api.env` contains only `API_SERVER_KEY=...`. Compose mounts it at
+   `/run/secrets/hermes.env`, and the reviewers use the same key.
+3. The **nonsecret reviewer manifest** `~/.hermes/secrets/proposer-review-profiles.json` is mounted
+   read-only at `/run/hermes-review-profiles.json`. It **must exist before `docker compose up`**. If it is
+   missing, Docker creates a root-owned directory at that path and every preflight fails. Preflight and
+   every reviewer call reject a manifest older than 24 hours, and the manifest's `--context-tokens` must
+   be at least the panel's `context_window_tokens`.
+4. The systemd user timer `proposer-review-manifest.timer` (`~/.config/systemd/user`, not in the repo)
+   refreshes the manifest every 6 hours. It runs
+   `backend/scripts/verify_adversarial_profiles.py --context-tokens 262144 --output ~/.hermes/secrets/proposer-review-profiles.json`
+   with the `proposer` conda env's Python. The script rewrites the file in place, so the running
+   container sees each refresh. The committed docs predate this timer and still call refresh a manual
+   step.
 
 ```bash
-curl http://localhost:8000/health
+test -f ~/.hermes/secrets/proposer-review-profiles.json   # check before any `up`
+systemctl --user list-timers proposer-review-manifest.timer
+systemctl --user start proposer-review-manifest.service   # refresh now
 ```
 
-## Frontend
+### Configuration
+
+The panel config is stored as the `proposal_adversarial_panel` agent config. You can also check
+connections and enable the panel from the Adversarial review panel in the workspace.
 
 ```bash
-cd frontend
-npm install
-npm run dev
+API=http://localhost:8000/api/v1
+curl -s "$API/adversarial/config"                  # current config
+curl -s -X POST "$API/adversarial/preflight"       # "ready": true when all 16 reviewers pass
+curl -s "$API/adversarial/config" > panel.json     # edit, then:
+curl -s -X PUT "$API/adversarial/config" -H 'Content-Type: application/json' -d @panel.json
 ```
 
-Open `http://localhost:5175`.
+`PUT` stores the whole object: omitted fields revert to their defaults, so GET, edit and PUT back.
+`schema_version` must be `"2.0"`. `PUT` does not run preflight, so run preflight before enabling.
+Drafts written while the panel is off are settled as `disabled` and are never reviewed later; the owner
+can start one manually. The deployed configuration (2026-10-12) is `enabled: true`,
+`context_window_tokens: 262144`, `max_packet_bytes: 300000`, `token_budget: 3000000` and
+`concurrency: 8`, with defaults elsewhere (`master_revision: true`, `revision_timeout_seconds: 900`, one
+shot per reviewer). `max_rounds` is legacy and ignored.
 
-## Docker Compose
+### Monitoring and operations
 
 ```bash
-docker compose up --build
+curl -s "$API/proposals/<proposal_id>/automatic-review"          # optional ?run_id=<writer_run_id>
+curl -s "$API/proposals/<proposal_id>/adversarial-reviews/<panel_id>/report"   # Markdown report
 ```
 
-Backend: `http://localhost:8000`
+The status endpoint returns `status`/`terminal` (`draft_running`, `queued`, `running` and `revising` are
+in progress), the informational `verdict`/`score`, coverage, `revision_status` (`not_needed`, `applied`,
+`no_applicable_changes`, `failed`, `skipped`), `finalized_run_id`, decision counts and the `owner_needed`
+list. A review plus revision usually takes 5–10 minutes at concurrency 8. When a panel gets zero valid
+reviews (gateway down, stale manifest), it ends `failed`, the base draft stays final and export is not
+blocked; the owner can start the review again manually.
 
-Frontend: `http://localhost:5175`
+**Never rebuild or restart the backend while a panel is `queued`, `running` or `revising`.** Interrupted
+calls quarantine their reviewer profiles. Check first:
 
-The compose group runs:
+```bash
+docker compose exec db psql -U proposer -d proposer -c "select status, count(*) from reviewpanel group by status"
+```
 
-- `db`: Postgres 16 with a named Docker volume.
-- `backend`: FastAPI using `DATABASE_URL=postgresql+psycopg://...@db:5432/...`.
-- `frontend`: Vite React app pointed at the backend API.
+Once you have confirmed upstream is idle, release a quarantined profile:
+`docker compose exec backend python scripts/recover_adversarial_profile.py --profile adversary-ceo-sol --reason '...' --confirm-upstream-idle`.
 
-Sensitive runtime data is not committed. Local generated files and uploaded logos stay in ignored folders mounted into the backend container:
+## Documents and contracts
 
-- `assets` mounted read-only at `/assets` for the Hoyack proposal logo.
-- `docs` mounted read-only at `/docs` for local MSA templates.
-- `backend/generated_documents`
-- `backend/client_assets`
+`/proposals/{id}/documents/docx`, `/pdf` and `/markdown` render the latest draft, and
+`/documents/preview` renders HTML. PDF uses headless Chromium, which is installed in the backend image.
+Files land in `backend/generated_documents`, and client logos in `backend/client_assets`. The Hoyack logo
+comes from `assets/`.
 
-### One-Time SQLite To Postgres Migration
+MSA templates are Markdown files in `docs/` (default `MSA-2024.md`), managed through `/msa-templates`. An
+`msa_template` of blank or `none` drops the MSA. In Docker, `docs/` is mounted read-only at `/docs`, so
+add or edit MSA files on the host.
 
-Start the database and backend first:
+## MCP server
+
+`mcp-server/` provides 43 tools over stdio. They cover clients, campaigns, agent configs and proposals;
+the interview and Fireflies (`list_meetings`, `import_meeting_to_proposal`); authoring
+(`write_proposal_from_input`, `write_proposal`, `get_latest_draft`, `update_draft`, `update_gov_draft`,
+`regenerate_section`, cross-examination and pain chain); planning (`get_planning_catalog`,
+`quote_planning_scope`); documents (`generate_document`, `get_document_download_url`, ...); MSA templates;
+and review: `get_review_status(proposal_id, run_id=None)` and `get_review_report(proposal_id, panel_id)`.
+
+```bash
+cd mcp-server && python -m venv .venv && .venv/bin/pip install -e .
+claude mcp add proposer --env PROPOSER_API_BASE=http://localhost:8000/api/v1 -- "$PWD/.venv/bin/proposer-mcp"
+```
+
+`PROPOSER_API_TIMEOUT` defaults to 600 s. The server's built-in instructions set the review protocol for
+agents. After writing, poll `get_review_status` until `terminal`, then call `get_latest_draft`. Do not
+edit while the review runs, because an edit stops the revision. Have the owner read the new wording when
+`authored_count > 0`. The Hermes `ceo` profile drives Proposer through this server: Proposer prices and
+`ceo` writes narrative. Details: [mcp-server/README.md](mcp-server/README.md).
+
+## Running and deploying
+
+Run Docker only from **this checkout** (`/home/hoyack/work/proposer`, compose project `proposer`). It
+holds `.env`, `assets/` and the Postgres volume. Running compose from another worktree creates a separate
+project with an empty database, and a missing `./.env` becomes a directory.
+
+The repo `.env` is gitignored and mounted read-only at `/app/.env`. It holds the provider keys and
+`FIREFLIES_API_KEY`. Compose also reads it for interpolation: `POSTGRES_DB`/`USER`/`PASSWORD`/`PORT`,
+`HERMES_API_BASE` (default `http://host.docker.internal:8642`), `HERMES_PROFILE` (default `ceo`),
+`HERMES_ENV_FILE` and `HERMES_REVIEW_MANIFEST_HOST` (host paths of the two mounted Hermes files).
+
+Other backend settings (`backend/app/core/config.py`, set as env vars):
+
+| Variable | Default |
+|---|---|
+| `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
+| `PROPOSAL_WRITER_MODEL`, `PROPOSAL_WRITER_REASONING_EFFORT` | `gpt-5.6-sol`, `medium` |
+| `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `600` |
+| `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-review-profiles.json` |
+| `ADVERSARIAL_WORKER_ENABLED` | `true` (set `false` for API-only processes) |
+| `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
+| `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
+
+Source is copied into the images at build time, so every code change needs a rebuild. Tag the current
+images for rollback first (existing tags look like `before-onepass-20261012`):
+
+```bash
+cd /home/hoyack/work/proposer
+test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/secrets/proposer-review-profiles.json
+docker tag proposer-backend:latest proposer-backend:before-<change>-<yyyymmdd>
+docker tag proposer-frontend:latest proposer-frontend:before-<change>-<yyyymmdd>
+docker compose up -d --build backend frontend
+curl -s http://localhost:8000/health
+docker compose exec backend ls -l /run/hermes-review-profiles.json   # must be a regular file
+```
+
+Rollback: retag the saved images as `latest` and run `docker compose up -d --no-build --force-recreate backend frontend`.
+Startup only adds schema, so tables and columns added by the newer build stay in place.
+
+Backend `http://localhost:8000`, frontend `http://localhost:5175`. Without Docker, run
+`pip install -e ".[dev]" && uvicorn app.main:app --reload` in `backend/` (SQLite unless `DATABASE_URL` is
+set) and `npm install && npm run dev` in `frontend/`.
+
+## Tests
+
+```bash
+(cd backend && ~/anaconda3/envs/proposer/bin/python -m pytest -q -p no:cacheprovider)   # host conda env "proposer"
+(cd frontend && npm run build)                                                        # tsc type-check + Vite build
+(cd mcp-server && .venv/bin/python -m pytest -q)
+```
+
+The backend suite (about 1,240 tests, around 2 minutes) uses SQLite fixtures and needs no Postgres. On a
+host where `chromium` resolves to the snap build, the Gov PDF table-of-contents test fails: snap
+Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With `/snap/bin` off
+`PATH` (so a non-snap Chrome is used), the test passes.
+
+`backend/scripts/test.sh` runs pytest via `docker compose run` of the backend service. It runs **as
+root**, with `backend/` bind-mounted **writable** at `/src`, so root-owned cache files can land in your
+tree. It also inherits the service's `DATABASE_URL`, which points at the live Postgres. Prefer the host
+command.
+
+**Controlled Acme validation** uses scripted reviewers and writer, a temporary SQLite database and no
+provider calls. Run it in a throwaway container from the backend image (it has `/usr/bin/chromium`),
+never against live Postgres:
+
+```bash
+npm run build --prefix frontend && OUT=$(mktemp -d)
+docker run --rm --user 1000:1000 -e HOME=/tmp --tmpfs /docs:uid=1000,gid=1000 \
+  -v "$PWD/backend:/src:ro" -v "$PWD/frontend/dist:/dist:ro" -v "$OUT:/out" \
+  -e PYTHONPATH=/src -e PYTHONDONTWRITEBYTECODE=1 -e DATABASE_URL=sqlite:////tmp/acme.db \
+  -w /tmp proposer-backend:latest sh -c '
+  pip install -q --user --no-warn-script-location playwright pytest httpx &&
+  python /src/scripts/validate_automatic_review_acme.py --frontend-dist /dist --output /out/one-pass &&
+  python /src/scripts/validate_automatic_review_acme.py --frontend-dist /dist --scenario revision-fails --output /out/revision-fails &&
+  python /src/scripts/validate_adversarial_acme.py --frontend-dist /dist --output /out/browser'
+```
+
+Two more validation scripts are available. `validate_live_review_acme.py` runs one real 16-profile review
+in a temporary database; it costs inference, and `--master-revision` adds the real writer revision.
+`validate_gov_acme.py` validates the Gov template on the synthetic Acme RFP.
+
+CI (`.github/workflows/ci.yml`, on push and PR) installs the backend and imports the app, then installs
+and builds the frontend. It does not run pytest.
+
+## One-time SQLite to Postgres migration
+
+To copy an old local SQLite database into the compose Postgres, start the database and backend, then
+mount the file read-only into a one-off backend container:
 
 ```bash
 docker compose up -d --build db backend
-```
-
-Then copy the ignored local SQLite DB into the Postgres container group by mounting it read-only into a one-off backend container:
-
-```bash
-docker compose run --rm \
-  -v "$(pwd)/backend/proposer.db:/tmp/proposer.db:ro" \
-  backend \
+docker compose run --rm -v "$(pwd)/backend/proposer.db:/tmp/proposer.db:ro" backend \
   python scripts/migrate_sqlite_to_postgres.py --sqlite-path /tmp/proposer.db
 ```
 
-If the target Postgres database already has rows and you intentionally want to replace them:
+The script refuses a non-empty target. `--truncate` replaces the existing rows. Its fixed `TABLE_ORDER`
+does **not** include the review tables (`reviewpanel`, `reviewdispatch` and the rest): they are not
+copied, and once review rows reference proposals, `--truncate` fails on their foreign keys. Never commit
+`backend/proposer.db`.
 
-```bash
-docker compose run --rm \
-  -v "$(pwd)/backend/proposer.db:/tmp/proposer.db:ro" \
-  backend \
-  python scripts/migrate_sqlite_to_postgres.py --sqlite-path /tmp/proposer.db --truncate
-```
+## Repository conventions
 
-Do not commit `backend/proposer.db`; it is ignored on purpose.
+`docs/`, `assets/`, `inputs/`, `outputs/`, `temp/`, generated documents, client assets and `*.db` are
+gitignored. `docs/` holds the MSA templates and local specs. Only five docs are committed (force-added):
+`gov-proposal-template-spec.md`, `gov-template-validation.md`, `hermes-adversarial-review-swarm-spec.md`,
+`hermes-adversarial-review-implementation.md` and `hermes-single-gateway-operations.md`. To commit a new
+doc there, use `git add -f`.
