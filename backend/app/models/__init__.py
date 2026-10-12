@@ -23,5 +23,5 @@ __all__ = [
     "Transcript",
 ]
 
-from app.models.adversarial import ReviewPanel, ReviewRound, ReviewJob, ReviewAttempt, ReviewFinding, ReviewLease, ReviewExport, ReviewCorrection
+from app.models.adversarial import ReviewPanel, ReviewRound, ReviewJob, ReviewAttempt, ReviewFinding, ReviewLease, ReviewCorrection, ReviewDispatch  # noqa: F401 — register review tables
 from app.models import review_outbox  # noqa: F401 — install transactional draft hooks

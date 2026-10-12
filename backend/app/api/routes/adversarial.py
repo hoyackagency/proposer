@@ -89,6 +89,7 @@ def automatic_review(
 
 @router.post(PREFIX, status_code=202)
 def start_review(proposal_id: UUID, payload: StartReview, session: SessionDep):
+    """Manual start: one review round plus one master revision, for a draft never reviewed."""
     try:
         return service.detail(session, service.start(session, proposal_id, payload))
     except ValueError as exc:
@@ -132,51 +133,6 @@ def cancel_review(proposal_id: UUID, panel_id: UUID, session: SessionDep):
     return service.detail(session, panel)
 
 
-@router.post(PREFIX + "/{panel_id}/retry-failed")
-def retry_review(proposal_id: UUID, panel_id: UUID, session: SessionDep):
-    panel = owned(session, proposal_id, panel_id)
-    if (
-        panel.status != "needs_review"
-        or panel.selected_run_id
-        or panel.cancel_requested
-    ):
-        raise HTTPException(
-            409, "Start a fresh review for a corrected or already selected draft"
-        )
-    cfg = PanelConfig.model_validate_json(panel.config_json)
-    round = session.exec(
-        select(ReviewRound)
-        .where(ReviewRound.panel_id == panel_id)
-        .order_by(ReviewRound.number.desc())
-    ).first()
-    changed = False
-    for job in session.exec(
-        select(ReviewJob).where(
-            ReviewJob.round_id == round.id, ReviewJob.status == "failed"
-        )
-    ).all():
-        attempts = session.exec(
-            select(ReviewAttempt).where(ReviewAttempt.job_id == job.id)
-        ).all()
-        if len(attempts) < cfg.max_attempts_per_job:
-            job.status = "queued"
-            job.error = None
-            session.add(job)
-            changed = True
-    if not changed:
-        raise HTTPException(
-            409, "No retryable failed jobs remain within this panel’s budget"
-        )
-    round.status = "queued"
-    panel.status = "queued"
-    panel.completed_at = None
-    panel.error = None
-    session.add(round)
-    session.add(panel)
-    session.commit()
-    return service.detail(session, panel)
-
-
 @router.post(PREFIX + "/{panel_id}/findings/{finding_id}/answer")
 def answer_finding(
     proposal_id: UUID,
@@ -196,7 +152,7 @@ def answer_finding(
     session.commit()
     return {
         "recorded": True,
-        "message": "Response recorded. A fresh complete review is required to resolve the concern.",
+        "message": "Response recorded as an owner annotation. Each draft is reviewed once; this note does not start another review.",
     }
 
 
@@ -230,13 +186,15 @@ def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
     panel = owned(session, proposal_id, panel_id)
     data = service.detail(session, panel)
     lines = [
-        f"# Adversarial review — {panel.verdict}",
-        f"Status: {panel.status}",
-        f"Selected round: {panel.selected_round_id or 'none'}",
-        f"Current approval: {data['approval_current']}",
+        f"# Adversarial review — {panel.status}",
+        f"Round-1 verdict (informational): {panel.verdict}",
+        f"Master revision: {panel.revision_status or 'none'}",
+        f"Finalized draft: {data['revision']['run_id'] or panel.base_run_id}",
         f"Measured tokens: {panel.tokens_used if panel.tokens_used is not None else 'unknown / incomplete'}",
-        "Cost: unknown. Scores rank reviewed drafts; they are not an award probability or compliance certification.",
+        "Cost: unknown. The score describes this one review; it is not an award probability or compliance certification.",
     ]
+    if panel.error:
+        lines.append(f"Note: {panel.error}")
     for r in data["rounds"]:
         report = r["report"]
         lines += [
@@ -262,7 +220,52 @@ def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
                 f"Reviewer jobs: {', '.join(f['provenance'])}",
                 f"Owner response: {f['answer'] or 'none'}",
             ]
+    lines += master_revision_markdown(data["revision"])
     return PlainTextResponse(
         "\n\n".join(lines),
         headers={"Content-Disposition": f'attachment; filename="review-{panel.id}.md"'},
     )
+
+
+def master_revision_markdown(revision):
+    """The "Master revision" report section: applied, declined (with offer basis),
+    owner-needed and not-sent findings, and the edited sections."""
+    counts = revision["counts"]
+    lines = [
+        "\n## Master revision",
+        f"Status: {revision['status'] or 'not attempted'}",
+        f"Writer: {revision['model_used'] or 'unknown'}",
+        f"Revision run: {revision['run_id'] or 'none (the reviewed draft stays final)'}",
+        f"Decisions: {counts['applied']} applied, {counts['declined_outside_offer']} declined outside the offer, "
+        f"{counts['owner_needed']} owner-needed, {counts['not_sent']} not sent",
+    ]
+    if revision["summary"]:
+        lines.append(f"Summary: {revision['summary']}")
+    if revision["error"]:
+        lines.append(f"Error: {revision['error']}")
+    groups = [
+        ("Applied", "apply"),
+        ("Declined outside the offer", "decline_outside_offer"),
+        ("Owner needed", "owner_needed"),
+        ("Not sent to the writer", "not_sent"),
+    ]
+    for title, kind in groups:
+        items = [d for d in revision["decisions"] if d["decision"] == kind]
+        if not items:
+            continue
+        lines.append(f"\n### {title}")
+        for d in items:
+            text = f"- [{(d.get('severity') or '').upper()}] {d.get('summary') or d['stable_key']} — {d.get('rationale') or ''}"
+            if d.get("offer_basis"):
+                text += f" Offer basis: {d['offer_basis']}"
+            lines.append(text)
+    if revision["edits_applied"]:
+        lines.append("\n### Edited sections")
+        lines += [
+            f"- {e['section']} (findings: {', '.join(e['finding_keys']) or 'none listed'})"
+            for e in revision["edits_applied"]
+        ]
+    if revision["edits_dropped"]:
+        lines.append("\n### Edits not applied")
+        lines += [f"- {e['section']}: {e['reason']}" for e in revision["edits_dropped"]]
+    return lines

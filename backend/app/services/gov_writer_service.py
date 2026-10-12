@@ -326,7 +326,10 @@ def update_gov_draft(session, proposal_id, latest, update):
                 item.resolved = updates[item.id].resolved
                 item.resolution = updates[item.id].resolution
     draft = refresh_review(draft, session.get(Proposal, proposal_id))
-    return _save(session, proposal_id, draft, {**json.loads(latest.input_json), "edited_from_run_id": str(latest.id)}, latest.model_used)
+    from app.services import proposal_writer_service as pws
+    # Keep the writer request; drop the parent's review markers (the edit was not reviewed).
+    payload = pws._without_review_markers(json.loads(latest.input_json))
+    return _save(session, proposal_id, draft, {**payload, "edited_from_run_id": str(latest.id)}, latest.model_used)
 
 
 def regenerate_gov_section(session, proposal_id, latest, request):
@@ -337,7 +340,7 @@ def regenerate_gov_section(session, proposal_id, latest, request):
         raise ValueError("Invalid Gov section")
     draft = parse_draft(json.loads(latest.output_json))
     proposal = session.get(Proposal, proposal_id)
-    payload = json.loads(latest.input_json)
+    payload = pws._without_review_markers(json.loads(latest.input_json))
     writer_request = ProposalWriterRequest.model_validate({k: v for k, v in payload.items() if k in ProposalWriterRequest.model_fields})
     price = next(s for s in draft.sections if s.id == "price_cost")
     if request.section_key == "price_cost":

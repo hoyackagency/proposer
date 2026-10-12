@@ -632,6 +632,54 @@ def regenerate_proposal_section(
     )
 
 
+# input_json keys that belong to the one-time adversarial review of a specific run. Derived runs
+# (edits, regenerations) must not inherit them from the run they were derived from.
+REVIEW_MARKER_KEYS = (
+    "adversarial_panel_id",
+    "master_revision_of",
+    "review_round",
+    "revision",
+    "selected_round",
+    "reviewed_content_sha256",
+)
+# Lineage keys a derived writer run carries, most specific first.
+WRITER_LINEAGE_KEYS = ("edited_from_run_id", "regenerated_from_run_id", "master_revision_of")
+
+
+def _without_review_markers(payload: dict) -> dict:
+    return {key: value for key, value in payload.items() if key not in REVIEW_MARKER_KEYS}
+
+
+def _origin_writer_run(session: Session, run: AgentRun, max_depth: int = 64) -> AgentRun:
+    """Walk edit, section-regeneration and master-revision lineage back to the originating run.
+
+    Default-template edits and regenerations drop most of the writer request (provider, model,
+    constraints, budget), so the run that carries the full request is the fresh writer run the
+    chain started from. Stops at the first run without a usable lineage key.
+    """
+    current = run
+    seen = {run.id}
+    for _ in range(max_depth):
+        data = _loads_dict(current.input_json)
+        parent_id = next((data.get(key) for key in WRITER_LINEAGE_KEYS if data.get(key)), None)
+        if not parent_id:
+            return current
+        try:
+            parent = session.get(AgentRun, UUID(str(parent_id)))
+        except (TypeError, ValueError):
+            return current
+        if (
+            parent is None
+            or parent.id in seen
+            or parent.proposal_id != run.proposal_id
+            or parent.agent_name != "proposal_writer"
+        ):
+            return current
+        seen.add(parent.id)
+        current = parent
+    return current
+
+
 def _latest_writer_run(session: Session, proposal_id: UUID) -> AgentRun | None:
     return session.exec(
         select(AgentRun)
@@ -1569,12 +1617,24 @@ def _ensure_pricing_payment_terms(pricing: str, payment_terms: str = PRICING_PAY
     return f"{without_duplicate_terms}\n\n{payment_terms}"
 
 
-def _ensure_executive_signature(summary: str) -> str:
+EXECUTIVE_SIGNATURE_RE = re.compile(r"(?is)(warm regards,?\s*)?[-\s]*Brandon Cross.*?(https?://calendly\.com/hoyack|$)")
+
+
+def _strip_executive_signature(summary: str) -> str:
+    """Remove a trailing executive signature block; the text is returned unchanged when none is present."""
     tail = summary[-900:]
-    match = re.search(r"(?is)(warm regards,?\s*)?[-\s]*Brandon Cross.*?(https?://calendly\.com/hoyack|$)", tail)
+    match = EXECUTIVE_SIGNATURE_RE.search(tail)
     if match:
         summary = (summary[: len(summary) - len(tail)] + tail[: match.start()]).strip()
-    return f"{summary}\n\n{EXECUTIVE_SIGNATURE_BLOCK}"
+    return summary
+
+
+def _has_executive_signature(summary: str) -> bool:
+    return bool(EXECUTIVE_SIGNATURE_RE.search(summary[-900:]))
+
+
+def _ensure_executive_signature(summary: str) -> str:
+    return f"{_strip_executive_signature(summary)}\n\n{EXECUTIVE_SIGNATURE_BLOCK}"
 
 
 def _with_executive_signature(draft: ProposalDraft) -> ProposalDraft:

@@ -18,6 +18,7 @@ def init_db() -> None:
     _run_lightweight_migrations()
     _ensure_proposal_columns()
     _ensure_campaign_columns()
+    _ensure_review_columns()
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
     _ensure_thunderstaff_seeds()
@@ -66,6 +67,25 @@ def _ensure_proposal_columns() -> None:
     }
     with engine.begin() as connection:
         existing = {column["name"] for column in inspect(connection).get_columns("proposal")}
+        for name, statement in new_columns.items():
+            if name not in existing:
+                connection.execute(text(statement))
+
+
+def _ensure_review_columns() -> None:
+    """Add review-panel columns introduced after the review tables were first created.
+
+    ``create_all`` creates missing tables but never adds a column to an existing one, on SQLite
+    or Postgres. Idempotent through the inspector check.
+    """
+    new_columns = {
+        "revision_status": "ALTER TABLE reviewpanel ADD COLUMN revision_status VARCHAR",
+    }
+    with engine.begin() as connection:
+        inspector = inspect(connection)
+        if not inspector.has_table("reviewpanel"):
+            return
+        existing = {column["name"] for column in inspector.get_columns("reviewpanel")}
         for name, statement in new_columns.items():
             if name not in existing:
                 connection.execute(text(statement))

@@ -1,4 +1,7 @@
-"""Panel lifecycle and immutable revision APIs. Workers own inference, never HTTP requests."""
+"""Panel lifecycle and read APIs. Workers own inference, never HTTP requests.
+
+Every fresh draft gets one review round and one writer master revision; nothing is re-reviewed.
+The export gate only waits while that one-time review is in progress."""
 
 import json
 from uuid import uuid4
@@ -10,19 +13,57 @@ from app.models.adversarial import (
     ReviewJob,
     ReviewAttempt,
     ReviewFinding,
-    ReviewExport,
     ReviewCorrection,
     ReviewDispatch,
 )
 from app.schemas.adversarial import PanelConfig
 from app.services.adversarial import store
 from app.services.adversarial.packet import build_packet, canonical, digest
-from app.services.proposal_writer_service import _latest_writer_run
+from app.services.proposal_writer_service import _latest_writer_run, _loads_dict
 
-ACTIVE = {"queued", "running", "redrafting"}
+# "redrafting" is a legacy status; the worker settles such a panel on its next pass.
+ACTIVE = {"queued", "running", "revising", "redrafting"}
+TERMINAL = {"completed", "failed", "cancelled", "needs_review"}
+IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready shortly."
+
+
+def is_revision_run(run) -> bool:
+    return bool(run and _loads_dict(run.input_json).get("master_revision_of"))
+
+
+def panel_for_run(session, run):
+    """(panel, dispatch) for a writer run: its dispatch, the revision run's own panel, or a
+    panel started manually on it."""
+    if not run:
+        return None, None
+    dispatch = session.get(ReviewDispatch, run.id)
+    panel = session.get(ReviewPanel, dispatch.panel_id) if dispatch and dispatch.panel_id else None
+    if not panel:
+        try:
+            from uuid import UUID
+
+            panel_id = _loads_dict(run.input_json).get("adversarial_panel_id")
+            candidate = session.get(ReviewPanel, UUID(str(panel_id))) if panel_id else None
+        except (TypeError, ValueError):
+            candidate = None
+        if candidate and run.id in {candidate.selected_run_id, candidate.base_run_id}:
+            panel = candidate
+    if not panel:
+        panel = session.exec(
+            select(ReviewPanel)
+            .where(ReviewPanel.base_run_id == run.id)
+            .order_by(ReviewPanel.created_at.desc())
+        ).first()
+    if panel and panel.proposal_id != run.proposal_id:
+        panel = None
+    return panel, dispatch
 
 
 def start(session, proposal_id, request, expected_run_id=None):
+    """Create the one-time review panel for the latest draft (one round, one master revision).
+
+    expected_run_id is the automatic path. A manual start is allowed only when no panel is
+    active and the latest draft is neither a master revision nor already linked to a panel."""
     proposal = session.get(Proposal, proposal_id)
     if not proposal:
         raise ValueError("Proposal not found")
@@ -55,7 +96,15 @@ def start(session, proposal_id, request, expected_run_id=None):
         ).first()
         if active:
             raise ValueError("A review is already active for this proposal")
-        cfg.max_rounds = min(request.max_rounds, cfg.max_rounds)
+        if is_revision_run(latest):
+            raise ValueError(
+                "The latest draft is the finalized master revision; drafts are reviewed once and never re-reviewed."
+            )
+        if (dispatch and dispatch.panel_id) or session.exec(
+            select(ReviewPanel).where(ReviewPanel.base_run_id == latest.id)
+        ).first():
+            raise ValueError("This draft already had its one-time review")
+        cfg.max_rounds = 1  # Legacy field; the worker always runs exactly one round.
         cfg.shots_per_role_model = request.shots_per_role_model
         packet = build_packet(
             session, proposal, json.loads(latest.output_json), str(latest.id)
@@ -108,7 +157,7 @@ def create_round(session, panel, raw, packet, number, cfg):
     )
     session.add(round)
     session.flush()
-    # Rotate family order each round; every round still includes the entire matrix.
+    # One round per draft (number 1, offset 0). The rotation only matters for legacy panels.
     offset = ((number - 1) * len({r.role for r in cfg.reviewers})) % len(cfg.reviewers)
     reviewers = cfg.reviewers[offset:] + cfg.reviewers[:offset]
     for position, reviewer in enumerate(reviewers):
@@ -137,7 +186,8 @@ def get_panel(session, proposal_id, panel_id):
 def detail(session, panel):
     data = panel.model_dump(mode="json")
     data["config"] = json.loads(data.pop("config_json"))
-    data["options"] = json.loads(data.pop("request_json"))
+    data.pop("request_json")
+    data["options"] = review_options(panel)
     data["rounds"] = []
     for r in session.exec(
         select(ReviewRound)
@@ -184,85 +234,91 @@ def detail(session, panel):
             ).all()
         ]
         data["rounds"].append(row)
-    data["approval_current"] = False
-    if panel.verdict == "PASS" and panel.selected_round_id:
-        try:
-            selected = session.get(ReviewRound, panel.selected_round_id)
-            latest = _latest_writer_run(session, panel.proposal_id)
-            registry_current = (
-                store.config(session).reviewers
-                == PanelConfig.model_validate_json(panel.config_json).reviewers
-            )
-            data["approval_current"] = bool(
-                registry_current
-                and latest
-                and build_packet(
-                    session,
-                    session.get(Proposal, panel.proposal_id),
-                    json.loads(latest.output_json),
-                    str(latest.id),
-                )["content_sha256"]
-                == selected.content_hash
-            )
-        except (ValueError, KeyError):
-            pass
+    data["revision"] = revision_detail(session, panel)
     return data
 
 
-def delivery_guard(session, proposal_id):
-    latest = _latest_writer_run(session, proposal_id)
-    dispatch = session.get(ReviewDispatch, latest.id) if latest else None
-    cfg = store.config(session)
-    if cfg.enabled and cfg.auto_review_on_draft and dispatch and not dispatch.panel_id:
-        raise ValueError(
-            "Automatic review is pending for this draft. Preview remains available."
-        )
-    panel = session.exec(
-        select(ReviewPanel)
-        .where(ReviewPanel.proposal_id == proposal_id)
-        .order_by(ReviewPanel.created_at.desc())
+def review_options(panel):
+    options = json.loads(panel.request_json or "{}")
+    try:
+        cfg = PanelConfig.model_validate_json(panel.config_json)
+        switch = cfg.master_revision
+    except ValueError:
+        switch = True
+    requested = options.get("master_revision", options.get("auto_redraft", True))
+    return {
+        "shots_per_role_model": options.get("shots_per_role_model", 1),
+        "master_revision": bool(switch and requested),
+    }
+
+
+def first_round(session, panel_id):
+    return session.exec(
+        select(ReviewRound)
+        .where(ReviewRound.panel_id == panel_id)
+        .order_by(ReviewRound.number)
     ).first()
-    if not panel:
-        return None
-    required = any(
-        json.loads(p.request_json)["require_pass_for_export"]
-        for p in session.exec(
-            select(ReviewPanel).where(ReviewPanel.proposal_id == proposal_id)
-        ).all()
+
+
+def revision_detail(session, panel):
+    """The master-revision block shown on the panel and used by the report."""
+    from app.services.adversarial.revision import empty_counts, load_record
+
+    round = first_round(session, panel.id)
+    correction = (
+        session.exec(
+            select(ReviewCorrection).where(ReviewCorrection.round_id == round.id)
+        ).first()
+        if round
+        else None
     )
-    if not required:
-        return None
-    if (
-        panel.verdict != "PASS"
-        or panel.status != "completed"
-        or not detail(session, panel)["approval_current"]
-    ):
-        raise ValueError(
-            "Adversarial review has not approved this exact package. Review the concerns or run a fresh panel after edits. Preview remains available."
+    record = load_record(correction)
+    error = correction.error if correction and correction.error else None
+    if panel.revision_status == "failed" and not error:
+        error = panel.error
+    return {
+        "status": panel.revision_status,
+        "run_id": str(panel.selected_run_id)
+        if panel.revision_status == "applied" and panel.selected_run_id
+        else None,
+        "summary": record.get("summary"),
+        "model_used": record.get("model_used"),
+        "counts": record.get("counts") or empty_counts(),
+        "decisions": record.get("decisions", []),
+        "edits_applied": record.get("edits_applied", []),
+        "edits_dropped": record.get("edits_dropped", []),
+        "tokens_used": correction.tokens_used if correction else None,
+        "tokens_estimated": bool(record.get("usage", {}).get("estimated")),
+        "error": error,
+    }
+
+
+def review_in_progress(session, proposal_id):
+    """True only while the latest draft's one-time review is queued or running."""
+    latest = _latest_writer_run(session, proposal_id)
+    if not latest:
+        return False
+    if session.exec(
+        select(ReviewPanel).where(
+            ReviewPanel.proposal_id == proposal_id,
+            ReviewPanel.base_run_id == latest.id,
+            ReviewPanel.status.in_(ACTIVE),
         )
-    return panel
+    ).first():
+        return True
+    dispatch = session.get(ReviewDispatch, latest.id)
+    if dispatch and dispatch.status == "queued" and not dispatch.panel_id:
+        cfg = store.config(session)
+        return bool(cfg.enabled and cfg.auto_review_on_draft)
+    return False
 
 
-def bind_export(session, document, panel):
-    if panel:
-        r = session.get(ReviewRound, panel.selected_round_id)
-        session.merge(
-            ReviewExport(
-                document_id=document.id, panel_id=panel.id, content_hash=r.content_hash
-            )
-        )
-        session.commit()
-
-
-def guard_download(session, proposal_id, document_id):
-    panel = delivery_guard(session, proposal_id)
-    if panel:
-        binding = session.get(ReviewExport, document_id)
-        r = session.get(ReviewRound, panel.selected_round_id)
-        if not binding or binding.content_hash != r.content_hash:
-            raise ValueError(
-                "This export predates the approved package. Generate a new export."
-            )
+def delivery_guard(session, proposal_id):
+    """Export waits only while the one-time review is in progress. No PASS requirement: a
+    terminal, failed, blocked, disabled or never-requested review never blocks export."""
+    if review_in_progress(session, proposal_id):
+        raise ValueError(IN_PROGRESS)
+    return None
 
 
 def delete_reviews(session, proposal_id):
@@ -297,5 +353,4 @@ def delete_reviews(session, proposal_id):
                 delete(ReviewCorrection).where(ReviewCorrection.round_id == r.id)
             )
             session.execute(delete(ReviewRound).where(ReviewRound.id == r.id))
-        session.execute(delete(ReviewExport).where(ReviewExport.panel_id == p.id))
         session.execute(delete(ReviewPanel).where(ReviewPanel.id == p.id))

@@ -1,4 +1,9 @@
-"""Capture completed writer revisions in the same transaction as the draft.
+"""Capture FRESH writer generations in the same transaction as the draft (one-time review).
+
+Only a fresh writer generation queues the one-time adversarial review. Derived drafts never do:
+owner or Hermes edits (edited_from_run_id), section regenerations (regenerated_from_run_id),
+imports (source="import") and the review's own master revision (adversarial_panel_id,
+master_revision_of). Edits after finalization therefore never start another review.
 
 The second flush runs after the writer row exists. Rollbacks remove both records.
 No network calls or review configuration reads occur in the writer transaction.
@@ -10,6 +15,21 @@ from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session
 from app.models.agent_run import AgentRun
 from app.models.adversarial import ReviewDispatch
+
+# input_json keys that mark a writer run as derived from an earlier draft or from the review.
+DERIVED_DRAFT_KEYS = (
+    "adversarial_panel_id",
+    "master_revision_of",
+    "edited_from_run_id",
+    "regenerated_from_run_id",
+)
+
+
+def fresh_generation(metadata: dict) -> bool:
+    """True only for a fresh writer generation (not an edit, regeneration, import or revision)."""
+    if any(metadata.get(key) for key in DERIVED_DRAFT_KEYS):
+        return False
+    return metadata.get("source") != "import"
 
 
 @contextmanager
@@ -48,8 +68,8 @@ def collect_drafts(session, *_):
                 or not output
             ):
                 continue
-            if metadata.get("adversarial_panel_id"):
-                continue  # Selecting a reviewed candidate must never trigger another loop.
+            if not fresh_generation(metadata):
+                continue  # One review per fresh generation; derived drafts never re-trigger it.
             pending.append((run.id, run.proposal_id))
     session.info["review_dispatch_pending"] = pending
 

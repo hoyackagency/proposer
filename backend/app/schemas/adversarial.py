@@ -1,7 +1,7 @@
 """Versioned contracts for independent, evidence-grounded reviews."""
 
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Contract(BaseModel):
@@ -72,7 +72,12 @@ class PanelConfig(Contract):
     enabled: bool = False
     auto_review_on_draft: bool = True
     shots_per_role_model: Literal[1, 3] = 1
-    max_rounds: int = Field(default=3, ge=1, le=3)
+    # Legacy field, ignored by the worker: every draft gets exactly one review round and then
+    # one writer master revision. Values 1..3 still parse so stored configurations stay readable.
+    max_rounds: int = Field(default=1, ge=1, le=3)
+    # Owner switch: false reviews only (revision_status "skipped").
+    master_revision: bool = True
+    revision_timeout_seconds: int = Field(default=900, ge=30, le=1800)
     max_attempts_per_job: int = Field(default=2, ge=1, le=2)
     job_timeout_seconds: int = Field(default=600, ge=5, le=900)
     max_duration_seconds: int = Field(default=3600, ge=30, le=10800)
@@ -106,21 +111,56 @@ class PanelConfig(Contract):
 
 
 class StartReview(Contract):
+    """One review round, then (unless switched off) one writer master revision."""
+
     shots_per_role_model: Literal[1, 3] = 1
-    max_rounds: int = Field(default=3, ge=1, le=3)
-    auto_redraft: bool = True
-    require_pass_for_export: bool = True
+    master_revision: bool = True
 
 
 class FindingAnswer(Contract):
     answer: str = Field(min_length=1, max_length=10000)
 
 
-class ProseEdit(Contract):
-    section: str
-    content: str = Field(min_length=1)
+# The master revision is one structured call by the writer. These models are deliberately
+# lenient about extra keys and over-long text (one sloppy field must not discard the whole
+# revision); the server normalises decisions and guards every edit separately.
+class _WriterOutput(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
 
-class Redraft(Contract):
-    edits: list[ProseEdit]
-    summary: str = Field(min_length=1)
+def _clip(limit):
+    def clip(value):
+        return value[:limit] if isinstance(value, str) else value
+
+    return clip
+
+
+class FindingDecision(_WriterOutput):
+    stable_key: str = Field(min_length=1)
+    decision: Literal["apply", "decline_outside_offer", "owner_needed"]
+    rationale: str = Field(min_length=1, max_length=2000)
+    offer_basis: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="Required for decline_outside_offer: cite the campaign deliverable or exclusion, "
+        "owner constraint, budget, scope limitation or deferred item that puts the fix outside the offer.",
+    )
+
+    _clip_rationale = field_validator("rationale", mode="before")(_clip(2000))
+    _clip_basis = field_validator("offer_basis", mode="before")(_clip(2000))
+
+
+class RevisionEdit(_WriterOutput):
+    section: str = Field(min_length=1)
+    content: str | list[str] = Field(
+        description="Full new section text; for scope_limitations the full new list of strings."
+    )
+    finding_keys: list[str] = Field(default_factory=list)
+
+
+class MasterRevision(_WriterOutput):
+    decisions: list[FindingDecision] = Field(default_factory=list)
+    edits: list[RevisionEdit] = Field(default_factory=list)
+    summary: str = Field(min_length=1, max_length=4000)
+
+    _clip_summary = field_validator("summary", mode="before")(_clip(4000))

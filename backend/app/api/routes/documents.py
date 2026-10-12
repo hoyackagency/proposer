@@ -9,12 +9,13 @@ from app.models import GeneratedDocument, Proposal
 from app.schemas.document import GeneratedDocumentRead
 from app.services.document_service import generate_docx, generate_markdown, generate_pdf, render_preview_html
 
-from app.services.adversarial.service import delivery_guard, bind_export, guard_download
+from app.services.adversarial.service import delivery_guard
 
 
-def approved(session, proposal_id):
+def review_settled(session, proposal_id):
+    """409 only while the latest draft's one-time adversarial review is in progress."""
     try:
-        return delivery_guard(session, proposal_id)
+        delivery_guard(session, proposal_id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -27,12 +28,8 @@ def create_docx(proposal_id: UUID, session: SessionDep) -> GeneratedDocument:
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     try:
-        panel = approved(session, proposal_id)
-        document = generate_docx(session, proposal_id)
-        # Recheck after rendering so a concurrent edit cannot attach stale approval.
-        approved(session, proposal_id)
-        bind_export(session, document, panel)
-        return document
+        review_settled(session, proposal_id)
+        return generate_docx(session, proposal_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -42,12 +39,8 @@ def create_markdown(proposal_id: UUID, session: SessionDep) -> GeneratedDocument
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     try:
-        panel = approved(session, proposal_id)
-        document = generate_markdown(session, proposal_id)
-        # Recheck after rendering so a concurrent edit cannot attach stale approval.
-        approved(session, proposal_id)
-        bind_export(session, document, panel)
-        return document
+        review_settled(session, proposal_id)
+        return generate_markdown(session, proposal_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -57,12 +50,8 @@ def create_pdf(proposal_id: UUID, session: SessionDep) -> GeneratedDocument:
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     try:
-        panel = approved(session, proposal_id)
-        document = generate_pdf(session, proposal_id)
-        # Recheck after rendering so a concurrent edit cannot attach stale approval.
-        approved(session, proposal_id)
-        bind_export(session, document, panel)
-        return document
+        review_settled(session, proposal_id)
+        return generate_pdf(session, proposal_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -89,10 +78,6 @@ def download_document(proposal_id: UUID, document_id: UUID, session: SessionDep)
     document = session.get(GeneratedDocument, document_id)
     if document is None or document.proposal_id != proposal_id:
         raise HTTPException(status_code=404, detail="Document not found")
-    try:
-        guard_download(session, proposal_id, document_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if document.format == "pdf":
         return FileResponse(
             document.storage_key,

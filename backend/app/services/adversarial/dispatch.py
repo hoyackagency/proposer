@@ -1,10 +1,13 @@
-"""Durable automatic dispatch and a polling contract for the saved best-fit result."""
+"""Durable automatic dispatch and the polling contract for the one-time review.
+
+A fresh draft is reviewed once; the writer's master revision (if any) becomes the finalized
+draft. finalized_run_id tells callers which draft to use once the review is terminal."""
 
 import json
 import logging
 from sqlmodel import Session, select
 from app.models import AgentRun, Proposal
-from app.models.adversarial import ReviewDispatch, ReviewPanel, ReviewRound
+from app.models.adversarial import ReviewDispatch, ReviewPanel
 from app.schemas.adversarial import StartReview
 from app.services.adversarial import service, store
 from app.services.proposal_writer_service import _latest_writer_run
@@ -48,7 +51,7 @@ def dispatch_pending(engine):
                     item.proposal_id,
                     StartReview(
                         shots_per_role_model=cfg.shots_per_role_model,
-                        max_rounds=cfg.max_rounds,
+                        master_revision=cfg.master_revision,
                     ),
                     expected_run_id=run_id,
                 )
@@ -71,7 +74,23 @@ def dispatch_pending(engine):
                     )
 
 
+TERMINAL_STATUSES = {
+    "completed",
+    "failed",
+    "cancelled",
+    "blocked",
+    "superseded",
+    "disabled",
+    "not_requested",
+    "draft_failed",
+    "needs_review",  # legacy
+}
+OWNER_NEEDED_LIMIT = 20
+
+
 def automatic_result(session, proposal_id, run_id=None):
+    from app.services.adversarial.revision import empty_counts
+
     if not session.get(Proposal, proposal_id):
         raise LookupError("Proposal not found")
     run = (
@@ -84,25 +103,7 @@ def automatic_result(session, proposal_id, run_id=None):
     ):
         raise LookupError("Draft not found")
     cfg = store.config(session)
-    panel = None
-    dispatch = session.get(ReviewDispatch, run.id) if run else None
-    if dispatch and dispatch.panel_id:
-        panel = session.get(ReviewPanel, dispatch.panel_id)
-    elif run:
-        try:
-            from uuid import UUID
-
-            panel_id = json.loads(run.input_json).get("adversarial_panel_id")
-            panel = session.get(ReviewPanel, UUID(panel_id)) if panel_id else None
-        except (ValueError, TypeError, AttributeError):
-            pass
-    if panel and panel.proposal_id != proposal_id:
-        panel = None
-    selected = (
-        session.get(ReviewRound, panel.selected_round_id)
-        if panel and panel.selected_round_id
-        else None
-    )
+    panel, dispatch = service.panel_for_run(session, run)
     status = panel.status if panel else dispatch.status if dispatch else "not_requested"
     if not panel and not dispatch and run and run.status in {"running", "failed"}:
         status = "draft_running" if run.status == "running" else "draft_failed"
@@ -113,32 +114,50 @@ def automatic_result(session, proposal_id, run_id=None):
         and not (cfg.enabled and cfg.auto_review_on_draft)
     ):
         status = "disabled"
+    terminal = status in TERMINAL_STATUSES
+    round = service.first_round(session, panel.id) if panel else None
+    report = (
+        json.loads(round.report_json) if round and round.status == "completed" else {}
+    )
+    revision = service.revision_detail(session, panel) if panel else None
+    revision_run_id = revision["run_id"] if revision else None
+    if revision_run_id:
+        finalized = revision_run_id
+    elif panel and terminal:
+        finalized = str(panel.base_run_id)
+    elif run and terminal and status != "draft_failed":
+        finalized = str(run.id)
+    else:
+        finalized = None
     current = _latest_writer_run(session, proposal_id)
+    owner_needed = [
+        {
+            "stable_key": d["stable_key"],
+            "severity": d.get("severity"),
+            "summary": d.get("summary"),
+            "rationale": d.get("rationale"),
+        }
+        for d in (revision["decisions"] if revision else [])
+        if d.get("decision") == "owner_needed"
+    ][:OWNER_NEEDED_LIMIT]
     return dict(
         automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,
         status=status,
-        terminal=status
-        in {
-            "completed",
-            "needs_review",
-            "cancelled",
-            "blocked",
-            "superseded",
-            "not_requested",
-            "disabled",
-            "draft_failed",
-        },
+        terminal=terminal,
         panel_id=str(panel.id) if panel else None,
-        selected_run_id=str(panel.selected_run_id)
-        if panel and panel.selected_run_id
-        else None,
-        selected_round=selected.number if selected else None,
-        score=selected.score if selected else None,
-        verdict=panel.verdict if panel else None,
-        selected_is_current=bool(
-            panel and current and panel.selected_run_id == current.id
-        ),
+        verdict=panel.verdict if panel and round and round.status == "completed" else None,
+        score=round.score if report else None,
+        coverage_complete=report.get("coverage_complete") if report else None,
+        valid_reviews=report.get("valid_reviews") if report else None,
+        expected_reviews=report.get("expected_reviews") if report else None,
+        revision_status=panel.revision_status if panel else None,
+        revision_run_id=revision_run_id,
+        selected_run_id=revision_run_id,
+        finalized_run_id=finalized,
+        finalized_is_current=bool(current and finalized == str(current.id)),
+        decisions=revision["counts"] if revision else empty_counts(),
+        owner_needed=owner_needed,
         report_path=f"/proposals/{proposal_id}/adversarial-reviews/{panel.id}/report"
         if panel
         else None,

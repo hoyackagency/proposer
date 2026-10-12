@@ -1,11 +1,15 @@
-"""Database-backed queue. Claims survive HTTP disconnects and worker restarts."""
+"""Database-backed queue. Claims survive HTTP disconnects and worker restarts.
+
+One review round, then one writer master revision, then the panel settles. No re-review."""
 
 import json
+import logging
+import queue
 import threading
 import time
 from datetime import timezone
 from concurrent.futures import ThreadPoolExecutor
-from uuid import uuid4
+from uuid import UUID, uuid4
 from sqlalchemy import update
 from sqlmodel import Session, select
 from app.models import AgentRun, Proposal
@@ -26,9 +30,10 @@ from app.services.adversarial.packet import (
     numbered_packet,
     validate_citations,
 )
-from app.services.adversarial.redraft import redraft_prose
-from app.services.adversarial.report import consolidate, best_round
-from app.services.adversarial.service import ACTIVE, create_round
+from app.services.adversarial import revision as revision_module
+from app.services.adversarial.revision import call_writer
+from app.services.adversarial.report import consolidate
+from app.services.adversarial.service import ACTIVE, first_round, review_options
 from app.services.adversarial.transport import (
     HermesTransport,
     TransportError,
@@ -37,7 +42,8 @@ from app.services.adversarial.transport import (
 )
 from app.services.proposal_writer_service import (
     _latest_writer_run,
-    _writer_request_from_run,
+    _loads_dict,
+    _without_review_markers,
 )
 
 
@@ -303,17 +309,59 @@ def unchanged(session, panel):
     return packet["content_sha256"] == panel.baseline_hash
 
 
+CHANGED_DURING_REVIEW = (
+    "Proposal or evidence changed during review; no master revision was applied."
+)
+CHANGED_DURING_REVISION = "Proposal or evidence changed during the master revision; the current draft was not replaced."
+NO_VALID_REVIEWS = "No valid reviews completed; the draft was not revised and stays final."
+
+
+def round_correction(session, round_id):
+    return session.exec(
+        select(ReviewCorrection).where(ReviewCorrection.round_id == round_id)
+    ).first()
+
+
+def _revision_run(s, panel, round, correction):
+    """The finalized master-revision AgentRun (unsaved). Raw dict output; no draft round-trip."""
+    record = revision_module.load_record(correction)
+    base = s.get(AgentRun, panel.base_run_id)
+    origin = None
+    if record.get("origin_run_id"):
+        try:
+            origin = s.get(AgentRun, UUID(record["origin_run_id"]))
+        except (TypeError, ValueError):
+            origin = None
+    source = origin or base
+    payload = _without_review_markers(_loads_dict(source.input_json))
+    if "status" in payload:
+        payload["status"] = record.get("resting_status", "completed")
+    payload.update(record.get("resting_fields") or {})
+    payload.update(
+        {
+            "adversarial_panel_id": str(panel.id),
+            "master_revision_of": str(panel.base_run_id),
+            "review_round": round.number,
+            "revision": record.get("counts") or revision_module.empty_counts(),
+        }
+    )
+    return AgentRun(
+        proposal_id=panel.proposal_id,
+        agent_name="proposal_writer",
+        output_json=correction.candidate_json,
+        input_json=canonical(payload),
+        model_used=record.get("model_used") or base.model_used,
+        status=record.get("resting_status") or "completed",
+        error_message=record.get("resting_error"),
+    )
+
+
 def finish(engine, panel_id, error=None):
+    """Settle the panel. The master revision (if any) becomes the latest writer run in this
+    same transaction, and only while the reviewed draft is still current."""
     with Session(engine, expire_on_commit=False) as s:
         panel = s.get(ReviewPanel, panel_id)
-        rounds = list(
-            s.exec(
-                select(ReviewRound)
-                .where(ReviewRound.panel_id == panel_id)
-                .order_by(ReviewRound.number)
-            ).all()
-        )
-        selected = best_round(rounds)
+        round = first_round(s, panel_id)
         jobs = list(
             s.exec(
                 select(ReviewJob)
@@ -329,60 +377,59 @@ def finish(engine, panel_id, error=None):
                 .where(ReviewRound.panel_id == panel_id)
             ).all()
         )
+        correction = round_correction(s, round.id) if round else None
+        record = revision_module.load_record(correction)
         panel.usage_complete = all(a.tokens_used is not None for a in attempts)
-        redrafts = list(
-            s.exec(
-                select(ReviewCorrection)
-                .join(ReviewRound)
-                .where(ReviewRound.panel_id == panel_id)
-            ).all()
-        )
-        if any(r.tokens_used is None for r in redrafts):
-            panel.usage_complete = False
+        if correction and (
+            correction.tokens_used is None or record.get("usage", {}).get("estimated", True)
+        ):
+            panel.usage_complete = False  # Writer usage is estimated, not measured.
         panel.tokens_used = (
-            sum(a.tokens_used or 0 for a in attempts) if panel.usage_complete else None
+            sum(a.tokens_used or 0 for a in attempts)
+            + ((correction.tokens_used or 0) if correction else 0)
+            if panel.usage_complete
+            else None
         )
+        reviewed = bool(round and round.status == "completed")
+        report = json.loads(round.report_json) if reviewed else {}
         panel.error = error
-        panel.verdict = "BLOCKED"
-        panel.status = "cancelled" if panel.cancel_requested else "needs_review"
-        if selected:
-            panel.selected_round_id = selected.id
+        # Round-1 verdict and score are informational only; they never set any run status.
+        panel.verdict = round.verdict if reviewed else "BLOCKED"
+        panel.selected_round_id = round.id if reviewed else None
         cfg = PanelConfig.model_validate_json(panel.config_json)
         exhausted = (
             elapsed(panel) >= cfg.max_duration_seconds
             or panel.reserved_tokens > cfg.token_budget
         )
-        if exhausted:
-            panel.error = "Review time or token budget exhausted; selected draft still requires review."
-        if not panel.cancel_requested and selected and unchanged(s, panel):
-            # No new pricing, evidence or scope work: restore the exact highest-ranked reviewed candidate.
-            base = s.get(AgentRun, panel.base_run_id)
-            approved = selected.verdict == "PASS" and not exhausted and not error
-            run = AgentRun(
-                proposal_id=panel.proposal_id,
-                agent_name="proposal_writer",
-                output_json=selected.draft_json,
-                input_json=canonical(
-                    {
-                        **json.loads(base.input_json),
-                        "adversarial_panel_id": str(panel.id),
-                        "selected_round": selected.number,
-                        "reviewed_content_sha256": selected.content_hash,
-                    }
-                ),
-                model_used=base.model_used,
-                status="completed" if approved else "needs_review",
-                error_message=None
-                if approved
-                else "Best reviewed draft selected; unresolved adversarial concerns remain.",
+        if exhausted and not panel.error and not report.get("coverage_complete", False):
+            panel.error = "Review time or token budget was exhausted; results reflect the reviews that completed."
+        if panel.cancel_requested:
+            panel.status = "cancelled"
+        elif not report.get("valid_reviews"):
+            panel.status = "failed"
+            panel.error = panel.error or NO_VALID_REVIEWS
+        else:
+            panel.status = "completed"
+        if (
+            record  # Legacy prose corrections are never saved as a master revision.
+            and correction.status == "completed"
+            and correction.candidate_json
+            and not panel.cancel_requested
+        ):
+            changed = canonical(json.loads(correction.candidate_json)) != canonical(
+                json.loads(round.draft_json)
             )
-            s.add(run)
-            s.flush()
-            panel.selected_run_id = run.id
-            panel.verdict = "PASS" if approved else "BLOCKED"
-            panel.status = "completed" if approved else "needs_review"
-        elif not panel.cancel_requested and selected:
-            panel.error = "Proposal or evidence changed during review. Best candidate retained for inspection; current draft was not replaced."
+            if not changed:
+                panel.revision_status = "no_applicable_changes"
+            elif unchanged(s, panel):
+                run = _revision_run(s, panel, round, correction)
+                s.add(run)
+                s.flush()
+                panel.selected_run_id = run.id
+                panel.revision_status = "applied"
+            else:
+                panel.revision_status = "failed"
+                panel.error = CHANGED_DURING_REVISION
         for job in jobs:
             if job.status in {"queued", "running"}:
                 job.status = "cancelled" if panel.cancel_requested else "failed"
@@ -397,9 +444,126 @@ def finish(engine, panel_id, error=None):
         s.commit()
 
 
+def _set_revision_status(engine, panel_id, status):
+    with Session(engine, expire_on_commit=False) as s:
+        panel = s.get(ReviewPanel, panel_id)
+        panel.revision_status = status
+        s.add(panel)
+        s.commit()
+
+
+def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost):
+    """The single writer master revision. Returns the panel error to record, or None.
+
+    The revision never re-reviews: its candidate is stored on the round's ReviewCorrection and
+    finish() saves it as the finalized writer run."""
+    with Session(engine, expire_on_commit=False) as s:
+        panel = s.get(ReviewPanel, panel_id)
+        round = s.get(ReviewRound, round_id)
+        if stopped(panel, cfg) or not report.get("valid_reviews"):
+            return None  # finish() records cancellation, time exhaustion or no valid reviews.
+        if not unchanged(s, panel):
+            return CHANGED_DURING_REVIEW
+        if not review_options(panel)["master_revision"]:
+            panel.revision_status = "skipped"
+            s.add(panel)
+            s.commit()
+            return None
+        if not report.get("findings"):
+            panel.revision_status = "not_needed"
+            s.add(panel)
+            s.commit()
+            return None
+        existing = round_correction(s, round_id)
+        if existing:
+            if existing.status == "completed" and revision_module.load_record(existing):
+                return None  # Completed before an interruption: finish() saves it.
+            if existing.status == "running":
+                existing.status = "failed"
+                existing.error = "Interrupted before the writer answered; not replayed."
+                existing.completed_at = now()
+                s.add(existing)
+            panel.revision_status = "failed"
+            s.add(panel)
+            s.commit()
+            return "An interrupted master revision is retained for audit; automatic replay is disabled. The reviewed draft stays final."
+        try:
+            prepared = revision_module.prepare(s, panel, round, report)
+        except Exception:
+            logging.getLogger(__name__).exception("Master revision preparation failed")
+            panel.revision_status = "failed"
+            s.add(panel)
+            s.commit()
+            return "Master revision could not be prepared (writer configuration or context); the reviewed draft stays final."
+        s.commit()
+    if not reserve(engine, panel_id, prepared.reserve_tokens, cfg):
+        _set_revision_status(engine, panel_id, "failed")
+        return "Master revision token budget exhausted; the reviewed draft stays final."
+    with Session(engine, expire_on_commit=False) as s:
+        audit = ReviewCorrection(round_id=round_id)
+        s.add(audit)
+        panel = s.get(ReviewPanel, panel_id)
+        panel.status = "revising"
+        s.add(panel)
+        s.commit()
+        s.refresh(audit)
+        audit_id = audit.id
+    outcome = queue.Queue(maxsize=1)
+
+    def revise():
+        try:
+            outcome.put((True, reviser(prepared)))
+        except Exception as exc:
+            outcome.put((False, type(exc).__name__))
+
+    threading.Thread(target=revise, daemon=True, name="review-master-revision").start()
+    timeout = min(
+        cfg.revision_timeout_seconds,
+        max(1, cfg.max_duration_seconds - elapsed(panel)),
+    )
+    failure = None
+    result = None
+    try:
+        ok, value = outcome.get(timeout=timeout)
+        if not ok:
+            failure = f"the writer call failed ({value})"
+        else:
+            result = revision_module.finalize(prepared, value)
+    except queue.Empty:
+        failure = f"the writer did not answer within {timeout:g} seconds"
+    except revision_module.ProtectedChange:
+        failure = "the revision attempted a protected change"
+    except Exception as exc:
+        failure = f"the writer output was invalid ({type(exc).__name__})"
+    if lease_lost.is_set():
+        return None
+    with Session(engine, expire_on_commit=False) as s:
+        audit = s.get(ReviewCorrection, audit_id)
+        panel = s.get(ReviewPanel, panel_id)
+        audit.completed_at = now()
+        if failure:
+            audit.status = "failed"
+            audit.error = "Master revision failed: " + failure + "."
+            panel.revision_status = "failed"
+        else:
+            audit.status = "completed"
+            audit.candidate_json = canonical(result.candidate)
+            audit.correction_json = canonical(result.record)
+            audit.tokens_used = result.tokens_used
+        s.add(audit)
+        s.add(panel)
+        s.commit()
+    if failure:
+        return "Master revision failed: " + failure + "; the reviewed draft stays final."
+    return None
+
+
 def process_panel(
-    engine, panel_id, transport_factory=HermesTransport, redrafter=redraft_prose
+    engine, panel_id, transport_factory=HermesTransport, reviser=call_writer
 ):
+    """One review round (16 reviewers x shots), then at most one writer master revision.
+
+    There is no loop and no second round, ever."""
     owner = str(uuid4())
     key = "panel:" + str(panel_id)
     with Session(engine, expire_on_commit=False) as s:
@@ -426,6 +590,7 @@ def process_panel(
     threading.Thread(
         target=heartbeat, daemon=True, name="review-lease-heartbeat"
     ).start()
+    finish_error = None
     try:
         transport = transport_factory(cfg)
         with Session(engine, expire_on_commit=False) as s:
@@ -433,38 +598,34 @@ def process_panel(
             panel.status = "running"
             s.add(panel)
             s.commit()
-        while True:
-            if lease_lost.is_set():
-                return
-            with Session(engine, expire_on_commit=False) as s:
-                panel = s.get(ReviewPanel, panel_id)
-                if stopped(panel, cfg):
-                    break
-                if not unchanged(s, panel):
-                    finish_error = (
-                        "Proposal or evidence changed; automatic correction stopped."
-                    )
-                    break
+        review = True
+        with Session(engine, expire_on_commit=False) as s:
+            panel = s.get(ReviewPanel, panel_id)
+            round = first_round(s, panel_id)
+            round_id = round.id
+            jobs = list(
+                s.exec(
+                    select(ReviewJob)
+                    .where(ReviewJob.round_id == round_id)
+                    .order_by(ReviewJob.dispatch_order)
+                ).all()
+            )
+            if stopped(panel, cfg):
+                review = False
+            elif not unchanged(s, panel):
+                finish_error = CHANGED_DURING_REVIEW
+                review = False
+            else:
                 live = store.config(s)
                 if not live.enabled or live.reviewers != cfg.reviewers:
                     finish_error = (
                         "Reviewer registry changed or was disabled during the panel."
                     )
-                    break
-                round = s.exec(
-                    select(ReviewRound)
-                    .where(ReviewRound.panel_id == panel_id)
-                    .order_by(ReviewRound.number.desc())
-                ).first()
-                round_id = round.id
-                number = round.number
-                jobs = list(
-                    s.exec(
-                        select(ReviewJob)
-                        .where(ReviewJob.round_id == round_id)
-                        .order_by(ReviewJob.dispatch_order)
-                    ).all()
-                )
+                    review = False
+        if lease_lost.is_set():
+            return
+        if review:
+            preflight_failed = False
             if round.status != "completed":
                 attestations = {}
                 failures = {}
@@ -479,6 +640,7 @@ def process_panel(
                             else "Reviewer preflight failed."
                         )
                 if failures:
+                    preflight_failed = True
                     with Session(engine, expire_on_commit=False) as s:
                         for j in jobs:
                             current = s.get(ReviewJob, j.id)
@@ -490,149 +652,38 @@ def process_panel(
                                 )
                                 s.add(current)
                         s.commit()
-                    aggregate(engine, round_id)
-                    finish_error = (
-                        "Required reviewer preflight failed. Review is BLOCKED."
-                    )
-                    break
-                with ThreadPoolExecutor(max_workers=cfg.concurrency) as pool:
-                    futures = [
-                        pool.submit(
-                            execute_job,
-                            engine,
-                            j.id,
-                            cfg,
-                            transport,
-                            attestations[j.profile],
-                        )
-                        for j in jobs
-                        if j.status != "completed"
-                    ]
-                    for future in futures:
-                        future.result()
+                    finish_error = "Required reviewer preflight failed; no review was completed and the draft stays final."
+                else:
+                    with ThreadPoolExecutor(max_workers=cfg.concurrency) as pool:
+                        futures = [
+                            pool.submit(
+                                execute_job,
+                                engine,
+                                j.id,
+                                cfg,
+                                transport,
+                                attestations[j.profile],
+                            )
+                            for j in jobs
+                            if j.status != "completed"
+                        ]
+                        for future in futures:
+                            future.result()
+            if lease_lost.is_set():
+                return
             report = aggregate(engine, round_id)
-            with Session(engine, expire_on_commit=False) as s:
-                panel = s.get(ReviewPanel, panel_id)
-                round = s.get(ReviewRound, round_id)
-                if (
-                    report["verdict"] == "PASS"
-                    or not report["coverage_complete"]
-                    or number >= cfg.max_rounds
-                    or stopped(panel, cfg)
-                    or not json.loads(panel.request_json)["auto_redraft"]
-                ):
-                    break
-                if not unchanged(s, panel):
-                    finish_error = "Proposal or evidence changed; correction stopped."
-                    break
-                previous = s.exec(
-                    select(ReviewCorrection).where(
-                        ReviewCorrection.round_id == round_id
-                    )
-                ).first()
-                if previous:
-                    finish_error = "An interrupted correction is retained for audit; automatic replay is disabled."
-                    break
-                packet = json.loads(round.packet_json)
-                raw = json.loads(round.draft_json)
-                writer_request = _writer_request_from_run(
-                    s.get(AgentRun, panel.base_run_id)
+            if not preflight_failed:
+                finish_error = master_revision(
+                    engine, panel_id, round_id, report, cfg, reviser, lease_lost
                 )
-            if not reserve(
-                engine,
-                panel_id,
-                reserve_size(packet, cfg)
-                + len(canonical(report))
-                + len(canonical(raw)),
-                cfg,
-            ):
-                finish_error = "Correction token budget exhausted."
-                break
-            with Session(engine, expire_on_commit=False) as s:
-                audit = ReviewCorrection(round_id=round_id)
-                s.add(audit)
-                s.commit()
-                s.refresh(audit)
-                audit_id = audit.id
-                panel = s.get(ReviewPanel, panel_id)
-                panel.status = "redrafting"
-                s.add(panel)
-                s.commit()
-            try:
-                import queue
-
-                outcome = queue.Queue(maxsize=1)
-
-                def correct():
-                    try:
-                        outcome.put(
-                            (True, redrafter(raw, packet, report, writer_request))
-                        )
-                    except Exception:
-                        outcome.put((False, None))
-
-                threading.Thread(
-                    target=correct, daemon=True, name="review-prose-correction"
-                ).start()
-                ok, value = outcome.get(
-                    timeout=min(
-                        cfg.job_timeout_seconds,
-                        max(1, cfg.max_duration_seconds - elapsed(panel)),
-                    )
-                )
-                if not ok:
-                    raise ValueError("Prose correction failed")
-                candidate, correction = value
-                if lease_lost.is_set():
-                    return
-            except Exception:
-                with Session(engine, expire_on_commit=False) as s:
-                    audit = s.get(ReviewCorrection, audit_id)
-                    audit.status = "failed"
-                    audit.error = (
-                        "Prose correction failed or attempted a protected change."
-                    )
-                    audit.completed_at = now()
-                    s.add(audit)
-                    s.commit()
-                finish_error = (
-                    "Prose correction failed; reviewed candidates were retained."
-                )
-                break
-            with Session(engine, expire_on_commit=False) as s:
-                audit = s.get(ReviewCorrection, audit_id)
-                audit.status = "completed"
-                audit.candidate_json = canonical(candidate)
-                audit.correction_json = correction.model_dump_json()
-                audit.completed_at = now()
-                s.add(audit)
-                panel = s.get(ReviewPanel, panel_id)
-                if not unchanged(s, panel) or stopped(panel, cfg):
-                    s.commit()
-                    break
-                if candidate == raw:
-                    s.commit()
-                    finish_error = "No safe prose corrections remain; owner evidence or protected changes are required."
-                    break
-                packet = build_packet(
-                    s, s.get(Proposal, panel.proposal_id), candidate, str(audit.id)
-                )
-                if len(canonical(packet).encode()) > cfg.max_packet_bytes:
-                    s.commit()
-                    finish_error = "Corrected packet exceeds reviewer capacity."
-                    break
-                create_round(s, panel, candidate, packet, number + 1, cfg)
-                panel.status = "running"
-                s.add(panel)
-                s.commit()
         if not lease_lost.is_set():
-            finish(engine, panel_id, locals().get("finish_error"))
+            finish(engine, panel_id, finish_error)
     except Exception:
         if not lease_lost.is_set():
             finish(
                 engine,
                 panel_id,
-                "Panel execution stopped unexpectedly; partial results retained without approval.",
+                "Panel execution stopped unexpectedly; partial results retained. The draft was not revised.",
             )
         raise
     finally:
@@ -645,7 +696,7 @@ def run_worker(
     stop_event,
     *,
     transport_factory=HermesTransport,
-    redrafter=redraft_prose,
+    reviser=call_writer,
     poll_seconds=2,
 ):
     from app.services.adversarial.dispatch import dispatch_pending
@@ -665,7 +716,7 @@ def run_worker(
             for panel_id in ids:
                 if stop_event.is_set():
                     return
-                process_panel(engine, panel_id, transport_factory, redrafter)
+                process_panel(engine, panel_id, transport_factory, reviser)
         except Exception:
             # DB outage or incomplete startup migration: queued work remains durable.
             logging.getLogger(__name__).exception(

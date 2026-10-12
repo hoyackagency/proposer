@@ -1,6 +1,7 @@
-"""Deterministic consolidation, scoring and approval. Never majority voting."""
+"""Deterministic consolidation and scoring. Never majority voting.
 
-import json
+The verdict and score describe the one review round; they are informational and never gate the
+draft or its export. The writer's master revision acts on the consolidated findings."""
 
 from app.services.adversarial.packet import digest
 
@@ -85,7 +86,7 @@ def consolidate(reviews, expected_jobs, packet):
                     explanation=gap,
                     client_impact="A material claim cannot be verified.",
                     required_fix="Supply authoritative evidence or qualify/remove the unsupported claim.",
-                    verification_step="Re-review the full corrected package against supplied evidence.",
+                    verification_step="Confirm the evidence or the qualified wording before sending the proposal.",
                 ),
                 job_id,
             )
@@ -103,7 +104,7 @@ def consolidate(reviews, expected_jobs, packet):
                 explanation=text,
                 client_impact="Required evidence or delivery checks are incomplete.",
                 required_fix="Correct the source or protected pricing through its existing owner workflow.",
-                verification_step="Recompute guards and run a fresh panel.",
+                verification_step="Recompute the guards after the owner supplies the evidence or correction.",
             ),
             "application",
         )
@@ -146,19 +147,5 @@ def consolidate(reviews, expected_jobs, packet):
         "findings": items,
         "material_count": sum(f["severity"] != "low" for f in items),
         "summary": f"{len(reviews)}/{expected_jobs} valid reviews; {sum(f['severity'] != 'low' for f in items)} material concerns, {sum(f['severity'] == 'low' for f in items)} suggestions.",
-        "score_explanation": "Starts at 100 across five dimensions. Each unique concern deducts 25/12/6/1 for critical/high/medium/low within its dimension. Incomplete coverage is capped at 40 and cannot be selected. Scores rank reviewed drafts; only a unanimous valid PASS with clear guards approves delivery.",
+        "score_explanation": "Starts at 100 across five dimensions. Each unique concern deducts 25/12/6/1 for critical/high/medium/low within its dimension. Incomplete coverage is capped at 40. The verdict and score describe this one review and are informational; the writer's master revision then applies the findings that fit the offer.",
     }
-
-
-def best_round(rounds):
-    eligible = [r for r in rounds if json.loads(r.report_json).get("coverage_complete")]
-    return max(
-        eligible,
-        key=lambda r: (
-            r.verdict == "PASS",
-            r.score or 0,
-            -json.loads(r.report_json)["material_count"],
-            -r.number,
-        ),
-        default=None,
-    )

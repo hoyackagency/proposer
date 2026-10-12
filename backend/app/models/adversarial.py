@@ -20,7 +20,11 @@ class ReviewPanel(SQLModel, table=True):
     request_json: str
     baseline_hash: str
     selected_round_id: UUID | None = None
+    # The writer's master-revision run, when one was saved (kept under this name for the UI).
     selected_run_id: UUID | None = None
+    # not_needed | applied | no_applicable_changes | failed | skipped; None while pending or
+    # when no revision was attempted (stopped, changed, no valid reviews).
+    revision_status: str | None = None
     reserved_tokens: int = 0
     tokens_used: int | None = None
     cost: float | None = None
@@ -96,13 +100,9 @@ class ReviewLease(SQLModel, table=True):
     expires_at: float
 
 
-class ReviewExport(SQLModel, table=True):
-    document_id: UUID = Field(foreign_key="generateddocument.id", primary_key=True)
-    panel_id: UUID = Field(foreign_key="reviewpanel.id")
-    content_hash: str
-
-
 class ReviewCorrection(SQLModel, table=True):
+    """The single writer master revision for a panel's review round (audit + candidate)."""
+
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     round_id: UUID = Field(foreign_key="reviewround.id", unique=True, index=True)
     status: str = "running"

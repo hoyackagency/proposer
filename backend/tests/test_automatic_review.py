@@ -1,21 +1,26 @@
-"""Draft-save outbox and asynchronous best-fit handoff, without manual review starts."""
+"""Draft-save outbox (fresh generations only) and the asynchronous one-time review:
+one round, one writer master revision, then the finalized draft."""
 
 # ruff: noqa: F811 — pytest injects imported fixtures into test arguments
 
 import json
 import threading
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 import pytest
 from sqlmodel import Session, select
 from app.models import AgentRun, AgentConfig
-from app.models.adversarial import ReviewDispatch, ReviewPanel
+from app.models.adversarial import ReviewDispatch, ReviewPanel, ReviewRound, now
 from app.models.review_outbox import intermediate_draft
+from app.services import proposal_writer_service as pws
 from app.services.adversarial.dispatch import dispatch_pending, automatic_result
+from app.services.adversarial.packet import canonical
 from app.services.adversarial.service import delivery_guard, start
-from app.services.adversarial.worker import run_worker
+from app.services.adversarial.worker import process_panel, run_worker
 from app.schemas.adversarial import StartReview
-from test_adversarial import env, FakeTransport, reset  # noqa: F401
+from test_adversarial import env, FakeTransport, reset, writer, WRITER_CALLS  # noqa: F401
+
+IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready shortly."
 
 
 def test_draft_and_outbox_commit_and_rollback_together(env):
@@ -69,7 +74,7 @@ def test_only_completed_final_drafts_queue(env):
         s.commit()
         signal = automatic_result(s, pid, run.id)
         assert signal["status"] == "draft_running" and not signal["terminal"]
-        from app.models.adversarial import now
+        assert signal["finalized_run_id"] is None
 
         run.output_json = raw
         run.status = "completed"
@@ -77,6 +82,94 @@ def test_only_completed_final_drafts_queue(env):
         s.add(run)
         s.commit()
         assert s.get(ReviewDispatch, run.id).status == "queued"
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        {"edited_from_run_id": "x"},
+        {"regenerated_from_run_id": "x", "section_key": "pricing"},
+        {"source": "import", "filename": "acme.docx"},
+        {"adversarial_panel_id": "x", "master_revision_of": "y"},
+        {"master_revision_of": "y"},
+    ],
+)
+def test_derived_drafts_never_queue_a_review(env, marker):
+    engine, pid = env
+    with Session(engine) as s:
+        raw = s.exec(select(AgentRun)).first().output_json
+        run = AgentRun(
+            proposal_id=pid,
+            agent_name="proposal_writer",
+            output_json=raw,
+            input_json=json.dumps(marker),
+            status="edited",
+        )
+        s.add(run)
+        s.commit()
+        assert s.get(ReviewDispatch, run.id) is None
+        # The latest draft has no review in progress, so export is never held.
+        assert delivery_guard(s, pid) is None
+        assert automatic_result(s, pid)["status"] == "not_requested"
+
+
+def test_owner_edits_and_regenerations_never_queue_a_review(env, monkeypatch):
+    engine, pid = env
+    with Session(engine) as s:
+        edited = pws.update_latest_proposal_draft(
+            s, pid, pws.ProposalDraftUpdate(executive_summary="Owner edit.")
+        )
+        assert not s.get(ReviewDispatch, edited.id)
+        # Section regeneration: the intermediate full write is suppressed and the merged
+        # draft carries regenerated_from_run_id.
+        fresh = pws.ProposalDraft.model_validate_json(edited.output_json)
+
+        def fake_writer(session, proposal_id, request):
+            run = AgentRun(
+                proposal_id=proposal_id,
+                agent_name="proposal_writer",
+                output_json=fresh.model_copy(
+                    update={"issues_you_face": "Regenerated issues."}
+                ).model_dump_json(),
+                input_json=json.dumps({"llm_provider": "openai"}),
+            )
+            session.add(run)
+            session.commit()
+            session.refresh(run)
+            return run
+
+        monkeypatch.setattr(pws, "run_proposal_writer", fake_writer)
+        regenerated = pws.regenerate_proposal_section(
+            s, pid, pws.ProposalSectionRegenerateRequest(section_key="issues_you_face")
+        )
+        assert json.loads(regenerated.input_json)["regenerated_from_run_id"]
+        assert not s.get(ReviewDispatch, regenerated.id)
+        queued = s.exec(
+            select(ReviewDispatch).where(ReviewDispatch.status == "queued")
+        ).all()
+        assert len(queued) == 1  # Only the original fresh generation.
+
+
+def test_gov_edit_drops_review_markers_and_never_queues(env):
+    from test_adversarial import _gov_draft, set_draft
+    from app.schemas.gov import GovDraftUpdate
+
+    engine, pid = env
+    raw = _gov_draft(env, unresolved=False)
+    set_draft(
+        env,
+        raw,
+        {"template_key": "gov", "adversarial_panel_id": "p", "master_revision_of": "b"},
+    )
+    with Session(engine) as s:
+        latest = pws._latest_writer_run(s, pid)
+        edited = pws.update_latest_proposal_draft(
+            s, pid, GovDraftUpdate(template_key="gov", review_items=[])
+        )
+        meta = json.loads(edited.input_json)
+        assert meta["edited_from_run_id"] == str(latest.id)
+        assert "adversarial_panel_id" not in meta and "master_revision_of" not in meta
+        assert not s.get(ReviewDispatch, edited.id)
 
 
 def test_disabled_queue_recovers_when_enabled_and_supersedes_old_draft(env):
@@ -94,7 +187,9 @@ def test_disabled_queue_recovers_when_enabled_and_supersedes_old_draft(env):
         s.add(new)
         s.commit()
         old_id, new_id = old.id, new.id
-        assert automatic_result(s, pid)["status"] == "disabled"
+        signal = automatic_result(s, pid)
+        assert signal["status"] == "disabled" and signal["terminal"]
+        assert delivery_guard(s, pid) is None  # Disabled review never holds export.
     dispatch_pending(engine)
     with Session(engine) as s:
         assert not s.exec(select(ReviewPanel)).all()
@@ -103,7 +198,7 @@ def test_disabled_queue_recovers_when_enabled_and_supersedes_old_draft(env):
         config.settings_json = json.dumps(cfg)
         s.add(config)
         s.commit()
-        with pytest.raises(ValueError, match="pending"):
+        with pytest.raises(ValueError, match="in progress"):
             delivery_guard(s, pid)
     dispatch_pending(engine)
     dispatch_pending(engine)
@@ -111,6 +206,11 @@ def test_disabled_queue_recovers_when_enabled_and_supersedes_old_draft(env):
         assert s.get(ReviewDispatch, old_id).status == "superseded"
         assert s.get(ReviewDispatch, new_id).panel_id
         assert len(s.exec(select(ReviewPanel)).all()) == 1
+        panel = s.exec(select(ReviewPanel)).one()
+        assert json.loads(panel.request_json) == {
+            "shots_per_role_model": 1,
+            "master_revision": True,
+        }
 
 
 def test_manual_and_automatic_start_share_dispatch(env):
@@ -124,35 +224,178 @@ def test_manual_and_automatic_start_share_dispatch(env):
         assert len(s.exec(select(ReviewPanel)).all()) == 1
 
 
-def test_background_worker_saves_best_fit_without_recursive_review(env):
+def test_export_is_held_only_while_the_review_is_in_progress(env):
     engine, pid = env
+    with Session(engine) as s:
+        with pytest.raises(ValueError) as exc:
+            delivery_guard(s, pid)  # Dispatch queued, automatic review enabled.
+        assert str(exc.value) == IN_PROGRESS
+    dispatch_pending(engine)
+    with Session(engine) as s:
+        panel = s.exec(select(ReviewPanel)).one()
+        for status in ("queued", "running", "revising"):
+            panel.status = status
+            s.add(panel)
+            s.commit()
+            with pytest.raises(ValueError, match="in progress"):
+                delivery_guard(s, pid)
+        for status in ("completed", "failed", "cancelled", "needs_review"):
+            panel.status = status
+            s.add(panel)
+            s.commit()
+            assert delivery_guard(s, pid) is None
+        # A blocked dispatch (e.g. capacity) never holds export either.
+        run = AgentRun(
+            proposal_id=pid,
+            agent_name="proposal_writer",
+            output_json=s.exec(select(AgentRun)).first().output_json,
+        )
+        s.add(run)
+        s.commit()
+        dispatch = s.get(ReviewDispatch, run.id)
+        dispatch.status = "blocked"
+        s.add(dispatch)
+        s.commit()
+        assert delivery_guard(s, pid) is None
+
+
+def _wait_terminal(engine, pid, seconds=15):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        with Session(engine) as s:
+            data = automatic_result(s, pid)
+        if data["panel_id"] and data["terminal"]:
+            return data
+        time.sleep(0.02)
+    raise AssertionError(data)
+
+
+def _worker(engine, **kwargs):
     stop = threading.Event()
     thread = threading.Thread(
         target=run_worker,
         args=(engine, stop),
-        kwargs=dict(transport_factory=FakeTransport, poll_seconds=0.01),
+        kwargs=dict(transport_factory=FakeTransport, poll_seconds=0.01, **kwargs),
         daemon=True,
     )
     thread.start()
+    return stop, thread
+
+
+def test_background_worker_clean_draft_is_final_without_a_duplicate_run(env):
+    engine, pid = env
+    stop, thread = _worker(engine)
     try:
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            with Session(engine) as s:
-                data = automatic_result(s, pid)
-            if data["selected_run_id"]:
-                break
-            time.sleep(0.02)
+        data = _wait_terminal(engine, pid)
         assert data["status"] == "completed", data
-        assert data["score"] == 100 and data["selected_is_current"]
-        assert data["report_path"] and data["terminal"]
-        # Repeated dispatch after selection cannot enqueue the winning draft.
+        assert data["verdict"] == "PASS" and data["score"] == 100
+        assert data["revision_status"] == "not_needed"
+        assert data["coverage_complete"] and data["valid_reviews"] == 16
+        assert data["expected_reviews"] == 16
+        assert data["revision_run_id"] is None and data["selected_run_id"] is None
+        assert data["finalized_run_id"] == data["writer_run_id"]
+        assert data["finalized_is_current"] and data["report_path"]
+        assert data["decisions"] == {
+            "applied": 0,
+            "declined_outside_offer": 0,
+            "owner_needed": 0,
+            "not_sent": 0,
+        }
+        assert data["owner_needed"] == [] and not WRITER_CALLS
         dispatch_pending(engine)
         with Session(engine) as s:
             assert len(s.exec(select(ReviewPanel)).all()) == 1
             assert len(s.exec(select(ReviewDispatch)).all()) == 1
-            assert len(s.exec(select(AgentRun)).all()) == 2
+            assert len(s.exec(select(AgentRun)).all()) == 1
             with pytest.raises(LookupError):
                 automatic_result(s, pid, uuid4())
+    finally:
+        stop.set()
+        thread.join(5)
+
+
+def test_background_worker_applies_one_master_revision_and_never_re_reviews(env):
+    engine, pid = env
+    FakeTransport.behavior = "multi"
+
+    def decide(prepared):
+        from app.schemas.adversarial import FindingDecision
+
+        decisions = []
+        for f in prepared.findings:
+            if f["category"] == "clarity":
+                decisions.append(
+                    FindingDecision(
+                        stable_key=f["stable_key"],
+                        decision="decline_outside_offer",
+                        rationale="Approval routing redesign is not in the pilot.",
+                        offer_basis="Campaign exclusion: no ERP workflow redesign.",
+                    )
+                )
+            elif f["category"] == "unsupported_claim":
+                decisions.append(
+                    FindingDecision(
+                        stable_key=f["stable_key"], decision="apply", rationale="Qualified."
+                    )
+                )
+            # Everything else is left undecided -> owner_needed.
+        return decisions
+
+    reviser = writer(
+        [("executive_summary", "Proposed approach with buyer acceptance.")], decide=decide
+    )
+    stop, thread = _worker(engine, reviser=reviser)
+    try:
+        data = _wait_terminal(engine, pid)
+        assert data["status"] == "completed" and data["revision_status"] == "applied"
+        assert data["verdict"] == "BLOCKED"  # Round-1 verdict, informational only.
+        assert data["revision_run_id"] and data["selected_run_id"] == data["revision_run_id"]
+        assert data["finalized_run_id"] == data["revision_run_id"]
+        assert data["finalized_is_current"]
+        assert data["decisions"] == {
+            "applied": 1,
+            "declined_outside_offer": 1,
+            "owner_needed": 2,
+            "not_sent": 0,
+        }
+        assert len(data["owner_needed"]) == 2
+        assert set(data["owner_needed"][0]) == {"stable_key", "severity", "summary", "rationale"}
+        assert {o["rationale"] for o in data["owner_needed"]} == {"No decision from writer."}
+        # The revision run resolves to the same panel.
+        with Session(engine) as s:
+            same = automatic_result(s, pid, UUID(data["revision_run_id"]))
+            assert same["panel_id"] == data["panel_id"] and same["terminal"]
+            assert same["finalized_run_id"] == data["revision_run_id"]
+            base = automatic_result(s, pid, UUID(data["writer_run_id"]))
+            assert base["finalized_is_current"] and base["revision_status"] == "applied"
+        # Several more worker polls: no second round, no second panel, no new reviewer calls.
+        time.sleep(0.3)
+        dispatch_pending(engine)
+        with Session(engine) as s:
+            assert len(s.exec(select(ReviewPanel)).all()) == 1
+            assert len(s.exec(select(ReviewRound)).all()) == 1
+            assert len(s.exec(select(ReviewDispatch)).all()) == 1
+            runs = s.exec(
+                select(AgentRun).order_by(AgentRun.created_at)
+            ).all()
+            assert len(runs) == 2
+            assert pws._latest_writer_run(s, pid).id == runs[1].id
+            assert delivery_guard(s, pid) is None
+        assert len(FakeTransport.calls) == 16 and len(reviser.calls) == 1
+        # An owner edit after finalization never starts another review.
+        with Session(engine) as s:
+            edited = pws.update_latest_proposal_draft(
+                s, pid, pws.ProposalDraftUpdate(issues_you_face="Owner edit after review.")
+            )
+            assert not s.get(ReviewDispatch, edited.id)
+        time.sleep(0.3)
+        with Session(engine) as s:
+            assert len(s.exec(select(ReviewPanel)).all()) == 1
+            signal = automatic_result(s, pid)
+            assert signal["status"] == "not_requested" and signal["terminal"]
+            assert signal["finalized_run_id"] == str(edited.id)
+            assert delivery_guard(s, pid) is None
+        assert len(FakeTransport.calls) == 16
     finally:
         stop.set()
         thread.join(5)
@@ -180,7 +423,9 @@ def test_capacity_failure_is_visible_and_recoverable_by_manual_start(env):
     dispatch_pending(engine)
     with Session(engine) as s:
         data = automatic_result(s, pid)
-        assert data["status"] == "blocked" and data["error"]
+        assert data["status"] == "blocked" and data["error"] and data["terminal"]
+        assert data["finalized_run_id"] == data["writer_run_id"]
+        assert delivery_guard(s, pid) is None  # Blocked review never holds export.
         config = s.exec(select(AgentConfig)).first()
         cfg["max_packet_bytes"] = 100000
         config.settings_json = json.dumps(cfg)
@@ -188,3 +433,44 @@ def test_capacity_failure_is_visible_and_recoverable_by_manual_start(env):
         s.commit()
         start(s, pid, StartReview())
         assert automatic_result(s, pid)["status"] == "queued"
+
+
+def test_owner_needed_list_is_capped_at_twenty(env, monkeypatch):
+    from app.services.adversarial import service
+    from app.services.adversarial.revision import empty_counts
+
+    engine, pid = env
+    with Session(engine) as s:
+        panel = start(s, pid, StartReview())
+        panel_id = panel.id
+    decisions = [
+        dict(
+            stable_key=f"k{i}",
+            severity="medium",
+            summary="s",
+            rationale="r",
+            decision="owner_needed",
+        )
+        for i in range(25)
+    ]
+    monkeypatch.setattr(
+        service,
+        "revision_detail",
+        lambda session, panel: dict(
+            status="no_applicable_changes",
+            run_id=None,
+            counts=dict(empty_counts(), owner_needed=25),
+            decisions=decisions,
+        ),
+    )
+    with Session(engine) as s:
+        data = automatic_result(s, pid)
+    assert data["panel_id"] == str(panel_id)
+    assert len(data["owner_needed"]) == 20 and data["decisions"]["owner_needed"] == 25
+    assert canonical(data["owner_needed"][0]) == canonical(
+        dict(stable_key="k0", severity="medium", summary="s", rationale="r")
+    )
+
+
+def test_process_panel_is_importable_for_scripts():
+    assert callable(process_panel)

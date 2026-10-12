@@ -250,6 +250,19 @@ def run_thunderstaff_writer(
             "defaults": defaults,
             "status": status,
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            # The writer request, so a later master revision or regeneration reuses this
+            # writer's provider, model and the owner's constraints.
+            "target_budget": request.target_budget,
+            "adversarial_constraints": request.adversarial_constraints,
+            "allow_research_plan": request.allow_research_plan,
+            "llm_provider": request.llm_provider,
+            "llm_model": request.llm_model,
+            "reasoning_effort": request.reasoning_effort,
+            "thinking_mode": request.thinking_mode,
+            "thinking_budget_tokens": request.thinking_budget_tokens,
+            "research_mode": request.research_mode,
+            "pricing_method": request.pricing_method,
+            "billing_rate_override": request.billing_rate_override,
         }
     )
     run.model_used = model_used
