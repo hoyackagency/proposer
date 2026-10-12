@@ -39,6 +39,7 @@ def test_appendix_b_size_is_166_4_sfp() -> None:
     assert len(fl.elementary_processes) == 24 and len(fl.logical_files) == 8
     assert sfp(fl, REG) == Decimal("166.4")
     assert validate_function_list(fl, requirements, REG) == []
+    assert validate_function_list(fl, requirements, REG, snapshot=QUOTE) == []
 
 
 def test_schema_rejects_unknown_enums_missing_quote_and_missing_rid() -> None:
@@ -56,6 +57,31 @@ def test_schema_rejects_unknown_enums_missing_quote_and_missing_rid() -> None:
         ElementaryProcess(ep_id="E", name="n", subtype="EO", flag_quotes={"is_hidden": QUOTE}, r_ids=["R-001"], quote=QUOTE, provenance="client_stated")
 
 
+@pytest.mark.parametrize("blank", [" ", "\n\t ", "\u00a0\u2003"])
+def test_whitespace_only_quotes_are_rejected(blank: str) -> None:
+    """6.2, 6.3.1: a blank quote would match every snapshot, so the schema refuses it."""
+    with pytest.raises(ValidationError, match="quote"):
+        LogicalFile(lf_id="L", name="n", kind="ILF", r_ids=["R-001"], quote=blank, provenance="client_stated")
+    with pytest.raises(ValidationError, match="quote"):
+        ElementaryProcess(ep_id="E", name="n", subtype="EQ", r_ids=["R-001"], quote=blank, provenance="client_stated")
+    with pytest.raises(ValidationError, match="flag_quotes"):
+        ElementaryProcess(ep_id="E", name="n", subtype="EO", derives_data=True, flag_quotes={"derives_data": blank},
+                          r_ids=["R-001"], quote=QUOTE, provenance="client_stated")
+    with pytest.raises(ValidationError, match="flag_quotes"):
+        ElementaryProcess(ep_id="E", name="n", subtype="EQ", flag_quotes={"alters_behaviour": blank},
+                          r_ids=["R-001"], quote=QUOTE, provenance="client_stated")
+
+
+def test_blank_quote_that_bypassed_the_schema_is_not_found_in_the_snapshot() -> None:
+    """An empty normalised quote is a substring of every snapshot; the check treats it as not found."""
+    lf = _lf("L1").model_copy(update={"quote": " \n "})
+    ep = _ep("W", "EI", maintains=["L1"]).model_copy(update={"quote": "\t"})
+    flagged = _ep("C", "EI", maintains=["L1"]).model_copy(update={"flag_quotes": {"alters_behaviour": "  "}})
+    issues = validate_function_list(FunctionList(logical_files=[lf], elementary_processes=[ep, flagged]), REQS, REG,
+                                    snapshot="The client said so.")
+    assert sorted(i.item_id for i in issues if i.rule == "quote_not_in_snapshot") == ["C", "L1", "W"]
+
+
 def _rules(fl: FunctionList, reqs=REQS, snapshot=None) -> set[str]:
     return {i.rule for i in validate_function_list(fl, reqs, REG, snapshot) if i.blocking}
 
@@ -70,6 +96,21 @@ def test_eq_shape_rules() -> None:
     writer = _ep("W", "EI", maintains=["L1"])
     for bad in (_ep("Q", "EQ"), _ep("Q", "EQ", reads=["L1"], maintains=["L1"]), _ep("Q", "EQ", reads=["L1"], derives_data=True), _ep("Q", "EQ", reads=["L1"], alters_behaviour=True)):
         assert "eq_shape" in _rules(FunctionList(logical_files=base, elementary_processes=[writer, bad]))
+
+
+def test_retrieval_only_eo_is_rejected() -> None:
+    """6.3.2: an output that derives no data, alters no behaviour and maintains no ILF is an EQ, not an EO."""
+    writer = _ep("W", "EI", maintains=["L1"])
+    retrieval = _ep("O", "EO", reads=["L1"])
+    issues = validate_function_list(FunctionList(logical_files=[_lf("L1")], elementary_processes=[writer, retrieval]), REQS, REG)
+    assert [(i.rule, i.item_id, i.blocking) for i in issues] == [("eo_shape", "O", True)]
+
+
+def test_eo_with_derives_data_passes() -> None:
+    writer = _ep("W", "EI", maintains=["L1"])
+    for eo in (_ep("O", "EO", reads=["L1"], derives_data=True), _ep("O", "EO", reads=["L1"], alters_behaviour=True),
+               _ep("O", "EO", reads=["L1"], maintains=["L1"])):
+        assert validate_function_list(FunctionList(logical_files=[_lf("L1")], elementary_processes=[writer, eo]), REQS, REG) == []
 
 
 def test_ilf_must_be_maintained_and_eif_only_read() -> None:

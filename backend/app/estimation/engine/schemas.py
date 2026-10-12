@@ -6,9 +6,9 @@ R-ids (``r_ids[0]`` is the primary) and a verbatim quote.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 ChangeType = Literal["add", "change", "delete", "convert"]
 ItemProvenance = Literal["client_stated", "derived"]
@@ -27,6 +27,17 @@ EpFlag = Literal["is_control_input", "derives_data", "alters_behaviour"]
 EP_FLAGS: tuple[str, ...] = ("is_control_input", "derives_data", "alters_behaviour")
 
 
+def _not_blank(value: str) -> str:
+    """A blank quote normalises to "", a substring of every snapshot, so it would defeat the
+    verbatim-quote check (6.2, 6.3.1). ``str.strip`` uses the same whitespace as the check."""
+    if not value.strip():
+        raise ValueError("a quote must not be blank")
+    return value
+
+
+Quote = Annotated[str, AfterValidator(_not_blank)]
+
+
 class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -38,7 +49,7 @@ class LogicalFile(_Frozen):
     change_type: ChangeType | None = None
     source_entities: list[str] = Field(default_factory=list)
     r_ids: list[str] = Field(min_length=1)
-    quote: str = Field(min_length=1)
+    quote: Quote
     provenance: ItemProvenance
 
     @property
@@ -57,13 +68,13 @@ class ElementaryProcess(_Frozen):
     is_control_input: bool = False
     derives_data: bool = False
     alters_behaviour: bool = False
-    flag_quotes: dict[EpFlag, str] = Field(default_factory=dict)  # verbatim quote behind each true flag
+    flag_quotes: dict[EpFlag, Quote] = Field(default_factory=dict)  # verbatim quote behind each true flag
     reads: list[str] = Field(default_factory=list)
     maintains: list[str] = Field(default_factory=list)
     change_type: ChangeType | None = None
     evidence: list[str] = Field(default_factory=list)
     r_ids: list[str] = Field(min_length=1)
-    quote: str = Field(min_length=1)
+    quote: Quote
     provenance: ItemProvenance
 
     @model_validator(mode="after")

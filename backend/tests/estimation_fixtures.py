@@ -2,6 +2,7 @@
 
 24 EPs and 8 LFs over five requirements; subtype mix ILF 7, EIF 1, EI 14, EO 4, EQ 6.
 R-002 has two EPs rated CPLX High; every R-005 item is CPLX High.
+Every EO derives data, with its quote (6.3.2: a retrieval-only output is an EQ, not an EO).
 """
 
 from app.estimation.engine.schemas import (
@@ -57,6 +58,8 @@ def appendix_b(ai_class: str = "feature_code") -> tuple[list[Requirement], Funct
                     subtype=subtype,
                     reads=[own[(j - 1) % len(own)]] if subtype != "EI" else [],
                     maintains=([own[(j - 1) % n_ilf]] if n_ilf else [orders_ilf]) if subtype == "EI" else [],
+                    derives_data=subtype == "EO",
+                    flag_quotes={"derives_data": QUOTE} if subtype == "EO" else {},
                     r_ids=[r_id],
                     quote=QUOTE,
                     provenance="client_stated",

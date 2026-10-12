@@ -59,6 +59,12 @@ def _normalise_ws(text: str) -> str:
     return " ".join(text.split())
 
 
+def _quote_found(quote: str, normalised_snapshot: str) -> bool:
+    """An empty normalised quote is a substring of every snapshot, so it counts as not found."""
+    normalised = _normalise_ws(quote)
+    return bool(normalised) and normalised in normalised_snapshot
+
+
 def validate_function_list(
     function_list: FunctionList,
     requirements: list[Requirement],
@@ -76,13 +82,14 @@ def validate_function_list(
     for lf in function_list.logical_files:
         files[lf.lf_id] = lf
     req_by_id = {r.r_id: r for r in requirements}
+    normalised_snapshot = _normalise_ws(snapshot) if snapshot is not None else ""
     for item in function_list.items():
         primary = req_by_id.get(item.primary_r_id)
         if primary is None or primary.withdrawn:
             issues.append(ValidationIssue("primary_rid", item.item_id, f"primary R-id {item.primary_r_id} is missing or withdrawn"))
         if snapshot is not None:
             quotes = [item.quote, *(item.flag_quotes.values() if isinstance(item, ElementaryProcess) else ())]
-            if any(_normalise_ws(q) not in _normalise_ws(snapshot) for q in quotes):
+            if not all(_quote_found(q, normalised_snapshot) for q in quotes):
                 issues.append(ValidationIssue("quote_not_in_snapshot", item.item_id, "a quote is not a substring of the source snapshot"))
     maintained: set[str] = set()
     read: set[str] = set()
@@ -97,6 +104,8 @@ def validate_function_list(
             issues.append(ValidationIssue("ei_maintains_ilf", ep.ep_id, "an EI must maintain an ILF unless it is a control input"))
         if ep.subtype == "EQ" and (not ep.reads or ep.maintains or ep.derives_data or ep.alters_behaviour):
             issues.append(ValidationIssue("eq_shape", ep.ep_id, "an EQ reads at least one LF, maintains none, derives no data and alters no behaviour"))
+        if ep.subtype == "EO" and not (ep.derives_data or ep.alters_behaviour or maintains_ilf):
+            issues.append(ValidationIssue("eo_shape", ep.ep_id, "an EO derives data, alters behaviour or maintains an ILF; a retrieval-only output is an EQ"))
     for lf in function_list.logical_files:
         if lf.kind == "ILF" and lf.lf_id not in maintained:
             issues.append(ValidationIssue("ilf_maintained", lf.lf_id, "an ILF must be maintained by at least one EP"))
