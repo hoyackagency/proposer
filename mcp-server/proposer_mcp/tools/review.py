@@ -37,6 +37,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
         finalized_is_current (false once a later edit replaced the finalized draft), decisions
         (counts of applied, declined_outside_offer, owner_needed, not_sent findings), owner_needed
         (findings that need an owner decision or evidence), panel_id (for get_review_report), error.
+        authored_count is the number of sentences the writer wrote itself in the finalized draft
+        (not word for word from the reviewed draft). The revision's edit guard is a backstop, not a
+        proof, so authored_count > 0 means the owner should read the new wording before sending:
+        get_review_report lists it under "New wording to check before sending". The proposal stays
+        a draft until the owner sends it.
         verdict and score describe the single review round and are informational only: they never
         block export or set the draft status. run_id may be the reviewed draft or its master revision.
         """
@@ -49,6 +54,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         panel_id comes from get_review_status. The report lists each reviewer's status, the findings
         with severity, evidence and required fix, the review round's verdict and score
         (informational), and the master revision: findings applied, findings declined as outside
-        Hoyack's offer (with the offer basis), findings that need the owner, and the edited sections.
+        Hoyack's offer (with the offer basis), findings that need the owner, the edited sections,
+        and "New wording to check before sending" (the sentences the writer wrote itself, for the
+        owner to read before the proposal is sent).
         """
         return client.get(f"/proposals/{proposal_id}/adversarial-reviews/{panel_id}/report")

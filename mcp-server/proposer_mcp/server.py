@@ -46,7 +46,10 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    - Then get_latest_draft returns the finalized draft. owner_needed in the status lists
      findings that need a human decision or evidence; get_review_report(proposal_id, panel_id)
      returns the Markdown report with every finding and the master revision decisions. The
-     review verdict and score are informational and never block anything.
+     review verdict and score are informational and never block anything. If authored_count in
+     the status is above 0, the writer wrote new sentences that are not word for word from the
+     reviewed draft: have the owner read the new wording before sending (the report lists it
+     under "New wording to check before sending").
    - Do not call update_draft, update_gov_draft or regenerate_section while the review is in
      progress: an edit becomes the latest draft and the review stops without its master
      revision. Once the draft is finalized, edits are fine and do not trigger another review.
