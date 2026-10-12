@@ -32,6 +32,9 @@ class ReviewPanel(SQLModel, table=True):
     error: str | None = None
     cancel_requested: bool = False
     created_at: datetime = Field(default_factory=now)
+    # When a worker first claimed the panel. max_duration_seconds counts from here, so time a
+    # panel spends queued behind other panels never consumes its budget.
+    started_at: datetime | None = None
     completed_at: datetime | None = None
 
 

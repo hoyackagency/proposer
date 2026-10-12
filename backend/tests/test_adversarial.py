@@ -544,6 +544,44 @@ def test_cancel_and_budget_never_pass(env):
     assert not FakeTransport.calls
 
 
+def _backdate(env, panel, field, seconds):
+    from datetime import timedelta
+    from app.models.adversarial import now as utc_now
+
+    with Session(env[0]) as s:
+        p = s.get(ReviewPanel, panel)
+        setattr(p, field, utc_now() - timedelta(seconds=seconds))
+        s.add(p)
+        s.commit()
+
+
+def test_queue_wait_does_not_consume_the_panel_time_budget(env):
+    """C04: max_duration_seconds counts from when the worker starts the panel, not creation."""
+    panel = launch(env)
+    _backdate(env, panel, "created_at", 3601)  # An hour behind other panels in the queue.
+    process_panel(env[0], panel, FakeTransport)
+    data = result(env, panel)
+    assert len(FakeTransport.calls) == 16 and data["status"] == "completed", data["error"]
+    assert data["started_at"] and not data["error"]
+
+
+def test_time_exhausted_with_no_reviews_says_so_and_allows_a_manual_restart(env):
+    panel = launch(env)
+    # A worker claimed this panel an hour ago and died; the budget is gone.
+    _backdate(env, panel, "started_at", 3601)
+    process_panel(env[0], panel, FakeTransport)
+    data = result(env, panel)
+    assert not FakeTransport.calls and data["status"] == "failed"
+    assert "before any review completed" in data["error"]
+    assert "results reflect" not in data["error"]
+    # The draft was never reviewed, so the owner may start its one-time review again.
+    panel2 = launch(env)
+    process_panel(env[0], panel2, FakeTransport)
+    assert result(env, panel2)["status"] == "completed" and len(FakeTransport.calls) == 16
+    with pytest.raises(ValueError, match="already had its one-time review"):
+        launch(env)
+
+
 def test_concurrent_user_edit_never_overwritten(env):
     class Editing(FakeTransport):
         def review(self, r, packet, *args):

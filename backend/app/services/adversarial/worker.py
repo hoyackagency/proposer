@@ -48,7 +48,10 @@ from app.services.proposal_writer_service import (
 
 
 def elapsed(panel):
-    return time.time() - panel.created_at.replace(tzinfo=timezone.utc).timestamp()
+    """Seconds since a worker first started the panel; 0 while it is still queued."""
+    if panel.started_at is None:
+        return 0.0
+    return time.time() - panel.started_at.replace(tzinfo=timezone.utc).timestamp()
 
 
 def stopped(panel, cfg):
@@ -314,6 +317,11 @@ CHANGED_DURING_REVIEW = (
 )
 CHANGED_DURING_REVISION = "Proposal or evidence changed during the master revision; the current draft was not replaced."
 NO_VALID_REVIEWS = "No valid reviews completed; the draft was not revised and stays final."
+TIME_EXHAUSTED = "Review time or token budget was exhausted; results reflect the reviews that completed."
+TIME_EXHAUSTED_NO_REVIEWS = (
+    "Review time or token budget was exhausted before any review completed; the draft was not "
+    "revised and stays final. A review can be started again for this draft."
+)
 
 
 def round_correction(session, round_id):
@@ -402,7 +410,11 @@ def finish(engine, panel_id, error=None):
             or panel.reserved_tokens > cfg.token_budget
         )
         if exhausted and not panel.error and not report.get("coverage_complete", False):
-            panel.error = "Review time or token budget was exhausted; results reflect the reviews that completed."
+            panel.error = (
+                TIME_EXHAUSTED
+                if report.get("valid_reviews")
+                else TIME_EXHAUSTED_NO_REVIEWS
+            )
         if panel.cancel_requested:
             panel.status = "cancelled"
         elif not report.get("valid_reviews"):
@@ -596,6 +608,8 @@ def process_panel(
         with Session(engine, expire_on_commit=False) as s:
             panel = s.get(ReviewPanel, panel_id)
             panel.status = "running"
+            if panel.started_at is None:
+                panel.started_at = now()  # The time budget starts here, not at creation.
             s.add(panel)
             s.commit()
         review = True

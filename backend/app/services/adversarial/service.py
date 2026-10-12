@@ -100,9 +100,16 @@ def start(session, proposal_id, request, expected_run_id=None):
             raise ValueError(
                 "The latest draft is the finalized master revision; drafts are reviewed once and never re-reviewed."
             )
-        if (dispatch and dispatch.panel_id) or session.exec(
-            select(ReviewPanel).where(ReviewPanel.base_run_id == latest.id)
-        ).first():
+        linked = list(
+            session.exec(
+                select(ReviewPanel).where(ReviewPanel.base_run_id == latest.id)
+            ).all()
+        )
+        if dispatch and dispatch.panel_id and all(p.id != dispatch.panel_id for p in linked):
+            linked.append(session.get(ReviewPanel, dispatch.panel_id))
+        # A draft whose earlier panel finished without a single valid review was never reviewed
+        # (time budget, gateway or preflight failure), so its one-time review may start again.
+        if any(p and not unreviewed(session, p) for p in linked):
             raise ValueError("This draft already had its one-time review")
         cfg.max_rounds = 1  # Legacy field; the worker always runs exactly one round.
         cfg.shots_per_role_model = request.shots_per_role_model
@@ -139,6 +146,17 @@ def start(session, proposal_id, request, expected_run_id=None):
         return panel
     finally:
         store.release(session.get_bind(), key, owner)
+
+
+def unreviewed(session, panel):
+    """True for a settled panel in which no reviewer completed a valid review."""
+    if panel.status not in TERMINAL:
+        return False
+    return not session.exec(
+        select(ReviewJob)
+        .join(ReviewRound)
+        .where(ReviewRound.panel_id == panel.id, ReviewJob.status == "completed")
+    ).first()
 
 
 def create_round(session, panel, raw, packet, number, cfg):

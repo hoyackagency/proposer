@@ -80,6 +80,7 @@ def _ensure_review_columns() -> None:
     """
     new_columns = {
         "revision_status": "ALTER TABLE reviewpanel ADD COLUMN revision_status VARCHAR",
+        "started_at": "ALTER TABLE reviewpanel ADD COLUMN started_at TIMESTAMP",
     }
     with engine.begin() as connection:
         inspector = inspect(connection)
