@@ -1875,9 +1875,7 @@ def test_citation_line_ranges_accept_plural_without_weakening_evidence(location)
         validate_citations(review, packet)
 
 
-# The script still passes the removed StartReview max_rounds/auto_redraft options.
-@pytest.mark.xfail(reason="updated with the validation scripts", strict=False)
-def test_live_acceptance_script_reports_saved_panel(tmp_path, monkeypatch):
+def _live_script(tmp_path, monkeypatch, *extra):
     import importlib
     from pathlib import Path
     import sys
@@ -1893,6 +1891,7 @@ def test_live_acceptance_script_reports_saved_panel(tmp_path, monkeypatch):
             str(tmp_path / "live-report"),
             "--concurrency",
             "4",
+            *extra,
         ],
     )
     FakeTransport.behavior = "negative"
@@ -1901,7 +1900,53 @@ def test_live_acceptance_script_reports_saved_panel(tmp_path, monkeypatch):
         "process_panel",
         lambda engine, panel_id: process_panel(engine, panel_id, FakeTransport),
     )
+    return live
+
+
+def test_live_acceptance_script_is_one_review_only_round_by_default(tmp_path, monkeypatch):
+    live = _live_script(tmp_path, monkeypatch)
     live.main()
     summary = json.loads((tmp_path / "live-report/summary.json").read_text())
     assert summary["completed"] == 16 and summary["errors"] == []
-    assert summary["verdict"] == "BLOCKED" and summary["selected_run_id"] != "None"
+    assert summary["rounds"] == 1 and summary["status"] == "completed"
+    assert summary["verdict"] == "BLOCKED" and summary["revision_status"] == "skipped"
+    assert summary["writer_runs"] == 1 and summary["edits_applied"] == []
+    assert len(FakeTransport.calls) == 16 and WRITER_CALLS == []
+
+
+def test_live_acceptance_script_master_revision_uses_the_writer_call(tmp_path, monkeypatch):
+    import importlib
+    from app.services import gov_writer_service
+
+    live = _live_script(tmp_path, monkeypatch, "--master-revision")
+    scripted = importlib.import_module("validate_automatic_review_acme")
+    calls = []
+
+    def writer_call(prompt, schema, request):
+        calls.append(request)
+        return scripted.scripted_master_revision(prompt, schema, request)
+
+    monkeypatch.setattr(live, "writer_unavailable", lambda request: None)
+    monkeypatch.setattr(gov_writer_service, "_call_json", writer_call)
+    live.main()
+    summary = json.loads((tmp_path / "live-report/summary.json").read_text())
+    assert summary["rounds"] == 1 and len(FakeTransport.calls) == 16 and len(calls) == 1
+    assert summary["revision_status"] == "applied" and summary["writer_runs"] == 2
+    assert summary["edits_applied"] == ["executive_summary", "scope_limitations"]
+    assert summary["decisions"] == {
+        "applied": 1,
+        "declined_outside_offer": 0,
+        "owner_needed": 0,
+        "not_sent": 0,
+    }
+    panel = json.loads((tmp_path / "live-report/panel.json").read_text())
+    assert panel["selected_run_id"] == summary["finalized_run_id"]
+
+
+def test_live_acceptance_script_master_revision_needs_a_writer_config(tmp_path, monkeypatch):
+    live = _live_script(tmp_path, monkeypatch, "--master-revision")
+    monkeypatch.setattr(live, "writer_unavailable", lambda request: "no writer key")
+    with pytest.raises(SystemExit) as stopped:
+        live.main()
+    assert stopped.value.code == 2
+    assert FakeTransport.calls == [] and not (tmp_path / "live-report/summary.json").exists()
