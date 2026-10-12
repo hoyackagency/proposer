@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from itertools import combinations
 
+from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.schemas import ElementaryProcess, FunctionList, Item, LogicalFile
 from app.estimation.engine.sizing import name_similarity, normalise_name, sfp
 from app.estimation.registry import Registry
@@ -103,7 +104,15 @@ def majority_list(runs: list[FunctionList], reg: Registry) -> MajorityResult:
     LFs' ids. An adopted item keeps its representative's id unless an earlier adopted item (run
     first, then ``FunctionList.items()`` order) holds it; then the id is qualified by the run index.
     Minority items are reported as (run index, run-local item id) in that same order.
+
+    The gate needs exactly ``repeat.runs`` runs (K-RUNS, k = 3). Any other count raises
+    ``EstimationError`` with status ``needs_review``: one run would adopt nothing and still pass, two
+    identical runs would claim the gate measured determinism, and a caller that dropped a run failing
+    validation would turn that gate failure (6.3.2) into a pass.
     """
+    k = int(reg["repeat.runs"])
+    if len(runs) != k:
+        raise EstimationError(f"the repeatability gate needs exactly {k} identification runs; got {len(runs)}", status="needs_review")
     needed = int(reg["repeat.majority"])
     threshold = reg["repeat.name_similarity"]
     lf_groups = _match(

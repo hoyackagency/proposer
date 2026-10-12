@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.repeatability import are, majority_list, single_item_threshold
 from app.estimation.engine.schemas import ElementaryProcess, FunctionList, LogicalFile, Requirement
 from app.estimation.engine.sizing import name_similarity, sfp, validate_function_list
@@ -250,3 +251,15 @@ def test_whether_two_runs_items_match_does_not_depend_on_which_run_comes_first(n
     result = majority_list([first, second, FunctionList(logical_files=[], elementary_processes=[])], REG)
     assert result.minority == []
     assert result.function_list == first
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 4])
+def test_the_gate_needs_exactly_k_runs(count: int) -> None:
+    """6.3.4 K-RUNS: k = 3. One run would adopt nothing and still pass; two identical runs would claim determinism;
+    a caller that drops a run failing validation (6.3.2) would turn that gate failure into a pass."""
+    assert int(REG["repeat.runs"]) == 3
+    _, fl, _ = appendix_b()
+    with pytest.raises(EstimationError) as exc:
+        majority_list([fl] * count, REG)
+    assert exc.value.status == "needs_review"
+    assert f"got {count}" in str(exc.value)
