@@ -5,12 +5,13 @@ Pure functions over the outputs of k identification runs.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from itertools import combinations
 
-from app.estimation.engine.schemas import ElementaryProcess, FunctionList, Item
-from app.estimation.engine.sizing import name_similarity, normalise_name, sfp
+from app.estimation.engine.schemas import ElementaryProcess, FunctionList, Item, LogicalFile
+from app.estimation.engine.sizing import name_similarity, sfp
 from app.estimation.registry import Registry
 
 
@@ -36,50 +37,138 @@ class MajorityResult:
     identical_runs: bool
 
 
-def _signature(item: Item, names: dict[str, str]) -> tuple:
-    if isinstance(item, ElementaryProcess):
-        return (
-            "EP",
-            item.primary_r_id,
-            item.subtype,
-            frozenset(names.get(i, i) for i in item.reads),
-            frozenset(names.get(i, i) for i in item.maintains),
-        )
-    return ("LF", item.primary_r_id, item.kind)
+def _match(
+    runs: Sequence[Sequence[Item]], signature: Callable[[int, Item], tuple], needed: int, threshold: Decimal
+) -> list[list[tuple[int, int]]]:
+    """Greedy matching over (run index, position) keys, run by run in list order.
 
-
-def majority_list(runs: list[FunctionList], reg: Registry) -> MajorityResult:
-    """Items present in at least ``repeat.majority`` runs, matched by primary R-id, subtype or kind,
-    read/maintain sets (compared by normalised LF name, since LF ids are run-local) and
-    name similarity >= ``repeat.name_similarity``. The representative is the first run's item."""
-    needed = int(reg["repeat.majority"])
-    threshold = reg["repeat.name_similarity"]
-    names = [{lf.lf_id: normalise_name(lf.name) for lf in run.logical_files} for run in runs]
-    consumed: set[tuple[int, str]] = set()
-    kept_eps: list = []
-    kept_lfs: list = []
-    minority: list[tuple[int, str]] = []
-    for run_index, run in enumerate(runs):
-        for item in run.items():
-            key = (run_index, item.item_id)
+    Each unmatched item takes, from every later run, the first unmatched item with the same signature
+    and name similarity >= ``threshold``. A group that reaches ``needed`` members consumes them; a
+    smaller one releases its partners and stays as its first item alone.
+    """
+    groups: list[list[tuple[int, int]]] = []
+    consumed: set[tuple[int, int]] = set()
+    for run_index, items in enumerate(runs):
+        for position, item in enumerate(items):
+            key = (run_index, position)
             if key in consumed:
                 continue
             consumed.add(key)
-            signature = _signature(item, names[run_index])
-            matches = [key]
+            wanted = signature(run_index, item)
+            members = [key]
             for other_index in range(run_index + 1, len(runs)):
-                for other in runs[other_index].items():
-                    other_key = (other_index, other.item_id)
+                for other_position, other in enumerate(runs[other_index]):
+                    other_key = (other_index, other_position)
                     if other_key in consumed:
                         continue
-                    if _signature(other, names[other_index]) == signature and name_similarity(item.name, other.name) >= threshold:
-                        matches.append(other_key)
+                    if signature(other_index, other) == wanted and name_similarity(item.name, other.name) >= threshold:
+                        members.append(other_key)
                         break
-            if len(matches) >= needed:
-                consumed.update(matches)
-                (kept_eps if isinstance(item, ElementaryProcess) else kept_lfs).append(item)
+            if len(members) >= needed:
+                consumed.update(members)
+                groups.append(members)
             else:
-                minority.append(key)
+                groups.append([key])
+    return groups
+
+
+def _unique_id(item_id: str, run_index: int, taken: set[str]) -> str:
+    """The representative's own id, or a run-qualified one when an earlier adopted item holds it already."""
+    candidate, n = item_id, 1
+    while candidate in taken:
+        candidate = f"{item_id}-run{run_index}" if n == 1 else f"{item_id}-run{run_index}-{n}"
+        n += 1
+    taken.add(candidate)
+    return candidate
+
+
+def majority_list(runs: list[FunctionList], reg: Registry) -> MajorityResult:
+    """Items present in at least ``repeat.majority`` runs (planning-suite 6.3.4 item 2).
+
+    LFs are matched first, by primary R-id, kind and name similarity >= ``repeat.name_similarity``.
+    LF ids are run-local, so EPs are then matched by primary R-id, subtype, name similarity and the
+    sets of *matched* LFs they read and maintain. The representative of each adopted item is the
+    first run's item; its LF references are rewritten through its own run's map onto the adopted
+    LFs' ids. An adopted item keeps its representative's id unless an earlier adopted item (run
+    first, then ``FunctionList.items()`` order) holds it; then the id is qualified by the run index.
+    Minority items are reported as (run index, run-local item id) in that same order.
+    """
+    needed = int(reg["repeat.majority"])
+    threshold = reg["repeat.name_similarity"]
+    lf_groups = _match(
+        [run.logical_files for run in runs],
+        lambda _run_index, lf: ("LF", lf.primary_r_id, lf.kind),
+        needed,
+        threshold,
+    )
+    lf_group_of: list[dict[str, int]] = [{} for _ in runs]  # per run: local lf_id -> LF group index
+    for group_index, members in enumerate(lf_groups):
+        for run_index, position in members:
+            lf_group_of[run_index][runs[run_index].logical_files[position].lf_id] = group_index
+
+    def matched_lfs(run_index: int, lf_ids: list[str]) -> frozenset:
+        local = lf_group_of[run_index]
+        return frozenset(("lf", local[i]) if i in local else ("unknown", i) for i in lf_ids)
+
+    ep_groups = _match(
+        [run.elementary_processes for run in runs],
+        lambda run_index, ep: (
+            "EP",
+            ep.primary_r_id,
+            ep.subtype,
+            matched_lfs(run_index, ep.reads),
+            matched_lfs(run_index, ep.maintains),
+        ),
+        needed,
+        threshold,
+    )
+
+    def item_at(kind: str, run_index: int, position: int) -> Item:
+        run = runs[run_index]
+        return run.elementary_processes[position] if kind == "EP" else run.logical_files[position]
+
+    def canonical(kind: str, run_index: int, position: int) -> tuple[int, int]:
+        """Run first, then FunctionList.items() order within the run (EPs, then LFs)."""
+        return (run_index, position + (len(runs[run_index].elementary_processes) if kind == "LF" else 0))
+
+    groups = sorted(
+        [("EP", index, members) for index, members in enumerate(ep_groups)]
+        + [("LF", index, members) for index, members in enumerate(lf_groups)],
+        key=lambda group: canonical(group[0], *group[2][0]),
+    )
+    taken: set[str] = set()
+    adopted_id: dict[tuple[str, int], str] = {}
+    minority: list[tuple[int, str]] = []
+    for kind, index, members in groups:
+        run_index, position = members[0]
+        item_id = item_at(kind, run_index, position).item_id
+        if len(members) >= needed:
+            adopted_id[(kind, index)] = _unique_id(item_id, run_index, taken)
+        else:
+            minority.append((run_index, item_id))
+
+    def remap(run_index: int, lf_ids: list[str]) -> list[str]:
+        local = lf_group_of[run_index]
+        return [adopted_id.get(("LF", local[i]), i) if i in local else i for i in lf_ids]
+
+    kept_eps: list[ElementaryProcess] = []
+    kept_lfs: list[LogicalFile] = []
+    for kind, index, members in groups:
+        if (kind, index) not in adopted_id:
+            continue
+        run_index, position = members[0]
+        item = item_at(kind, run_index, position)
+        if isinstance(item, ElementaryProcess):
+            update = {
+                "ep_id": adopted_id[(kind, index)],
+                "reads": remap(run_index, item.reads),
+                "maintains": remap(run_index, item.maintains),
+            }
+        else:
+            update = {"lf_id": adopted_id[(kind, index)]}
+        changed = {field: value for field, value in update.items() if getattr(item, field) != value}
+        kept = item.model_copy(update=changed) if changed else item
+        (kept_eps if kind == "EP" else kept_lfs).append(kept)
     totals = [sfp(run, reg) for run in runs]
     max_are = max((are(x, y) for x, y in combinations(totals, 2)), default=Decimal(0))
     dumps = {run.model_dump_json() for run in runs}
