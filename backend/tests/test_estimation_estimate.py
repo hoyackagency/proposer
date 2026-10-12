@@ -1,7 +1,11 @@
 """Appendix B phase-1 golden vector, options, strikes and change orders (planning-suite spec 6, 9.2-9.3)."""
 
+import os
+import subprocess
+import sys
 from dataclasses import replace
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -9,8 +13,9 @@ from app.estimation.engine.changes import change_order_hours, scope_variant
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import EstimateOptions, build_estimate
 from app.estimation.engine.rounding import round_half_up
-from app.estimation.engine.schemas import ElementaryProcess, FunctionList, Requirement
+from app.estimation.engine.schemas import ElementaryProcess, FunctionList, ItemClassification, LogicalFile, Requirement
 from app.estimation.registry import registry
+from app.services.pricing.sliding_rate import load_plan, m_role
 from estimation_fixtures import QUOTE, appendix_b
 
 REG = registry()
@@ -105,8 +110,60 @@ def test_role_hours_give_the_appendix_b_mix() -> None:
     assert shares == {"project_management": D("9.09"), "senior": D("33.72"), "engineer_qa": D("47.10"), "devops": D("10.10")}
 
 
+def test_cloud_infra_cicd_items_put_their_build_hours_on_devops() -> None:
+    # K-ROLE-MAP (pricing-engine 5.3): Build -> DevOps for items classified cloud, infrastructure or CI/CD.
+    requirements, fl, classes = appendix_b()
+    r001 = {i.item_id for i in fl.items() if i.primary_r_id == "R-001"}
+    cloud = [c.model_copy(update={"build_role": "cloud_infra_cicd"}) if c.item_id in r001 else c for c in classes]
+    plain = build_estimate(requirements, fl, classes, REG, OPTS)
+    est = build_estimate(requirements, fl, cloud, REG, OPTS)
+    q = D("0.0001")
+    moved = sum(i.base_activity_hours["build"] for i in est.items if i.item_id in r001)
+    assert (len(r001), moved.quantize(q)) == (5, D("61.3596"))
+    assert {k: v.quantize(q) for k, v in plain.role_hours.items()} == {
+        "project_management": D("99.6405"), "senior": D("369.7291"), "engineer_qa": D("516.4443"), "devops": D("110.7117")}
+    assert {k: v.quantize(q) for k, v in est.role_hours.items()} == {
+        "project_management": D("99.6405"), "senior": D("369.7291"), "engineer_qa": D("455.0847"), "devops": D("172.0713")}
+    assert est.displayed == plain.displayed  # the role map moves hours between roles, never changes them
+    plan = load_plan(REG)
+    assert m_role(plain.role_hours, plan).quantize(D("0.00001")) == D("0.97983")
+    assert m_role(est.role_hours, plan).quantize(D("0.00001")) == D("0.99667")
+
+
 def test_same_frozen_inputs_give_identical_estimates() -> None:
     assert repr(_estimate()) == repr(_estimate())
+
+
+DEPENDENCIES = {"R-003": {"R-004"}, "R-005": {"R-001", "R-002"}}
+_PRINT_ESTIMATES = """
+import sys
+sys.path[:0] = sys.argv[1:3]
+from estimation_fixtures import appendix_b
+from app.estimation.engine.estimate import EstimateOptions, build_estimate
+from app.estimation.registry import registry
+requirements, fl, classes = appendix_b()
+for options in (EstimateOptions(), EstimateOptions(dependencies=%r)):
+    print(repr(build_estimate(requirements, fl, classes, registry(), options)))
+""" % (DEPENDENCIES,)
+
+
+def test_same_frozen_inputs_give_identical_estimates_across_hash_seeds() -> None:
+    # Spec 19: a byte-identical estimate.json. Set and str-hash order change with PYTHONHASHSEED,
+    # which one process cannot vary, so compare interpreters started with different seeds.
+    tests_dir = Path(__file__).resolve().parent
+    backend = tests_dir.parent
+    runs = [
+        subprocess.Popen([sys.executable, "-c", _PRINT_ESTIMATES, str(backend), str(tests_dir)], cwd=backend,
+                         env={**os.environ, "PYTHONHASHSEED": seed}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for seed in ("0", "4242")
+    ]
+    outputs = []
+    for run in runs:
+        out, err = run.communicate(timeout=120)
+        assert run.returncode == 0, err
+        outputs.append(out)
+    here = "".join(repr(_estimate(**kw)) + "\n" for kw in ({}, {"dependencies": DEPENDENCIES}))
+    assert outputs[0] == outputs[1] == here
 
 
 def test_activities_excluded_and_ledger_rows() -> None:
@@ -138,17 +195,33 @@ def test_missing_classification_needs_review() -> None:
 def test_owner_grouping_must_cover_every_rid_once() -> None:
     est = _estimate(milestone_groups=(("R-001",), ("R-002", "R-003", "R-004", "R-005")))
     assert est.displayed[70].milestones["M2"] == D("1294.4") - est.displayed[70].milestones["M1"]
-    with pytest.raises(EstimationError):
-        _estimate(milestone_groups=(("R-001",), ("R-002",)))
+    for groups in (
+        (("R-001",), ("R-002",)),                                       # R-003..R-005 missing
+        (("R-001", "R-002"), ("R-002", "R-003", "R-004", "R-005")),     # R-002 twice: billed twice
+        (("R-001", "R-002"), (), ("R-003", "R-004", "R-005")),          # empty: a 0.0 h, $0 milestone
+        (("R-001", "R-002", "R-003", "R-004", "R-005"), ()),
+    ):
+        with pytest.raises(EstimationError) as exc:
+            _estimate(milestone_groups=groups)
+        assert exc.value.status == "needs_review"
+
+
+def _with_extras(*extras: tuple[str, str]):
+    """Appendix B plus, per (r_id, provenance), one requirement with one AI-eligible EP (4.6 SFP)."""
+    requirements, fl, classes = appendix_b()
+    reqs, eps, clss = [], [], []
+    for r_id, provenance in extras:
+        ep_id = f"EP-{r_id}-1"
+        reqs.append(Requirement(r_id=r_id, provenance=provenance))
+        eps.append(ElementaryProcess(ep_id=ep_id, name=f"export ledger report {r_id}", subtype="EO", reads=["LF-R-001-1"],
+                                     r_ids=[r_id], quote=QUOTE, provenance="client_stated" if provenance != "derived" else "derived"))
+        clss.append(classes[0].model_copy(update={"item_id": ep_id}))
+    fl = FunctionList(logical_files=fl.logical_files, elementary_processes=[*fl.elementary_processes, *eps])
+    return [*requirements, *reqs], fl, [*classes, *clss]
 
 
 def _with_extra(provenance: str):
-    requirements, fl, classes = appendix_b()
-    extra = Requirement(r_id="R-006", provenance=provenance)
-    ep = ElementaryProcess(ep_id="EP-R-006-1", name="export ledger report", subtype="EO", reads=["LF-R-001-1"],
-                           r_ids=["R-006"], quote=QUOTE, provenance="client_stated" if provenance != "derived" else "derived")
-    cls = classes[0].model_copy(update={"item_id": "EP-R-006-1"})
-    return [*requirements, extra], FunctionList(logical_files=fl.logical_files, elementary_processes=[*fl.elementary_processes, ep]), [*classes, cls]
+    return _with_extras(("R-006", provenance))
 
 
 def test_option_is_priced_as_a_delta_with_the_base_pdr() -> None:
@@ -158,14 +231,18 @@ def test_option_is_priced_as_a_delta_with_the_base_pdr() -> None:
     result = scope_variant(requirements, fl, classes, REG, OPTS, 70, include_optional=("R-006",))
     assert result.variant.size == D("171.0")
     assert result.variant.pdr == result.base.pdr
-    assert result.delta_hours > 0
+    assert (result.base.displayed[70].total, result.variant.displayed[70].total) == (D("1294.4"), D("1329.0"))
+    assert result.delta_hours == D("34.6")
     assert result.crosses_table_range is False
 
 
 def test_strike_of_a_derived_requirement_is_a_negative_delta() -> None:
     requirements, fl, classes = _with_extra("derived")
     result = scope_variant(requirements, fl, classes, REG, OPTS, 70, strike=("R-006",))
-    assert result.delta_hours < 0
+    assert (result.base.size, result.variant.size) == (D("171.0"), D("166.4"))
+    assert (result.base.displayed[70].total, result.variant.displayed[70].total) == (D("1329.0"), D("1294.4"))
+    assert result.delta_hours == D("-34.6")
+    assert result.crosses_table_range is False
     with pytest.raises(EstimationError):
         scope_variant(requirements, fl, classes, REG, OPTS, 70, strike=("R-001",))
 
@@ -189,6 +266,114 @@ def test_strike_is_priced_under_an_owner_milestone_grouping() -> None:
     assert grouped.base.milestone_groups == [list(g) for g in owner]
     assert grouped.variant.displayed[70].total == plain.variant.displayed[70].total == D("1294.4")
     assert grouped.delta_hours == plain.delta_hours < 0
+
+
+# 9.2: S and the PDR selection use base scope only. A variant whose own S would select another
+# table (or none) keeps the base PDR and reports crosses_table_range.
+
+
+def test_an_option_that_crosses_a_table_range_keeps_the_base_pdr() -> None:
+    requirements, fl, classes = _with_extras(("R-006", "optional"))
+    keep = {"R-001", "R-003", "R-004", "R-006"}
+    requirements = [r for r in requirements if r.r_id in keep]
+    fl = FunctionList(logical_files=[lf for lf in fl.logical_files if lf.primary_r_id in keep],
+                      elementary_processes=[ep for ep in fl.elementary_processes if ep.primary_r_id in keep])
+    enhancement = replace(OPTS, development_type="enhancement")
+    result = scope_variant(requirements, fl, classes, REG, enhancement, 70, include_optional=("R-006",))
+    assert (result.base.size, result.variant.size) == (D("99.4"), D("104.0"))
+    assert (result.base.pdr.source, result.base.pdr.p50) == ("isbsg_enh2022", D("8.1"))  # S in [10, 100)
+    assert result.variant.pdr == result.base.pdr
+    assert result.crosses_table_range is True
+    assert (result.base.displayed[70].total, result.variant.displayed[70].total) == (D("846.4"), D("885.6"))
+    assert result.delta_hours == D("39.2")
+    # Re-selected from its own S (>= 100: enh2021, P50 7.8) the variant would show 852.8 h.
+    natural = build_estimate(requirements, fl, classes, REG, replace(enhancement, include_optional=("R-006",)))
+    assert (natural.pdr.source, natural.displayed[70].total) == ("isbsg_enh2021", D("852.8"))
+
+
+def test_a_strike_below_table_7_keeps_the_base_pdr() -> None:
+    # 1 ILF + 3 EIs under R-001 and a derived EI under R-002: S 25.4, 20.8 after the strike.
+    lf = LogicalFile(lf_id="LF-R-001-1", name="accounts records", kind="ILF", r_ids=["R-001"], quote=QUOTE, provenance="client_stated")
+    eis = [
+        ElementaryProcess(ep_id=f"EP-{r_id}-{j}", name=f"accounts entry {r_id} {j}", subtype="EI", maintains=["LF-R-001-1"],
+                          r_ids=[r_id], quote=QUOTE, provenance=provenance)
+        for r_id, j, provenance in (("R-001", 1, "client_stated"), ("R-001", 2, "client_stated"), ("R-001", 3, "client_stated"), ("R-002", 1, "derived"))
+    ]
+    fl = FunctionList(logical_files=[lf], elementary_processes=eis)
+    requirements = [Requirement(r_id="R-001", provenance="client_stated"), Requirement(r_id="R-002", provenance="derived")]
+    classes = [ItemClassification(item_id=i.item_id, ai_activity_class="feature_code", complexity="nominal") for i in fl.items()]
+    result = scope_variant(requirements, fl, classes, REG, OPTS, 70, strike=("R-002",))
+    assert (result.base.size, result.variant.size) == (D("25.4"), D("20.8"))
+    assert (result.base.pdr.source, result.base.pdr.p50) == ("isbsg_sar2010_t7", D("7.4"))
+    assert result.variant.pdr == result.base.pdr
+    assert result.crosses_table_range is True
+    assert (result.base.displayed[70].total, result.variant.displayed[70].total) == (D("191.2"), D("156.6"))
+    assert result.delta_hours == D("-34.6")
+    # Selected from its own S the struck scope is small work: an owner-judgment line, no table (6.4.6).
+    with pytest.raises(EstimationError) as exc:
+        build_estimate(requirements, fl, classes, REG, replace(OPTS, strike=("R-002",)))
+    assert exc.value.status == "owner_judgment"
+
+
+# 9.2 against a base that already carries options or strikes: the variant extends them.
+# Each extra EP adds 34.628... P70 h; displayed totals 1294.4 (166.4 SFP), 1329.0 (171.0), 1363.7 (175.6).
+
+
+def test_option_on_a_base_that_already_accepted_one_adds_to_it() -> None:
+    requirements, fl, classes = _with_extras(("R-006", "optional"), ("R-007", "optional"))
+    accepted = replace(OPTS, include_optional=("R-006",))
+    result = scope_variant(requirements, fl, classes, REG, accepted, 70, include_optional=("R-007",))
+    assert (result.base.size, result.variant.size) == (D("171.0"), D("175.6"))
+    assert list(result.variant.base_by_requirement)[-2:] == ["R-006", "R-007"]
+    assert (result.base.displayed[70].total, result.variant.displayed[70].total) == (D("1329.0"), D("1363.7"))
+    assert result.delta_hours == D("34.7")
+
+
+def test_strike_on_a_base_that_already_struck_one_adds_to_it() -> None:
+    requirements, fl, classes = _with_extras(("R-006", "derived"), ("R-007", "derived"))
+    struck = replace(OPTS, strike=("R-006",))
+    result = scope_variant(requirements, fl, classes, REG, struck, 70, strike=("R-007",))
+    assert (result.base.size, result.variant.size) == (D("171.0"), D("166.4"))
+    assert not {"R-006", "R-007"} & set(result.variant.base_by_requirement)
+    assert (result.base.displayed[70].total, result.variant.displayed[70].total) == (D("1329.0"), D("1294.4"))
+    assert result.delta_hours == D("-34.6")
+
+
+def test_option_on_a_base_with_a_strike_keeps_the_strike() -> None:
+    requirements, fl, classes = _with_extras(("R-007", "optional"), ("R-008", "derived"))
+    struck = replace(OPTS, strike=("R-008",))
+    result = scope_variant(requirements, fl, classes, REG, struck, 70, include_optional=("R-007",))
+    assert (result.base.size, result.variant.size) == (D("166.4"), D("171.0"))
+    assert "R-008" not in result.variant.base_by_requirement
+    assert result.delta_hours == D("34.6")
+
+
+@pytest.mark.parametrize(("field", "provenance"), [("include_optional", "optional"), ("strike", "derived")])
+def test_options_and_strikes_must_name_a_live_requirement(field: str, provenance: str) -> None:
+    # A withdrawn or unknown R-id would otherwise price as a 0.0 h ($0) delta.
+    requirements, fl, classes = _with_extras(("R-006", provenance))
+    withdrawn = [r.model_copy(update={"withdrawn": True}) if r.r_id == "R-006" else r for r in requirements]
+    for reqs, r_id in ((withdrawn, "R-006"), (requirements, "R-999")):
+        with pytest.raises(EstimationError, match=r_id):
+            scope_variant(reqs, fl, classes, REG, OPTS, 70, **{field: (r_id,)})
+        with pytest.raises(EstimationError, match=r_id):
+            build_estimate(reqs, fl, classes, REG, replace(OPTS, **{field: (r_id,)}))
+
+
+def test_unknown_development_type_is_an_estimation_error() -> None:
+    with pytest.raises(EstimationError, match="unknown development type"):
+        _estimate(development_type="new-development")
+
+
+def test_a_percentile_that_was_not_computed_is_an_estimation_error() -> None:
+    est = _estimate()
+    assert [mid for mid, _ in est.displayed_milestone_requirements(70)] == ["M1", "M2", "M3"]
+    with pytest.raises(EstimationError, match="P90"):
+        est.displayed_milestone_requirements(90)
+    requirements, fl, classes = _with_extra("optional")
+    for p in (90, 20):
+        with pytest.raises(EstimationError, match=f"P{p}"):
+            scope_variant(requirements, fl, classes, REG, OPTS, p, include_optional=("R-006",))
 
 
 def test_change_order_hours_match_appendix_b() -> None:

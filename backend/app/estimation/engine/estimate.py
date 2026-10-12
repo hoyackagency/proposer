@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Iterable
 
 from app.estimation.engine.activities import AI_ACTIVITIES, ACTIVITIES, activities_in_scope, activity_split, phase_ratios
 from app.estimation.engine.ai import HIGH_COMPLEXITY, item_ai_r
@@ -73,6 +74,7 @@ class Estimate:
     flags: tuple[str, ...] = field(default_factory=tuple)
 
     def displayed_milestone_requirements(self, percentile: int) -> list[tuple[str, list[tuple[str, Decimal]]]]:
+        require_percentile(percentile, self.displayed)
         shown = self.displayed[percentile]
         return [
             (mid, [(r, shown.requirements[r]) for r in group])
@@ -80,13 +82,31 @@ class Estimate:
         ]
 
 
+def require_percentile(percentile: int, computed: Iterable[int]) -> None:
+    """A percentile outside EstimateOptions.percentiles has no hours: refuse it by name."""
+    computed = sorted(computed)
+    if percentile not in computed:
+        raise EstimationError(f"P{percentile} was not computed; the estimate has " + ", ".join(f"P{p}" for p in computed))
+
+
+def _live(by_id: dict[str, Requirement], r_id: str, action: str) -> Requirement:
+    """The requirement an option or strike names. An unknown or withdrawn R-id is refused:
+    it carries no base-scope items, so it would price as a silent 0.0 h delta (9.2)."""
+    requirement = by_id.get(r_id)
+    if requirement is None:
+        raise EstimationError(f"cannot {action} {r_id}: no such requirement")
+    if requirement.withdrawn:
+        raise EstimationError(f"cannot {action} {r_id}: the requirement is withdrawn")
+    return requirement
+
+
 def _scope(requirements: list[Requirement], options: EstimateOptions) -> list[Requirement]:
     by_id = {r.r_id: r for r in requirements}
     for r_id in options.strike:
-        if r_id not in by_id or by_id[r_id].provenance != "derived":
+        if _live(by_id, r_id, "strike").provenance != "derived":
             raise EstimationError(f"only derived requirements can be struck: {r_id}")
     for r_id in options.include_optional:
-        if r_id not in by_id or by_id[r_id].provenance != "optional":
+        if _live(by_id, r_id, "add the option").provenance != "optional":
             raise EstimationError(f"{r_id} is not an optional requirement")
     scoped = []
     for r in requirements:
@@ -177,6 +197,8 @@ def build_estimate(
     }
     if options.milestone_groups is not None:
         groups = [list(g) for g in options.milestone_groups]
+        if not all(groups):
+            raise EstimationError("owner milestone grouping has an empty milestone (it would be a 0.0 h, $0 milestone)", status="needs_review")
         if sorted(r for g in groups for r in g) != sorted(r_order):
             raise EstimationError("owner milestone grouping must cover every priced R-id exactly once", status="needs_review")
     else:

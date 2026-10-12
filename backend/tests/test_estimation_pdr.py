@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.pdr import MeasuredPdr, banded_pdr, select_pdr
 from app.estimation.registry import registry
 
@@ -47,6 +48,16 @@ def test_enhancement_tables_by_size() -> None:
     large = select_pdr(D("100"), "enhancement", 1, REG)
     assert (large.source, large.p25, large.p50, large.p75) == ("isbsg_enh2021", D("6.8"), D("7.8"), D("9.4"))
     assert select_pdr(D("9.2"), "enhancement", 1, REG).status == "owner_judgment"
+
+
+@pytest.mark.parametrize("size", [D("23"), D("166.4"), D("4200.1")])
+@pytest.mark.parametrize("development_type", ["enhancment", "Enhancement", "new-development", ""])
+def test_unknown_development_type_is_an_estimation_error_at_any_size(size: Decimal, development_type: str) -> None:
+    # Not a bare ValueError, and not a needs_review/owner_judgment selection that hides the typo.
+    measured = MeasuredPdr(D("3"), D("4"), D("6"), 12, D("1"), D("5000"), development_type, True)
+    for kw in ({}, {"measured": measured}):
+        with pytest.raises(EstimationError, match="unknown development type"):
+            select_pdr(size, development_type, 1, REG, **kw)
 
 
 def test_measured_rate_wins_only_when_comparable() -> None:
