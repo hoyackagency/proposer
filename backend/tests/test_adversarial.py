@@ -782,6 +782,7 @@ def test_cancel_during_the_review_round_never_revises(env):
     data = result(env, panel)
     assert len(FakeTransport.calls) == 16
     assert data["status"] == "cancelled" and data["revision_status"] is None
+    assert not data["error"]
     assert not reviser.calls and not WRITER_CALLS
     assert len(writer_runs(env)) == 1 and not data["selected_run_id"]
     with Session(env[0]) as s:

@@ -536,7 +536,7 @@ def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost
             s.add(panel)
             s.commit()
             return None
-        if stopped(panel, cfg):
+        if elapsed(panel) >= cfg.max_duration_seconds:
             return TIME_LIMIT_BEFORE_REVISION
         existing = round_correction(s, round_id)
         if existing:
