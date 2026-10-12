@@ -170,6 +170,27 @@ def test_strike_of_a_derived_requirement_is_a_negative_delta() -> None:
         scope_variant(requirements, fl, classes, REG, OPTS, 70, strike=("R-001",))
 
 
+def test_option_is_priced_under_an_owner_milestone_grouping() -> None:
+    requirements, fl, classes = _with_extra("optional")
+    owner = (("R-001", "R-002"), ("R-003", "R-004", "R-005"))
+    plain = scope_variant(requirements, fl, classes, REG, OPTS, 70, include_optional=("R-006",))
+    grouped = scope_variant(requirements, fl, classes, REG, replace(OPTS, milestone_groups=owner), 70, include_optional=("R-006",))
+    assert grouped.base.milestone_groups == [list(g) for g in owner]
+    assert grouped.base.displayed[70].total == plain.base.displayed[70].total == D("1294.4")
+    assert grouped.variant.displayed[70].total == plain.variant.displayed[70].total
+    assert grouped.delta_hours == plain.delta_hours > 0
+
+
+def test_strike_is_priced_under_an_owner_milestone_grouping() -> None:
+    requirements, fl, classes = _with_extra("derived")
+    owner = (("R-001", "R-002", "R-006"), ("R-003", "R-004", "R-005"))
+    plain = scope_variant(requirements, fl, classes, REG, OPTS, 70, strike=("R-006",))
+    grouped = scope_variant(requirements, fl, classes, REG, replace(OPTS, milestone_groups=owner), 70, strike=("R-006",))
+    assert grouped.base.milestone_groups == [list(g) for g in owner]
+    assert grouped.variant.displayed[70].total == plain.variant.displayed[70].total == D("1294.4")
+    assert grouped.delta_hours == plain.delta_hours < 0
+
+
 def test_change_order_hours_match_appendix_b() -> None:
     r = REG["ai.r.anchor"]
     eligible = change_order_hours(D("4.6"), D("7.4"), "new_development", (), r, "rc", 70, REG)
