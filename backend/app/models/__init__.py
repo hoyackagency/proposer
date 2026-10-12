@@ -22,3 +22,5 @@ __all__ = [
     "QARecord",
     "Transcript",
 ]
+
+from app.models.adversarial import ReviewPanel, ReviewRound, ReviewJob, ReviewAttempt, ReviewFinding, ReviewLease, ReviewExport, ReviewCorrection

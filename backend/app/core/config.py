@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     hermes_profile: str = "default"
     hermes_model_alias: str = "hermes-agent"
     hermes_timeout_seconds: float = 600.0
+    hermes_review_manifest_file: str = "/run/hermes-review-profiles.json"
+    adversarial_worker_enabled: bool = True
 
 
 LLM_PROVIDER_ENV_KEYS = {

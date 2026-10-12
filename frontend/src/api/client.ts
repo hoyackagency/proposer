@@ -2,7 +2,7 @@ import type { BidContext, GovUpdate } from "../GovProposal";
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api/v1";
 const REQUEST_TIMEOUT_MS = 600_000;
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {

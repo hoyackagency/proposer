@@ -1,0 +1,97 @@
+# Adversarial proposal review implementation
+
+Date: 2026-10-11. Feature branch: `feat/hermes-adversarial-review`.
+Base: `3737bdb` (deployed Gov proposal feature). Worktree: `/home/hoyack/work/proposer-adversarial-review`.
+
+## Delivered application behavior
+
+The proposal workspace now has an **Adversarial review** panel. A durable database queue runs a fixed CEO/CFO/COO × Sol/Astra/DeepSeek matrix. Standard depth means nine jobs per round; three shots means 27. Different profiles run concurrently (three by default); one profile is serialized across shots, panels and application workers. Dispatch order rotates the model families between rounds. No writer provider or Hermes profile is modified.
+
+Every round freezes the complete rendered Markdown package (including selected contract attachments), structured draft, discovery/Q&A, original transcript text, bid requirements, calculator snapshots, campaign context and buyer information. Reviewers receive identical documents with numbered lines and hashes. Quotes must resolve to those exact lines. Missing evidence, invalid output, unverified effective model identities, oversized input and failed jobs cannot pass. Packet content is never silently truncated.
+
+A deterministic report consolidates concerns while preserving the individual job responses, differing explanations/fixes, evidence, buyer impact, verification instructions and provenance. Missing evidence becomes a material concern even without a model-authored finding. Owner responses are annotations, not resolution votes: supply corrected source information through the existing input workflow and re-review.
+
+The current writer configuration receives the report and frozen evidence for **prose-only** correction. The legacy writer's four narrative fields and seven Gov narrative sections are eligible. Pricing, source records, counts, tables, exclusions, credentials and contract attachments are retained unchanged. New numerical commitments are rejected. A correction creates a separate candidate, rather than replacing the current draft mid-review. Reviewers in the next round receive the new package without prior findings or other reviewers' responses.
+
+The loop stops at unanimous valid PASS with clear deterministic guards, three rounds, cancellation, budget exhaustion, an external edit, a failed reviewer, or no safe prose correction. It selects the highest-ranked fully reviewed candidate and records it as a new writer revision. A blocked candidate remains `needs_review`. Failed/incomplete panels do not produce eligible candidates. Concurrent user edits are retained instead of being replaced.
+
+The implementation is separate from any future planning-suite stage runner. It uses the present writer's stored pricing and planning delivery guards; it does not run frozen sizing or pricing stages. Gov and Default formats are supported.
+
+## Quality scoring, rubric 1.0
+
+| Dimension | Available points |
+|---|---:|
+| Factual support and evidence | 25 |
+| Financial consistency | 25 |
+| Delivery feasibility | 20 |
+| Strategic fit | 20 |
+| Clarity | 10 |
+
+Start at 100. Within the relevant dimension, each consolidated critical/high/medium/low concern deducts **25/12/6/1** points, floored at zero. Incomplete coverage caps the displayed score at 40 and makes the candidate ineligible for selection. Identical concerns do not gain voting weight from repetition; all source reviews remain available.
+
+Ranking is: PASS before BLOCKED, then highest score, then fewer material concerns, then the earlier round for a tie. A score is a disclosed application rubric, not an award probability or a legal compliance assessment. Nine valid PASS reviews and clear delivery guards are required for approval regardless of score.
+
+## Durability, budgets and audit
+
+New tables: `reviewpanel`, `reviewround`, `reviewjob`, `reviewattempt`, `reviewfinding`, `reviewcorrection`, `reviewlease`, `reviewexport`. `SQLModel.metadata.create_all` adds them without altering existing proposal data; validated on SQLite and PostgreSQL 16.
+
+The API returns 202 when work is queued. A lifespan-managed worker polls durable records. Set `ADVERSARIAL_WORKER_ENABLED=false` for API-only processes/tests. Coordinator claims renew every 15 seconds; profile claims span transport deadlines. Completed jobs are reused after redelivery. Each intended shot has its own job; retries have distinct attempt records and gateway idempotency keys. Valid negative reviews are never retried. At most two attempts per job are allowed.
+
+Cancellation prevents queued calls and corrections; active calls finish or hit their HTTP timeout, and their partial results remain recorded. If a timed-out/interrupted request may still be executing upstream, its profile is quarantined rather than reused. After verifying that upstream execution has stopped, an operator can run:
+
+```bash
+python scripts/recover_adversarial_profile.py \
+  --profile adversary-ceo-sol \
+  --reason 'Verified the timed-out gateway run is stopped' \
+  --confirm-upstream-idle
+```
+
+This records recovery provenance without turning a failed review into PASS. Concurrent host CLI use of these profiles is **not covered by the database lease**. Production operation must reserve the reviewer profiles for Proposer, or adapt other callers to the same lease protocol. The external CLI prototype is unchanged.
+
+Token accounting reserves a conservative UTF-8 byte-based input allowance plus output allowance before dispatch, refunding to measured usage when available. Unknown usage retains the reservation and appears as unknown in totals; costs remain null. Redrafting currently has unknown provider usage and retains its reservation. This bounds application dispatch; provider-side hidden reasoning/accounting cannot be guaranteed from an absent usage report. A separate deadline bounds the loop. Default configured context capacity is 32,768 tokens, with a conservative complete-request check; deployment must attest that all three actual model contexts support at least the configured bound.
+
+## Approval and access
+
+A panel can require PASS before exports. Once required for a proposal, a later review-only run does not remove that gate. Preview and review reports remain available while blocked. Export/download routes check current evidence/package hashes and the frozen reviewer registry; existing old exports cannot be downloaded as newly approved artifacts. No client sending behavior is introduced.
+
+All nested review, finding, attempt and packet operations check the proposal/panel relationship. This repository is an existing single-workspace app without an authenticated owner/tenant model; this feature does not invent a separate authentication system. Use the same deployment access boundary as the rest of Proposer. Multi-tenant deployment needs application-wide ownership enforcement.
+
+## Configuration and live acceptance blocker
+
+`proposal_adversarial_panel` is a separate `AgentConfig`, disabled by default. The UI exposes connection checks and enabling after preflight. Config API: `GET/PUT /api/v1/adversarial/config`; readiness: `POST /api/v1/adversarial/preflight`. Review operations live at `/api/v1/proposals/{id}/adversarial-reviews`, with detail, cancellation, failed-job retry, finding answer, frozen packet, attempt audit and Markdown report endpoints.
+
+Hermes transport uses the existing gateway bearer-key loader and profile URL builder. It sends the configured gateway alias (or an advertised profile alias), never an underlying model ID in place of the alias. Each attempt has fresh messages and a unique request nonce. No prior session header is supplied. Server-returned runtime model metadata, including an authenticated session runtime lookup when available, must match the configured model; an alias or a model's own claim is insufficient.
+
+Create a **nonsecret** host profile attestation with Hermes' Python/PyYAML:
+
+```bash
+python backend/scripts/verify_adversarial_profiles.py \
+  --context-tokens "$VERIFIED_SMALLEST_REVIEWER_CONTEXT" \
+  --output /path/to/hermes-review-profiles.json
+```
+
+Use an independently verified context limit for the installed models. The helper checks model configuration, disabled tools/memory/fallbacks, and hashes each config/persona. Mount only the output file read-only at `/run/hermes-review-profiles.json` (or set `HERMES_REVIEW_MANIFEST_FILE`). Refresh it within 24 hours and whenever profile configuration changes. Runtime identity is still checked on each review. Do not mount OAuth credentials or the full Hermes secret/profile trees. If the gateway does not expose trustworthy effective runtime metadata, production acceptance remains blocked.
+
+**Live checks on 2026-10-11:** all nine reviewer `/p/<profile>/v1/models` routes returned **HTTP 404** through the same Docker-to-Hermes route used by the deployed writer. The nine local profile config/persona checks passed. No live nine-model panel ran. No gateway restart, profile changes, production database writes, running-app deployment, or writer/Perseus changes were performed for this feature.
+
+Consequently, application implementation and controlled acceptance are complete, but the specification's live gateway acceptance remains open. Before enabling production, serve the nine routes with verifiable identity/tool settings, establish exclusive profile ownership, mount/refresh the nonsecret manifest, and run a full synthetic panel through the actual transport. A connection check alone does not prove upstream inference acceptance.
+
+## Validation
+
+- Full backend suite: 311 passing tests, including 23 new adversarial acceptance cases.
+- New coverage: 9/27 jobs, fresh packet coverage, role/profile serialization, redelivery and duplicate coordinators, bounded invalid-output retries, wrong model, missing evidence, minority concerns, valid low suggestions, arithmetic guards, context limits, cancellation, budget exhaustion, timeout quarantine, edit invalidation, protected redrafting, best-of-three selection, nested API scope, export/download gating, deletion, unknown usage, and Gov package attachments.
+- PostgreSQL 16: schema initialization twice; synthetic Acme two-round workflow, 18 concurrent reviewer calls, durable leases, candidate selection and revision-bound approval passed.
+- Frontend TypeScript/Vite build passed; the existing bundle-size advisory remains.
+- Playwright against the actual built UI and isolated database: Acme round 1 scored 88 with a material unsupported guarantee; correction removed it; round 2 scored 100 and passed. Eighteen controlled reviews, no browser errors, desktop/mobile screenshots and a report download.
+
+Reproduce browser acceptance in a development/test environment with pytest, Playwright and Chromium installed:
+
+```bash
+npm run build --prefix frontend
+cd backend
+python scripts/validate_adversarial_acme.py \
+  --frontend-dist /absolute/path/to/frontend/dist \
+  --output /tmp/acme-adversarial-artifacts
+```
+
+Local artifacts are under `outputs/adversarial/` in the feature worktree. These are controlled reviewer outputs, not evidence of live model acceptance.

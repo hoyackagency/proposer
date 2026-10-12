@@ -15,7 +15,16 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     init_db()
-    yield
+    import threading
+    from app.core.db import engine
+    from app.services.adversarial.worker import run_worker
+    stop = threading.Event()
+    if settings.adversarial_worker_enabled:
+        threading.Thread(target=run_worker, args=(engine, stop), daemon=True, name="adversarial-worker").start()
+    try:
+        yield
+    finally:
+        stop.set()
 
 
 app = FastAPI(title=settings.project_name, lifespan=lifespan)

@@ -148,6 +148,12 @@ def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
 
+    from app.services.adversarial.service import delete_reviews
+    try:
+        delete_reviews(session, proposal_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     documents = list(session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all())
     for model in (AgentRun, CrossExamination, PainChainAnalysis, PricingModel, QARecord, Transcript):
         for record in session.exec(select(model).where(model.proposal_id == proposal_id)).all():

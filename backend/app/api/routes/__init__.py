@@ -18,3 +18,6 @@ api_router.include_router(msa_templates.router)
 api_router.include_router(integrations.router)
 api_router.include_router(imports.router)
 api_router.include_router(llm.router)
+
+from app.api.routes import adversarial
+api_router.include_router(adversarial.router)
