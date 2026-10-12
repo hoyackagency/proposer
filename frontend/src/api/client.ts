@@ -291,8 +291,20 @@ export type AutomaticReview = {
   /** Sentences the writer authored in the finalized draft (not word for word from the reviewed draft).
    * More than zero means the owner reads them (panel revision.authored_sentences) before sending. */
   authored_count?: number;
+  /** Writer sentences the commitment auditor judged to add a commitment; removed before saving. */
+  commitment_flags?: number;
   report_path: string | null;
   error: string | null;
+};
+
+/** The commitment auditor's result on a master revision (flags were removed before saving). */
+export type CommitmentAuditSummary = {
+  status: "completed" | "not_needed" | string;
+  model?: string | null;
+  prompt_bytes?: number;
+  sentences: number;
+  flag_count: number;
+  flags?: { id?: string; section: string; sentence: string; category: string; reason?: string }[];
 };
 
 /** One sentence the writer wrote in its master revision, in the section where it now stands. */
@@ -325,6 +337,8 @@ export type MasterRevision = {
   edits_dropped: { section: string; reason: string; finding_keys: string[] }[];
   /** New wording in the finalized draft (applied revisions only): the revision guard is a backstop, so the owner reads it before sending. */
   authored_sentences?: AuthoredSentence[];
+  /** The commitment auditor's result: how many authored sentences it read and flagged (removed). */
+  commitment_audit?: CommitmentAuditSummary | null;
   tokens_used: number | null;
   tokens_estimated?: boolean;
   /** The writer's context was trimmed (long notes, Q&A, transcripts, RFP text) to fit the revision prompt. */

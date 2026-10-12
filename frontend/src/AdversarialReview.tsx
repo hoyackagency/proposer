@@ -154,6 +154,10 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
   // Sentences the writer wrote itself (applied revisions only). The edit guard is a backstop, not a
   // proof, so the owner reads this wording before the proposal is sent.
   const authored = revision?.authored_sentences ?? [];
+  // The commitment auditor read every new sentence that passed the edit guard; what it flagged was
+  // removed before saving (the reasons are under "Edits not applied").
+  const audit = revision?.commitment_audit ?? null;
+  const auditFlags = audit?.flag_count ?? automatic?.commitment_flags ?? null;
   return <Box borderWidth="1px" borderRadius="md" p={3}>
     <Stack spacing={2}>
       <Heading as="h3" size="sm">Master revision</Heading>
@@ -172,6 +176,7 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
         <Text fontSize="sm" mb={1}>The writer wrote these sentences; they are not word for word from the reviewed draft. Read them before the proposal goes out.</Text>
         <Stack as="ul" pl={5} spacing={1}>{authored.map((a, i) => <Text as="li" key={`${a.section}-${i}`} fontSize="sm"><strong>{label(a.section)}:</strong> {a.sentence}</Text>)}</Stack>
       </Box>}
+      {audit?.status === "completed" && auditFlags != null && <Text fontSize="sm" data-testid="commitment-audit">Commitment auditor: {auditFlags} of {audit.sentences} new sentence{audit.sentences === 1 ? "" : "s"} flagged as a commitment and removed before saving.</Text>}
       {editsDropped.length > 0 && <Box>
         <Text fontWeight="600">Edits not applied</Text>
         <Stack as="ul" pl={5} spacing={0}>{editsDropped.map((e, i) => <Text as="li" key={`${e.section}-${i}`} fontSize="sm">{label(e.section)}: {e.reason}</Text>)}</Stack>
