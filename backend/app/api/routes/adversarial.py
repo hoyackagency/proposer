@@ -71,6 +71,18 @@ def preflight(session: SessionDep):
 PREFIX = "/proposals/{proposal_id}/adversarial-reviews"
 
 
+@router.get("/proposals/{proposal_id}/automatic-review")
+def automatic_review(
+    proposal_id: UUID, session: SessionDep, run_id: UUID | None = None
+):
+    from app.services.adversarial.dispatch import automatic_result
+
+    try:
+        return automatic_result(session, proposal_id, run_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @router.post(PREFIX, status_code=202)
 def start_review(proposal_id: UUID, payload: StartReview, session: SessionDep):
     try:

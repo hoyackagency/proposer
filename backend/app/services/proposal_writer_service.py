@@ -587,7 +587,10 @@ def regenerate_proposal_section(
             except ValidationError as exc:
                 # Never guess (spec 3.5): a bad stored scope must not silently re-size the plan.
                 raise ValueError("stored planning scope is invalid; regenerate the pricing section") from exc
-    regenerated_run = run_proposal_writer(session, proposal_id, writer_request)
+    from app.models.review_outbox import intermediate_draft
+
+    with intermediate_draft(session):
+        regenerated_run = run_proposal_writer(session, proposal_id, writer_request)
     if planning and regenerated_run.status == "failed":
         raise ValueError(f"Planning regeneration failed: {regenerated_run.error_message}")
     regenerated_raw = json.loads(regenerated_run.output_json)

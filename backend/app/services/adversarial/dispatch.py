@@ -1,0 +1,146 @@
+"""Durable automatic dispatch and a polling contract for the saved best-fit result."""
+
+import json
+import logging
+from sqlmodel import Session, select
+from app.models import AgentRun, Proposal
+from app.models.adversarial import ReviewDispatch, ReviewPanel, ReviewRound
+from app.schemas.adversarial import StartReview
+from app.services.adversarial import service, store
+from app.services.proposal_writer_service import _latest_writer_run
+
+log = logging.getLogger(__name__)
+
+
+def dispatch_pending(engine):
+    with Session(engine) as s:
+        cfg = store.config(s)
+        if not cfg.enabled or not cfg.auto_review_on_draft:
+            return
+        ids = list(
+            s.exec(
+                select(ReviewDispatch.writer_run_id)
+                .where(ReviewDispatch.status == "queued")
+                .order_by(ReviewDispatch.created_at)
+            ).all()
+        )
+    for run_id in ids:
+        with Session(engine) as s:
+            item = s.get(ReviewDispatch, run_id)
+            if not item or item.status != "queued":
+                continue
+            latest = _latest_writer_run(s, item.proposal_id)
+            if not latest or latest.id != run_id:
+                item.status = "superseded"
+                s.add(item)
+                s.commit()
+                continue
+            if s.exec(
+                select(ReviewPanel).where(
+                    ReviewPanel.proposal_id == item.proposal_id,
+                    ReviewPanel.status.in_(service.ACTIVE),
+                )
+            ).first():
+                continue
+            try:
+                service.start(
+                    s,
+                    item.proposal_id,
+                    StartReview(
+                        shots_per_role_model=cfg.shots_per_role_model,
+                        max_rounds=cfg.max_rounds,
+                    ),
+                    expected_run_id=run_id,
+                )
+            except ValueError as exc:
+                # A concurrent start is transient. Capacity/invalid draft errors need attention.
+                if str(exc) in {
+                    "Another review is starting for this proposal",
+                    "A review is already active for this proposal",
+                }:
+                    continue
+                s.rollback()
+                item = s.get(ReviewDispatch, run_id)
+                if item and item.status == "queued":
+                    item.status = "blocked"
+                    item.error = str(exc)
+                    s.add(item)
+                    s.commit()
+                    log.warning(
+                        "Automatic review blocked for draft %s: %s", run_id, exc
+                    )
+
+
+def automatic_result(session, proposal_id, run_id=None):
+    if not session.get(Proposal, proposal_id):
+        raise LookupError("Proposal not found")
+    run = (
+        session.get(AgentRun, run_id)
+        if run_id
+        else _latest_writer_run(session, proposal_id)
+    )
+    if run_id and (
+        not run or run.proposal_id != proposal_id or run.agent_name != "proposal_writer"
+    ):
+        raise LookupError("Draft not found")
+    cfg = store.config(session)
+    panel = None
+    dispatch = session.get(ReviewDispatch, run.id) if run else None
+    if dispatch and dispatch.panel_id:
+        panel = session.get(ReviewPanel, dispatch.panel_id)
+    elif run:
+        try:
+            from uuid import UUID
+
+            panel_id = json.loads(run.input_json).get("adversarial_panel_id")
+            panel = session.get(ReviewPanel, UUID(panel_id)) if panel_id else None
+        except (ValueError, TypeError, AttributeError):
+            pass
+    if panel and panel.proposal_id != proposal_id:
+        panel = None
+    selected = (
+        session.get(ReviewRound, panel.selected_round_id)
+        if panel and panel.selected_round_id
+        else None
+    )
+    status = panel.status if panel else dispatch.status if dispatch else "not_requested"
+    if not panel and not dispatch and run and run.status in {"running", "failed"}:
+        status = "draft_running" if run.status == "running" else "draft_failed"
+    if (
+        not panel
+        and dispatch
+        and dispatch.status == "queued"
+        and not (cfg.enabled and cfg.auto_review_on_draft)
+    ):
+        status = "disabled"
+    current = _latest_writer_run(session, proposal_id)
+    return dict(
+        automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
+        writer_run_id=str(run.id) if run else None,
+        status=status,
+        terminal=status
+        in {
+            "completed",
+            "needs_review",
+            "cancelled",
+            "blocked",
+            "superseded",
+            "not_requested",
+            "disabled",
+            "draft_failed",
+        },
+        panel_id=str(panel.id) if panel else None,
+        selected_run_id=str(panel.selected_run_id)
+        if panel and panel.selected_run_id
+        else None,
+        selected_round=selected.number if selected else None,
+        score=selected.score if selected else None,
+        verdict=panel.verdict if panel else None,
+        selected_is_current=bool(
+            panel and current and panel.selected_run_id == current.id
+        ),
+        report_path=f"/proposals/{proposal_id}/adversarial-reviews/{panel.id}/report"
+        if panel
+        else None,
+        error=panel.error if panel else dispatch.error if dispatch else None,
+    )

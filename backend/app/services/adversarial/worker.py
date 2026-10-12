@@ -640,9 +640,20 @@ def process_panel(
         store.release(engine, key, owner)
 
 
-def run_worker(engine, stop_event):
+def run_worker(
+    engine,
+    stop_event,
+    *,
+    transport_factory=HermesTransport,
+    redrafter=redraft_prose,
+    poll_seconds=2,
+):
+    from app.services.adversarial.dispatch import dispatch_pending
+    import logging
+
     while not stop_event.is_set():
         try:
+            dispatch_pending(engine)
             with Session(engine, expire_on_commit=False) as s:
                 ids = list(
                     s.exec(
@@ -654,8 +665,10 @@ def run_worker(engine, stop_event):
             for panel_id in ids:
                 if stop_event.is_set():
                     return
-                process_panel(engine, panel_id)
+                process_panel(engine, panel_id, transport_factory, redrafter)
         except Exception:
             # DB outage or incomplete startup migration: queued work remains durable.
-            pass
-        stop_event.wait(2)
+            logging.getLogger(__name__).exception(
+                "Adversarial worker iteration failed; durable work retained"
+            )
+        stop_event.wait(poll_seconds)

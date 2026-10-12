@@ -17,6 +17,24 @@ The loop stops at unanimous valid PASS with clear deterministic guards, three ro
 
 The implementation is separate from any future planning-suite stage runner. It uses the present writer's stored pricing and planning delivery guards; it does not run frozen sizing or pricing stages. Gov and Default formats are supported.
 
+## Automatic draft handoff
+
+New completed writer revisions now create a `ReviewDispatch` outbox record **in the same database transaction as the draft**. This covers Default, Gov, planning, Thunderstaff, imported drafts, edits and section regeneration. Running/failed writers and intermediate full drafts used during section regeneration are excluded. A rollback removes the draft and dispatch together. Historical drafts are not bulk-enqueued.
+
+When the panel is enabled, `auto_review_on_draft` defaults to `true`. The application lifespan worker drains the outbox, freezes the current draft, and starts the configured nine-reviewer or 27-shot panel with automatic prose correction and a maximum of three rounds. No manual Start action is needed. Drafts that have already been superseded are skipped. The per-proposal start lease and transactional panel/dispatch linkage prevent duplicate panels across worker processes and restarts. A manual start also claims its draft's dispatch record.
+
+The selected candidate is saved through the existing `proposal_writer` history as `completed` or `needs_review`. Its `adversarial_panel_id` metadata prevents recursive automatic reviews. Incomplete panels retain the original draft and surface their failure; they never invent a best-fit result. The UI polls progress and refreshes the saved draft after selection. Pending automatic work blocks export before a panel has even been created; the existing exact-package approval gate applies afterward.
+
+Proposer and other callers can monitor a durable result instead of parsing Hermes logs:
+
+```http
+GET /api/v1/proposals/{proposal_id}/automatic-review?run_id={original_writer_run_id}
+```
+
+Omit `run_id` to monitor the latest writer revision. The response includes `status`, `terminal`, `panel_id`, `selected_run_id`, `selected_round`, `score`, `verdict`, `selected_is_current`, `report_path`, and `error`. Fetch the winning revision from `/api/v1/proposals/{proposal_id}/agents/runs/{selected_run_id}`; prepend `/api/v1` to `report_path` to download its consolidated report. A score is a ranking, not approval: a selected 94-point candidate can still require owner review.
+
+Poll about every two seconds until `terminal` is true. `draft_running` means the writer has not finished yet. `disabled` means the durable request is waiting for configuration; it resumes when enabled. `blocked` means dispatch could not freeze a valid packet (for example, capacity exceeded); fix the cause and use Start adversarial review to retry. Finished panel states are `completed`, `needs_review`, and `cancelled`. `superseded`, `not_requested`, and `draft_failed` need no automatic dispatch. No outbound webhook or log-tail process is required.
+
 ## Quality scoring, rubric 1.0
 
 | Dimension | Available points |
@@ -78,7 +96,7 @@ Consequently, application implementation and controlled acceptance are complete,
 
 ## Validation
 
-- Full backend suite: 311 passing tests, including 23 new adversarial acceptance cases.
+- Full backend suite: 318 passing tests, including 23 panel cases and seven automatic dispatch/handoff cases.
 - New coverage: 9/27 jobs, fresh packet coverage, role/profile serialization, redelivery and duplicate coordinators, bounded invalid-output retries, wrong model, missing evidence, minority concerns, valid low suggestions, arithmetic guards, context limits, cancellation, budget exhaustion, timeout quarantine, edit invalidation, protected redrafting, best-of-three selection, nested API scope, export/download gating, deletion, unknown usage, and Gov package attachments.
 - PostgreSQL 16: schema initialization twice; synthetic Acme two-round workflow, 18 concurrent reviewer calls, durable leases, candidate selection and revision-bound approval passed.
 - Frontend TypeScript/Vite build passed; the existing bundle-size advisory remains.
@@ -95,3 +113,28 @@ python scripts/validate_adversarial_acme.py \
 ```
 
 Local artifacts are under `outputs/adversarial/` in the feature worktree. These are controlled reviewer outputs, not evidence of live model acceptance.
+
+### Automatic workflow E2E
+
+The additional E2E sends the synthetic Acme RFP through `write-from-input`, runs the real application startup/background worker and Hermes HTTP transport against a local scripted reviewer gateway, observes the best-fit endpoint and actual browser UI, and downloads the selected proposal through the normal document endpoints. It never manually starts a panel or calls `process_panel` directly. Initial writer and correction model responses are also controlled fixtures; pricing normalization, packet creation, citations, consolidation, scoring, guarded edits and persistence are production code.
+
+```bash
+python scripts/validate_automatic_review_acme.py \
+  --frontend-dist /absolute/path/to/frontend/dist \
+  --output /tmp/acme-automatic-pass
+python scripts/validate_automatic_review_acme.py \
+  --frontend-dist /absolute/path/to/frontend/dist \
+  --scenario best-of-three \
+  --output /tmp/acme-automatic-best-of-three
+```
+
+An optional `--database-url` accepts a dedicated empty test database. The default is temporary SQLite. The application startup initializes the schema; production records and configuration are untouched.
+
+Verified outcomes on 2026-10-11:
+
+- **Pass:** 18 HTTP reviews; scores **88 → 100**; round two saved as the current writer revision; report and selected Markdown downloaded; prices unchanged; no recursive panel.
+- **Best of three:** 27 HTTP reviews; scores **88 → 94 → 88**; round two restored and saved with unresolved concerns. Export correctly returned HTTP 409.
+- **PostgreSQL 16:** the complete automatic pass scenario also passed against an isolated PostgreSQL database, including schema initialization, outbox, worker leases, winner persistence and document download.
+- All three browser runs had zero JavaScript errors and captured desktop/mobile screenshots. Artifacts: `outputs/adversarial/automatic-pass`, `automatic-best-of-three`, and `automatic-postgres`.
+
+Live gateway checks still returned HTTP 404 for the reviewer routes. These E2Es establish the application handoff and HTTP protocol behavior, not live model acceptance. This branch is not deployed and the existing running stack is unchanged.

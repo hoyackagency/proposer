@@ -69,6 +69,7 @@ def default_reviewers():
 class PanelConfig(Contract):
     schema_version: Literal["1.0"] = "1.0"
     enabled: bool = False
+    auto_review_on_draft: bool = True
     shots_per_role_model: Literal[1, 3] = 1
     max_rounds: int = Field(default=3, ge=1, le=3)
     max_attempts_per_job: int = Field(default=2, ge=1, le=2)

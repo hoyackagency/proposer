@@ -12,6 +12,7 @@ from app.models.adversarial import (
     ReviewFinding,
     ReviewExport,
     ReviewCorrection,
+    ReviewDispatch,
 )
 from app.schemas.adversarial import PanelConfig
 from app.services.adversarial import store
@@ -21,7 +22,7 @@ from app.services.proposal_writer_service import _latest_writer_run
 ACTIVE = {"queued", "running", "redrafting"}
 
 
-def start(session, proposal_id, request):
+def start(session, proposal_id, request, expected_run_id=None):
     proposal = session.get(Proposal, proposal_id)
     if not proposal:
         raise ValueError("Proposal not found")
@@ -38,6 +39,15 @@ def start(session, proposal_id, request):
     if not store.acquire(session.get_bind(), key, owner, 30):
         raise ValueError("Another review is starting for this proposal")
     try:
+        session.expire_all()
+        latest = _latest_writer_run(session, proposal_id)
+        if not latest or latest.status in {"running", "failed"}:
+            raise ValueError("Generate a completed proposal draft first")
+        if expected_run_id and latest.id != expected_run_id:
+            raise ValueError("Draft was superseded before review could start")
+        dispatch = session.get(ReviewDispatch, latest.id)
+        if expected_run_id and dispatch and dispatch.panel_id:
+            return session.get(ReviewPanel, dispatch.panel_id)
         active = session.exec(
             select(ReviewPanel).where(
                 ReviewPanel.proposal_id == proposal_id, ReviewPanel.status.in_(ACTIVE)
@@ -70,6 +80,11 @@ def start(session, proposal_id, request):
         session.add(panel)
         session.flush()
         create_round(session, panel, json.loads(latest.output_json), packet, 1, cfg)
+        if dispatch:
+            dispatch.panel_id = panel.id
+            dispatch.status = "dispatched"
+            dispatch.error = None
+            session.add(dispatch)
         session.commit()
         session.refresh(panel)
         return panel
@@ -194,6 +209,13 @@ def detail(session, panel):
 
 
 def delivery_guard(session, proposal_id):
+    latest = _latest_writer_run(session, proposal_id)
+    dispatch = session.get(ReviewDispatch, latest.id) if latest else None
+    cfg = store.config(session)
+    if cfg.enabled and cfg.auto_review_on_draft and dispatch and not dispatch.panel_id:
+        raise ValueError(
+            "Automatic review is pending for this draft. Preview remains available."
+        )
     panel = session.exec(
         select(ReviewPanel)
         .where(ReviewPanel.proposal_id == proposal_id)
@@ -255,6 +277,9 @@ def delete_reviews(session, proposal_id):
         raise ValueError(
             "Cancel the active adversarial review before deleting this proposal"
         )
+    session.execute(
+        delete(ReviewDispatch).where(ReviewDispatch.proposal_id == proposal_id)
+    )
     for p in panels:
         for r in session.exec(
             select(ReviewRound).where(ReviewRound.panel_id == p.id)

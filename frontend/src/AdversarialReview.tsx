@@ -9,6 +9,7 @@ type Job = { id: string; role: string; profile: string; expected_model: string; 
 type Round = { id: string; number: number; score: number | null; verdict: string; revision_id: string; packet_hash: string; jobs: Job[]; findings: Finding[]; report: { summary?: string; dimensions?: Record<string, number>; score_explanation?: string } };
 type Panel = { id: string; status: string; verdict: string; approval_current: boolean; selected_round_id: string | null; selected_run_id: string | null; error: string | null; cancel_requested: boolean; tokens_used: number | null; reserved_tokens: number; rounds: Round[] };
 type Config = { enabled: boolean; [key: string]: unknown };
+type AutomaticResult = { status: string; terminal: boolean; panel_id: string | null; selected_run_id: string | null; selected_is_current: boolean; score: number | null; error: string | null };
 type Preflight = { ready: boolean; reviewers: { profile: string; ready: boolean; error: string | null }[] };
 const active = (p?: Panel) => !!p && ["queued", "running", "redrafting"].includes(p.status);
 const apiBase = import.meta.env.VITE_API_BASE ?? "/api/v1";
@@ -37,7 +38,8 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
   const [shots, setShots] = useState(1), [auto, setAuto] = useState(true), [gate, setGate] = useState(true);
   const [shownId, setShownId] = useState<string | null>(null);
   const config = useQuery({ queryKey: ["adversarial-config"], queryFn: () => request<Config>("/adversarial/config") });
-  const panels = useQuery({ queryKey: ["adversarial", proposalId, currentRunId], queryFn: () => request<Panel[]>(path), refetchInterval: q => q.state.data?.some(active) ? 2000 : false });
+  const automatic = useQuery({ queryKey: ["automatic-review", proposalId, currentRunId, config.data?.enabled], queryFn: () => request<AutomaticResult>(`/proposals/${proposalId}/automatic-review${currentRunId ? `?run_id=${currentRunId}` : ""}`), refetchInterval: q => config.data?.enabled && (!q.state.data || !q.state.data.terminal) ? 2000 : false });
+  const panels = useQuery({ queryKey: ["adversarial", proposalId, currentRunId], queryFn: () => request<Panel[]>(path), refetchInterval: q => q.state.data?.some(active) || (automatic.data && !automatic.data.terminal) || (automatic.data?.panel_id && !q.state.data?.some(p => p.id === automatic.data?.panel_id)) ? 2000 : false });
   const shown = panels.data?.find(p => p.id === shownId) ?? panels.data?.[0];
   const latest = panels.data?.[0];
   const [applied, setApplied] = useState<string | null>(null);
@@ -49,7 +51,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
       request<AgentRun>(`/proposals/${proposalId}/agents/runs/latest/proposal-writer`).then(onSelected).catch(() => undefined);
     }
   }, [latest?.selected_run_id, latest?.status, currentRunId, applied, proposalId, onSelected]);
-  const refresh = () => query.invalidateQueries({ queryKey: ["adversarial", proposalId] });
+  const refresh = () => Promise.all([query.invalidateQueries({ queryKey: ["adversarial", proposalId] }), query.invalidateQueries({ queryKey: ["automatic-review", proposalId] })]);
   const failure = (e: Error) => toast({ status: "error", title: "Review action failed", description: e.message });
   const start = useMutation({ mutationFn: () => request<Panel>(path, { method: "POST", body: JSON.stringify({ shots_per_role_model: shots, max_rounds: 3, auto_redraft: auto, require_pass_for_export: gate }) }), onSuccess: p => { setShownId(p.id); refresh(); }, onError: failure });
   const cancel = useMutation({ mutationFn: () => request(`${path}/${shown?.id}/cancel`, { method: "POST" }), onSuccess: refresh, onError: failure });
@@ -60,6 +62,9 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
     <Stack spacing={4}>
       <Heading size="md">Adversarial review</Heading>
       <Text>Review the bid from the buyer’s CEO, CFO, and COO perspectives across three models. Combine their concerns, correct prose, and review again for up to three rounds. The best fully reviewed draft is selected; unresolved concerns remain visible.</Text>
+      {config.data?.enabled && config.data.auto_review_on_draft !== false && <Text>New drafts are reviewed automatically. The best reviewed version is saved in draft history when the review finishes.</Text>}
+      {automatic.data && automatic.data.status !== "not_requested" && <Text role="status">Automatic review: {automatic.data.status.replace(/_/g, " ")}{automatic.data.score !== null ? ` · Best score ${automatic.data.score}/100` : ""}{automatic.data.selected_is_current ? " · Best draft saved" : ""}</Text>}
+      {automatic.data?.error && <Text color="orange.800">{automatic.data.error}</Text>}
       {!config.data?.enabled && <Box bg="orange.50" borderRadius="md" p={3}><Text>The reviewer panel is not enabled. All nine Hermes reviewer routes, model identities, and isolated settings must be verified first.</Text><HStack mt={2} flexWrap="wrap"><Button size="sm" onClick={() => check.mutate()} isLoading={check.isPending}>Check reviewer connections</Button>{check.data?.ready && <Button size="sm" onClick={() => enable.mutate()} isLoading={enable.isPending}>Enable reviewer panel</Button>}</HStack></Box>}
       {check.data && !check.data.ready && <Stack spacing={1}>{check.data.reviewers.filter(r => !r.ready).map(r => <Text key={r.profile} fontSize="sm" color="orange.800">{r.profile}: {r.error}</Text>)}</Stack>}
       <FormControl><FormLabel>Review depth</FormLabel><select className="select" value={shots} onChange={e => setShots(Number(e.target.value))}><option value={1}>Standard: 9 reviews per round</option><option value={3}>Three shots: 27 reviews per round</option></select></FormControl>
@@ -67,7 +72,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
       <Checkbox isChecked={auto} onChange={e => setAuto(e.target.checked)}>Automatically correct prose and re-review (up to three rounds)</Checkbox>
       <Checkbox isChecked={gate} onChange={e => setGate(e.target.checked)}>Require approval of the current package before exporting</Checkbox>
       <Button alignSelf="start" colorScheme="purple" onClick={() => start.mutate()} isLoading={start.isPending} isDisabled={!config.data?.enabled || !currentRunId || active(latest)}>Start adversarial review</Button>
-      {(config.error || panels.error) && <Text color="red.600" role="alert">{String(config.error ?? panels.error)}</Text>}
+      {(config.error || panels.error || automatic.error) && <Text color="red.600" role="alert">{String(config.error ?? panels.error ?? automatic.error)}</Text>}
       {panels.data && panels.data.length > 1 && <FormControl><FormLabel>Review history</FormLabel><select className="select" value={shown?.id ?? ""} onChange={e => setShownId(e.target.value)}>{panels.data.map((p, i) => <option key={p.id} value={p.id}>Review {panels.data!.length - i} · {p.status}</option>)}</select></FormControl>}
       {shown && <>
         <HStack flexWrap="wrap"><Badge colorScheme={shown.approval_current ? "green" : "orange"}>{shown.approval_current ? "PASS · current package" : shown.verdict === "PASS" ? "Approval expired after edits" : shown.verdict}</Badge><Badge>{shown.status}</Badge>{active(shown) && <Button size="sm" onClick={() => cancel.mutate()} isLoading={cancel.isPending} isDisabled={shown.cancel_requested}>{shown.cancel_requested ? "Cancellation requested" : "Cancel review"}</Button>}<Button as="a" size="sm" href={`${apiBase}${path}/${shown.id}/report`}>Download full report</Button></HStack>

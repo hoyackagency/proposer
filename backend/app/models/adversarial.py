@@ -113,3 +113,14 @@ class ReviewCorrection(SQLModel, table=True):
     error: str | None = None
     started_at: datetime = Field(default_factory=now)
     completed_at: datetime | None = None
+
+
+class ReviewDispatch(SQLModel, table=True):
+    """Transactional outbox: one automatic review request per saved writer revision."""
+
+    writer_run_id: UUID = Field(primary_key=True)
+    proposal_id: UUID = Field(foreign_key="proposal.id", index=True)
+    panel_id: UUID | None = None
+    status: str = Field(default="queued", index=True)
+    error: str | None = None
+    created_at: datetime = Field(default_factory=now)
