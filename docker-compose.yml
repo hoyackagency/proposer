@@ -41,8 +41,14 @@ services:
       # Nonsecret adversarial-reviewer attestation (docs/hermes-adversarial-review-implementation.md).
       # Written on the host by backend/scripts/verify_adversarial_profiles.py; preflight rejects it
       # 24 h after verified_at, so refresh it in place (same inode) before it expires. Create it
-      # before `up`: if the host path is missing, Docker creates a directory there instead.
-      - "${HERMES_REVIEW_MANIFEST_HOST:-${HOME}/.hermes/secrets/proposer-review-profiles.json}:/run/hermes-review-profiles.json:ro"
+      # before `up`: create_host_path: false makes `up` fail if the host file is missing, instead
+      # of Docker silently creating a directory at that path.
+      - type: bind
+        source: ${HERMES_REVIEW_MANIFEST_HOST:-${HOME}/.hermes/secrets/proposer-review-profiles.json}
+        target: /run/hermes-review-profiles.json
+        read_only: true
+        bind:
+          create_host_path: false
       - ./assets:/assets:ro
       - ./docs:/docs:ro
       - ./backend/generated_documents:/app/generated_documents

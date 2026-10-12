@@ -84,7 +84,7 @@ The running Proposer image (built 2026-10-11 from `3737bdb`, the Gov feature) ha
      --output ~/.hermes/secrets/proposer-review-profiles.json
    ```
 
-   The file must exist before the containers start; if it is missing, Docker creates a directory at that path and every preflight fails. Preflight and every reviewer call reject a manifest more than 24 hours old, so refresh it at least daily and after any reviewer profile change. The verifier rewrites the file in place, so the running container sees each refresh without a restart. A systemd user timer for this refresh is planned but not installed; until then it is a manual step.
+   The file must exist before the containers start; the mount sets `bind.create_host_path: false`, so if it is missing `docker compose up` fails for the backend with a bind-source error rather than creating a directory at that path. Preflight and every reviewer call reject a manifest more than 24 hours old, so refresh it at least daily and after any reviewer profile change. The verifier rewrites the file in place, so the running container sees each refresh without a restart. A systemd user timer for this refresh is planned but not installed; until then it is a manual step.
 
 3. **Rebuild with no review in flight.** On the first deployment there are no review tables, so nothing is in flight. Later, confirm that no panel is `queued`, `running` or `revising`: restarting the backend mid-panel quarantines the profiles in use (recovery: `scripts/recover_adversarial_profile.py`). Then run `docker compose up -d --build backend frontend` in the main checkout. Startup creates the review tables.
 
