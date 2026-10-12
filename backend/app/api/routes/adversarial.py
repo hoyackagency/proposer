@@ -211,6 +211,13 @@ def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
             report.get("summary", "Pending"),
             report.get("score_explanation", ""),
         ]
+        if "dropped_findings" in report:
+            # The summary states "Findings dropped as unverified: N" (C1).
+            lines.append(
+                f"Citation checks: {report['corrected_locations']} locations corrected; "
+                f"{report['source_unverified']} source citations unverified (those findings "
+                "are kept without their source)."
+            )
         for job in r["jobs"]:
             lines.append(
                 f"- {job['role'].upper()} / {job['expected_model']} / shot {job['shot']}: {job['status']}. {job['error'] or ''}"
@@ -220,7 +227,12 @@ def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
                 f"\n### {f['severity'].upper()}: {f['category']}",
                 f"Location: {f['location']}",
                 f"Claim: {f['claim']}",
-                f"Evidence: {f['source_location'] or 'not supplied'} — {f['source_quote'] or ''}",
+                (
+                    "Evidence: unverified — the reviewer's source citation did not resolve in "
+                    "the evidence packet and was removed."
+                )
+                if f.get("source_unverified")
+                else f"Evidence: {f['source_location'] or 'not supplied'} — {f['source_quote'] or ''}",
                 f"Concern: {f['explanation']}",
                 f"Client impact: {f['client_impact']}",
                 f"Fix: {f['required_fix']}",

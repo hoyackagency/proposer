@@ -18,7 +18,12 @@ from app.models.adversarial import (
 )
 from app.schemas.adversarial import PanelConfig
 from app.services.adversarial import store
-from app.services.adversarial.packet import build_packet, canonical, digest
+from app.services.adversarial.packet import (
+    attempt_citations,
+    build_packet,
+    canonical,
+    digest,
+)
 from app.services.proposal_writer_service import _latest_writer_run, _loads_dict
 
 # "redrafting" is a legacy status; the worker settles such a panel on its next pass.
@@ -211,6 +216,12 @@ def detail(session, panel):
     data.pop("request_json")
     data["options"] = review_options(panel)
     data["rounds"] = []
+    # Per-finding citation checks (C1): totals over the panel's consolidated reports.
+    data["citations"] = {
+        "dropped_findings": 0,
+        "corrected_locations": 0,
+        "source_unverified": 0,
+    }
     for r in session.exec(
         select(ReviewRound)
         .where(ReviewRound.panel_id == panel.id)
@@ -218,6 +229,8 @@ def detail(session, panel):
     ).all():
         row = r.model_dump(mode="json", exclude={"draft_json", "packet_json"})
         row["report"] = json.loads(row.pop("report_json"))
+        for key in data["citations"]:
+            data["citations"][key] += row["report"].get(key) or 0
         correction = session.exec(
             select(ReviewCorrection).where(ReviewCorrection.round_id == r.id)
         ).first()
@@ -234,6 +247,7 @@ def detail(session, panel):
         ).all():
             item = j.model_dump(mode="json")
             item["attempts"] = []
+            item["citations"] = None  # The check of the attempt the job completed with.
             for a in session.exec(
                 select(ReviewAttempt)
                 .where(ReviewAttempt.job_id == j.id)
@@ -244,6 +258,9 @@ def detail(session, panel):
                     exclude={"raw_response", "metadata_json", "result_json"},
                 )
                 attempt["result"] = json.loads(a.result_json) if a.result_json else None
+                attempt["citations"] = attempt_citations(a)
+                if a.status == "completed" and attempt["citations"]:
+                    item["citations"] = attempt["citations"]
                 item["attempts"].append(attempt)
             row["jobs"].append(item)
         row["findings"] = [

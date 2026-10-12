@@ -29,7 +29,7 @@ from app.schemas.adversarial import (
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import revision as revision_module
 from app.services.adversarial import store
-from app.services.adversarial.packet import build_packet, canonical, validate_citations
+from app.services.adversarial.packet import build_packet, canonical, verify_citations
 from app.services.adversarial.report import consolidate
 from app.services.adversarial.service import delivery_guard, detail, start
 from app.services.adversarial.transport import TransportError
@@ -189,6 +189,10 @@ class FakeTransport:
                     verdict="REVISE",
                     findings=[concern(packet, q, sev, cat) for q, sev, cat in MULTI],
                 )
+            if self.behavior == "unverified" and r.profile == "adversary-cfo-astra":
+                # C1: one finding quotes text the proposal does not contain.
+                invented = dict(concern(packet), proposal_quote="Acme guarantees 99.99% uptime.")
+                result = dict(CLEAN, verdict="REVISE", findings=[concern(packet), invented])
             if self.behavior == "invalid":
                 return "{invalid", r.expected_model, 100, {}
             if self.behavior == "wrong":
@@ -468,6 +472,42 @@ def test_failure_retries_bounded_and_no_revision_without_valid_reviews(env, beha
     assert len(writer_runs(env)) == 1
     with Session(env[0]) as s:
         assert delivery_guard(s, env[1]) is None  # A failed review never blocks export.
+
+
+def test_an_unverified_finding_is_dropped_without_a_retry_and_reported(env):
+    """C1: one quote the proposal does not contain drops only that finding. The review stays
+    valid on its first attempt, and the counts reach the report and the panel detail."""
+    from app.api.routes.adversarial import download_report
+
+    FakeTransport.behavior = "unverified"
+    reviser = writer([("executive_summary", "Proposed approach.")])
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    assert len(FakeTransport.calls) == 16  # No retry: a dropped finding is not a failure.
+    round = data["rounds"][0]
+    assert all(j["status"] == "completed" and len(j["attempts"]) == 1 for j in round["jobs"])
+    cfo = next(j for j in round["jobs"] if j["profile"] == "adversary-cfo-astra")
+    attempt = cfo["attempts"][0]
+    assert attempt["evidence_valid"] and len(attempt["result"]["findings"]) == 1
+    assert attempt["citations"]["dropped_findings"] == 1
+    assert attempt["citations"]["dropped"][0]["reason"] == (
+        "proposal quote not found in the proposal"
+    )
+    assert cfo["citations"]["dropped_findings"] == 1
+    assert round["report"]["dropped_findings"] == 1
+    assert round["report"]["citation_checks"][cfo["id"]]["dropped_findings"] == 1
+    assert data["citations"] == {
+        "dropped_findings": 1,
+        "corrected_locations": 0,
+        "source_unverified": 0,
+    }
+    assert [f["proposal_quote"] for f in round["findings"]] == [EXEC_CLAIM]
+    assert data["revision_status"] == "applied"
+    with Session(env[0]) as s:
+        text = download_report(env[1], panel, s).body.decode()
+    assert "Findings dropped as unverified: 1" in text
+    assert "Citation checks: 0 locations corrected; 0 source citations unverified" in text
 
 
 def test_missing_evidence_becomes_material_items(env):
@@ -3829,8 +3869,12 @@ def test_contract_and_citations(env):
     review = ReviewResult.model_validate(
         dict(CLEAN, verdict="REVISE", findings=[finding])
     )
-    with pytest.raises(ValueError):
-        validate_citations(review, packet)
+    # C1: a source outside the packet is never trusted. The finding stays (its proposal quote
+    # resolves) with the source cleared and flagged; the review itself stays valid.
+    verified, check = verify_citations(review, packet)
+    kept = verified.findings[0]
+    assert kept.source_unverified and kept.source_quote is None and kept.source_location is None
+    assert check["source_unverified"] == 1 and check["dropped_findings"] == 0
     # The writer contract tolerates extra keys and clips over-long text instead of failing.
     revision = MasterRevision.model_validate(
         {
@@ -4416,10 +4460,17 @@ def test_citation_line_ranges_accept_plural_without_weakening_evidence(location)
     review = ReviewResult.model_validate(
         dict(CLEAN, verdict="REVISE", findings=[finding])
     )
-    validate_citations(review, packet)
+    verified, check = verify_citations(review, packet)
+    assert len(verified.findings) == 1 and check["corrected_locations"] == 0
+    # C1: a quote found elsewhere in the cited document gets its location corrected...
     review.findings[0].proposal_location = "proposal:lines 3-3"
-    with pytest.raises(ValueError, match="does not resolve"):
-        validate_citations(review, packet)
+    verified, check = verify_citations(review, packet)
+    assert verified.findings[0].proposal_location == "proposal:line 2"
+    assert check["corrected_locations"] == 1
+    # ...and a quote that is not in the proposal at all is dropped as unverified.
+    review.findings[0].proposal_quote = "We guarantee flawless delivery forever."
+    verified, check = verify_citations(review, packet)
+    assert verified.findings == [] and check["dropped_findings"] == 1
 
 
 def _live_script(tmp_path, monkeypatch, *extra):

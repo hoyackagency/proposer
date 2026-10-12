@@ -1,6 +1,6 @@
 """Versioned contracts for independent, evidence-grounded reviews."""
 
-from typing import Literal
+from typing import ClassVar, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
@@ -22,6 +22,11 @@ class Finding(Contract):
 
 
 class ReviewResult(Contract):
+    """The reviewer contract: exactly what a reviewer is asked to return."""
+
+    # True only for VerifiedReviewResult, whose unverified findings were dropped (see below).
+    findings_may_be_dropped: ClassVar[bool] = False
+
     verdict: Literal["PASS", "REVISE", "UNVERIFIED"]
     summary: str = Field(min_length=1)
     findings: list[Finding]
@@ -39,13 +44,34 @@ class ReviewResult(Contract):
             raise ValueError(
                 "PASS contradicts findings, evidence gaps, or empty checks"
             )
-        if self.verdict == "REVISE" and not material:
+        if self.verdict == "REVISE" and not material and not self.findings_may_be_dropped:
             raise ValueError("REVISE requires a material finding")
         if self.verdict == "UNVERIFIED" and (material or not self.missing_evidence):
             raise ValueError(
                 "UNVERIFIED requires evidence gaps and no demonstrated material finding"
             )
         return self
+
+
+class VerifiedFinding(Finding):
+    """A reviewer finding after the per-finding citation check (packet.verify_citations). Never
+    part of the reviewer contract: a reviewer that sends source_unverified fails the schema.
+
+    source_unverified: the reviewer cited a source that did not resolve in the evidence packet;
+    its source fields were cleared and the finding was kept on its verified proposal quote."""
+
+    source_unverified: bool = False
+
+
+class VerifiedReviewResult(ReviewResult):
+    """A schema-valid review after the per-finding citation check: what is stored and
+    consolidated. Findings whose proposal quote did not resolve were dropped, so a REVISE review
+    can be left without a material finding; it stays a valid review (controller ruling C1,
+    2026-10-12) and keeps the reviewer's verdict, which never becomes PASS."""
+
+    findings_may_be_dropped: ClassVar[bool] = True
+
+    findings: list[VerifiedFinding]
 
 
 class Reviewer(Contract):

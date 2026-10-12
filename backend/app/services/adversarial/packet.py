@@ -1,5 +1,6 @@
 """Freeze the same complete rendered package and source records for every reviewer."""
 
+import bisect
 import hashlib
 import json
 import re
@@ -240,32 +241,293 @@ def numbered_packet(packet):
     return copy
 
 
-def validate_citations(result, packet):
-    docs = {d["document_id"]: d["text"] for d in packet["documents"]}
+# Reviewer citations are verified one finding at a time (controller ruling C1, live Acme run of
+# 2026-10-12). One imperfect citation used to reject the whole review: 30 of 31 attempts on a real
+# 76 KB packet were discarded for quotes cited with the proposal as their own source, markdown or
+# whitespace differences, "proposal:3 and proposal:78" locations or "..." excerpts. A reviewer
+# PASS gates nothing under one-pass review, so a schema-valid review is always kept; only the
+# findings whose proposal quote cannot be found are dropped, and every drop is counted.
 
-    def resolve(location, quote, proposal=False):
-        match = re.fullmatch(r"([\w-]+):(?:lines? )?(\d+)(?:-(\d+))?", location or "")
-        if not match or not quote:
-            raise ValueError(
-                "Citations require an exact excerpt and document-id:line N[-M] or document-id:N[-M]"
+# document-id:N, document-id:N-M, document-id:line N, document-id:lines N-M. Text around the
+# token (" and ...", " (see also ...)", ", ...") is ignored: the first token naming a packet
+# document is the location.
+LOCATION = re.compile(
+    r"([\w-]+):\s*(?:lines?\s*)?(\d+)(?:\s*[-\u2010-\u2015\u2212]\s*(\d+))?"
+)
+NOT_A_LOCATION = "location is not document-id:line N[-M]"
+NOT_IN_PACKET = "location cites a document that is not in the evidence packet"
+PROPOSAL_NOT_FOUND = "proposal quote not found in the proposal"
+SOURCE_NOT_FOUND = (
+    "source quote not found in the cited document or elsewhere in the evidence packet"
+)
+SOURCE_WITHOUT_QUOTE = "source location given without a source quote"
+# Markdown emphasis, code, heading and block-quote marks, plus backslash escapes (markdown "\*",
+# and the escaped JSON nested in calculator snapshots), are dropped before a normalised match.
+_DROPPED = frozenset("*_`#>\\\u200b\u200c\u200d\ufeff")
+_FOLDED = str.maketrans(
+    {
+        **dict.fromkeys("\u2018\u2019\u201a\u201b\u2032", "'"),
+        **dict.fromkeys("\u201c\u201d\u201e\u201f\u2033\u00ab\u00bb", '"'),
+        **dict.fromkeys("\u2010\u2011\u2012\u2013\u2014\u2015\u2212", "-"),
+    }
+)
+_TAG = re.compile(r"<[^<>\n]{1,200}>")
+_ELLIPSIS = re.compile(r"\.\.\.+|\u2026")
+# A piece of an elided quote with fewer letters/digits than this ("(ii)", "}", ",") is ignored.
+_TRIVIAL_PIECE = 3
+_MAX_STARTS = 500
+
+
+def normalise(text):
+    """(folded text, original index of each folded character) for a lenient quote match.
+
+    Drops markdown marks, backslash escapes and HTML tags, folds curly quotes and dashes,
+    collapses whitespace to single spaces and lower-cases letters."""
+    hidden = bytearray(len(text))
+    for tag in _TAG.finditer(text):
+        hidden[tag.start() : tag.end()] = b"\x01" * (tag.end() - tag.start())
+    chars, index = [], []
+    space = True  # No leading space.
+    for i, ch in enumerate(text):
+        if hidden[i] or ch in _DROPPED:
+            continue
+        ch = ch.translate(_FOLDED)
+        if ch.isspace():
+            if not space:
+                chars.append(" ")
+                index.append(i)
+            space = True
+            continue
+        space = False
+        for low in ch.lower():
+            chars.append(low)
+            index.append(i)
+    if chars and chars[-1] == " ":
+        chars.pop()
+        index.pop()
+    return "".join(chars), index
+
+
+class _Document:
+    """One packet document: its lines as numbered for reviewers, and a lazy folded copy."""
+
+    def __init__(self, text):
+        self.text = text
+        self.lines = text.splitlines()
+        self.starts = []
+        offset = 0
+        for line in text.splitlines(keepends=True):
+            self.starts.append(offset)
+            offset += len(line)
+        self._folded = None
+
+    @property
+    def folded(self):
+        if self._folded is None:
+            self._folded = normalise(self.text)
+        return self._folded
+
+    def line(self, offset):
+        """1-based number of the line holding the character at offset."""
+        return max(1, bisect.bisect_right(self.starts, offset))
+
+    def valid(self, lines):
+        return bool(lines) and 1 <= lines[0] <= lines[1] <= len(self.lines)
+
+    def folded_window(self, lines):
+        """[lo, hi) of the folded text that comes from the given lines."""
+        first, last = lines
+        start = self.starts[first - 1]
+        end = self.starts[last - 1] + len(self.lines[last - 1])
+        index = self.folded[1]
+        return bisect.bisect_left(index, start), bisect.bisect_left(index, end)
+
+    def lines_of(self, start, end):
+        return self.line(start), self.line(end)
+
+
+def _nearest(spans, hint):
+    """The (start line, end line) closest to the hinted start line; the first on a tie."""
+    target = hint[0] if hint else 1
+    return min(spans, key=lambda lines: abs(lines[0] - target))
+
+
+def _occurrences(haystack, needle, limit=_MAX_STARTS):
+    found, at = [], haystack.find(needle)
+    while at >= 0 and len(found) < limit:
+        found.append(at)
+        at = haystack.find(needle, at + 1)
+    return found
+
+
+def _in_order(haystack, pieces, lo=0, hi=None):
+    """(start, end) of the tightest match of pieces, in order, within haystack[lo:hi]."""
+    hi = len(haystack) if hi is None else hi
+    best = None
+    start = haystack.find(pieces[0], lo, hi)
+    for _ in range(_MAX_STARTS):
+        if start < 0:
+            break
+        end = start + len(pieces[0])
+        for piece in pieces[1:]:
+            at = haystack.find(piece, end, hi)
+            if at < 0:
+                return best  # A later start cannot place the remaining pieces either.
+            end = at + len(piece)
+        if best is None or end - start < best[1] - best[0]:
+            best = (start, end)
+        start = haystack.find(pieces[0], start + 1, hi)
+    return best
+
+
+def _resolve_in(document, quote, hint):
+    """The (start line, end line) where quote resolves in document, or None.
+
+    In order: exact within the hinted lines; exact anywhere (nearest the hint); normalised within
+    the hinted lines or anywhere; the elided form ("..." or "\u2026") whose non-trivial pieces all
+    appear in order in the normalised document (tightest span)."""
+    hinted = document.valid(hint)
+    if hinted and quote in "\n".join(document.lines[hint[0] - 1 : hint[1]]):
+        return hint
+    spans = [
+        document.lines_of(at, at + len(quote) - 1)
+        for at in _occurrences(document.text, quote)
+    ]
+    if spans:
+        return _nearest(spans, hint)
+    folded, index = document.folded
+    window = document.folded_window(hint) if hinted else None
+    needle = normalise(quote)[0]
+    if needle:
+        if window and folded.find(needle, *window) >= 0:
+            return hint
+        spans = [
+            document.lines_of(index[at], index[at + len(needle) - 1])
+            for at in _occurrences(folded, needle)
+        ]
+        if spans:
+            return _nearest(spans, hint)
+    parts = _ELLIPSIS.split(quote)
+    pieces = [normalise(part)[0] for part in parts]
+    pieces = [p for p in pieces if sum(ch.isalnum() for ch in p) >= _TRIVIAL_PIECE]
+    if len(parts) > 1 and pieces:
+        if window and _in_order(folded, pieces, *window):
+            return hint
+        match = _in_order(folded, pieces)
+        if match:
+            return document.lines_of(index[match[0]], index[match[1] - 1])
+    return None
+
+
+def _parse_location(location, documents):
+    """(document id, first line, last line) of the first token naming a packet document, or the
+    reason it cannot be used."""
+    tokens = list(LOCATION.finditer(location or ""))
+    for token in tokens:
+        if token.group(1) in documents:
+            first = int(token.group(2))
+            return token.group(1), first, int(token.group(3) or first)
+    return NOT_IN_PACKET if tokens else NOT_A_LOCATION
+
+
+def _canonical(document_id, first, last):
+    if first == last:
+        return f"{document_id}:line {first}"
+    return f"{document_id}:lines {first}-{last}"
+
+
+def _citation(documents, location, quote, side):
+    """(canonical location, corrected, None) when the citation resolves, else (None, False,
+    reason). A proposal quote must resolve in the proposal, wherever it was cited. A source
+    quote may resolve in any packet document (the proposal too: internal inconsistencies are
+    legitimate findings), the cited document first."""
+    parsed = _parse_location(location, documents)
+    if isinstance(parsed, str):
+        return None, False, f"{side} {parsed}"
+    cited, first, last = parsed
+    if not quote:
+        return None, False, SOURCE_WITHOUT_QUOTE
+    if not any(ch.isalnum() for ch in quote):  # "**" or "|---|" cannot evidence a claim.
+        return None, False, PROPOSAL_NOT_FOUND if side == "proposal" else SOURCE_NOT_FOUND
+    if side == "proposal":
+        targets = [("proposal", (first, last) if cited == "proposal" else None)]
+        targets = [t for t in targets if t[0] in documents]
+    else:
+        targets = [(cited, (first, last))] + [
+            (other, None) for other in documents if other != cited
+        ]
+    for document_id, hint in targets:
+        found = _resolve_in(documents[document_id], quote, hint)
+        if found:
+            corrected = (document_id, *found) != (cited, first, last)
+            return _canonical(document_id, *found), corrected, None
+    return None, False, PROPOSAL_NOT_FOUND if side == "proposal" else SOURCE_NOT_FOUND
+
+
+def verify_citations(result, packet):
+    """Verify each finding's citations on its own. Returns (VerifiedReviewResult, check).
+
+    A finding whose proposal quote does not resolve in the proposal is dropped as unverified. A
+    finding whose proposal quote resolves but whose source does not is kept with its source
+    fields cleared and source_unverified=True. Locations become document-id:line N or
+    document-id:lines N-M, pointing at where the quote was found. The review itself stays valid:
+    drops never fail or retry it. check records what happened for the attempt metadata and the
+    report: dropped_findings (count and reasons), corrected_locations (citations that pointed
+    elsewhere) and source_unverified."""
+    from app.schemas.adversarial import VerifiedReviewResult
+
+    documents = {d["document_id"]: _Document(d["text"]) for d in packet["documents"]}
+    kept, dropped, unverified, corrected = [], [], [], 0
+    for index, finding in enumerate(result.findings):
+        data = finding.model_dump()
+        location, moved, reason = _citation(
+            documents, finding.proposal_location, finding.proposal_quote, "proposal"
+        )
+        if location is None:
+            dropped.append(
+                dict(
+                    index=index,
+                    severity=finding.severity,
+                    category=finding.category,
+                    proposal_location=finding.proposal_location,
+                    reason=reason,
+                )
             )
-        key, start, end = match.groups()
-        if (
-            key not in docs
-            or (proposal and key != "proposal")
-            or (not proposal and key == "proposal")
-        ):
-            raise ValueError("Citation refers to the wrong or unavailable document")
-        lines = docs[key].splitlines()
-        a, b = int(start), int(end or start)
-        if a < 1 or b < a or b > len(lines) or quote not in "\n".join(lines[a - 1 : b]):
-            raise ValueError("Quoted excerpt does not resolve at its stated location")
+            continue
+        data["proposal_location"] = location
+        corrected += moved
+        if finding.source_quote is not None or finding.source_location is not None:
+            source, moved, reason = _citation(
+                documents, finding.source_location, finding.source_quote, "source"
+            )
+            if source is None:
+                unverified.append(
+                    dict(index=index, source_location=finding.source_location, reason=reason)
+                )
+                data.update(source_quote=None, source_location=None, source_unverified=True)
+            else:
+                data["source_location"] = source
+                corrected += moved
+        kept.append(data)
+    verified = VerifiedReviewResult.model_validate(
+        dict(result.model_dump(), findings=kept)
+    )
+    return verified, dict(
+        findings=len(result.findings),
+        kept=len(kept),
+        dropped_findings=len(dropped),
+        dropped=dropped,
+        corrected_locations=corrected,
+        source_unverified=len(unverified),
+        unverified_sources=unverified,
+    )
 
-    for f in result.findings:
-        resolve(f.proposal_location, f.proposal_quote, True)
-        if f.source_quote is not None or f.source_location is not None:
-            resolve(f.source_location, f.source_quote)
-    # A reviewer PASS no longer grants anything (one-pass review: no approval, no export gate),
-    # so a contract-valid PASS stays a valid review even when the packet has missing evidence or
-    # deterministic issues. consolidate() adds those application findings itself, which keeps
-    # the round-1 verdict BLOCKED and sends them to the writer as owner-evidence findings.
+
+def attempt_citations(attempt):
+    """The citation check recorded in an attempt's metadata (None for attempts that failed
+    before it or were recorded before per-finding verification)."""
+    try:
+        check = json.loads(attempt.metadata_json or "{}").get("citations")
+    except (ValueError, AttributeError):
+        return None
+    return check if isinstance(check, dict) else None

@@ -47,7 +47,28 @@ def dimension(category):
     return "factual"
 
 
-def consolidate(reviews, expected_jobs, packet):
+def citation_checks(citations):
+    """Per-job citation checks (packet.verify_citations) and their totals for the report."""
+    checks = {
+        job: {
+            "dropped_findings": check.get("dropped_findings", 0),
+            "dropped": check.get("dropped", []),
+            "corrected_locations": check.get("corrected_locations", 0),
+            "source_unverified": check.get("source_unverified", 0),
+            "unverified_sources": check.get("unverified_sources", []),
+        }
+        for job, check in (citations or {}).items()
+        if check
+    }
+    totals = {
+        key: sum(c[key] for c in checks.values())
+        for key in ("dropped_findings", "corrected_locations", "source_unverified")
+    }
+    return checks, totals
+
+
+def consolidate(reviews, expected_jobs, packet, citations=None):
+    """citations: {job id: check} from the per-finding citation check of each valid review."""
     findings = {}
 
     def add(payload, provenance):
@@ -112,11 +133,13 @@ def consolidate(reviews, expected_jobs, packet):
         findings.values(), key=lambda f: (-SEVERITY[f["severity"]], f["stable_key"])
     )
     for f in items:
+        f["source_unverified"] = bool(f.get("source_unverified"))
         f["normalized_severity"] = "minor" if f["severity"] == "low" else "material"
         f["location"], f["claim"] = f["proposal_location"], f["proposal_quote"]
         f["evidence"] = {
             "quote": f["source_quote"],
             "location": f["source_location"],
+            "unverified": f["source_unverified"],
             "impact": f["client_impact"],
             "fix": f["required_fix"],
             "recheck": f["verification_step"],
@@ -129,6 +152,7 @@ def consolidate(reviews, expected_jobs, packet):
     score = sum(scores.values())
     if not complete:
         score = min(score, 40)
+    checks, totals = citation_checks(citations)
     passed = (
         complete
         and all(r.verdict == "PASS" for _, r in reviews)
@@ -146,6 +170,10 @@ def consolidate(reviews, expected_jobs, packet):
         "expected_reviews": expected_jobs,
         "findings": items,
         "material_count": sum(f["severity"] != "low" for f in items),
-        "summary": f"{len(reviews)}/{expected_jobs} valid reviews; {sum(f['severity'] != 'low' for f in items)} material concerns, {sum(f['severity'] == 'low' for f in items)} suggestions.",
+        # Findings dropped because their proposal quote did not resolve, locations corrected to
+        # where a quote was found, and sources cleared as unverified (C1).
+        **totals,
+        "citation_checks": checks,
+        "summary": f"{len(reviews)}/{expected_jobs} valid reviews; {sum(f['severity'] != 'low' for f in items)} material concerns, {sum(f['severity'] == 'low' for f in items)} suggestions. Findings dropped as unverified: {totals['dropped_findings']}.",
         "score_explanation": "Starts at 100 across five dimensions. Each unique concern deducts 25/12/6/1 for critical/high/medium/low within its dimension. Incomplete coverage is capped at 40. The verdict and score describe this one review and are informational; the writer's master revision then applies the findings that fit the offer.",
     }

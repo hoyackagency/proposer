@@ -22,13 +22,19 @@ from app.models.adversarial import (
     ReviewCorrection,
     now,
 )
-from app.schemas.adversarial import PanelConfig, Reviewer, ReviewResult
+from app.schemas.adversarial import (
+    PanelConfig,
+    Reviewer,
+    ReviewResult,
+    VerifiedReviewResult,
+)
 from app.services.adversarial import store
 from app.services.adversarial.packet import (
+    attempt_citations,
     build_packet,
     canonical,
     numbered_packet,
-    validate_citations,
+    verify_citations,
 )
 from app.services.adversarial import revision as revision_module
 from app.services.adversarial.revision import call_writer
@@ -207,7 +213,10 @@ def execute_job(engine, job_id, cfg, transport, attestation):
                 stage = "output contract"
                 result = ReviewResult.model_validate_json(raw)
                 stage = "evidence citations"
-                validate_citations(result, packet)
+                # Checked per finding (C1): an unverifiable finding is dropped and an
+                # unverifiable source cleared, never the review. Only transport and schema
+                # failures fail an attempt and retry it.
+                result, metadata["citations"] = verify_citations(result, packet)
             except UncertainExecution:
                 uncertain = True
                 error = "Reviewer request outcome is unknown; profile quarantined pending operator recovery."
@@ -259,6 +268,7 @@ def aggregate(engine, round_id):
     with Session(engine, expire_on_commit=False) as s:
         round = s.get(ReviewRound, round_id)
         reviews = []
+        citations = {}
         for job in s.exec(
             select(ReviewJob).where(ReviewJob.round_id == round_id)
         ).all():
@@ -272,11 +282,19 @@ def aggregate(engine, round_id):
                 .order_by(ReviewAttempt.number.desc())
             ).first()
             if attempt and attempt.evidence_valid:
+                # Stored after the citation check: dropped findings may leave a REVISE review
+                # without a material finding, which the verified contract accepts.
                 reviews.append(
-                    (str(job.id), ReviewResult.model_validate_json(attempt.result_json))
+                    (
+                        str(job.id),
+                        VerifiedReviewResult.model_validate_json(attempt.result_json),
+                    )
                 )
+                check = attempt_citations(attempt)
+                if check:
+                    citations[str(job.id)] = check
         report = consolidate(
-            reviews, round.expected_jobs, json.loads(round.packet_json)
+            reviews, round.expected_jobs, json.loads(round.packet_json), citations
         )
         round.report_json = canonical(report)
         round.verdict = report["verdict"]
