@@ -299,7 +299,11 @@ def _render_markdown(
     pricing: PricingModel | None,
     draft: ProposalDraft | None,
     output_dir: Path,
+    prepared_at: datetime | None = None,
 ) -> str:
+    # prepared_at pins the cover and version-history date (the review packet uses the draft's
+    # creation time so its content hash never changes when the calendar day changes).
+    stamp = prepared_at or datetime.now()
     client_name = client.company_name if client else "Client"
     logo_ref = _markdown_asset_ref(LOGO_PATH, output_dir)
     client_logo_ref = _markdown_asset_ref(client.logo_path, output_dir) if client and client.logo_path else None
@@ -321,7 +325,7 @@ def _render_markdown(
         f'<p class="cover-contact">{_upwork_safe_value("San Antonio, Texas 78205", proposal)}</p>',
         _cover_url_line(proposal),
         "",
-        f"Prepared {datetime.now().strftime('%B %-d, %Y')}",
+        f"Prepared {stamp.strftime('%B %-d, %Y')}",
         "",
         "# Table of Contents",
         "",
@@ -331,7 +335,7 @@ def _render_markdown(
         "",
         "| Date | Version | Author | Description |",
         "| --- | --- | --- | --- |",
-        f"| {datetime.now().strftime('%-m/%-d/%Y')} | {proposal.version} | Brandon Cross | Initial Draft |",
+        f"| {stamp.strftime('%-m/%-d/%Y')} | {proposal.version} | Brandon Cross | Initial Draft |",
         "",
         "# Overview & Objectives",
         "",

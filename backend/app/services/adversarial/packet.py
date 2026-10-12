@@ -6,7 +6,15 @@ import re
 from pathlib import Path
 from uuid import UUID
 from sqlmodel import Session, select
-from app.models import Campaign, Client, PricingModel, Proposal, QARecord, Transcript
+from app.models import (
+    AgentRun,
+    Campaign,
+    Client,
+    PricingModel,
+    Proposal,
+    QARecord,
+    Transcript,
+)
 from app.services.document_profiles import parse_draft
 
 
@@ -28,6 +36,18 @@ def document(document_id, kind, text, version="1"):
         text=text,
         sha256=hashlib.sha256(text.encode()).hexdigest(),
     )
+
+
+def _draft_date(session: Session, proposal: Proposal, revision_id: str):
+    """A stable date for the rendered package: the reviewed run's creation time, never the
+    wall clock, so the content hash survives a review that crosses midnight."""
+    try:
+        run = session.get(AgentRun, UUID(str(revision_id)))
+    except (TypeError, ValueError):
+        run = None
+    if run is not None and run.created_at:
+        return run.created_at
+    return proposal.created_at
 
 
 def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: str):
@@ -61,7 +81,13 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
         rendered = gov_markdown(draft, proposal, client)
     else:
         rendered = docs._render_markdown(
-            proposal, client, qa, prices[0] if prices else None, draft, Path("/tmp")
+            proposal,
+            client,
+            qa,
+            prices[0] if prices else None,
+            draft,
+            Path("/tmp"),
+            prepared_at=_draft_date(session, proposal, revision_id),
         )
     documents = [document("proposal", "proposal", rendered, digest(raw))]
     for q in qa:

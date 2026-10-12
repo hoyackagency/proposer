@@ -1344,6 +1344,40 @@ def test_config_backward_compatibility_and_single_round(env):
         assert review_options(p) == {"shots_per_role_model": 1, "master_revision": False}
 
 
+def test_packet_hash_does_not_depend_on_the_wall_clock_date(env, monkeypatch):
+    """C02: the rendered proposal carries a date; a review crossing midnight is not 'changed'."""
+    from datetime import datetime as real_datetime, timedelta
+    from app.services import document_service
+
+    class Tomorrow(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime.now(tz) + timedelta(days=1)
+
+    with Session(env[0]) as s:
+        run = _latest_writer_run(s, env[1])
+        raw, run_id = json.loads(run.output_json), str(run.id)
+        today = build_packet(s, s.get(Proposal, env[1]), raw, run_id)
+        monkeypatch.setattr(document_service, "datetime", Tomorrow)
+        tomorrow = build_packet(s, s.get(Proposal, env[1]), raw, run_id)
+    assert today["content_sha256"] == tomorrow["content_sha256"]
+    assert today["documents"][0]["text"] == tomorrow["documents"][0]["text"]
+    monkeypatch.setattr(document_service, "datetime", real_datetime)
+    # End to end: midnight passes while the writer is revising.
+    FakeTransport.behavior = "negative"
+    inner = writer([("executive_summary", "Proposed approach with buyer acceptance.")])
+
+    def reviser(prepared):
+        monkeypatch.setattr(document_service, "datetime", Tomorrow)
+        return inner(prepared)
+
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    assert data["revision_status"] == "applied" and not data["error"], data["error"]
+    assert len(writer_runs(env)) == 2
+
+
 def test_contract_and_citations(env):
     with pytest.raises(ValidationError):
         ReviewResult.model_validate(dict(CLEAN, verified_checks=[]))
