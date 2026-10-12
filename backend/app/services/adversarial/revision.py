@@ -13,6 +13,7 @@ the narrative sections stays byte-identical to the reviewed draft.
 """
 
 import copy
+import html
 import json
 import math
 import re
@@ -97,14 +98,21 @@ Edit rules:
 - scope_limitations is a list of strings: return the full new list, keep every existing item
   verbatim, and only append new limitations or qualifying assumptions.
 - Never change prices, totals, hours, rates, payment terms, tables or the pricing section.
-- Never write a commercial sentence (an amount, currency, percentage, rate, fee, price, cost,
-  payment, discount, deposit or retainer) or a commercial commitment, even without a number
-  (free, no charge, will not bill, waive, refund, reimburse, guarantee, warranty, penalty,
-  credits, unlimited, half, double or twice the cost, a price lock or freeze, matching a
-  competing quote, at our expense). Keep such a sentence exactly as the draft already has it,
-  word for word, or leave it out.
-- Never introduce a number that the draft does not already use next to the same word (a, the,
-  at, of, per and similar words do not count).
+- A sentence you keep word for word from the draft is always accepted. Every sentence you write
+  or reword is checked, and the whole edit is dropped (its findings go to the owner) when one
+  of them breaks a rule below:
+  - Do not write about price, payment, cost, fees, rates, budget, invoices, discounts,
+    refunds, credits, deposits, money or currency, guarantees, warranties or penalties, or
+    about anything free, unlimited, half, double, twice or a quarter, and do not use $ or %.
+    The check reads word stems, so costly, billing, freely, payment and free up all count.
+    Keep such a sentence exactly as the draft has it, word for word, or leave it out.
+  - Do not add quantities. A number, in digits or in words (ninety, week one), may appear only
+    if one of the draft's non-commercial sentences already uses it next to the same word (a,
+    the, at, of, per and similar words do not count). Figures from the price section or any
+    other commercial sentence can never be reused.
+  - Write plain text: ASCII letters, digits and punctuation, accented Latin letters, curly
+    quotes and apostrophes, en and em dashes, the ellipsis and the bullet. No other symbols,
+    special spaces or invisible characters.
 - Keep your voice and the client-facing tone. Do not mention the review, reviewers, the panel,
   findings, flags, verdicts or scores in the proposal text.
 - List the stable_keys each edit addresses in finding_keys.
@@ -474,265 +482,191 @@ def call_writer(prepared: RevisionInput) -> MasterRevision:
 
 # ---------------------------------------------------------------- figure guard
 #
-# A structural rule, not a list of figure shapes (controller ruling H1):
-# A. Commercial sentences cannot be authored. New content is split into sentences and list
-#    items. A sentence is COMMERCIAL when, after normalisation (NFKC, lowercase, hyphens,
-#    dashes, underscores, slashes, parentheses and colons read as spaces), it carries a currency
-#    symbol, a currency word, a percent term, a magnitude word or a k/m/bn/mm suffix, an
-#    always-commercial term (discount, rebate, deposit, retainer, refund, waiver, no-charge and
-#    pricing-method phrases), a currency code glued to digits, or a currency code, rate or price
-#    word or rate phrase in a sentence that also carries a number. A commitment without a
-#    number is commercial too (round-3 I2): free, gratis, costs nothing, will not bill, waive,
-#    reimburse, refund, money-back, match any competing quote, a price lock or freeze, unlimited,
-#    half or a third of the cost, halve, double, twice the, guarantee, warranty, penalty, credits
-#    toward, at our expense, absorb the cost, thrown in, bonus, on us. Every commercial sentence
-#    must already be in the reviewed draft's client-facing text word for word (whitespace
-#    normalised).
-# B. Every other digit-number (thousands separators removed) must already be in that text next
-#    to the same word on its left or right (a normalised token bigram). A function word (a, the,
-#    at, of, per ...) is never a licensing neighbour (round-3 I3).
-# Every check reads folded text (round-3 I1): format characters such as soft hyphens, zero-width
-# characters and bidi marks are removed and look-alike letters (Cyrillic, Greek ...) read as ASCII.
+# An allow-list (controller ruling, round 4). New content is split into sentences and list
+# items. One kept verbatim from the reviewed draft's client-facing text values (runs of spaces
+# aside) is always allowed. Every other, authored, sentence must pass all of:
+# S1 Characters. Only printable ASCII, the newline, the typographic marks ’ ‘ “ ” – — … • and
+#    the Latin-1 letters U+00C0-U+00FF (not × or ÷). Anything else (format and bidi controls,
+#    other control characters, no-break and other spaces, letters of other scripts, full-width
+#    and mathematical forms, currency symbols other than $) drops the edit. Nothing is ever
+#    stripped, so the stored text is exactly the text the checks read. The checks fold the
+#    Latin-1 accents (NFKD).
+# S2 Commercial vocabulary. Lowercased, contractions expanded (n't, won't, can't): a sentence is
+#    COMMERCIAL when a word equals or starts with a commercial stem (also after a re-, pre-,
+#    un-, non-, over-, under-, co- or sur- prefix), is rate/rates/rated or another listed money
+#    word, matches one of a few commitment idioms that carry no commercial word, or when the
+#    sentence carries $ or %. Commercial sentences cannot be authored. Client-problem prose that
+#    uses a stem is refused too (fail closed: its finding becomes owner_needed).
+# S3 Numbers. Spelled-out cardinals are read as digits. Every number must already be in a
+#    NON-COMMERCIAL sentence of the reviewed draft next to the same content word, on the same
+#    side (a function word never licenses). A figure that only a commercial sentence carries,
+#    such as the rate or total of the pricing section, is never reusable.
 # Only the reviewed draft's client-facing text values license anything: never JSON key names,
 # internal notes, review items, the buyer's RFP (bid_context), the attached contract or packet
 # evidence. The planning and Gov price guards, the pricing-amount check and the protected-key
-# assertion still run after this rule.
+# assertion still run after these rules.
 
 # Draft keys whose text is not the client-facing proposal (or not Hoyack's own words).
 UNLICENSED_KEYS = frozenset(
     {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text"}
 )
+CHARACTERS_REASON = "Unsupported characters in revised text"
 COMMERCIAL_REASON = "Would author a commercial term or figure"
-CURRENCY_CODES = frozenset(
-    "usd eur gbp cad aud nzd inr jpy cny mxn chf sek nok dkk zar brl sgd hkd".split()
+FIGURE_REASON = "New figure not in the original draft"
+
+# S1: the characters an authored sentence may carry, besides printable ASCII and the newline.
+TYPOGRAPHIC_MARKS = frozenset("’‘“”–—…•")
+_LATIN1_SIGNS = frozenset("×÷")  # × and ÷ sit among the Latin-1 letters
+
+
+def allowed_character(ch: str) -> bool:
+    return (
+        ch == "\n"
+        or " " <= ch <= "~"
+        or ch in TYPOGRAPHIC_MARKS
+        or ("À" <= ch <= "ÿ" and ch not in _LATIN1_SIGNS)
+    )
+
+
+# What the checks read: typographic marks as ASCII, and the Latin-1 letters that NFKD does not
+# decompose spelled out (the accented ones lose their marks under NFKD).
+_FOLD = str.maketrans(
+    {
+        "‘": "'", "’": "'", "“": '"', "”": '"', "–": "-",
+        "—": "-", "…": "...", "•": " ", "Æ": "AE", "æ": "ae",
+        "Ð": "D", "ð": "d", "Ø": "O", "ø": "o", "Þ": "TH",
+        "þ": "th", "ß": "ss",
+    }
 )
-CURRENCY_WORDS = frozenset(
-    "dollar dollars euro euros pound pounds sterling rupee rupees yen yuan peso pesos franc"
-    " francs cent cents buck bucks".split()
+_PERCENT_SIGNS = frozenset("%‰‱٪﹪％")
+
+# S2. The ruling's commercial stems: a word that equals or starts with one is commercial.
+COMMERCIAL_STEMS = (
+    "pay", "paid", "fee", "price", "pric", "cost", "charg", "bill", "invoic", "budget",
+    "discount", "rebate", "refund", "reimburs", "compensat", "deposit", "upfront", "retainer",
+    "money", "dollar", "cents", "euro", "sterling", "rupee", "spend", "expens", "invest",
+    "afford", "cheap", "quote", "quot", "subscription", "installment", "instalment", "licen",
+    "waiv", "gratis", "complimentary", "free", "guarante", "warrant", "penalt", "credit",
+    "bonus", "half", "halv", "double", "twice", "triple", "quarter", "percent", "unlimited",
+    # Money words the ruling's stems miss (round-3 probes).
+    "cash", "gift", "fund", "overrun", "undercut", "markdown", "markup", "shortfall", "absorb",
+    "throw", "threw", "spent", "owe", "loan", "royalt", "escrow", "remit", "overage", "incur",
+    "outlay", "concession", "tranche", "gratuit",
 )
-PERCENT_WORDS = frozenset("percent percents percentage percentages pct bps".split())
-MAGNITUDE_WORDS = frozenset(
-    "hundred hundreds thousand thousands million millions billion billions trillion trillions"
-    " lakh lakhs crore crores grand".split()
+# Commercial as whole words only (a stem would catch ordinary words: table, center, taxonomy).
+COMMERCIAL_WORDS = frozenset(
+    "rate rates rated cent pct bps usd eur gbp cad aud nzd inr jpy cny mxn chf sek nok dkk zar"
+    " brl sgd hkd pound pounds yen yuan peso pesos franc francs buck bucks lakh lakhs crore"
+    " crores savings balance balances tax taxes taxed taxable taxation lump tab tabs sponsors"
+    " sponsored sponsoring sponsorship sponsorships revenue revenues income profit profits"
+    " profitable profitability earnings worth dime dimes penny pennies perk perks hourly diem"
+    " buy buys grand grands quid pence".split()
 )
-# Commercial with or without a number.
-ALWAYS_COMMERCIAL_WORDS = frozenset(
-    "discount discounts discounted discounting rebate rebates deposit deposits retainer"
-    " retainers refund refunds refunded refunding refundable waive waives waived waiving waiver"
-    " waivers gratis freebie freebies complimentary reimburse reimburses reimbursed reimbursing"
-    " reimbursement reimbursements reimbursable unlimited halve halves halved halving guarantee"
-    " guarantees guaranteed guaranteeing guaranty guaranties warranty warranties warrantied"
-    " penalty penalties".split()
+# A stem after one of these prefixes still counts (repay, prepaid, unpaid, overcharge,
+# surcharge, nonrefundable, underpriced, copay).
+_STEM_PREFIXES = ("re", "pre", "un", "non", "over", "under", "co", "sur")
+# Ordinary words that merely start with a stem.
+_NOT_COMMERCIAL = (
+    "feed", "feel", "feet", "investigat", "payload", "europ", "fundament",
 )
-# Commercial when the sentence also carries a number.
-PRICE_WORDS = frozenset(
-    "rate rates fee fees price prices priced pricing cost costs costing costed invoice invoices"
-    " invoiced invoicing payment payments pay pays paying paid payable charge charges charged"
-    " charging bill bills billed billing billable budget budgets budgeted installment"
-    " installments instalment instalments subscription subscriptions quote quotes quoted tariff"
-    " tariffs hourly net".split()
+# Commitments that carry no commercial word.
+_IDIOM_RE = re.compile(
+    r"\b(?:on the house|(?:is|are|be|been|being|comes?|came) on (?:us|hoyack|me)"
+    r"|(?:our|my|hoyack's) treat"
+    r"|match(?:es|ed|ing)? (?:[\w']+ ){0,3}(?:offers?|bids?|deals?)"
+    r"|(?:make|makes|made|making) (?:[\w']+ ){1,2}whole"
+    r"|(?:write|writes|wrote|written|writing) (?:[\w']+ ){0,2}off|write offs?"
+    r"|(?:cover|covers|covered|covering|bear|bears|bore|borne|shoulder|shoulders|shouldered)"
+    r" (?:the (?:rest|remainder|difference)|(?:[\w']+ ){0,2}travel)"
+    r"|for nothing|out of (?:[\w']+ ){0,2}pockets?|compliments of|settl(?:e|es|ed|ing) up"
+    r"|(?:pick|picks|picked|picking) up the (?:check|cheque)"
+    r"|(?:better|best|special|sweetheart|package) deals?)\b"
 )
-NUMBER_WORDS = frozenset(
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen"
-    " fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy"
-    " eighty ninety dozen".split()
-)
-_COMMERCIAL_PHRASE_RE = re.compile(
-    r"\b(?:basis points?|per cent|free of charge|without charge|no charge"
-    r"|at no (?:additional |extra )?(?:cost|charge)|no (?:additional|extra) (?:costs?|charges?|fees?)"
-    r"|complimentary|pro bono|fixed (?:prices?|fees?)|not to exceed|time and materials?)\b"
-)
-# A k/bn/mm suffix anywhere (approx.48k); a single-letter m/b suffix only on a number that
-# does not continue a word or clause label (b2b, L.3b).
-_SUFFIX_RE = re.compile(
-    r"(?<![^\W_])\d+(?:[.,]\d+)*\s?(?:k|bn|mm)\b|(?<![\w.,])\d+(?:[.,]\d+)*(?:m|b)\b"
-)
-_RATE_PHRASE_RE = re.compile(
-    r"\b(?:per (?:hour|hr|day|week|wk|month|mo|year|yr|annum|user|seat|licen[cs]e|head|person)s?"
-    r"|(?:an?|each) (?:hour|day|week|month|year))\b"
-)
-_SLASH_RATE_RE = re.compile(
-    r"/\s*(?:hrs?|h|hours?|days?|d|wks?|weeks?|mos?|months?|yrs?|years?|annum|users?|seats?"
-    r"|licen[cs]es?)\b"
-)
-_GENERIC_CODE_RE = re.compile(r"(?<![A-Za-z])[A-Z]{3}\d|\d[A-Z]{3}(?![A-Za-z])")
-# Commitments without a number (round-3 I2), matched on normalised text (lowercase, dashes and
-# slashes read as spaces).
-_DETERMINERS = (
-    r"(?:(?:the|our|its|their|your|his|her|this|that|these|those|hoyack's|acme's|all|any|full"
-    r"|entire|total|current|today's) )*"
-)
-_PORTION_NOUNS = (
-    r"(?:costs?|prices?|pricing|fees?|charges?|amounts?|budgets?|rates?|spend|spending|expenses?)"
-)
-_COMMITMENT_RE = re.compile(
-    r"\b(?:"
-    r"on the house|money back|at cost|no questions asked|liquidated damages|service credits?"
-    r"|(?:throw|throws|threw|thrown|throwing) in|bonus(?:es)?"
-    r"|(?:is|are|be|comes?|came) on (?:us|hoyack)"
-    r"|price protection|most favou?red (?:customer|nation)|foot(?:s|ed|ing)? the bill"
-    r"|free of (?:charge|cost)|(?:cost|charge|fee|price|risk|royalty|licen[cs]e|rent|tax|duty"
-    r"|commission|interest|subscription)s? ?free"
-    r"|(?:no|zero|without|nil) (?:extra |additional |further |added |upfront )?(?:costs?|charges?"
-    r"|fees?)"
-    r"|(?:cost|costs|costing|owe|owes|owed|owing|pay|pays|paying|paid|charge|charges|charged"
-    r"|bill|bills|billed|spend|spends|spent)(?: [\w']+)? nothing"
-    r"|nothing (?:extra |more |additional |further )?(?:to pay|is owed|is due)"
-    r"|(?:not|never|won't|wont|cannot|can't|no longer)(?: be| been| to)? (?:bill|bills|billed"
-    r"|billing|charge|charges|charged|charging|invoice|invoices|invoiced|invoicing)"
-    r"|match(?:es|ed|ing)? (?:any |every |all |a |the )?(?:competing|competitor'?s?|competitive"
-    r"|other|rival|lower|lowest|cheaper|better)(?: [\w']+)? (?:quotes?|prices?|pricing|offers?"
-    r"|bids?|rates?|proposals?)"
-    r"|price match\w*"
-    r"|(?:prices?|pricing|fees?)(?: [\w']+){0,3}? (?:lock|locks|locked|freeze|freezes|froze"
-    r"|frozen|increase|increases|increased|rise|rises|rose|go up|goes up|stay|stays|stayed"
-    r"|remain|remains|remained|unchanged|capped|fixed|held|guaranteed)"
-    r"|(?:lock|locks|locked|locking|freeze|freezes|froze|frozen|freezing|cap|caps|capped"
-    r"|capping) (?:in |down )?" + _DETERMINERS + r"(?:prices?|pricing|rates?|fees?|costs?|spend"
-    r"|spending|budgets?)"
-    r"|rates?(?: [\w']+){0,3}? (?:lock|locks|locked|freeze|frozen|capped|fixed|guaranteed)"
-    r"|half (?:of )?" + _DETERMINERS + r"(?:[\w']+ )?" + _PORTION_NOUNS
-    + r"|(?:quarter|third|fifth|tenth)s? of " + _DETERMINERS + r"(?:[\w']+ )?" + _PORTION_NOUNS
-    + r"|twice (?:the|as)"
-    r"|credit(?:s|ed|ing)? (?:toward|towards|against|back)|(?:will|shall|would|to) credit"
-    r"|at (?:[\w']+ ){1,2}(?:expense|cost)(?! of| to)"
-    r"|(?:costs?|expenses?|fees?|charges?) (?:is |are |will be |to be |shall be )?(?:borne|covered"
-    r"|paid|absorbed|met|waived) by"
-    r"|(?:cover|covers|covered|covering|absorb|absorbs|absorbed|absorbing|bear|bears|bore|borne)"
-    r" (?:for )?" + _DETERMINERS
-    + r"(?:[\w']+ )?(?:costs?|expenses?|fees?|charges?|overruns?|travel)"
-    r"|absorb(?:s|ed|ing)?(?: [\w']+){0,4}? (?:costs?|expenses?|fees?|overruns?|charges?|prices?"
-    r"|travel|hours|difference|increases?|risk)"
-    r")\b"
-)
-# "double" is an offer (double the support), except for these process terms.
-_DOUBLE_RE = re.compile(
-    r"\bdoubl(?:e|es|ed|ing)\b(?! (?:check|checks|checked|checking|entry|entries|key|keys|keyed"
-    r"|keying|count|counts|counted|counting|posting|postings|payment|payments|booking|bookings"
-    r"|billing|handling|work|click|clicks|data|digit|digits)\b)"
-)
-# "free" is an offer, except free up, feel free, free text or form, and a compound such as
-# paper-free or hands-free (cost-free, fee-free and risk-free stay offers).
-_DASHES = "-" + "".join(map(chr, range(0x2010, 0x2016))) + chr(0x2212)
-_FREE_COMPOUND_RE = re.compile(r"(?<![^\W_])([^\W\d_]+)[" + _DASHES + r"]free\b")
-_FREE_PROSE_RE = re.compile(r"\b(?:free (?:up|text|form|flowing)|feel free)\b")
-_FREE_RE = re.compile(r"\bfree\b")
-_MONEY_FREE = frozenset(
-    "cost costs charge charges fee fees price prices risk royalty royalties license licence"
-    " licensing rent tax duty commission interest subscription payment debt toll".split()
-)
-# Round-3 I3: a function word next to a number never licenses it ("at 150" in the pricing
-# sentence must not license "capped at 150 hours").
+# S3: spelled-out cardinals.
+_UNITS = {
+    word: value
+    for value, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen"
+        " fifteen sixteen seventeen eighteen nineteen".split()
+    )
+}
+_TENS = {
+    word: 10 * value
+    for value, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)
+}
+_HUNDREDS = frozenset({"hundred", "hundreds"})
+_SCALES = {
+    "thousand": 10**3, "thousands": 10**3, "million": 10**6, "millions": 10**6,
+    "billion": 10**9, "billions": 10**9, "dozen": 12, "dozens": 12,
+}
+# Round-3 I3, kept: a function word next to a number never licenses it ("at 150" in the
+# pricing sentence must not license "capped at 150 hours").
 FUNCTION_WORDS = frozenset(
     "a an the at of in on to for by per and or with from is are was be as than about over"
     " under up each".split()
 )
-# Round-3 I1: what every check reads. Format characters (Unicode category Cf: soft hyphen,
-# zero-width space and joiners, word joiner, byte-order mark, bidi marks and overrides), these
-# invisible fillers and every combining mark are removed; a narrow space inside a word or a
-# number is closed up; look-alike letters are folded to ASCII.
-_INVISIBLE_FILLERS = frozenset(
-    map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x2800,
-              0x3164, 0xFFA0))
-)
-_NARROW_SPACE_RE = re.compile(
-    r"(?<=[^\W_])["
-    + "".join(map(chr, (0x2005, 0x2006, 0x2008, 0x2009, 0x200A, 0x202F, 0x205F)))
-    + r"](?=[^\W_])"
-)
-# Look-alike letters (case kept; the checks lowercase later) and curly apostrophes.
-_CONFUSABLES = str.maketrans(
-    {
-        # Cyrillic
-        0x0430: "a", 0x0432: "b", 0x0433: "r", 0x0435: "e", 0x0438: "u", 0x043A: "k",
-        0x043C: "m", 0x043D: "h", 0x043E: "o", 0x043F: "n", 0x0440: "p", 0x0441: "c",
-        0x0442: "t", 0x0443: "y", 0x0445: "x", 0x0448: "w", 0x044C: "b", 0x0455: "s",
-        0x0456: "i", 0x0458: "j", 0x04BB: "h", 0x04CF: "l", 0x0501: "d", 0x051B: "q",
-        0x051D: "w", 0x0405: "S", 0x0406: "I", 0x0408: "J", 0x0410: "A", 0x0412: "B",
-        0x0415: "E", 0x041A: "K", 0x041C: "M", 0x041D: "H", 0x041E: "O", 0x0420: "P",
-        0x0421: "C", 0x0422: "T", 0x0423: "Y", 0x0425: "X", 0x04BA: "H", 0x04C0: "I",
-        0x0500: "D", 0x051A: "Q", 0x051C: "W",
-        # Greek
-        0x03B1: "a", 0x03B2: "b", 0x03B3: "y", 0x03B5: "e", 0x03B7: "n", 0x03B9: "i",
-        0x03BA: "k", 0x03BC: "u", 0x03BD: "v", 0x03BF: "o", 0x03C1: "p", 0x03C4: "t",
-        0x03C5: "u", 0x03C7: "x", 0x03C9: "w", 0x03F2: "c", 0x03F3: "j", 0x0391: "A",
-        0x0392: "B", 0x0395: "E", 0x0396: "Z", 0x0397: "H", 0x0399: "I", 0x039A: "K",
-        0x039C: "M", 0x039D: "N", 0x039F: "O", 0x03A1: "P", 0x03A4: "T", 0x03A5: "Y",
-        0x03A7: "X", 0x03F9: "C", 0x037F: "J",
-        # Armenian
-        0x0570: "h", 0x0578: "n", 0x057D: "u", 0x0581: "g", 0x0563: "q", 0x0566: "q",
-        0x0585: "o", 0x053C: "L", 0x054D: "U", 0x0555: "O",
-        # Cherokee
-        0x13A0: "D", 0x13A1: "R", 0x13A2: "T", 0x13A9: "Y", 0x13AA: "A", 0x13AB: "J",
-        0x13AC: "E", 0x13B3: "W", 0x13B7: "M", 0x13BB: "H", 0x13C0: "G", 0x13C3: "Z",
-        0x13CF: "b", 0x13D2: "R", 0x13D9: "V", 0x13DA: "S", 0x13DE: "L", 0x13DF: "C",
-        0x13E2: "P", 0x13E6: "K", 0x13F4: "B",
-        # Latin small capitals, dotless, open and stroked letters
-        0x0131: "i", 0x0237: "j", 0x0251: "a", 0x0261: "g", 0x0262: "g", 0x0269: "i",
-        0x026A: "i", 0x0274: "n", 0x0280: "r", 0x028F: "y", 0x0299: "b", 0x029C: "h",
-        0x029F: "l", 0x1D00: "a", 0x1D04: "c", 0x1D05: "d", 0x1D07: "e", 0x1D0A: "j",
-        0x1D0B: "k", 0x1D0D: "m", 0x1D0F: "o", 0x1D18: "p", 0x1D1B: "t", 0x1D1C: "u",
-        0x1D20: "v", 0x1D21: "w", 0x1D22: "z", 0xA730: "f", 0xA731: "s", 0x00F8: "o",
-        0x00D8: "O", 0x0111: "d", 0x0110: "D", 0x0142: "l", 0x0141: "L", 0x0127: "h",
-        0x0126: "H", 0x0167: "t", 0x0166: "T", 0x0180: "b", 0x0268: "i", 0x0289: "u",
-        0x00F0: "d", 0x01C0: "l",
-        # Apostrophes
-        0x2018: "'", 0x2019: "'", 0x02BC: "'", 0x02B9: "'", 0x2032: "'",
-    }
-)
-_PERCENT_SIGNS = frozenset("%‰‱")
 _SPACE_PUNCT_RE = re.compile(r"[\-‐-―−_/\\():\[\]{}]")
 _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
-_TOKEN_RE = re.compile(r"\d+(?:[.,]\d+)*|[^\W\d_]+")
-_BULLET_RE = re.compile(r"^\s*(?:[-*•▪●>]+|\d+[.)])\s+")
-_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+|(?<=[.!?][\"'”’)\]])\s+")
+_TOKEN_RE = re.compile(r"[0-9]+(?:[.,][0-9]+)*|[a-z]+(?:'[a-z]+)*")
+# Sentences and list items: lines split on the newline only, sentences on ASCII spaces after
+# . ! or ? (and a closing quote or bracket). Bullets are ASCII marks or •. Every other
+# character stays inside a sentence, where S1 reads it.
+_BULLET_RE = re.compile(r"^ *(?:[-*>•]+|\d{1,2}[.)]) +")
+_BOUNDARY_RE = re.compile(r"[.!?][\"'”’)\]]* +")
+# A period after one of these, or after a single letter (U.S., J. Smith), ends no sentence, so
+# an original sentence's tail ("pays $5,000") is never a unit of its own.
+_ABBREVIATIONS = frozenset(
+    "inc ltd co corp llc mr mrs ms dr st jr sr vs etc approx no e.g i.e".split()
+)
+_LAST_WORD_RE = re.compile(r"([A-Za-z][A-Za-z.]*)$")
 
 
-def _strip_invisible(text: str) -> str:
-    """Without format characters (Cf) and the invisible fillers."""
-    return "".join(
-        ch
-        for ch in str(text or "")
-        if unicodedata.category(ch) != "Cf" and ch not in _INVISIBLE_FILLERS
-    )
+# What a reader of an export sees (round 4): the PDF renders **bold** and [text](url) links, the
+# DOCX drops ** and every backslash, and a Markdown viewer also decodes entities and drops HTML
+# tags and comments, emphasis, code and escape marks.
+_MARKDOWN_LINK_RE = re.compile(r"!?\[([^\]]*)\](?:\(([^)]*)\)|\[[^\]]*\])")
+_HTML_TAG_RE = re.compile(r"<!--.*?-->|</?[A-Za-z][^<>]*>", re.DOTALL)
+_MARKUP_MARKS = str.maketrans("", "", "*_`~\\")
+
+
+def _rendered(text: str) -> str:
+    """The text as an export shows it: markup removed, entities decoded, link text in place and
+    link targets appended, so markup can split neither a word nor a number for the checks."""
+    targets = []
+
+    def link(match):
+        if match.group(2):
+            targets.append(match.group(2))
+        return match.group(1)
+
+    text = _MARKDOWN_LINK_RE.sub(link, str(text))
+    text = html.unescape(_HTML_TAG_RE.sub("", text)).translate(_MARKUP_MARKS)
+    return " ".join([text] + [target.translate(_MARKUP_MARKS) for target in targets])
 
 
 def _fold(text: str) -> str:
-    """The text every check reads (round-3 I1), letter case kept: format characters (Cf),
-    invisible fillers and combining marks removed, a narrow space inside a word or number
-    closed up, compatibility forms (full width, mathematical letters, ligatures) and look-alike
-    letters read as ASCII, and every Unicode decimal digit read as an ASCII digit."""
-    text = _NARROW_SPACE_RE.sub("", _strip_invisible(text))
-    text = "".join(
-        ch
-        for ch in unicodedata.normalize("NFKD", text)
-        if unicodedata.category(ch) not in ("Mn", "Me", "Cf")
-    )
-    text = unicodedata.normalize("NFKC", text.translate(_CONFUSABLES))
-    return "".join(
-        str(unicodedata.decimal(ch)) if ch.isdecimal() and not ch.isascii() else ch for ch in text
-    )
+    """The text every check reads, letter case kept: typographic marks as ASCII, Latin-1
+    accents removed (NFKD), compatibility forms read as ASCII, format characters and combining
+    marks dropped."""
+    text = unicodedata.normalize("NFKD", str(text).translate(_FOLD))
+    return "".join(ch for ch in text if unicodedata.category(ch) not in ("Mn", "Me", "Cf"))
 
 
 def _simplify(folded: str) -> str:
-    """Lowercase, no thousands separators; dashes, underscores, slashes, parentheses, brackets
-    and colons become spaces; whitespace collapsed."""
-    text = _THOUSANDS_RE.sub("", folded.lower())
+    """Lowercase, contractions expanded, no thousands separators; dashes, underscores,
+    slashes, parentheses, brackets and colons become spaces; whitespace collapsed."""
+    text = folded.lower()
+    text = re.sub(r"\bwon't\b", "will not", text)
+    text = re.sub(r"\bcan't\b", "can not", text)
+    text = re.sub(r"n't\b", " not", text)
+    text = _THOUSANDS_RE.sub("", text)
     return " ".join(_SPACE_PUNCT_RE.sub(" ", text).split())
 
 
 def _normalise(text: str) -> str:
-    """Folded (I1) and simplified text: what the commercial, figure and review checks read."""
-    return _simplify(_fold(str(text)))
-
-
-def _offers_free(folded: str) -> bool:
-    """'free' as an offer. Free up, feel free, free text and a compound such as paper-free are
-    prose."""
-    kept = _FREE_COMPOUND_RE.sub(
-        lambda m: m.group(0) if m.group(1) in _MONEY_FREE else m.group(1), folded.lower()
-    )
-    return bool(_FREE_RE.search(_FREE_PROSE_RE.sub(" ", _simplify(kept))))
+    """Rendered, folded and simplified text: what the commercial, figure and review checks
+    read."""
+    return _simplify(_fold(_rendered(text)))
 
 
 def _number_key(token: str) -> str:
@@ -742,48 +676,163 @@ def _number_key(token: str) -> str:
         return token
 
 
-def _tokens(sentence: str) -> list[str]:
-    return [
-        _number_key(t) if t[0].isdigit() else t for t in _TOKEN_RE.findall(_normalise(sentence))
+def _is_number(token: str) -> bool:
+    return token[0].isdigit()
+
+
+def _cardinal(words: list[str], start: int):
+    """(value, end) of the number spelled out at words[start] (digits may lead: 48 thousand,
+    2.5 million), or (None, start)."""
+    total, current, last, i = Decimal(0), None, None, start
+    while i < len(words):
+        word = words[i]
+        if _is_number(word):
+            if last is not None:
+                break
+            try:
+                current = Decimal(word)
+            except InvalidOperation:
+                break
+            last = "digits"
+        elif word in _UNITS:
+            if last in ("digits", "unit") or (last == "tens" and not 1 <= _UNITS[word] <= 9):
+                break
+            current = (current or 0) + _UNITS[word]
+            last = "unit"
+        elif word in _TENS:
+            if last in ("digits", "unit", "tens"):
+                break
+            current = (current or 0) + _TENS[word]
+            last = "tens"
+        elif word in _HUNDREDS:
+            if last == "hundred":
+                break
+            current = (1 if current is None else current) * 100
+            last = "hundred"
+        elif word in _SCALES:
+            total += (1 if current is None else current) * _SCALES[word]
+            current, last = None, "scale"
+        elif (
+            word == "and"
+            and last in ("hundred", "scale")
+            and i + 1 < len(words)
+            and (words[i + 1] in _UNITS or words[i + 1] in _TENS)
+        ):
+            pass
+        else:
+            break
+        i += 1
+    if last is None:
+        return None, start
+    return total + (current or 0), i
+
+
+def _cardinals(words: list[str]) -> list[str]:
+    """Words with every number read as one normalised digit token ("forty-eight thousand"
+    and "48,000" are both 48000; "threefold" is 3)."""
+    words = [
+        str(_UNITS.get(w[:-4], _TENS.get(w[:-4])))
+        if w.endswith("fold") and (w[:-4] in _UNITS or w[:-4] in _TENS)
+        else w
+        for w in words
     ]
+    out, i = [], 0
+    while i < len(words):
+        value, end = _cardinal(words, i)
+        if value is None:
+            # A number that is not a plain decimal (48.000,00) stays as written.
+            out.append(_number_key(words[i]) if _is_number(words[i]) else words[i])
+            i += 1
+        else:
+            out.append(_number_key(str(value)))
+            i = end
+    return out
+
+
+def _tokens(sentence: str) -> list[str]:
+    return _cardinals(_TOKEN_RE.findall(_normalise(sentence)))
+
+
+def _sentence_ends(line: str):
+    for match in _BOUNDARY_RE.finditer(line):
+        if line[match.start()] == ".":
+            word = _LAST_WORD_RE.search(line[: match.start()])
+            if word and (
+                len(word.group(1).split(".")[-1]) == 1
+                or word.group(1).lower() in _ABBREVIATIONS
+            ):
+                continue
+        yield match
 
 
 def sentences(text: str) -> list[str]:
-    """Sentences and list items, each whitespace normalised, without a leading bullet. Invisible
-    characters are removed and a narrow space inside a word or number is closed up first, so
-    neither can split a word (I1)."""
+    """Sentences and list items exactly as written, with runs of spaces collapsed and no
+    leading bullet. Nothing else is removed or folded (S1 reads what is stored)."""
     found = []
-    for line in str(text).splitlines():
-        line = _BULLET_RE.sub("", _NARROW_SPACE_RE.sub("", _strip_invisible(line)), count=1)
-        for part in _SENTENCE_END_RE.split(line):
-            part = " ".join(part.split())
+    for line in str(text).split("\n"):
+        line = _BULLET_RE.sub("", line, count=1)
+        start = 0
+        parts = []
+        for match in _sentence_ends(line):
+            parts.append(line[start : match.end()])
+            start = match.end()
+        parts.append(line[start:])
+        for part in parts:
+            part = re.sub(" +", " ", part).strip(" ")
             if part:
                 found.append(part)
     return found
 
 
-def is_commercial(sentence: str) -> bool:
-    text = _fold(str(sentence))
-    if any(ch in _PERCENT_SIGNS or unicodedata.category(ch) == "Sc" for ch in text):
+def _spelled_out(tokens: list[str]) -> list[str]:
+    """Words split into pieces read as one word: letter by letter (d o l l a r s, f.r.e.e), or
+    two or three short pieces of three letters or fewer (f ree, fr ee, gra tis)."""
+    joined, run = [], []
+    for token in tokens + [""]:
+        if len(token) == 1 and token.isalpha():
+            run.append(token)
+            continue
+        if len(run) > 1:
+            joined.append("".join(run))
+        run = []
+    short = [t if t.isalpha() and len(t) <= 3 else None for t in tokens]
+    for size in (2, 3):
+        for i in range(len(short) - size + 1):
+            window = short[i : i + size]
+            if all(window):
+                joined.append("".join(window))
+    return joined
+
+
+def _commercial_word(word: str) -> bool:
+    if word in COMMERCIAL_WORDS:
         return True
-    if _GENERIC_CODE_RE.search(text):
-        return True
-    norm = _simplify(text)
-    words = _TOKEN_RE.findall(norm)
-    vocabulary = set(words)
-    if vocabulary & (CURRENCY_WORDS | PERCENT_WORDS | MAGNITUDE_WORDS | ALWAYS_COMMERCIAL_WORDS):
-        return True
-    if _COMMERCIAL_PHRASE_RE.search(norm) or _SUFFIX_RE.search(norm):
-        return True
-    if _COMMITMENT_RE.search(norm) or _DOUBLE_RE.search(norm) or _offers_free(text):
-        return True
-    if not any(w[0].isdigit() or w in NUMBER_WORDS for w in words):
+    if word.startswith(_NOT_COMMERCIAL):
         return False
-    return bool(
-        vocabulary & (PRICE_WORDS | CURRENCY_CODES)
-        or _RATE_PHRASE_RE.search(norm)
-        or _SLASH_RATE_RE.search(text.lower())
+    if word.startswith(COMMERCIAL_STEMS):
+        return True
+    return any(
+        word.startswith(prefix) and word[len(prefix) :].startswith(COMMERCIAL_STEMS)
+        for prefix in _STEM_PREFIXES
     )
+
+
+def is_commercial(sentence: str) -> bool:
+    """S2: the sentence carries $ or % (any currency or percent sign, for draft text), a
+    commercial stem or word, or a commitment idiom."""
+    raw = _rendered(sentence)
+    folded = _fold(raw)
+    if any(
+        ch == "$" or ch in _PERCENT_SIGNS or unicodedata.category(ch) == "Sc"
+        for ch in str(sentence) + raw + folded
+    ):
+        return True
+    text = _simplify(folded)
+    if _IDIOM_RE.search(text):
+        return True
+    tokens = _TOKEN_RE.findall(text)
+    words = [t for t in tokens if not _is_number(t)]
+    return any(_commercial_word(w) for w in words + _spelled_out(tokens))
 
 
 def client_texts(value, key=None):
@@ -804,8 +853,8 @@ def client_texts(value, key=None):
 class OriginalText:
     """What the reviewed draft's client-facing text licenses."""
 
-    sentences: set = field(default_factory=set)
-    bigrams: set = field(default_factory=set)  # (word, number) and (number, word)
+    sentences: set = field(default_factory=set)  # every sentence and list item, verbatim
+    bigrams: set = field(default_factory=set)  # (word, number), (number, word): non-commercial
     vocabulary: str = ""  # normalised text, for review-vocabulary lookups
 
 
@@ -815,9 +864,11 @@ def original_text(raw: dict) -> OriginalText:
         normalised.append(_normalise(text))
         for sentence in sentences(text):
             found.add(sentence)
+            if is_commercial(sentence):
+                continue  # S3: a commercial sentence licenses no number.
             tokens = _tokens(sentence)
             for i, token in enumerate(tokens):
-                if token[0].isdigit():
+                if _is_number(token):
                     if i > 0 and tokens[i - 1] not in FUNCTION_WORDS:
                         bigrams.add((tokens[i - 1], token))
                     if i + 1 < len(tokens) and tokens[i + 1] not in FUNCTION_WORDS:
@@ -825,19 +876,34 @@ def original_text(raw: dict) -> OriginalText:
     return OriginalText(found, bigrams, " | ".join(normalised))
 
 
+def authored(text: str, original: OriginalText) -> list[str]:
+    """The sentences and list items of `text` that are not verbatim in the reviewed draft."""
+    return [s for s in dict.fromkeys(sentences(text)) if s not in original.sentences]
+
+
+def character_problems(text: str, original: OriginalText) -> list[str]:
+    """S1: the unsupported characters in the authored sentences, in order of appearance."""
+    found = []
+    for sentence in authored(text, original):
+        # An entity (&nbsp;, &#8238;) is the character a Markdown viewer shows.
+        for ch in sentence + html.unescape(sentence):
+            if not allowed_character(ch) and ch not in found:
+                found.append(ch)
+    return found
+
+
 def figure_problems(text: str, original: OriginalText):
-    """(commercial sentences not in the draft word for word, numbers without an original
-    neighbour other than a function word). Both empty means the text authors no commercial term
-    or figure."""
+    """(S2: commercial authored sentences, S3: numbers no non-commercial sentence of the draft
+    has next to the same word). Both empty means the text authors no commercial term or
+    figure."""
     commercial, numbers = [], []
-    for sentence in sentences(text):
+    for sentence in authored(text, original):
         if is_commercial(sentence):
-            if sentence not in original.sentences and sentence not in commercial:
-                commercial.append(sentence)
+            commercial.append(sentence)
             continue
         tokens = _tokens(sentence)
         for i, token in enumerate(tokens):
-            if not token[0].isdigit():
+            if not _is_number(token):
                 continue
             left = (tokens[i - 1], token) if i > 0 else None
             right = (token, tokens[i + 1]) if i + 1 < len(tokens) else None
@@ -1070,23 +1136,28 @@ def _set_section(raw, section, content, gov):
         raw[section] = content
 
 
-_CLEAN_SPLIT_RE = re.compile(r"((?<=[.!?])\s+|\n+)")
-
-
 def _clean(text: str, keep=frozenset()) -> str:
     """The default writer's internal-language sanitizer (plain-text clean-up, no pricing), for
     non-Gov drafts only. A fresh non-Gov draft already went through it; sentences that are
     already in the reviewed draft (`keep`) are left exactly as they are, so an owner's wording
-    survives, and only new sentences are cleaned."""
+    survives, and only new sentences are cleaned. It walks the guard's own sentence units."""
     from app.services import proposal_writer_service as pws
 
-    parts = _CLEAN_SPLIT_RE.split(str(text))
-    for i in range(0, len(parts), 2):
-        if all(sentence in keep for sentence in sentences(parts[i])):
-            continue
-        for pattern in pws.INTERNAL_ONLY_PATTERNS:
-            parts[i] = re.sub(pattern, "", parts[i])
-    return re.sub(r"\n{3,}", "\n\n", "".join(parts)).strip()
+    lines = []
+    for line in str(text).split("\n"):
+        parts, start = [], 0
+        for match in _sentence_ends(line):
+            parts.append(line[start : match.end()])
+            start = match.end()
+        parts.append(line[start:])
+        for i, part in enumerate(parts):
+            if all(sentence in keep for sentence in sentences(part)):
+                continue
+            for pattern in pws.INTERNAL_ONLY_PATTERNS:
+                part = re.sub(pattern, "", part)
+            parts[i] = part
+        lines.append("".join(parts))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def _normalise_content(edit, raw, gov, keep_signature, keep=frozenset()):
@@ -1143,7 +1214,9 @@ INPUT_NEEDED_RE = re.compile(r"\[input needed:[^\]]*\]", re.IGNORECASE)
 REVIEW_META_RE = re.compile(
     r"\b(?:adversarial|reviewers?|review panels?|panel reviews?|findings?|flagged"
     r"|red ?team(?:s|ed|ing)?|verdicts?|rubrics?|scores?|scored|scoring|the review"
-    r"|stable keys?|master revision|(?:ceo|cfo|coo|cto) lens(?:es)?)\b"
+    r"|stable keys?|master revision|(?:ceo|cfo|coo|cto) lens(?:es)?"
+    r"|peer reviews?|critics?|critiques?|critiqued|evaluators?"
+    r"|audits? of (?:this|the|our) proposals?)\b"
 )
 
 
@@ -1253,6 +1326,17 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
             continue
         base = _base_text(raw, edit.section, gov)
         new_text = "\n".join(content) if isinstance(content, list) else str(content)
+        unsupported = character_problems(checked, original)
+        if unsupported:
+            drop(
+                CHARACTERS_REASON
+                + ": "
+                + ", ".join("U+%04X" % ord(ch) for ch in unsupported[:5])
+                + " (an authored sentence may use only plain text: ASCII letters, digits and"
+                " punctuation, accented Latin letters, curly quotes, en and em dashes, the"
+                " ellipsis and the bullet)."
+            )
+            continue
         meta = _review_meta(checked, original.vocabulary, sent_keys)
         if meta:
             drop(
@@ -1288,9 +1372,11 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
             continue
         if numbers:
             drop(
-                "New figure not in the original draft: "
+                FIGURE_REASON
+                + ": "
                 + ", ".join(numbers[:5])
-                + " (a number must already be in the draft next to the same word)."
+                + " (a number must already be in a non-commercial sentence of the draft next to"
+                " the same word)."
             )
             continue
         if pricing_money is not None:
