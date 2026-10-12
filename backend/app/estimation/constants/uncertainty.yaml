@@ -1,0 +1,25 @@
+# Cone of uncertainty, percentiles, allocation (planning-suite spec 6.7, 6.8.1).
+defaults:
+  disclosure: client
+  client_facing_allowed: false
+constants:
+  - {id: cone.ic.low, value: "0.25", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.ic.high, value: "4.0", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.apd.low, value: "0.50", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.apd.high, value: "2.0", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.rc.low, value: "0.67", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.rc.high, value: "1.5", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.uid.low, value: "0.80", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: cone.uid.high, value: "1.25", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: "Table 4-1 p.39"}
+  - {id: z.p70, value: "0.5244005", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: "NORM.S.INV(0.70)"}
+  - {id: z.p80, value: "0.8416212", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: "NORM.S.INV(0.80)"}
+  - {id: z.p90, value: "1.2815516", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: "NORM.S.INV(0.90)"}
+  - {id: cv.low, value: "0.1509", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "Table 2-9"}
+  - {id: cv.medium, value: "0.2541", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "Table 2-9"}
+  - {id: cv.high, value: "0.3613", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "Table 2-9"}
+  - {id: cv.extra_high, value: "0.4743", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "Table 2-9"}
+  - {id: mf.low, value: "1.0113", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "Table 2-9"}
+  - {id: mf.medium, value: "1.0318", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "Table 2-9"}
+  - {id: mf.high, value: "1.0632", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "Table 2-9"}
+  - {id: mf.extra_high, value: "1.1067", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "Table 2-9"}
+  - {id: rho.bottom_up, value: "0.3", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: "3.3.2 p.46"}

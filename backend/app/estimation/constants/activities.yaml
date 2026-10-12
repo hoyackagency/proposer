@@ -1,0 +1,21 @@
+# ISBSG phase-effort ratios in percent (planning-suite spec 6.4.3). Read from pie-chart images (O11).
+defaults:
+  class: RESEARCH
+  verification: verified_primary
+  open_item: O11
+  client_facing_allowed: false
+  disclosure: client
+  unit: percent
+constants:
+  - {id: activity.new.plan, value: "8.1", source_id: isbsg-productivity-guide-2019-08, locator: "PDF p.7"}
+  - {id: activity.new.specify, value: "11.5", source_id: isbsg-productivity-guide-2019-08, locator: "PDF p.7"}
+  - {id: activity.new.design, value: "14.2", source_id: isbsg-productivity-guide-2019-08, locator: "PDF p.7"}
+  - {id: activity.new.build, value: "41.2", source_id: isbsg-productivity-guide-2019-08, locator: "PDF p.7"}
+  - {id: activity.new.test, value: "16.1", source_id: isbsg-productivity-guide-2019-08, locator: "PDF p.7"}
+  - {id: activity.new.implement, value: "9.0", source_id: isbsg-productivity-guide-2019-08, locator: "PDF p.7"}
+  - {id: activity.enh.plan, value: "6.7", source_id: isbsg-presentation-2021-06-01, locator: "PDF p.19"}
+  - {id: activity.enh.specify, value: "10.7", source_id: isbsg-presentation-2021-06-01, locator: "PDF p.19"}
+  - {id: activity.enh.design, value: "12.2", source_id: isbsg-presentation-2021-06-01, locator: "PDF p.19"}
+  - {id: activity.enh.build, value: "30.0", source_id: isbsg-presentation-2021-06-01, locator: "PDF p.19"}
+  - {id: activity.enh.test, value: "33.2", source_id: isbsg-presentation-2021-06-01, locator: "PDF p.19"}
+  - {id: activity.enh.implement, value: "7.2", source_id: isbsg-presentation-2021-06-01, locator: "PDF p.19"}
