@@ -541,3 +541,141 @@ def unit_schedule(plan: Plan, payment_terms: str = "standard", tier: str = "core
         start, current = boundary, unit_at(boundary)
     steps.append(UnitStep(current, start, plan.u_max))
     return steps
+
+
+# --- Client and internal projections, Initial Concept (sections 6, 7.2, 8) ----------------
+
+INTERNAL_KEYS = frozenset({"cost_per_hour", "margin", "gross_margin", "stress_margin", "m_u", "m_eff", "advisory_flags", "distance_from_proven_price"})
+NO_PRICE_STATES = frozenset({"ic"})  # planning-suite 6.7.2 and 9.1: no fixed price and no not-to-exceed at IC
+PERCENT = Decimal("0.0001")
+
+
+def _s(value: Decimal) -> str:
+    return str(value)
+
+
+@dataclass(frozen=True)
+class BudgetaryRange:
+    low_hours: Decimal
+    high_hours: Decimal
+    standard_unit: Decimal
+    low: Decimal
+    high: Decimal
+    label: str = "budgetary"
+
+
+def budgetary_range(p20_hours: Decimal, p80_hours: Decimal, plan: Plan) -> BudgetaryRange:
+    """Initial Concept: only the displayed P20-P80 hours at the standard unit, labelled budgetary."""
+    unit = standard_unit(plan)
+    return BudgetaryRange(p20_hours, p80_hours, unit, money(p20_hours * unit), money(p80_hours * unit))
+
+
+def client_view(q: Quote, plan: Plan) -> dict[str, Any]:
+    """What may appear in client output and pricing.json: never cost, margin, stress or advisories."""
+    schedules = ["prepaid"] if q.capacity.payment_terms == "prepaid" else ["cadence", "milestone"]
+    r = q.rate
+    return {
+        "plan_version": "v1.4",
+        "capacity": q.capacity.model_dump(mode="json"),
+        "scope_hours": _s(r.scope_hours),
+        "billed_hours": _s(r.billed_hours),
+        "weeks": _s(r.weeks.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "hours_per_week": _s(r.hours_per_week.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "fill": _s(r.utilization.fill.quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "scale": _s(r.utilization.scale.quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "term": _s(r.utilization.term.quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "utilization": _s(r.utilization.u.quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "m_role": _s(r.m_role.quantize(Decimal("0.00001"), rounding=ROUND_HALF_UP)),
+        "standard_unit": _s(r.standard_unit),
+        "unit": _s(r.core_unit),
+        "premium_unit": _s(r.premium_unit),
+        "milestone_prices": {k: _s(v) for k, v in q.fee.milestone_prices.items()},
+        "minimum_fee_line": _s(q.fee.minimum_fee_line),
+        "fee": _s(q.fee.fee),
+        "flags": list(r.flags),
+        "invoices": {
+            name: [{"label": i.label, "amount": _s(i.amount), "due": i.due} for i in invoice_schedule(q, plan, None if name == "prepaid" else name)]
+            for name in schedules
+        },
+    }
+
+
+def menu_row_view(row: MenuRow, plan: Plan) -> dict[str, Any]:
+    """One capacity-menu row as the client sees it (section 6)."""
+    return {
+        "option_id": row.option_id,
+        "capacity": row.capacity.model_dump(mode="json"),
+        "selectable": row.selectable,
+        "subject_to_hiring": row.subject_to_hiring,
+        "advice": row.advice,
+        "vs_standard_pct": None if row.vs_standard_pct is None else _s(row.vs_standard_pct),
+        "fee_per_block": None if row.fee_per_block is None else _s(row.fee_per_block),
+        "quote": None if row.quote is None else client_view(row.quote, plan),
+    }
+
+
+def internal_view(q: Quote, plan: Plan) -> dict[str, Any]:
+    """Owner-only view (section 8). Never attached, never returned without internal=true."""
+    u = q.rate.utilization.u
+    unit = q.rate.core_unit
+    c = cost(plan, u)
+    direct = plan.D_fix / (plan.C * u) + plan.V / (plan.C * plan.u_target)
+    margin = 1 - c / unit
+    stress = 1 - cost(plan, u - plan.stress_haircut) / unit
+    m_u = 1 - c / p_star(plan, u)
+    m_eff = 1 - (1 - m_u) / (1 + plan.surcharge(q.capacity.payment_terms))
+    flags = []
+    if margin < plan.values["advisory.survivable_margin"]:
+        flags.append("margin_below_survivable")
+    if stress < plan.values["advisory.stress_margin"]:
+        flags.append("stress_margin_low")
+    if q.fee.subtotal < plan.values["advisory.min_engagement_units"] * unit:
+        flags.append("below_minimum_engagement_suggest_bundling")
+    if unit > plan.values["advisory.upwork_expert_top"]:
+        flags.append("above_upwork_expert_top")
+    if not plan.values["advisory.market_slot_low"] <= unit <= plan.values["advisory.market_slot_high"]:
+        flags.append("outside_market_slot")
+    return {
+        "cost_per_hour": _s(c.quantize(CENT, rounding=ROUND_HALF_UP)),
+        "margin": _s(margin.quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "gross_margin": _s((1 - direct / unit).quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "stress_margin": _s(stress.quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "m_u": _s(m_u.quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "m_eff": _s(m_eff.quantize(PERCENT, rounding=ROUND_HALF_UP)),
+        "advisory_flags": flags,
+        "distance_from_proven_price": _s(unit - plan.values["advisory.proven_price"]),
+    }
+
+
+def pricing_documents(
+    quotes_by_state: dict[str, Quote],
+    plan: Plan,
+    *,
+    menus_by_state: dict[str, list[MenuRow]] | None = None,
+    budgetary: BudgetaryRange | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(pricing.json, pricing_internal.json): one complete quote per offered maturity state, with its menu.
+    A state in NO_PRICE_STATES is refused: Initial Concept gets only the budgetary range."""
+    refused = sorted(set(quotes_by_state) & NO_PRICE_STATES)
+    if refused:
+        raise SlidingRateError(f"no price is issued at Initial Concept ({', '.join(refused)}); use budgetary_range()")
+    client: dict[str, Any] = {"plan_version": "v1.4", "quotes": {}}
+    for state, q in quotes_by_state.items():
+        view = client_view(q, plan)
+        if menus_by_state and state in menus_by_state:
+            view["menu"] = [menu_row_view(row, plan) for row in menus_by_state[state]]
+        client["quotes"][state] = view
+    if budgetary is not None:
+        client["budgetary"] = {
+            "label": budgetary.label,
+            "low_hours": _s(budgetary.low_hours),
+            "high_hours": _s(budgetary.high_hours),
+            "standard_unit": _s(budgetary.standard_unit),
+            "low": _s(budgetary.low),
+            "high": _s(budgetary.high),
+        }
+    internal = {
+        "plan_version": "v1.4",
+        "quotes": {state: {"client": client["quotes"][state], "internal": internal_view(q, plan)} for state, q in quotes_by_state.items()},
+    }
+    return client, internal
