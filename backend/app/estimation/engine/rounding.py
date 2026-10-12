@@ -17,11 +17,17 @@ def largest_remainder(parts: list[tuple[str, Decimal]], total: Decimal, quantum:
     equal remainders award the extra quantum to the earlier part. If the floors
     already exceed ``total`` (possible when the parent was itself adjusted), quanta
     are removed from the smallest remainders, ties from the later part, never
-    taking a part below zero.
+    taking a part below zero. Raises ``ValueError`` rather than return parts that
+    miss ``total``: when ``total`` is off the quantum grid, when reaching it would
+    add more than one quantum to a part, or when it would take a part below zero.
     """
+    if total != total.quantize(quantum):
+        raise ValueError("total is not a multiple of the quantum")
     floors = {key: value.quantize(quantum, rounding=ROUND_FLOOR) for key, value in parts}
     remainders = [(value - floors[key], index, key) for index, (key, value) in enumerate(parts)]
     steps = int((total - sum(floors.values(), Decimal(0))) / quantum)
+    if steps > len(parts):
+        raise ValueError("cannot round parts up to the total with at most one quantum per part")
     if steps >= 0:
         for _, _, key in sorted(remainders, key=lambda r: (-r[0], r[1]))[:steps]:
             floors[key] += quantum

@@ -27,6 +27,21 @@ def test_largest_remainder_can_take_quanta_away_without_going_negative() -> None
         largest_remainder([("a", D("0.04")), ("b", D("0.05"))], D("-0.1"), Q)
 
 
+def test_largest_remainder_rejects_a_total_off_the_quantum_grid() -> None:
+    # int() would truncate the step count: 0.15 would come back as 0.1 and 1.85 as 1.9.
+    with pytest.raises(ValueError, match="quantum"):
+        largest_remainder([("a", D("0.04")), ("b", D("0.04"))], D("0.15"), Q)
+    with pytest.raises(ValueError, match="quantum"):
+        largest_remainder([("a", D("1.04")), ("b", D("1.04"))], D("1.85"), Q)
+
+
+def test_largest_remainder_rejects_more_upward_quanta_than_parts() -> None:
+    # Each part can gain at most one quantum: 0.3 over two parts floored at 0.0 would come back as 0.2.
+    with pytest.raises(ValueError, match="up to the total"):
+        largest_remainder([("a", D("0.04")), ("b", D("0.04"))], D("0.3"), Q)
+    shown = largest_remainder([("a", D("0.04")), ("b", D("0.04"))], D("0.2"), Q)
+    assert shown == {"a": D("0.1"), "b": D("0.1")}
+
 def test_appendix_b_p70_display() -> None:
     shown = hierarchical_round(
         [
