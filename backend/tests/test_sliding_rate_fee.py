@@ -9,12 +9,15 @@ from app.services.pricing.sliding_rate import (
     MilestoneInput,
     RequirementHours,
     SlidingRateError,
+    budget_quote,
     money,
     change_order_price,
+    compute_fee,
     load_plan,
     m_role,
     milestone_inputs,
     quote,
+    rate,
     removal_credit_after_start,
     single_milestone,
 )
@@ -91,3 +94,14 @@ def test_quote_refuses_infeasible_pace_and_budget_plans() -> None:
         quote(single_milestone(D("400")), CapacityPlan(hours_per_resource_week=D("40")), PLAN)
     with pytest.raises(SlidingRateError, match="budget_quote"):
         quote(single_milestone(D("400")), CapacityPlan(weekly_budget=D("3000")), PLAN)
+
+
+def test_duplicate_milestone_ids_are_refused() -> None:
+    # A repeated id would overwrite the earlier milestone's price: 100 h + 200 h at $154 would bill $30,800, not $46,200.
+    dup = milestone_inputs([("M1", [("R-001", D("100"))]), ("M1", [("R-002", D("200"))])])
+    with pytest.raises(SlidingRateError, match="duplicate milestone id"):
+        compute_fee(dup, rate(D("300"), CapacityPlan(), PLAN), 1, PLAN)
+    with pytest.raises(SlidingRateError, match="duplicate milestone id"):
+        quote(dup, CapacityPlan(), PLAN)
+    with pytest.raises(SlidingRateError, match="duplicate milestone id"):
+        budget_quote(dup, CapacityPlan(weekly_budget=D("5000")), PLAN)

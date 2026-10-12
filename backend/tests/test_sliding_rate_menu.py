@@ -8,6 +8,7 @@ from app.services.pricing.sliding_rate import (
     CapacityPlan,
     SlidingRateError,
     budget_quote,
+    budget_rate,
     capacity_menu,
     load_plan,
     money,
@@ -109,7 +110,36 @@ def test_more_than_four_resources_needs_owner_review_in_the_menu() -> None:
 
 
 def test_critical_path_floor_lowers_utilization_and_raises_the_unit() -> None:
-    rows = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", floor_weeks={3: D("30")})
-    free = rate(SCOPE, CapacityPlan(resources=3), PLAN)
-    assert rows[2].quote.rate.weeks == D("30")
-    assert rows[2].quote.rate.core_unit > free.core_unit
+    # Spec 5.1: each row's floor is critical-path hours / that row's own pace; 900 h at 30 h/week is 30 weeks.
+    free = capacity_menu(single_milestone(SCOPE), PLAN, depth="full")
+    rows = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", critical_path_hours=D("900"),
+                         requested=CapacityPlan(resources=2, hours_per_resource_week=D("20")))
+    assert rows[0].quote.rate == free[0].quote.rate  # R1 runs 43.15 weeks, longer than the 30-week floor
+    for floored, unfloored in zip(rows[1:3], free[1:3]):
+        assert floored.quote.rate.weeks == D("30")
+        assert floored.quote.rate.utilization.u < unfloored.quote.rate.utilization.u
+        assert floored.quote.rate.core_unit > unfloored.quote.rate.core_unit
+    assert [r.quote.rate.core_unit for r in rows[:3]] == [D("151"), D("152"), D("153")]
+    assert rows[3].option_id == "requested" and rows[3].quote.rate.weeks == D("45")  # 900 h at its own 20 h/week
+    # The floor cannot bind at R = 1, because billed hours >= critical-path hours: even a fully sequential scope.
+    whole = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", critical_path_hours=SCOPE)
+    assert whole[0].quote.rate == free[0].quote.rate
+
+
+def test_budget_row_floor_is_computed_at_the_budget_pace() -> None:
+    # Spec 5.1 and 5.6 step 4: a budget row's floor is critical-path hours / the pace the budget buys,
+    # never a default row's 30 h/week floor for the same R.
+    budget = CapacityPlan(weekly_budget=D("5000"))
+    one = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", critical_path_hours=SCOPE, requested=budget)
+    row = one[-1].quote.rate
+    assert one[-1].option_id == "budget" and row != one[0].quote.rate
+    assert (row.hours_per_week.quantize(D("0.01")), row.core_unit, row.weeks.quantize(D("1"))) == (D("33.11"), D("151"), D("39"))
+    assert row == budget_quote(single_milestone(SCOPE), budget, PLAN).rate
+    two = CapacityPlan(resources=2, weekly_budget=D("8000"))
+    rows = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", critical_path_hours=D("900"), requested=two)
+    pace = budget_rate(SCOPE, two, PLAN).hours_per_week / 2  # 26.67 h per resource per week
+    floored = rows[-1].quote.rate
+    assert floored.weeks == D("900") / pace and floored.weeks.quantize(D("0.01")) == D("33.75")
+    assert rows[1].quote.rate.weeks == D("30")  # the R2 default row's floor, at 30 h/week, is not reused
+    assert floored.hours_per_week == floored.billed_hours / floored.weeks
+    assert floored.core_unit == D("153")

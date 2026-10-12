@@ -256,7 +256,12 @@ class Fee:
 
 def compute_fee(milestones: list[MilestoneInput], r: Rate, resources: int, plan: Plan) -> Fee:
     """Milestone price = money(sum_R unit(tier_R) x displayed R hours x coordination factor);
-    fee = sum of milestone prices, raised to 10 x core unit when that binds (hard term, D-P2)."""
+    fee = sum of milestone prices, raised to 10 x core unit when that binds (hard term, D-P2).
+    Milestone ids must be unique: prices are keyed by id, so a repeated id would drop a milestone's price."""
+    ids = [m.milestone_id for m in milestones]
+    duplicates = sorted({mid for mid in ids if ids.count(mid) > 1})
+    if duplicates:
+        raise SlidingRateError(f"duplicate milestone id(s): {', '.join(duplicates)}")
     factor = 1 + plan.coordination * (resources - 1)
     prices = {
         m.milestone_id: money(sum(((r.premium_unit if q.premium else r.core_unit) * q.hours * factor for q in m.requirements), Decimal(0)))
@@ -402,11 +407,25 @@ class MenuRow:
     fee_per_block: Decimal | None = None
 
 
+def _row_floor_weeks(capacity: CapacityPlan, milestones: list[MilestoneInput], plan: Plan, m_role: Decimal,
+                     critical_path_hours: Decimal | None) -> Decimal | None:
+    """Section 5.1: critical_path_floor_weeks = critical-path hours / hpr, at this row's own pace.
+    A budget row's hpr is the pace its budget buys before any floor: h / R (section 5.6 steps 1-3)."""
+    if critical_path_hours is None:
+        return None
+    if capacity.hours_per_resource_week is not None:
+        return critical_path_hours / capacity.hours_per_resource_week
+    scope = sum((m.hours for m in milestones), Decimal(0))
+    hpr = budget_rate(scope, capacity, plan, m_role=m_role).hours_per_week / capacity.resources
+    return critical_path_hours / hpr
+
+
 def _row(option_id: str, capacity: CapacityPlan, milestones: list[MilestoneInput], plan: Plan, m_role: Decimal,
-         floor_weeks: Decimal | None, depth: str, available_resources: int | None) -> MenuRow:
+         critical_path_hours: Decimal | None, depth: str, available_resources: int | None) -> MenuRow:
     if depth == "estimate" and capacity.resources > 1:
         return MenuRow(option_id, capacity, None, False, advice="two or more resources need full depth (critical-path floor)")
     try:
+        floor_weeks = _row_floor_weeks(capacity, milestones, plan, m_role, critical_path_hours)
         q = (budget_quote if capacity.weekly_budget is not None else quote)(milestones, capacity, plan, m_role=m_role, floor_weeks=floor_weeks)
     except SlidingRateError as exc:
         return MenuRow(option_id, capacity, None, False, advice=str(exc))
@@ -431,21 +450,24 @@ def capacity_menu(
     m_role: Decimal = Decimal(1),
     requested: CapacityPlan | None = None,
     available_resources: int | None = None,
-    floor_weeks: dict[int, Decimal] | None = None,
+    critical_path_hours: Decimal | None = None,
     invoice_schedule: Literal["cadence", "milestone"] = "cadence",
 ) -> list[MenuRow]:
     """R = 1, 2, 3 at the default pace, term, standard terms (R = 1 only at estimate depth),
-    then the client's requested option and its budget row, if any (section 6)."""
-    floors = floor_weeks or {}
+    then the client's requested option (a pace row or a budget row), if any (section 6).
+
+    ``critical_path_hours`` is the longest dependency path in story hours at the priced percentile
+    (none at estimate depth). Each row's floor in weeks is derived from it at that row's own pace
+    (section 5.1), so it cannot bind at R = 1, where billed hours >= critical-path hours."""
     rows = []
     defaults = []
     for resources in ((1,) if depth == "estimate" else (1, 2, 3)):
         cap = CapacityPlan(resources=resources, hours_per_resource_week=plan.hpr_default, invoice_schedule=invoice_schedule)
         defaults.append(cap)
-        rows.append(_row(f"R{resources}", cap, milestones, plan, m_role, floors.get(resources), depth, available_resources))
+        rows.append(_row(f"R{resources}", cap, milestones, plan, m_role, critical_path_hours, depth, available_resources))
     if requested is not None and requested not in defaults:
         option_id = "budget" if requested.weekly_budget is not None else "requested"
-        rows.append(_row(option_id, requested, milestones, plan, m_role, floors.get(requested.resources), depth, available_resources))
+        rows.append(_row(option_id, requested, milestones, plan, m_role, critical_path_hours, depth, available_resources))
     return rows
 
 
