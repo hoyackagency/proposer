@@ -1,0 +1,215 @@
+"""The estimate (stage 11): frozen function list and classification in, hours out (6.1-6.9)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from app.estimation.engine.activities import AI_ACTIVITIES, ACTIVITIES, activities_in_scope, activity_split, phase_ratios
+from app.estimation.engine.ai import HIGH_COMPLEXITY, item_ai_r
+from app.estimation.engine.errors import EstimationError
+from app.estimation.engine.milestones import epic_order, group_milestones, milestone_ids
+from app.estimation.engine.pdr import MeasuredPdr, PdrSelection, select_pdr
+from app.estimation.engine.rounding import DisplayedHours, hierarchical_round
+from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement
+from app.estimation.engine.sizing import base_function_list, item_sfp, sfp
+from app.estimation.engine.uncertainty import allocate, flag_class, mean_multiplier, multiplier
+from app.estimation.registry import Registry
+
+ROLES = ("project_management", "senior", "engineer_qa", "devops")
+
+
+@dataclass(frozen=True)
+class EstimateOptions:
+    development_type: str = "new_development"
+    activities_excluded: tuple[str, ...] = ()
+    resources: int = 1
+    priced_state: str = "rc"
+    percentiles: tuple[int, ...] = (50, 70, 80)
+    include_optional: tuple[str, ...] = ()       # option R-ids added on top of the base (9.2)
+    strike: tuple[str, ...] = ()                  # derived R-ids struck by the client (9.2)
+    milestone_groups: tuple[tuple[str, ...], ...] | None = None  # owner grouping instead of the rule
+    dependencies: dict[str, set[str]] | None = None
+    measured: MeasuredPdr | None = None
+
+
+@dataclass(frozen=True)
+class ItemEstimate:
+    item_id: str
+    primary_r_id: str
+    sfp: Decimal
+    level1: Decimal
+    activity_hours: dict[str, Decimal]  # Level-1 split, before the AI adjustment
+    ai_r: Decimal
+    ai_reason: str
+    ai_hours: Decimal
+    base: Decimal                       # in-scope hours minus the AI adjustment (T_i)
+    base_activity_hours: dict[str, Decimal]
+
+
+@dataclass(frozen=True)
+class Estimate:
+    size: Decimal
+    pdr: PdrSelection
+    level1: Decimal
+    in_scope: Decimal
+    ai_hours: Decimal
+    base: Decimal
+    items: list[ItemEstimate]
+    base_by_requirement: dict[str, Decimal]
+    cv_by_requirement: dict[str, Decimal]
+    state: str
+    multipliers: dict[int, Decimal]
+    mean_multiplier: Decimal
+    totals: dict[int, Decimal]
+    mean_hours: Decimal
+    requirement_hours: dict[int, dict[str, Decimal]]
+    item_hours: dict[int, dict[str, Decimal]]  # T_i + the item's share of its requirement's allowance (6.7.4)
+    milestone_groups: list[list[str]]
+    milestone_ids: list[str]
+    displayed: dict[int, DisplayedHours]
+    role_hours: dict[str, Decimal]
+    activities: tuple[str, ...]
+    flags: tuple[str, ...] = field(default_factory=tuple)
+
+    def displayed_milestone_requirements(self, percentile: int) -> list[tuple[str, list[tuple[str, Decimal]]]]:
+        shown = self.displayed[percentile]
+        return [
+            (mid, [(r, shown.requirements[r]) for r in group])
+            for mid, group in zip(self.milestone_ids, self.milestone_groups)
+        ]
+
+
+def _scope(requirements: list[Requirement], options: EstimateOptions) -> list[Requirement]:
+    by_id = {r.r_id: r for r in requirements}
+    for r_id in options.strike:
+        if r_id not in by_id or by_id[r_id].provenance != "derived":
+            raise EstimationError(f"only derived requirements can be struck: {r_id}")
+    for r_id in options.include_optional:
+        if r_id not in by_id or by_id[r_id].provenance != "optional":
+            raise EstimationError(f"{r_id} is not an optional requirement")
+    scoped = []
+    for r in requirements:
+        if r.r_id in options.strike:
+            continue
+        if r.r_id in options.include_optional:
+            r = r.model_copy(update={"provenance": "client_stated"})
+        scoped.append(r)
+    return scoped
+
+
+def role_hours(items: list[ItemEstimate], classes: dict[str, ItemClassification]) -> dict[str, Decimal]:
+    """K-ROLE-MAP over base (P50) activity hours: Plan -> PM; Specify, Design -> senior;
+    Build -> engineer, senior when CPLX High or above, DevOps when cloud/infra/CI-CD;
+    Test -> engineer/QA; Implement -> DevOps."""
+    out = {role: Decimal(0) for role in ROLES}
+    for item in items:
+        h = item.base_activity_hours
+        cls = classes[item.item_id]
+        out["project_management"] += h["plan"]
+        out["senior"] += h["specify"] + h["design"]
+        if cls.build_role == "cloud_infra_cicd":
+            out["devops"] += h["build"]
+        elif cls.complexity in HIGH_COMPLEXITY:
+            out["senior"] += h["build"]
+        else:
+            out["engineer_qa"] += h["build"]
+        out["engineer_qa"] += h["test"]
+        out["devops"] += h["implement"]
+    return out
+
+
+def build_estimate(
+    requirements: list[Requirement],
+    function_list: FunctionList,
+    classifications: list[ItemClassification],
+    reg: Registry,
+    options: EstimateOptions = EstimateOptions(),
+    pdr_override: PdrSelection | None = None,
+) -> Estimate:
+    """Deterministic hours from frozen inputs. Raises EstimationError (with the run status)
+    when the size is outside every table (owner judgment or needs_review)."""
+    scoped = _scope(requirements, options)
+    base_list = base_function_list(function_list, scoped)
+    size = sfp(base_list, reg)
+    selection = pdr_override or select_pdr(size, options.development_type, options.resources, reg, options.measured)
+    if selection.status != "table":
+        raise EstimationError(selection.reason, status=selection.status)
+    in_scope_acts = activities_in_scope(options.activities_excluded)
+    ratios = phase_ratios(options.development_type, reg)
+    classes = {c.item_id: c for c in classifications}
+    items: list[ItemEstimate] = []
+    for item in base_list.items():
+        cls = classes.get(item.item_id)
+        if cls is None:
+            raise EstimationError(f"item {item.item_id} has no frozen classification", status="needs_review")
+        size_i = item_sfp(item, reg)
+        level1 = size_i * selection.p50
+        split = activity_split(level1, ratios)
+        decision = item_ai_r(cls, selection.ai_applicable, reg)
+        base_acts = {a: (split[a] if a in in_scope_acts else Decimal(0)) for a in ACTIVITIES}
+        ai_hours = Decimal(0)
+        for a in AI_ACTIVITIES:
+            cut = base_acts[a] * decision.r
+            ai_hours += cut
+            base_acts[a] -= cut
+        base_i = sum(base_acts.values(), Decimal(0))
+        items.append(ItemEstimate(item.item_id, item.primary_r_id, size_i, level1, split, decision.r, decision.reason, ai_hours, base_i, base_acts))
+    r_order = [r.r_id for r in scoped if any(i.primary_r_id == r.r_id for i in items)]
+    base_by_r = {r: sum((i.base for i in items if i.primary_r_id == r), Decimal(0)) for r in r_order}
+    req_by_id = {r.r_id: r for r in scoped}
+    cv_by_r = {r: reg[f"cv.{flag_class(req_by_id[r].flags.count())}"] for r in r_order}
+    base_total = sum(base_by_r.values(), Decimal(0))
+    level1_total = sum((i.level1 for i in items), Decimal(0))
+    ai_total = sum((i.ai_hours for i in items), Decimal(0))
+    mults = {p: multiplier(options.priced_state, p, reg) for p in options.percentiles}
+    totals = {p: base_total * m for p, m in mults.items()}
+    requirement_hours = {}
+    for p in options.percentiles:
+        shares = allocate(base_by_r, cv_by_r, totals[p] - base_total) if p != 50 else {r: Decimal(0) for r in r_order}
+        requirement_hours[p] = {r: base_by_r[r] + shares[r] for r in r_order}
+    item_hours = {
+        p: {
+            i.item_id: i.base + (requirement_hours[p][i.primary_r_id] - base_by_r[i.primary_r_id]) * i.base / base_by_r[i.primary_r_id]
+            for i in items
+        }
+        for p in options.percentiles
+    }
+    if options.milestone_groups is not None:
+        groups = [list(g) for g in options.milestone_groups]
+        if sorted(r for g in groups for r in g) != sorted(r_order):
+            raise EstimationError("owner milestone grouping must cover every priced R-id exactly once", status="needs_review")
+    else:
+        groups = group_milestones(epic_order(r_order, options.dependencies), base_by_r, reg["milestone.cut_hours"])
+    ids = milestone_ids(groups)
+    quantum = reg["rounding.hours_quantum"]
+    # Inside a milestone, requirements are rounded in R-id order: ties go to the lower R-id (6.9).
+    displayed = {
+        p: hierarchical_round([(mid, [(r, requirement_hours[p][r]) for r in sorted(g)]) for mid, g in zip(ids, groups)], quantum)
+        for p in options.percentiles
+    }
+    mean_m = mean_multiplier(options.priced_state, reg)
+    return Estimate(
+        size=size,
+        pdr=selection,
+        level1=level1_total,
+        in_scope=level1_total * sum(ratios[a] for a in in_scope_acts) / sum(ratios.values()),
+        ai_hours=ai_total,
+        base=base_total,
+        items=items,
+        base_by_requirement=base_by_r,
+        cv_by_requirement=cv_by_r,
+        state=options.priced_state,
+        multipliers=mults,
+        mean_multiplier=mean_m,
+        totals=totals,
+        mean_hours=base_total * mean_m,
+        requirement_hours=requirement_hours,
+        item_hours=item_hours,
+        milestone_groups=groups,
+        milestone_ids=ids,
+        displayed=displayed,
+        role_hours=role_hours(items, classes),
+        activities=in_scope_acts,
+        flags=selection.flags,
+    )
