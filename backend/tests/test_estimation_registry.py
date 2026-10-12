@@ -1,7 +1,7 @@
 """Constants registry contract (planning-suite spec 13.1-13.2)."""
 
 import ast
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, DivisionByZero, localcontext
 from pathlib import Path
 
 import pytest
@@ -114,6 +114,34 @@ def test_duplicate_ids_raise(tmp_path: Path) -> None:
 def test_formula_rejects_anything_but_arithmetic(formula: str) -> None:
     with pytest.raises(RegistryError):
         evaluate_formula(formula)
+
+
+R_ANCHOR = Decimal("0.2068527918781725888324873096")
+
+
+@pytest.mark.parametrize(
+    ("prec", "rounding"),
+    [(6, None), (60, ROUND_DOWN)],
+    ids=["prec6", "prec60-round-down"],
+)
+def test_formula_result_ignores_caller_decimal_context(prec: int, rounding: str | None) -> None:
+    """2.4 determinism: the cached registry must not depend on the first caller's context."""
+    outside = evaluate_formula("1 - 1 / 1.2608")
+    assert str(outside) == str(R_ANCHOR)
+    with localcontext() as ctx:
+        ctx.prec = prec
+        if rounding is not None:
+            ctx.rounding = rounding
+        inside = evaluate_formula("1 - 1 / 1.2608")
+    assert str(inside) == str(R_ANCHOR)
+
+
+def test_formula_traps_ignore_caller_decimal_context() -> None:
+    """A caller that silences DivisionByZero must not turn a bad formula into Infinity."""
+    with localcontext() as ctx:
+        ctx.traps[DivisionByZero] = False
+        with pytest.raises((RegistryError, ArithmeticError)):
+            evaluate_formula("1 / 0")
 
 
 def test_client_gate_and_projection(tmp_path: Path) -> None:

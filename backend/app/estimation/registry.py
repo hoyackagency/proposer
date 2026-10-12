@@ -12,7 +12,7 @@ from __future__ import annotations
 import ast
 import operator
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 from importlib import resources
 from pathlib import Path
 from typing import Any, Iterable
@@ -25,6 +25,10 @@ DISCLOSURES = frozenset({"client", "internal"})
 REQUIRED_KEYS = ("id", "class", "verification", "client_facing_allowed", "disclosure")
 OWNER_APPROVAL_KEYS = ("approved_by", "approved_on", "plan_version")
 FORMULA_PRECISION = 50
+# Fixed contexts, independent of the caller's ambient decimal context, so a formula
+# constant has one value per process no matter who loads the registry first (2.4).
+FORMULA_CONTEXT = Context(prec=FORMULA_PRECISION, rounding=ROUND_HALF_EVEN)
+RESULT_CONTEXT = Context(prec=28, rounding=ROUND_HALF_EVEN)
 
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 
@@ -36,8 +40,11 @@ class RegistryError(ValueError):
 def evaluate_formula(text: str) -> Decimal:
     """Evaluate +, -, *, / and parentheses over decimal literals, exactly as written.
 
-    Literals are read from the source text, never through float, so
-    ``1 - 1 / 1.2608`` is evaluated at full Decimal precision.
+    Literals are read from the source text, never through float. The arithmetic
+    runs at ``FORMULA_PRECISION`` (50) significant digits in ``FORMULA_CONTEXT`` and
+    the result is rounded once to 28 significant digits (half-even) by
+    ``RESULT_CONTEXT``; neither step reads the caller's decimal context, so
+    ``1 - 1 / 1.2608`` is always ``0.2068527918781725888324873096``.
     """
     try:
         tree = ast.parse(text, mode="eval")
@@ -55,10 +62,9 @@ def evaluate_formula(text: str) -> Decimal:
             return Decimal(ast.get_source_segment(text, node))
         raise RegistryError(f"formula {text!r} may only use numbers, + - * / and parentheses")
 
-    with localcontext() as ctx:
-        ctx.prec = FORMULA_PRECISION
+    with localcontext(FORMULA_CONTEXT):
         result = ev(tree)
-    return +result
+    return RESULT_CONTEXT.plus(result)
 
 
 @dataclass(frozen=True)
