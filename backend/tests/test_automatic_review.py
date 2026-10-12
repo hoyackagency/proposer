@@ -172,14 +172,22 @@ def test_gov_edit_drops_review_markers_and_never_queues(env):
         assert not s.get(ReviewDispatch, edited.id)
 
 
-def test_disabled_queue_recovers_when_enabled_and_supersedes_old_draft(env):
-    engine, pid = env
+def _set_enabled(engine, enabled):
     with Session(engine) as s:
         config = s.exec(select(AgentConfig)).first()
         cfg = json.loads(config.settings_json)
-        cfg["enabled"] = False
+        cfg["enabled"] = enabled
         config.settings_json = json.dumps(cfg)
         s.add(config)
+        s.commit()
+        return cfg
+
+
+def test_drafts_written_while_disabled_are_settled_not_reviewed_on_enable(env):
+    """C06: enabling the panel never retroactively reviews (and revises) a backlog of drafts."""
+    engine, pid = env
+    _set_enabled(engine, False)
+    with Session(engine) as s:
         old = s.exec(select(AgentRun)).first()
         new = AgentRun(
             proposal_id=pid, agent_name="proposal_writer", output_json=old.output_json
@@ -190,27 +198,73 @@ def test_disabled_queue_recovers_when_enabled_and_supersedes_old_draft(env):
         signal = automatic_result(s, pid)
         assert signal["status"] == "disabled" and signal["terminal"]
         assert delivery_guard(s, pid) is None  # Disabled review never holds export.
+    dispatch_pending(engine)  # The worker settles the queue while the panel is off.
+    with Session(engine) as s:
+        assert not s.exec(select(ReviewPanel)).all()
+        for run_id in (old_id, new_id):
+            dispatch = s.get(ReviewDispatch, run_id)
+            assert dispatch.status == "disabled" and "was off" in dispatch.error
+    _set_enabled(engine, True)
+    dispatch_pending(engine)
     dispatch_pending(engine)
     with Session(engine) as s:
         assert not s.exec(select(ReviewPanel)).all()
-        config = s.exec(select(AgentConfig)).first()
-        cfg["enabled"] = True
-        config.settings_json = json.dumps(cfg)
-        s.add(config)
+        assert delivery_guard(s, pid) is None
+        signal = automatic_result(s, pid)
+        assert signal["status"] == "disabled" and signal["terminal"]
+        assert signal["finalized_run_id"] == str(new_id)
+        assert pws._latest_writer_run(s, pid).id == new_id
+        # A fresh draft written while the panel is on is reviewed as usual.
+        fresh = AgentRun(
+            proposal_id=pid, agent_name="proposal_writer", output_json=old.output_json
+        )
+        s.add(fresh)
         s.commit()
-        with pytest.raises(ValueError, match="in progress"):
-            delivery_guard(s, pid)
-    dispatch_pending(engine)
+        fresh_id = fresh.id
     dispatch_pending(engine)
     with Session(engine) as s:
-        assert s.get(ReviewDispatch, old_id).status == "superseded"
-        assert s.get(ReviewDispatch, new_id).panel_id
-        assert len(s.exec(select(ReviewPanel)).all()) == 1
         panel = s.exec(select(ReviewPanel)).one()
+        assert panel.base_run_id == fresh_id
         assert json.loads(panel.request_json) == {
             "shots_per_role_model": 1,
             "master_revision": True,
         }
+
+
+def test_enabling_through_the_api_settles_a_backlog_without_a_worker(env):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.core.db import get_session
+
+    engine, pid = env
+    cfg = _set_enabled(engine, False)
+    with Session(engine) as s:
+        old = s.exec(select(AgentRun)).first()
+        backlog = AgentRun(
+            proposal_id=pid, agent_name="proposal_writer", output_json=old.output_json
+        )
+        s.add(backlog)
+        s.commit()
+        backlog_id = backlog.id
+        assert s.get(ReviewDispatch, backlog_id).status == "queued"
+
+    def sessions():
+        with Session(engine) as s:
+            yield s
+
+    app.dependency_overrides[get_session] = sessions
+    try:
+        cfg["enabled"] = True
+        response = TestClient(app).put("/api/v1/adversarial/config", json=cfg)
+        assert response.status_code == 200, response.text
+    finally:
+        app.dependency_overrides.clear()
+    with Session(engine) as s:
+        assert s.get(ReviewDispatch, backlog_id).status == "disabled"
+        assert delivery_guard(s, pid) is None
+    dispatch_pending(engine)
+    with Session(engine) as s:
+        assert not s.exec(select(ReviewPanel)).all()
 
 
 def test_manual_and_automatic_start_share_dispatch(env):

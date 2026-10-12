@@ -38,6 +38,13 @@ def set_config(payload: PanelConfig, session: SessionDep):
         .where(AgentConfig.agent_key == "proposal_adversarial_panel")
         .order_by(AgentConfig.updated_at.desc())
     ).first()
+    previous = store.config(session)
+    if not (previous.enabled and previous.auto_review_on_draft):
+        # Drafts written while automatic review was off are settled, never reviewed in a
+        # burst when it is switched on (the worker does the same on each poll).
+        from app.services.adversarial.dispatch import settle_disabled
+
+        settle_disabled(session)
     if record is None:
         record = AgentConfig(
             name="Adversarial proposal panel", agent_key="proposal_adversarial_panel"

@@ -15,10 +15,37 @@ from app.services.proposal_writer_service import _latest_writer_run
 log = logging.getLogger(__name__)
 
 
+DISABLED_NOTE = (
+    "Automatic review was off when this draft was written; it was not reviewed. "
+    "Start a review manually if this draft needs one."
+)
+
+
+def settle_disabled(session):
+    """Settle queued dispatches as 'disabled' (terminal) while automatic review is off.
+
+    The review runs once, right after the writer writes. Drafts written while the panel or
+    automatic review is off are never reviewed (and revised) later in a burst when it is
+    switched on; the owner can still start a review manually. Commits nothing itself."""
+    count = 0
+    for item in session.exec(
+        select(ReviewDispatch).where(
+            ReviewDispatch.status == "queued", ReviewDispatch.panel_id == None  # noqa: E711
+        )
+    ).all():
+        item.status = "disabled"
+        item.error = DISABLED_NOTE
+        session.add(item)
+        count += 1
+    return count
+
+
 def dispatch_pending(engine):
     with Session(engine) as s:
         cfg = store.config(s)
         if not cfg.enabled or not cfg.auto_review_on_draft:
+            if settle_disabled(s):
+                s.commit()
             return
         ids = list(
             s.exec(
