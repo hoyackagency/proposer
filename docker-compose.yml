@@ -40,15 +40,12 @@ services:
       - ${HERMES_ENV_FILE:-${HOME}/.hermes/secrets/proposer-ceo-api.env}:/run/secrets/hermes.env:ro
       # Nonsecret adversarial-reviewer attestation (docs/hermes-adversarial-review-implementation.md).
       # Written on the host by backend/scripts/verify_adversarial_profiles.py; preflight rejects it
-      # 24 h after verified_at, so refresh it in place (same inode) before it expires. Create it
-      # before `up`: create_host_path: false makes `up` fail if the host file is missing, instead
-      # of Docker silently creating a directory at that path.
-      - type: bind
-        source: ${HERMES_REVIEW_MANIFEST_HOST:-${HOME}/.hermes/secrets/proposer-review-profiles.json}
-        target: /run/hermes-review-profiles.json
-        read_only: true
-        bind:
-          create_host_path: false
+      # 24 h after verified_at, so refresh it in place (same inode) before it expires. The file
+      # must exist before `up`: if it is missing, Docker creates a root-owned directory at that
+      # host path and preflight fails (the deploy runbook checks `test -f` first). Short syntax on
+      # purpose: long syntax with create_host_path: false fails container create on Docker
+      # Desktop/WSL2 ("is mounted on / but it is not a shared mount") even when the file exists.
+      - "${HERMES_REVIEW_MANIFEST_HOST:-${HOME}/.hermes/secrets/proposer-review-profiles.json}:/run/hermes-review-profiles.json:ro"
       - ./assets:/assets:ro
       - ./docs:/docs:ro
       - ./backend/generated_documents:/app/generated_documents
