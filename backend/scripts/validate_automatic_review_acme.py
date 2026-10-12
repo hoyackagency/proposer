@@ -101,6 +101,16 @@ def revision_prompt_parts(prompt):
     return json.loads(prompt[start:end]), json.loads(findings)
 
 
+def scripted_commitment_audit(prepared=None, audit=None):
+    """Scripted commitment auditor (round 6, K4): flags nothing. The worker's auditor seam and the
+    structured call both accept it."""
+    from app.schemas.adversarial import CommitmentAudit
+
+    if audit is not None:
+        assert audit.items and "COMMITMENT AUDIT" in audit.prompt, audit
+    return CommitmentAudit(flags=[])
+
+
 def scripted_master_revision(prompt, schema, request=None):
     """Scripted writer answer, shaped exactly like the real structured call's output.
 
@@ -322,6 +332,13 @@ def main():
         }
 
     def writer_call(prompt, schema, request):
+        from app.schemas.adversarial import CommitmentAudit
+
+        if schema is CommitmentAudit:
+            # The commitment auditor uses the same structured call; the scripted one flags
+            # nothing (round 6, K4).
+            assert "COMMITMENT AUDIT" in prompt
+            return scripted_commitment_audit()
         writer_calls.append(
             dict(prompt_bytes=len(prompt.encode()), schema=schema.__name__)
         )

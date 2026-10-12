@@ -37,7 +37,7 @@ from app.services.adversarial.packet import (
     verify_citations,
 )
 from app.services.adversarial import revision as revision_module
-from app.services.adversarial.revision import call_writer
+from app.services.adversarial.revision import call_auditor, call_writer
 from app.services.adversarial.report import consolidate
 from app.services.adversarial.service import ACTIVE, first_round, review_options
 from app.services.adversarial.transport import (
@@ -514,6 +514,21 @@ def _cancel_requested(engine, panel_id):
         return bool(panel is None or panel.cancel_requested)
 
 
+def _call_waiting(engine, panel_id, call, timeout, lease_lost, name):
+    """Run one network call (writer or auditor) on a daemon thread and wait for it in short
+    slices: (ok, value or exception name), or "timeout", "cancelled" or "lease_lost"."""
+    outcome = queue.Queue(maxsize=1)
+
+    def run():
+        try:
+            outcome.put((True, call()))
+        except Exception as exc:
+            outcome.put((False, type(exc).__name__))
+
+    threading.Thread(target=run, daemon=True, name=name).start()
+    return _await_writer(engine, panel_id, outcome, timeout, lease_lost)
+
+
 def _await_writer(engine, panel_id, outcome, timeout, lease_lost):
     """Wait for the writer in short slices so Cancel and a lost lease take effect promptly.
 
@@ -532,7 +547,9 @@ def _await_writer(engine, panel_id, outcome, timeout, lease_lost):
                 return "cancelled"
 
 
-def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost):
+def master_revision(
+    engine, panel_id, round_id, report, cfg, reviser, lease_lost, auditor=call_auditor
+):
     """The single writer master revision. Returns the panel error to record, or None.
 
     The revision never re-reviews: its candidate is stored on the round's ReviewCorrection and
@@ -590,22 +607,8 @@ def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost
         s.commit()
         s.refresh(audit)
         audit_id = audit.id
-    outcome = queue.Queue(maxsize=1)
 
-    def revise():
-        try:
-            outcome.put((True, reviser(prepared)))
-        except Exception as exc:
-            outcome.put((False, type(exc).__name__))
-
-    timeout = revision_timeout(cfg, panel, prepared)
-    threading.Thread(target=revise, daemon=True, name="review-master-revision").start()
-    failure = None
-    result = None
-    waited = _await_writer(engine, panel_id, outcome, timeout, lease_lost)
-    if waited == "lease_lost" or lease_lost.is_set():
-        return None
-    if waited == "cancelled":
+    def cancelled():
         # The owner cancelled: stop waiting, keep the audit row, save nothing.
         with Session(engine, expire_on_commit=False) as s:
             audit = s.get(ReviewCorrection, audit_id)
@@ -614,6 +617,17 @@ def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost
             audit.error = CANCELLED_DURING_REVISION
             s.add(audit)
             s.commit()
+
+    timeout = revision_timeout(cfg, panel, prepared)
+    failure = None
+    result = None
+    waited = _call_waiting(
+        engine, panel_id, lambda: reviser(prepared), timeout, lease_lost, "review-master-revision"
+    )
+    if waited == "lease_lost" or lease_lost.is_set():
+        return None
+    if waited == "cancelled":
+        cancelled()
         return None
     try:
         if waited == "timeout":
@@ -622,10 +636,35 @@ def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost
         if not ok:
             failure = f"the writer call failed ({value})"
         else:
-            result = revision_module.finalize(prepared, value)
+            screened = revision_module.screen(prepared, value)
+            # Round 6 (K4): the commitment auditor reads every authored sentence that passed the
+            # deterministic guard. It fails closed: no answer, a timeout or an invalid answer
+            # saves nothing.
+            request = revision_module.audit_request(prepared, screened)
+            audit = None
+            if request is not None:
+                audited = _call_waiting(
+                    engine,
+                    panel_id,
+                    lambda: auditor(prepared, request),
+                    revision_timeout(cfg, panel, prepared),
+                    lease_lost,
+                    "review-commitment-audit",
+                )
+                if audited == "lease_lost" or lease_lost.is_set():
+                    return None
+                if audited == "cancelled":
+                    cancelled()
+                    return None
+                if audited == "timeout" or not audited[0]:
+                    raise revision_module.AuditUnavailable(str(audited))
+                audit = audited[1]
+            result = revision_module.conclude(prepared, screened, request, audit)
     except queue.Empty:
         seconds = f"{timeout:.1f}".removesuffix(".0")
         failure = f"the writer did not answer within {seconds} seconds"
+    except revision_module.AuditUnavailable:
+        failure = revision_module.AUDIT_UNAVAILABLE
     except revision_module.ProtectedChange:
         failure = "the revision attempted a protected change"
     except Exception as exc:
@@ -652,7 +691,7 @@ def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost
 
 
 def process_panel(
-    engine, panel_id, transport_factory=HermesTransport, reviser=call_writer
+    engine, panel_id, transport_factory=HermesTransport, reviser=call_writer, auditor=call_auditor
 ):
     """One review round (16 reviewers x shots), then at most one writer master revision.
 
@@ -769,7 +808,7 @@ def process_panel(
             report = aggregate(engine, round_id)
             if not preflight_failed:
                 finish_error = master_revision(
-                    engine, panel_id, round_id, report, cfg, reviser, lease_lost
+                    engine, panel_id, round_id, report, cfg, reviser, lease_lost, auditor
                 )
         if not lease_lost.is_set():
             finish(engine, panel_id, finish_error)
@@ -792,6 +831,7 @@ def run_worker(
     *,
     transport_factory=HermesTransport,
     reviser=call_writer,
+    auditor=call_auditor,
     poll_seconds=2,
 ):
     from app.services.adversarial.dispatch import dispatch_pending
@@ -811,7 +851,7 @@ def run_worker(
             for panel_id in ids:
                 if stop_event.is_set():
                     return
-                process_panel(engine, panel_id, transport_factory, reviser)
+                process_panel(engine, panel_id, transport_factory, reviser, auditor)
         except Exception:
             # DB outage or incomplete startup migration: queued work remains durable.
             logging.getLogger(__name__).exception(

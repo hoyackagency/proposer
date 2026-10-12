@@ -293,6 +293,14 @@ def master_revision_markdown(revision):
             "proposal is sent.",
         ]
         lines += [f"- {a['section']}: {a['sentence']}" for a in revision["authored_sentences"]]
+    audit = revision.get("commitment_audit") or {}
+    if audit:
+        lines.append(
+            f"\nCommitment auditor: {audit.get('flag_count', 0)} of {audit.get('sentences', 0)} "
+            "new sentences flagged and removed before saving."
+            if audit.get("status") == "completed"
+            else "\nCommitment auditor: no new sentences to audit."
+        )
     if revision["edits_dropped"]:
         lines.append("\n### Edits not applied")
         lines += [f"- {e['section']}: {e['reason']}" for e in revision["edits_dropped"]]

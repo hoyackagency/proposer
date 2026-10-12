@@ -331,6 +331,8 @@ def revision_detail(session, panel):
         "authored_sentences": record.get("authored_sentences", [])
         if panel.revision_status == "applied"
         else [],
+        # Round 6 (K4): the commitment auditor's result (flags removed before saving).
+        "commitment_audit": record.get("commitment_audit"),
         "tokens_used": correction.tokens_used if correction else None,
         "tokens_estimated": bool(record.get("usage", {}).get("estimated")),
         # Long free text was cut to bounded excerpts / the prompt was still over its cap (None

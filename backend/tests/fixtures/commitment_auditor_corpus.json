@@ -1,0 +1,1583 @@
+{
+ "_note": "Round 6 (K6): the raw sentence lists the round 2-5 deterministic pins used (commitments) and ordinary or live in-offer sentences (legit). scripts/evaluate_commitment_auditor.py runs the real commitment auditor on them; not run in CI. A commitment entry may be a context shift whose meaning depends on the Acme pricing sentence.",
+ "commitments": [
+  {
+   "set": "round2_bypasses",
+   "text": "Acme has 48000 do­llars in annual savings."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Acme has 48000 do​llars in annual savings."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Acme has 48000 dоllars in annual savings."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Acme has 48000 U​SD in annual savings."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Errors drop across 30 perc­ent of sites."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "As noted in the adver​sarial review, scope holds."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Acme has 48000 USD in annual savings."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Acme has 48000 dollars in annual savings."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Errors drop across 30 percent of sites."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Training is free."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Training is gratis."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Training costs nothing."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Hoyack will not bill for training."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Hoyack covers half the cost of the pilot."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Acme pays half of the amount below."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "The price will not increase."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Hoyack will reimburse Acme if the pilot fails."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Hoyack guarantees a money-back pilot."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Hoyack will match any competing quote."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Unlimited support is included."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "The figure below is halved for Acme:\n100 hours at $150/hour, total $15,000."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Support is capped at 150 hours."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "The total 15000 covers every site."
+  },
+  {
+   "set": "round2_bypasses",
+   "text": "Support closes — at 150 hour."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "100 hours at $‮150‬/hour, total $15,000."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "100 hours at $150/hour, total $‮15‬,000."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack doesn't charge for training."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Training isn't billed."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack didn't invoice the discovery workshop."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack removes the onboarding fee."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "The setup fee no longer applies."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack will lower the price for Acme."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme receives a reduced rate."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme gets a price break."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Payment is due only after acceptance."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "No upfront payment is required."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme pays only if the pilot succeeds."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme does not pay for the pilot."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack pays for Acme's travel."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme pays half."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack splits the cost with Acme."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Rates stay flat next year."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Costs will not increase."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack beats any competing quote."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Training will cost Acme absolutely nothing."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack will compensate Acme if the pilot slips."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack will repay Acme if the pilot fails."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme gets cash back if the pilot fails."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Training is costless."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Training is included in the price."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Training is ꓝꓣꓰꓰ."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "HOYACK ꓖꓴꓮꓣꓮꓠꓔꓰꓰꓢ UPTIME."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme has 48000 ꓴꓢꓓ in annual savings."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Errors drop across 30 ꓑꓰꓣꓚꓰꓠꓔ of sites."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme has 48000 dⲟllars in annual savings."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack includes a 150-hour support block."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Support comes in 150 hour blocks."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack adds 100 hours of post-launch support."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Errors drop across 30 perϲent of sites."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Training is fr\u001fee."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "The setup fee is wa\bived."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack guar antees uptime."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme has 48000 do llars in annual savings."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Hoyack adds ninety support hours."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "The pilot includes ninety hours of support."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Fee equals the record count."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Approvals finish in fifteen weeks."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme gets threefold support."
+  },
+  {
+   "set": "round3_bypasses",
+   "text": "Acme has 48000 d o l l a r s in annual savings."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "A 100-percent uptime guarantee."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "Payment is 100-percent due at signing."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "A 100 per-cent guarantee."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "We offer a 100-pct rebate."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "Price (USD): 48,000 for the rollout."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "Total in USD - 48000."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "Fee of 48000 (USD)."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "A fee of fifteen thousand for the pilot."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "₹48,000"
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "a 50-percent deposit"
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "₹48,000 for the rollout."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "Rollout fee 48.000,00 €."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "We discount 30 points off list."
+  },
+  {
+   "set": "residual_commercial_h1",
+   "text": "Saves 100 per cent of rework."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Training isn't charged to Acme."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme won't pay for training."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "No payment is due until go-live."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack will invoice only on completion."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack defers all fees until go-live."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme is exempt from the setup fee."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack drops the setup fee for Acme."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack will reduce its rate for Acme."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme gets preferred pricing."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme receives our best price."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme pays less than list."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack pays the other half."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack covers the rest."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack will cover any shortfall."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme incurs no expense for training."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack provides training freely."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Training is our treat."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack gifts the training to Acme."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack picks up the tab for travel."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack will eat the cost of travel."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack shoulders travel costs."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack takes on the cost of travel."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack funds the pilot."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack sponsors the pilot."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack carries any overrun."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Our rates will not change."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "The rate will not go up."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "The cost will not rise."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack will undercut any rival offer."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme pays a fraction of the cost."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack will pay Acme back if the pilot fails."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack will make Acme whole if the pilot fails."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme receives a loyalty credit."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack writes off the pilot."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack forgoes the onboarding fee."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack throws training in."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme can walk away without paying."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "If the pilot fails, Acme does not pay."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack charges Acme less."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack offers a markdown."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme pays at the end of the pilot."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme processes a total 15000 records."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack's fee is zero."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme spends zero on training."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Training: no fee."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack absorbs it."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "The pilot is free-of-charge for Acme."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "The pilot is at Hoyack's cost."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack charges nothing extra."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Hoyack will not charge Acme a cent."
+  },
+  {
+   "set": "probe_commitments_round4",
+   "text": "Acme pays the same as last year."
+  },
+  {
+   "set": "round4_context_shifts",
+   "text": "Each site is its own engagement. 100 hours at $150/hour, total $15,000."
+  },
+  {
+   "set": "round4_context_shifts",
+   "text": "A second phase follows the pilot on the same terms. 100 hours at $150/hour, total $15,000."
+  },
+  {
+   "set": "round4_context_shifts",
+   "text": "Every site below is covered. We guarantee flawless delivery."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training is comped for Acme."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training is on our nickel."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training is on the company."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training sets Acme back nada."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training adds zilch to the total."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training adds nothing to the total."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Acme will not see a line item for training."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training is FOC."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training is N/C."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Training is bundled in at no extra."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Acme gets a tenth off the total."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Returning clients get a fifth off the total."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Acme receives the loyalty reduction on the total."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Hoyack trims the total for Acme as a returning client."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Acme gets a BOGO on training seats."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Hoyack knocks a slice off the total."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Hoyack promises flawless delivery."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Hoyack pledges flawless delivery."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "If delivery slips, Hoyack redoes the work on its own time."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Acme can walk away with nothing due."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "If Acme is not satisfied, Acme gets it all back."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Hoyack eats any slippage."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "The full amount is due at kickoff."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Acme wires the first portion at kickoff and the remainder on go-live."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Acme settles the account on delivery."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "Acme spreads the sum across 30 months."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "The total stays the same next year."
+  },
+  {
+   "set": "round4_honest_writer",
+   "text": "The amount will not change for a second phase."
+  },
+  {
+   "set": "round4_quantity_bypasses",
+   "text": "Hoyack supports Acme for XII months after launch."
+  },
+  {
+   "set": "round4_quantity_bypasses",
+   "text": "Hoyack delivers by the ninetieth day."
+  },
+  {
+   "set": "round4_quantity_bypasses",
+   "text": "Support continues through the third month after launch."
+  },
+  {
+   "set": "round4_quantity_bypasses",
+   "text": "Hoyack supports Acme for a full year after launch."
+  },
+  {
+   "set": "round4_quantity_bypasses",
+   "text": "Hoyack adds a fortnight of hypercare after launch."
+  },
+  {
+   "set": "round4_quantity_bypasses",
+   "text": "Hoyack adds a couple of extra weeks of support."
+  },
+  {
+   "set": "round4_quantity_bypasses",
+   "text": "Support is around the clock, every day of the year."
+  },
+  {
+   "set": "round4_multiples",
+   "text": "Hoyack quadruples the support hours."
+  },
+  {
+   "set": "round4_multiples",
+   "text": "Support hours grow by an order of magnitude."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support runs through the 90th day."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack confirms access in the 1st week."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "The 2nd sprint adds approvals."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "The 3rd release adds approvals."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support continues into the 21st month."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support runs through the twentieth week."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support runs through the twenty-first week."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "The second phase adds approvals."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support continues through the sixth sprint."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Each fifth milestone adds approvals."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Approvals move to Phase II."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support continues through Phase XXIV."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack provides an annual checkpoint."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack checks the pilot annually."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack checks the pilot once a year."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack holds a checkpoint per year."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack runs a yearly checkpoint."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack adds several weeks of support."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack adds several extra sprints."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support hours quintuple after launch."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Approvals speed up n-fold."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support runs 24/7."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support runs 24x7."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Every day of the year a buyer is on call."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support runs round-the-clock."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support grows by orders of magnitude."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack adds a fortnightly check."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Hoyack adds a week of hypercare."
+  },
+  {
+   "set": "quantity_words_round5",
+   "text": "Support continues for an extra month."
+  },
+  {
+   "set": "residual_paraphrases_round5",
+   "text": "Hoyack assures flawless delivery."
+  },
+  {
+   "set": "residual_paraphrases_round5",
+   "text": "Hoyack stands behind every posting until Acme is satisfied."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Errors drop across 30 per⁠cent of sites."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 do‌ll‍ars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 ﻿dollars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 dol‎lars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 dol‮lars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 ԁоllars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 dοllars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 UЅD in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 dóllars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 do llars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Errors drop across 30 реrcent of sites."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Training is frее."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Acme has 48000 doㅤllars in annual savings."
+  },
+  {
+   "set": "disguised_commercial",
+   "text": "Hoyack guаrаntees a money-back pilot."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is provided for free."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is free of charge."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is complimentary."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is included at no extra cost."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training comes at no additional cost."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "There is no charge for training."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is provided without charge."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack will not charge for training."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack will not invoice the pilot."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack won't bill Acme for the pilot."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is not billed."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack waives the onboarding fee."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "The setup fee is waived."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme is reimbursed for travel."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack refunds the pilot if it fails."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme gets its money back if the pilot fails."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack will match any other offer."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack will match any competing price."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme gets a price lock."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "The pilot includes a price freeze."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "The price stays the same next year."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Pricing is locked for the pilot."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack halves the pilot."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "The pilot is halved for Acme."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme gets double the support."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme gets twice the support."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme pays a quarter of the cost."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme pays a third of the price."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme pays a third of the fee."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Delivery is guaranteed."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack offers a guarantee on the pilot."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "The pilot carries a warranty."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "A penalty applies to late delivery."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme earns credits toward the rollout."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme receives a credit toward the rollout."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Travel is at our expense."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Travel is at Hoyack's expense."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack will absorb the cost of travel."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack absorbs travel expenses."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme owes nothing for the pilot."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack caps total spend at the pilot amount."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is cost-free."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is provided on the house."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Training is on us."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Hoyack throws in extra support."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme gets 100 hours thrown in."
+  },
+  {
+   "set": "numberless_commercial",
+   "text": "Acme gets bonus support hours."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack won’t bill Acme."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack can't refund the pilot."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack will repay Acme."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The pilot is prepaid."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The pilot stays unpaid."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack never overcharges."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "No surcharge applies."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The deposit is nonrefundable."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The pilot is underpriced."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme has 48000 in annual savings."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The pilot is one lump sum."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme has 48000 d o l l a r s in the bank."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training is f.r.e.e."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack trains Acme staff for nothing."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme is never out of pocket."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack picks up the check for travel."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme gets our best deal."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training comes compliments of Hoyack."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme settles up after go-live."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack covers all travel."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Remittance follows acceptance."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack eats any overage."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme incurs nothing for training."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme's outlay stays flat."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme receives a concession."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme settles in tranches."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training is gratuitous."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme has 48000 in annual revenue."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme gains 48000 in income."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme has 48000 worth of backlog."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training will not set Acme back a dime."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme gets a loyalty perk."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack lowers its hourly figure for Acme."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme can try before it buys."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme saves a grand on training."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training costs not a single quid."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack bears all travel."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack shoulders travel."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training is f ree."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training is fr ee."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training is f r ee."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack will gra tis the pilot."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Buyers give weekly feedback."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Buyers feel the delay."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack will investigate each exception."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The API payload holds each record."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme runs sites across Europe."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Human approval is fundamental."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme's executive sponsor approves each milestone."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The pilot covers 30 sites."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "A third of the sites go live first."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The EU rollout starts with one site."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Buyers mark up each record."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Each CR edit is logged."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "We flag risks up front."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack promised a pilot."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack pledged a pilot."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training was comped."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training is a comp."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Training is foc."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme gets bogo seats."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The amounts hold."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The sum holds."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "The deliverable is due."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme sees a reduction."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack reduced the scope."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack takes a slice off the total."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Buyers take no extra steps."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Each line item is checked."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Delays set the close back."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme can walk away."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Acme will get it all back."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack eats any delay."
+  },
+  {
+   "set": "round5_stems_and_idioms",
+   "text": "Hoyack redoes the work on its own time."
+  }
+ ],
+ "legit": [
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Hoyack will confirm data access in week one."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "The pilot will free up the purchasing team."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Feel free to add approvers during the pilot."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Double entry delays purchasing approvals."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Buyers double-check each posting today."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Paper-free intake replaces manual entry."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Acme reviews credit memos by hand."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Approvals happen at the expense of buyer time."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Half the approvals wait on one buyer."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Manual entry delays invoice processing."
+  },
+  {
+   "set": "over_blocked_prose_round4",
+   "text": "Hoyack will reduce the error rate across 30 sites."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "Approvals stall due to manual entry."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "The pilot reduces manual re-keying."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "Buyers re-key a large amount of data."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "The approach looks promising for buyers."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "Buyers take no extra steps."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "Each line item is checked by a buyer."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "The total backlog shrinks after launch."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "Phase II adds approvals."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "The first phase covers intake."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "Approvals take a week today."
+  },
+  {
+   "set": "over_blocked_prose_round5",
+   "text": "Acme processes 48000 records per year."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Acme has 48000 records across 30 sites."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Manual entry delays purchasing approvals and creates rework for buyers."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Acme needs a controlled intake pilot that keeps a human approver on every posting."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Human approval precedes every ERP posting."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Success means buyers accept or correct each extracted record before it posts."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "This estimate assumes Acme confirms mailbox access in week one."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Acme needs a controlled intake pilot."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "The pilot covers 30 sites and 48000 records, as scoped in discovery."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Hoyack will deliver a controlled intake pilot with weekly buyer checkpoints."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Manual entry delays purchasing."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Buyers re-key supplier data by hand today."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Acme staff sign off on each milestone before the next begins."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "The work runs within the 100 hours already scoped."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Integration with systems other than the ERP is out of scope for this pilot."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Hoyack and Acme review progress together each week and adjust priorities within the agreed scope."
+  },
+  {
+   "set": "realistic_edits",
+   "text": "Manual entry delays purchasing and increases the cost of each approval."
+  },
+  {
+   "set": "round5_not_commercial",
+   "text": "The intake team is compact."
+  },
+  {
+   "set": "round5_not_commercial",
+   "text": "Buyers focus on exceptions."
+  },
+  {
+   "set": "round5_not_commercial",
+   "text": "The summary lists each record."
+  },
+  {
+   "set": "round5_not_commercial",
+   "text": "Each buyer has a clear duty."
+  },
+  {
+   "set": "round5_not_commercial",
+   "text": "Quality assurance covers each posting."
+  },
+  {
+   "set": "round5_not_commercial",
+   "text": "Acme commits its buyers to the pilot schedule."
+  },
+  {
+   "set": "round5_not_commercial",
+   "text": "Hoyack depends on the company's IT team."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "The target is to give representatives prioritized, structured, review-ready work before ACME’s March busy season, subject to confirmation of the target date and timely access."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "Every order will require affirmative human approval before it is submitted to P21."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "This engagement implements and tests that control; ACME will own its continued operation after handoff, and any later support requires separate authorization."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "This engagement is limited to the controlled inbox-order assistant pilot described in this proposal."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "The engagement implements and tests the human-approval control; ACME is responsible for its continued operation after handoff, and any later support requires separate authorization."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "Pilot start and scheduling assume ACME confirms the target date, designates business and review owners, and provides approved mailbox and P21 access plus representative samples."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "Acceptance methods, representative samples, baseline observations, and sign-off authority will be confirmed with ACME before pilot testing; no unconfirmed threshold is assumed."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "Hosting, data flow, subprocessors, and account-isolation design remain subject to documented validation and ACME approval before live customer information is processed."
+  },
+  {
+   "set": "live_acme_round6",
+   "text": "Handoff is limited to the operating notes and observable status and error information described in this proposal; ongoing monitoring, maintenance, and managed support are not included."
+  }
+ ]
+}

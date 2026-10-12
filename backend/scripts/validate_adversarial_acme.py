@@ -27,6 +27,7 @@ from validate_automatic_review_acme import (  # noqa: E402  (stdlib-only module 
     NEW_LIMITATION,
     NEW_WORDING,
     REVISION_SUMMARY,
+    scripted_commitment_audit,
     scripted_master_revision,
 )
 
@@ -141,7 +142,9 @@ def main():
                     request
                 )
 
-                process_panel(engine, panel_id, fixture.FakeTransport, reviser)
+                process_panel(
+                    engine, panel_id, fixture.FakeTransport, reviser, scripted_commitment_audit
+                )
                 outcome = page.get_by_test_id("revision-outcome")
                 outcome.wait_for(timeout=20000)
                 assert outcome.inner_text().strip() == "Master revision applied", (
@@ -219,7 +222,9 @@ def main():
             assert [str(d.writer_run_id) for d in dispatches] == [str(runs[0].id)], dispatches
             assert str(dispatches[0].panel_id) == str(panel_id), dispatches
             # One-time review: the settled panel is never reviewed or revised again.
-            process_panel(engine, panel_id, fixture.FakeTransport, reviser)
+            process_panel(
+                engine, panel_id, fixture.FakeTransport, reviser, scripted_commitment_audit
+            )
             assert len(fixture.FakeTransport.calls) == 16 and len(writer_calls) == 1
             assert len(fixture.writer_runs(env)) == 2
             (args.output / "acme-review-validation.json").write_text(

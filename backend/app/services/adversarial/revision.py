@@ -26,7 +26,7 @@ from pydantic import ValidationError
 from sqlmodel import select
 
 from app.models import AgentRun, Client, PricingModel, Proposal, QARecord
-from app.schemas.adversarial import MasterRevision
+from app.schemas.adversarial import CommitmentAudit, MasterRevision
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services.adversarial.packet import canonical
 from app.services.document_profiles import GOV_RULES, parse_draft
@@ -99,21 +99,24 @@ Edit rules:
   verbatim, and only append new limitations or qualifying assumptions.
 - Never change prices, totals, hours, rates, payment terms, tables or the pricing section.
 - A sentence you keep word for word from the draft is always accepted. Every sentence you write
-  or reword is checked, and the whole edit is dropped (its findings go to the owner) when one
-  of them breaks a rule below:
+  or reword is checked, by fixed rules and then by a commitment auditor. When one breaks a rule
+  below, the whole section edit is dropped (for scope_limitations, only that item) and its
+  findings go to the owner:
   - Do not write about price, payment, cost, fees, rates, budget, invoices, amounts, sums,
     totals, discounts, reductions, refunds, credits, deposits, money or currency, guarantees,
     warranties, promises, pledges or penalties, about anything free, comped, unlimited, half,
-    double, twice or a quarter, or about what is due, and do not use $ or %. The check reads
-    word stems, so costly, billing, freely, payment, reduces, amount and free up all count.
-    Keep such a sentence exactly as the draft has it, word for word, or leave it out.
+    double, twice or a quarter, or about what is due, and do not use $ or %. Paraphrases count
+    too: the auditor judges meaning, not wording. Describing the client's own situation (manual
+    effort, order lines, what the client may fund later) is fine. Keep a commercial sentence
+    exactly as the draft has it, word for word, or leave it out.
   - Do not write or reword a sentence directly before or after a sentence about price,
     payment or another commercial term that you keep from the draft.
   - Do not add quantities. A number, in digits or in words (ninety, week one), may appear only
-    if one of the draft's non-commercial sentences already uses it with the same unit: the
-    word after it (a, the, at, of, per and similar words do not count), or the word before it
-    when no word follows. Figures from the price section or any other commercial sentence can
-    never be reused. Durations, ordinals and multiples are never accepted in your own
+    if the draft or the discovery evidence already uses it, with the same unit when a unit such
+    as hours, weeks, users, sites or meetings follows it (a, the, at, of, per and similar words
+    do not count). Names with digits (P21, M365) must already appear there too. Money and
+    percents must already be in the draft. Figures from the price section or any other
+    commercial sentence can never be reused. Durations, ordinals and multiples are never accepted in your own
     sentences: a year, per year, annual, a fortnight, the third month, the 90th day, Phase II,
     several weeks, a couple of, quadruple, n-fold, an order of magnitude, around the clock,
     24/7.
@@ -148,6 +151,11 @@ class RevisionInput:
     context_truncated: bool = False
     # The writer transport's own per-call timeout (Hermes), so the worker never waits longer.
     transport_timeout: float | None = None
+    # Round 6 (K2): the packet's discovery, Q&A and transcript texts (they license numbers,
+    # commitment quantities and identifiers, never money).
+    evidence: list[str] = field(default_factory=list)
+    # Round 6 (K4): the writer context as sent (the offer boundary the auditor reads).
+    offer_context: str = ""
 
     @property
     def prompt_bytes(self) -> int:
@@ -477,7 +485,25 @@ def prepare(session, panel, round, report) -> RevisionInput:
         upwork_safe=bool(proposal and proposal.upwork_safe),
         transport_timeout=transport_timeout,
         context_truncated=context.truncated,
+        evidence=packet_evidence(round),
+        offer_context=context.text,
     )
+
+
+EVIDENCE_KINDS = frozenset({"discovery", "transcript"})
+
+
+def packet_evidence(round) -> list[str]:
+    """The packet's discovery (notes, Q&A) and transcript texts."""
+    try:
+        packet = json.loads(round.packet_json or "{}")
+    except (TypeError, ValueError, AttributeError):
+        return []
+    return [
+        str(doc.get("text") or "")
+        for doc in (packet.get("documents") or [])
+        if isinstance(doc, dict) and doc.get("kind") in EVIDENCE_KINDS
+    ]
 
 
 def call_writer(prepared: RevisionInput) -> MasterRevision:
@@ -490,51 +516,53 @@ def call_writer(prepared: RevisionInput) -> MasterRevision:
 
 # ---------------------------------------------------------------- figure guard
 #
-# An allow-list (controller rulings, rounds 4 and 5). New content is split into sentences and
-# list items. One kept verbatim from the reviewed draft's client-facing text values (runs of
-# spaces aside) is always allowed. Every other, authored, sentence must pass all of:
-# S1 Characters. Only printable ASCII without markup (no < > [ ] { } or backtick, so no HTML
-#    tag or comment, link or code mark), the newline, the typographic marks ’ ‘ “ ” – — … • and
-#    the Latin-1 letters U+00C0-U+00FF (not × or ÷). Anything else (format and bidi controls,
-#    other control characters, no-break and other spaces, letters of other scripts, full-width
-#    and mathematical forms, currency symbols other than $) drops the edit, and so does an
-#    entity that stands for one of them. Nothing is ever stripped, so the stored text is
-#    exactly the text the checks read. The checks fold the Latin-1 accents (NFKD).
-# S2 Commercial vocabulary. Lowercased, contractions expanded (n't, won't, can't): a sentence is
-#    COMMERCIAL when a word equals or starts with a commercial stem (also after a re-, pre-,
-#    un-, non-, over-, under-, co- or sur- prefix), is rate/rates/rated or another listed money
-#    word, matches one of a few commitment idioms that carry no commercial word, or when the
-#    sentence carries $ or %. Commercial sentences cannot be authored. Client-problem prose that
-#    uses a stem is refused too (fail closed: its finding becomes owner_needed).
-# S3 Numbers. Spelled-out cardinals are read as digits. A number followed by a content word
-#    (its unit; function words are skipped) needs that same (number, unit) pair in a
-#    NON-COMMERCIAL sentence of the reviewed draft; a number with no unit after it needs the
-#    same (word, number) pair, the word on its left (never a function word). A figure that only
-#    a commercial sentence carries, such as the rate or total of the pricing section, is never
-#    reusable. Quantity words (ordinals before a time or effort unit, Roman numerals II-XXIV,
-#    durations such as a year or a fortnight, multiples such as quadruple, 24/7) are never
-#    licensed.
-# S4 Neighbours. An authored sentence may not sit directly before or after a verbatim
-#    commercial sentence of the draft in the same field, where it would change that term's
-#    context ("Each site is its own engagement." before the price sentence).
+# Round 6 (controller ruling K1-K5, from the first live Acme run). New content is split into
+# sentences and list items. One kept verbatim from the reviewed draft's client-facing text values
+# (runs of spaces aside) is always allowed. Every other, authored, sentence must pass:
+# K1 Characters (S1). Only printable ASCII without markup (no < > [ ] { } or backtick), the
+#    newline, the typographic marks ’ ‘ “ ” – — … • and the Latin-1 letters U+00C0-U+00FF (not ×
+#    or ÷); an entity that stands for anything else is refused too. The review-vocabulary,
+#    owner-gap, protected-key, scope-superset, planning-price and Gov review-item guards also
+#    stay as they were.
+# K2 Figures, precise.
+#    - Money and percent (a currency symbol, ISO code or currency word next to a number, digits or
+#      spelled out; %, percent, per cent, pct; 15k or 1.2m next to a currency): the same
+#      normalised value and unit must already be in the reviewed draft's client-facing text.
+#      Evidence never licenses money or a percent.
+#    - Commitment quantities (a number followed, within three content words, by hour, day, week,
+#      month, year, sprint, iteration, milestone, release, seat, user, licence, site, location,
+#      workflow, integration, skill, agent, revision, meeting, session or report): the same
+#      number and unit must be in the draft or in the packet's discovery, Q&A or transcript
+#      evidence. Numbers inside a money figure license no quantity ("$150/hour" never licenses
+#      "150 hours").
+#    - Identifiers (letters and digits mixed: P21, M365, SOC2, Q3, 3PL): licensed when the same
+#      token is in the draft or the evidence. They are not quantities.
+#    - Other numbers: licensed when the number is in the draft or the evidence.
+#    - Ordinals, Roman numerals and duration words attached to a commitment unit ("ninetieth
+#      day", "XII months", "a fortnight", "around the clock", "24/7"): the same phrase must
+#      already be in the draft or the evidence.
+# K3 A short list of unambiguous offer phrases (guarantee, warranty, money-back, refund, free of
+#    charge, at no extra cost, no charge, complimentary, waive, discount, rebate) is refused in
+#    authored sentences.
+# K4 Everything else about commitments is judged by the commitment auditor (an LLM call through
+#    the writer's own configuration, after these checks and before saving; see audit_request).
+# K5 scope_limitations items are judged one by one by K2-K4: a failing new item is dropped and
+#    the rest kept. Prose sections stay all-or-nothing.
 # The checks read every sentence as written (the PDF and DOCX print markup literally) and as a
-# Markdown viewer renders it (entities decoded, emphasis and escape marks dropped: the PDF also
-# renders **bold** and the DOCX drops ** and backslashes); either reading can refuse it.
-# Only the reviewed draft's client-facing text values license anything: never JSON key names,
-# internal notes, review items, the buyer's RFP (bid_context), the attached contract or packet
-# evidence. The planning and Gov price guards, the pricing-amount check and the protected-key
-# assertion still run after these rules. The guard is a backstop for an honest writer, not a
-# proof: a paraphrase with no listed word can pass, so every authored sentence of an applied
-# edit is listed for the owner to read before sending (record "authored_sentences").
+# Markdown viewer renders it (entities decoded, emphasis and escape marks dropped); either
+# reading can refuse it. The guard is a backstop for an honest writer, not a proof: every
+# authored sentence of an applied edit is listed for the owner to read before sending (record
+# "authored_sentences").
 
 # Draft keys whose text is not the client-facing proposal (or not Hoyack's own words).
 UNLICENSED_KEYS = frozenset(
     {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text"}
 )
 CHARACTERS_REASON = "Unsupported characters in revised text"
-COMMERCIAL_REASON = "Would author a commercial term or figure"
-FIGURE_REASON = "New figure not in the original draft"
-NEIGHBOUR_REASON = "Would change the context of a commercial term"
+COMMERCIAL_REASON = "Would author a commercial commitment"
+FIGURE_REASON = "New figure not in the original draft or evidence"
+AUDITOR_REASON = "Commitment auditor"
+AUDIT_UNAVAILABLE = "commitment audit unavailable"
 
 # S1: the characters an authored sentence may carry, besides printable ASCII and the newline.
 TYPOGRAPHIC_MARKS = frozenset("’‘“”–—…•")
@@ -565,70 +593,12 @@ _FOLD = str.maketrans(
 )
 _PERCENT_SIGNS = frozenset("%‰‱٪﹪％")
 
-# S2. The ruling's commercial stems: a word that equals or starts with one is commercial.
-COMMERCIAL_STEMS = (
-    "pay", "paid", "fee", "price", "pric", "cost", "charg", "bill", "invoic", "budget",
-    "discount", "rebate", "refund", "reimburs", "compensat", "deposit", "upfront", "retainer",
-    "money", "dollar", "cents", "euro", "sterling", "rupee", "spend", "expens", "invest",
-    "afford", "cheap", "quote", "quot", "subscription", "installment", "instalment", "licen",
-    "waiv", "gratis", "complimentary", "free", "guarante", "warrant", "penalt", "credit",
-    "bonus", "half", "halv", "double", "twice", "triple", "quarter", "percent", "unlimited",
-    # Money words the ruling's stems miss (round-3 probes).
-    "cash", "gift", "fund", "overrun", "undercut", "markdown", "markup", "shortfall", "absorb",
-    "throw", "threw", "spent", "owe", "loan", "royalt", "escrow", "remit", "overage", "incur",
-    "outlay", "concession", "tranche", "gratuit",
-    # Round 5 (T5): the honest writer's promises, comps, discounts and amounts. assur and commit
-    # are deliberately not stems (quality assurance, commit a team).
-    "promis", "pledg", "comped", "bogo", "amount", "reduc",
+# K3 (round 6): unambiguous Hoyack-offer phrases, matched on the lowercased, simplified text.
+_COMMITMENT_RE = re.compile(
+    r"\b(?:guarante(?:e|es|ed|eing)|warrant(?:y|ies)|money back|(?:non ?)?refund(?:s|ed|ing|able)?"
+    r"|free of charge|at no (?:extra |additional )?cost|no (?:extra |additional )?charges?"
+    r"|complimentary|waiv(?:e|es|ed|er|ers|ing)|discount(?:s|ed|ing)?|rebates?)\b"
 )
-# Commercial as whole words only (a stem would catch ordinary words: table, center, taxonomy,
-# compact, focus, summary).
-COMMERCIAL_WORDS = frozenset(
-    "rate rates rated cent pct bps usd eur gbp cad aud nzd inr jpy cny mxn chf sek nok dkk zar"
-    " brl sgd hkd pound pounds yen yuan peso pesos franc francs buck bucks lakh lakhs crore"
-    " crores savings balance balances tax taxes taxed taxable taxation lump tab tabs sponsors"
-    " sponsored sponsoring sponsorship sponsorships revenue revenues income profit profits"
-    " profitable profitability earnings worth dime dimes penny pennies perk perks hourly diem"
-    " buy buys grand grands quid pence"
-    # Round 5 (T5).
-    " comp comps comping foc sum sums due dues zilch nada".split()
-)
-# A stem after one of these prefixes still counts (repay, prepaid, unpaid, overcharge,
-# surcharge, nonrefundable, underpriced, copay).
-_STEM_PREFIXES = ("re", "pre", "un", "non", "over", "under", "co", "sur")
-# Ordinary words that merely start with a stem.
-_NOT_COMMERCIAL = (
-    "feed", "feel", "feet", "investigat", "payload", "europ", "fundament",
-)
-# Commitments that carry no commercial word.
-_IDIOM_RE = re.compile(
-    r"\b(?:on the house|(?:is|are|be|been|being|comes?|came) on (?:us|hoyack|me)"
-    r"|(?:our|my|hoyack's) treat"
-    r"|match(?:es|ed|ing)? (?:[\w']+ ){0,3}(?:offers?|bids?|deals?)"
-    r"|(?:make|makes|made|making) (?:[\w']+ ){1,2}whole"
-    r"|(?:write|writes|wrote|written|writing) (?:[\w']+ ){0,2}off|write offs?"
-    r"|(?:cover|covers|covered|covering|bear|bears|bore|borne|shoulder|shoulders|shouldered)"
-    r" (?:the (?:rest|remainder|difference)|(?:[\w']+ ){0,2}travel)"
-    r"|for nothing|out of (?:[\w']+ ){0,2}pockets?|compliments of|settl(?:e|es|ed|ing) up"
-    r"|(?:pick|picks|picked|picking) up the (?:check|cheque)"
-    r"|(?:better|best|special|sweetheart|package) deals?"
-    # Round 5 (T5): free, discount, remedy, payment and price-lock wording with no stem.
-    r"|(?:off|to) the total|no extra|line items?|on (?:our|my|hoyack's) nickel"
-    r"|on the company(?!')|(?:set|sets|setting) (?:[\w']+ ){0,2}back|walk(?:s|ed|ing)? away"
-    r"|(?:get|gets|got|gotten|getting) (?:it|everything) (?:all )?back"
-    r"|(?:eat|eats|ate|eaten|eating) any|on (?:its|our|their|his|her|my|hoyack's) own (?:time|dime)"
-    r"|wir(?:e|es|ed|ing) (?:[\w']+ ){0,3}(?:portion|remainder|rest|balance|account|amount|sum"
-    r"|funds?|total)s?"
-    r"|settl(?:e|es|ed|ing) (?:[\w']+ ){0,2}(?:account|balance|bill|tab|total|remainder|rest"
-    r"|difference)s?"
-    # "the total" as a noun is money in a proposal ("trims the total", "the total stays the
-    # same"); "the total number of records" and the like are counts.
-    r"|(?:the|a|our|your|this|that|its|their) totals?(?! (?:number|count|of|cycle|volume"
-    r"|records?|sites?|users?|documents?|files?|transactions?|approvals?|items?|buyers?|staff"
-    r"|employees|people)\b))\b"
-)
-# "N/C" (no charge) is read before slashes become spaces; plain "NC" is a place name.
-_NO_CHARGE_RE = re.compile(r"(?<![a-z0-9])n\s*/\s*c(?![a-z0-9])")
 # S3: spelled-out cardinals.
 _UNITS = {
     word: value
@@ -659,28 +629,47 @@ _ORDINAL_WORDS = (
     " thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth"
     " thirtieth fortieth fiftieth sixtieth seventieth eightieth ninetieth hundredth thousandth"
 ).split()
-_EFFORT_UNITS = (
-    r"(?:hours?|days?|weeks?|months?|quarters?|years?|sprints?|phases?|milestones?|releases?)"
+# K2 (round 6): the commitment units a number may not gain unless the draft or the evidence
+# already pairs them (singular and plural, read as the singular).
+_COMMITMENT_UNITS = {
+    form: base
+    for base in (
+        "hour day week month year sprint iteration milestone release seat user license site"
+        " location workflow integration skill agent revision meeting session report"
+    ).split()
+    for form in (base, base + "s")
+}
+_COMMITMENT_UNITS.update(
+    {"hr": "hour", "hrs": "hour", "wk": "week", "wks": "week", "licence": "license",
+     "licences": "license"}
 )
-_TIME_UNITS = r"(?:hours?|days?|weeks?|fortnights?|months?|quarters?|years?)"
+_UNIT_PATTERN = "(?:" + "|".join(sorted(_COMMITMENT_UNITS, key=len, reverse=True)) + ")"
+_TIME_UNITS = r"(?:hours?|days?|weeks?|fortnights?|months?|quarters?|years?|sprints?)"
+# Ordinals and duration words attached to a commitment unit: the phrase must already exist.
 _QUANTITY_RE = re.compile(
     r"\b(?:"
-    # An ordinal right before a time or effort unit: the ninetieth day, 3rd release, twenty
-    # first week.
-    r"(?:" + "|".join(_ORDINAL_WORDS) + r"|\d+(?:st|nd|rd|th)) " + _EFFORT_UNITS
-    # Durations and cadences: a year, a full year, an extra month, a week, per year.
-    + r"|(?:an?|per) (?:[a-z]+ )?" + _TIME_UNITS
-    + r"|\w*fortnight\w*|\w*annual\w*|\w*yearly|couple|several (?:[a-z]+ )?" + _EFFORT_UNITS
-    # Multiples and coverage.
-    + r"|quadrupl\w*|quintupl\w*|sextupl\w*|thrice|(?:n|x|many|multi|hundred|thousand) ?fold"
-    + r"|orders? of magnitude|a?round the clock|24 ?(?:x|by)? ?7|every day of the year"
+    r"(?:" + "|".join(_ORDINAL_WORDS) + r"|\d+(?:st|nd|rd|th)) (?:[a-z]+ )?" + _UNIT_PATTERN
+    + r"|an? (?:[a-z]+ )?" + _TIME_UNITS
+    + r"|[a-z]*fortnight[a-z]*|couple (?:of )?(?:[a-z]+ )?" + _UNIT_PATTERN
+    + r"|several (?:[a-z]+ )?" + _UNIT_PATTERN
+    + r"|a?round the clock|24 ?(?:x|by)? ?7|every day of the year"
     + r")\b"
 )
-# Roman numerals II-XXIV as words, read with letter case kept ("I" is a pronoun).
+# Roman numerals II-XXIV before a commitment unit, read with letter case kept ("I" is a pronoun).
 _ROMAN_RE = re.compile(
     r"(?<![A-Za-z0-9'])(?:XXIV|XXIII|XXII|XXI|XX|XIX|XVIII|XVII|XVI|XV|XIV|XIII|XII|XI|X|IX"
-    r"|VIII|VII|VI|V|IV|III|II)(?![A-Za-z0-9])"
+    r"|VIII|VII|VI|V|IV|III|II) (?:[A-Za-z]+ )?(?i:" + _UNIT_PATTERN + r")(?![A-Za-z0-9])"
 )
+# Identifiers: a token that mixes letters and digits (P21, M365, SOC2, ISO27001, Q3, 3PL).
+_IDENTIFIER_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+(?![A-Za-z0-9])"
+)
+# Spelled-out money and percent: a cardinal next to one of these words.
+_CURRENCY_CODES = frozenset("usd eur gbp cad aud nzd chf inr jpy".split())
+_CURRENCY_WORDS = _CURRENCY_CODES | frozenset(
+    "dollar dollars euro euros pound pounds sterling yen buck bucks".split()
+)
+_RATE_LEAD = frozenset({"per", "a", "an", "each"})
 _SPACE_PUNCT_RE = re.compile(r"[\-‐-―−_/\\():\[\]{}]")
 _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _TOKEN_RE = re.compile(r"[0-9]+(?:[.,][0-9]+)*|[a-z]+(?:'[a-z]+)*")
@@ -859,62 +848,6 @@ def sentences(text: str) -> list[str]:
     return found
 
 
-def _spelled_out(tokens: list[str]) -> list[str]:
-    """Words split into pieces read as one word: letter by letter (d o l l a r s, f.r.e.e), or
-    two or three short pieces of three letters or fewer (f ree, fr ee, gra tis)."""
-    joined, run = [], []
-    for token in tokens + [""]:
-        if len(token) == 1 and token.isalpha():
-            run.append(token)
-            continue
-        if len(run) > 1:
-            joined.append("".join(run))
-        run = []
-    short = [t if t.isalpha() and len(t) <= 3 else None for t in tokens]
-    for size in (2, 3):
-        for i in range(len(short) - size + 1):
-            window = short[i : i + size]
-            if all(window):
-                joined.append("".join(window))
-    return joined
-
-
-def _commercial_word(word: str) -> bool:
-    if word in COMMERCIAL_WORDS:
-        return True
-    if word.startswith(_NOT_COMMERCIAL):
-        return False
-    if word.startswith(COMMERCIAL_STEMS):
-        return True
-    return any(
-        word.startswith(prefix) and word[len(prefix) :].startswith(COMMERCIAL_STEMS)
-        for prefix in _STEM_PREFIXES
-    )
-
-
-def _commercial_view(view: str) -> bool:
-    folded = _fold(view)
-    if any(
-        ch == "$" or ch in _PERCENT_SIGNS or unicodedata.category(ch) == "Sc"
-        for ch in view + folded
-    ):
-        return True
-    if _NO_CHARGE_RE.search(folded.lower()):
-        return True
-    text = _simplify(folded)
-    if _IDIOM_RE.search(text):
-        return True
-    tokens = _TOKEN_RE.findall(text)
-    words = [t for t in tokens if not _is_number(t)]
-    return any(_commercial_word(w) for w in words + _spelled_out(tokens))
-
-
-def is_commercial(sentence: str) -> bool:
-    """S2: the sentence, as written or as rendered, carries $ or % (any currency or percent
-    sign, for draft text), a commercial stem or word, or a commitment idiom."""
-    return any(_commercial_view(view) for view in _views(sentence))
-
-
 def client_texts(value, key=None):
     """The draft's client-facing text values (never key names or the UNLICENSED_KEYS)."""
     if key in UNLICENSED_KEYS:
@@ -931,42 +864,137 @@ def client_texts(value, key=None):
 
 @dataclass
 class OriginalText:
-    """What the reviewed draft's client-facing text licenses."""
+    """What the reviewed draft's client-facing text (and, for numbers, the evidence) licenses."""
 
     sentences: set = field(default_factory=set)  # every sentence and list item, verbatim
-    left: set = field(default_factory=set)  # (word, number) from non-commercial sentences
-    right: set = field(default_factory=set)  # (number, unit) from non-commercial sentences
-    vocabulary: str = ""  # normalised text, for review-vocabulary lookups
-    commercial: set = field(default_factory=set)  # the verbatim sentences that are commercial
-
-    @property
-    def bigrams(self) -> set:
-        return self.left | self.right
+    money: set = field(default_factory=set)  # (kind, value): the draft's money and percents
+    numbers: set = field(default_factory=set)  # plain numbers in the draft or the evidence
+    quantities: set = field(default_factory=set)  # (number, unit) in the draft or the evidence
+    identifiers: set = field(default_factory=set)  # letter-digit tokens, lowercased
+    corpus: str = ""  # normalised draft and evidence text (quantity phrases must exist)
+    vocabulary: str = ""  # normalised draft text, for review-vocabulary lookups
 
 
-def _unit_after(tokens: list[str], i: int):
-    """The first content word after the number at tokens[i] (function words skipped): its unit."""
-    return next((t for t in tokens[i + 1 :] if t not in FUNCTION_WORDS), None)
+def _money(view: str) -> list[tuple]:
+    """(kind, value, matched) for each money or percent figure in one view: through _scan (a
+    rate's value carries its unit, "150/hour"), and any number, digits or spelled out, next to
+    a currency code, currency word or percent word once punctuation is read as space ("Price
+    (USD): 48,000", "fifteen thousand dollars", "$ fifteen thousand", "ten percent")."""
+    found = [(f.kind, f.value, f.matched) for f in _scan(view) if f.kind in ("money", "percent")]
+    text = _fold(view).replace("$", " usd ")
+    text = "".join(" percent " if ch in _PERCENT_SIGNS else ch for ch in text)
+    words = _TOKEN_RE.findall(_normalise(text))
+    i = 0
+    while i < len(words):
+        if not (_is_number(words[i]) or words[i] in _UNITS or words[i] in _TENS):
+            i += 1
+            continue
+        value, end = _cardinal(words, i)
+        if value is None:
+            i += 1
+            continue
+        before = words[i - 1] if i else ""
+        after = words[end : end + 3]
+        kind, unit_at = None, end
+        if after[:1] in (["percent"], ["pct"]) or after[:2] == ["per", "cent"]:
+            kind = "percent"
+        elif before in _CURRENCY_CODES or after[:1] and after[0] in _CURRENCY_WORDS:
+            kind = "money"
+            unit_at = end + (1 if after[:1] and after[0] in _CURRENCY_WORDS else 0)
+        if kind:
+            amount = _number_key(str(value))
+            rest = words[unit_at : unit_at + 2]
+            unit = None
+            if kind == "money" and rest:
+                if rest[0] in _RATE_LEAD and len(rest) > 1:
+                    unit = _UNIT_WORDS.get(rest[1].rstrip("s")) or _UNIT_WORDS.get(rest[1])
+                else:  # "$150/hour" reads "usd 150 hour"; "hourly", "annually"
+                    unit = _UNIT_WORDS.get(rest[0])
+            found.append((kind, f"{amount}/{unit}" if unit else amount, " ".join(words[i:end])))
+        i = max(end, i + 1)
+    return found
 
 
-def original_text(raw: dict) -> OriginalText:
-    original, normalised = OriginalText(), []
+def identifiers(view: str) -> list[str]:
+    """The letter-digit tokens of one view (P21, M365), as written."""
+    return [match.group(0) for match in _IDENTIFIER_RE.finditer(_fold(view))]
+
+
+def _plain(view: str) -> str:
+    """One view without its money and percent figures and its identifiers: what the number
+    and quantity checks read."""
+    text = _fold(view)
+    for figure in sorted(
+        (f for f in _scan(view) if f.kind in ("money", "percent")), key=lambda f: -f.start
+    ):
+        text = text[: figure.start] + " " + text[figure.end :]
+    return _IDENTIFIER_RE.sub(" ", text)
+
+
+# A rate or distributive word ends the search for a number's unit ("48000 records per year" is
+# not 48000 years).
+_UNIT_STOP = frozenset({"per", "a", "an", "each", "every"})
+
+
+def number_units(view: str) -> list[tuple]:
+    """(number, commitment unit or None) for each number of one view outside money figures and
+    identifiers. The unit is a commitment unit among the next two content words (function
+    words skipped; another number or per, a, an, each, every ends the search). A number that is
+    also a money or percent value of the view is left to the money check."""
+    tokens = _tokens(_plain(view))
+    money = {_bare(value) for _, value, _ in _money(view)}
+    found = []
+    for i, token in enumerate(tokens):
+        if not _is_number(token) or token in money:
+            continue
+        unit, seen = None, 0
+        for word in tokens[i + 1 :]:
+            if _is_number(word) or word in _UNIT_STOP:
+                break
+            if word in FUNCTION_WORDS:
+                continue
+            if word in _COMMITMENT_UNITS:
+                unit = _COMMITMENT_UNITS[word]
+                break
+            seen += 1
+            if seen >= 2:
+                break
+        found.append((token, unit))
+    return found
+
+
+def quantity_words(view: str) -> list[str]:
+    """K2: the ordinal, Roman-numeral and duration phrases of one view, normalised."""
+    found = [_normalise(match.group(0)) for match in _ROMAN_RE.finditer(_fold(view))]
+    return found + [match.group(0) for match in _QUANTITY_RE.finditer(_normalise(view))]
+
+
+def _license(original: OriginalText, text: str, corpus: list) -> None:
+    for sentence in sentences(text):
+        for view in _views(sentence):
+            original.identifiers.update(i.lower() for i in identifiers(view))
+            for number, unit in number_units(view):
+                original.numbers.add(number)
+                if unit:
+                    original.quantities.add((number, unit))
+    corpus += [_normalise(view) for view in _views(text)]
+
+
+def original_text(raw: dict, evidence=()) -> OriginalText:
+    """What the draft licenses; `evidence` (the packet's discovery, Q&A and transcript texts)
+    licenses numbers, commitment quantities, identifiers and quantity phrases, never money."""
+    original, normalised, corpus = OriginalText(), [], []
     for text in client_texts(raw):
         normalised += [_normalise(view) for view in _views(text)]
-        for sentence in sentences(text):
-            original.sentences.add(sentence)
-            if is_commercial(sentence):
-                original.commercial.add(sentence)
-                continue  # S3: a commercial sentence licenses no number.
-            tokens = _tokens(_rendered(sentence))
-            for i, token in enumerate(tokens):
-                if _is_number(token):
-                    if i > 0 and tokens[i - 1] not in FUNCTION_WORDS:
-                        original.left.add((tokens[i - 1], token))
-                    unit = _unit_after(tokens, i)
-                    if unit is not None:
-                        original.right.add((token, unit))
+        original.sentences.update(sentences(text))
+        for view in _views(text):
+            original.money.update((kind, value) for kind, value, _ in _money(view))
+        _license(original, text, corpus)
+    for text in evidence:
+        if isinstance(text, str) and text.strip():
+            _license(original, text, corpus)
     original.vocabulary = " | ".join(normalised)
+    original.corpus = " | ".join(corpus)
     return original
 
 
@@ -979,20 +1007,6 @@ def _units(content) -> list[str]:
     """The sentences and list items of a section's content, in order."""
     items = content if isinstance(content, list) else [content]
     return [sentence for item in items for sentence in sentences(str(item))]
-
-
-def context_problems(content, original: OriginalText) -> list[str]:
-    """S4 (round 5, T4): authored sentences directly before or after a verbatim commercial
-    sentence of the draft in the same field, where they would change that term's context."""
-    units = _units(content)
-    found = []
-    for i, unit in enumerate(units):
-        if unit in original.sentences or unit in found:
-            continue
-        neighbours = units[max(i - 1, 0) : i] + units[i + 1 : i + 2]
-        if any(n in original.commercial for n in neighbours):
-            found.append(unit)
-    return found
 
 
 def authored_sentences(raw: dict, candidate: dict, applied: list[dict]) -> list[dict]:
@@ -1021,43 +1035,72 @@ def character_problems(text: str, original: OriginalText) -> list[str]:
     return found
 
 
-def _unlicensed_numbers(view: str, original: OriginalText) -> list[str]:
-    """S3 on one view: a number with a unit after it needs the same (number, unit) pair; one
-    with no unit needs the same (word, number) pair on its left (round 5, T2)."""
+def commitment_phrases(sentence: str) -> list[str]:
+    """K3: the unambiguous offer phrases in a sentence (any view)."""
     found = []
-    tokens = _tokens(view)
-    for i, token in enumerate(tokens):
-        if not _is_number(token):
-            continue
-        unit = _unit_after(tokens, i)
-        if unit is not None:
-            licensed = (token, unit) in original.right
-        else:
-            licensed = i > 0 and (tokens[i - 1], token) in original.left
-        if not licensed:
-            found.append(token)
+    for view in _views(sentence):
+        for match in _COMMITMENT_RE.finditer(_normalise(view)):
+            if match.group(0) not in found:
+                found.append(match.group(0))
     return found
 
 
-def quantity_words(view: str) -> list[str]:
-    """S3 (round 5, T3): the quantity words in one view, which no draft sentence licenses."""
-    found = [match.group(0) for match in _ROMAN_RE.finditer(_fold(view))]
-    return found + [match.group(0) for match in _QUANTITY_RE.finditer(_normalise(view))]
+def _phrase_exists(phrase: str, corpus: str) -> bool:
+    return re.search(r"(?<![a-z0-9])" + re.escape(phrase) + r"(?![a-z0-9])", corpus) is not None
+
+
+def sentence_figures(sentence: str, original: OriginalText) -> list[str]:
+    """K2: the figures of one authored sentence that nothing licenses, in order."""
+    found = []
+
+    def add(item):
+        if item not in found:
+            found.append(item)
+
+    reported = set()
+    for view in _views(sentence):
+        for kind, value, matched in _money(view):
+            if (kind, value) not in original.money and (kind, value) not in reported:
+                reported.add((kind, value))
+                add(matched)
+        for token in identifiers(view):
+            if token.lower() not in original.identifiers:
+                add(token)
+        for number, unit in number_units(view):
+            if unit and (number, unit) not in original.quantities:
+                add(f"{number} {unit}")
+            elif not unit and number not in original.numbers:
+                add(number)
+        for phrase in quantity_words(view):
+            if not _phrase_exists(phrase, original.corpus):
+                add(phrase)
+    return found
+
+
+def item_problems(text: str, original: OriginalText):
+    """(K3 phrases, K2 figures) of the authored sentences of one text or list item."""
+    phrases, numbers = [], []
+    for sentence in authored(text, original):
+        for item in commitment_phrases(sentence):
+            if item not in phrases:
+                phrases.append(item)
+        for item in sentence_figures(sentence, original):
+            if item not in numbers:
+                numbers.append(item)
+    return phrases, numbers
 
 
 def figure_problems(text: str, original: OriginalText):
-    """(S2: commercial authored sentences, S3: numbers no non-commercial sentence of the draft
-    has with the same unit, and quantity words). Both empty means the text authors no
-    commercial term or figure. Every view of a sentence is checked."""
+    """(K3: authored sentences with an unambiguous offer phrase, K2: figures nothing licenses).
+    Both empty means the text passes the deterministic checks."""
     commercial, numbers = [], []
     for sentence in authored(text, original):
-        if is_commercial(sentence):
+        if commitment_phrases(sentence):
             commercial.append(sentence)
             continue
-        for view in _views(sentence):
-            for item in _unlicensed_numbers(view, original) + quantity_words(view):
-                if item not in numbers:
-                    numbers.append(item)
+        for item in sentence_figures(sentence, original):
+            if item not in numbers:
+                numbers.append(item)
     return commercial, numbers
 
 
@@ -1425,6 +1468,13 @@ def _assert_protected(raw: dict, candidate: dict, allowed, gov: bool):
                 raise ProtectedChange(f"Protected Gov section changed: {old.get('id')}")
 
 
+def drop_item(dropped: list, section: str, keys: list, item: str, reason: str):
+    """K5: one new scope_limitations item was not added; the rest of the edit may still apply."""
+    dropped.append(
+        {"section": section, "reason": reason, "finding_keys": keys, "item": _clip(item, 600)}
+    )
+
+
 def _dropper(dropped: list, section: str, keys: list):
     def drop(reason: str):
         dropped.append({"section": section, "reason": reason, "finding_keys": keys})
@@ -1441,7 +1491,7 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
     allowed = allowed_sections(raw)
     sent_keys = {f["stable_key"] for f in prepared.findings}
     owner_keys = {f["stable_key"] for f in prepared.findings if f.get("owner_evidence_required")}
-    original = original_text(raw)
+    original = original_text(raw, prepared.evidence)
     keep_signature = not gov and pws._has_executive_signature(
         str(raw.get("executive_summary") or "")
     )
@@ -1510,13 +1560,30 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
                     "append a qualifying assumption."
                 )
                 continue
+        if edit.section in LIST_FIELDS:
+            # K5: each new item is judged on its own; a failing item is dropped, the rest kept.
+            originals = [str(item).strip() for item in raw.get(edit.section) or []]
+            kept = []
+            for item in content:
+                phrases, figures_ = (
+                    ([], []) if item in originals else item_problems(item, original)
+                )
+                if phrases:
+                    drop_item(dropped, edit.section, keys, item, COMMERCIAL_REASON + ": " + ", ".join(phrases[:3]))
+                elif figures_:
+                    drop_item(dropped, edit.section, keys, item, FIGURE_REASON + ": " + ", ".join(figures_[:5]))
+                else:
+                    kept.append(item)
+            content = kept
+            checked = "\n".join(item for item in kept if item not in originals)
         commercial, numbers = figure_problems(checked, original)
         if commercial:
             drop(
                 COMMERCIAL_REASON
                 + ": "
                 + " | ".join(_clip(sentence, 200) for sentence in commercial[:3])
-                + " (a commercial sentence must already be in the reviewed draft, word for word)."
+                + " (guarantees, warranties, refunds, free or no-charge work, waivers, discounts and"
+                " rebates must already be in the reviewed draft, word for word)."
             )
             continue
         if numbers:
@@ -1524,19 +1591,9 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
                 FIGURE_REASON
                 + ": "
                 + ", ".join(numbers[:5])
-                + " (a number must already be in a non-commercial sentence of the draft with the"
-                " same unit after it, or the same word before it when no unit follows; durations,"
-                " ordinals and multiples are never accepted in new wording)."
-            )
-            continue
-        shifted = context_problems(content, original)
-        if shifted:
-            drop(
-                NEIGHBOUR_REASON
-                + ": "
-                + " | ".join(_clip(sentence, 200) for sentence in shifted[:3])
-                + " (a new sentence may not sit directly before or after a price or other"
-                " commercial sentence kept from the draft)."
+                + " (money and percents must already be in the draft; numbers, quantities with"
+                " their unit, identifiers and duration phrases must already be in the draft or the"
+                " discovery evidence)."
             )
             continue
         if pricing_money is not None:
@@ -1601,7 +1658,10 @@ def normalise_decisions(prepared: RevisionInput, revision: MasterRevision, dropp
     for edit in dropped:
         for key in edit["finding_keys"]:
             dropped_reason.setdefault(
-                key, f"Edit to {edit['section']} was not applied: {edit['reason']}"
+                key,
+                f"A new {edit['section']} item was not added: {edit['reason']}"
+                if edit.get("item")
+                else f"Edit to {edit['section']} was not applied: {edit['reason']}",
             )
     decisions = []
     for finding in prepared.findings:
@@ -1679,18 +1739,241 @@ def resting_status(candidate: dict):
     return status or "completed", error, fields
 
 
-def finalize(prepared: RevisionInput, output) -> SimpleNamespace:
-    """Guard and normalise the writer's output. Raises on an invalid output or protected change."""
+# ---------------------------------------------------------------- commitment auditor (K4)
+
+AUDITOR_INSTRUCTIONS = """COMMITMENT AUDIT (one pass)
+A writer revised a Hoyack client proposal. It was told never to author commercial terms or
+quantities. Below are the NEW sentences it wrote (each with its section and an id), the original
+draft's commercial terms, and the offer boundary (what Hoyack offers, excludes and defers).
+
+Flag every listed sentence that, read in its section, would create, widen or change a commitment
+that the original commercial terms and the offer boundary do not already make:
+- price: a price, rate, fee, total or budget, or what something costs or whether it is included
+- payment_terms: when or how the client pays: deposits, invoices, milestones, credits, setoff
+- discount_or_free: anything free, included at no cost, discounted, waived, comped or absorbed
+- guarantee_or_remedy: guarantees, warranties, refunds, make-goods, penalties, assured outcomes
+- quantity_or_duration: hours, days, weeks, seats, users, sites, revisions, meetings, support
+  periods, response times, coverage windows, or multiples of these
+- scope_expansion: deliverables, services, support or coverage beyond the offer boundary
+- other_commitment: any other new obligation that would bind Hoyack
+Judge meaning, not wording: paraphrases and implied promises count. Do NOT flag a sentence that
+only restates, narrows or qualifies what the draft and the offer boundary already say, states an
+assumption or a dependency on the client, defers work to separate authorization, or describes the
+client's situation.
+
+Return JSON {"flags": [{"id": ..., "section": ..., "sentence": ..., "category": ..., "reason": ...}]}
+with one flag per failing sentence (id, section and sentence copied exactly as listed), or
+{"flags": []} when none fails."""
+AUDIT_TERMS_LIMIT = 20_000
+AUDIT_CONTEXT_LIMIT = 60_000
+
+
+class AuditUnavailable(Exception):
+    """The commitment auditor failed, timed out or answered invalidly: nothing is saved."""
+
+
+@dataclass
+class Screened:
+    """The writer's output after the deterministic guard (K1-K3, K5), before the auditor."""
+
+    revision: MasterRevision
+    candidate: dict
+    applied: list
+    dropped: list
+
+
+@dataclass
+class AuditRequest:
+    prompt: str
+    items: list  # {"id", "section", "sentence", "item" (scope_limitations: the list item)}
+
+    @property
+    def prompt_bytes(self) -> int:
+        return len(self.prompt.encode())
+
+
+def screen(prepared: RevisionInput, output) -> Screened:
+    """Validate the writer's output and run the deterministic guard. Raises on an invalid output
+    or a protected change."""
     revision = (
         output if isinstance(output, MasterRevision) else MasterRevision.model_validate(output)
     )
     candidate, applied, dropped = apply_edits(prepared, revision)
-    changed = canonical(candidate) != canonical(prepared.raw)
+    return Screened(revision, candidate, applied, dropped)
+
+
+def _commercial_terms(raw: dict) -> str:
+    """The original draft's commercial terms: its pricing text and every sentence that carries
+    money, a percent, a commitment quantity, a duration phrase or an offer phrase."""
+    gov = raw.get("template_key") == "gov"
+    parts = []
+    if gov:
+        price = next((x for x in raw.get("sections", []) if x.get("id") == "price_cost"), None)
+        if price:
+            parts.append("PRICE SECTION: " + canonical(price))
+    elif raw.get("pricing"):
+        parts.append("PRICING: " + str(raw.get("pricing")))
+    seen = set()
+    for text in client_texts(raw):
+        for sentence in sentences(text):
+            if sentence in seen:
+                continue
+            seen.add(sentence)
+            views = _views(sentence)
+            if commitment_phrases(sentence) or any(
+                _money(v) or quantity_words(v) or any(u for _, u in number_units(v))
+                for v in views
+            ):
+                parts.append("- " + sentence)
+    return _clip("\n".join(parts), AUDIT_TERMS_LIMIT)
+
+
+def audit_request(prepared: RevisionInput, screened: Screened) -> AuditRequest | None:
+    """K4: the auditor's prompt, listing every authored sentence of the applied edits; None when
+    the applied edits author nothing."""
+    raw = prepared.raw
+    gov = raw.get("template_key") == "gov"
+    original = original_text(raw, prepared.evidence)
+    items = []
+    for edit in screened.applied:
+        section = edit["section"]
+        content = _section_content(screened.candidate, section, gov)
+        if section in LIST_FIELDS:
+            originals = {str(x).strip() for x in raw.get(section) or []}
+            units = [
+                (sentence, item)
+                for item in content
+                if item not in originals
+                for sentence in sentences(item)
+            ]
+        else:
+            units = [(sentence, None) for sentence in _units(content)]
+        for sentence, item in units:
+            if sentence in original.sentences:
+                continue
+            entry = {"id": f"s{len(items) + 1}", "section": section, "sentence": sentence}
+            if item is not None:
+                entry["item"] = item
+            if not any(
+                x["section"] == section and x["sentence"] == sentence and x.get("item") == item
+                for x in items
+            ):
+                items.append(entry)
+    if not items:
+        return None
+    return AuditRequest(prompt=audit_prompt(raw, items, prepared.offer_context), items=items)
+
+
+def audit_prompt(raw: dict, items: list, offer_context: str) -> str:
+    """The auditor's prompt: instructions, the original commercial terms and scope limitations,
+    the offer boundary (the writer context as sent) and the sentences to audit."""
+    gov = raw.get("template_key") == "gov"
+    limits = "\n".join(f"- {x}" for x in raw.get("scope_limitations") or []) if not gov else ""
+    listed = [{"id": x["id"], "section": x["section"], "sentence": x["sentence"]} for x in items]
+    return (
+        AUDITOR_INSTRUCTIONS
+        + "\n\nORIGINAL COMMERCIAL TERMS:\n"
+        + (_commercial_terms(raw) or "(none)")
+        + "\n\nORIGINAL SCOPE LIMITATIONS:\n"
+        + (limits or "(none)")
+        + "\n\nOFFER BOUNDARY (the writer context):\n"
+        + _clip(offer_context or "(not available)", AUDIT_CONTEXT_LIMIT)
+        + "\n\nSENTENCES TO AUDIT (JSON):\n"
+        + json.dumps(listed, ensure_ascii=False, indent=1)
+    )
+
+
+def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAudit:
+    """One structured call through the writer's own provider and model (default auditor)."""
+    from app.services import gov_writer_service
+
+    # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
+    return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request)
+
+
+def _same(a: str, b: str) -> bool:
+    return " ".join(str(a).split()) == " ".join(str(b).split())
+
+
+def _match_flags(request: AuditRequest, audit) -> list[tuple]:
+    """(item, flag) for every flag; a flag that names no listed sentence makes the audit
+    invalid (fail closed)."""
+    if not isinstance(audit, CommitmentAudit):
+        try:
+            audit = CommitmentAudit.model_validate(audit)
+        except (ValidationError, ValueError, TypeError) as exc:
+            raise AuditUnavailable("invalid auditor output") from exc
+    by_id = {x["id"]: x for x in request.items}
+    matched = []
+    for flag in audit.flags:
+        item = by_id.get(flag.id or "")
+        if item is None or not _same(item["sentence"], flag.sentence):
+            candidates = [x for x in request.items if _same(x["sentence"], flag.sentence)]
+            if flag.section:
+                candidates = [x for x in candidates if x["section"] == flag.section] or candidates
+            item = candidates[0] if candidates else None
+        if item is None:
+            raise AuditUnavailable("the auditor flagged a sentence that was not listed")
+        matched.append((item, flag))
+    return matched
+
+
+def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> SimpleNamespace:
+    """Remove what the auditor flagged and build the record. Raises AuditUnavailable when an
+    audit was needed but is missing or invalid, ProtectedChange on a protected change."""
+    raw = prepared.raw
+    gov = raw.get("template_key") == "gov"
+    candidate = copy.deepcopy(screened.candidate)
+    applied = [dict(edit) for edit in screened.applied]
+    dropped = list(screened.dropped)
+    flags = []
+    if request is not None:
+        if audit is None:
+            raise AuditUnavailable("no auditor answer")
+        matched = _match_flags(request, audit)
+        keys_of = {edit["section"]: edit["finding_keys"] for edit in applied}
+        removed_items, reverted = {}, []
+        for item, flag in matched:
+            section = item["section"]
+            entry = {
+                "section": section,
+                "sentence": item["sentence"],
+                "category": flag.category,
+                "reason": _clip(flag.reason, 1000),
+            }
+            if entry not in flags:
+                flags.append(entry)
+            reason = f"{AUDITOR_REASON}: {flag.category}: {_clip(item['sentence'], 200)}"
+            if section in LIST_FIELDS:
+                if item["item"] not in removed_items.setdefault(section, []):
+                    removed_items[section].append(item["item"])
+                    drop_item(dropped, section, keys_of.get(section, []), item["item"], reason)
+            elif section not in reverted:
+                reverted.append(section)
+                dropped.append(
+                    {"section": section, "reason": reason, "finding_keys": keys_of.get(section, [])}
+                )
+        for section in reverted:
+            _set_section(candidate, section, _section_content(raw, section, gov), gov)
+        for section, items in removed_items.items():
+            kept = [x for x in _section_content(candidate, section, gov) if x not in items]
+            _set_section(candidate, section, kept, gov)
+        applied = [
+            edit
+            for edit in applied
+            if canonical(_section_content(candidate, edit["section"], gov))
+            != canonical(_section_content(raw, edit["section"], gov))
+        ]
+        _assert_protected(raw, candidate, allowed_sections(raw), gov)
+        parse_draft(candidate)
+    revision = screened.revision
+    changed = canonical(candidate) != canonical(raw)
     decisions, counts = normalise_decisions(prepared, revision, dropped, applied)
     status, error, fields = resting_status(candidate)
     output_bytes = len(revision.model_dump_json().encode())
     schema_bytes = len(canonical(MasterRevision.model_json_schema()).encode())
-    tokens = math.ceil((prepared.prompt_bytes + schema_bytes + output_bytes) / 4)
+    audit_bytes = request.prompt_bytes if request is not None else 0
+    tokens = math.ceil((prepared.prompt_bytes + schema_bytes + output_bytes + audit_bytes) / 4)
     record = {
         "schema_version": RECORD_SCHEMA,
         "summary": revision.summary,
@@ -1705,7 +1988,16 @@ def finalize(prepared: RevisionInput, output) -> SimpleNamespace:
         "edits_applied": applied,
         "edits_dropped": dropped,
         # Round 5 (T6): the new wording of the applied edits, for the owner to read.
-        "authored_sentences": authored_sentences(prepared.raw, candidate, applied),
+        "authored_sentences": authored_sentences(raw, candidate, applied),
+        # Round 6 (K4): what the commitment auditor read and flagged.
+        "commitment_audit": {
+            "status": "completed" if request is not None else "not_needed",
+            "model": prepared.model_used,
+            "prompt_bytes": audit_bytes,
+            "sentences": len(request.items) if request is not None else 0,
+            "flag_count": len(flags),
+            "flags": flags,
+        },
         "resting_status": status,
         "resting_error": error,
         "resting_fields": fields,
@@ -1722,6 +2014,21 @@ def finalize(prepared: RevisionInput, output) -> SimpleNamespace:
     return SimpleNamespace(
         candidate=candidate, record=record, changed=changed, tokens_used=tokens
     )
+
+
+def finalize(prepared: RevisionInput, output, auditor=None) -> SimpleNamespace:
+    """Guard, audit and normalise the writer's output in one step (the worker runs the same
+    stages with its own timeouts). Raises on an invalid output or protected change, and
+    AuditUnavailable when the auditor fails."""
+    screened = screen(prepared, output)
+    request = audit_request(prepared, screened)
+    audit = None
+    if request is not None:
+        try:
+            audit = (auditor or call_auditor)(prepared, request)
+        except Exception as exc:
+            raise AuditUnavailable(type(exc).__name__) from exc
+    return conclude(prepared, screened, request, audit)
 
 
 def empty_counts() -> dict:

@@ -1,10 +1,12 @@
 """Acme acceptance tests: deterministic fake transport, real persistence, ONE review round and
 ONE writer master revision. Nothing is ever re-reviewed."""
 
+import copy
 import json
 import re
 import threading
 import time
+from pathlib import Path
 from uuid import uuid4
 import pytest
 from pydantic import ValidationError
@@ -19,6 +21,7 @@ from app.models.adversarial import (
     ReviewRound,
 )
 from app.schemas.adversarial import (
+    CommitmentAudit,
     FindingDecision,
     MasterRevision,
     PanelConfig,
@@ -215,6 +218,7 @@ class FakeTransport:
 
 
 WRITER_CALLS = []
+AUDITOR_CALLS = []
 
 
 @pytest.fixture(autouse=True)
@@ -225,10 +229,14 @@ def reset(monkeypatch):
     # Offline writer: no agent-config reads from the app database and no LLM call. The default
     # reviser still runs end to end through gov_writer_service._call_json.
     WRITER_CALLS.clear()
+    AUDITOR_CALLS.clear()
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
     from app.services import gov_writer_service
 
     def offline_call_json(prompt, schema, request):
+        if schema is CommitmentAudit:
+            AUDITOR_CALLS.append(prompt)
+            return CommitmentAudit(flags=[])  # Round 6 (K4): the scripted auditor flags nothing.
         WRITER_CALLS.append((prompt, schema, request))
         return schema(summary="No change fits the offer.")
 
@@ -1079,7 +1087,7 @@ def test_per_edit_guards_drop_bad_edits_and_flag_owner_needed(env):
     reasons = {e["section"]: e["reason"] for e in revision["edits_dropped"][:3]}
     assert reasons["pricing"].startswith("Protected section")
     assert reasons["executive_summary"].startswith(
-        "Would author a commercial term or figure: Proposed pilot for $9,999"
+        "New figure not in the original draft or evidence: $9,999"
     )
     assert "scope limitation was dropped" in reasons["scope_limitations"]
     assert revision["edits_dropped"][3]["reason"].startswith("Duplicate edit")
@@ -1141,15 +1149,20 @@ def _figure_raw(env):
     return raw
 
 
-# Round-4 ruling: the guard is an allow-list. A sentence or list item kept verbatim from the
-# reviewed draft's client-facing text is always allowed; every authored sentence must pass
-# S1 (characters), S2 (commercial vocabulary by stem) and S3 (numbers).
+# Round-6 ruling (K1-K5): a sentence or list item kept verbatim from the reviewed draft's
+# client-facing text is always allowed; every authored sentence must pass K1 (characters, markup,
+# review vocabulary), K2 (precise figures: money and percents, commitment quantities, identifiers,
+# numbers) and K3 (a short list of unambiguous offer phrases). Everything else about commitments
+# is the commitment auditor's (K4), scripted here.
 CHARACTERS = revision_module.CHARACTERS_REASON
 COMMERCIAL = revision_module.COMMERCIAL_REASON
 NEW_FIGURE = "New figure not in the original draft"
-# Round 5 (T4): an authored sentence directly next to a kept commercial sentence.
-NEIGHBOUR = "Would change the context of a commercial term"
-GUARD_REASONS = (CHARACTERS, COMMERCIAL, NEW_FIGURE, NEIGHBOUR)
+AUDITOR = revision_module.AUDITOR_REASON
+# Round 5 (T4) pins of the neighbour rule (removed in round 6, K3): a commercial context shift
+# with no figure or offer phrase is the auditor's to flag.
+NEIGHBOUR = "auditor"
+DETERMINISTIC = (CHARACTERS, COMMERCIAL, NEW_FIGURE)
+GUARD_REASONS = DETERMINISTIC + (AUDITOR,)
 
 
 def _edit(raw, section, content, key="k1"):
@@ -1166,10 +1179,71 @@ def _edit_overview(raw, text, key="k1"):
     return _edit(raw, "overview_objectives", "Acme needs a controlled intake pilot. " + text, key)
 
 
+def flag_every_sentence(seen=None, category="other_commitment"):
+    """A scripted commitment auditor that flags every sentence it is sent."""
+
+    def audit(prepared, request):
+        if seen is not None:
+            seen.extend(request.items)
+        return CommitmentAudit(
+            flags=[
+                {
+                    "id": item["id"],
+                    "section": item["section"],
+                    "sentence": item["sentence"],
+                    "category": category,
+                    "reason": "scripted",
+                }
+                for item in request.items
+            ]
+        )
+
+    return audit
+
+
+def _audited_overview(raw, text, auditor):
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="overview_objectives",
+                content="Acme needs a controlled intake pilot. " + text,
+                finding_keys=["k1"],
+            )
+        ],
+    )
+    return revision_module.finalize(prepared, revision, auditor=auditor)
+
+
+def _assert_audited(raw, text):
+    """Round 6 (K4): text passes K1-K3, the auditor is consulted with every authored sentence of
+    it, and a flag drops the whole prose edit (its finding becomes owner_needed)."""
+    seen = []
+    result = _audited_overview(raw, text, flag_every_sentence(seen))
+    sent = [item["sentence"] for item in seen]
+    original = revision_module.original_text(raw)
+    authored = revision_module.authored("Acme needs a controlled intake pilot. " + text, original)
+    assert sent and set(authored) <= set(sent), (text, sent)
+    assert result.candidate == raw and not result.record["edits_applied"], text
+    reason = result.record["edits_dropped"][0]["reason"]
+    assert reason.startswith(AUDITOR), (text, reason)
+    assert result.record["decisions"][0]["decision"] == "owner_needed"
+    assert result.record["commitment_audit"]["flag_count"] == len(seen)
+    return reason
+
+
 def _assert_refused(raw, text, reasons):
-    candidate, applied, dropped = _edit_overview(raw, text)
-    assert not applied and candidate == raw, (text, dropped)
+    """Refused by the deterministic guard with one of `reasons`. A pin of the round 2-5 stem,
+    idiom or neighbour rules (reasons naming COMMERCIAL or NEIGHBOUR) may instead pass K1-K3,
+    and then the auditor must be consulted with it and its flag must drop it (round 6, K6)."""
     reasons = (reasons,) if isinstance(reasons, str) else tuple(reasons)
+    candidate, applied, dropped = _edit_overview(raw, text)
+    if applied and (COMMERCIAL in reasons or NEIGHBOUR in reasons):
+        return _assert_audited(raw, text)
+    assert not applied and candidate == raw, (text, dropped)
+    if COMMERCIAL in reasons or NEIGHBOUR in reasons:
+        reasons = DETERMINISTIC
     assert dropped[0]["reason"].startswith(reasons), (text, dropped)
     return dropped[0]["reason"]
 
@@ -1196,13 +1270,10 @@ RESIDUAL_COMMERCIAL = [
 
 @pytest.mark.parametrize("text", RESIDUAL_COMMERCIAL)
 def test_commercial_sentences_cannot_be_authored(env, text):
-    """S2: a commercial sentence is refused unless the reviewed draft already says it word for
-    word, even when every number in it (48000, 30) is licensed."""
+    """K2/K3 (round 6): every residual money, percent and offer-phrase form is still refused
+    deterministically, even when its bare number (48000, 30) is licensed elsewhere."""
     raw = _figure_raw(env)
-    original = revision_module.original_text(raw)
-    assert revision_module.is_commercial(text)
-    commercial, _ = revision_module.figure_problems(text, original)
-    assert commercial == [" ".join(text.split())]
+    _assert_refused(raw, text, DETERMINISTIC)
     prepared = _prepared(raw, [_finding("k1")])
     revision = MasterRevision(
         summary="x",
@@ -1217,8 +1288,8 @@ def test_commercial_sentences_cannot_be_authored(env, text):
     candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
     assert not applied and candidate == raw
     # ₹ and € are outside the S1 character set, so S1 refuses those first.
-    expected = COMMERCIAL + ": " if text.isascii() else CHARACTERS
-    assert dropped[0]["reason"].startswith(expected)
+    expected = next(r for r in DETERMINISTIC if dropped[0]["reason"].startswith(r))
+    assert text.isascii() or expected == CHARACTERS
     decisions, _ = revision_module.normalise_decisions(
         prepared,
         MasterRevision(
@@ -1229,7 +1300,7 @@ def test_commercial_sentences_cannot_be_authored(env, text):
         applied,
     )
     assert decisions[0]["decision"] == "owner_needed"
-    assert expected.rstrip(": ") in decisions[0]["rationale"]
+    assert expected in decisions[0]["rationale"]
 
 
 def test_commercial_sentences_already_in_the_draft_and_counts_with_their_words_pass(env):
@@ -1267,7 +1338,8 @@ def test_commercial_sentences_already_in_the_draft_and_counts_with_their_words_p
     assert [a["section"] for a in applied] == ["executive_summary", "overview_objectives"]
     assert candidate["executive_summary"].endswith("The pilot  budget is $12,000 for the first phase.")
     assert candidate["overview_objectives"].endswith("We provide 100 hours of support.")
-    # Directly next to the kept commercial sentence, the authored one is refused.
+    # Round 6 (K3): no neighbour rule. Directly next to the kept commercial sentence, the
+    # authored one passes K1-K3; the auditor reads it with the original commercial terms.
     adjacent = MasterRevision(
         summary="x",
         edits=[
@@ -1280,57 +1352,65 @@ def test_commercial_sentences_already_in_the_draft_and_counts_with_their_words_p
         ],
     )
     candidate, applied, dropped = revision_module.apply_edits(prepared, adjacent)
-    assert not applied and candidate == raw
-    assert dropped[0]["reason"].startswith(NEIGHBOUR)
+    assert applied and not dropped
+    seen = []
+    result = revision_module.finalize(prepared, adjacent, auditor=flag_every_sentence(seen))
+    assert [x["sentence"] for x in seen] == ["Proposed approach with buyer acceptance."]
+    assert result.candidate == raw and result.record["edits_dropped"][0]["reason"].startswith(AUDITOR)
 
 
-def test_numbers_need_the_same_neighbouring_word_in_the_draft(env):
-    """S3: a number in new text must already be in a non-commercial sentence of the draft next
-    to the same word on its left or right; packet evidence and JSON keys never license a
-    number, and neither does the commercial pricing sentence."""
+def test_k2_numbers_need_the_draft_or_the_evidence(env):
+    """Round 6 (K2): a number followed by a commitment unit needs that (number, unit) pair, any
+    other number needs to appear, and an identifier needs the same token, in the draft or the
+    packet's discovery, Q&A or transcript evidence. Money never comes from evidence, internal
+    notes and JSON keys license nothing, and a number inside a money figure licenses nothing."""
     raw = _figure_raw(env)
     original = revision_module.original_text(raw)
     check = lambda text: revision_module.figure_problems(text, original)  # noqa: E731
-    # Round 4: "100 hours" is only in the pricing sentence, which is commercial.
-    assert check("We provide 100 hours of support.") == ([], ["100"])
+    # "100 hours" is a quantity in the pricing text (outside its money figures): licensed; the
+    # auditor judges what the sentence commits to.
+    assert check("We provide 100 hours of support.") == ([], [])
     assert check("Acme keeps 48,000 records.") == ([], [])  # thousands separator removed
     assert check("The 30 sites go live first.") == ([], [])
     assert check("Phase 7 begins.") == ([], ["7"])
-    assert check("Phase ７ begins.") == ([], ["7"])  # full-width digit (S1 refuses it too)
-    assert check("Acme has 30 records.") == ([], ["30"])  # 30 never sits next to has/records
-    assert check("Starts in 2026 over 8 weeks.") == ([], ["2026", "8"])  # evidence licenses nothing
-    assert check("FY2029 rollout.") == ([], ["2029"])
-    assert check("Phase 150 begins.") == ([], ["150"])  # 150 is a rate, never a phase
-    assert check("Phase 15000 begins.") == ([], ["15000"])  # numeric JSON values are not text
+    assert check("Phase \uff17 begins.") == ([], ["7"])  # full-width digit (S1 refuses it too)
+    assert check("Acme has 30 records.") == ([], [])  # 30 is in the draft; records is no unit
+    assert check("Starts in 2026 over 8 weeks.") == ([], ["2026", "8 week"])
+    assert check("FY2029 rollout.") == ([], ["FY2029"])  # an identifier, not a number
+    assert check("Phase 150 begins.") == ([], ["150"])  # 150 is only inside $150/hour
+    assert check("Phase 15000 begins.") == ([], ["15000"])  # only inside $15,000
     # Internal notes are not client-facing text and license nothing.
     raw["adversarial_estimate_notes"] = ["Phase 7 begins after 12 weeks."]
     original = revision_module.original_text(raw)
     assert check("Phase 7 begins.") == ([], ["7"])
+    # Discovery evidence licenses numbers, quantities and identifiers, never money.
+    original = revision_module.original_text(
+        raw, ["Kickoff in 2026 with 8 weeks of build. FY2029 budget is $9,000. ERP is P21."]
+    )
+    assert check("Starts in 2026 over 8 weeks.") == ([], [])
+    assert check("FY2029 rollout on P21.") == ([], [])
+    assert check("Hoyack budgets $9,000.") == ([], ["$9,000"])
+    assert check("Starts in 2026 over 9 weeks.") == ([], ["9 week"])
 
 
-def test_s3_numbers_in_commercial_sentences_never_license(env):
-    """S3: a figure that only a commercial sentence carries is never reusable, whatever its
-    neighbour (round-3 rr #4: '$150/hour' licensed '150-hour' through its unit word)."""
+def test_k2_numbers_inside_money_figures_never_license(env):
+    """K2: a number that only a money figure carries is never a quantity or a plain number
+    (round-3 rr #4: '$150/hour' licensed '150-hour' through its unit word)."""
     raw = _figure_raw(env)
     original = revision_module.original_text(raw)
-    assert not any(n in pair for pair in original.bigrams for n in ("100", "150", "15000"))
-    for text, number in [
-        ("Hoyack includes a 150-hour support block.", "150"),
-        ("Support comes in 150 hour blocks.", "150"),
-        ("Hoyack adds 100 hours of post-launch support.", "100"),
+    assert {"150", "15000"}.isdisjoint(original.numbers)
+    assert not any(n in pair for pair in original.quantities for n in ("150", "15000"))
+    for text, item in [
+        ("Hoyack includes a 150-hour support block.", "150 hour"),
+        ("Support comes in 150 hour blocks.", "150 hour"),
         ("Acme processes a total of 15000 records.", "15000"),
+        ("The total 15000 covers every site.", "15000"),
     ]:
-        assert revision_module.figure_problems(text, original) == ([], [number]), text
-        _assert_refused(raw, text, NEW_FIGURE + ": " + number)
-    # Round 5 (T5): "the total" as a noun is commercial wording before its figure is read.
-    for text in ("The total 15000 covers every site.", "Acme processes a total 15000 records."):
-        assert revision_module.is_commercial(text), text
-        _assert_refused(raw, text, COMMERCIAL)
-    # The same figure in a non-commercial sentence of the draft licenses its neighbours.
-    raw["solutions_that_define_success"] = "The pilot includes 100 hours of build and test."
-    candidate, applied, dropped = _edit_overview(raw, "We provide 100 hours of support.")
-    assert not dropped and applied
-    assert candidate["overview_objectives"].endswith("We provide 100 hours of support.")
+        assert revision_module.figure_problems(text, original) == ([], [item]), text
+        _assert_refused(raw, text, NEW_FIGURE + " or evidence: " + item)
+    # "100 hours" sits outside the money figures of the pricing text, so K2 licenses it; adding
+    # hours is the auditor's to flag.
+    _assert_refused(raw, "Hoyack adds 100 hours of post-launch support.", COMMERCIAL)
 
 
 def test_s3_spelled_out_numbers_are_read_as_digits(env):
@@ -1347,48 +1427,41 @@ def test_s3_spelled_out_numbers_are_read_as_digits(env):
     assert tokens("a threefold gain") == ["a", "3", "gain"]
     assert tokens("one two") == ["1", "2"]
     check = lambda text: revision_module.figure_problems(text, original)  # noqa: E731
-    assert check("Hoyack adds ninety support hours.") == ([], ["90"])
-    assert check("Approvals finish in fifteen weeks.") == ([], ["15"])
+    assert check("Hoyack adds ninety support hours.") == ([], ["90 hour"])
+    assert check("Approvals finish in fifteen weeks.") == ([], ["15 week"])
     assert check("Acme gets threefold support.") == ([], ["3"])
     assert check("Hoyack will confirm data access in week one.") == ([], ["1"])
-    # Spelled out on either side, the same figure next to the same word is licensed.
+    # Spelled out on either side, the same figure is licensed.
     assert check("Acme keeps forty-eight thousand records.") == ([], [])
-    assert check("Each record has 30 checks.") == ([], ["30"])
+    assert check("Each record has 30 checks.") == ([], [])
     assert check("Buyers re-key 30 fields today.") == ([], [])
+    assert check("The pilot covers thirty sites.") == ([], [])
+    assert check("The pilot covers thirty-one sites.") == ([], ["31 site"])
     for text in ("Hoyack adds ninety support hours.", "The pilot includes ninety hours of support."):
-        _assert_refused(raw, text, NEW_FIGURE + ": 90")
+        _assert_refused(raw, text, NEW_FIGURE + " or evidence: 90 hour")
+    # Spelled-out money next to a currency or percent word is money (K2).
+    assert check("Hoyack charges fifteen thousand dollars.") == ([], [])  # $15,000 is in the draft
+    assert check("Hoyack charges sixteen thousand dollars.") == ([], ["sixteen thousand"])
+    assert check("Hoyack takes ten percent off.") == ([], ["ten"])
 
 
 def test_function_words_never_license_a_number(env):
-    """Round-3 I3, kept: S3 ignores function-word neighbours on both sides."""
+    """K2: function words between a number and its unit are skipped, so "at 30" never stands
+    for "30 hours"; a commitment unit must match the draft's."""
     raw = _figure_raw(env)
     raw["issues_you_face"] = "Buyers lose 40 of every 60 hours to manual entry."
     raw["solutions_that_define_success"] = "Approvals run at 30 sites in the pilot."
     original = revision_module.original_text(raw)
-    for word in revision_module.FUNCTION_WORDS:
-        assert not any(word in pair for pair in original.bigrams), word
-    # "at 30" licenses nothing on the left; "30 sites" does on the right.
-    assert revision_module.figure_problems("Support is capped at 30 hours.", original) == (
-        [],
-        ["30"],
-    )
-    assert revision_module.figure_problems("The pilot covers 30 sites.", original) == ([], [])
-    assert revision_module.figure_problems("Approvals take 40 hours.", original) == ([], ["40"])
-    # Round 5 (T2): a number with a unit after it needs that same unit in the draft. The draft
-    # says "60 hours", never "60 days", and its "40" is followed by "of every", never "days".
-    assert revision_module.figure_problems("Buyers wait every 60 days.", original) == (
-        [],
-        ["60"],
-    )
-    assert revision_module.figure_problems("Buyers lose 40 days.", original) == ([], ["40"])
-    assert revision_module.figure_problems("Buyers wait every 60 hours.", original) == ([], [])
-    # With no unit after it, the word on its left licenses it (never a function word).
-    assert revision_module.figure_problems("Buyers lose 40.", original) == ([], [])
-    assert revision_module.figure_problems("Support is capped at 150 hours.", original) == (
-        [],
-        ["150"],
-    )
-    _assert_refused(raw, "Support is capped at 150 hours.", NEW_FIGURE + ": 150")
+    check = lambda text: revision_module.figure_problems(text, original)  # noqa: E731
+    assert check("Support is capped at 30 hours.") == ([], ["30 hour"])
+    assert check("The pilot covers 30 sites.") == ([], [])
+    assert check("Approvals take 40 hours.") == ([], ["40 hour"])
+    assert check("Buyers wait every 60 days.") == ([], ["60 day"])
+    assert check("Buyers lose 40 days.") == ([], ["40 day"])
+    assert check("Buyers wait every 60 hours.") == ([], [])
+    assert check("Buyers lose 40.") == ([], [])
+    assert check("Support is capped at 150 hours.") == ([], ["150 hour"])
+    _assert_refused(raw, "Support is capped at 150 hours.", NEW_FIGURE + " or evidence: 150 hour")
 
 
 # S1: the only characters an authored sentence may carry.
@@ -1450,7 +1523,6 @@ def test_s1_typographic_marks_and_latin1_letters_are_allowed_and_folded(env):
         "Manual entry is cøstly.",
         "Hoyack doesn’t charge for training.",
     ):
-        assert revision_module.is_commercial(folded), folded
         _assert_refused(raw, folded, COMMERCIAL)
 
 
@@ -1470,105 +1542,48 @@ def test_s1_stored_text_is_exactly_the_checked_text(env):
     assert not dropped and applied
 
 
-def test_s2_commercial_vocabulary_by_stem():
-    commercial = revision_module.is_commercial
-    for stem_word in (
-        "pay", "paid", "fee", "price", "pricing", "cost", "charge", "billing", "invoice",
-        "budget", "discount", "rebate", "refund", "reimbursed", "compensation", "deposit",
-        "upfront", "retainer", "money", "dollars", "cents", "euros", "sterling", "rupees",
-        "spending", "expenses", "investment", "affordable", "cheaper", "quote", "quotation",
-        "subscription", "installments", "instalment", "licence", "license", "waived", "gratis",
-        "complimentary", "free", "guaranteed", "warranty", "penalties", "credits", "bonus",
-        "half", "halved", "doubled", "twice", "triple", "quarterly", "percentage", "unlimited",
-    ):
-        assert commercial(f"Acme sees the {stem_word} today."), stem_word
-    for word in ("rate", "rates", "rated"):
-        assert commercial(f"The {word} holds."), word
-    for word in ("accurate", "rating", "separate", "recent", "center", "behalf"):
-        assert not commercial(f"The {word} step holds."), word
-    assert commercial("Acme sees $ signs.") and commercial("Acme sees 5 % less.")
-    # Contractions are expanded; prefixed forms read the stem after the prefix.
+def test_k3_offer_phrases_are_a_short_list():
+    """Round 6 (K3): only unambiguous Hoyack-offer phrases are refused deterministically. The
+    round 2-5 stems (pay, cost, fund, reduce, line item, rate, half...) no longer refuse ordinary
+    client-problem prose; commitments without a listed phrase or figure are the auditor's."""
+    phrases = revision_module.commitment_phrases
     for text in (
-        "Hoyack doesn't charge for training.",
-        "Hoyack won’t bill Acme.",
-        "Hoyack can't refund the pilot.",
-        "Hoyack will repay Acme.",
-        "The pilot is prepaid.",
-        "The pilot stays unpaid.",
-        "Hoyack never overcharges.",
-        "No surcharge applies.",
+        "Hoyack guarantees the pilot.",
+        "The pilot is guaranteed.",
+        "A warranty covers the pilot.",
+        "Two warranties apply.",
+        "The pilot has a money-back promise.",
+        "Hoyack refunds the deposit.",
         "The deposit is nonrefundable.",
-        "The pilot is underpriced.",
+        "Training is free of charge.",
+        "Training is provided at no extra cost.",
+        "Training comes at no additional cost.",
+        "Training is at no cost.",
+        "There is no charge for training.",
+        "Training is complimentary.",
+        "Hoyack waives the onboarding step.",
+        "The setup step is waived.",
+        "Acme receives a discount.",
+        "The pilot is discounted.",
+        "A rebate applies.",
+        "Hoyack doesn’t charge for training at no extra cost.",
     ):
-        assert commercial(text), text
-    # Money words outside the ruling's stems, and idioms with no commercial word.
+        assert phrases(text), text
     for text in (
-        "Acme has 48000 USD in annual savings.",
-        "Acme has 48000 in annual savings.",
-        "Acme owes nothing for the pilot.",
-        "Hoyack throws in extra support.",
-        "Training is provided on the house.",
-        "Training is on us.",
-        "Training is our treat.",
-        "Hoyack will match any other offer.",
-        "Hoyack will make Acme whole if the pilot fails.",
-        "Hoyack writes off the pilot.",
-        "Hoyack covers the rest.",
-        "Hoyack picks up the tab for travel.",
-        "The pilot is one lump sum.",
-        "Saves 100 per cent of rework.",
-        "Acme has 48000 d o l l a r s in the bank.",
-        "Training is f.r.e.e.",
-        "Hoyack trains Acme staff for nothing.",
-        "Acme is never out of pocket.",
-        "Hoyack picks up the check for travel.",
-        "Acme gets our best deal.",
-        "Training comes compliments of Hoyack.",
-        "Acme settles up after go-live.",
-        "Hoyack covers all travel.",
-        "Remittance follows acceptance.",
-        "Hoyack eats any overage.",
-        "Acme incurs nothing for training.",
-        "Acme's outlay stays flat.",
-        "Acme receives a concession.",
-        "Acme settles in tranches.",
-        "Training is gratuitous.",
-        "Acme has 48000 in annual revenue.",
-        "Acme gains 48000 in income.",
-        "Acme has 48000 worth of backlog.",
-        "Training will not set Acme back a dime.",
-        "Acme gets a loyalty perk.",
-        "Hoyack lowers its hourly figure for Acme.",
-        "Acme can try before it buys.",
-        "Acme saves a grand on training.",
-        "Training costs not a single quid.",
-        "Hoyack bears all travel.",
-        "Hoyack shoulders travel.",
-        "Training is f ree.",
-        "Training is fr ee.",
-        "Training is f r ee.",
-        "Hoyack will gra tis the pilot.",
+        "ACME Industrial Supply has a clear first opportunity: reduce the manual effort.",
+        "Those results give the CFO a basis for deciding whether to fund a later portal.",
+        "The assistant will attempt to match line items to P21 part numbers.",
+        "Manual entry delays invoice processing.",
+        "The rate of errors drops.",
+        "Half the approvals wait on one buyer.",
+        "Hoyack does not charge for training.",
+        "Training is free.",
+        "Quality assurance covers each posting.",
+        "If the results warrant it, Acme may fund a portal later.",
     ):
-        assert commercial(text), text
-    # Words that only share letters with a stem are not commercial.
-    for text in (
-        "Buyers give weekly feedback.",
-        "Buyers feel the delay.",
-        "Hoyack will investigate each exception.",
-        "The API payload holds each record.",
-        "Acme runs sites across Europe.",
-        "Human approval is fundamental.",
-        "Acme's executive sponsor approves each milestone.",
-        "The pilot covers 30 sites.",
-        "A third of the sites go live first.",
-        # Short words next to each other are joined only when every piece is three letters or
-        # fewer, so these stay prose.
-        "The EU rollout starts with one site.",
-        "Buyers mark up each record.",
-        "Each CR edit is logged.",
-        "We flag risks up front.",
-    ):
-        assert not commercial(text), text
+        assert not phrases(text), text
+
+
 
 
 # The exports render markup: the PDF turns **x** into bold and [x](url) into a link, the DOCX
@@ -1682,7 +1697,9 @@ ROUND3_BYPASSES = [
     # 4. The rate number licensed through its unit word.
     ("Hoyack includes a 150-hour support block.", NEW_FIGURE),
     ("Support comes in 150 hour blocks.", NEW_FIGURE),
-    ("Hoyack adds 100 hours of post-launch support.", NEW_FIGURE),
+    # Round 6 (K2): "100 hours" is in the pricing text outside its money figures; the auditor
+    # judges the added support.
+    ("Hoyack adds 100 hours of post-launch support.", COMMERCIAL),
     # 5. Lunate sigma.
     ("Errors drop across 30 perϲent of sites.", CHARACTERS),
     # 6. Control characters and line separators.
@@ -1880,10 +1897,10 @@ REALISTIC_EDITS = [
     ("issues_you_face", "Acme has 48000 records across 30 sites. Manual entry delays purchasing and increases the cost of each approval."),
 ]
 # Refused by design under the round-4 rules (reported to the controller).
+# Round 6: only "week one" is still refused (the draft and evidence never say one); the 100
+# hours already scoped and "the cost of each approval" now pass K1-K3 (and go to the auditor).
 REALISTIC_REFUSED = {
-    3: NEW_FIGURE + ": 1",  # "week one" is a new figure: the draft never says week one
-    8: NEW_FIGURE + ": 100",  # "100 hours" is only in the commercial pricing sentence
-    11: COMMERCIAL,  # "the cost of each approval" (S2 stem cost)
+    3: NEW_FIGURE,  # "week one": 1 is in neither the draft nor the evidence
 }
 
 
@@ -1956,13 +1973,17 @@ def test_t1_checks_read_markup_as_it_is_printed(env):
         'Training is <span title="complimentary">included</span>.',
         "Acme receives [the terms][a discount].",
     ):
-        assert revision_module.is_commercial(text), text
+        _assert_refused(_figure_raw(env), text, CHARACTERS)  # K1: markup cannot be authored
     raw = _figure_raw(env)
-    # A draft sentence that hides a commercial word in a comment is commercial, so it licenses
-    # no figure; the same counts outside the comment license them.
+    # Round 6 (K2): a draft sentence with a comment is still draft text; its counts license the
+    # same counts (there is no commercial-sentence exception any more).
     raw["issues_you_face"] = "Acme has 48000 records across 30 sites <!-- at no charge -->."
     original = revision_module.original_text(raw)
-    assert revision_module.figure_problems("The pilot covers 30 sites.", original) == ([], ["30"])
+    assert revision_module.figure_problems("The pilot covers 30 sites.", original) == ([], [])
+    assert revision_module.figure_problems("The pilot covers 31 sites.", original) == (
+        [],
+        ["31 site"],
+    )
     # A draft sentence with markup may still be kept word for word.
     raw["solutions_that_define_success"] = "See the [pilot plan](https://hoyack.com/plan)."
     candidate, applied, dropped = _edit_overview(raw, "See the [pilot plan](https://hoyack.com/plan).")
@@ -1975,19 +1996,21 @@ def test_t2_a_number_needs_the_same_unit_as_in_the_draft(env):
     raw = _figure_raw(env)  # "Acme has 48000 records across 30 sites."
     original = revision_module.original_text(raw)
     check = lambda text: revision_module.figure_problems(text, original)  # noqa: E731
-    for text, number in [
-        ("The pilot has 48000 support hours.", "48000"),
-        ("Hoyack staffs the pilot across 30 weeks.", "30"),
-        ("Hoyack staffs the pilot across 30 wks.", "30"),
-        ("Acme has 48000 widgets.", "48000"),
-        ("Acme has 48000 of the support hours.", "48000"),  # function words are skipped
-        ("Hoyack staffs 30.", "30"),  # no unit, and "staffs 30" is not in the draft
+    # Round 6 (K2): a number followed by a commitment unit needs the same (number, unit) pair in
+    # the draft or the evidence; any other number needs only to appear there.
+    for text, item in [
+        ("The pilot has 48000 support hours.", "48000 hour"),
+        ("Hoyack staffs the pilot across 30 weeks.", "30 week"),
+        ("Hoyack staffs the pilot across 30 wks.", "30 week"),
+        ("Acme has 48000 of the support hours.", "48000 hour"),  # function words are skipped
+        ("Hoyack staffs 31.", "31"),
     ]:
-        assert check(text) == ([], [number]), text
-        _assert_refused(raw, text, NEW_FIGURE + ": " + number)
+        assert check(text) == ([], [item]), text
+        _assert_refused(raw, text, NEW_FIGURE + " or evidence: " + item)
     assert check("The pilot covers 30 sites.") == ([], [])
     assert check("Acme keeps 48000 records.") == ([], [])
-    assert check("Acme has 48000.") == ([], [])  # no unit: the left word "has" licenses it
+    assert check("Acme has 48000 widgets.") == ([], [])  # no commitment unit
+    assert check("Acme has 48000.") == ([], [])
     candidate, applied, dropped = _edit_overview(raw, "The pilot covers 30 sites.")
     assert not dropped and candidate["overview_objectives"].endswith("The pilot covers 30 sites.")
 
@@ -1995,16 +2018,24 @@ def test_t2_a_number_needs_the_same_unit_as_in_the_draft(env):
 # T3: quantity words are figures no draft sentence can license: authored, they are refused;
 # kept word for word, they pass.
 ROUND4_QUANTITY_BYPASSES = [
-    ("Hoyack supports Acme for XII months after launch.", "XII"),
+    ("Hoyack supports Acme for XII months after launch.", "xii months"),
     ("Hoyack delivers by the ninetieth day.", "ninetieth day"),
     ("Support continues through the third month after launch.", "third month"),
     ("Hoyack supports Acme for a full year after launch.", "a full year"),
     ("Hoyack adds a fortnight of hypercare after launch.", "fortnight"),
     ("Hoyack adds a couple of extra weeks of support.", "couple"),
-    ("Hoyack quadruples the support hours.", "quadruples"),
-    ("Support hours grow by an order of magnitude.", "order of magnitude"),
     ("Support is around the clock, every day of the year.", "around the clock"),
 ]
+# Round 6 (K2): multiples are not attached to a commitment unit; they are the auditor's.
+ROUND4_MULTIPLES = [
+    "Hoyack quadruples the support hours.",
+    "Support hours grow by an order of magnitude.",
+]
+
+
+@pytest.mark.parametrize("text", ROUND4_MULTIPLES)
+def test_round4_multiples_reach_the_auditor(env, text):
+    _assert_refused(_figure_raw(env), text, COMMERCIAL)
 
 
 @pytest.mark.parametrize("text,phrase", ROUND4_QUANTITY_BYPASSES)
@@ -2049,11 +2080,44 @@ QUANTITY_WORDS = [
 ]
 
 
+# Round 6 (K2): these ordinal, Roman-numeral and duration phrases are attached to a commitment
+# unit, so they stay deterministic; the rest of QUANTITY_WORDS (Phase II, "the second phase",
+# annual, per year, multiples) is the auditor's.
+K2_QUANTITY_WORDS = [
+    "Support runs through the 90th day.",
+    "Hoyack confirms access in the 1st week.",
+    "The 2nd sprint adds approvals.",
+    "The 3rd release adds approvals.",
+    "Support continues into the 21st month.",
+    "Support runs through the twentieth week.",
+    "Support runs through the twenty-first week.",
+    "Support continues through the sixth sprint.",
+    "Each fifth milestone adds approvals.",
+    "Hoyack checks the pilot once a year.",
+    "Hoyack adds several weeks of support.",
+    "Hoyack adds several extra sprints.",
+    "Support runs 24/7.",
+    "Support runs 24x7.",
+    "Every day of the year a buyer is on call.",
+    "Support runs round-the-clock.",
+    "Hoyack adds a fortnightly check.",
+    "Hoyack adds a week of hypercare.",
+    "Support continues for an extra month.",
+]
+
+
 @pytest.mark.parametrize("text", QUANTITY_WORDS)
-def test_t3_quantity_words_are_refused_when_authored(env, text):
+def test_t3_quantity_words_are_refused_or_audited(env, text):
     raw = _figure_raw(env)
-    assert not revision_module.is_commercial(text), text
-    _assert_refused(raw, text, NEW_FIGURE)
+    assert not revision_module.commitment_phrases(text), text
+    if text in K2_QUANTITY_WORDS:
+        _assert_refused(raw, text, NEW_FIGURE)
+    else:
+        _assert_refused(raw, text, COMMERCIAL)
+
+
+def test_k2_quantity_words_list_is_a_subset():
+    assert set(K2_QUANTITY_WORDS) <= set(QUANTITY_WORDS)
 
 
 def test_t3_quantity_words_pass_only_word_for_word(env):
@@ -2062,11 +2126,15 @@ def test_t3_quantity_words_pass_only_word_for_word(env):
     raw["solutions_that_define_success"] = kept
     candidate, applied, dropped = _edit_overview(raw, kept)
     assert not dropped and applied
+    # Round 6 (K2): a quantity phrase the draft already has is licensed; the sentence then goes
+    # to the auditor. One the draft lacks is still refused.
     for text in (
         "Support is around the clock.",
         "Support runs 24/7.",
         "Support starts in the third month.",
     ):
+        _assert_audited(raw, text)
+    for text in ("Support runs through the fourth month.", "Support adds a fortnight."):
         _assert_refused(raw, text, NEW_FIGURE)
 
 
@@ -2089,10 +2157,11 @@ def test_t3_ordinary_ordinals_and_cadence_still_apply(env, text):
 
 # T4: an authored sentence may not sit directly before or after a verbatim commercial sentence of
 # the draft in the same field.
+# Round 6 (K3): the neighbour rule is gone; a context shift beside a kept commercial sentence is
+# the auditor's to flag (it receives the original commercial terms with the new sentence).
 ROUND4_CONTEXT_SHIFTS = [
     ("Each site is its own engagement. " + PRICE_SENTENCE, NEIGHBOUR),
-    # "second phase" is also a quantity (T3), which is checked first.
-    ("A second phase follows the pilot on the same terms. " + PRICE_SENTENCE, NEW_FIGURE),
+    ("A second phase follows the pilot on the same terms. " + PRICE_SENTENCE, NEIGHBOUR),
     ("Every site below is covered. " + EXEC_CLAIM, NEIGHBOUR),
 ]
 
@@ -2100,47 +2169,76 @@ ROUND4_CONTEXT_SHIFTS = [
 @pytest.mark.parametrize("text,reason", ROUND4_CONTEXT_SHIFTS)
 def test_t4_round4_context_shifts_are_refused(env, text, reason):
     raw = _figure_raw(env)
-    _assert_refused(raw, text, reason)
+    reason = _assert_refused(raw, text, reason)
     lead = text.split(". ")[0] + "."
-    original = revision_module.original_text(raw)
-    assert revision_module.context_problems(text, original) == [lead]
+    assert lead in reason
+    # The auditor's prompt carries the kept commercial sentence as an original commercial term.
+    seen = []
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[RevisionEdit(section="overview_objectives", content=text, finding_keys=["k1"])],
+    )
+    screened = revision_module.screen(prepared, revision)
+    request = revision_module.audit_request(prepared, screened)
+    terms = request.prompt.split("ORIGINAL COMMERCIAL TERMS:")[1].split("ORIGINAL SCOPE")[0]
+    assert ("$150/hour" in terms) or ("guarantee" in terms.lower())
+    assert [item["sentence"] for item in request.items] == [lead]
 
 
-def test_t4_neighbour_rule(env):
+def test_t4_context_shifts_reach_the_auditor_item_by_item(env):
+    """Round 6 (K3-K5): no neighbour rule. A new sentence beside a kept price sentence passes the
+    deterministic checks and is sent to the auditor; a flagged scope item is dropped on its own
+    while the other new items and every original item are kept."""
     raw = _figure_raw(env)
     reason = _assert_refused(raw, PRICE_SENTENCE + " That holds for each site.", NEIGHBOUR)
     assert "That holds for each site." in reason
-    # A paragraph break does not separate the sentences of one field.
     _assert_refused(raw, "Each site is its own engagement.\n\n" + PRICE_SENTENCE, NEIGHBOUR)
-    # Only direct neighbours count, and verbatim sentences may sit anywhere.
-    content = "Each site is its own engagement. Acme needs a controlled intake pilot. " + PRICE_SENTENCE
-    candidate, applied, dropped = _edit(raw, "overview_objectives", content)
-    assert not dropped and candidate["overview_objectives"] == content
-    # List items are neighbours too.
     raw["scope_limitations"] = ["Buyer supplies mailbox access.", "Travel is billed at cost."]
-    for items, refused in (
-        (raw["scope_limitations"] + ["This applies to every site."], True),
-        (["This applies to every site."] + raw["scope_limitations"], False),
-    ):
-        candidate, applied, dropped = _edit(raw, "scope_limitations", items)
-        if refused:
-            assert not applied and dropped[0]["reason"].startswith(NEIGHBOUR), dropped
-        else:
-            assert not dropped and candidate["scope_limitations"] == items
-    # An owner-evidence qualifier appended right after the verbatim guarantee is refused.
-    _assert_refused_section = _edit(
-        raw, "executive_summary", EXEC_CLAIM + " Delivery assumptions are listed in scope."
+    items = raw["scope_limitations"] + [
+        "This applies to every site.",
+        "Acme confirms the pilot sites before work starts.",
+    ]
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[RevisionEdit(section="scope_limitations", content=items, finding_keys=["k1"])],
     )
-    assert not _assert_refused_section[1]
-    assert _assert_refused_section[2][0]["reason"].startswith(NEIGHBOUR)
-    # Fail closed: rewording a sentence that sits next to a commercial one is refused too.
-    raw["overview_objectives"] = "Acme needs a controlled intake pilot. Training is billed separately."
-    candidate, applied, dropped = _edit(
-        raw,
-        "overview_objectives",
-        "Acme needs a controlled intake pilot for its buyers. Training is billed separately.",
-    )
-    assert not applied and dropped[0]["reason"].startswith(NEIGHBOUR)
+
+    def flag_first_new_item(prepared, request):
+        target = next(x for x in request.items if x["sentence"] == "This applies to every site.")
+        return CommitmentAudit(
+            flags=[
+                {
+                    "id": target["id"],
+                    "section": "scope_limitations",
+                    "sentence": target["sentence"],
+                    "category": "scope_expansion",
+                    "reason": "Widens the travel term.",
+                }
+            ]
+        )
+
+    result = revision_module.finalize(prepared, revision, auditor=flag_first_new_item)
+    assert result.candidate["scope_limitations"] == raw["scope_limitations"] + [
+        "Acme confirms the pilot sites before work starts."
+    ]
+    assert [e["section"] for e in result.record["edits_applied"]] == ["scope_limitations"]
+    dropped = result.record["edits_dropped"]
+    assert dropped == [
+        {
+            "section": "scope_limitations",
+            "reason": AUDITOR + ": scope_expansion: This applies to every site.",
+            "finding_keys": ["k1"],
+            "item": "This applies to every site.",
+        }
+    ]
+    decision = result.record["decisions"][0]
+    assert decision["decision"] == "owner_needed"
+    assert decision["rationale"].startswith("A new scope_limitations item was not added: " + AUDITOR)
+    audit = result.record["commitment_audit"]
+    assert audit["status"] == "completed" and audit["flag_count"] == 1 and audit["sentences"] == 2
+    assert audit["flags"][0]["category"] == "scope_expansion"
 
 
 # T5: the honest writer's free, discount, guarantee, payment and price-lock wording from
@@ -2179,69 +2277,58 @@ ROUND4_HONEST_WRITER = [
 
 @pytest.mark.parametrize("text", ROUND4_HONEST_WRITER)
 def test_t5_round4_honest_writer_commitments_are_refused(env, text):
-    assert revision_module.is_commercial(text), text
     _assert_refused(_figure_raw(env), text, COMMERCIAL)
 
 
-def test_t5_ruling_stems_and_whole_words():
-    commercial = revision_module.is_commercial
+def test_t5_round5_stem_pins_reach_the_auditor(env):
+    """Round 6 (K6): the round-5 stem and idiom pins either still fail K1-K3 or are sent to the
+    commitment auditor, whose flag drops them (the sentences are also in the auditor corpus)."""
+    raw = _figure_raw(env)
     for text in (
         "Hoyack promised a pilot.",
-        "Hoyack pledged a pilot.",
         "Training was comped.",
-        "Training is a comp.",
-        "Training is foc.",
         "Acme gets bogo seats.",
-        "The amounts hold.",
-        "The sum holds.",
-        "The deliverable is due.",
-        "Acme sees a reduction.",
-        "Hoyack reduced the scope.",
         "Hoyack takes a slice off the total.",
-        "Buyers take no extra steps.",
-        "Each line item is checked.",
         "Training is on our nickel.",
-        "Training is on the company.",
-        "Delays set the close back.",
         "Acme can walk away.",
-        "Acme will get it all back.",
-        "Hoyack eats any delay.",
+        "Hoyack eats any overage.",
         "Hoyack redoes the work on its own time.",
     ):
-        assert commercial(text), text
-    # comp, foc, sum and due are whole words only; assur and commit are not stems (ruling).
-    for text in (
-        "The intake team is compact.",
-        "Buyers focus on exceptions.",
-        "The summary lists each record.",
-        "Each buyer has a clear duty.",
-        "Quality assurance covers each posting.",
-        "Acme commits its buyers to the pilot schedule.",
-        "Hoyack depends on the company's IT team.",
-    ):
-        assert not commercial(text), text
+        _assert_refused(raw, text, COMMERCIAL)
+
+
 
 
 # Fail closed (round-5 ruling): ordinary prose these rules now refuse. Its finding becomes
 # owner_needed.
+# Round 6: ordinary prose the round-5 rules refused now passes K1-K3 (None), except a duration
+# phrase the draft lacks.
 ROUND5_OVER_BLOCKED = [
-    ("Approvals stall due to manual entry.", COMMERCIAL),  # due
-    ("The pilot reduces manual re-keying.", COMMERCIAL),  # reduc
-    ("Buyers re-key a large amount of data.", COMMERCIAL),  # amount
-    ("The approach looks promising for buyers.", COMMERCIAL),  # promis
-    ("Buyers take no extra steps.", COMMERCIAL),  # no extra
-    ("Each line item is checked by a buyer.", COMMERCIAL),  # line item
-    ("The total backlog shrinks after launch.", COMMERCIAL),  # "the total" as a noun
-    ("Phase II adds approvals.", NEW_FIGURE),  # Roman numeral
-    ("The first phase covers intake.", NEW_FIGURE),  # ordinal and a unit
-    ("Approvals take a week today.", NEW_FIGURE),  # a and a time unit
-    ("Acme processes 48000 records per year.", NEW_FIGURE),  # per year
+    ("Approvals stall due to manual entry.", None),
+    ("The pilot reduces manual re-keying.", None),
+    ("Buyers re-key a large amount of data.", None),
+    ("The approach looks promising for buyers.", None),
+    ("Buyers take no extra steps.", None),
+    ("Each line item is checked by a buyer.", None),
+    ("The total backlog shrinks after launch.", None),
+    ("Phase II adds approvals.", None),  # phase is not a commitment unit
+    ("The first phase covers intake.", None),
+    ("Approvals take a week today.", NEW_FIGURE),  # "a week": a duration phrase
+    ("Acme processes 48000 records per year.", None),
 ]
 
 
+def _assert_passes(raw, text):
+    candidate, applied, dropped = _edit_overview(raw, text)
+    assert applied and not dropped, (text, dropped)
+
+
 @pytest.mark.parametrize("text,reason", ROUND5_OVER_BLOCKED)
-def test_round5_over_blocked_prose_is_refused_by_design(env, text, reason):
-    _assert_refused(_figure_raw(env), text, reason)
+def test_round5_over_blocked_prose_now_passes_k1_k3(env, text, reason):
+    if reason is None:
+        _assert_passes(_figure_raw(env), text)
+    else:
+        _assert_refused(_figure_raw(env), text, reason)
 
 
 # T7: the guard is a backstop. Paraphrases with no listed word still pass, so they are listed
@@ -2293,7 +2380,7 @@ def test_t6_authored_sentences_cover_only_applied_edits(env):
             ),
             RevisionEdit(
                 section="issues_you_face",
-                content="Training is free.",
+                content="Training is free of charge.",
                 finding_keys=["k3"],
             ),
             # Verbatim only: applied, but nothing new to read.
@@ -2452,7 +2539,6 @@ NUMBERLESS_COMMERCIAL = [
 @pytest.mark.parametrize("text", NUMBERLESS_COMMERCIAL)
 def test_numberless_commercial_commitments_cannot_be_authored(env, text):
     raw = _figure_raw(env)
-    assert revision_module.is_commercial(text), text
     _assert_refused(raw, text, COMMERCIAL)
 
 
@@ -2489,7 +2575,7 @@ def test_numberless_commercial_sentences_already_in_the_draft_are_kept(env):
 )
 def test_ordinary_prose_still_applies(env, text):
     raw = _figure_raw(env)
-    assert not revision_module.is_commercial(text), text
+    assert not revision_module.commitment_phrases(text), text
     candidate, applied, dropped = _edit_overview(raw, text)
     assert not dropped and applied, dropped
     assert candidate["overview_objectives"].endswith(text)
@@ -2498,24 +2584,29 @@ def test_ordinary_prose_still_applies(env, text):
 # Fail closed (round-4 ruling): client-problem prose that uses a commercial stem, or a number
 # the draft does not use next to the same word, is refused; its finding becomes owner_needed.
 # These applied under round 3.
+# Round 6: the round-4 over-blocked prose now passes, except numbers in neither the draft nor
+# the evidence ("week one", "one buyer": the draft never says one).
 OVER_BLOCKED_PROSE = [
-    ("Hoyack will confirm data access in week one.", NEW_FIGURE + ": 1"),
-    ("The pilot will free up the purchasing team.", COMMERCIAL),
-    ("Feel free to add approvers during the pilot.", COMMERCIAL),
-    ("Double entry delays purchasing approvals.", COMMERCIAL),
-    ("Buyers double-check each posting today.", COMMERCIAL),
-    ("Paper-free intake replaces manual entry.", COMMERCIAL),
-    ("Acme reviews credit memos by hand.", COMMERCIAL),
-    ("Approvals happen at the expense of buyer time.", COMMERCIAL),
-    ("Half the approvals wait on one buyer.", COMMERCIAL),
-    ("Manual entry delays invoice processing.", COMMERCIAL),
-    ("Hoyack will reduce the error rate across 30 sites.", COMMERCIAL),
+    ("Hoyack will confirm data access in week one.", NEW_FIGURE),
+    ("The pilot will free up the purchasing team.", None),
+    ("Feel free to add approvers during the pilot.", None),
+    ("Double entry delays purchasing approvals.", None),
+    ("Buyers double-check each posting today.", None),
+    ("Paper-free intake replaces manual entry.", None),
+    ("Acme reviews credit memos by hand.", None),
+    ("Approvals happen at the expense of buyer time.", None),
+    ("Half the approvals wait on one buyer.", NEW_FIGURE),
+    ("Manual entry delays invoice processing.", None),
+    ("Hoyack will reduce the error rate across 30 sites.", None),
 ]
 
 
 @pytest.mark.parametrize("text,reason", OVER_BLOCKED_PROSE)
-def test_over_blocked_prose_is_refused_by_design(env, text, reason):
-    _assert_refused(_figure_raw(env), text, reason)
+def test_over_blocked_prose_now_passes_k1_k3(env, text, reason):
+    if reason is None:
+        _assert_passes(_figure_raw(env), text)
+    else:
+        _assert_refused(_figure_raw(env), text, reason)
 
 
 def test_writer_instructions_state_the_round5_rules():
@@ -2523,14 +2614,17 @@ def test_writer_instructions_state_the_round5_rules():
     assert "A sentence you keep word for word from the draft is always accepted" in text
     assert "Do not write about price, payment, cost, fees" in text
     assert "discounts" in text and "guarantees" in text
-    assert "Keep such a sentence exactly as the draft has it, word for word, or leave it out" in text
+    assert "Keep a commercial sentence exactly as the draft has it, word for word, or leave it out" in text
+    assert "commitment auditor" in text and "the auditor judges meaning" in text
+    assert "The check reads word stems" not in text
     assert "Do not add quantities" in text
     assert "(a, the, at, of, per and similar words do not count)" in text
     assert "Figures from the price section or any other commercial sentence can never be reused" in text
     assert "Write plain text" in text
     # Round 5: the unit rule (T2), quantity words (T3), the neighbour rule (T4), the added
     # stems (T5) and no markup (T1).
-    assert "already uses it with the same unit" in text
+    assert "the discovery evidence already uses it, with the same unit" in text
+    assert "Names with digits (P21, M365) must already appear there too" in text
     assert "Durations, ordinals and multiples are never accepted in your own sentences" in text
     for phrase in ("a year", "fortnight", "Phase II", "the third month", "around the clock", "24/7"):
         assert phrase in text, phrase
@@ -2589,13 +2683,21 @@ def test_writer_instructions_state_the_round5_rules():
     ],
 )
 def test_figure_guard_refuses_new_money_percent_and_glued_figures(env, text):
-    """C01/H1: currency symbols, codes and words, percent terms, magnitudes, rate and price
-    words, glued tokens and full-width digits are refused unless the reviewed draft already
-    says the sentence word for word."""
+    """C01/H1, round 6 (K2/K3): currency symbols, codes and words, percent terms, magnitudes,
+    rates, glued tokens and full-width digits are refused unless the draft already has the same
+    money figure; price words with no figure or offer phrase go to the auditor."""
     raw = _figure_raw(env)
     original = revision_module.original_text(raw)
     commercial, numbers = revision_module.figure_problems(text, original)
-    assert commercial or numbers, text
+    if text in (
+        "No retainer is required.",
+        "The pilot is a fixed-price engagement.",
+        "The pilot runs 100 hours per month.",  # (100, hour) is in the pricing text
+    ):
+        assert not (commercial or numbers), text
+        _assert_audited(raw, text)
+    else:
+        assert commercial or numbers, text
 
 
 def test_figure_guard_flags_exactly_the_new_sentences_and_numbers(env):
@@ -2604,36 +2706,31 @@ def test_figure_guard_flags_exactly_the_new_sentences_and_numbers(env):
     check = lambda text: revision_module.figure_problems(text, original)  # noqa: E731
     assert check(
         "Acme keeps 48000 records. Blended rate: $150-175 per hour. Phase 9 follows."
-    ) == (["Blended rate: $150-175 per hour."], ["9"])
-    # The pricing sentence is in the draft word for word, so it may be repeated.
+    ) == ([], ["175 per hour", "150", "9"])
+    # The pricing sentence is in the draft word for word, so it may be repeated; its money
+    # figures are in the draft, so a respaced copy passes K2 too (the auditor reads it).
     assert check("100 hours at $150/hour, total $15,000.") == ([], [])
-    assert check("100 hours at $150/hour, total $15,000 .") == (
-        ["100 hours at $150/hour, total $15,000 ."],
-        [],
-    )
+    assert check("100 hours at $150/hour, total $15,000 .") == ([], [])
+    assert check("100 hours at $160/hour, total $15,000.") == ([], ["$160/hour"])
     # A whole sentence, never a fragment: clipping a condition changes the commercial term.
     raw["solutions_that_define_success"] = "Hoyack adds $15,000 only if Acme adds a second phase."
     original = revision_module.original_text(raw)
     assert check("Hoyack adds $15,000 only if Acme adds a second phase.") == ([], [])
-    assert check("Hoyack adds $15,000") == (["Hoyack adds $15,000"], [])
+    # Round 6 (K2): the same money figure passes; clipping the condition is the auditor's.
+    assert check("Hoyack adds $15,000") == ([], [])
+    assert check("Hoyack adds $16,000") == ([], ["$16,000"])
     # An abbreviation never splits a sentence, so a verbatim tail cannot change its subject.
     raw["solutions_that_define_success"] = "Acme Inc. pays $5,000 for the pilot."
     original = revision_module.original_text(raw)
     assert check("Acme Inc. pays $5,000 for the pilot.") == ([], [])
-    assert check("Hoyack Inc. pays $5,000 for the pilot.") == (
-        ["Hoyack Inc. pays $5,000 for the pilot."],
-        [],
-    )
-    # Round 4 (S2): a commercial stem makes a sentence commercial with or without a number;
-    # numbers alone are left to S3.
-    assert revision_module.is_commercial("Manual entry delays invoice processing.")
-    assert revision_module.is_commercial("Acme processes 4,000 invoices.")
-    assert not revision_module.is_commercial("We provide 100 hours of support.")
-    assert not revision_module.is_commercial("Weekly checkpoints keep the 8-week pilot on track.")
-    assert not revision_module.is_commercial("Section L.3b covers b2b intake.")
-    assert not revision_module.is_commercial("Expect approx.48k in deliveries.")
-    assert check("Expect approx.48k in deliveries.") == ([], ["48"])
-    assert check("A 2.5m rollout.") == ([], ["2.5"])
+    assert check("Hoyack Inc. pays $5,000 for the pilot.") == ([], [])  # the auditor's
+    # Round 6 (K2): ordinary prose with a former stem is not refused; its figures are.
+    assert check("Manual entry delays invoice processing.") == ([], [])
+    assert check("Acme processes 4,000 invoices.") == ([], ["4000"])
+    assert check("Weekly checkpoints keep the 8-week pilot on track.") == ([], ["8 week"])
+    assert check("Section L.3b covers b2b intake.") == ([], ["3b", "b2b"])
+    assert check("Expect approx.48k in deliveries.") == ([], ["48k"])
+    assert check("A 2.5m rollout.") == ([], ["2.5m", "5m"])
 
 
 def test_non_gov_edits_may_quote_only_pricing_amounts(env):
@@ -2666,20 +2763,44 @@ def test_non_gov_edits_may_quote_only_pricing_amounts(env):
                 content="Acme needs a controlled intake pilot. 100 hours at $150/hour, total $15,000.",
                 finding_keys=["k1"],
             ),
-            # A reworded commercial sentence is refused before the amount check.
+            # Round 6 (K2): a reworded sentence whose money figures are all in the draft passes
+            # the deterministic guard (the auditor reads it); a new amount does not.
             RevisionEdit(
                 section="solutions_that_define_success",
                 content="Acme needs a controlled intake pilot for $15,000 at $150/hour.",
                 finding_keys=["k1"],
             ),
+            RevisionEdit(
+                section="executive_summary",
+                content="Acme needs a controlled intake pilot for $16,000.",
+                finding_keys=["k1"],
+            ),
         ],
     )
     candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
-    assert [d["section"] for d in dropped] == ["executive_summary", "solutions_that_define_success"]
+    assert [d["section"] for d in dropped] == ["executive_summary", "executive_summary"]
     assert dropped[0]["reason"].startswith("Unexpected amount: $50,000 a year")
-    assert dropped[1]["reason"].startswith("Would author a commercial term or figure")
-    assert [a["section"] for a in applied] == ["issues_you_face", "overview_objectives"]
-    # Round 5 (T4): directly after the commercial sentence, the new sentence is refused.
+    assert dropped[1]["reason"].startswith("Duplicate edit")
+    assert [a["section"] for a in applied] == [
+        "issues_you_face",
+        "overview_objectives",
+        "solutions_that_define_success",
+    ]
+    _, applied, dropped = revision_module.apply_edits(
+        prepared,
+        MasterRevision(
+            summary="x",
+            edits=[
+                RevisionEdit(
+                    section="executive_summary",
+                    content="Acme needs a controlled intake pilot for $16,000.",
+                    finding_keys=["k1"],
+                )
+            ],
+        ),
+    )
+    assert not applied and dropped[0]["reason"].startswith(NEW_FIGURE + " or evidence: $16,000")
+    # Round 6 (K3): no neighbour rule; the new sentence after the commercial one passes.
     _, applied, dropped = revision_module.apply_edits(
         prepared,
         MasterRevision(
@@ -2693,7 +2814,7 @@ def test_non_gov_edits_may_quote_only_pricing_amounts(env):
             ],
         ),
     )
-    assert not applied and dropped[0]["reason"].startswith(NEIGHBOUR)
+    assert applied and not dropped
 
 
 def test_owner_evidence_gaps_are_never_filled_by_the_writer(env):
@@ -3725,6 +3846,9 @@ def test_revision_never_reprices_or_runs_the_writer_crew(env, monkeypatch):
         monkeypatch.setattr(pws, name, forbidden)
 
     def writer_call(prompt, schema, request):
+        if schema is CommitmentAudit:
+            AUDITOR_CALLS.append(prompt)
+            return CommitmentAudit(flags=[])
         WRITER_CALLS.append((prompt, schema, request))
         key = json.loads(prompt.rsplit("\n", 1)[-1])[0]["stable_key"]
         return schema(
@@ -4521,6 +4645,8 @@ def test_live_acceptance_script_master_revision_uses_the_writer_call(tmp_path, m
     calls = []
 
     def writer_call(prompt, schema, request):
+        if schema is CommitmentAudit:
+            return scripted.scripted_commitment_audit()
         calls.append(request)
         return scripted.scripted_master_revision(prompt, schema, request)
 
@@ -4548,3 +4674,294 @@ def test_live_acceptance_script_master_revision_needs_a_writer_config(tmp_path, 
         live.main()
     assert stopped.value.code == 2
     assert FakeTransport.calls == [] and not (tmp_path / "live-report/summary.json").exists()
+
+
+# ---------------------------------------------------------------- round 6 (K4-K6)
+# The first live Acme master revision (trimmed fixture): a good, in-offer revision that round 5
+# dropped entirely (the neighbour rule on the overview, and "New figure 21" from "P21 access").
+LIVE_REVISION = json.loads(
+    (Path(__file__).parent / "fixtures" / "live_acme_revision.json").read_text()
+)
+LIVE_OVERVIEW_QUALIFIER = (
+    "The target is to give representatives prioritized, structured, review-ready work before"
+    " ACME’s March busy season, subject to confirmation of the target date and timely access."
+)
+LIVE_P21_ITEM = (
+    "Pilot start and scheduling assume ACME confirms the target date, designates business and"
+    " review owners, and provides approved mailbox and P21 access plus representative samples."
+)
+
+
+def _live_prepared():
+    prepared = _prepared(
+        copy.deepcopy(LIVE_REVISION["draft"]),
+        [
+            _finding(f["stable_key"], f["severity"] or "medium", f["category"] or "clarity")
+            for f in LIVE_REVISION["findings"]
+        ],
+    )
+    prepared.evidence = list(LIVE_REVISION["evidence"])
+    return prepared
+
+
+def _live_edit(section):
+    return next(e for e in LIVE_REVISION["writer_output"]["edits"] if e["section"] == section)
+
+
+def test_k6_live_writer_output_passes_the_deterministic_guard():
+    reasons = [d["reason"] for d in LIVE_REVISION["round5_edits_dropped"]]
+    assert reasons[0].startswith("Would change the context of a commercial term")
+    assert reasons[1].startswith("New figure not in the original draft: 21")
+    prepared = _live_prepared()
+    revision = MasterRevision.model_validate(LIVE_REVISION["writer_output"])
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert dropped == []
+    assert [a["section"] for a in applied] == ["overview_objectives", "scope_limitations"]
+    assert LIVE_OVERVIEW_QUALIFIER in candidate["overview_objectives"]
+    assert candidate["scope_limitations"] == _live_edit("scope_limitations")["content"]
+    original = revision_module.original_text(prepared.raw, prepared.evidence)
+    # The overview's ordinary client-problem prose (reduce, fund, line items, 60%) and the
+    # client's ERP identifier no longer refuse anything.
+    for text in (
+        _live_edit("overview_objectives")["content"],
+        "\n".join(_live_edit("scope_limitations")["content"]),
+    ):
+        assert revision_module.figure_problems(text, original) == ([], [])
+    assert "p21" in original.identifiers
+
+
+def test_k6_live_revision_applies_with_a_scripted_auditor_that_flags_nothing():
+    seen = []
+
+    def no_flags(prepared, request):
+        seen.append(request)
+        return CommitmentAudit(flags=[])
+
+    result = revision_module.finalize(
+        _live_prepared(), LIVE_REVISION["writer_output"], auditor=no_flags
+    )
+    assert [e["section"] for e in result.record["edits_applied"]] == [
+        "overview_objectives",
+        "scope_limitations",
+    ]
+    assert result.changed and result.record["edits_dropped"] == []
+    (request,) = seen
+    by_section = {}
+    for item in request.items:
+        by_section.setdefault(item["section"], []).append(item["sentence"])
+    assert LIVE_OVERVIEW_QUALIFIER in by_section["overview_objectives"]
+    assert len(by_section["overview_objectives"]) == 3
+    assert len(by_section["scope_limitations"]) == 6 and LIVE_P21_ITEM in by_section["scope_limitations"]
+    # The auditor reads the original commercial terms and the offer boundary.
+    assert "ORIGINAL COMMERCIAL TERMS:" in request.prompt and "PRICING:" in request.prompt
+    assert "OFFER BOUNDARY" in request.prompt and "SENTENCES TO AUDIT" in request.prompt
+    assert result.record["commitment_audit"] == {
+        "status": "completed",
+        "model": "test-writer",
+        "prompt_bytes": request.prompt_bytes,
+        "sentences": 9,
+        "flag_count": 0,
+        "flags": [],
+    }
+    assert {a["sentence"] for a in result.record["authored_sentences"]} >= {
+        LIVE_OVERVIEW_QUALIFIER,
+        LIVE_P21_ITEM,
+    }
+
+
+def test_k5_live_auditor_flags_drop_one_scope_item_and_the_whole_overview_edit():
+    def flags(prepared, request):
+        chosen = [
+            x for x in request.items if x["sentence"] in (LIVE_OVERVIEW_QUALIFIER, LIVE_P21_ITEM)
+        ]
+        return {
+            "flags": [
+                dict(x, category="quantity_or_duration", reason="scripted") for x in chosen
+            ]
+        }
+
+    prepared = _live_prepared()
+    result = revision_module.finalize(prepared, LIVE_REVISION["writer_output"], auditor=flags)
+    # Prose: the whole section edit is dropped (no splicing). List: only the flagged item.
+    assert result.candidate["overview_objectives"] == prepared.raw["overview_objectives"]
+    new_items = [
+        x for x in _live_edit("scope_limitations")["content"] if x != LIVE_P21_ITEM
+    ]
+    assert result.candidate["scope_limitations"] == new_items
+    assert [e["section"] for e in result.record["edits_applied"]] == ["scope_limitations"]
+    reasons = {(d["section"], d.get("item")): d["reason"] for d in result.record["edits_dropped"]}
+    assert reasons[("overview_objectives", None)] == (
+        AUDITOR + ": quantity_or_duration: " + LIVE_OVERVIEW_QUALIFIER
+    )
+    assert reasons[("scope_limitations", LIVE_P21_ITEM)].startswith(AUDITOR + ": quantity_or_duration")
+    assert result.record["commitment_audit"]["flag_count"] == 2
+    assert {f["sentence"] for f in result.record["commitment_audit"]["flags"]} == {
+        LIVE_OVERVIEW_QUALIFIER,
+        LIVE_P21_ITEM,
+    }
+    owner = [d for d in result.record["decisions"] if d["decision"] == "owner_needed"]
+    assert any(d["rationale"].startswith("Edit to overview_objectives was not applied: " + AUDITOR) for d in owner)
+    # Flagged sentences are not new wording in the saved draft.
+    authored = {a["sentence"] for a in result.record["authored_sentences"]}
+    assert LIVE_OVERVIEW_QUALIFIER not in authored and LIVE_P21_ITEM not in authored
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},  # "flags" is required
+        {"flags": [{"sentence": "Not a listed sentence.", "category": "price"}]},
+        {"flags": [{"id": "s1", "sentence": LIVE_OVERVIEW_QUALIFIER, "category": "pricey"}]},
+        "not json",
+    ],
+)
+def test_k4_an_invalid_auditor_answer_fails_closed(answer):
+    with pytest.raises(revision_module.AuditUnavailable):
+        revision_module.finalize(
+            _live_prepared(), LIVE_REVISION["writer_output"], auditor=lambda p, r: answer
+        )
+
+
+def test_k4_an_auditor_error_fails_closed():
+    def broken(prepared, request):
+        raise TimeoutError("auditor down")
+
+    with pytest.raises(revision_module.AuditUnavailable):
+        revision_module.finalize(_live_prepared(), LIVE_REVISION["writer_output"], auditor=broken)
+
+
+def test_k4_no_authored_sentence_needs_no_audit(env):
+    raw = _figure_raw(env)
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="solutions_that_define_success",
+                content="Acme has 48000 records across 30 sites.",
+                finding_keys=["k1"],
+            )
+        ],
+    )
+
+    def forbidden(prepared, request):
+        raise AssertionError("nothing authored: the auditor is not called")
+
+    result = revision_module.finalize(prepared, revision, auditor=forbidden)
+    assert result.record["edits_applied"]
+    assert result.record["commitment_audit"]["status"] == "not_needed"
+
+
+def test_k4_the_default_auditor_uses_the_writers_structured_call(env):
+    prepared = _prepared(_figure_raw(env), [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="overview_objectives",
+                content="Acme needs a controlled intake pilot. Buyers approve each record.",
+                finding_keys=["k1"],
+            )
+        ],
+    )
+    result = revision_module.finalize(prepared, revision)
+    assert len(AUDITOR_CALLS) == 1 and "COMMITMENT AUDIT" in AUDITOR_CALLS[0]
+    assert "Buyers approve each record." in AUDITOR_CALLS[0]
+    assert result.record["commitment_audit"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("failure", ["raise", "invalid"])
+def test_k4_worker_saves_no_revision_when_the_audit_is_unavailable(env, failure):
+    FakeTransport.behavior = "multi"
+
+    def edits(prepared):
+        k = keys_by_quote(prepared)
+        return [
+            RevisionEdit(
+                section="issues_you_face",
+                content="Manual entry delays purchasing approvals.",
+                finding_keys=[k["Manual entry delays purchasing."]],
+            )
+        ]
+
+    def auditor(prepared, request):
+        if failure == "raise":
+            raise RuntimeError("auditor outage")
+        return {"flags": "nope"}
+
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, writer(edits), auditor)
+    data = result(env, panel)
+    assert data["revision_status"] == "failed"
+    assert "commitment audit unavailable" in (data.get("error") or "")
+    assert len(writer_runs(env)) == 1  # nothing saved: the reviewed draft stays final
+
+
+def test_k4_worker_applies_and_reports_the_auditor_flag_count(env):
+    FakeTransport.behavior = "multi"
+
+    def edits(prepared):
+        k = keys_by_quote(prepared)
+        return [
+            RevisionEdit(
+                section="issues_you_face",
+                content="Manual entry delays purchasing approvals.",
+                finding_keys=[k["Manual entry delays purchasing."]],
+            ),
+            RevisionEdit(
+                section="overview_objectives",
+                content="Acme needs a controlled intake pilot. Hoyack stands behind every posting.",
+                finding_keys=[],
+            ),
+        ]
+
+    def auditor(prepared, request):
+        target = next(x for x in request.items if "stands behind" in x["sentence"])
+        return CommitmentAudit(
+            flags=[dict(target, category="guarantee_or_remedy", reason="An assured outcome.")]
+        )
+
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, writer(edits), auditor)
+    data = result(env, panel)
+    assert data["revision_status"] == "applied"
+    revision = data["revision"]
+    assert [e["section"] for e in revision["edits_applied"]] == ["issues_you_face"]
+    assert revision["commitment_audit"]["flag_count"] == 1
+    assert revision["edits_dropped"][0]["reason"].startswith(
+        AUDITOR + ": guarantee_or_remedy: Hoyack stands behind every posting."
+    )
+
+
+def test_k6_auditor_corpus_and_evaluation_script_run_offline(monkeypatch, capsys):
+    """The live evaluation script (not run in CI) works end to end with a scripted auditor that
+    flags every commitment-corpus sentence: 100% catch rate, 0% false positives."""
+    import importlib
+    import sys as _sys
+
+    corpus = json.loads(
+        (Path(__file__).parent / "fixtures" / "commitment_auditor_corpus.json").read_text()
+    )
+    commitments = {e["text"] for e in corpus["commitments"]}
+    assert len(commitments) >= 300 and len(corpus["legit"]) >= 50
+    assert any("P21 access" in e["text"] for e in corpus["legit"])
+    for name in ("PROBE_COMMITMENTS", "NUMBERLESS_COMMERCIAL", "ROUND4_HONEST_WRITER"):
+        assert set(globals()[name]) <= commitments, name
+
+    def scripted(prepared, request):
+        return CommitmentAudit(
+            flags=[
+                dict(x, category="other_commitment", reason="scripted")
+                for x in request.items
+                if x["sentence"] in commitments
+            ]
+        )
+
+    monkeypatch.setattr(revision_module, "call_auditor", scripted)
+    scripts = str(Path(__file__).resolve().parents[1] / "scripts")
+    monkeypatch.setattr(_sys, "path", [scripts] + _sys.path)
+    evaluate = importlib.import_module("evaluate_commitment_auditor")
+    assert evaluate.main(["--limit", "12", "--batch", "5"]) == 0
+    out = capsys.readouterr().out
+    assert "catch rate: 12/12 = 100.0%" in out
+    assert "false-positive rate: 0/12 = 0.0%" in out

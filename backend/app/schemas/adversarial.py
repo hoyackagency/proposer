@@ -197,3 +197,38 @@ class MasterRevision(_WriterOutput):
     summary: str = Field(min_length=1, max_length=4000)
 
     _clip_summary = field_validator("summary", mode="before")(_clip(4000))
+
+
+# Round 6 (K4): the commitment auditor's answer. Every listed sentence it flags is removed before
+# the revision is saved; "flags" is required, so an empty or malformed answer fails closed.
+AUDIT_CATEGORIES = (
+    "price",
+    "payment_terms",
+    "discount_or_free",
+    "guarantee_or_remedy",
+    "quantity_or_duration",
+    "scope_expansion",
+    "other_commitment",
+)
+
+
+class CommitmentFlag(_WriterOutput):
+    id: str | None = None
+    section: str = ""
+    sentence: str = Field(min_length=1)
+    category: Literal[
+        "price",
+        "payment_terms",
+        "discount_or_free",
+        "guarantee_or_remedy",
+        "quantity_or_duration",
+        "scope_expansion",
+        "other_commitment",
+    ]
+    reason: str = ""
+
+    _clip_reason = field_validator("reason", mode="before")(_clip(1000))
+
+
+class CommitmentAudit(_WriterOutput):
+    flags: list[CommitmentFlag]

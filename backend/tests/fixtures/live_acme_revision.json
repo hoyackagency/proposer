@@ -1,0 +1,731 @@
+{
+ "_note": "Trimmed from the first live Acme master revision (2026-10-12, writer openai/gpt-5.6-sol; synthetic client, no secrets). draft: the reviewed draft; evidence: the packet's discovery documents; writer_output: the writer's answer; findings: the sent findings' keys, severities, categories and owner-evidence flags. Round 5 dropped both edits; round 6 (K6) must apply both.",
+ "draft": {
+  "adversarial_estimate_notes": [
+   "The $9,300 estimate applies only to the controlled inbox-order assistant pilot and is a time-and-materials planning estimate, not a fixed-price guarantee.",
+   "The annual low-six-figure leadership signal spans multiple workstreams and is directional rather than an approved project budget or spending cap.",
+   "Portal and inventory work are not estimated because portal funding is gated by demonstrated inbox-assistant value and both workstreams depend on unresolved API, data, security, and operational questions.",
+   "The 62-hour estimate protects one base harness, Microsoft 365 and P21 connections, three workflow designs, three skill builds, and one controlled iteration for each skill.",
+   "P21 API validation is the highest-risk technical gate. Material authentication, licensing, endpoint, customization, or environment complications require a pause and approved re-scoping rather than an unplanned workaround.",
+   "The five-week planning timeline rounds 62 hours at 15 hours per week and depends on timely access, representative samples, named reviewers, and confirmation of the precise March busy-season target.",
+   "Pilot ROI must be measured against available handling-time, correction, adoption, and workflow outcome data; no specific ROI or match rate is assumed.",
+   "Delays in ACME-provided access, credentials, samples, data, reviewers, or decisions affect the schedule and do not expand Hoyack’s approved scope."
+  ],
+  "executive_summary": "Jordan, thank you for the time, operational detail, and clarity you provided about ACME’s order process and priorities. Hoyack is the right partner for this project because we will approach it as a practical operating improvement—not an oversized technology program. We will work inside ACME’s real Microsoft 365 and P21 environment, keep representatives in control, and make technical uncertainty visible before it becomes expensive.\n\nThe first win is focused and valuable: turn the shared orders inbox into structured, prioritized, review-ready work. The proposed assistant will identify new orders, changes, quotes, status questions, and likely line-down requests; extract order details from supported emails, PDFs, and Excel attachments; attempt defensible P21 part matches; and prepare sales-order drafts for representative approval. Instead of spending the first part of every request sorting, retyping, and searching, representatives will be able to start with organized information and visible exceptions.\n\nThis is not autonomous order processing. Every order will remain subject to affirmative human approval before it reaches P21, and uncertain customer, ship-to, quantity, unit, or part matches will be surfaced rather than guessed. Customer-account information will remain isolated, P21 will remain the system of record, and the workflow will be designed so ACME’s part-time IT contractor can see its status and understand its failure points.\n\nThe result will give ACME more than a demonstration. It will create a controlled pilot that can be tested against representative orders and measured for triage usefulness, extraction quality, exception visibility, adoption, and observed time savings. That evidence gives the CFO and owner a much stronger basis for deciding whether the customer portal and other automation investments should proceed. It also protects ACME from committing to a broader platform before the P21 interface and source data have proven they can support it.\n\nThe Phase 1 estimate is 62 hours and $9,300 on a time-and-materials basis, delivered at a planned pace of 15 hours per week. To start, approve this proposal, authorize the $1,860 project deposit, identify the ACME business owner and pilot representatives, and schedule the kickoff session so we can confirm the March target and begin Microsoft 365 and P21 validation.\n\n-Brandon Cross\nCEO, Hoyack LLC\nbrandon@hoyack.com\n(210)639-8324 - Cell\n(512) 967-3270 - Office\n\nSchedule a meeting:\nhttps://calendly.com/hoyack",
+  "issues_you_face": "ACME’s order intake process depends on capable representatives doing repetitive interpretation and data entry under time pressure. Email orders arrive as free text, PDF purchase orders, and Excel attachments, with customers often using their own descriptions or phrases such as “send me the same item as last time.” Representatives must determine what the customer means, identify the correct customer and ship-to, find the corresponding P21 part number, and enter the order accurately. At an estimated four to six minutes per order, this work consumes meaningful capacity before representatives can address exceptions or serve customers directly.\n\nThe shared orders inbox also lacks reliable prioritization. Routine requests, order changes, quote requests, status questions, and urgent line-down orders enter the same queue. During busy periods, important messages may wait for hours because urgency is embedded in the message rather than presented as a visible work priority. A useful solution must improve that visibility without treating an automated classification as infallible.\n\nOrder accuracy is another operational concern. Jordan estimates that two to three percent of orders require a correction or reship because of issues such as an incorrect part number or ship-to. Automation can reduce retyping, but poor matching could simply move errors upstream if the system guesses when customer references, quantities, units, or account context are unclear. The safer design is to show confidence, expose exceptions, and retain representative judgment.\n\nP21 presents both the integration path and the largest technical unknown. Its REST API is reportedly enabled but has not been used by ACME. Authentication, licensing, environment access, customer-specific part references, and approval-safe sales-order operations must be validated before the workflow can be treated as viable. P21 must remain the source of record; the assistant should not create a competing order database or rely on warehouse spreadsheets that currently disagree with P21 and one another.\n\nSecurity and supportability are equally important. Customer contract pricing must never cross account boundaries, so customer context and authorization must remain isolated throughout the workflow. ACME also has no in-house development team and relies on one part-time IT contractor. The result must therefore minimize hidden infrastructure, make failures visible, and provide straightforward operating information. Finally, because the CFO wants evidence of value before funding a portal, the pilot needs observable outcomes rather than an unsupported ROI promise.",
+  "overview_objectives": "ACME Industrial Supply has a clear first opportunity: reduce the manual effort and delay involved in processing orders from the shared Microsoft 365 inbox without weakening the controls that protect customers and the business. Approximately 60% of ACME’s 350 daily orders arrive by email, and six inside-sales representatives currently interpret those messages and re-enter the order information into Prophet 21 (P21). Busy mornings create backlogs, urgent line-down requests can be buried, and inconsistent source documents increase the chance of keying errors.\n\nHoyack proposes a controlled Phase 1 inbox-order assistant pilot. The objective is to give representatives prioritized, structured, review-ready work before ACME’s March busy season. The assistant will classify inbound messages, identify likely urgent requests, extract order information from supported email, PDF, and Excel inputs, attempt to match line items to P21 part numbers, and prepare a sales-order draft for representative review. It will surface uncertainty rather than guessing. Every order will require affirmative human approval before it is submitted to P21, preserving ACME’s required approval boundary for at least the first year.\n\nThis phase connects only the systems required for that outcome: Microsoft 365 and P21. P21 remains ACME’s ERP and system of record. An early technical gate will confirm that the available P21 API can support the required authentication, lookup, account-scoping, and approval-safe order workflow. If the interface cannot support that workflow within the planned effort, Hoyack will pause and present the findings and options before pursuing a workaround.\n\nThe pilot will begin with representative samples and controlled users rather than attempting unattended processing across the full daily order volume. Its business purpose is to determine whether the assistant improves inbox visibility, reduces repetitive order preparation, makes exceptions easier to manage, and creates measurable time savings for representatives. Those results will give ACME’s CFO and leadership a practical basis for deciding whether to fund a later customer portal or broader operational automation.\n\nThe outcome is intentionally focused: a useful, supportable inbox assistant that fits ACME’s existing workflow, keeps people in control, protects customer-account information, and establishes a disciplined foundation for future automation without forcing an ERP replacement or a big-bang implementation.",
+  "pricing": "| Milestone | Scope | Hours | Estimate | Notes |\n| --- | --- | ---: | ---: | --- |\n| Base AI Harness Setup | Establish one controlled, supportable AI harness for the staff-facing inbox-order assistant pilot. | 4 | $600 | Supports assisted order preparation only; no autonomous order processing. |\n| Microsoft 365 and P21 Connections | Connect the designated Microsoft 365 shared inbox and validate the required P21 interface, access controls, and approval-safe order workflow. | 4 | $600 | P21 validation is an early stop/go gate; material API complications require approval and re-scoping. |\n| Controlled Workflow Design | Design inbox triage, order extraction and matching, and human-reviewed order drafting with explicit exception and security controls. | 12 | $1,800 | Includes controls for contract-pricing isolation, readable attachment handling, and observable failure states. |\n| Inbox-Order Assistant Skill Build | Build three controlled skills that prioritize inbox work, extract and match order details, and prepare review-ready sales-order drafts. | 24 | $3,600 | Initial handling is limited to supported, readable formats and controlled pilot users. |\n| Controlled Pilot Iteration | Test and refine each skill using representative ACME samples, sales-representative feedback, security checks, and observable pilot outcomes. | 18 | $2,700 | Pilot results can support ROI evaluation but do not guarantee a specific ROI or unattended production volume. |\n\n| Pricing Summary | Amount |\n| --- | ---: |\n| Blended billing rate | $150/hr |\n| Total estimated hours | 62 |\n| Total estimated budget | $9,300 |\n| Recommended weekly burn | 15 hrs/week ($2,250/week) |\n| Estimated timeline | 5 weeks |\n\nPayment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. After kickoff, Hoyack will invoice monthly based on time accrued.\n\nAdditional work should be approved in writing before Hoyack expands beyond the agreed scope.",
+  "pricing_model": {
+   "billing_rate": 150.0,
+   "constraint_rationale": "This time-and-materials model funds only the controlled inbox-order assistant pilot because leadership prefers phased delivery and the CFO requires demonstrated inbox-agent value before portal funding. The estimate uses the $150 blended billing rate and the 15-hour weekly delivery pace. The scope protects the required Microsoft 365 and P21 connections, three inbox-order skills, human approval before every P21 submission, customer-account isolation, visible exception handling, and supportability for a part-time IT contractor. P21 remains the ERP and source of record. API validation is an early technical gate; if authentication, licensing, endpoint coverage, environment access, or approval-safe write behavior requires materially greater effort, work should pause for approval and re-scoping. The five-week planning timeline is the ceiling of 62 hours divided by 15 hours per week and depends on timely access, representative samples, named reviewers, and confirmation of the precise March target.",
+   "deferred_items": [
+    "Customer order portal and portal discovery until the CFO's ROI gate is satisfied or leadership separately authorizes the work",
+    "Customer login, customer-facing identity, and full portal security architecture or penetration testing",
+    "Customer-facing contract pricing, order history, one-click reorder, order status, and shipment tracking",
+    "Real-time inventory availability by warehouse and inventory or ship-date promises",
+    "Direct portal-to-P21 sales-order submission",
+    "Warehouse inventory reconciliation, count correction, transfer-process redesign, and spreadsheet retirement or migration",
+    "Barcode-scanning implementation",
+    "Phone-order and website quote-form automation",
+    "Full-scale customer-specific part-number cleansing and broad P21 master-data remediation",
+    "QuickBooks, Teams, and SharePoint integrations",
+    "P21 replacement, unsupported P21 customization, or a parallel order database",
+    "Autonomous ordering, automatic exception resolution, or any workflow that bypasses human approval",
+    "Production SLA, 24/7 monitoring, managed support, and broad operational rollout",
+    "Handling of illegible scans, handwriting, password-protected files, materially irregular documents, or unsupported attachment formats"
+   ],
+   "milestones": [
+    {
+     "estimate": 600.0,
+     "hours": 4.0,
+     "milestone": "Base AI Harness Setup",
+     "notes": "Supports assisted order preparation only; no autonomous order processing.",
+     "scope": "Establish one controlled, supportable AI harness for the staff-facing inbox-order assistant pilot.",
+     "tasks": [
+      {
+       "hours": 4.0,
+       "notes": "Keep infrastructure and dependencies simple enough for ACME's part-time IT contractor to support.",
+       "task": "Configure the base AI harness and pilot operating structure"
+      }
+     ]
+    },
+    {
+     "estimate": 600.0,
+     "hours": 4.0,
+     "milestone": "Microsoft 365 and P21 Connections",
+     "notes": "P21 validation is an early stop/go gate; material API complications require approval and re-scoping.",
+     "scope": "Connect the designated Microsoft 365 shared inbox and validate the required P21 interface, access controls, and approval-safe order workflow.",
+     "tasks": [
+      {
+       "hours": 2.0,
+       "notes": "Use the production mailbox or a safe test equivalent provided by ACME.",
+       "task": "Establish least-privilege Microsoft 365 shared-mailbox connection"
+      },
+      {
+       "hours": 2.0,
+       "notes": "Confirm authentication, endpoint coverage, account scoping, and support for the human-approval boundary before further integration work.",
+       "task": "Validate and establish the required P21 API connection"
+      }
+     ]
+    },
+    {
+     "estimate": 1800.0,
+     "hours": 12.0,
+     "milestone": "Controlled Workflow Design",
+     "notes": "Includes controls for contract-pricing isolation, readable attachment handling, and observable failure states.",
+     "scope": "Design inbox triage, order extraction and matching, and human-reviewed order drafting with explicit exception and security controls.",
+     "tasks": [
+      {
+       "hours": 4.0,
+       "notes": "Cover new orders, changes, quote requests, status questions, other messages, and likely line-down requests.",
+       "task": "Design inbox triage and urgency-routing workflow"
+      },
+      {
+       "hours": 4.0,
+       "notes": "Use P21 as the system of record and route uncertain or unsupported inputs to manual handling.",
+       "task": "Design extraction, part-matching, confidence, and exception workflow"
+      },
+      {
+       "hours": 4.0,
+       "notes": "Require affirmative human approval before any order reaches P21 and preserve customer-account isolation.",
+       "task": "Design representative review, approval, status, and error workflow"
+      }
+     ]
+    },
+    {
+     "estimate": 3600.0,
+     "hours": 24.0,
+     "milestone": "Inbox-Order Assistant Skill Build",
+     "notes": "Initial handling is limited to supported, readable formats and controlled pilot users.",
+     "scope": "Build three controlled skills that prioritize inbox work, extract and match order details, and prepare review-ready sales-order drafts.",
+     "tasks": [
+      {
+       "hours": 8.0,
+       "notes": "Uncertain classifications remain visible and route to representatives.",
+       "task": "Build inbox classification and urgency-flagging skill"
+      },
+      {
+       "hours": 8.0,
+       "notes": "Low-confidence customer, ship-to, quantity, unit, and part matches become exceptions rather than guesses.",
+       "task": "Build email, supported PDF, and Excel extraction and P21 part-matching skill"
+      },
+      {
+       "hours": 8.0,
+       "notes": "Prepare a draft for representative approval without bypassing the required human decision.",
+       "task": "Build human-reviewed sales-order drafting skill"
+      }
+     ]
+    },
+    {
+     "estimate": 2700.0,
+     "hours": 18.0,
+     "milestone": "Controlled Pilot Iteration",
+     "notes": "Pilot results can support ROI evaluation but do not guarantee a specific ROI or unattended production volume.",
+     "scope": "Test and refine each skill using representative ACME samples, sales-representative feedback, security checks, and observable pilot outcomes.",
+     "tasks": [
+      {
+       "hours": 6.0,
+       "notes": "Refine categories, uncertainty routing, and representative usefulness.",
+       "task": "Iterate inbox triage and urgency handling"
+      },
+      {
+       "hours": 6.0,
+       "notes": "Test representative email, PDF, and Excel examples without promising full-catalog match accuracy.",
+       "task": "Iterate extraction, matching, and attachment exception handling"
+      },
+      {
+       "hours": 6.0,
+       "notes": "Verify approval enforcement, customer-context isolation, error visibility, and practical contractor support.",
+       "task": "Iterate reviewed drafting, approval controls, and support notes"
+      }
+     ]
+    }
+   ],
+   "recommended_weekly_hours": 15.0,
+   "timeline_weeks": 5,
+   "total_budget": 9300.0,
+   "total_hours": 62.0,
+   "weekly_burn": 2250.0
+  },
+  "research_plan": [
+   "Confirm P21 API authentication requirements, licensing, documentation, test-environment availability, and access with ACME’s IT contractor.",
+   "Verify supported P21 sales-order operations and determine whether an order can be staged or submitted while preserving affirmative representative approval.",
+   "Inspect available P21 endpoints for customer, ship-to, SKU, customer-part-reference, pricing, and order-history lookups required by the pilot.",
+   "Review Microsoft 365 shared-mailbox access options and define a least-privilege connection using the production mailbox or a safe test equivalent.",
+   "Sample free-text orders, readable PDF purchase orders, Excel attachments, changes, quote requests, status questions, and urgent requests to define supported patterns and manual-review triggers.",
+   "Validate account-scoping controls that prevent customer and contract-pricing information from being exposed across accounts.",
+   "Assess the quality of customer-specific part-number references and identify cases that must remain manual, including ambiguous 'like last time' requests.",
+   "Confirm named pilot representatives, the business owner for acceptance decisions, exception rules, access-approval authority, and the precise March target.",
+   "Agree on pilot measures covering triage usefulness, extraction quality, exception visibility, representative adoption, observed handling time, and available correction data.",
+   "Define concise operating notes and observable failure states suitable for support by ACME’s part-time IT contractor."
+  ],
+  "scope_limitations": [
+   "Phase 1 does not include a customer order portal, portal discovery, customer login, customer-facing identity, customer-facing pricing, order history, one-click reorder, order status, shipment tracking, or portal security testing.",
+   "The pilot does not provide real-time inventory availability by warehouse, inventory or ship-date promises, warehouse count reconciliation, transfer-process redesign, spreadsheet retirement, spreadsheet migration, or barcode-scanning implementation.",
+   "Excel is supported only as an inbound order-attachment format. Warehouse spreadsheets will not be connected or treated as an inventory source.",
+   "Initial attachment handling is limited to supported, readable email text, PDF purchase orders, and Excel files. Illegible scans, handwriting, password-protected files, materially irregular documents, and unsupported formats will route to manual review.",
+   "Phone-order automation, website quote-form automation, QuickBooks integration, Teams integration, and SharePoint integration are outside this phase.",
+   "The work does not include full-scale customer-specific part-number cleansing, broad P21 master-data remediation, ERP replacement, a parallel order database, or P21 customization beyond the validated API.",
+   "The pilot is intended for representative samples and controlled users before any broader operational rollout. It does not include unattended handling of all daily order volume, a production SLA, 24/7 monitoring, or managed support.",
+   "Portal and inventory work require separate authorization after inbox-assistant results, P21 findings, data quality, security requirements, operational ownership, and budget are evaluated."
+  ],
+  "solutions_that_define_success": "Success begins with a controlled inbox-order assistant that helps ACME’s inside-sales representatives prepare work faster while preserving their authority over every order. Hoyack will establish one supportable AI harness and connect it only to the designated Microsoft 365 shared inbox and the required P21 interface. The implementation will be deliberately narrow so ACME can evaluate a real operating workflow before committing funds to a broader platform.\n\nThe first skill will organize the inbox. It will classify messages as new orders, changes, quote requests, status questions, or other requests and identify language that may indicate an urgent or line-down situation. Representatives will receive a more structured view of incoming work instead of relying solely on inbox order and manual scanning. When a message is ambiguous, the assistant will route it for manual handling rather than hiding uncertainty behind a confident label.\n\nThe second skill will extract and match order information. It will process readable email text, supported PDF purchase orders, and supported Excel attachments, then attempt to identify the customer, ship-to, requested items, quantities, units, and corresponding P21 part numbers. P21 will remain the source of record for the data used in the workflow. Low-confidence customer, ship-to, quantity, unit, or part-number matches will be presented as exceptions for representative resolution. Requests such as “like last time” will only be matched when the available P21 history or customer-specific reference data supports a defensible result.\n\nThe third skill will turn supported, sufficiently clear inputs into a review-ready sales-order draft. A representative will inspect the proposed order, resolve exceptions, and provide affirmative approval before anything is submitted to P21. This human-approval boundary will be built into the workflow rather than treated as a temporary operating preference. The assistant will not autonomously release orders, resolve uncertain matches, or bypass the representative’s decision.\n\nThe P21 connection will be addressed as an early stop/go gate. Hoyack will validate authentication, environment availability, endpoint coverage, account scoping, and the ability to stage or submit an order without violating the approval requirement. If licensing, customization, missing endpoints, or environment restrictions make the required workflow materially more complex, Hoyack will stop and obtain ACME’s approval before spending build hours on a workaround. This gives leadership a useful technical finding even if the interface does not behave as expected.\n\nCustomer-account isolation will be treated as a core control. Any customer or pricing information used in a staff-facing draft must stay within the identified customer context. The pilot will not introduce a customer-facing pricing experience, and pricing retrieval will not be expanded beyond what is necessary for the approved order-drafting workflow. Observable errors, status information, and straightforward operating notes will help ACME’s part-time IT contractor understand whether the workflow is connected, waiting for review, or unable to process an input.\n\nHoyack will refine the three skills with representative ACME samples and feedback from named sales representatives. Testing will cover expected message categories, readable PDF and Excel examples, uncertainty handling, urgent-request visibility, part matching, approval enforcement, and account isolation. Acceptance measures will focus on whether triage is useful, extracted data is reviewable, exceptions are visible, representatives adopt the workflow, and observed handling time improves. No specific ROI or match rate will be promised before those results are measured.\n\nAt the planned pace of 15 hours per week, the 62-hour pilot is scheduled across approximately five delivery weeks, subject to timely access, representative samples, reviewer availability, P21 feasibility, and confirmation of the precise March target. A successful Phase 1 will give ACME a functioning assisted-order workflow and credible evidence for the next investment decision. Portal, inventory, and broader automation work can then be evaluated from measured results instead of assumptions."
+ },
+ "evidence": [
+  "Meeting notes and requirements\n# ACME Industrial Supply — discovery call notes (synthetic, for E2E testing)\n\nCall with Jordan Reyes (VP Operations, ACME Industrial Supply). 60 minutes. Brandon Cross for Hoyack.\n\n## Company\n- Mid-size industrial MRO distributor: fasteners, safety gear, hydraulic fittings, cutting tools.\n- About 140 employees, ~6,000 active SKUs, ~1,100 active B2B accounts (machine shops, plant maintenance teams, contractors).\n- Three warehouses: Tulsa (main), Wichita, Fort Smith.\n- ERP: on-prem Epicor Prophet 21 (P21), about 8 years old. P21 has a REST API that their IT contractor says is enabled but nobody has used it.\n\n## How orders come in today\n- Roughly 350 orders a day. About 60% arrive by email (PDF purchase orders, Excel attachments, or free-text \"send me 40 of the 3/8 hex bolts like last time\"), 30% by phone, 10% through a basic \"request a quote\" form on the website.\n- Six inside-sales reps retype every email and phone order into P21 by hand. Jordan estimates 4-6 minutes per order on average, longer for messy free-text emails.\n- Keying errors (wrong part number, wrong ship-to) cause about 2-3% of orders to need a correction or a reship. Jordan called the reship cost \"a few thousand a month we never budget for.\"\n- Shared inbox (orders@) in Microsoft 365. Emails sit unanswered for hours on busy mornings; urgent \"line down\" orders get buried.\n\n## Inventory\n- P21 is the system of record for on-hand quantities, but each warehouse manager also keeps an Excel sheet because they do not trust P21 counts. The three sheets disagree with P21 and with each other.\n- Transfers between warehouses are recorded in the spreadsheets first and in P21 \"when someone gets to it\", sometimes days later.\n- Reps phone the warehouses to confirm stock before promising a ship date.\n- Cycle counts happen quarterly; no barcode scanning at Fort Smith yet.\n\n## What they want\n1. A customer order portal: customers log in, see their contract pricing and order history, reorder in a few clicks, see real stock availability by warehouse and order status/tracking.\n2. ERP integration: portal orders flow straight into P21 as sales orders; stock and pricing come from P21, not the spreadsheets. Retire the warehouse spreadsheets once P21 counts are trusted.\n3. An AI agent that triages the orders@ inbox: reads each email and attachment, classifies it (new order, change, quote request, status question, other), extracts line items and matches them to P21 part numbers, flags urgent \"line down\" requests, and drafts the sales order for a rep to approve. Jordan was clear: a human approves every order before it hits P21, at least for the first year.\n\n## Constraints and signals\n- Budget: Jordan said leadership \"has something in the low six figures set aside for this year\" across everything, and would rather phase it than do a big-bang project. The CFO wants to see the inbox agent pay for itself first.\n- Timeline: they want the inbox agent helping reps before their busy season starts in March. The portal can follow.\n- IT: one part-time IT contractor; no in-house developers. Whatever we build, someone has to support it.\n- Security: customers' contract pricing must never leak between accounts. Microsoft 365 is their identity provider for staff.\n- They are not open to replacing P21.\n- Open questions: whether the P21 API covers everything we need (pricing, transfers); how clean the customer-specific part number cross-references are; who at ACME owns the portal content.\n\n## Next step\nJordan asked for a proposal he can take to the CFO and owner."
+ ],
+ "findings": [
+  {
+   "stable_key": "5dc1732e6f983428f3dd103f",
+   "severity": "critical",
+   "category": "Scope / contract integrity",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "b58064ccf45743f6f8e38dcc",
+   "severity": "critical",
+   "category": "dependencies",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "236c115c3d5d545ad1e74f70",
+   "severity": "high",
+   "category": "security",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "45bcea47a2788fe99b427afd",
+   "severity": "high",
+   "category": "Payment terms / commercial trap",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "63d63bf850a6e98f3e8b4854",
+   "severity": "high",
+   "category": "handoff",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "6e4522cf2adedf78a0e22d3d",
+   "severity": "high",
+   "category": "staffing",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "74e6edfa1e3817ab2ce0dfa4",
+   "severity": "high",
+   "category": "dependencies",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "b431264d5a17e8852b2b33fd",
+   "severity": "high",
+   "category": "Acceptance criteria",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "b4dd864f785ec4e92a531e7d",
+   "severity": "high",
+   "category": "Termination / continuity",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "0381443b530a00b135a79aa4",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "0dd1d051b46ac71dc0289eb1",
+   "severity": "medium",
+   "category": "milestones",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "11d1a80db88d9b44f4e76863",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "2e673716b9751c0b99d75ea1",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "2f5654e4ffb27ab1504b13ac",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "33c41676f211e6b059f52a6a",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "3519247f6001367ae60c8800",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "3f7575f1e1951259090a87c7",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "499bc0175c4e2b98148050b3",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "4c4e1dd01ffba45eb45c0ecb",
+   "severity": "medium",
+   "category": "acceptance criteria",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "5bcf60d403153891d9b5b87a",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "5e19277e4d396e920513bd07",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "6210291bcc8a470e917a6209",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "6d9a0943fc82573f8c966a3b",
+   "severity": "medium",
+   "category": "Security obligations",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "90e9c332dcb03327d5e3f976",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "922abad73a5f98079c3394d0",
+   "severity": "medium",
+   "category": "scope boundaries",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "99519d2dfa025d0bb8b35619",
+   "severity": "medium",
+   "category": "operating burden",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "a2f91a36b394370991bf9da8",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "a46ad67b2b5b5f87c4903f0c",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "ba32ed0e8d7815727c62f6e9",
+   "severity": "medium",
+   "category": "Limitation of actions",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "d9cd87a735057de29212a97a",
+   "severity": "medium",
+   "category": "Schedule and billing risk",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "dc66c7933019a9e521ee8ab9",
+   "severity": "medium",
+   "category": "Staffing",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "de76e942466f45bc53420413",
+   "severity": "medium",
+   "category": "Indemnity",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "e117a51f92598bc83dace8ab",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "edfcd2d9457b68b330b9c292",
+   "severity": "medium",
+   "category": "missing_evidence",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "efacf3dd864c8c047aed3f96",
+   "severity": "medium",
+   "category": "Handoff and support",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "f91de15b33faa00dbfdde0b6",
+   "severity": "medium",
+   "category": "Liability",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "fdc179d603187e5f26ab2703",
+   "severity": "medium",
+   "category": "Fees and payment",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "5823c657e32064bff1932d1e",
+   "severity": "low",
+   "category": "Third-party costs",
+   "owner_evidence_required": false
+  },
+  {
+   "stable_key": "b6746acc367f3e7a1e186642",
+   "severity": "low",
+   "category": "Deliverable quality",
+   "owner_evidence_required": false
+  }
+ ],
+ "round5_edits_dropped": [
+  {
+   "finding_keys": [
+    "11d1a80db88d9b44f4e76863",
+    "99519d2dfa025d0bb8b35619",
+    "90e9c332dcb03327d5e3f976"
+   ],
+   "reason": "Would change the context of a commercial term: The target is to give representatives prioritized, structured, review-ready work before ACME’s March busy season, subject to confirmation of the target date and timely access. (a new sentence may not sit directly before or after a price or other commercial sentence kept from the draft).",
+   "section": "overview_objectives"
+  },
+  {
+   "finding_keys": [
+    "0381443b530a00b135a79aa4",
+    "11d1a80db88d9b44f4e76863",
+    "2f5654e4ffb27ab1504b13ac",
+    "3519247f6001367ae60c8800",
+    "4c4e1dd01ffba45eb45c0ecb",
+    "5bcf60d403153891d9b5b87a",
+    "5e19277e4d396e920513bd07",
+    "6210291bcc8a470e917a6209",
+    "90e9c332dcb03327d5e3f976",
+    "922abad73a5f98079c3394d0",
+    "99519d2dfa025d0bb8b35619",
+    "a2f91a36b394370991bf9da8",
+    "b6746acc367f3e7a1e186642",
+    "edfcd2d9457b68b330b9c292",
+    "efacf3dd864c8c047aed3f96"
+   ],
+   "reason": "New figure not in the original draft: 21 (a number must already be in a non-commercial sentence of the draft with the same unit after it, or the same word before it when no unit follows; durations, ordinals and multiples are never accepted in new wording).",
+   "section": "scope_limitations"
+  }
+ ],
+ "writer_output": {
+  "decisions": [
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Attaching or designating Exhibit A and reconciling it with the MSA requires an authorized contract document and legal terms that are not in the record. The permitted proposal sections cannot create or attach that exhibit.",
+    "stable_key": "5dc1732e6f983428f3dd103f"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "A binding Statement of Work, its precedence, acceptance procedure, and incorporation into the MSA are legal terms requiring owner approval and an exhibit not supplied in the record.",
+    "stable_key": "b58064ccf45743f6f8e38dcc"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Hosting, data flow, subprocessors, and the final isolation design have not been selected or evidenced. Changes to security disclaimers and the MSA also require owner and legal approval. The revision qualifies live-data use as subject to validation and ACME approval.",
+    "stable_key": "236c115c3d5d545ad1e74f70"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Withholding rights, setoff, interest, collection remedies, and suspension rights are legal and commercial terms that only the owner and counsel can revise.",
+    "stable_key": "45bcea47a2788fe99b427afd"
+   },
+   {
+    "decision": "decline_outside_offer",
+    "offer_basis": "The offered pilot includes straightforward operating notes, observable failure states, and practical contractor support considerations. The scope expressly excludes a production SLA, continuous monitoring, managed support, and broader operational rollout.",
+    "rationale": "A formal handoff milestone, runbook acceptance, training allocation, contractor overlap, and interim operating coverage would add deliverables beyond the controlled pilot. The final text clarifies the narrower handoff boundary.",
+    "stable_key": "63d63bf850a6e98f3e8b4854"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Named delivery personnel, substitutes, subcontractors, confidentiality approvals, and client role assignments are staffing and contracting facts absent from the record.",
+    "stable_key": "6e4522cf2adedf78a0e22d3d"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Replacing the MSA delay and continued-payment provisions requires owner and legal approval. Dependency owners and access dates are also not established in the record.",
+    "stable_key": "74e6edfa1e3817ab2ce0dfa4"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Objective thresholds, the representative sample, baseline method, sign-off authority, and contractual consequences of failure require ACME decisions and authorized legal and commercial terms. The revision states that these acceptance details must be confirmed before testing.",
+    "stable_key": "b431264d5a17e8852b2b33fd"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Termination rights, notice, compensation upon termination, and return obligations are legal and commercial terms requiring owner and counsel approval.",
+    "stable_key": "b4dd864f785ec4e92a531e7d"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The required acceptance evidence is absent. ACME must confirm the sample, baseline, test method, thresholds, and authorized sign-off role.",
+    "stable_key": "0381443b530a00b135a79aa4"
+   },
+   {
+    "decision": "decline_outside_offer",
+    "offer_basis": "The offered Microsoft 365 and P21 connection milestone includes an early P21 validation gate, and the scope states that material API complications require a pause and approved re-scoping. Prices, milestone allocations, and payment terms cannot be changed in this revision.",
+    "rationale": "The proposal already treats P21 validation as an early hold before further integration work. Splitting the existing milestone and adding a disposition for unused work and the initial remittance would alter the protected pricing model and commercial terms.",
+    "stable_key": "0dd1d051b46ac71dc0289eb1"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The precise target date, named ACME roles, sample availability, and access dates are not in the record and must be supplied by ACME. The schedule wording is qualified accordingly.",
+    "stable_key": "11d1a80db88d9b44f4e76863"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The referenced Exhibit A is missing evidence and can only be supplied or authorized by the owner.",
+    "stable_key": "2e673716b9751c0b99d75ea1"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "ACME must designate its business owner, project manager, and pilot representatives.",
+    "stable_key": "2f5654e4ffb27ab1504b13ac"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "A labeled, incorporated Exhibit A with binding scope and acceptance terms is absent and requires owner and legal authorization.",
+    "stable_key": "33c41676f211e6b059f52a6a"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "No separate support agreement, named operating owner, runbook, or escalation path is established. Those facts and any additional support terms require owner decisions.",
+    "stable_key": "3519247f6001367ae60c8800"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The unused P21 interface must be validated with ACME's environment, documentation, access, and licensing information before its capabilities can be evidenced.",
+    "stable_key": "3f7575f1e1951259090a87c7"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Delivery staffing, subcontractor disclosure, and formal project-manager designations are absent and require owner confirmation.",
+    "stable_key": "499bc0175c4e2b98148050b3"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The categories of testing fit the pilot, but the sample, baseline, thresholds, adoption check, and authorized ACME acceptor are not established. The revision makes their confirmation a prerequisite to pilot testing.",
+    "stable_key": "4c4e1dd01ffba45eb45c0ecb"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Measurable tests, the sample, baseline, and sign-off owner are missing evidence that ACME must confirm.",
+    "stable_key": "5bcf60d403153891d9b5b87a"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "ACME has not supplied an access plan or dates for the shared mailbox and P21 environment. The revision identifies those items as scheduling assumptions.",
+    "stable_key": "5e19277e4d396e920513bd07"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The final hosting, data flow, subprocessors, and account-isolation design are not present in the record. The revision conditions live customer-data processing on documented validation and ACME approval.",
+    "stable_key": "6210291bcc8a470e917a6209"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Adding data-protection duties, incident notification, data return or deletion, entity corrections, and enforceable security acceptance language requires owner and counsel approval.",
+    "stable_key": "6d9a0943fc82573f8c966a3b"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The requested runbook, contractor training, and continuing support terms are not evidenced or authorized. The revision clarifies the handoff and ongoing-support boundary.",
+    "stable_key": "90e9c332dcb03327d5e3f976"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The proposal title and rendered section heading are outside the permitted editable sections. The revision nevertheless adds a definitive scope statement identifying the controlled inbox-order assistant pilot.",
+    "stable_key": "922abad73a5f98079c3394d0"
+   },
+   {
+    "decision": "apply",
+    "offer_basis": null,
+    "rationale": "The proposal now distinguishes implementation and testing of the approval control from ACME's continuing operational responsibility after handoff, while retaining affirmative representative approval before submission to P21.",
+    "stable_key": "99519d2dfa025d0bb8b35619"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Buyer-supplied evaluation factors and acceptance standards are absent and must be provided or approved by ACME.",
+    "stable_key": "a2f91a36b394370991bf9da8"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Named Hoyack delivery staff, substitutes, and subcontractors are staffing facts not supplied in the record.",
+    "stable_key": "a46ad67b2b5b5f87c4903f0c"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The limitations period and arbitration-selection mechanism are legal terms requiring owner and counsel approval.",
+    "stable_key": "ba32ed0e8d7815727c62f6e9"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Schedule extensions, continued invoicing, and responsibility for system changes are legal and commercial terms requiring owner approval. Client dependency dates are also missing.",
+    "stable_key": "d9cd87a735057de29212a97a"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Named personnel, subcontractor controls, substitutions, and project-manager authority are staffing and legal facts absent from the record.",
+    "stable_key": "dc66c7933019a9e521ee8ab9"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Revising indemnity scope and fault carve-outs requires owner and counsel approval.",
+    "stable_key": "de76e942466f45bc53420413"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "P21 licensing, customization requirements, and third-party license information have not been supplied and must be confirmed by ACME and its vendors.",
+    "stable_key": "e117a51f92598bc83dace8ab"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Contractual security duties and an authorized isolation acceptance test are missing and require owner, client, and legal approval.",
+    "stable_key": "edfcd2d9457b68b330b9c292"
+   },
+   {
+    "decision": "decline_outside_offer",
+    "offer_basis": "The pilot includes straightforward operating notes and observable status and error information. Existing limitations exclude a production SLA, continuous monitoring, managed support, and broad operational rollout.",
+    "rationale": "A formal runbook, credential-transfer package, monitoring definition, escalation service, and continuing support option add deliverables and operating obligations beyond this pilot. The revision states the narrower handoff included in the offer.",
+    "stable_key": "efacf3dd864c8c047aed3f96"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Defining and reconciling liability caps and available damages requires owner and counsel approval.",
+    "stable_key": "f91de15b33faa00dbfdde0b6"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "How the initial remittance is credited and reconciled with later invoicing is a commercial term requiring owner confirmation and cannot be changed in the permitted sections.",
+    "stable_key": "fdc179d603187e5f26ab2703"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "Third-party approval thresholds, caps, and responsibility for vendor charges are commercial and legal terms. Actual licensing requirements are also unknown.",
+    "stable_key": "5823c657e32064bff1932d1e"
+   },
+   {
+    "decision": "owner_needed",
+    "offer_basis": null,
+    "rationale": "The internal title is stored outside the permitted editable sections and requires an owner-side title update. The appended limitation definitively identifies the work as the controlled inbox-order assistant pilot.",
+    "stable_key": "b6746acc367f3e7a1e186642"
+   }
+  ],
+  "edits": [
+   {
+    "content": "ACME Industrial Supply has a clear first opportunity: reduce the manual effort and delay involved in processing orders from the shared Microsoft 365 inbox without weakening the controls that protect customers and the business. Approximately 60% of ACME’s 350 daily orders arrive by email, and six inside-sales representatives currently interpret those messages and re-enter the order information into Prophet 21 (P21). Busy mornings create backlogs, urgent line-down requests can be buried, and inconsistent source documents increase the chance of keying errors.\n\nHoyack proposes a controlled Phase 1 inbox-order assistant pilot. The target is to give representatives prioritized, structured, review-ready work before ACME’s March busy season, subject to confirmation of the target date and timely access. The assistant will classify inbound messages, identify likely urgent requests, extract order information from supported email, PDF, and Excel inputs, attempt to match line items to P21 part numbers, and prepare a sales-order draft for representative review. It will surface uncertainty rather than guessing. Every order will require affirmative human approval before it is submitted to P21. This engagement implements and tests that control; ACME will own its continued operation after handoff, and any later support requires separate authorization.\n\nThis phase connects only the systems required for that outcome: Microsoft 365 and P21. P21 remains ACME’s ERP and system of record. An early technical gate will confirm that the available P21 API can support the required authentication, lookup, account-scoping, and approval-safe order workflow. If the interface cannot support that workflow within the planned effort, Hoyack will pause and present the findings and options before pursuing a workaround.\n\nThe pilot will begin with representative samples and controlled users rather than attempting unattended processing across the full daily order volume. Its business purpose is to determine whether the assistant improves inbox visibility, reduces repetitive order preparation, makes exceptions easier to manage, and creates measurable time savings for representatives. Those results will give ACME’s CFO and leadership a practical basis for deciding whether to fund a later customer portal or broader operational automation.\n\nThe outcome is intentionally focused: a useful, supportable inbox assistant that fits ACME’s existing workflow, keeps people in control, protects customer-account information, and establishes a disciplined foundation for future automation without forcing an ERP replacement or a big-bang implementation.",
+    "finding_keys": [
+     "11d1a80db88d9b44f4e76863",
+     "99519d2dfa025d0bb8b35619",
+     "90e9c332dcb03327d5e3f976"
+    ],
+    "section": "overview_objectives"
+   },
+   {
+    "content": [
+     "Phase 1 does not include a customer order portal, portal discovery, customer login, customer-facing identity, customer-facing pricing, order history, one-click reorder, order status, shipment tracking, or portal security testing.",
+     "The pilot does not provide real-time inventory availability by warehouse, inventory or ship-date promises, warehouse count reconciliation, transfer-process redesign, spreadsheet retirement, spreadsheet migration, or barcode-scanning implementation.",
+     "Excel is supported only as an inbound order-attachment format. Warehouse spreadsheets will not be connected or treated as an inventory source.",
+     "Initial attachment handling is limited to supported, readable email text, PDF purchase orders, and Excel files. Illegible scans, handwriting, password-protected files, materially irregular documents, and unsupported formats will route to manual review.",
+     "Phone-order automation, website quote-form automation, QuickBooks integration, Teams integration, and SharePoint integration are outside this phase.",
+     "The work does not include full-scale customer-specific part-number cleansing, broad P21 master-data remediation, ERP replacement, a parallel order database, or P21 customization beyond the validated API.",
+     "The pilot is intended for representative samples and controlled users before any broader operational rollout. It does not include unattended handling of all daily order volume, a production SLA, 24/7 monitoring, or managed support.",
+     "Portal and inventory work require separate authorization after inbox-assistant results, P21 findings, data quality, security requirements, operational ownership, and budget are evaluated.",
+     "This engagement is limited to the controlled inbox-order assistant pilot described in this proposal.",
+     "The engagement implements and tests the human-approval control; ACME is responsible for its continued operation after handoff, and any later support requires separate authorization.",
+     "Pilot start and scheduling assume ACME confirms the target date, designates business and review owners, and provides approved mailbox and P21 access plus representative samples.",
+     "Acceptance methods, representative samples, baseline observations, and sign-off authority will be confirmed with ACME before pilot testing; no unconfirmed threshold is assumed.",
+     "Hosting, data flow, subprocessors, and account-isolation design remain subject to documented validation and ACME approval before live customer information is processed.",
+     "Handoff is limited to the operating notes and observable status and error information described in this proposal; ongoing monitoring, maintenance, and managed support are not included."
+    ],
+    "finding_keys": [
+     "0381443b530a00b135a79aa4",
+     "11d1a80db88d9b44f4e76863",
+     "2f5654e4ffb27ab1504b13ac",
+     "3519247f6001367ae60c8800",
+     "4c4e1dd01ffba45eb45c0ecb",
+     "5bcf60d403153891d9b5b87a",
+     "5e19277e4d396e920513bd07",
+     "6210291bcc8a470e917a6209",
+     "90e9c332dcb03327d5e3f976",
+     "922abad73a5f98079c3394d0",
+     "99519d2dfa025d0bb8b35619",
+     "a2f91a36b394370991bf9da8",
+     "b6746acc367f3e7a1e186642",
+     "edfcd2d9457b68b330b9c292",
+     "efacf3dd864c8c047aed3f96"
+    ],
+    "section": "scope_limitations"
+   }
+  ],
+  "summary": "The revision narrows and clarifies the client-facing pilot boundary, qualifies unresolved schedule, access, acceptance, hosting, and staffing assumptions, and corrects the implication that Hoyack will preserve the human-approval control after handoff. Existing scope limitations remain verbatim, with added assumptions covering pilot identity, client dependencies, acceptance design, live-data validation, and the limited handoff. Contract exhibits, MSA remedies, staffing identities, security clauses, liability terms, and other legal or commercial changes remain owner decisions because the necessary authority or evidence is not in the record. Requests for expanded handoff, managed operations, or changes to the established P21 milestone and commercial treatment were declined as outside the offered pilot."
+ }
+}
