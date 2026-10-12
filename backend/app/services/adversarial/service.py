@@ -312,7 +312,8 @@ def revision_detail(session, panel):
 
 
 def review_in_progress(session, proposal_id):
-    """True only while the latest draft's one-time review is queued or running."""
+    """True only while the latest draft's one-time review is queued or running. A panel the
+    owner cancelled never holds export, even while the worker is still winding it down."""
     latest = _latest_writer_run(session, proposal_id)
     if not latest:
         return False
@@ -321,6 +322,7 @@ def review_in_progress(session, proposal_id):
             ReviewPanel.proposal_id == proposal_id,
             ReviewPanel.base_run_id == latest.id,
             ReviewPanel.status.in_(ACTIVE),
+            ReviewPanel.cancel_requested == False,  # noqa: E712
         )
     ).first():
         return True

@@ -77,7 +77,14 @@ class PanelConfig(Contract):
     max_rounds: int = Field(default=1, ge=1, le=3)
     # Owner switch: false reviews only (revision_status "skipped").
     master_revision: bool = True
-    revision_timeout_seconds: int = Field(default=900, ge=30, le=1800)
+    revision_timeout_seconds: int = Field(
+        default=900,
+        ge=30,
+        le=1800,
+        description="Longest wait for the writer's master revision. The effective wait is the "
+        "smallest of this value, the panel's remaining max_duration_seconds and, when the writer "
+        "provider is hermes, HERMES_TIMEOUT_SECONDS (the Hermes call itself gives up then).",
+    )
     max_attempts_per_job: int = Field(default=2, ge=1, le=2)
     job_timeout_seconds: int = Field(default=600, ge=5, le=900)
     max_duration_seconds: int = Field(default=3600, ge=30, le=10800)

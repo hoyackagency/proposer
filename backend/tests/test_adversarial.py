@@ -582,6 +582,160 @@ def test_time_exhausted_with_no_reviews_says_so_and_allows_a_manual_restart(env)
         launch(env)
 
 
+class LastCallHook(FakeTransport):
+    """Runs hook() inside the 16th reviewer call (after the other 15 have started)."""
+
+    hook = None
+
+    def review(self, r, packet, *args):
+        out = super().review(r, packet, *args)
+        if len(self.calls) == 16 and LastCallHook.hook:
+            LastCallHook.hook()
+        return out
+
+
+def hung_writer():
+    release = threading.Event()
+
+    def reviser(prepared):
+        reviser.calls.append(prepared)
+        release.wait(30)
+        return MasterRevision(summary="Too late.")
+
+    reviser.calls = []
+    reviser.release = release
+    return reviser
+
+
+def _panel_status(env, panel):
+    with Session(env[0]) as s:
+        return s.get(ReviewPanel, panel).status
+
+
+def _wait_for(predicate, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_hung_writer_times_out_and_export_is_released(env, monkeypatch):
+    """C16 (R6): a writer that never answers cannot hold export beyond the revision timeout."""
+    from app.services.adversarial import worker
+
+    monkeypatch.setattr(worker, "REVISION_POLL_SECONDS", 0.1)
+    FakeTransport.behavior = "negative"
+    panel = launch(env)
+    # Leave about two seconds of panel time once the review round completes.
+    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", 3598)
+    reviser = hung_writer()
+    try:
+        thread = threading.Thread(
+            target=process_panel, args=(env[0], panel, LastCallHook, reviser), daemon=True
+        )
+        thread.start()
+        assert _wait_for(lambda: _panel_status(env, panel) == "revising")
+        with Session(env[0]) as s:
+            with pytest.raises(ValueError, match="in progress"):
+                delivery_guard(s, env[1])
+        thread.join(15)
+        assert not thread.is_alive()
+    finally:
+        LastCallHook.hook = None
+        reviser.release.set()
+    data = result(env, panel)
+    assert data["status"] == "completed" and data["revision_status"] == "failed"
+    assert "did not answer within" in data["error"]
+    assert len(reviser.calls) == 1 and len(writer_runs(env)) == 1
+    with Session(env[0]) as s:
+        assert delivery_guard(s, env[1]) is None
+
+
+def test_hermes_writer_revision_timeout_never_exceeds_the_transport_timeout(env, monkeypatch):
+    """G2: with a Hermes writer the worker waits no longer than HERMES_TIMEOUT_SECONDS."""
+    from app.services.adversarial import worker
+
+    monkeypatch.setattr(worker, "REVISION_POLL_SECONDS", 0.1)
+    monkeypatch.setattr(
+        pws,
+        "_resolve_llm_config",
+        lambda request: dict(
+            provider="hermes",
+            model_string="openai/hermes-agent",
+            model_used="hermes/ceo",
+            timeout=1.5,
+        ),
+    )
+    FakeTransport.behavior = "negative"
+    reviser = hung_writer()
+    panel = launch(env)
+    started = time.monotonic()
+    try:
+        process_panel(env[0], panel, FakeTransport, reviser)
+    finally:
+        reviser.release.set()
+    assert time.monotonic() - started < 10
+    data = result(env, panel)
+    assert reviser.calls[0].transport_timeout == 1.5
+    assert data["revision_status"] == "failed"
+    assert "did not answer within 1.5 seconds" in data["error"]
+    field = PanelConfig.model_fields["revision_timeout_seconds"]
+    assert "HERMES_TIMEOUT_SECONDS" in (field.description or "")
+
+
+def test_cancel_while_revising_releases_export_promptly(env, monkeypatch):
+    """C08: Cancel during the master revision stops waiting for the writer and frees export."""
+    from app.services.adversarial import worker
+
+    monkeypatch.setattr(worker, "REVISION_POLL_SECONDS", 0.1)
+    FakeTransport.behavior = "negative"
+    reviser = hung_writer()
+    panel = launch(env)
+    try:
+        thread = threading.Thread(
+            target=process_panel, args=(env[0], panel, FakeTransport, reviser), daemon=True
+        )
+        thread.start()
+        assert _wait_for(lambda: _panel_status(env, panel) == "revising")
+        with Session(env[0]) as s:
+            p = s.get(ReviewPanel, panel)
+            p.cancel_requested = True
+            s.add(p)
+            s.commit()
+            assert delivery_guard(s, env[1]) is None  # Export is released at once.
+        thread.join(5)
+        assert not thread.is_alive()  # The worker stopped waiting for the hung writer.
+    finally:
+        reviser.release.set()
+    data = result(env, panel)
+    assert data["status"] == "cancelled" and data["revision_status"] is None
+    assert len(writer_runs(env)) == 1
+    with Session(env[0]) as s:
+        correction = s.exec(select(ReviewCorrection)).one()
+        assert correction.status == "failed" and "Cancelled" in correction.error
+
+
+def test_time_limit_after_full_coverage_reports_why_no_revision_ran(env):
+    """C15: a panel out of time before the master revision says so instead of a silent skip."""
+    FakeTransport.behavior = "negative"
+    panel = launch(env)
+    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", 3601)
+    reviser = writer([("executive_summary", "Proposed approach.")])
+    try:
+        process_panel(env[0], panel, LastCallHook, reviser)
+    finally:
+        LastCallHook.hook = None
+    data = result(env, panel)
+    assert data["rounds"][0]["report"]["coverage_complete"] is True
+    assert data["status"] == "completed" and not reviser.calls
+    assert data["revision_status"] is None
+    assert data["error"] == (
+        "Review time limit reached before the master revision; the reviewed draft stays final."
+    )
+
+
 def test_concurrent_user_edit_never_overwritten(env):
     class Editing(FakeTransport):
         def review(self, r, packet, *args):

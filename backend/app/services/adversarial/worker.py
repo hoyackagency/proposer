@@ -317,6 +317,14 @@ CHANGED_DURING_REVIEW = (
 )
 CHANGED_DURING_REVISION = "Proposal or evidence changed during the master revision; the current draft was not replaced."
 NO_VALID_REVIEWS = "No valid reviews completed; the draft was not revised and stays final."
+TIME_LIMIT_BEFORE_REVISION = (
+    "Review time limit reached before the master revision; the reviewed draft stays final."
+)
+CANCELLED_DURING_REVISION = (
+    "Cancelled by the owner before the writer answered; the reviewed draft stays final."
+)
+# How often the worker re-checks Cancel and its lease while waiting for the writer.
+REVISION_POLL_SECONDS = 2.0
 TIME_EXHAUSTED = "Review time or token budget was exhausted; results reflect the reviews that completed."
 TIME_EXHAUSTED_NO_REVIEWS = (
     "Review time or token budget was exhausted before any review completed; the draft was not "
@@ -464,6 +472,43 @@ def _set_revision_status(engine, panel_id, status):
         s.commit()
 
 
+def revision_timeout(cfg, panel, prepared):
+    """How long the worker waits for the writer: the configured revision timeout, never past
+    the panel's remaining time, and never past the writer transport's own timeout (a Hermes
+    writer call gives up after HERMES_TIMEOUT_SECONDS)."""
+    limits = [
+        float(cfg.revision_timeout_seconds),
+        max(1.0, cfg.max_duration_seconds - elapsed(panel)),
+    ]
+    if prepared.transport_timeout:
+        limits.append(float(prepared.transport_timeout))
+    return min(limits)
+
+
+def _cancel_requested(engine, panel_id):
+    with Session(engine) as s:
+        panel = s.get(ReviewPanel, panel_id)
+        return bool(panel is None or panel.cancel_requested)
+
+
+def _await_writer(engine, panel_id, outcome, timeout, lease_lost):
+    """Wait for the writer in short slices so Cancel and a lost lease take effect promptly.
+
+    Returns the writer's (ok, value), or "timeout", "cancelled" or "lease_lost"."""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return "timeout"
+        try:
+            return outcome.get(timeout=min(REVISION_POLL_SECONDS, remaining))
+        except queue.Empty:
+            if lease_lost.is_set():
+                return "lease_lost"
+            if _cancel_requested(engine, panel_id):
+                return "cancelled"
+
+
 def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost):
     """The single writer master revision. Returns the panel error to record, or None.
 
@@ -472,8 +517,8 @@ def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost
     with Session(engine, expire_on_commit=False) as s:
         panel = s.get(ReviewPanel, panel_id)
         round = s.get(ReviewRound, round_id)
-        if stopped(panel, cfg) or not report.get("valid_reviews"):
-            return None  # finish() records cancellation, time exhaustion or no valid reviews.
+        if panel.cancel_requested or not report.get("valid_reviews"):
+            return None  # finish() records the cancellation or the missing reviews.
         if not unchanged(s, panel):
             return CHANGED_DURING_REVIEW
         if not review_options(panel)["master_revision"]:
@@ -486,6 +531,8 @@ def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost
             s.add(panel)
             s.commit()
             return None
+        if stopped(panel, cfg):
+            return TIME_LIMIT_BEFORE_REVISION
         existing = round_correction(s, round_id)
         if existing:
             if existing.status == "completed" and revision_module.load_record(existing):
@@ -528,27 +575,38 @@ def master_revision(engine, panel_id, round_id, report, cfg, reviser, lease_lost
         except Exception as exc:
             outcome.put((False, type(exc).__name__))
 
+    timeout = revision_timeout(cfg, panel, prepared)
     threading.Thread(target=revise, daemon=True, name="review-master-revision").start()
-    timeout = min(
-        cfg.revision_timeout_seconds,
-        max(1, cfg.max_duration_seconds - elapsed(panel)),
-    )
     failure = None
     result = None
+    waited = _await_writer(engine, panel_id, outcome, timeout, lease_lost)
+    if waited == "lease_lost" or lease_lost.is_set():
+        return None
+    if waited == "cancelled":
+        # The owner cancelled: stop waiting, keep the audit row, save nothing.
+        with Session(engine, expire_on_commit=False) as s:
+            audit = s.get(ReviewCorrection, audit_id)
+            audit.completed_at = now()
+            audit.status = "failed"
+            audit.error = CANCELLED_DURING_REVISION
+            s.add(audit)
+            s.commit()
+        return None
     try:
-        ok, value = outcome.get(timeout=timeout)
+        if waited == "timeout":
+            raise queue.Empty
+        ok, value = waited
         if not ok:
             failure = f"the writer call failed ({value})"
         else:
             result = revision_module.finalize(prepared, value)
     except queue.Empty:
-        failure = f"the writer did not answer within {timeout:g} seconds"
+        seconds = f"{timeout:.1f}".removesuffix(".0")
+        failure = f"the writer did not answer within {seconds} seconds"
     except revision_module.ProtectedChange:
         failure = "the revision attempted a protected change"
     except Exception as exc:
         failure = f"the writer output was invalid ({type(exc).__name__})"
-    if lease_lost.is_set():
-        return None
     with Session(engine, expire_on_commit=False) as s:
         audit = s.get(ReviewCorrection, audit_id)
         panel = s.get(ReviewPanel, panel_id)

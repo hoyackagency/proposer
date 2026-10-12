@@ -121,6 +121,8 @@ class RevisionInput:
     allowed: list[str] = field(default_factory=list)
     evidence_texts: list[str] = field(default_factory=list)
     upwork_safe: bool = False
+    # The writer transport's own per-call timeout (Hermes), so the worker never waits longer.
+    transport_timeout: float | None = None
 
     @property
     def prompt_bytes(self) -> int:
@@ -272,7 +274,13 @@ def prepare(session, panel, round, report) -> RevisionInput:
         .order_by(PricingModel.created_at.desc())
     ).first()
     context = writer_context(session, proposal, client, qa, pricing, request, raw, origin)
-    model_used = pws._llm_model_used(pws._resolve_llm_config(request))
+    llm_config = pws._resolve_llm_config(request)
+    model_used = pws._llm_model_used(llm_config)
+    transport_timeout = (
+        float(llm_config["timeout"])
+        if llm_config.get("provider") == "hermes" and llm_config.get("timeout")
+        else None
+    )
     allowed = allowed_sections(raw)
     prompt, sent, not_sent = compose_prompt(
         context, raw, compact_findings(report.get("findings", [])), allowed
@@ -292,6 +300,7 @@ def prepare(session, panel, round, report) -> RevisionInput:
         allowed=sorted(allowed),
         evidence_texts=[str(d.get("text", "")) for d in packet.get("documents", [])],
         upwork_safe=bool(proposal and proposal.upwork_safe),
+        transport_timeout=transport_timeout,
     )
 
 
