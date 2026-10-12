@@ -1,0 +1,7 @@
+# AI adjustment, policy AI-ADJ v1 (planning-suite spec 6.5).
+defaults:
+  disclosure: client
+  client_facing_allowed: false
+constants:
+  - {id: ai.r.anchor, formula: "1 - 1 / 1.2608", class: DERIVED, verification: verified_primary, open_item: O6, source_id: cui-2026, locator: "Table 2: +26.08% completed PRs per week"}
+  - {id: ai.vintage_cutoff_year, value: "2023", class: POLICY, verification: unverified, unit: year, locator: "K-AI-VINTAGE: r only when the PDR data end before this year"}

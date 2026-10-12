@@ -1,0 +1,22 @@
+# Functional size (planning-suite spec 6.3). Values are quoted strings; floats are rejected.
+defaults:
+  disclosure: client
+  client_facing_allowed: false
+constants:
+  - {id: sfp.weight.ep, value: "4.6", unit: sfp, class: STANDARD, verification: verified_secondary, secondary_source: "Abualkishik et al. 2017, IST 86", open_item: O1, source_id: ifpug-sfp-pm-2.1, locator: "SFP Practices Manual 2.1"}
+  - {id: sfp.weight.lf, value: "7.0", unit: sfp, class: STANDARD, verification: verified_secondary, secondary_source: "Abualkishik et al. 2017, IST 86", open_item: O1, source_id: ifpug-sfp-pm-2.1, locator: "SFP Practices Manual 2.1"}
+  - {id: sfp.ufp_factor, value: "1", class: POLICY, verification: unverified, source_id: lavazza-2022, locator: "Tables I-II (evidence)"}
+  - {id: sfp.ufp_factor.sensitivity, value: "1.0835", class: RESEARCH, verification: verified_primary, client_facing_allowed: true, source_id: abualkishik-2017, locator: "Table 13"}
+  - {id: hlfpa.weight.ilf, value: "7", class: STANDARD, verification: verified_secondary, secondary_source: "IFPUG uTip #03", open_item: O3, source_id: iso-24570-2018, locator: "3.2.2"}
+  - {id: hlfpa.weight.eif, value: "5", class: STANDARD, verification: verified_secondary, secondary_source: "IFPUG uTip #03", open_item: O3, source_id: iso-24570-2018, locator: "3.2.2"}
+  - {id: hlfpa.weight.ei, value: "4", class: STANDARD, verification: verified_secondary, secondary_source: "IFPUG uTip #03", open_item: O3, source_id: iso-24570-2018, locator: "3.2.2"}
+  - {id: hlfpa.weight.eo, value: "5", class: STANDARD, verification: verified_secondary, secondary_source: "IFPUG uTip #03", open_item: O3, source_id: iso-24570-2018, locator: "3.2.2"}
+  - {id: hlfpa.weight.eq, value: "4", class: STANDARD, verification: verified_secondary, secondary_source: "IFPUG uTip #03", open_item: O3, source_id: iso-24570-2018, locator: "3.2.2"}
+  - {id: hlfpa.correction, value: "1.08", class: RESEARCH, verification: verified_primary, client_facing_allowed: true, source_id: lavazza-softeng-2023, locator: "pp.14-19, III.B"}
+  - {id: hlfpa.band.low, value: "0.826", class: RESEARCH, verification: verified_primary, client_facing_allowed: true, source_id: lavazza-softeng-2023, locator: "Table II"}
+  - {id: hlfpa.band.high, value: "1.220", class: RESEARCH, verification: verified_primary, client_facing_allowed: true, source_id: lavazza-softeng-2023, locator: "Table II"}
+  - {id: hlfpa.flag_min_sfp, value: "100", class: POLICY, verification: unverified, locator: "band derived on 103-4,202 UFP projects"}
+  - {id: repeat.are_max, value: "0.1078", class: RESEARCH, verification: verified_primary, open_item: O4, source_id: kemerer-1993, locator: "CACM 36(2)"}
+  - {id: repeat.runs, value: "3", class: POLICY, verification: unverified}
+  - {id: repeat.majority, value: "2", class: POLICY, verification: unverified}
+  - {id: repeat.name_similarity, value: "0.9", class: POLICY, verification: unverified}

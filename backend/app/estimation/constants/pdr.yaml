@@ -1,0 +1,46 @@
+# Project Delivery Rate tables (planning-suite spec 6.4.1-6.4.2), hours per function point.
+defaults:
+  class: RESEARCH
+  disclosure: client
+  client_facing_allowed: false
+  unit: hours_per_function_point
+constants:
+  - {id: pdr.t7.team_1_4.p25, value: "4.9", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 157, vintage_end: 2009}
+  - {id: pdr.t7.team_1_4.p50, value: "7.4", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 157, vintage_end: 2009}
+  - {id: pdr.t7.team_1_4.p75, value: "12.4", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 157, vintage_end: 2009}
+  - {id: pdr.t7.team_5_8.p25, value: "5.9", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 212, vintage_end: 2009}
+  - {id: pdr.t7.team_5_8.p50, value: "10.3", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 212, vintage_end: 2009}
+  - {id: pdr.t7.team_5_8.p75, value: "16.9", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 212, vintage_end: 2009}
+  - {id: pdr.t7.team_9_plus.p25, value: "8.8", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 215, vintage_end: 2009}
+  - {id: pdr.t7.team_9_plus.p50, value: "16.5", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 215, vintage_end: 2009}
+  - {id: pdr.t7.team_9_plus.p75, value: "26.9", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7, PDF p.12", n: 215, vintage_end: 2009}
+  - {id: pdr.t7.valid_min, value: "25", unit: sfp, verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7 selection, 25-4,200 UFP"}
+  - {id: pdr.t7.valid_max, value: "4200", unit: sfp, verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: "Table 7 selection, 25-4,200 UFP"}
+  - {id: pdr.enh2022.p25, value: "6.0", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: "Figure 3", n: 341, vintage_end: 2020}
+  - {id: pdr.enh2022.p50, value: "8.1", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: "Figure 3", n: 341, vintage_end: 2020}
+  - {id: pdr.enh2022.p75, value: "11.2", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: "Figure 3", n: 341, vintage_end: 2020}
+  - {id: pdr.enh2022.valid_min, value: "10", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: "Figure 3 filters"}
+  - {id: pdr.enh2022.valid_max, value: "100", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: "Figure 3 filters (exclusive)"}
+  - {id: pdr.enh2021.p25, value: "6.8", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-presentation-2021-06-01, locator: "p.11", n: 166, vintage_end: 2020}
+  - {id: pdr.enh2021.p50, value: "7.8", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-presentation-2021-06-01, locator: "p.11", n: 166, vintage_end: 2020}
+  - {id: pdr.enh2021.p75, value: "9.4", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-presentation-2021-06-01, locator: "p.11", n: 166, vintage_end: 2020}
+  - {id: pdr.t10.pc.team_1_4.p50, value: "6.4", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-sar-2010-team-size, locator: "Table 10", n: 19, vintage_end: 2009}
+  - {id: pdr.t11.multi.team_1_4.p50, value: "7.5", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-sar-2010-team-size, locator: "Table 11", n: 18, vintage_end: 2009}
+  - {id: pdr.java2021.s.p50, value: "11.8", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-05, locator: "Figure 2 (chart-read)"}
+  - {id: pdr.java2021.m1.p50, value: "11.1", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-05, locator: "Figure 2 (chart-read)"}
+  - {id: pdr.java2021.m2.p50, value: "8.05", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-05, locator: "Figure 2 (chart-read)"}
+  - {id: pdr.java2021.l.p50, value: "5.0", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-05, locator: "Figure 2 (chart-read)"}
+  - {id: pdr.dotnet2021.s.p50, value: "13.5", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-10, locator: "Figure 2 (chart-read)"}
+  - {id: pdr.dotnet2021.m1.p50, value: "9.0", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-10, locator: "Figure 2 (chart-read)"}
+  - {id: pdr.dotnet2021.m2.p50, value: "6.6", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-10, locator: "Figure 2 (chart-read)"}
+  - {id: pdr.dotnet2021.l.p50, value: "4.7", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-10, locator: "Figure 2 (chart-read)"}
+  - {id: band.s.low, value: "30", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: "p.2"}
+  - {id: band.s.high, value: "100", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: "p.2"}
+  - {id: band.m1.low, value: "100", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: "p.2"}
+  - {id: band.m1.high, value: "300", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: "p.2"}
+  - {id: band.m2.low, value: "300", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: "p.2"}
+  - {id: band.m2.high, value: "1000", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: "p.2"}
+  - {id: band.l.low, value: "1000", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: "p.2"}
+  - {id: band.l.high, value: "3000", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: "p.2"}
+  - {id: pdr.n_min, value: "10", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-sar-2010-team-size, locator: "p.7", unit: projects}
+  - {id: pdr.team_class_max, value: "4", class: POLICY, verification: owner_approved, approved_by: Brandon Cross, approved_on: "2026-10-11", plan_version: planning-suite-v2.2, client_facing_allowed: true, unit: resources, locator: "D22: row held at 1-4"}

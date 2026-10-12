@@ -1,0 +1,8 @@
+# Hoyack delivery policies used by the estimate (planning-suite spec 6.9, 9.1).
+defaults:
+  class: POLICY
+  disclosure: client
+constants:
+  - {id: milestone.cut_hours, value: "600", verification: unverified, client_facing_allowed: false, unit: p50_hours, locator: "K-MILESTONE, docs/planning-audit-pricing.md 2.1"}
+  - {id: rounding.hours_quantum, value: "0.1", verification: unverified, client_facing_allowed: false, unit: hours, locator: "6.9"}
+  - {id: price.percentile, value: "70", verification: owner_approved, approved_by: Brandon Cross, approved_on: "2026-10-11", plan_version: planning-suite-v2.2, client_facing_allowed: true, locator: "K-PRICE-P, D3"}
