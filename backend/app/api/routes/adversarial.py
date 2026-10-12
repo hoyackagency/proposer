@@ -130,6 +130,7 @@ def cancel_review(proposal_id: UUID, panel_id: UUID, session: SessionDep):
     panel.cancel_requested = True
     session.add(panel)
     session.commit()
+    session.refresh(panel)  # The commit expired the instance; detail() needs its columns.
     return service.detail(session, panel)
 
 

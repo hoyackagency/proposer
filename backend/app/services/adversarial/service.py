@@ -202,6 +202,10 @@ def get_panel(session, proposal_id, panel_id):
 
 
 def detail(session, panel):
+    from sqlalchemy import inspect as sa_inspect
+
+    if sa_inspect(panel).expired_attributes:
+        session.refresh(panel)  # model_dump() does not load expired columns.
     data = panel.model_dump(mode="json")
     data["config"] = json.loads(data.pop("config_json"))
     data.pop("request_json")

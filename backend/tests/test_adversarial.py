@@ -1750,6 +1750,39 @@ def test_http_start_export_gate_report_and_deletion(env):
         app.dependency_overrides.clear()
 
 
+def test_http_cancel_returns_the_cancelled_panel_and_releases_export(env):
+    """C19: the cancel route answered 500 after committing the cancel."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+    from app.core.db import get_session
+
+    engine, pid = env
+
+    def sessions():
+        with Session(engine) as s:
+            yield s
+
+    app.dependency_overrides[get_session] = sessions
+    try:
+        client = TestClient(app)
+        base = f"/api/v1/proposals/{pid}"
+        panel = client.post(f"{base}/adversarial-reviews", json={}).json()["id"]
+        assert client.post(f"{base}/documents/markdown").status_code == 409
+        cancel = client.post(f"{base}/adversarial-reviews/{panel}/cancel")
+        assert cancel.status_code == 200, cancel.text
+        body = cancel.json()
+        assert body["cancel_requested"] is True and body["id"] == panel
+        assert "config" in body and body["revision"]["status"] is None
+        # A cancelled review never holds export, even before the worker settles it.
+        assert client.post(f"{base}/documents/markdown").status_code == 200
+        process_panel(engine, __import__("uuid").UUID(panel), FakeTransport)
+        assert client.get(f"{base}/adversarial-reviews/{panel}").json()["status"] == "cancelled"
+        again = client.post(f"{base}/adversarial-reviews/{panel}/cancel")
+        assert again.status_code == 409
+    finally:
+        app.dependency_overrides.clear()
+
+
 def test_registry_change_stops_a_queued_panel_and_never_blocks_export(env):
     panel = launch(env)
     with Session(env[0]) as s:
