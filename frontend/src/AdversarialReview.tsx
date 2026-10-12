@@ -110,9 +110,23 @@ function Concern({ finding, decision, onAnswer, onSaved }: { finding: ReviewFind
   </Box>;
 }
 
+// The writer was called (or may have been) only for these outcomes; not_needed and skipped never call it.
+const WRITER_CALLED = ["applied", "no_applicable_changes", "failed"];
+
+/** True when the correction error repeats the panel error (worker.py records the same failure on
+ * both: "Master revision failed: X." on the correction, "Master revision failed: X; ..." on the panel). */
+function sameFailure(revisionError: string, panelError: string | null | undefined) {
+  if (!panelError) return false;
+  const core = revisionError.trim().replace(/\.+$/, "").toLowerCase();
+  return !!core && panelError.toLowerCase().includes(core);
+}
+
 function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?: AutomaticReview }) {
-  const revision = panel.revision ?? null;
-  const status = automatic?.revision_status ?? panel.revision_status ?? revision?.status ?? null;
+  const block = panel.revision ?? null;
+  const status = automatic?.revision_status ?? panel.revision_status ?? block?.status ?? null;
+  // The backend always sends a revision block; its status is null when no master revision was
+  // attempted (no valid reviews, cancelled, time limit, draft changed during review).
+  const revision = block && (block.status != null || block.decisions?.length || block.tokens_used != null) ? block : null;
   if (panel.status === "revising" || panel.status === "redrafting") {
     return <Box borderWidth="1px" borderRadius="md" p={3}><Heading as="h3" size="sm">Master revision</Heading><Text mt={2}>In progress.</Text></Box>;
   }
@@ -153,10 +167,19 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
         </Box>)}</Stack>
         {moreOwnerNeeded > 0 && <Text fontSize="sm" mt={2}>{moreOwnerNeeded} more in the full report.</Text>}
       </Box>}
-      {revision && <Text fontSize="sm" color="gray.600">Revision tokens: {revision.tokens_used ?? "unknown"}{revision.tokens_used != null && revision.tokens_estimated ? " (estimated)" : ""}{revision.model_used ? ` · writer model ${revision.model_used}` : ""}</Text>}
-      {revision?.error && revision.error !== panel.error && <Text color="orange.800">{revision.error}</Text>}
+      {revision && (revision.tokens_used != null || WRITER_CALLED.includes(status ?? "")) && <Text fontSize="sm" color="gray.600">Revision tokens: {revision.tokens_used ?? "unknown"}{revision.tokens_used != null && revision.tokens_estimated ? " (estimated)" : ""}{revision.model_used ? ` · writer model ${revision.model_used}` : ""}</Text>}
+      {revision?.error && !sameFailure(revision.error, panel.error) && <Text color="orange.800">{revision.error}</Text>}
     </Stack>
   </Box>;
+}
+
+/** The shown panel's error, the earlier-draft note and the master-revision summary. */
+export function ReviewOutcome({ panel, automatic, coversEarlierDraft }: { panel: ReviewPanel; automatic?: AutomaticReview; coversEarlierDraft: boolean }) {
+  return <>
+    {panel.error && <Text color="orange.800">{panel.error}</Text>}
+    {coversEarlierDraft && <Text fontSize="sm">This review covers an earlier draft. Edits after finalization do not start another review.</Text>}
+    <RevisionSummary panel={panel} automatic={automatic} />
+  </>;
 }
 
 export function AdversarialReview({ proposalId, currentRunId, onSelected }: { proposalId: string; currentRunId?: string; onSelected: (run: AgentRun) => void }) {
@@ -248,9 +271,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
           <Button as="a" size="sm" href={api.reviewReportUrl(proposalId, shown.id)}>Download full report</Button>
         </HStack>
         <Text fontSize="sm" color="gray.600">The verdict and score are informational. They never hold the draft or block export.</Text>
-        {shown.error && <Text color="orange.800">{shown.error}</Text>}
-        {coversEarlierDraft && <Text fontSize="sm">This review covers an earlier draft. Edits after finalization do not start another review.</Text>}
-        <RevisionSummary panel={shown} automatic={autoForShown} />
+        <ReviewOutcome panel={shown} automatic={autoForShown} coversEarlierDraft={coversEarlierDraft} />
         <Text fontSize="sm">Measured tokens: {shown.tokens_used ?? "unknown / incomplete"}. Cost: unknown. Budget accounting includes conservative reservations for unmeasured calls.</Text>
         {shown.rounds.map(r => {
           const decisions = new Map((shown.revision?.decisions ?? []).map(d => [d.stable_key, d] as const));
