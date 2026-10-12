@@ -2,6 +2,8 @@
 
 Consolidated on 2026-10-12. Proposer is the priority application; Updraft is the next priority. Phone integrations use the same gateway.
 
+Proposer's adversarial review uses this gateway for its 16 reviewer profiles. Since the owner decision of 2026-10-12, every fresh draft gets one review followed by one writer master revision, and that revision is the finalized draft ([spec](hermes-adversarial-review-swarm-spec.md), [implementation](hermes-adversarial-review-implementation.md)). Deployment steps are [below](#deploying-the-review-feature).
+
 ## Runtime topology
 
 One WSL user service, `hermes-gateway.service`, owns `127.0.0.1:8642`. The default profile and all 22 named profiles (23 total after the CTO/Grok expansion) are served by that process. Docker Desktop clients reach it through `http://host.docker.internal:8642`.
@@ -26,23 +28,25 @@ The two historical Docker Hermes containers remain stopped. Proposer and Updraft
 
 - Removed named profiles' standalone gateway flags. Preserved every configured model, provider, persona, tool policy, and memory setting.
 - Enabled the root HTTP listener with a distinct local API credential. Named-profile authentication remains profile-scoped.
-- Configured the nine reviewer API credentials to match Proposer's existing mounted credential, also used for CEO. No provider OAuth credentials were copied into Proposer.
+- Configured the reviewer API credentials to match Proposer's existing mounted credential, also used for CEO. At consolidation there were nine reviewer profiles; the seven CTO/Grok profiles added later use the same credential. No provider OAuth credentials were copied into Proposer.
 - Removed obsolete per-profile listener ports. Updated only the phone bridge's gateway URLs and service dependencies.
 - Preserved the Firecrawl credential that the old John Yoder service injected at launch by placing it in that profile's private environment file.
 - Atlas worker retains its eight-turn ceiling and `web`/`no_mcp` policy. Its old process-wide safe-mode launcher is retired; live policy verification confirmed only read-only web tools. Its local hooks and plugins directories were empty at migration.
 - Updraft's database, token mounts, cron definitions, skills, and Proposer connection were not changed.
 
-## Verification
+## Verification at consolidation (history, before the CTO/Grok expansion)
+
+These checks describe the gateway on the morning of 2026-10-12, when nine reviewer profiles existed. The expansion checks below supersede the reviewer counts.
 
 - Exactly one Hermes HTTP listener and one active gateway service.
-- Shared gateway status reports all 16 profiles.
-- CEO and all nine reviewer `/v1/models` and `/v1/toolsets` routes return HTTP 200. All reviewer toolsets remain disabled.
+- Shared gateway status reported all 16 profiles then installed (nine reviewers among them).
+- CEO and all nine reviewer `/v1/models` and `/v1/toolsets` routes returned HTTP 200. All reviewer toolsets remained disabled.
 - The deployed Proposer container reached the shared gateway and completed a real CEO inference using its existing `hermes-agent` alias.
 - Nine synthetic reviewer inference calls completed successfully. Authenticated session records reported the expected models: `gpt-5.6-sol`, `gpt-6-astra`, and `deepseek-v4.1-flash`, each across CEO/CFO/COO.
 - Updraft `/healthz` and `/readyz` passed, with current schema and token file present. Updraft's container reached Proposer's `/health` successfully.
 - All four configured phone extensions reached their routed APIs. Atlas's native worker policy verification passed. No test phone call or real bid submission was made.
 
-These are gateway/inference checks, not acceptance of a full live adversarial proposal panel. The review feature remains on its separate feature branch. The installed Hermes OpenAI-compatible response omits `runtime`, and its session endpoint exposes the recorded model as `session.model`; the current review transport expects `runtime.model`. Adapt and test that identity contract (or use the native turn API's runtime metadata) before enabling the full live review workflow. Do not treat the response's gateway alias as model identity.
+These were gateway/inference checks, not acceptance of a live adversarial panel. At the time, the installed Hermes OpenAI-compatible response omitted `runtime`, its session endpoint exposed the recorded model as `session.model`, and the review transport expected `runtime.model`. That incompatibility has since been resolved on the feature branch (see the expansion section). The response's gateway alias is never treated as model identity.
 
 Pre-existing Slack `invalid_auth` errors were observed before consolidation. Healthy Updraft HTTP/database checks do not establish Slack delivery or a successful bidding cycle; those credentials need separate attention.
 
@@ -56,13 +60,52 @@ Private configuration backups and archived standalone units are in:
 
 For ordinary operation use `systemctl --user restart hermes-gateway.service`. Do not restart the archived standalone services or use their old `--force` commands. Any recovery that restores those services must first stop the shared listener to prevent port and profile ownership conflicts.
 
-
 ## CTO/Grok expansion — 2026-10-12
 
 Added CTO across Sol/Astra/DeepSeek and Grok across CEO/CFO/COO/CTO, for 16 reviewer profiles on the same gateway. The owner completed Hermes xAI OAuth; no separate gateway or API port was added. All 16 profile routes and inference checks matched their fixed model IDs.
 
 The shared OAuth grant makes Hermes auto-enable X Search, including profiles with empty tool lists. Explicit `agent.disabled_toolsets: [x_search]` now preserves isolation on all 16 reviewers, CEO and Atlas worker. Pre-change configs are backed up privately under `~/.local/state/hermes-cto/20261012T115122Z`. The verifier also requires suppression on every reviewer. No OAuth values belong in Proposer or committed artifacts.
 
-The application adapter now supports the authenticated server session identity described in the updated implementation document; the earlier runtime metadata incompatibility is addressed on the feature branch. Nonsecret manifest: `~/.hermes/secrets/proposer-review-profiles.json`; regenerate within 24 hours of preflight. Existing production app containers were not rebuilt by this expansion.
+The application adapter supports the authenticated server session identity described in the implementation document, which resolves the earlier runtime-metadata incompatibility. Nonsecret manifest: `~/.hermes/secrets/proposer-review-profiles.json`; regenerate it within 24 hours of every review. Existing production app containers were not rebuilt by this expansion.
 
-The expanded live Acme worker acceptance completed 16/16 reviewers (17 attempts) with eight overlapping calls. The intentionally weak proposal remained BLOCKED and its selected draft was saved as needing review. See the implementation document for the distinction between this live one-round check and controlled multi-round/browser acceptance.
+The expanded live Acme worker check completed 16/16 reviewers (17 attempts) with eight overlapping calls. It ran one review round without correction, before the one-pass change: the intentionally weak proposal scored 35/100 and, under the code of that time, was saved as needing review. Under the one-pass flow those findings go to the writer for one master revision and the result is finalized; a live master revision has not yet run. See the implementation document.
+
+## Deploying the review feature
+
+The running Proposer image (built 2026-10-11 from `3737bdb`, the Gov feature) has no review code. These steps deploy the one-pass review. They change the running application and write to production Postgres, so run them only when the owner has approved the deployment.
+
+1. **Use the main checkout.** Deploy from `/home/hoyack/work/proposer` (compose project `proposer`, which holds `.env`, `assets/` and the Postgres volume), with the branch that carries Gov, the adversarial review and the one-pass change checked out. Never run `docker compose` from the review worktree: it would create a separate project with an empty database and turn the missing `./.env` into a directory. Tag the current images for rollback first.
+
+2. **Refresh the manifest.** Run the verifier with Hermes' Python, using the smallest context window independently verified for all four reviewer models:
+
+   ```bash
+   ~/.hermes/hermes-agent/venv/bin/python backend/scripts/verify_adversarial_profiles.py \
+     --context-tokens "$VERIFIED_SMALLEST_REVIEWER_CONTEXT" \
+     --output ~/.hermes/secrets/proposer-review-profiles.json
+   ```
+
+   The file must exist before the containers start; if it is missing, Docker creates a directory at that path and every preflight fails. Preflight and every reviewer call reject a manifest more than 24 hours old, so refresh it at least daily and after any reviewer profile change. The verifier rewrites the file in place, so the running container sees each refresh without a restart. A systemd user timer for this refresh is planned but not installed; until then it is a manual step.
+
+3. **Rebuild with no review in flight.** On the first deployment there are no review tables, so nothing is in flight. Later, confirm that no panel is `queued`, `running` or `revising`: restarting the backend mid-panel quarantines the profiles in use (recovery: `scripts/recover_adversarial_profile.py`). Then run `docker compose up -d --build backend frontend` in the main checkout. Startup creates the review tables.
+
+4. **Check the mount and the API.** `docker compose exec backend ls -l /run/hermes-review-profiles.json` must show a regular file. `GET http://localhost:8000/api/v1/adversarial/config` must return 200 with `enabled: false`.
+
+5. **Store the configuration, still disabled.** Set `context_window_tokens` to the manifest's `--context-tokens` value (replace `32768` below if the manifest was generated with another value; preflight requires the manifest value to be at least the configured one). Omitted fields keep their defaults, including the 16 reviewers, `master_revision: true` and `revision_timeout_seconds: 900`.
+
+   ```bash
+   API=http://localhost:8000/api/v1
+   curl -s -X PUT "$API/adversarial/config" -H 'Content-Type: application/json' \
+     -d '{"schema_version": "2.0", "enabled": false, "auto_review_on_draft": true,
+          "shots_per_role_model": 1, "master_revision": true, "concurrency": 8,
+          "context_window_tokens": 32768}'
+   ```
+
+   Concurrency 8 is what the live acceptance used on this shared gateway (default 3; the limit is per panel, not host-wide). The default 32,768 tokens leaves roughly 26 KB of packet. Packets with transcripts or an attached MSA exceed that, and their reviews end `blocked` (capacity). A larger value is only safe after it has been verified for all four models and written into the manifest (step 2).
+
+6. **Preflight.** `curl -s -X POST "$API/adversarial/preflight"` must return `"ready": true` for all 16 reviewers. Preflight checks the stored configuration, which is why step 5 comes first. "Attestation is absent, expired or mismatched" means the manifest is missing, older than 24 hours, or below the configured context window.
+
+7. **Enable.** Repeat the step 5 request with `"enabled": true`. `PUT` does not run preflight itself, so never enable without step 6. Fresh drafts written after the deployment are queued for review even while the panel is disabled. When it is enabled, each proposal whose latest draft is such a fresh generation starts its review, so expect a burst of panels if drafts were written in between.
+
+8. **Smoke test.** Write one synthetic Acme proposal (write-from-input) and poll `GET $API/proposals/{id}/automatic-review` until `terminal` is true (usually 5–10 minutes). Then confirm: exactly one panel and one dispatch for the proposal; `revision_status` and `finalized_run_id` are set; the finalized draft's pricing matches the original; DOCX/PDF/Markdown export returns 200; and an edit to the finalized draft starts no new review.
+
+Failure behavior to expect in operation: an expired manifest or an unavailable gateway makes preflight fail, so the panel ends `failed`, the base draft stays final and export is not blocked. Export is blocked only while a review is queued, running or revising.
