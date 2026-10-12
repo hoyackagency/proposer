@@ -1490,9 +1490,37 @@ def test_prompt_cap_drops_lowest_severity_first_and_truncates():
     assert [f["stable_key"] for f in sent] == ["crit", "high"]
     assert [f["stable_key"] for f in not_sent] == ["med", "low"]
     assert len(prompt.encode()) <= cap
-    # The most severe finding is always sent.
+    # Critical and high findings are always sent, even past the cap (C10).
     _, sent, not_sent = revision_module.compose_prompt("ctx", {}, compact, [], cap=10)
-    assert [f["stable_key"] for f in sent] == ["crit"] and len(not_sent) == 3
+    assert [f["stable_key"] for f in sent] == ["crit", "high"] and len(not_sent) == 2
+    # Without critical or high findings, the most severe one is still sent.
+    _, sent, _ = revision_module.compose_prompt("ctx", {}, compact[2:], [], cap=10)
+    assert [f["stable_key"] for f in sent] == ["med"]
+
+
+def test_prompt_cap_trims_the_context_not_the_severe_findings():
+    """C10: a long RFP or discovery record is truncated with a marker so the findings fit;
+    every critical and high finding is sent, and the Gov RFP is not sent twice."""
+    long = "y" * 3000
+    findings = [
+        dict(_finding(f"k{i:02d}", sev), explanation=long, client_impact=long, required_fix=long)
+        for i, sev in enumerate(["critical", "critical"] + ["high"] * 4 + ["medium"] * 6)
+    ]
+    compact = revision_module.compact_findings(findings)
+    rfp = "RFP requirement text. " * 3000  # ~66 KB
+    raw = dict(template_key="gov", bid_context={"instructions": rfp}, sections=[])
+    context = "Evidence:\n" + json.dumps({"bid_context": {"instructions": rfp}})
+    prompt, sent, not_sent = revision_module.compose_prompt(
+        context + "\n" + rfp, raw, compact, revision_module.GOV_FIELDS
+    )
+    keys = [f["stable_key"] for f in sent]
+    assert {"k00", "k01", "k02", "k03", "k04", "k05"} <= set(keys)
+    assert len(sent) + len(not_sent) == 12 and len(sent) >= 8
+    assert len(prompt.encode()) <= revision_module.PROMPT_CAP_BYTES
+    assert "writer context truncated to fit the revision prompt" in prompt
+    assert prompt.count("RFP requirement text.") < 3000 * 2
+    view = revision_module._draft_view(raw, context)
+    assert view["bid_context"] == revision_module.BID_CONTEXT_OMITTED
 
 
 def test_not_sent_findings_are_reported_by_the_worker(env, monkeypatch):
@@ -1502,9 +1530,13 @@ def test_not_sent_findings_are_reported_by_the_worker(env, monkeypatch):
     panel = launch(env)
     process_panel(env[0], panel, FakeTransport, reviser)
     data = result(env, panel)
-    assert len(reviser.calls[0].findings) == 1
-    assert data["revision"]["counts"]["not_sent"] == 3
-    assert {d["decision"] for d in data["revision"]["decisions"][1:]} == {"not_sent"}
+    # Both high findings are always sent; the medium and low ones are not (C10).
+    assert [f["severity"] for f in reviser.calls[0].findings] == ["high", "high"]
+    assert data["revision"]["counts"]["not_sent"] == 2
+    assert {d["decision"] for d in data["revision"]["decisions"][2:]} == {"not_sent"}
+    with Session(env[0]) as s:
+        record = json.loads(s.exec(select(ReviewCorrection)).one().correction_json)
+        assert record["prompt_over_cap"] is True
 
 
 def _planning_draft(env):

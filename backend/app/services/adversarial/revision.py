@@ -188,33 +188,74 @@ def compact_findings(findings: list[dict]) -> list[dict]:
     return items
 
 
-def _draft_view(raw: dict) -> dict:
+BID_CONTEXT_OMITTED = "[omitted here: the RFP and bid context are in the writer context evidence]"
+# Every critical and high finding is sent; lower ones fill the space left under the cap.
+MANDATORY_SEVERITIES = frozenset({"critical", "high"})
+# Space kept for findings before the writer context is trimmed to fit the cap.
+FINDINGS_RESERVE_BYTES = 48_000
+# The writer context is never trimmed below this many bytes.
+CONTEXT_FLOOR_BYTES = 8_000
+CONTEXT_TRUNCATED = (
+    "\n[... writer context truncated to fit the revision prompt: {omitted} bytes omitted ...]"
+)
+
+
+def _draft_view(raw: dict, context: str = "") -> dict:
     view = copy.deepcopy(raw)
     if view.get("msa_text"):
         view["msa_text"] = "[attached contract text omitted; it is not editable here]"
+    if raw.get("template_key") == "gov" and view.get("bid_context") and '"bid_context"' in context:
+        view["bid_context"] = BID_CONTEXT_OMITTED  # Already in the evidence; never sent twice.
     return view
 
 
+def _truncate(text: str, budget: int) -> str:
+    data = text.encode()
+    keep = max(budget, CONTEXT_FLOOR_BYTES)
+    if len(data) <= keep:
+        return text
+    kept = data[:keep].decode(errors="ignore")
+    return kept + CONTEXT_TRUNCATED.format(omitted=len(data) - len(kept.encode()))
+
+
 def compose_prompt(context: str, raw: dict, compact: list[dict], allowed, cap=None):
-    """Return (prompt, sent, not_sent). Lowest-severity findings are dropped first past the cap;
-    the most severe finding is always sent."""
+    """Return (prompt, sent, not_sent).
+
+    Every critical and high finding (or, without any, the most severe one) is always sent. The
+    writer context is trimmed with a marker, never below CONTEXT_FLOOR_BYTES, to keep room for
+    the findings; lower-severity findings are then dropped first past the cap."""
     cap = PROMPT_CAP_BYTES if cap is None else cap
+    sizes = [len(canonical(item).encode()) + 1 for item in compact]
+    mandatory = {
+        i for i, item in enumerate(compact) if i == 0 or item.get("severity") in MANDATORY_SEVERITIES
+    }
+    reserve = min(
+        sum(sizes), max(sum(sizes[i] for i in mandatory), FINDINGS_RESERVE_BYTES)
+    )
+    instructions = INSTRUCTIONS.format(allowed=", ".join(sorted(allowed)))
+    draft = canonical(_draft_view(raw, context))
+    labels = (
+        "\n\nWRITER CONTEXT (the boundary of what Hoyack offers):\n"
+        "\n\nCURRENT DRAFT (JSON):\n"
+        "\n\nFINDINGS (consolidated from the one-time review, most severe first):\n"
+    )
+    fixed = len((instructions + labels + draft).encode()) + 2
+    context = _truncate(context, cap - fixed - reserve)
     head = (
-        INSTRUCTIONS.format(allowed=", ".join(sorted(allowed)))
+        instructions
         + "\n\nWRITER CONTEXT (the boundary of what Hoyack offers):\n"
         + context
         + "\n\nCURRENT DRAFT (JSON):\n"
-        + canonical(_draft_view(raw))
+        + draft
         + "\n\nFINDINGS (consolidated from the one-time review, most severe first):\n"
     )
     size = len(head.encode()) + 2
     sent = []
-    for item in compact:
-        extra = len(canonical(item).encode()) + 1
-        if sent and size + extra > cap:
+    for i, item in enumerate(compact):
+        if i not in mandatory and size + sizes[i] > cap:
             break
         sent.append(item)
-        size += extra
+        size += sizes[i]
     return head + canonical(sent), sent, compact[len(sent) :]
 
 
@@ -1027,6 +1068,10 @@ def finalize(prepared: RevisionInput, output) -> SimpleNamespace:
         "findings_sent": len(prepared.findings),
         "findings_not_sent": len(prepared.not_sent),
         "prompt_bytes": prepared.prompt_bytes,
+        # The mandatory findings and the trimmed context did not fit under the cap.
+        "prompt_over_cap": prepared.prompt_bytes > PROMPT_CAP_BYTES,
+        "context_truncated": "writer context truncated to fit the revision prompt"
+        in prepared.prompt,
         # The provider's usage is not exposed by the one-shot call; this is an estimate.
         "usage": {"tokens": tokens, "estimated": True, "method": "utf8_bytes_div_4"},
         "writer_output": revision.model_dump(mode="json"),
