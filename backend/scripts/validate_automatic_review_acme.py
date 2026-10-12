@@ -70,6 +70,11 @@ AUTHORED = [
     dict(section="scope_limitations", sentence=NEW_LIMITATION),
 ]
 NEW_WORDING = "New wording to check before sending"
+# Round 7: the master revision block shows the commitment auditor's count (scripted: no flags).
+AUDIT_LINE = (
+    f"Commitment auditor: 0 of {len(AUTHORED)} new sentences flagged as a commitment and removed"
+    " before saving."
+)
 OFFER_BASIS = (
     "Outside the offer: the Acme RFP supplies no uptime guarantee and the engagement is the "
     "controlled intake pilot only; a round-the-clock managed support desk is not a Hoyack "
@@ -101,14 +106,23 @@ def revision_prompt_parts(prompt):
     return json.loads(prompt[start:end]), json.loads(findings)
 
 
-def scripted_commitment_audit(prepared=None, audit=None):
-    """Scripted commitment auditor (round 6, K4): flags nothing. The worker's auditor seam and the
-    structured call both accept it."""
+def scripted_commitment_audit(prepared=None, audit=None, prompt=None):
+    """Scripted commitment auditor (round 6, K4; round 7, A1): answers "no commitment" for every
+    listed sentence id. The worker's auditor seam (prepared, request) and the structured call
+    (prompt=...) both accept it."""
     from app.schemas.adversarial import CommitmentAudit
+    from app.services.adversarial import revision
 
     if audit is not None:
         assert audit.items and "COMMITMENT AUDIT" in audit.prompt, audit
-    return CommitmentAudit(flags=[])
+        ids = [item["id"] for item in audit.items]
+    else:
+        assert prompt and "COMMITMENT AUDIT" in prompt
+        ids = revision.audit_ids(prompt)
+    assert ids, "the auditor prompt lists no sentence ids"
+    return CommitmentAudit(
+        verdicts=[{"id": i, "commitment": False, "reason": "scripted"} for i in ids]
+    )
 
 
 def scripted_master_revision(prompt, schema, request=None):
@@ -338,7 +352,7 @@ def main():
             # The commitment auditor uses the same structured call; the scripted one flags
             # nothing (round 6, K4).
             assert "COMMITMENT AUDIT" in prompt
-            return scripted_commitment_audit()
+            return scripted_commitment_audit(prompt=prompt)
         writer_calls.append(
             dict(prompt_bytes=len(prompt.encode()), schema=schema.__name__)
         )
@@ -588,6 +602,7 @@ def main():
                     ), signal
                     assert signal["owner_needed"] == [], signal
                     assert signal["authored_count"] == len(AUTHORED), signal
+                    assert signal["commitment_flags"] == 0, signal
                     assert signal["error"] is None, signal
                     # The revision run resolves to the same panel.
                     by_revision = automatic(revision_id)
@@ -696,8 +711,11 @@ def main():
                     assert items == [
                         f"{a['section'].replace('_', ' ')}: {a['sentence']}" for a in AUTHORED
                     ], items
+                    audit_line = page.get_by_test_id("commitment-audit")
+                    assert audit_line.inner_text().strip() == AUDIT_LINE, audit_line.inner_text()
                 else:
                     assert page.get_by_test_id("new-wording").count() == 0
+                    assert page.get_by_test_id("commitment-audit").count() == 0
                 page.get_by_role(
                     "heading", name="Adversarial review", exact=True
                 ).scroll_into_view_if_needed()
@@ -803,6 +821,7 @@ def main():
                     revision_status=signal["revision_status"],
                     decisions=signal["decisions"],
                     authored_count=signal["authored_count"],
+                    commitment_flags=signal.get("commitment_flags"),
                     base_run_id=draft["id"],
                     finalized_run_id=signal["finalized_run_id"],
                     latest_run_id=latest["id"],

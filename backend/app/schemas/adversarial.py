@@ -199,8 +199,10 @@ class MasterRevision(_WriterOutput):
     _clip_summary = field_validator("summary", mode="before")(_clip(4000))
 
 
-# Round 6 (K4): the commitment auditor's answer. Every listed sentence it flags is removed before
-# the revision is saved; "flags" is required, so an empty or malformed answer fails closed.
+# Round 6 (K4), round 7 (A1): the commitment auditor's answer, one verdict for EVERY listed sentence
+# id. A missing, repeated or unknown id, or a commitment without a category, makes the audit invalid
+# and it fails closed (nothing is saved). Flags are matched by id only: the auditor never echoes the
+# sentence, so a sentence cannot steer which text its verdict applies to.
 AUDIT_CATEGORIES = (
     "price",
     "payment_terms",
@@ -212,23 +214,31 @@ AUDIT_CATEGORIES = (
 )
 
 
-class CommitmentFlag(_WriterOutput):
-    id: str | None = None
-    section: str = ""
-    sentence: str = Field(min_length=1)
-    category: Literal[
-        "price",
-        "payment_terms",
-        "discount_or_free",
-        "guarantee_or_remedy",
-        "quantity_or_duration",
-        "scope_expansion",
-        "other_commitment",
-    ]
-    reason: str = ""
+class CommitmentVerdict(_WriterOutput):
+    id: str = Field(min_length=1)
+    commitment: bool
+    category: (
+        Literal[
+            "price",
+            "payment_terms",
+            "discount_or_free",
+            "guarantee_or_remedy",
+            "quantity_or_duration",
+            "scope_expansion",
+            "other_commitment",
+        ]
+        | None
+    ) = Field(default=None, description="Required when commitment is true.")
+    reason: str | None = None
 
     _clip_reason = field_validator("reason", mode="before")(_clip(1000))
 
+    @model_validator(mode="after")
+    def category_when_commitment(self):
+        if self.commitment and self.category is None:
+            raise ValueError("category is required when commitment is true")
+        return self
+
 
 class CommitmentAudit(_WriterOutput):
-    flags: list[CommitmentFlag]
+    verdicts: list[CommitmentVerdict]

@@ -508,6 +508,19 @@ def revision_timeout(cfg, panel, prepared):
     return min(limits)
 
 
+def audit_timeout(cfg, panel, prepared):
+    """Round 7 (A4): how long the worker waits for the commitment auditor: the configured revision
+    timeout and the writer transport's own timeout, never past the panel's remaining time (no
+    floor: with no time left the audit is unavailable and nothing is saved)."""
+    limits = [
+        float(cfg.revision_timeout_seconds),
+        float(cfg.max_duration_seconds) - elapsed(panel),
+    ]
+    if prepared.transport_timeout:
+        limits.append(float(prepared.transport_timeout))
+    return min(limits)
+
+
 def _cancel_requested(engine, panel_id):
     with Session(engine) as s:
         panel = s.get(ReviewPanel, panel_id)
@@ -643,11 +656,19 @@ def master_revision(
             request = revision_module.audit_request(prepared, screened)
             audit = None
             if request is not None:
+                # Round 7 (A4): the audit's wait counts against the panel's remaining time and its
+                # prompt is reserved against the token budget before the call; either one
+                # exhausted fails closed.
+                wait = audit_timeout(cfg, panel, prepared)
+                if wait <= 0:
+                    raise revision_module.AuditUnavailable("panel time limit reached")
+                if not reserve(engine, panel_id, request.reserve_tokens, cfg):
+                    raise revision_module.AuditUnavailable("token budget exhausted")
                 audited = _call_waiting(
                     engine,
                     panel_id,
                     lambda: auditor(prepared, request),
-                    revision_timeout(cfg, panel, prepared),
+                    wait,
                     lease_lost,
                     "review-commitment-audit",
                 )

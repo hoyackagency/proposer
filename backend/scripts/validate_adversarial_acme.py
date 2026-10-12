@@ -25,6 +25,7 @@ from validate_automatic_review_acme import (  # noqa: E402  (stdlib-only module 
     FIXED_SUMMARY,
     GUARANTEE,
     NEW_LIMITATION,
+    AUDIT_LINE,
     NEW_WORDING,
     REVISION_SUMMARY,
     scripted_commitment_audit,
@@ -169,6 +170,8 @@ def main():
                 assert items == [
                     f"{a['section'].replace('_', ' ')}: {a['sentence']}" for a in AUTHORED
                 ], items
+                audit_line = page.get_by_test_id("commitment-audit")
+                assert audit_line.inner_text().strip() == AUDIT_LINE, audit_line.inner_text()
                 page.get_by_text("This draft already had its one-time review.", exact=True).wait_for()
                 assert page.get_by_role(
                     "button", name="Start adversarial review", exact=True

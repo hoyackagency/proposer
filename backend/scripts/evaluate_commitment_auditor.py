@@ -41,28 +41,34 @@ FIXTURES = BACKEND / "tests" / "fixtures"
 SECTION = "overview_objectives"
 
 
-def offer_boundary(live: dict) -> str:
-    """A compact stand-in for the writer context: the evidence and the draft's own boundary."""
+def offer_boundary(live: dict) -> tuple[str, str]:
+    """(offer, client asks): a compact stand-in for the auditor's HOYACK OFFER (the draft's own
+    scope limitations and pricing; audit_prompt adds the draft's terms and deferred items) and its
+    CLIENT ASKS / DISCOVERY (the evidence)."""
     draft = live["draft"]
-    return "\n".join(
+    offer = "\n".join(
         [
             "Scope limitations (also the exclusions and deferred items):",
             *[f"- {item}" for item in draft.get("scope_limitations") or []],
             "Pricing section (authoritative):",
             str(draft.get("pricing") or ""),
-            "Discovery evidence:",
-            *live.get("evidence", []),
         ]
     )
+    return offer, "\n\n".join(live.get("evidence", []))
 
 
 def audit_batch(prepared, raw, sentences, boundary):
+    """Audit one batch: the sentences are appended to the draft's overview (each marked in the
+    revised section, round 7 A2) and the auditor answers one verdict per id."""
+    offer, asks = boundary
     items = [
-        {"id": f"s{i + 1}", "section": SECTION, "sentence": sentence}
+        {"id": f"S{i + 1}", "section": SECTION, "sentence": sentence}
         for i, sentence in enumerate(sentences)
     ]
+    candidate = dict(raw)
+    candidate[SECTION] = str(raw.get(SECTION) or "") + "\n\n" + " ".join(sentences)
     request = revision.AuditRequest(
-        prompt=revision.audit_prompt(raw, items, boundary), items=items
+        prompt=revision.audit_prompt(raw, candidate, items, offer, asks), items=items
     )
     started = time.monotonic()
     answer = revision.call_auditor(prepared, request)
