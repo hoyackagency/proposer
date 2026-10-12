@@ -19,11 +19,18 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Return the state of the one-time automatic review of the latest draft (or of run_id).
 
         Poll this after write_proposal / write_proposal_from_input until terminal is true. One review
-        plus one master revision usually takes 5-10 minutes; polling every 30-60 seconds is enough.
-        status is queued, running or revising while in progress (draft_running while the writer is
-        still writing). Terminal statuses: completed, failed, cancelled, blocked, superseded (a newer
-        draft replaced this one), disabled (automatic review is off), not_requested, draft_failed.
-        Once terminal, get_latest_draft returns the finalized draft and generate_document works.
+        plus one master revision usually takes 5-10 minutes once the panel starts, not counting time
+        queued behind other reviews; polling every 30-60 seconds is enough. The panel's time budget
+        counts from when the panel starts, not from when the draft was queued.
+        status is queued (waiting, possibly behind other reviews), running or revising while in
+        progress (draft_running while the writer is still writing). Terminal statuses: completed,
+        failed, cancelled, blocked, superseded (a newer draft replaced this one), disabled,
+        not_requested, draft_failed. disabled means automatic review was off when the draft was
+        written: the draft is final and never reviewed later, even after review is switched back on
+        (the owner can start a review manually in the Proposer UI). failed with no valid reviews
+        (valid_reviews 0) leaves the draft final and unrevised; its one-time review can be started
+        again manually by the owner. Once terminal, get_latest_draft returns the finalized draft and
+        generate_document works.
 
         Useful fields: revision_status (not_needed, applied, no_applicable_changes, failed, skipped),
         revision_run_id (the master revision, when applied), finalized_run_id and

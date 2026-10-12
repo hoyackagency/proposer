@@ -112,3 +112,21 @@ def test_instructions_and_docstrings_describe_the_one_pass_review() -> None:
         assert "get_review_status" in descriptions[name], name
     assert "409" in descriptions["generate_document"]
     assert "another review" in descriptions["update_draft"]
+
+
+def test_instructions_and_status_docstring_cover_queue_disabled_budget_and_manual_restart() -> None:
+    mcp = build_server(FakeClient())
+    descriptions = {tool.name: tool.description for tool in asyncio.run(mcp.list_tools())}
+    status_doc = descriptions["get_review_status"]
+    for raw in (INSTRUCTIONS, status_doc):
+        text = " ".join(raw.split())
+        # The 5-10 minute estimate starts when the panel starts; waiting behind other panels is extra.
+        assert "not counting time queued behind other reviews" in text
+        # Drafts written while automatic review is off are settled as disabled and never reviewed later.
+        assert "never reviewed later" in text
+        assert "start a review manually" in text
+        # The panel time budget counts from when the worker starts the panel.
+        assert "time budget counts from when the panel starts" in text
+        # A panel with zero valid reviews leaves the draft unreviewed; it may be started again.
+        assert "no valid reviews" in text
+        assert "started again manually" in text
