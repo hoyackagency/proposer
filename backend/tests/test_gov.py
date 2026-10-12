@@ -421,3 +421,29 @@ def test_explicit_duration_replaces_computed_weeks_in_estimated_pricing(session,
     assert price.table.rows[0]["Amount"] == "$735,566.40" and price.table.rows[0]["Quantity / unit"] == "4597.29 hours"
     assert "Proposed duration: 22.53 weeks, finishing Wed 31 Mar 2027." in price.content
     assert "23 weeks" not in price.content and "hours/week" not in price.content
+
+
+def test_explicit_amounts_are_not_silently_replaced_by_a_calculator_price(session, monkeypatch):
+    # A planning (or Thunderstaff) calculator would otherwise price the table and drop the owner's amounts.
+    proposal = seed(session)
+    proposal.bid_context_json = json.dumps(_explicit_context(amounts=[5000.0], hours=[None]))
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    client = session.get(Client, proposal.client_id)
+    with pytest.raises(ValueError, match="Explicit price item amounts"):
+        gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(engagement_kind="audit"), {})
+
+
+def test_explicit_amounts_raise_no_hours_times_rate_deterministic_issue(session, monkeypatch):
+    from app.services.adversarial.packet import deterministic_checks
+    proposal = seed(session)
+    proposal.pricing_method = "fixed_price"
+    proposal.bid_context_json = json.dumps(_explicit_context(price_duration_weeks=22.53))
+    session.add(proposal); session.commit()
+    monkeypatch.setattr(gov, "_call_json", _no_llm)
+    run, _ = generate(session, proposal)
+    raw = json.loads(run.output_json)
+    issues = [i for i in deterministic_checks(raw) if not i.startswith("Gov review item:")]
+    assert issues == []
+    # The sum guard still applies to explicit amounts.
+    raw["pricing_snapshot"]["cost_model"]["total_budget"] += 1
+    assert "Milestone amounts do not sum to the quoted total." in deterministic_checks(raw)

@@ -191,11 +191,13 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
 def deterministic_checks(raw):
     issues = []
     cost = raw.get("pricing_model") or raw.get("pricing_snapshot", {}).get("cost_model")
+    # Gov explicit fixed-price amounts: hours are informational hour-equivalents, never amount / rate.
+    explicit = not raw.get("pricing_model") and (raw.get("pricing_snapshot") or {}).get("pricing_basis") == "explicit_amounts"
     if cost:
         milestones = cost.get("milestones", [])
         rate = cost.get("billing_rate", 0)
         for i, m in enumerate(milestones):
-            if abs(m.get("hours", 0) * rate - m.get("estimate", 0)) > 0.011:
+            if not explicit and abs(m.get("hours", 0) * rate - m.get("estimate", 0)) > 0.011:
                 issues.append(
                     f"Milestone {i + 1}: hours × billing rate differs from amount."
                 )
@@ -216,7 +218,7 @@ def deterministic_checks(raw):
             > 0.011
         ):
             issues.append("Milestone amounts do not sum to the quoted total.")
-        if abs(cost.get("total_hours", 0) * rate - cost.get("total_budget", 0)) > 0.011:
+        if not explicit and abs(cost.get("total_hours", 0) * rate - cost.get("total_budget", 0)) > 0.011:
             issues.append("Total hours × billing rate differs from total budget.")
     if raw.get("planning_table"):
         from app.schemas.proposal_writer import ProposalDraft

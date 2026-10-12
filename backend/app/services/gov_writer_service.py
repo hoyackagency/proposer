@@ -115,7 +115,8 @@ def _explicit_amount_price(session, proposal, client, request, context, method):
     ]
     duration = _explicit_duration(context)
     content = f"Pricing basis: fixed price. Total: ${total:,.2f}." + (f" {duration}" if duration else "") + f"\n\n{context.payment_terms}"
-    return rows, content, {"cost_model": cost.model_dump()}, str(record.id)
+    # pricing_basis tells the review guards that hours are informational (no hours x rate check).
+    return rows, content, {"cost_model": cost.model_dump(), "pricing_basis": "explicit_amounts"}, str(record.id)
 
 
 def _price(session, proposal, client, qa, campaigns, pricing, request, evidence):
@@ -138,6 +139,9 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
     supplied = [item.amount is not None for item in context.price_items]
     if any(supplied) and not all(supplied):
         raise ValueError("Supply an explicit amount for every price item, or for none")
+    if any(supplied) and (pws._is_planning_request(request) or variant == "thunderstaff_subscription"):
+        # The planning and Thunderstaff calculators price their own rows; never drop the owner's amounts silently.
+        raise ValueError("Explicit price item amounts apply only to fixed-price implementation pricing, not planning or subscription calculators")
     if pws._is_planning_request(request):
         scope = request.planning_scope_override or planning._size_scope_with_llm(json.dumps(evidence), request, request.engagement_kind)
         scope = scope.model_copy(update={"engagement_kind": request.engagement_kind, **({"tier": request.planning_tier} if request.planning_tier else {})})
