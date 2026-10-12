@@ -76,6 +76,8 @@ All nested review, finding, attempt and packet operations check the proposal/pan
 
 ## Configuration and live acceptance blocker
 
+**2026-10-12 update:** the reviewer-route HTTP 404 problem has been resolved by consolidating all profiles into one local gateway. All nine reviewer routes and real inference checks passed. See [single-gateway operations](hermes-single-gateway-operations.md) for the deployed topology and remaining runtime-metadata compatibility step before full live panel acceptance. The checks below describe the original 2026-10-11 state.
+
 `proposal_adversarial_panel` is a separate `AgentConfig`, disabled by default. The UI exposes connection checks and enabling after preflight. Config API: `GET/PUT /api/v1/adversarial/config`; readiness: `POST /api/v1/adversarial/preflight`. Review operations live at `/api/v1/proposals/{id}/adversarial-reviews`, with detail, cancellation, failed-job retry, finding answer, frozen packet, attempt audit and Markdown report endpoints.
 
 Hermes transport uses the existing gateway bearer-key loader and profile URL builder. It sends the configured gateway alias (or an advertised profile alias), never an underlying model ID in place of the alias. Each attempt has fresh messages and a unique request nonce. No prior session header is supplied. Server-returned runtime model metadata, including an authenticated session runtime lookup when available, must match the configured model; an alias or a model's own claim is insufficient.
