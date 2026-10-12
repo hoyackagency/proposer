@@ -1,12 +1,16 @@
 """Constants registry contract (planning-suite spec 13.1-13.2)."""
 
 import ast
+import copy
+import json
+import pickle
+from collections.abc import MutableMapping
 from decimal import ROUND_DOWN, Decimal, DivisionByZero, localcontext
 from pathlib import Path
 
 import pytest
 
-from app.estimation.registry import RegistryError, evaluate_formula, load_registry
+from app.estimation.registry import Constant, RegistryError, evaluate_formula, load_registry, registry
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -154,10 +158,96 @@ def test_client_gate_and_projection(tmp_path: Path) -> None:
         reg["missing"]
 
 
+NESTED = """
+constants:
+  - id: n.value
+    value: "2"
+    class: RESEARCH
+    verification: verified_primary
+    client_facing_allowed: true
+    disclosure: client
+    n: 157
+    tags: [alpha, beta]
+    meta: {rows: [1, 2]}
+"""
+
+
+def test_constant_extra_is_read_only(tmp_path: Path) -> None:
+    """C28: registry() is cached per process, so a writable extra would change every later estimate."""
+    reg = load_registry([_write(tmp_path, NESTED)])
+    extra = reg.constant("n.value").extra
+    with pytest.raises(TypeError):
+        extra["n"] = 2024
+    with pytest.raises(TypeError):
+        del extra["n"]
+    with pytest.raises(TypeError):
+        extra["meta"]["rows"] = []
+    with pytest.raises(AttributeError):
+        extra["tags"].append("gamma")
+    assert reg.constant("n.value").extra == {"n": 157, "tags": ("alpha", "beta"), "meta": {"rows": (1, 2)}}
+
+
+def test_cached_registry_extra_is_not_a_mutable_mapping() -> None:
+    """The path the review probed: pdr.py reads extra['vintage_end'] to decide whether AI applies."""
+    extra = registry().constant("pdr.t7.team_1_4.p50").extra
+    assert not isinstance(extra, MutableMapping)
+    assert extra["vintage_end"] == 2009
+
+
+def test_constant_copies_the_extra_it_is_given() -> None:
+    source = {"n": 1, "tags": ["a"]}
+    constant = Constant(
+        id="x", value=Decimal("1"), provenance_class="RESEARCH", verification="unverified",
+        client_facing_allowed=False, disclosure="client", extra=source,
+    )
+    source["n"] = 2
+    source["tags"].append("b")
+    assert constant.extra == {"n": 1, "tags": ("a",)}
+
+
+def test_projection_of_a_frozen_extra_is_plain_json(tmp_path: Path) -> None:
+    """as_dict and client_projection hand back plain dicts and lists, so JSON output is unchanged."""
+    reg = load_registry([_write(tmp_path, NESTED)])
+    projected = reg.client_projection()
+    row = projected[0]
+    assert type(row) is dict and type(row["meta"]) is dict and type(row["tags"]) is list
+    assert row["n"] == 157 and row["tags"] == ["alpha", "beta"] and row["meta"] == {"rows": [1, 2]}
+    assert json.loads(json.dumps(projected)) == projected
+    assert json.dumps(registry().client_projection())
+    row["tags"].append("gamma")
+    row["meta"]["rows"].append(3)
+    assert reg.constant("n.value").extra["tags"] == ("alpha", "beta")
+    assert reg.constant("n.value").as_dict()["meta"] == {"rows": [1, 2]}
+
+
+def test_frozen_constant_survives_copy_and_pickle(tmp_path: Path) -> None:
+    constant = load_registry([_write(tmp_path, NESTED)]).constant("n.value")
+    for clone in (copy.copy(constant), copy.deepcopy(constant), pickle.loads(pickle.dumps(constant))):
+        assert clone == constant
+        with pytest.raises(TypeError):
+            clone.extra["n"] = 1
+
+
+FLOAT_GUARD_ROOTS = (BACKEND / "app" / "estimation", BACKEND / "app" / "services" / "pricing" / "sliding_rate.py")
+
+
+def _float_guard_files(roots: tuple[Path, ...]) -> list[Path]:
+    """Every root must exist, so the Decimal-only guard (2.1) cannot lapse when a file moves."""
+    missing = [str(root) for root in roots if not root.exists()]
+    assert missing == [], f"float-literal guard root(s) missing: {missing}"
+    return [p for root in roots for p in ([root] if root.is_file() else sorted(root.rglob("*.py")))]
+
+
+def test_float_guard_refuses_a_missing_root(tmp_path: Path) -> None:
+    """C45: a moved or renamed root must fail the guard, not silently shrink what it scans."""
+    with pytest.raises(AssertionError, match="missing"):
+        _float_guard_files((BACKEND / "app" / "estimation", tmp_path / "sliding_rate.py"))
+
+
 def test_no_float_literals_in_engine_code() -> None:
     """Decimal-only arithmetic: a float literal in engine code is a bug."""
-    roots = [BACKEND / "app" / "estimation", BACKEND / "app" / "services" / "pricing" / "sliding_rate.py"]
-    files = [p for root in roots if root.exists() for p in ([root] if root.is_file() else root.rglob("*.py"))]
+    files = _float_guard_files(FLOAT_GUARD_ROOTS)
+    assert FLOAT_GUARD_ROOTS[1] in files and BACKEND / "app" / "estimation" / "registry.py" in files
     offenders = []
     for path in files:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

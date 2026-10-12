@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import ast
 import operator
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
 from decimal import ROUND_HALF_EVEN, Context, Decimal, InvalidOperation, localcontext
 from importlib import resources
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Iterable
 
 import yaml
@@ -67,6 +69,24 @@ def evaluate_formula(text: str) -> Decimal:
     return RESULT_CONTEXT.plus(result)
 
 
+def _freeze(value: Any) -> Any:
+    """A read-only copy of a YAML value: mappings become mapping proxies, lists tuples."""
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+def _thaw(value: Any) -> Any:
+    """The plain dict-and-list form of a frozen value, so JSON output is unchanged."""
+    if isinstance(value, Mapping):
+        return {key: _thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(item) for item in value]
+    return value
+
+
 @dataclass(frozen=True)
 class Constant:
     id: str
@@ -80,7 +100,18 @@ class Constant:
     unit: str | None = None
     source_id: str | None = None
     locator: str | None = None
-    extra: dict[str, Any] = field(default_factory=dict)
+    extra: Mapping[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # registry() is shared by every caller in the process and the engine reads extra
+        # (pdr.py: vintage_end decides whether the AI adjustment applies), so extra is a
+        # read-only copy: a caller that writes to it gets a TypeError, not a changed estimate.
+        object.__setattr__(self, "extra", _freeze(self.extra))
+
+    def __reduce__(self) -> tuple[Any, tuple[Any, ...]]:
+        # A mapping proxy cannot be pickled or deep-copied; rebuild through __init__ instead.
+        args = (_thaw(self.extra) if f.name == "extra" else getattr(self, f.name) for f in fields(self))
+        return (type(self), tuple(args))
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -95,7 +126,7 @@ class Constant:
         for key in ("formula", "unit", "source_id", "locator"):
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
-        out.update({k: v for k, v in self.extra.items()})
+        out.update(_thaw(self.extra))
         return out
 
 
