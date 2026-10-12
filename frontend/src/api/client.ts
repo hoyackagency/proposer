@@ -319,6 +319,10 @@ export type MasterRevision = {
   edits_dropped: { section: string; reason: string; finding_keys: string[] }[];
   tokens_used: number | null;
   tokens_estimated?: boolean;
+  /** The writer's context was trimmed (long notes, Q&A, transcripts, RFP text) to fit the revision prompt. */
+  context_truncated?: boolean | null;
+  /** Even after trimming, the revision prompt exceeded its size cap. */
+  prompt_over_cap?: boolean | null;
   error: string | null;
 };
 
@@ -379,6 +383,9 @@ export type ReviewPanel = {
   cancel_requested: boolean;
   tokens_used: number | null;
   reserved_tokens: number;
+  created_at?: string | null;
+  /** When a worker started the panel; the panel's time budget counts from here, not from queueing. */
+  started_at?: string | null;
   rounds: ReviewRound[];
   revision?: MasterRevision | null;
 };

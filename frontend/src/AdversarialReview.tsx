@@ -19,6 +19,14 @@ import {
 // the master revision; "redrafting" is a legacy state that stays readable.
 const ACTIVE = ["queued", "running", "revising", "redrafting"];
 const active = (p?: ReviewPanel) => !!p && ACTIVE.includes(p.status);
+// A settled panel in which no reviewer completed a valid review: the draft was never reviewed, so
+// its one-time review may be started again manually (the backend allows it).
+const unreviewed = (p?: ReviewPanel) => !!p && !active(p) && !p.rounds.some(r => r.jobs.some(j => j.status === "completed"));
+/** Backend timestamps are UTC, sometimes without a zone suffix. */
+const localTime = (value: string) => {
+  const date = new Date(/(?:[zZ]|[+-]\d\d:?\d\d)$/.test(value) ? value : `${value}Z`);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+};
 const label = (value: string) => value.replace(/_/g, " ");
 
 // Browser validation scripts assert these titles. Each one is rendered once on the page, in its own
@@ -43,7 +51,7 @@ const DECISION: Record<FindingDecisionKind, { text: string; color: string }> = {
 };
 
 const PROGRESS: Record<string, string> = {
-  queued: "Waiting for the reviewer panel to start.",
+  queued: "Waiting for the reviewer panel to start; it may be queued behind other reviews.",
   running: "The reviewer panel is reviewing this draft.",
   revising: "The writer is making its one master revision.",
   redrafting: "The writer is making its one master revision.",
@@ -168,6 +176,8 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
         {moreOwnerNeeded > 0 && <Text fontSize="sm" mt={2}>{moreOwnerNeeded} more in the full report.</Text>}
       </Box>}
       {revision && (revision.tokens_used != null || WRITER_CALLED.includes(status ?? "")) && <Text fontSize="sm" color="gray.600">Revision tokens: {revision.tokens_used ?? "unknown"}{revision.tokens_used != null && revision.tokens_estimated ? " (estimated)" : ""}{revision.model_used ? ` · writer model ${revision.model_used}` : ""}</Text>}
+      {revision?.context_truncated && <Text fontSize="sm" color="gray.600">Long notes, answers or attachments were shortened to fit the writer's revision prompt; the offer boundaries were sent in full.</Text>}
+      {revision?.prompt_over_cap && <Text fontSize="sm" color="orange.800">The revision prompt was still over its size limit after shortening.</Text>}
       {revision?.error && !sameFailure(revision.error, panel.error) && <Text color="orange.800">{revision.error}</Text>}
     </Stack>
   </Box>;
@@ -228,7 +238,10 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
 
   const inProgress = active(latest) || (!!auto && !auto.terminal);
   // One-time review: a draft (or its master revision) already linked to a panel is not reviewed again.
-  const alreadyReviewed = !!auto?.terminal && !!auto.panel_id;
+  const autoPanel = auto?.panel_id ? panelList.find(p => p.id === auto.panel_id) : undefined;
+  // A panel with zero valid reviews did not review the draft, so the owner may start it again.
+  const restartable = !!auto?.terminal && !!autoPanel && unreviewed(autoPanel);
+  const alreadyReviewed = !!auto?.terminal && !!auto.panel_id && !restartable;
   const canStart = !!config.data?.enabled && !!currentRunId && !inProgress && !alreadyReviewed && auto?.status !== "draft_failed";
   const editedAfterFinal = !!auto?.terminal && !!auto.finalized_run_id && auto.finalized_is_current === false;
   // The shown panel reviewed a different draft than the one on screen (for example an owner edit after finalization).
@@ -243,7 +256,8 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
 
       {auto && auto.status !== "not_requested" && <Stack spacing={1}>
         <Text role="status" data-testid="automatic-review-status" fontWeight="600">Automatic review: {label(auto.status)}</Text>
-        {!auto.terminal && PROGRESS[auto.status] && <Text fontSize="sm">{PROGRESS[auto.status]} Exports wait until it finishes (usually 5-10 minutes).</Text>}
+        {!auto.terminal && PROGRESS[auto.status] && <Text fontSize="sm">{PROGRESS[auto.status]} Exports wait until it finishes (usually 5-10 minutes once the panel starts, plus any time queued behind other reviews).</Text>}
+        {auto.status === "disabled" && <Text fontSize="sm">Automatic review was off when this draft was written, so it is final and is not reviewed later, even after automatic review is switched on. You can start a review manually.</Text>}
         {auto.terminal && auto.panel_id && auto.verdict && <Text fontSize="sm">
           Round 1 (informational): {auto.verdict}{auto.score !== null ? ` · ${auto.score}/100` : ""}
           {auto.valid_reviews != null && auto.expected_reviews != null ? ` · ${auto.valid_reviews}/${auto.expected_reviews} valid reviews` : ""}
@@ -261,6 +275,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
       <Checkbox isChecked={revise} onChange={e => setRevise(e.target.checked)}>Writer makes one master revision after the review</Checkbox>
       <Button alignSelf="start" colorScheme="purple" onClick={() => start.mutate()} isLoading={start.isPending} isDisabled={!canStart}>Start adversarial review</Button>
       {alreadyReviewed && <Text fontSize="sm" color="gray.600">This draft already had its one-time review.</Text>}
+      {restartable && <Text fontSize="sm" color="gray.600">No reviewer completed a valid review of this draft, so its one-time review can be started again.</Text>}
       {(config.error || panels.error || automatic.error) && <Text color="red.600" role="alert">{errorDetail(config.error ?? panels.error ?? automatic.error)}</Text>}
 
       {panelList.length > 1 && <FormControl><FormLabel>Review history</FormLabel><select className="select" value={shown?.id ?? ""} onChange={e => setShownId(e.target.value)}>{panelList.map((p, i) => <option key={p.id} value={p.id}>Review {panelList.length - i} · {p.status}</option>)}</select></FormControl>}
@@ -271,6 +286,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
           <Button as="a" size="sm" href={api.reviewReportUrl(proposalId, shown.id)}>Download full report</Button>
         </HStack>
         <Text fontSize="sm" color="gray.600">The verdict and score are informational. They never hold the draft or block export.</Text>
+        {shown.started_at && <Text fontSize="sm" color="gray.600">Panel started {localTime(shown.started_at)}. Its time budget counts from then, not from when the draft was queued.</Text>}
         <ReviewOutcome panel={shown} automatic={autoForShown} coversEarlierDraft={coversEarlierDraft} />
         <Text fontSize="sm">Measured tokens: {shown.tokens_used ?? "unknown / incomplete"}. Cost: unknown. Budget accounting includes conservative reservations for unmeasured calls.</Text>
         {shown.rounds.map(r => {
