@@ -288,9 +288,15 @@ export type AutomaticReview = {
   decisions?: ReviewDecisionCounts | null;
   /** At most 20 entries; decisions.owner_needed holds the full count. */
   owner_needed?: OwnerNeededFinding[] | null;
+  /** Sentences the writer authored in the finalized draft (not word for word from the reviewed draft).
+   * More than zero means the owner reads them (panel revision.authored_sentences) before sending. */
+  authored_count?: number;
   report_path: string | null;
   error: string | null;
 };
+
+/** One sentence the writer wrote in its master revision, in the section where it now stands. */
+export type AuthoredSentence = { section: string; sentence: string };
 
 export type FindingDecisionKind = "apply" | "decline_outside_offer" | "owner_needed" | "not_sent";
 
@@ -317,6 +323,8 @@ export type MasterRevision = {
   decisions: FindingDecision[];
   edits_applied: { section: string; finding_keys: string[] }[];
   edits_dropped: { section: string; reason: string; finding_keys: string[] }[];
+  /** New wording in the finalized draft (applied revisions only): the revision guard is a backstop, so the owner reads it before sending. */
+  authored_sentences?: AuthoredSentence[];
   tokens_used: number | null;
   tokens_estimated?: boolean;
   /** The writer's context was trimmed (long notes, Q&A, transcripts, RFP text) to fit the revision prompt. */

@@ -150,6 +150,9 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
   const moreOwnerNeeded = Math.max(0, (counts?.owner_needed ?? 0) - ownerNeeded.length);
   const editsApplied = revision?.edits_applied ?? [];
   const editsDropped = revision?.edits_dropped ?? [];
+  // Sentences the writer wrote itself (applied revisions only). The edit guard is a backstop, not a
+  // proof, so the owner reads this wording before the proposal is sent.
+  const authored = revision?.authored_sentences ?? [];
   return <Box borderWidth="1px" borderRadius="md" p={3}>
     <Stack spacing={2}>
       <Heading as="h3" size="sm">Master revision</Heading>
@@ -162,6 +165,11 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
       {editsApplied.length > 0 && <Box>
         <Text fontWeight="600">Edited sections</Text>
         <Stack as="ul" pl={5} spacing={0}>{editsApplied.map(e => <Text as="li" key={e.section} fontSize="sm">{label(e.section)} · {e.finding_keys.length} finding{e.finding_keys.length === 1 ? "" : "s"}</Text>)}</Stack>
+      </Box>}
+      {authored.length > 0 && <Box borderLeftWidth="3px" borderColor="purple.300" pl={3}>
+        <Heading as="h4" size="xs" mb={1} data-testid="new-wording">New wording to check before sending</Heading>
+        <Text fontSize="sm" mb={1}>The writer wrote these sentences; they are not word for word from the reviewed draft. Read them before the proposal goes out.</Text>
+        <Stack as="ul" pl={5} spacing={1}>{authored.map((a, i) => <Text as="li" key={`${a.section}-${i}`} fontSize="sm"><strong>{label(a.section)}:</strong> {a.sentence}</Text>)}</Stack>
       </Box>}
       {editsDropped.length > 0 && <Box>
         <Text fontWeight="600">Edits not applied</Text>
