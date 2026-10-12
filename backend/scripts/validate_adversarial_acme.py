@@ -21,9 +21,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from validate_automatic_review_acme import (  # noqa: E402  (stdlib-only module top level)
+    AUTHORED,
     FIXED_SUMMARY,
     GUARANTEE,
     NEW_LIMITATION,
+    NEW_WORDING,
     REVISION_SUMMARY,
     scripted_master_revision,
 )
@@ -156,6 +158,14 @@ def main():
                 ).wait_for()
                 page.get_by_text("Edited sections", exact=True).wait_for()
                 page.get_by_text("Applied in revision", exact=True).wait_for()
+                # The writer's own sentences, listed for the owner to read before sending.
+                wording = page.get_by_test_id("new-wording")
+                wording.wait_for()
+                assert wording.inner_text().strip() == NEW_WORDING, wording.inner_text()
+                items = wording.locator("xpath=..").locator("li").all_inner_texts()
+                assert items == [
+                    f"{a['section'].replace('_', ' ')}: {a['sentence']}" for a in AUTHORED
+                ], items
                 page.get_by_text("This draft already had its one-time review.", exact=True).wait_for()
                 assert page.get_by_role(
                     "button", name="Start adversarial review", exact=True
@@ -182,12 +192,16 @@ def main():
             runs = fixture.writer_runs(env)
             report = (args.output / "acme-review-report.md").read_text()
             assert "Master revision" in report, report[:2000]
+            assert f"### {NEW_WORDING}" in report, report[:4000]
+            for a in AUTHORED:
+                assert f"- {a['section']}: {a['sentence']}" in report, a
             assert len(data["rounds"]) == 1 and len(fixture.FakeTransport.calls) == 16
             assert len(writer_calls) == 1, writer_calls
             assert data["status"] == "completed" and data["verdict"] == "BLOCKED", data
             assert data["rounds"][0]["score"] == 88, data["rounds"][0]["score"]
             assert data["revision_status"] == "applied", data["revision_status"]
             assert data["revision"]["summary"] == REVISION_SUMMARY, data["revision"]
+            assert data["revision"]["authored_sentences"] == AUTHORED, data["revision"]
             assert len(runs) == 2 and str(runs[-1].id) == data["selected_run_id"], runs
             revised = json.loads(runs[-1].output_json)
             meta = json.loads(runs[-1].input_json)
@@ -223,6 +237,7 @@ def main():
                         "edited_sections": [
                             e["section"] for e in data["revision"]["edits_applied"]
                         ],
+                        "authored_sentences": len(data["revision"]["authored_sentences"]),
                         "writer_runs": len(fixture.writer_runs(env)),
                         "browser_errors": errors,
                         "output": str(args.output),

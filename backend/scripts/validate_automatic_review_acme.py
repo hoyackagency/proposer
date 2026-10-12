@@ -63,6 +63,13 @@ FIXED_SUMMARY = "Proposed intake pilot with buyer acceptance."
 NEW_LIMITATION = (
     "Delivery dates are proposed and become firm only after Acme acceptance testing."
 )
+# The sentences of the applied edits that are not word for word from the reviewed draft: the
+# owner reads them before sending (panel revision.authored_sentences, signal authored_count).
+AUTHORED = [
+    dict(section="executive_summary", sentence=FIXED_SUMMARY),
+    dict(section="scope_limitations", sentence=NEW_LIMITATION),
+]
+NEW_WORDING = "New wording to check before sending"
 OFFER_BASIS = (
     "Outside the offer: the Acme RFP supplies no uptime guarantee and the engagement is the "
     "controlled intake pilot only; a round-the-clock managed support desk is not a Hoyack "
@@ -563,6 +570,7 @@ def main():
                         applied=1, declined_outside_offer=1, owner_needed=0, not_sent=0
                     ), signal
                     assert signal["owner_needed"] == [], signal
+                    assert signal["authored_count"] == len(AUTHORED), signal
                     assert signal["error"] is None, signal
                     # The revision run resolves to the same panel.
                     by_revision = automatic(revision_id)
@@ -578,6 +586,7 @@ def main():
                         "scope_limitations",
                     ], revision
                     assert revision["edits_dropped"] == [], revision
+                    assert revision["authored_sentences"] == AUTHORED, revision
                     by_quote = {
                         f["proposal_quote"]: f["stable_key"]
                         for f in panel["rounds"][0]["findings"]
@@ -612,11 +621,13 @@ def main():
                     assert signal["decisions"] == dict(
                         applied=0, declined_outside_offer=0, owner_needed=0, not_sent=0
                     ), signal
+                    assert signal["authored_count"] == 0, signal
                     assert signal["error"], signal
                     assert "Master revision failed" in signal["error"], signal
                     assert panel["revision"]["status"] == "failed", panel["revision"]
                     assert panel["revision"]["run_id"] is None, panel["revision"]
                     assert panel["revision"]["error"], panel["revision"]
+                    assert panel["revision"]["authored_sentences"] == [], panel["revision"]
                     correction = panel["rounds"][0]["correction"]
                     assert correction and correction["status"] == "failed", correction
                     # The reviewed base draft stays the latest and final draft.
@@ -660,6 +671,16 @@ def main():
                         "Declined: outside what Hoyack offers", exact=True
                     ).wait_for()
                     page.get_by_text(OFFER_BASIS).first.wait_for()
+                    # The writer's own sentences, listed for the owner to read before sending.
+                    wording = page.get_by_test_id("new-wording")
+                    wording.wait_for(timeout=15000)
+                    assert wording.inner_text().strip() == NEW_WORDING, wording.inner_text()
+                    items = wording.locator("xpath=..").locator("li").all_inner_texts()
+                    assert items == [
+                        f"{a['section'].replace('_', ' ')}: {a['sentence']}" for a in AUTHORED
+                    ], items
+                else:
+                    assert page.get_by_test_id("new-wording").count() == 0
                 page.get_by_role(
                     "heading", name="Adversarial review", exact=True
                 ).scroll_into_view_if_needed()
@@ -674,6 +695,12 @@ def main():
                 assert "Master revision" in report.text, report.text[:2000]
                 if one_pass:
                     assert OFFER_BASIS in report.text, report.text[:4000]
+                    assert f"### {NEW_WORDING}" in report.text, report.text[:4000]
+                    for a in AUTHORED:
+                        line = f"- {a['section']}: {a['sentence']}"
+                        assert line in report.text, line
+                else:
+                    assert NEW_WORDING not in report.text, report.text[:4000]
                 (args.output / "acme-review-report.md").write_text(report.text)
                 # Export: allowed once the review is terminal, whatever its verdict.
                 export, artifact = export_markdown()
@@ -758,6 +785,7 @@ def main():
                     writer_calls=len(writer_calls),
                     revision_status=signal["revision_status"],
                     decisions=signal["decisions"],
+                    authored_count=signal["authored_count"],
                     base_run_id=draft["id"],
                     finalized_run_id=signal["finalized_run_id"],
                     latest_run_id=latest["id"],
