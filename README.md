@@ -18,8 +18,8 @@ agents, including the Hermes `ceo` profile.
 | Hermes gateway | Optional, on the host (`127.0.0.1:8642`). It serves the `ceo` writer profile and the 16 reviewer profiles. |
 
 There is no Alembic. On startup `init_db()` (`backend/app/core/db.py`) runs `SQLModel.metadata.create_all`,
-then lightweight `ALTER TABLE ... ADD COLUMN` checks for columns added later to `proposal`, `campaign` and
-`reviewpanel`, then seeds the default campaigns and agent configs. New tables and columns appear on the
+then lightweight `ALTER TABLE ... ADD COLUMN` checks for columns added later to `proposal`, `client` (SQLite
+only), `campaign` and `reviewpanel`, then seeds the default campaigns and agent configs. New tables and columns appear on the
 next start; nothing is ever dropped.
 
 API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`.
@@ -275,7 +275,7 @@ set) and `npm install && npm run dev` in `frontend/`.
 ```bash
 (cd backend && ~/anaconda3/envs/proposer/bin/python -m pytest -q -p no:cacheprovider)   # host conda env "proposer"
 (cd frontend && npm run build)                                                        # tsc type-check + Vite build
-(cd mcp-server && .venv/bin/python -m pytest -q)
+(cd mcp-server && .venv/bin/python -m pytest -q)                                      # needs .venv/bin/pip install -e ".[dev]"
 ```
 
 The backend suite (about 1,240 tests, around 2 minutes) uses SQLite fixtures and needs no Postgres. On a
@@ -304,9 +304,10 @@ docker run --rm --user 1000:1000 -e HOME=/tmp --tmpfs /docs:uid=1000,gid=1000 \
   python /src/scripts/validate_adversarial_acme.py --frontend-dist /dist --output /out/browser'
 ```
 
-Two more validation scripts are available. `validate_live_review_acme.py` runs one real 16-profile review
-in a temporary database; it costs inference, and `--master-revision` adds the real writer revision.
-`validate_gov_acme.py` validates the Gov template on the synthetic Acme RFP.
+Three more validation scripts are available. `validate_live_review_acme.py` runs one real 16-profile
+review in a temporary database; it costs inference, and `--master-revision` adds the real writer revision.
+`validate_gov_acme.py` validates the Gov template on the synthetic Acme RFP, and `validate_gov_browser.py`
+is a Playwright UI smoke test of that draft against an isolated test server (`GOV_UI_URL`).
 
 CI (`.github/workflows/ci.yml`, on push and PR) installs the backend and imports the app, then installs
 and builds the frontend. It does not run pytest.
