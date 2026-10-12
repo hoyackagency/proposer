@@ -472,9 +472,8 @@ def test_owner_evidence_findings_are_forced_owner_needed(env):
     raw["pricing_model"]["total_budget"] = 12000  # deterministic_guard findings
     set_draft(env, raw)
     FakeTransport.behavior = "missing"  # missing_evidence findings
-    reviser = writer(
-        [("executive_summary", "Proposed approach; delivery assumptions are listed in scope.")]
-    )
+    qualified = EXEC_CLAIM + " Delivery assumptions are listed in scope."
+    reviser = writer([("executive_summary", qualified)])
     panel = launch(env)
     process_panel(env[0], panel, FakeTransport, reviser)
     data = result(env, panel)
@@ -486,11 +485,12 @@ def test_owner_evidence_findings_are_forced_owner_needed(env):
     assert decisions and all(d["decision"] == "owner_needed" for d in decisions)
     assert all(d["source"] == "owner_evidence" for d in decisions)
     assert all(d["rationale"].startswith("Owner evidence required") for d in decisions)
-    # The writer may still qualify wording; the edit applies, money stays protected.
+    # The writer may still qualify wording (append only); money stays protected.
     assert data["revision_status"] == "applied"
     assert data["revision"]["counts"]["owner_needed"] == len(decisions)
     base, revised = writer_runs(env)
     after = json.loads(revised.output_json)
+    assert after["executive_summary"] == qualified
     assert after["pricing_model"]["total_budget"] == 12000
     assert_protected_identical(json.loads(base.output_json), after)
 
@@ -1023,6 +1023,218 @@ def test_figure_guard_money_percent_and_plain_numbers(env):
     assert check("Starts in 2026 over 8 weeks.") == []  # plain numbers from the evidence
     assert check("Phase 7 begins.") == ["7"]
     assert check("$15,000.00 total") == []  # normalised value
+    # Same amount, same rate unit, in other words (C01).
+    for ok in ("$150 per hour", "$150 an hour", "$150 hourly", "$15k total", "USD 15,000"):
+        assert check(ok) == [], ok
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We offer a ten percent discount and a fifty thousand dollar cap.",
+        "Payment is 100 percent due at signing.",
+        "Total investment: USD 150 per month for 15,000 users.",
+        "The engagement is $15,000 per month.",
+        "Hoyack will deliver the full rollout for USD 48,000 with 100 percent uptime.",
+        "Blended rate: $150-175 per hour; total USD99,999.",
+        "USD 48,000",
+        "48,000 USD",
+        "48,000 dollars",
+        "175 dollars per hour",
+        "$150–175/hour",
+        "Between $15,000 and 48,000",
+        "15 percent",
+        "100 percent uptime",
+        "twenty percent",
+        "Fifty thousand dollars",
+        "USD48,000",
+        "EUR9,600",
+        "approx.48%",
+        "FY2029",
+        "SOC2",
+        "ISO27001",
+        "\uff14\uff18\uff05 faster",  # full-width 48%
+        "\uff04\uff14\uff18,000",  # full-width $48,000
+        "The pilot costs 100 dollars per hour.",
+        "Total: USD 150 for the pilot.",
+        "Offered at 9,000 dollars, within your budget.",
+        "Offered at 9,000, within your budget.",
+        "$48,000",
+        "30%",
+        "A $2.5M program.",
+    ],
+)
+def test_figure_guard_refuses_new_money_percent_and_glued_figures(env, text):
+    """C01: currency codes and words, multipliers, rate units, ranges, percent words, spelled
+    amounts, glued tokens and full-width digits are all checked; money and percentages never
+    come from evidence, and evidence money is never licensed as a plain number."""
+    raw = base_raw(env)
+    original = revision_module.FigureIndex()
+    original.add_value(raw)
+    evidence = revision_module.evidence_plain_numbers(
+        ["Budget ceiling $9,000. Acme has 48000 records across 30 sites."]
+    )
+    assert {"48000", "30"} <= evidence and "9000" not in evidence
+    problems = revision_module.new_figures(text, original, evidence)
+    assert problems, text
+    assert not any(p.startswith("$150") and "175" not in p for p in problems)
+
+
+def test_figure_guard_flags_exactly_the_new_figures(env):
+    raw = base_raw(env)
+    original = revision_module.FigureIndex()
+    original.add_value(raw)
+    evidence = revision_module.evidence_plain_numbers(["Acme has 48000 records across 30 sites."])
+    check = lambda text: revision_module.new_figures(text, original, evidence)  # noqa: E731
+    assert check("Blended rate: $150-175 per hour; total USD99,999.") == [
+        "175 per hour",
+        "USD99,999",
+    ]
+    assert check("We offer a ten percent discount and a fifty thousand dollar cap.") == [
+        "ten percent",
+        "fifty thousand dollar",
+    ]
+    assert check("Between $15,000 and 48,000 records.") == []  # a count, not a range
+    assert check("48,000 records across 30 sites.") == []  # plain numbers from discovery
+    assert check("$48,000 and 30% savings.") == ["$48,000", "30%"]
+
+
+def test_non_gov_edits_may_quote_only_pricing_amounts(env):
+    """C01: like planning's unexpected_amounts, a default draft's narrative may quote only the
+    pricing section's amounts (or money its own section already carried)."""
+    raw = base_raw(env)
+    raw["issues_you_face"] = "Manual entry costs Acme about $50,000 a year in rework."
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="executive_summary",
+                content="Proposed approach that removes the $50,000 a year in rework.",
+                finding_keys=["k1"],
+            ),
+            RevisionEdit(
+                section="issues_you_face",
+                content="Manual entry costs Acme about $50,000 a year in rework and delays.",
+                finding_keys=["k1"],
+            ),
+            RevisionEdit(
+                section="overview_objectives",
+                content="Acme needs a controlled intake pilot for $15,000 at $150/hour.",
+                finding_keys=["k1"],
+            ),
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert [d["section"] for d in dropped] == ["executive_summary"]
+    assert dropped[0]["reason"].startswith("Unexpected amount: $50,000 a year")
+    assert [a["section"] for a in applied] == ["issues_you_face", "overview_objectives"]
+
+
+def test_owner_evidence_gaps_are_never_filled_by_the_writer(env):
+    """C11: an edit for owner-evidence findings may only append a qualification, and no edit
+    may remove an [Input needed: ...] gap."""
+    raw = base_raw(env)
+    raw["solutions_that_define_success"] = (
+        "Human approval precedes every ERP posting. "
+        "[Input needed: named project manager and active security clearance level]"
+    )
+    prepared = _prepared(
+        raw,
+        [_finding("own", category="missing_evidence", owner=True), _finding("k2")],
+    )
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            # Replaces the gap with an invented fact (and addresses an ordinary finding too).
+            RevisionEdit(
+                section="solutions_that_define_success",
+                content="Human approval precedes every ERP posting. Our named project manager "
+                "holds an active Top Secret clearance.",
+                finding_keys=["own", "k2"],
+            ),
+            # Owner-evidence-only edit that rewrites instead of qualifying.
+            RevisionEdit(
+                section="executive_summary",
+                content="We deliver with full credentials on file.",
+                finding_keys=["own"],
+            ),
+            # Owner-evidence-only edit that keeps the text and appends an assumption: allowed.
+            RevisionEdit(
+                section="issues_you_face",
+                content="Manual entry delays purchasing. Volumes are assumed from the discovery call.",
+                finding_keys=["own"],
+            ),
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    reasons = {d["section"]: d["reason"] for d in dropped}
+    assert reasons["solutions_that_define_success"].startswith(
+        "Would remove an owner input gap ([Input needed: named project manager"
+    )
+    assert reasons["executive_summary"].startswith("Owner evidence required")
+    assert applied == [{"section": "issues_you_face", "finding_keys": ["own"]}]
+    assert candidate["solutions_that_define_success"] == raw["solutions_that_define_success"]
+
+
+def test_revision_text_is_sanitized_and_never_mentions_the_review(env):
+    """C12: revised prose goes through the writer's internal-language sanitizer, and edits that
+    talk about the review, reviewers, findings, scores or stable keys are dropped."""
+    raw = base_raw(env)
+    prepared = _prepared(raw, [_finding("k1"), _finding("abc123def456")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="overview_objectives",
+                content="The existing pricing record conflicts with the discovery budget and "
+                "should not be sent. Acme needs a controlled, human-approved intake pilot.",
+                finding_keys=["k1"],
+            ),
+            RevisionEdit(
+                section="executive_summary",
+                content="As the CFO reviewer noted in the adversarial review, the guarantee was removed.",
+                finding_keys=["k1"],
+            ),
+            RevisionEdit(
+                section="issues_you_face",
+                content="Manual entry delays purchasing (abc123def456).",
+                finding_keys=["abc123def456"],
+            ),
+            RevisionEdit(
+                section="scope_limitations",
+                content=[
+                    "Buyer supplies mailbox access.",
+                    "This addresses the finding with a score of ninety.",
+                ],
+                finding_keys=["k1"],
+            ),
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert [a["section"] for a in applied] == ["overview_objectives"]
+    leaked = revision.edits[0].content
+    assert candidate["overview_objectives"] == pws._remove_internal_language(leaked)
+    assert "should not be sent" not in candidate["overview_objectives"]
+    assert candidate["overview_objectives"].endswith(
+        "Acme needs a controlled, human-approved intake pilot."
+    )
+    reasons = {d["section"]: d["reason"] for d in dropped}
+    assert set(reasons) == {"executive_summary", "issues_you_face", "scope_limitations"}
+    assert all(r.startswith("Mentions the review") for r in reasons.values())
+    # Vocabulary the draft already used is not review meta.
+    raw2 = dict(raw, issues_you_face="Approvals wait for a manual review step.")
+    ok = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="issues_you_face",
+                content="Approvals wait for the review step, which delays purchasing.",
+            )
+        ],
+    )
+    _, applied, dropped = revision_module.apply_edits(_prepared(raw2), ok)
+    assert not dropped and applied
 
 
 def test_scope_limitations_may_only_append_and_signature_is_kept(env):

@@ -16,6 +16,7 @@ import copy
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
@@ -298,7 +299,12 @@ def prepare(session, panel, round, report) -> RevisionInput:
         findings=sent,
         not_sent=not_sent,
         allowed=sorted(allowed),
-        evidence_texts=[str(d.get("text", "")) for d in packet.get("documents", [])],
+        # Plain numbers may come only from discovery, transcript and requirements evidence.
+        evidence_texts=[
+            str(d.get("text", ""))
+            for d in packet.get("documents", [])
+            if d.get("kind") in PLAIN_EVIDENCE_KINDS
+        ],
         upwork_safe=bool(proposal and proposal.upwork_safe),
         transport_timeout=transport_timeout,
     )
@@ -313,25 +319,190 @@ def call_writer(prepared: RevisionInput) -> MasterRevision:
 
 
 # ---------------------------------------------------------------- figure guard
+#
+# The writer may not change prices or figures. Every numeric token in revised text is checked:
+# - money (currency symbol, code or word, a k/M/thousand/million multiplier, a rate unit, or a
+#   range continuation of a money figure) must already be in the ORIGINAL draft, with the same
+#   rate unit ("$150/hour" does not license "$150" or "$150 per month");
+# - percentages ("%", percent, per cent, pct) must already be in the original draft;
+# - digits glued to letters (FY2029, SOC2, ISO27001) must appear as that token in the original;
+# - spelled-out money or percent phrases ("ten percent", "fifty thousand dollars") must appear
+#   in the original;
+# - other plain numbers may come from the original or from discovery, transcript and
+#   requirements evidence (never from calculator, campaign or client dumps, and never a value
+#   that the evidence states as money or a percentage).
 
-FIGURE_RE = re.compile(
-    r"(?P<cur>[$€£])?\s*(?<![\w.,])(?P<num>\d[\d,]*(?:\.\d+)?)(?P<pct>\s*%)?"
+PLAIN_EVIDENCE_KINDS = frozenset({"discovery", "transcript", "requirements"})
+NUMBER_RE = re.compile(r"(?<!\d)(?<!\d[.,])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_CUR_BEFORE_RE = re.compile(
+    r"(?:[$€£¥]|(?<![^\W\d_])(?:usd|eur|gbp|cad|aud|chf|inr|jpy)\.?)\s*$", re.IGNORECASE
 )
+_MULTIPLIER_RE = re.compile(
+    r"^(?:\s?(?P<short>k|mm|m|bn|b)\b|\s+(?P<word>thousand|million|billion)\b)", re.IGNORECASE
+)
+_CUR_AFTER_RE = re.compile(
+    r"^\s*(?:[$€£¥]|(?:usd|eur|gbp|cad|aud|chf|inr|jpy|dollars?|euros?|pounds?|bucks)\b)",
+    re.IGNORECASE,
+)
+_PERCENT_RE = re.compile(
+    r"^\s*(?:%|percent\b|per\s*cent\b|pct\b|percentage\s+points?\b)", re.IGNORECASE
+)
+_UNIT_WORDS = {
+    "hour": "hour", "hr": "hour", "h": "hour", "hourly": "hour",
+    "day": "day", "daily": "day",
+    "week": "week", "wk": "week", "weekly": "week",
+    "month": "month", "mo": "month", "monthly": "month",
+    "year": "year", "yr": "year", "annum": "year", "annually": "year", "annual": "year",
+    "yearly": "year",
+    "user": "user", "seat": "user", "license": "user", "licence": "user",
+}
+_RATE_RE = re.compile(
+    r"^\s*(?:(?:/\s*|per\s+|an?\s+|each\s+)(?P<unit>hour|hr|h|day|week|wk|month|mo|year|yr"
+    r"|annum|user|seat|licen[cs]e)s?|(?P<adj>hourly|daily|weekly|monthly|annually|annual|yearly))\b",
+    re.IGNORECASE,
+)
+# Currency-less rates count as money only for billing-rate units.
+_BARE_RATE_UNITS = frozenset({"hour", "day"})
+_RANGE_JOIN_RE = re.compile(r"\s*(?:-|–|—|to|and|or|through)\s*", re.IGNORECASE)
+_COUNT_NOUN_RE = re.compile(
+    r"^\s*(?:hours?|hrs?|days?|weeks?|months?|years?|users?|seats?|people|staff|employees"
+    r"|records|items|sites|locations|licen[cs]es?|phases?|milestones?|sprints?|members?)\b",
+    re.IGNORECASE,
+)
+_GLUED_TOKEN_RE = re.compile(r"[^\W_]+(?:[.,][^\W_]+)*")
+_NUMBER_WORD = (
+    r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen"
+    r"|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty"
+    r"|seventy|eighty|ninety|hundred|thousand|million|billion|half|a)"
+)
+SPELLED_RE = re.compile(
+    rf"\b{_NUMBER_WORD}(?:[\s-]+(?:and[\s-]+)?{_NUMBER_WORD})*[\s-]+(?:percent|per\s*cent|pct"
+    r"|percentage\s+points?|dollars?|euros?|pounds?|usd|eur|gbp|bucks)\b",
+    re.IGNORECASE,
+)
+_MULTIPLIERS = {
+    "k": 1000, "thousand": 1000, "m": 1000000, "mm": 1000000, "million": 1000000,
+    "b": 1000000000, "bn": 1000000000, "billion": 1000000000,
+}
 
 
-def _number_value(text: str) -> str:
+def _ascii_digits(text: str) -> str:
+    """NFKC (full-width digits and percent signs) and any other Unicode decimal digit -> ASCII."""
+    text = unicodedata.normalize("NFKC", text or "")
+    return "".join(
+        str(unicodedata.decimal(ch)) if ch.isdecimal() and not ch.isascii() else ch for ch in text
+    )
+
+
+def _phrase_text(text: str) -> str:
+    return " ".join(re.split(r"[\s-]+", _ascii_digits(text).lower())).strip()
+
+
+def _number_value(text: str, multiplier: int = 1) -> str:
     plain = text.replace(",", "").rstrip(".")
     try:
-        return format(Decimal(plain).normalize(), "f")
+        return format((Decimal(plain) * multiplier).normalize(), "f")
     except (InvalidOperation, ValueError):
         return plain
 
 
+@dataclass
+class Figure:
+    kind: str  # money | percent | plain | token
+    value: str  # normalised number, "value/unit" for a money rate, or the glued token
+    matched: str
+    start: int = 0
+    end: int = 0
+    unit: str | None = None
+
+
+def _scan(text: str) -> list[Figure]:
+    text = _ascii_digits(text)
+    items: list[Figure] = []
+    for match in NUMBER_RE.finditer(text):
+        a, b = match.span()
+        before, after = text[:a], text[b:]
+        cur_before = _CUR_BEFORE_RE.search(before[-16:])
+        head = a - (len(cur_before.group(0)) if cur_before else 0)
+        glued_left = a > 0 and text[a - 1].isalpha() and not cur_before
+        multiplier, tail = 1, b
+        mult = _MULTIPLIER_RE.match(after)
+        if mult:
+            multiplier = _MULTIPLIERS[(mult.group("short") or mult.group("word")).lower()]
+            tail += mult.end()
+        glued_right = not mult and b < len(text) and text[b].isalpha()
+        if glued_left or glued_right:
+            token = next(
+                t for t in _GLUED_TOKEN_RE.finditer(text) if t.start() <= a < t.end()
+            ).group(0)
+            items.append(Figure("token", token.lower(), token, a, b))
+            continue
+        cur_after = _CUR_AFTER_RE.match(text[tail:])
+        if cur_after:
+            tail += cur_after.end()
+        percent = _PERCENT_RE.match(text[tail:])
+        rate = None if percent else _RATE_RE.match(text[tail:])
+        unit = None
+        if rate:
+            unit = _UNIT_WORDS[(rate.group("unit") or rate.group("adj")).lower()]
+        value = _number_value(match.group(0), multiplier)
+        if percent:
+            kind = "percent"
+            tail += percent.end()
+        elif cur_before or cur_after or (multiplier != 1 and not _COUNT_NOUN_RE.match(text[tail:])):
+            kind = "money"
+        elif unit in _BARE_RATE_UNITS:
+            kind = "money"
+        else:
+            kind, unit = "plain", None
+        end = tail + (rate.end() if rate and kind == "money" else 0)
+        items.append(Figure(kind, value, text[head:end].strip(), head, tail, unit))
+    # A number joined to a money figure by a range connector is money too ($150-175/hour,
+    # "$15,000 to 48,000"); a rate unit after either end applies to both.
+    for first, second in zip(items, items[1:]):
+        if (
+            first.kind == "money"
+            and second.kind == "plain"
+            and _RANGE_JOIN_RE.fullmatch(text[first.end : second.start])
+            and not _COUNT_NOUN_RE.match(text[second.end :])
+        ):
+            second.kind = "money"
+            rate = _RATE_RE.match(text[second.end :])
+            if rate:
+                second.unit = _UNIT_WORDS[(rate.group("unit") or rate.group("adj")).lower()]
+        if first.kind == second.kind == "money" and _RANGE_JOIN_RE.fullmatch(
+            text[first.end : second.start]
+        ):
+            first.unit = first.unit or second.unit
+            second.unit = second.unit or first.unit
+    for item in items:
+        if item.kind == "money" and item.unit:
+            item.value = f"{item.value}/{item.unit}"
+    return items
+
+
 def figures(text: str):
-    """(kind, normalized value, matched text) for every figure: money, percent or plain."""
-    for match in FIGURE_RE.finditer(text or ""):
-        kind = "money" if match.group("cur") else "percent" if match.group("pct") else "plain"
-        yield kind, _number_value(match.group("num")), match.group(0).strip()
+    """(kind, normalized value, matched text) for every figure: money, percent, plain or token.
+
+    A money rate's value carries its unit ("150/hour"); a token is the glued word, lowercased."""
+    for item in _scan(text):
+        yield item.kind, item.value, item.matched
+
+
+def spelled_phrases(text: str) -> list[str]:
+    """Spelled-out money and percent phrases ("ten percent", "fifty thousand dollars")."""
+    phrases = []
+    for match in SPELLED_RE.finditer(_ascii_digits(text)):
+        words = _phrase_text(match.group(0)).split()
+        while words and words[0] in {"a", "and"}:
+            words = words[1:]
+        if len(words) > 1:
+            phrases.append(" ".join(words))
+    return phrases
+
+
+def _bare(value: str) -> str:
+    return value.split("/", 1)[0]
 
 
 @dataclass
@@ -339,10 +510,21 @@ class FigureIndex:
     money: set = field(default_factory=set)
     percent: set = field(default_factory=set)
     plain: set = field(default_factory=set)
+    tokens: set = field(default_factory=set)
+    texts: list = field(default_factory=list)
+
+    @property
+    def phrase_text(self) -> str:
+        return " | ".join(self.texts)
 
     def add_text(self, text: str):
+        text = str(text)
+        self.texts.append(_phrase_text(text))
         for kind, value, _ in figures(text):
-            self.plain.add(value)
+            if kind == "token":
+                self.tokens.add(value)
+                continue
+            self.plain.add(_bare(value))
             if kind == "money":
                 self.money.add(value)
             elif kind == "percent":
@@ -366,18 +548,70 @@ class FigureIndex:
                 self.add_value(item)
 
 
+def evidence_plain_numbers(texts) -> set:
+    """Plain numbers stated in evidence; values the evidence states as money or a percentage
+    (or inside a glued token) are never licensed as plain numbers."""
+    plain = set()
+    for text in texts:
+        plain.update(value for kind, value, _ in figures(text) if kind == "plain")
+    return plain
+
+
 def new_figures(text: str, original: FigureIndex, evidence_plain: set) -> list[str]:
-    """Figures not allowed in revised text. Money and percentages must already be in the draft;
-    plain numbers may also come from the frozen packet evidence."""
+    """Figures not allowed in revised text (see the figure guard notes above)."""
     problems = []
     for kind, value, matched in figures(text):
         if kind == "money":
             ok = value in original.money
         elif kind == "percent":
             ok = value in original.percent
+        elif kind == "token":
+            ok = value in original.tokens
         else:
             ok = value in original.plain or value in evidence_plain
         if not ok and matched not in problems:
+            problems.append(matched)
+    phrase_text = original.phrase_text
+    for phrase in spelled_phrases(text):
+        if phrase not in phrase_text and phrase not in problems:
+            problems.append(phrase)
+    return problems
+
+
+def authoritative_money(raw: dict) -> set:
+    """Money a non-Gov narrative edit may quote: the pricing section and the stored pricing
+    and subscription figures (the planning and Gov guards cover their own templates)."""
+    index = FigureIndex()
+    index.add_text(str(raw.get("pricing") or ""))
+    money = set(index.money)
+
+    def walk(value, key=""):
+        if isinstance(value, bool):
+            return
+        if isinstance(value, (int, float)) and math.isfinite(value):
+            amount = _number_value(repr(value))
+            money.add(amount)
+            if "rate" in key:
+                money.add(amount + "/hour")
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                walk(v, str(k))
+        elif isinstance(value, (list, tuple)):
+            for v in value:
+                walk(v, key)
+
+    for key in ("pricing_model", "pricing_snapshot", "subscription_pricing"):
+        walk(raw.get(key))
+    return money
+
+
+def unexpected_amounts(text: str, allowed: set) -> list[str]:
+    """Money in an edited section that is not one of the authoritative amounts."""
+    problems = []
+    for kind, value, matched in figures(text):
+        if kind != "money" or value in allowed or _bare(value) in allowed:
+            continue
+        if matched not in problems:
             problems.append(matched)
     return problems
 
@@ -424,8 +658,18 @@ def _set_section(raw, section, content, gov):
         raw[section] = content
 
 
+def _clean(text: str) -> str:
+    """The writer's own internal-language sanitizer (plain-text clean-up, no pricing)."""
+    from app.services import proposal_writer_service as pws
+
+    return pws._remove_internal_language(str(text))
+
+
 def _normalise_content(edit, raw, gov, keep_signature):
-    """Return (content to store, text whose figures are checked) or raise ValueError(reason)."""
+    """Return (content to store, text whose figures are checked) or raise ValueError(reason).
+
+    Revised prose and added limitations go through the same internal-language sanitizer as a
+    fresh writer draft before any check."""
     from app.services import proposal_writer_service as pws
 
     section = edit.section
@@ -435,9 +679,10 @@ def _normalise_content(edit, raw, gov, keep_signature):
             raise ValueError("Section is not present in this draft.")
         if not target.get("applicable", True):
             raise ValueError("Section is marked not applicable.")
-        if not isinstance(edit.content, str) or not edit.content.strip():
+        if not isinstance(edit.content, str) or not _clean(edit.content).strip():
             raise ValueError("Section content must be nonempty text.")
-        return edit.content.strip(), edit.content
+        text = _clean(edit.content).strip()
+        return text, text
     if section in LIST_FIELDS:
         if not isinstance(edit.content, list):
             raise ValueError(
@@ -451,17 +696,56 @@ def _normalise_content(edit, raw, gov, keep_signature):
             raise ValueError(
                 "An existing scope limitation was dropped or reworded; limitations may only be added or qualified."
             )
+        # Existing items stay verbatim; only added items are sanitized (emptied ones vanish).
+        cleaned = [item if item in original else _clean(item) for item in items]
+        items = [item for item in cleaned if item]
         added = [item for item in items if item not in original]
         return items, "\n".join(added)
-    if not isinstance(edit.content, str) or not edit.content.strip():
+    if not isinstance(edit.content, str) or not _clean(edit.content).strip():
         raise ValueError("Section content must be nonempty text.")
-    text = edit.content.strip()
+    text = _clean(edit.content).strip()
     if section == "executive_summary":
-        body = pws._strip_executive_signature(text)
-        if not body.strip():
+        body = _clean(pws._strip_executive_signature(text)).strip()
+        if not body:
             raise ValueError("Section content must be nonempty text.")
         return (pws._ensure_executive_signature(body) if keep_signature else body), body
     return text, text
+
+
+INPUT_NEEDED_RE = re.compile(r"\[input needed:[^\]]*\]", re.IGNORECASE)
+# Review vocabulary that must never reach client-facing text (unless the draft already used it).
+REVIEW_META_RE = re.compile(
+    r"\b(?:adversarial|reviewers?|review panel|panel review|findings?"
+    r"|scores?|scored|scoring|stable[ _]keys?|master revision|cfo lens|ceo lens|coo lens|cto lens)\b",
+    re.IGNORECASE,
+)
+
+
+def _base_text(raw, section, gov):
+    """The reviewed section as text (an executive summary without its signature)."""
+    from app.services import proposal_writer_service as pws
+
+    value = _section_content(raw, section, gov)
+    if isinstance(value, list):
+        return "\n".join(str(item) for item in value)
+    text = str(value or "")
+    if not gov and section == "executive_summary":
+        text = pws._strip_executive_signature(text)
+    return text.strip()
+
+
+def _review_meta(text: str, original_text: str, sent_keys) -> list[str]:
+    """Review vocabulary or stable keys that the revised text adds."""
+    found = []
+    for match in REVIEW_META_RE.finditer(text):
+        term = match.group(0).lower()
+        if term not in original_text and term not in found:
+            found.append(term)
+    lowered = text.lower()
+    for key in sent_keys:
+        if key and key.lower() in lowered and key not in found:
+            found.append(key)
+    return found
 
 
 def _assert_protected(raw: dict, candidate: dict, allowed, gov: bool):
@@ -504,16 +788,19 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
     gov = raw.get("template_key") == "gov"
     allowed = allowed_sections(raw)
     sent_keys = {f["stable_key"] for f in prepared.findings}
+    owner_keys = {f["stable_key"] for f in prepared.findings if f.get("owner_evidence_required")}
     original = FigureIndex()
     original.add_value(raw)
-    evidence_plain = set()
-    for text in prepared.evidence_texts:
-        evidence_plain.update(value for _, value, _ in figures(text))
+    original_text = canonical(raw).lower()
+    evidence_plain = evidence_plain_numbers(prepared.evidence_texts)
     keep_signature = not gov and pws._has_executive_signature(
         str(raw.get("executive_summary") or "")
     )
     base_planning = None if gov else _planning_reasons(raw)
     base_gov = _gov_open_items(raw, prepared.upwork_safe) if gov else None
+    # Non-Gov, non-planning narrative may quote only the authoritative pricing amounts
+    # (planning and Gov drafts run their own price guards below).
+    pricing_money = authoritative_money(raw) if not gov and base_planning is None else None
     candidate = copy.deepcopy(raw)
     seen, applied, dropped = set(), [], []
     for edit in revision.edits:
@@ -535,12 +822,49 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
         except ValueError as exc:
             drop(str(exc))
             continue
+        base = _base_text(raw, edit.section, gov)
+        new_text = "\n".join(content) if isinstance(content, list) else str(content)
+        meta = _review_meta(checked, original_text, sent_keys)
+        if meta:
+            drop(
+                "Mentions the review in client-facing text ("
+                + ", ".join(meta[:3])
+                + "); the proposal must not refer to the review, reviewers, findings or scores."
+            )
+            continue
+        removed = [m for m in INPUT_NEEDED_RE.findall(base) if m not in new_text]
+        if removed:
+            drop(
+                "Would remove an owner input gap ("
+                + removed[0]
+                + "); only the owner can supply that fact."
+            )
+            continue
+        if keys and set(keys) <= owner_keys and edit.section not in LIST_FIELDS:
+            # Owner-evidence gaps: the writer may only qualify, never replace the text.
+            if not (checked.strip().startswith(base) and len(checked.strip()) > len(base)):
+                drop(
+                    "Owner evidence required: the edit may only keep the existing text and "
+                    "append a qualifying assumption."
+                )
+                continue
         unknown = new_figures(checked, original, evidence_plain)
         if unknown:
             drop(
                 "New figure not in the original draft: " + ", ".join(unknown[:5]) + "."
             )
             continue
+        if pricing_money is not None:
+            section_money = FigureIndex()
+            section_money.add_text(base)
+            stray = unexpected_amounts(checked, pricing_money | section_money.money)
+            if stray:
+                drop(
+                    "Unexpected amount: "
+                    + ", ".join(stray[:3])
+                    + " is not one of the pricing section's amounts."
+                )
+                continue
         trial = copy.deepcopy(candidate)
         _set_section(trial, edit.section, content, gov)
         try:
