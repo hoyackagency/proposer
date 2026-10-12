@@ -736,6 +736,59 @@ def test_time_limit_after_full_coverage_reports_why_no_revision_ran(env):
     )
 
 
+def test_incomplete_coverage_still_gets_one_master_revision(env):
+    """C17 (R1): losing reviewers does not skip the revision; it uses the available findings."""
+    broken = [
+        r.profile for r in PanelConfig().reviewers if r.profile != "adversary-cfo-astra"
+    ][:4]
+
+    class PartlyBroken(FakeTransport):
+        def review(self, r, packet, *args):
+            out = super().review(r, packet, *args)
+            if r.profile in broken:
+                return ("{invalid",) + tuple(out[1:])
+            return out
+
+    FakeTransport.behavior = "negative"  # The CFO on astra answers REVISE.
+    reviser = writer([("executive_summary", "Proposed approach with buyer acceptance.")])
+    panel = launch(env)
+    process_panel(env[0], panel, PartlyBroken, reviser)
+    data = result(env, panel)
+    report = data["rounds"][0]["report"]
+    assert report["coverage_complete"] is False and report["valid_reviews"] == 12
+    assert len(FakeTransport.calls) == 12 + 4 * 2
+    assert len(reviser.calls) == 1 and data["revision_status"] == "applied"
+    assert data["status"] == "completed" and len(writer_runs(env)) == 2
+
+
+def test_cancel_during_the_review_round_never_revises(env):
+    """C18 (R1): a panel cancelled while reviewers run finishes without a master revision."""
+
+    def cancel():
+        with Session(env[0]) as s:
+            p = s.exec(select(ReviewPanel)).one()
+            p.cancel_requested = True
+            s.add(p)
+            s.commit()
+
+    FakeTransport.behavior = "negative"
+    LastCallHook.hook = cancel
+    reviser = writer([("executive_summary", "Proposed approach.")])
+    panel = launch(env)
+    try:
+        process_panel(env[0], panel, LastCallHook, reviser)
+    finally:
+        LastCallHook.hook = None
+    data = result(env, panel)
+    assert len(FakeTransport.calls) == 16
+    assert data["status"] == "cancelled" and data["revision_status"] is None
+    assert not reviser.calls and not WRITER_CALLS
+    assert len(writer_runs(env)) == 1 and not data["selected_run_id"]
+    with Session(env[0]) as s:
+        assert not s.exec(select(ReviewCorrection)).all()
+        assert delivery_guard(s, env[1]) is None
+
+
 def test_concurrent_user_edit_never_overwritten(env):
     class Editing(FakeTransport):
         def review(self, r, packet, *args):
