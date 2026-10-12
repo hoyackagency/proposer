@@ -305,6 +305,11 @@ export type CommitmentAuditSummary = {
   sentences: number;
   flag_count: number;
   flags?: { id?: string; section: string; sentence: string; category: string; reason?: string }[];
+  /** Round 8: original sentences the edits removed, and the removals that dropped a protective
+   * qualifier (each one kept its section unchanged). */
+  removed_sentences?: number;
+  removal_flag_count?: number;
+  removal_flags?: { id?: string; section: string; sentence: string; reason?: string }[];
 };
 
 /** One sentence the writer wrote in its master revision, in the section where it now stands. */

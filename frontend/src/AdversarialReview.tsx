@@ -177,6 +177,7 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
         <Stack as="ul" pl={5} spacing={1}>{authored.map((a, i) => <Text as="li" key={`${a.section}-${i}`} fontSize="sm"><strong>{label(a.section)}:</strong> {a.sentence}</Text>)}</Stack>
       </Box>}
       {audit?.status === "completed" && auditFlags != null && <Text fontSize="sm" data-testid="commitment-audit">Commitment auditor: {auditFlags} of {audit.sentences} new sentence{audit.sentences === 1 ? "" : "s"} flagged as a commitment and removed before saving.</Text>}
+      {audit?.status === "completed" && (audit.removed_sentences ?? 0) > 0 && <Text fontSize="sm" data-testid="commitment-audit-removals">Commitment auditor: {audit.removal_flag_count ?? 0} of {audit.removed_sentences} removed sentence{audit.removed_sentences === 1 ? "" : "s"} carried a protective qualifier; those sections were left as reviewed.</Text>}
       {editsDropped.length > 0 && <Box>
         <Text fontWeight="600">Edits not applied</Text>
         <Stack as="ul" pl={5} spacing={0}>{editsDropped.map((e, i) => <Text as="li" key={`${e.section}-${i}`} fontSize="sm">{label(e.section)}: {e.reason}</Text>)}</Stack>
