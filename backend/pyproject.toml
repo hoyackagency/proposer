@@ -16,6 +16,7 @@ dependencies = [
   # Converts logos python-docx cannot embed (e.g. WEBP) into PNG for export.
   "pillow>=10.0.0",
   "crewai[anthropic,openai]>=0.175.0; python_version < '3.14'",
+  "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]
@@ -30,3 +31,7 @@ pythonpath = ["."]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[tool.setuptools.package-data]
+"app.estimation" = ["constants/*.yaml"]
+"app.services.pricing" = ["plan/*.yaml"]
