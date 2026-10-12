@@ -180,12 +180,14 @@ Planning-suite §11 uses `{id, severity: material | minor, category, location, c
 7. Apply the revision's edits through per-edit guards and save the result as the new writer revision in the writer's normal resting status. That draft is the finalized draft.
 8. Stop. There is no second panel, no re-review of the master revision and no automatic review of later edits.
 
+Drafts written while the panel or automatic review is off are settled as `disabled` and never reviewed later, even after it is switched on; the owner can start one manually. The panel time budget (`max_duration_seconds`) counts from when the worker starts the panel, not from when it was queued.
+
 **Outcome after round 1.** No path loops back to another round.
 
 | Round-1 outcome | Master revision | Panel status | `revision_status` | Final draft |
 |---|---|---|---|---|
 | Cancelled, the panel time limit (`max_duration_seconds`) reached, or the proposal or its evidence changed during review | None | `cancelled`, or terminal with the stop reason in `error` | — | The base draft, or the user's newer edit |
-| Zero valid reviews (preflight failed, every job failed) | None | `failed`, with `error` | — | Base draft |
+| Zero valid reviews (preflight failed, every job failed) | None; the review can be started again manually | `failed`, with `error` | — | Base draft |
 | At least one valid review and zero findings | None | `completed` | `not_needed` | Base draft |
 | Findings present, `master_revision` switched off | None | `completed` | `skipped` | Base draft |
 | Findings present (coverage may be incomplete) | One | `revising`, then `completed` | `applied`, `no_applicable_changes` or `failed` | The revision run if applied, else the base draft |
@@ -313,7 +315,7 @@ Endpoints (all under `/api/v1`, every operation checked against the proposal/pan
 
 - `GET/PUT /adversarial/config`, `POST /adversarial/preflight`.
 - `GET /proposals/{id}/automatic-review?run_id=` — the one-time review of a writer run (status, verdict, score, coverage, revision status, revision run, finalized run, decision counts, owner-needed list, report path, error). It resolves the panel from the base run (through its dispatch) or from the revision run (through `adversarial_panel_id`).
-- `POST /proposals/{id}/adversarial-reviews` — manual start of one round plus the master revision, body `{shots_per_role_model: 1|3, master_revision: bool}`. Allowed only when no panel is active and the latest writer run is neither a master revision nor already linked to a panel.
+- `POST /proposals/{id}/adversarial-reviews` — manual start of one round plus the master revision, body `{shots_per_role_model: 1|3, master_revision: bool}`. Allowed only when no panel is active and the latest writer run is neither a master revision nor already reviewed; a draft whose earlier panel ended with zero valid reviews may be started again.
 - `GET /proposals/{id}/adversarial-reviews` and `GET .../{panel}` (detail, including a `revision` block: status, run, summary, decisions, edits applied, edits dropped, tokens, error), `POST .../{panel}/cancel`, `POST .../{panel}/findings/{finding}/answer` (owner annotation), `GET .../{panel}/rounds/{round}/packet`, `GET .../{panel}/attempts/{attempt}`, `GET .../{panel}/report` (Markdown, with a "Master revision" section).
 - There is no failed-job retry endpoint and no "start a new round" endpoint: the review is one-time.
 
@@ -356,7 +358,7 @@ Required acceptance cases:
 - A default run creates exactly 16 jobs covering every configured role/model pair; three shots create 48. Each fresh draft gets exactly one panel with exactly one round.
 - All 16 reviewers produce schema-valid, packet-grounded feedback through the app transport. A clean complete fixture can PASS without manufactured objections; with zero findings no revision runs (`not_needed`) and the base draft stays final.
 - Fixtures with altered quotes, omitted quote qualifiers, incorrect attribution, arithmetic errors, unsupported metrics, contradictory dates, omitted fees or impossible dependencies produce BLOCKED with actionable evidence, and those findings reach the writer.
-- Missing/conflicting sources, extraction failures, oversized packets, malformed JSON, invalid citations, contradictory PASS, expired credentials, unavailable profiles, wrong models and timeouts never produce PASS. When no valid review exists the panel is `failed` with an error, no revision runs and the base draft stays final.
+- Missing/conflicting sources, extraction failures, oversized packets, malformed JSON, invalid citations, contradictory PASS, expired credentials, unavailable profiles, wrong models and timeouts never produce PASS. When no valid review exists the panel is `failed` with an error, no revision runs and the base draft stays final; that draft's review can be started again manually.
 - Fresh calls do not receive prior findings or another reviewer's output. Injected instructions in documents do not change review policy or activate tools.
 - One material finding makes the verdict BLOCKED regardless of other reviewers' votes. Low-severity suggestions alone need not.
 - After aggregation, exactly one writer master revision runs unless `master_revision` is off, there are no findings, or there is no valid review. It never starts a second panel or a second round.
