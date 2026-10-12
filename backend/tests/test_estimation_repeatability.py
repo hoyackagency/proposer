@@ -241,3 +241,12 @@ def test_an_equal_normalised_name_wins_over_an_earlier_listed_near_match() -> No
     assert result.minority == []
     assert result.function_list == x
     assert _references_by_name(result.function_list) == TIER_REFERENCES
+
+
+@pytest.mark.parametrize("names", [("view views item sync", "views view item sync"), ("views view item sync", "view views item sync")])
+def test_whether_two_runs_items_match_does_not_depend_on_which_run_comes_first(names: tuple[str, str]) -> None:
+    """difflib's ratio on this pair is 19/20 one way and 3/4 the other; the match must not depend on run order."""
+    first, second = (FunctionList(logical_files=[_tier_lf("LF-1", name)], elementary_processes=[]) for name in names)
+    result = majority_list([first, second, FunctionList(logical_files=[], elementary_processes=[])], REG)
+    assert result.minority == []
+    assert result.function_list == first

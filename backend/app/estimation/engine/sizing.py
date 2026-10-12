@@ -45,13 +45,25 @@ def normalise_name(name: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", name.lower()).split())
 
 
+def _matched_characters(left: str, right: str) -> int:
+    return sum(block.size for block in SequenceMatcher(None, left, right).get_matching_blocks())
+
+
 def name_similarity(a: str, b: str) -> Decimal:
-    """difflib's ratio 2M/T computed exactly in Decimal."""
+    """The normalised-name similarity ratio 2M/T (6.3.2, 6.3.4), exact in Decimal and symmetric.
+
+    T is the total length of the two normalised names and M the characters difflib's SequenceMatcher
+    matches between them. The matcher is greedy, so M can depend on the argument order: ``view views
+    item sync`` against ``views view item sync`` matches 19 characters one way and 15 the other. The
+    larger count is used, so ``name_similarity(a, b) == name_similarity(b, a)`` and whether two items
+    match never depends on which run or position lists one first. Each count is a common subsequence,
+    so the result never exceeds the longest-common-subsequence ratio.
+    """
     left, right = normalise_name(a), normalise_name(b)
     total = len(left) + len(right)
     if total == 0:
         return Decimal(1)
-    matched = sum(block.size for block in SequenceMatcher(None, left, right).get_matching_blocks())
+    matched = max(_matched_characters(left, right), _matched_characters(right, left))
     return Decimal(2 * matched) / Decimal(total)
 
 

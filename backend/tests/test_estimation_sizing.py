@@ -151,6 +151,27 @@ def test_near_duplicate_names_are_flagged_but_not_blocking() -> None:
     assert name_similarity("Create customer order", "create  CUSTOMER order!") == Decimal(1)
 
 
+# difflib's ratio is 19/20 one way and 3/4 the other on this pair; the longest common subsequence is 19 of 20
+# characters ("view view item sync"), so the better direction, 2 x 19 / 40, is the symmetric value.
+ORDER_SENSITIVE = ("view views item sync", "views view item sync")
+
+
+def test_name_similarity_is_symmetric() -> None:
+    a, b = ORDER_SENSITIVE
+    assert name_similarity(a, b) == name_similarity(b, a) == Decimal("0.95")
+    assert name_similarity("tier 1 pricing", "tier 2 pricing") == name_similarity("tier 2 pricing", "tier 1 pricing")
+
+
+@pytest.mark.parametrize("names", [ORDER_SENSITIVE, ORDER_SENSITIVE[::-1]])
+def test_near_duplicates_are_flagged_whichever_is_listed_first(names: tuple[str, str]) -> None:
+    fl = FunctionList(logical_files=[_lf("L1")], elementary_processes=[
+        _ep("E1", "EI", maintains=["L1"], name=names[0]),
+        _ep("E2", "EI", maintains=["L1"], name=names[1]),
+    ])
+    issues = validate_function_list(fl, REQS, REG)
+    assert [(i.rule, i.item_id, i.blocking) for i in issues] == [("possible_duplicate", "E2", False)]
+
+
 def test_optional_and_withdrawn_requirements_leave_the_base() -> None:
     reqs = [Requirement(r_id="R-001", provenance="client_stated"), Requirement(r_id="R-002", provenance="optional")]
     fl = FunctionList(logical_files=[_lf("L1"), _lf("L2", r_id="R-002")], elementary_processes=[_ep("W", "EI", maintains=["L1"])])
