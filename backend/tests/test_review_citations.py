@@ -484,3 +484,30 @@ def test_c3_line_number_prefixes_underscores_and_comparisons():
     assert verifies("Orders with < 5 lines and > 2 approvers route", "proposal:3")
     assert not verifies("Orders with 2 approvers route to manual review", "proposal:3")
     assert verifies("Bold close.", "proposal:4")
+
+
+def test_r7_c3_short_quotes_need_a_tight_cited_span_and_a_bare_prefix_is_an_empty_quote():
+    """Round 7 (C3): a quote under 20 letters and digits verifies only when its cited span is at
+    most 12 lines; a proposal quote that is only a line-number prefix is dropped as "empty quote"."""
+    lines = ["Intro line."] + [f"Filler line {i} about buyers." for i in range(30)]
+    lines += ["The pilot has six named users in ACME."]  # line 32, 30 letters and digits
+    packet = _packet(("proposal", "\n".join(lines)))
+    finding = dict(live("bold_markdown"), source_quote=None, source_location=None)
+
+    def check(quote, location):
+        return verify_citations(
+            review(dict(finding, proposal_quote=quote, proposal_location=location)), packet
+        )[1]
+
+    assert check("six named users", "proposal:32")["dropped_findings"] == 0
+    assert check("six named users", "proposal:21-32")["dropped_findings"] == 0  # 12 lines
+    assert check("six named users", "proposal:20-32")["dropped_findings"] == 1  # 13 lines
+    assert check("six named users", "proposal:1-400")["dropped_findings"] == 1
+    assert check("32: six named users", "proposal:1-32")["dropped_findings"] == 1
+    # A quote of 20 or more letters and digits may still cite a wide span or be relocated.
+    assert check("The pilot has six named users in ACME.", "proposal:1-400")["dropped_findings"] == 0
+    assert check("The pilot has six named users in ACME.", "proposal:2")["dropped_findings"] == 0
+    for bare in ("32:", "32: ", " 7:"):
+        result = check(bare, "proposal:32")
+        assert result["dropped_findings"] == 1, bare
+        assert result["dropped"][0]["reason"] == "empty quote", bare

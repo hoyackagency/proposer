@@ -261,6 +261,8 @@ SOURCE_NOT_FOUND = (
     "source quote not found in the cited document or elsewhere in the evidence packet"
 )
 SOURCE_WITHOUT_QUOTE = "source location given without a source quote"
+# Round 7 (C3): a proposal quote that is only a copied line-number prefix ("113:").
+EMPTY_QUOTE = "empty quote"
 # Markdown emphasis, code, heading and block-quote marks, plus backslash escapes (markdown "\*",
 # and the escaped JSON nested in calculator snapshots), are dropped before a normalised match.
 # An underscore between two letters or digits (snake_case, ids) is kept (round 6, C3).
@@ -291,6 +293,8 @@ _ELIDED_SPAN_FACTOR = 3
 _ELIDED_SPAN_LINES = 12
 # Round 6 (C3): a quote found outside its cited lines needs this many letters and digits.
 _RELOCATED_QUOTE = 20
+# Round 7 (C3): a shorter quote verifies only when its cited span is at most this many lines.
+_SHORT_QUOTE_SPAN_LINES = 12
 # Reviewers see numbered lines ("12: text"); a quote that copies the number is read without it.
 _LINE_PREFIX = re.compile(r"(?m)^[ \t]*\d+:[ \t]?")
 _MAX_STARTS = 500
@@ -421,14 +425,17 @@ def _resolve_in(document, quote, hint):
     the hinted lines or anywhere; the elided form ("..." or "\u2026"): two or more pieces, each
     with at least 12 letters and digits (pieces with none are ignored), in order in the normalised
     document, within 3x the quote's length or 12 lines (tightest span). A match outside the hinted
-    lines needs at least 20 letters and digits in the quote (round 6, C2 and C3)."""
+    lines needs at least 20 letters and digits in the quote (round 6, C2 and C3); a shorter quote
+    verifies only inside a cited span of at most 12 lines (round 7, C3)."""
     hinted = document.valid(hint)
+    needle = normalise(quote)[0]
+    relocatable = _alnum(needle) >= _RELOCATED_QUOTE
+    if not relocatable and not (hinted and hint[1] - hint[0] + 1 <= _SHORT_QUOTE_SPAN_LINES):
+        return None  # A short quote proves nothing across a wide span or elsewhere.
     if hinted and quote in "\n".join(document.lines[hint[0] - 1 : hint[1]]):
         return hint
     folded, index = document.folded
     window = document.folded_window(hint) if hinted else None
-    needle = normalise(quote)[0]
-    relocatable = _alnum(needle) >= _RELOCATED_QUOTE
     if needle and window and folded.find(needle, *window) >= 0:
         return hint
     parts = _ELLIPSIS.split(quote)
@@ -488,7 +495,10 @@ def _citation(documents, location, quote, side):
     if isinstance(parsed, str):
         return None, False, f"{side} {parsed}"
     cited, first, last = parsed
-    quote = _LINE_PREFIX.sub("", quote or "") if quote else quote
+    stripped = _LINE_PREFIX.sub("", quote or "") if quote else quote
+    if quote and side == "proposal" and not stripped.strip():
+        return None, False, EMPTY_QUOTE  # Only a copied line-number prefix.
+    quote = stripped
     if not quote:
         return None, False, SOURCE_WITHOUT_QUOTE
     if not any(ch.isalnum() for ch in quote):  # "**" or "|---|" cannot evidence a claim.
