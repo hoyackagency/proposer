@@ -12,6 +12,7 @@ from app.services.pricing.sliding_rate import (
     capacity_menu,
     load_plan,
     money,
+    quote,
     rate,
     retainer_rate,
     single_milestone,
@@ -143,3 +144,41 @@ def test_budget_row_floor_is_computed_at_the_budget_pace() -> None:
     assert rows[1].quote.rate.weeks == D("30")  # the R2 default row's floor, at 30 h/week, is not reused
     assert floored.hours_per_week == floored.billed_hours / floored.weeks
     assert floored.core_unit == D("153")
+
+
+def test_a_floor_cannot_rescue_a_budget_above_the_maximum_pace() -> None:
+    # Spec 5.1: hpr > hpr_max is infeasible, and a budget's hpr is the pace it buys. $12,000 a week on two
+    # resources buys about 40.54 h per resource, so no floor makes it feasible: a floor lowers the average
+    # pace, not the pace the budget commits. Pace mode already judges the input pace this way.
+    over = CapacityPlan(resources=2, weekly_budget=D("12000"))
+    assert budget_rate(SCOPE, over, PLAN).hours_per_week / 2 > PLAN.hpr_max
+    for floor in (D("22.20"), D("26.47"), D("40")):
+        r = budget_rate(SCOPE, over, PLAN, floor_weeks=floor)
+        assert r.feasible is False and r.advice is not None and r.advice.startswith("add resources")
+        with pytest.raises(SlidingRateError, match="add resources"):
+            budget_quote(single_milestone(SCOPE), over, PLAN, floor_weeks=floor)
+    with pytest.raises(SlidingRateError, match="add resources"):
+        quote(single_milestone(SCOPE), CapacityPlan(resources=2, hours_per_resource_week=D("40")), PLAN, floor_weeks=D("40"))
+
+
+def test_over_pace_budget_row_stays_refused_when_a_critical_path_is_given() -> None:
+    # Review probe: with a 900 h path this row was selectable at 22.20 weeks, $149 and $202,508.88, while a
+    # 900 h chain at the 34 h maximum pace needs 26.47 weeks. A critical path must not turn a refusal into a row.
+    over = CapacityPlan(resources=2, weekly_budget=D("12000"))
+    for path in (None, D("900"), SCOPE):
+        row = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", critical_path_hours=path, requested=over)[-1]
+        assert row.option_id == "budget" and row.quote is None and row.selectable is False
+        assert row.advice is not None and row.advice.startswith("add resources")
+    # The floor cannot bind at R = 1 (spec 5.1), even for a fully sequential scope, so the full-depth
+    # budget row is refused exactly as the estimate-depth one is.
+    one = CapacityPlan(weekly_budget=D("12000"))
+    full = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", critical_path_hours=SCOPE, requested=one)[-1]
+    assert full == capacity_menu(single_milestone(SCOPE), PLAN, depth="estimate", requested=one)[-1]
+    # Just under the maximum: $10,000 on two resources buys about 33.56 h per resource and stays a
+    # selectable row, floored at 900 h / that pace.
+    under = CapacityPlan(resources=2, weekly_budget=D("10000"))
+    pace = budget_rate(SCOPE, under, PLAN).hours_per_week / 2
+    assert pace <= PLAN.hpr_max
+    row = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", critical_path_hours=D("900"), requested=under)[-1]
+    assert row.selectable is True and row.quote.rate.weeks == D("900") / pace
+    assert row.quote.rate.weeks.quantize(D("0.01")) == D("26.82")

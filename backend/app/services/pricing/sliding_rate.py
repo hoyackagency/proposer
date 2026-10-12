@@ -333,7 +333,12 @@ def _budget_fixed_point(budget: Decimal, resources: int, commitment: str, paymen
 
 
 def budget_rate(scope_hours: Decimal, capacity: CapacityPlan, plan: Plan, *, m_role: Decimal = Decimal(1), floor_weeks: Decimal | None = None) -> Rate:
-    """The client sets a weekly budget for known scope; R is fixed (section 5.6)."""
+    """The client sets a weekly budget for known scope; R is fixed (section 5.6).
+
+    Feasibility is judged on the pace the budget buys, h / R before any floor: that is the budget's hpr,
+    and section 5.1 makes hpr > hpr_max infeasible. This matches rate(), which judges the input pace. A floor
+    lowers the average pace but cannot make an over-pace budget feasible. The floored h is never higher, so
+    the post-floor check of step 5 is implied."""
     if capacity.weekly_budget is None:
         raise SlidingRateError("budget_rate() needs a weekly_budget")
     if scope_hours <= 0:
@@ -343,13 +348,13 @@ def budget_rate(scope_hours: Decimal, capacity: CapacityPlan, plan: Plan, *, m_r
     h, unit, converged = _budget_fixed_point(
         capacity.weekly_budget, resources, capacity.commitment, capacity.payment_terms, m_role, plan, lambda _h: billed_hours
     )
+    feasible = h / resources <= plan.hpr_max + FEASIBILITY_SLACK  # the pace the budget buys, before step 4
     weeks = billed_hours / h
     if floor_weeks is not None and floor_weeks > weeks:
         weeks = floor_weeks
         h = billed_hours / weeks
         unit = core_unit(plan, utilization(plan, h, resources, billed_hours, capacity.commitment).u, capacity.payment_terms, m_role)
     util = utilization(plan, h, resources, billed_hours, capacity.commitment)
-    feasible = h / resources <= plan.hpr_max + FEASIBILITY_SLACK
     return Rate(
         scope_hours=scope_hours,
         billed_hours=billed_hours,
@@ -410,7 +415,9 @@ class MenuRow:
 def _row_floor_weeks(capacity: CapacityPlan, milestones: list[MilestoneInput], plan: Plan, m_role: Decimal,
                      critical_path_hours: Decimal | None) -> Decimal | None:
     """Section 5.1: critical_path_floor_weeks = critical-path hours / hpr, at this row's own pace.
-    A budget row's hpr is the pace its budget buys before any floor: h / R (section 5.6 steps 1-3)."""
+    A budget row's hpr is the pace its budget buys before any floor: h / R (section 5.6 steps 1-3).
+    When that pace is above hpr_max, budget_rate() refuses the row whatever the floor, so a critical path
+    never turns an "add resources" refusal into a selectable row."""
     if critical_path_hours is None:
         return None
     if capacity.hours_per_resource_week is not None:
