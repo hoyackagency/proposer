@@ -309,6 +309,11 @@ def revision_detail(session, panel):
         "decisions": record.get("decisions", []),
         "edits_applied": record.get("edits_applied", []),
         "edits_dropped": record.get("edits_dropped", []),
+        # The writer's own sentences in the finalized draft: the owner reads them before sending.
+        # Only an applied (saved) revision puts them in a draft.
+        "authored_sentences": record.get("authored_sentences", [])
+        if panel.revision_status == "applied"
+        else [],
         "tokens_used": correction.tokens_used if correction else None,
         "tokens_estimated": bool(record.get("usage", {}).get("estimated")),
         # Long free text was cut to bounded excerpts / the prompt was still over its cap (None

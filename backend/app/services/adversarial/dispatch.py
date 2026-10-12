@@ -185,6 +185,9 @@ def automatic_result(session, proposal_id, run_id=None):
         finalized_is_current=bool(current and finalized == str(current.id)),
         decisions=revision["counts"] if revision else empty_counts(),
         owner_needed=owner_needed,
+        # New wording the writer authored in the finalized draft (listed in the panel detail and
+        # the report): more than zero means the owner reads it before sending.
+        authored_count=len((revision or {}).get("authored_sentences") or []),
         report_path=f"/proposals/{proposal_id}/adversarial-reviews/{panel.id}/report"
         if panel
         else None,

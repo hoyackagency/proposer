@@ -524,3 +524,5 @@ def test_owner_needed_list_is_capped_at_twenty(env, monkeypatch):
     assert canonical(data["owner_needed"][0]) == canonical(
         dict(stable_key="k0", severity="medium", summary="s", rationale="r")
     )
+    # A revision block without authored sentences (legacy records) reports none to read.
+    assert data["authored_count"] == 0

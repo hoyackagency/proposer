@@ -273,6 +273,14 @@ def master_revision_markdown(revision):
             f"- {e['section']} (findings: {', '.join(e['finding_keys']) or 'none listed'})"
             for e in revision["edits_applied"]
         ]
+    if revision.get("authored_sentences"):
+        lines += [
+            "\n### New wording to check before sending",
+            "The writer wrote these sentences; they are not word for word from the reviewed "
+            "draft. The revision guard is a backstop, not a proof, so read them before the "
+            "proposal is sent.",
+        ]
+        lines += [f"- {a['section']}: {a['sentence']}" for a in revision["authored_sentences"]]
     if revision["edits_dropped"]:
         lines.append("\n### Edits not applied")
         lines += [f"- {e['section']}: {e['reason']}" for e in revision["edits_dropped"]]

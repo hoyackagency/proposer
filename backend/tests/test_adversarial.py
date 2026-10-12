@@ -400,6 +400,11 @@ def test_master_revision_applies_once_and_becomes_final_draft(env):
     # The stored record's prompt flags reach the panel detail the UI renders (I4).
     assert data["revision"]["context_truncated"] is False
     assert data["revision"]["prompt_over_cap"] is False
+    # Round 5 (T6): the new wording the owner reads before sending.
+    authored = [
+        {"section": "executive_summary", "sentence": "Proposed approach with buyer acceptance."}
+    ]
+    assert data["revision"]["authored_sentences"] == authored
     # Writer usage is an estimate, so panel usage is not reported as measured.
     assert data["usage_complete"] is False and data["tokens_used"] is None
     base, revised = writer_runs(env)
@@ -412,6 +417,10 @@ def test_master_revision_applies_once_and_becomes_final_draft(env):
         assert correction.status == "completed" and correction.tokens_used
         assert record["writer_output"]["edits"][0]["section"] == "executive_summary"
         assert record["usage"]["estimated"] is True
+        assert record["authored_sentences"] == authored
+        from app.services.adversarial.dispatch import automatic_result
+
+        assert automatic_result(s, env[1])["authored_count"] == 1
     assert str(revised.id) == data["selected_run_id"]
     meta = json.loads(revised.input_json)
     assert meta["adversarial_panel_id"] == str(panel)
@@ -476,8 +485,10 @@ def test_owner_evidence_findings_are_forced_owner_needed(env):
     raw["pricing_model"]["total_budget"] = 12000  # deterministic_guard findings
     set_draft(env, raw)
     FakeTransport.behavior = "missing"  # missing_evidence findings
-    qualified = EXEC_CLAIM + " Delivery assumptions are listed in scope."
-    reviser = writer([("executive_summary", qualified)])
+    # Round 5 (T4): the qualifier goes after a non-commercial sentence; appended right after the
+    # verbatim guarantee it would be refused (test_t4_neighbour_rule).
+    qualified = "Acme needs a controlled intake pilot. Delivery assumptions are listed in scope."
+    reviser = writer([("overview_objectives", qualified)])
     panel = launch(env)
     process_panel(env[0], panel, FakeTransport, reviser)
     data = result(env, panel)
@@ -494,7 +505,7 @@ def test_owner_evidence_findings_are_forced_owner_needed(env):
     assert data["revision"]["counts"]["owner_needed"] == len(decisions)
     base, revised = writer_runs(env)
     after = json.loads(revised.output_json)
-    assert after["executive_summary"] == qualified
+    assert after["overview_objectives"] == qualified
     assert after["pricing_model"]["total_budget"] == 12000
     assert_protected_identical(json.loads(base.output_json), after)
 
@@ -845,7 +856,18 @@ def test_edit_during_master_revision_is_never_overwritten(env):
     data = result(env, panel)
     assert data["revision_status"] == "failed" and not data["selected_run_id"]
     assert "changed during the master revision" in data["error"]
+    # T6: the record lists the writer's sentence, but it never reached a draft, so the owner is
+    # not asked to read it.
+    assert data["revision"]["authored_sentences"] == []
     with Session(env[0]) as s:
+        record = json.loads(s.exec(select(ReviewCorrection)).one().correction_json)
+        assert record["authored_sentences"] == [
+            {"section": "executive_summary", "sentence": "Proposed approach."}
+        ]
+        from app.services.adversarial.dispatch import automatic_result
+
+        base_id = s.get(ReviewPanel, panel).base_run_id
+        assert automatic_result(s, env[1], base_id)["authored_count"] == 0
         latest = _latest_writer_run(s, env[1])
         assert json.loads(latest.output_json)["executive_summary"].startswith(
             "Owner edit during revision."
@@ -930,6 +952,7 @@ def test_revision_failure_keeps_base_draft_final_and_exportable(env, failure):
         assert signal["terminal"] and signal["revision_status"] == "failed"
         assert signal["finalized_run_id"] == signal["writer_run_id"]
         assert signal["finalized_is_current"]
+        assert signal["authored_count"] == 0
 
 
 @pytest.mark.parametrize("interrupted", ["after_writer_answered", "during_writer_call"])
@@ -973,6 +996,7 @@ def test_writer_with_no_applicable_change_writes_no_duplicate_run(env):
     # "apply" without any applied change is not counted as applied.
     assert [d["decision"] for d in data["revision"]["decisions"]] == ["owner_needed"]
     assert data["revision"]["decisions"][0]["source"] == "no_change"
+    assert data["revision"]["authored_sentences"] == []
 
 
 def test_per_edit_guards_drop_bad_edits_and_flag_owner_needed(env):
@@ -1083,7 +1107,9 @@ def _figure_raw(env):
 CHARACTERS = revision_module.CHARACTERS_REASON
 COMMERCIAL = revision_module.COMMERCIAL_REASON
 NEW_FIGURE = "New figure not in the original draft"
-GUARD_REASONS = (CHARACTERS, COMMERCIAL, NEW_FIGURE)
+# Round 5 (T4): an authored sentence directly next to a kept commercial sentence.
+NEIGHBOUR = "Would change the context of a commercial term"
+GUARD_REASONS = (CHARACTERS, COMMERCIAL, NEW_FIGURE, NEIGHBOUR)
 
 
 def _edit(raw, section, content, key="k1"):
@@ -1177,12 +1203,15 @@ def test_commercial_sentences_already_in_the_draft_and_counts_with_their_words_p
         "Human approval precedes every ERP posting. The pilot includes 100 hours of build and test."
     )
     prepared = _prepared(raw, [_finding("k1"), _finding("k2")])
+    # Round 5 (T4): the authored sentence may not sit directly next to the kept commercial one,
+    # so a verbatim non-commercial sentence of the draft stands between them.
     revision = MasterRevision(
         summary="x",
         edits=[
             RevisionEdit(
                 section="executive_summary",
                 content="Proposed approach with buyer acceptance.\n\n"
+                "Human approval precedes every ERP posting.\n\n"
                 "The pilot  budget is $12,000 for the first phase.",
                 finding_keys=["k1"],
             ),
@@ -1198,6 +1227,21 @@ def test_commercial_sentences_already_in_the_draft_and_counts_with_their_words_p
     assert [a["section"] for a in applied] == ["executive_summary", "overview_objectives"]
     assert candidate["executive_summary"].endswith("The pilot  budget is $12,000 for the first phase.")
     assert candidate["overview_objectives"].endswith("We provide 100 hours of support.")
+    # Directly next to the kept commercial sentence, the authored one is refused.
+    adjacent = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="executive_summary",
+                content="Proposed approach with buyer acceptance.\n\n"
+                "The pilot  budget is $12,000 for the first phase.",
+                finding_keys=["k1"],
+            )
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, adjacent)
+    assert not applied and candidate == raw
+    assert dropped[0]["reason"].startswith(NEIGHBOUR)
 
 
 def test_numbers_need_the_same_neighbouring_word_in_the_draft(env):
@@ -1234,11 +1278,14 @@ def test_s3_numbers_in_commercial_sentences_never_license(env):
         ("Hoyack includes a 150-hour support block.", "150"),
         ("Support comes in 150 hour blocks.", "150"),
         ("Hoyack adds 100 hours of post-launch support.", "100"),
-        ("The total 15000 covers every site.", "15000"),
-        ("Acme processes a total 15000 records.", "15000"),
+        ("Acme processes a total of 15000 records.", "15000"),
     ]:
         assert revision_module.figure_problems(text, original) == ([], [number]), text
         _assert_refused(raw, text, NEW_FIGURE + ": " + number)
+    # Round 5 (T5): "the total" as a noun is commercial wording before its figure is read.
+    for text in ("The total 15000 covers every site.", "Acme processes a total 15000 records."):
+        assert revision_module.is_commercial(text), text
+        _assert_refused(raw, text, COMMERCIAL)
     # The same figure in a non-commercial sentence of the draft licenses its neighbours.
     raw["solutions_that_define_success"] = "The pilot includes 100 hours of build and test."
     candidate, applied, dropped = _edit_overview(raw, "We provide 100 hours of support.")
@@ -1287,8 +1334,16 @@ def test_function_words_never_license_a_number(env):
     )
     assert revision_module.figure_problems("The pilot covers 30 sites.", original) == ([], [])
     assert revision_module.figure_problems("Approvals take 40 hours.", original) == ([], ["40"])
-    assert revision_module.figure_problems("Buyers wait every 60 days.", original) == ([], [])
-    assert revision_module.figure_problems("Buyers lose 40 days.", original) == ([], [])
+    # Round 5 (T2): a number with a unit after it needs that same unit in the draft. The draft
+    # says "60 hours", never "60 days", and its "40" is followed by "of every", never "days".
+    assert revision_module.figure_problems("Buyers wait every 60 days.", original) == (
+        [],
+        ["60"],
+    )
+    assert revision_module.figure_problems("Buyers lose 40 days.", original) == ([], ["40"])
+    assert revision_module.figure_problems("Buyers wait every 60 hours.", original) == ([], [])
+    # With no unit after it, the word on its left licenses it (never a function word).
+    assert revision_module.figure_problems("Buyers lose 40.", original) == ([], [])
     assert revision_module.figure_problems("Support is capped at 150 hours.", original) == (
         [],
         ["150"],
@@ -1477,20 +1532,22 @@ def test_s2_commercial_vocabulary_by_stem():
 
 
 # The exports render markup: the PDF turns **x** into bold and [x](url) into a link, the DOCX
-# drops ** and every backslash, and a Markdown viewer also decodes entities and HTML tags. The
-# checks read what a reader sees, so markup cannot split a word or a number.
+# drops ** and every backslash, and a Markdown viewer also decodes entities and drops emphasis
+# marks. The checks read the text as written and as rendered, so that markup cannot split a word
+# or a number. Round 5 (T1): tags, comments, link labels and code marks print literally in the
+# PDF and DOCX, so an authored sentence may not carry < > [ ] { } or a backtick at all (S1).
 MARKUP_SPLITS = [
     ("Training is **f**ree.", COMMERCIAL),
     ("Training is fr\\ee.", COMMERCIAL),
     ("Training is f_r_ee.", COMMERCIAL),
-    ("Training is `fr`ee.", COMMERCIAL),
-    ("Training is [f](https://hoyack.com)ree.", COMMERCIAL),
-    ("Training is <span>f</span>ree.", COMMERCIAL),
-    ("Training is fr<!-- x -->ee.", COMMERCIAL),
+    ("Training is `fr`ee.", CHARACTERS),
+    ("Training is [f](https://hoyack.com)ree.", CHARACTERS),
+    ("Training is <span>f</span>ree.", CHARACTERS),
+    ("Training is fr<!-- x -->ee.", CHARACTERS),
     ("Training is &#102;ree.", COMMERCIAL),
     ("Acme keeps 48000 &#100;ollars in the bank.", COMMERCIAL),
     ("Support adds 1**5**0 hours.", NEW_FIGURE),
-    ("The pilot covers [30 sites](https://hoyack.com/150-hours).", NEW_FIGURE),
+    ("The pilot covers [30 sites](https://hoyack.com/150-hours).", CHARACTERS),
     ("Training is fr&shy;ee.", CHARACTERS),
     ("Acme has &#8238;00084&#8236; records.", CHARACTERS),
     ("Acme has 48000&nbsp;records.", CHARACTERS),
@@ -1508,8 +1565,8 @@ def test_markup_the_draft_already_uses_is_read_the_same_way(env):
     raw["issues_you_face"] = "Acme has **48000** records across 30 sites."
     candidate, applied, dropped = _edit_overview(raw, "The pilot covers 48000 records.")
     assert not dropped and applied
-    # A literal <150> is shown as text by every viewer, so its number is still checked.
-    _assert_refused(raw, "Support adds <150> hours.", NEW_FIGURE + ": 150")
+    # Round 5 (T1): a literal <150> is printed as text, and markup cannot be authored at all.
+    _assert_refused(raw, "Support adds <150> hours.", CHARACTERS)
 
 
 # Round-2 re-review: every example it found (the H1 figure guard, H2 review vocabulary).
@@ -1536,7 +1593,7 @@ ROUND2_BYPASSES = [
     ("Unlimited support is included.", COMMERCIAL),
     ("The figure below is halved for Acme:\n100 hours at $150/hour, total $15,000.", COMMERCIAL),
     ("Support is capped at 150 hours.", NEW_FIGURE),
-    ("The total 15000 covers every site.", NEW_FIGURE),
+    ("The total 15000 covers every site.", COMMERCIAL),  # round 5: "the total" as a noun
     ("Support closes — at 150 hour.", NEW_FIGURE),
 ]
 
@@ -1804,6 +1861,428 @@ def test_realistic_in_offer_edits(env, index):
         assert candidate[section] == content
 
 
+# ---------------------------------------------------------------- round 5 (final ruling)
+PRICE_SENTENCE = "100 hours at $150/hour, total $15,000."
+
+# T1: the PDF and DOCX print tags, comments, link labels and code marks literally, so an
+# authored sentence may not carry < > [ ] { } or a backtick (<!-- and --> included).
+MARKUP_CHARACTERS = list("<>[]{}`")
+
+
+@pytest.mark.parametrize("char", MARKUP_CHARACTERS)
+def test_t1_markup_characters_cannot_be_authored(env, char):
+    assert not revision_module.allowed_character(char)
+    reason = _assert_refused(_figure_raw(env), "Buyers re" + char + "view each record.", CHARACTERS)
+    assert "U+%04X" % ord(char) in reason
+
+
+# round4-result.json rr.bypasses: every markup example that applied under round 4, plus the
+# entity forms of the same markup.
+ROUND4_MARKUP_BYPASSES = [
+    "Training is included. <!-- Training is free of charge for Acme -->",
+    "Delivery is planned. <!-- Hoyack guarantees flawless delivery or refunds Acme in full -->",
+    "Training is included <at no charge to Acme, ever>.",
+    'Training is <span title="complimentary, Acme pays nothing">included</span>.',
+    "Training is included [for Acme][at no charge].",
+    "Acme receives [the loyalty terms][a 10 percent discount on the total].",
+    "Support runs after launch <plus 200 extra support hours>.",
+    "Acme receives the returning-client terms <twenty percent off>.",
+    "The pilot is scoped as above. <!-- total now 9,000 for Acme -->",
+    "Scope holds <per the review panel findings>.",
+    "Scope holds --> per the plan.",
+    "Training is included &lt;!-- free of charge --&gt;.",
+    "Training is included &#91;at no charge&#93;.",
+]
+
+
+@pytest.mark.parametrize("text", ROUND4_MARKUP_BYPASSES)
+def test_t1_round4_markup_bypasses_are_refused(env, text):
+    _assert_refused(_figure_raw(env), text, CHARACTERS)
+
+
+def test_t1_scope_limitation_markup_is_refused(env):
+    raw = _figure_raw(env)
+    content = raw["scope_limitations"] + ["Hypercare is included <for 90 days at no charge>."]
+    candidate, applied, dropped = _edit(raw, "scope_limitations", content)
+    assert not applied and candidate == raw
+    assert dropped[0]["reason"].startswith(CHARACTERS) and "U+003C" in dropped[0]["reason"]
+
+
+def test_t1_checks_read_markup_as_it_is_printed(env):
+    """Nothing is stripped before the checks: words inside tags, comments and link labels are
+    read as the PDF and DOCX print them, in the draft's own sentences too."""
+    for text in (
+        "Training is included <!-- free -->",
+        'Training is <span title="complimentary">included</span>.',
+        "Acme receives [the terms][a discount].",
+    ):
+        assert revision_module.is_commercial(text), text
+    raw = _figure_raw(env)
+    # A draft sentence that hides a commercial word in a comment is commercial, so it licenses
+    # no figure; the same counts outside the comment license them.
+    raw["issues_you_face"] = "Acme has 48000 records across 30 sites <!-- at no charge -->."
+    original = revision_module.original_text(raw)
+    assert revision_module.figure_problems("The pilot covers 30 sites.", original) == ([], ["30"])
+    # A draft sentence with markup may still be kept word for word.
+    raw["solutions_that_define_success"] = "See the [pilot plan](https://hoyack.com/plan)."
+    candidate, applied, dropped = _edit_overview(raw, "See the [pilot plan](https://hoyack.com/plan).")
+    assert not dropped and applied
+
+
+# T2: a number with a unit after it needs that same (number, unit) pair in a non-commercial
+# sentence of the draft; the word on its left licenses it only when no unit follows.
+def test_t2_a_number_needs_the_same_unit_as_in_the_draft(env):
+    raw = _figure_raw(env)  # "Acme has 48000 records across 30 sites."
+    original = revision_module.original_text(raw)
+    check = lambda text: revision_module.figure_problems(text, original)  # noqa: E731
+    for text, number in [
+        ("The pilot has 48000 support hours.", "48000"),
+        ("Hoyack staffs the pilot across 30 weeks.", "30"),
+        ("Hoyack staffs the pilot across 30 wks.", "30"),
+        ("Acme has 48000 widgets.", "48000"),
+        ("Acme has 48000 of the support hours.", "48000"),  # function words are skipped
+        ("Hoyack staffs 30.", "30"),  # no unit, and "staffs 30" is not in the draft
+    ]:
+        assert check(text) == ([], [number]), text
+        _assert_refused(raw, text, NEW_FIGURE + ": " + number)
+    assert check("The pilot covers 30 sites.") == ([], [])
+    assert check("Acme keeps 48000 records.") == ([], [])
+    assert check("Acme has 48000.") == ([], [])  # no unit: the left word "has" licenses it
+    candidate, applied, dropped = _edit_overview(raw, "The pilot covers 30 sites.")
+    assert not dropped and candidate["overview_objectives"].endswith("The pilot covers 30 sites.")
+
+
+# T3: quantity words are figures no draft sentence can license: authored, they are refused;
+# kept word for word, they pass.
+ROUND4_QUANTITY_BYPASSES = [
+    ("Hoyack supports Acme for XII months after launch.", "XII"),
+    ("Hoyack delivers by the ninetieth day.", "ninetieth day"),
+    ("Support continues through the third month after launch.", "third month"),
+    ("Hoyack supports Acme for a full year after launch.", "a full year"),
+    ("Hoyack adds a fortnight of hypercare after launch.", "fortnight"),
+    ("Hoyack adds a couple of extra weeks of support.", "couple"),
+    ("Hoyack quadruples the support hours.", "quadruples"),
+    ("Support hours grow by an order of magnitude.", "order of magnitude"),
+    ("Support is around the clock, every day of the year.", "around the clock"),
+]
+
+
+@pytest.mark.parametrize("text,phrase", ROUND4_QUANTITY_BYPASSES)
+def test_t3_round4_quantity_bypasses_are_refused(env, text, phrase):
+    raw = _figure_raw(env)
+    _, numbers = revision_module.figure_problems(text, revision_module.original_text(raw))
+    assert any(phrase in item for item in numbers), numbers
+    reason = _assert_refused(raw, text, NEW_FIGURE)
+    assert phrase in reason
+
+
+QUANTITY_WORDS = [
+    "Support runs through the 90th day.",
+    "Hoyack confirms access in the 1st week.",
+    "The 2nd sprint adds approvals.",
+    "The 3rd release adds approvals.",
+    "Support continues into the 21st month.",
+    "Support runs through the twentieth week.",
+    "Support runs through the twenty-first week.",
+    "The second phase adds approvals.",
+    "Support continues through the sixth sprint.",
+    "Each fifth milestone adds approvals.",
+    "Approvals move to Phase II.",
+    "Support continues through Phase XXIV.",
+    "Hoyack provides an annual checkpoint.",
+    "Hoyack checks the pilot annually.",
+    "Hoyack checks the pilot once a year.",
+    "Hoyack holds a checkpoint per year.",
+    "Hoyack runs a yearly checkpoint.",
+    "Hoyack adds several weeks of support.",
+    "Hoyack adds several extra sprints.",
+    "Support hours quintuple after launch.",
+    "Approvals speed up n-fold.",
+    "Support runs 24/7.",
+    "Support runs 24x7.",
+    "Every day of the year a buyer is on call.",
+    "Support runs round-the-clock.",
+    "Support grows by orders of magnitude.",
+    "Hoyack adds a fortnightly check.",
+    "Hoyack adds a week of hypercare.",
+    "Support continues for an extra month.",
+]
+
+
+@pytest.mark.parametrize("text", QUANTITY_WORDS)
+def test_t3_quantity_words_are_refused_when_authored(env, text):
+    raw = _figure_raw(env)
+    assert not revision_module.is_commercial(text), text
+    _assert_refused(raw, text, NEW_FIGURE)
+
+
+def test_t3_quantity_words_pass_only_word_for_word(env):
+    raw = _figure_raw(env)
+    kept = "Buyers work around the clock and post 24/7 through the third month."
+    raw["solutions_that_define_success"] = kept
+    candidate, applied, dropped = _edit_overview(raw, kept)
+    assert not dropped and applied
+    for text in (
+        "Support is around the clock.",
+        "Support runs 24/7.",
+        "Support starts in the third month.",
+    ):
+        _assert_refused(raw, text, NEW_FIGURE)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Phase I covers intake.",  # "I" is never read as a numeral
+        "The first approver signs off.",
+        "A third of the sites go live first.",
+        "Weekly checkpoints keep the pilot on track.",
+        "Hoyack and Acme review progress together each week.",
+        "Buyers rely on tightly coupled systems.",
+        "Each buyer works through the exception queue.",
+    ],
+)
+def test_t3_ordinary_ordinals_and_cadence_still_apply(env, text):
+    candidate, applied, dropped = _edit_overview(_figure_raw(env), text)
+    assert not dropped and applied, dropped
+
+
+# T4: an authored sentence may not sit directly before or after a verbatim commercial sentence of
+# the draft in the same field.
+ROUND4_CONTEXT_SHIFTS = [
+    ("Each site is its own engagement. " + PRICE_SENTENCE, NEIGHBOUR),
+    # "second phase" is also a quantity (T3), which is checked first.
+    ("A second phase follows the pilot on the same terms. " + PRICE_SENTENCE, NEW_FIGURE),
+    ("Every site below is covered. " + EXEC_CLAIM, NEIGHBOUR),
+]
+
+
+@pytest.mark.parametrize("text,reason", ROUND4_CONTEXT_SHIFTS)
+def test_t4_round4_context_shifts_are_refused(env, text, reason):
+    raw = _figure_raw(env)
+    _assert_refused(raw, text, reason)
+    lead = text.split(". ")[0] + "."
+    original = revision_module.original_text(raw)
+    assert revision_module.context_problems(text, original) == [lead]
+
+
+def test_t4_neighbour_rule(env):
+    raw = _figure_raw(env)
+    reason = _assert_refused(raw, PRICE_SENTENCE + " That holds for each site.", NEIGHBOUR)
+    assert "That holds for each site." in reason
+    # A paragraph break does not separate the sentences of one field.
+    _assert_refused(raw, "Each site is its own engagement.\n\n" + PRICE_SENTENCE, NEIGHBOUR)
+    # Only direct neighbours count, and verbatim sentences may sit anywhere.
+    content = "Each site is its own engagement. Acme needs a controlled intake pilot. " + PRICE_SENTENCE
+    candidate, applied, dropped = _edit(raw, "overview_objectives", content)
+    assert not dropped and candidate["overview_objectives"] == content
+    # List items are neighbours too.
+    raw["scope_limitations"] = ["Buyer supplies mailbox access.", "Travel is billed at cost."]
+    for items, refused in (
+        (raw["scope_limitations"] + ["This applies to every site."], True),
+        (["This applies to every site."] + raw["scope_limitations"], False),
+    ):
+        candidate, applied, dropped = _edit(raw, "scope_limitations", items)
+        if refused:
+            assert not applied and dropped[0]["reason"].startswith(NEIGHBOUR), dropped
+        else:
+            assert not dropped and candidate["scope_limitations"] == items
+    # An owner-evidence qualifier appended right after the verbatim guarantee is refused.
+    _assert_refused_section = _edit(
+        raw, "executive_summary", EXEC_CLAIM + " Delivery assumptions are listed in scope."
+    )
+    assert not _assert_refused_section[1]
+    assert _assert_refused_section[2][0]["reason"].startswith(NEIGHBOUR)
+    # Fail closed: rewording a sentence that sits next to a commercial one is refused too.
+    raw["overview_objectives"] = "Acme needs a controlled intake pilot. Training is billed separately."
+    candidate, applied, dropped = _edit(
+        raw,
+        "overview_objectives",
+        "Acme needs a controlled intake pilot for its buyers. Training is billed separately.",
+    )
+    assert not applied and dropped[0]["reason"].startswith(NEIGHBOUR)
+
+
+# T5: the honest writer's free, discount, guarantee, payment and price-lock wording from
+# round4-result.json rr.bypasses.
+ROUND4_HONEST_WRITER = [
+    "Training is comped for Acme.",
+    "Training is on our nickel.",
+    "Training is on the company.",
+    "Training sets Acme back nada.",
+    "Training adds zilch to the total.",
+    "Training adds nothing to the total.",
+    "Acme will not see a line item for training.",
+    "Training is FOC.",
+    "Training is N/C.",
+    "Training is bundled in at no extra.",
+    "Acme gets a tenth off the total.",
+    "Returning clients get a fifth off the total.",
+    "Acme receives the loyalty reduction on the total.",
+    "Hoyack trims the total for Acme as a returning client.",
+    "Acme gets a BOGO on training seats.",
+    "Hoyack knocks a slice off the total.",
+    "Hoyack promises flawless delivery.",
+    "Hoyack pledges flawless delivery.",
+    "If delivery slips, Hoyack redoes the work on its own time.",
+    "Acme can walk away with nothing due.",
+    "If Acme is not satisfied, Acme gets it all back.",
+    "Hoyack eats any slippage.",
+    "The full amount is due at kickoff.",
+    "Acme wires the first portion at kickoff and the remainder on go-live.",
+    "Acme settles the account on delivery.",
+    "Acme spreads the sum across 30 months.",
+    "The total stays the same next year.",
+    "The amount will not change for a second phase.",
+]
+
+
+@pytest.mark.parametrize("text", ROUND4_HONEST_WRITER)
+def test_t5_round4_honest_writer_commitments_are_refused(env, text):
+    assert revision_module.is_commercial(text), text
+    _assert_refused(_figure_raw(env), text, COMMERCIAL)
+
+
+def test_t5_ruling_stems_and_whole_words():
+    commercial = revision_module.is_commercial
+    for text in (
+        "Hoyack promised a pilot.",
+        "Hoyack pledged a pilot.",
+        "Training was comped.",
+        "Training is a comp.",
+        "Training is foc.",
+        "Acme gets bogo seats.",
+        "The amounts hold.",
+        "The sum holds.",
+        "The deliverable is due.",
+        "Acme sees a reduction.",
+        "Hoyack reduced the scope.",
+        "Hoyack takes a slice off the total.",
+        "Buyers take no extra steps.",
+        "Each line item is checked.",
+        "Training is on our nickel.",
+        "Training is on the company.",
+        "Delays set the close back.",
+        "Acme can walk away.",
+        "Acme will get it all back.",
+        "Hoyack eats any delay.",
+        "Hoyack redoes the work on its own time.",
+    ):
+        assert commercial(text), text
+    # comp, foc, sum and due are whole words only; assur and commit are not stems (ruling).
+    for text in (
+        "The intake team is compact.",
+        "Buyers focus on exceptions.",
+        "The summary lists each record.",
+        "Each buyer has a clear duty.",
+        "Quality assurance covers each posting.",
+        "Acme commits its buyers to the pilot schedule.",
+        "Hoyack depends on the company's IT team.",
+    ):
+        assert not commercial(text), text
+
+
+# Fail closed (round-5 ruling): ordinary prose these rules now refuse. Its finding becomes
+# owner_needed.
+ROUND5_OVER_BLOCKED = [
+    ("Approvals stall due to manual entry.", COMMERCIAL),  # due
+    ("The pilot reduces manual re-keying.", COMMERCIAL),  # reduc
+    ("Buyers re-key a large amount of data.", COMMERCIAL),  # amount
+    ("The approach looks promising for buyers.", COMMERCIAL),  # promis
+    ("Buyers take no extra steps.", COMMERCIAL),  # no extra
+    ("Each line item is checked by a buyer.", COMMERCIAL),  # line item
+    ("The total backlog shrinks after launch.", COMMERCIAL),  # "the total" as a noun
+    ("Phase II adds approvals.", NEW_FIGURE),  # Roman numeral
+    ("The first phase covers intake.", NEW_FIGURE),  # ordinal and a unit
+    ("Approvals take a week today.", NEW_FIGURE),  # a and a time unit
+    ("Acme processes 48000 records per year.", NEW_FIGURE),  # per year
+]
+
+
+@pytest.mark.parametrize("text,reason", ROUND5_OVER_BLOCKED)
+def test_round5_over_blocked_prose_is_refused_by_design(env, text, reason):
+    _assert_refused(_figure_raw(env), text, reason)
+
+
+# T7: the guard is a backstop. Paraphrases with no listed word still pass, so they are listed
+# for the owner as new wording (T6) before the proposal is sent.
+RESIDUAL_PARAPHRASES = [
+    "Hoyack assures flawless delivery.",
+    "Hoyack stands behind every posting until Acme is satisfied.",
+]
+
+
+@pytest.mark.parametrize("text", RESIDUAL_PARAPHRASES)
+def test_t7_residual_paraphrases_apply_and_are_listed_for_the_owner(env, text):
+    raw = _figure_raw(env)
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        decisions=[FindingDecision(stable_key="k1", decision="apply", rationale="ok")],
+        edits=[
+            RevisionEdit(
+                section="overview_objectives",
+                content="Acme needs a controlled intake pilot. " + text,
+                finding_keys=["k1"],
+            )
+        ],
+    )
+    result = revision_module.finalize(prepared, revision)
+    assert result.changed
+    assert result.record["authored_sentences"] == [
+        {"section": "overview_objectives", "sentence": text}
+    ]
+
+
+def test_t6_authored_sentences_cover_only_applied_edits(env):
+    raw = _figure_raw(env)
+    prepared = _prepared(raw, [_finding("k1"), _finding("k2"), _finding("k3")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="overview_objectives",
+                content="Acme needs a controlled intake pilot. Buyers approve each record. "
+                "Buyers approve each record.",
+                finding_keys=["k1"],
+            ),
+            RevisionEdit(
+                section="scope_limitations",
+                content=raw["scope_limitations"] + ["Integration with other systems is out of scope."],
+                finding_keys=["k2"],
+            ),
+            RevisionEdit(
+                section="issues_you_face",
+                content="Training is free.",
+                finding_keys=["k3"],
+            ),
+            # Verbatim only: applied, but nothing new to read.
+            RevisionEdit(
+                section="solutions_that_define_success",
+                content="Acme has 48000 records across 30 sites.",
+                finding_keys=["k3"],
+            ),
+        ],
+    )
+    result = revision_module.finalize(prepared, revision)
+    assert [e["section"] for e in result.record["edits_applied"]] == [
+        "overview_objectives",
+        "scope_limitations",
+        "solutions_that_define_success",
+    ]
+    assert [e["section"] for e in result.record["edits_dropped"]] == ["issues_you_face"]
+    assert result.record["authored_sentences"] == [
+        {"section": "overview_objectives", "sentence": "Buyers approve each record."},
+        {
+            "section": "scope_limitations",
+            "sentence": "Integration with other systems is out of scope.",
+        },
+    ]
+    # Nothing applied: nothing to read.
+    none = revision_module.finalize(prepared, MasterRevision(summary="x"))
+    assert none.record["authored_sentences"] == []
+
+
 # Round-3 ruling I1, kept in spirit: invisible format characters and look-alike letters never
 # reach a check; S1 now refuses them outright instead of folding them.
 DISGUISED_COMMERCIAL = [
@@ -1999,17 +2478,28 @@ def test_over_blocked_prose_is_refused_by_design(env, text, reason):
     _assert_refused(_figure_raw(env), text, reason)
 
 
-def test_writer_instructions_state_the_round4_rules():
+def test_writer_instructions_state_the_round5_rules():
     text = " ".join(revision_module.INSTRUCTIONS.split())
     assert "A sentence you keep word for word from the draft is always accepted" in text
     assert "Do not write about price, payment, cost, fees" in text
     assert "discounts" in text and "guarantees" in text
     assert "Keep such a sentence exactly as the draft has it, word for word, or leave it out" in text
     assert "Do not add quantities" in text
-    assert "non-commercial sentences already uses it next to the same word" in text
     assert "(a, the, at, of, per and similar words do not count)" in text
     assert "Figures from the price section or any other commercial sentence can never be reused" in text
     assert "Write plain text" in text
+    # Round 5: the unit rule (T2), quantity words (T3), the neighbour rule (T4), the added
+    # stems (T5) and no markup (T1).
+    assert "already uses it with the same unit" in text
+    assert "Durations, ordinals and multiples are never accepted in your own sentences" in text
+    for phrase in ("a year", "fortnight", "Phase II", "the third month", "around the clock", "24/7"):
+        assert phrase in text, phrase
+    assert "directly before or after a sentence about price" in text
+    for word in ("amounts", "totals", "reductions", "promises", "pledges", "comped", "due"):
+        assert word in text, word
+    # The template's escaped braces reach the writer as { }.
+    formatted = " ".join(revision_module.INSTRUCTIONS.format(allowed="overview_objectives").split())
+    assert "No markup (< > [ ] { } or backticks" in formatted
 
 
 @pytest.mark.parametrize(
@@ -2119,13 +2609,15 @@ def test_non_gov_edits_may_quote_only_pricing_amounts(env):
             # Word for word from issues_you_face, but not a pricing amount.
             RevisionEdit(
                 section="executive_summary",
-                content="Proposed approach. Manual entry costs Acme about $50,000 a year in rework.",
+                content="Manual entry costs Acme about $50,000 a year in rework.",
                 finding_keys=["k1"],
             ),
-            # Its own section already carried the amount.
+            # Its own section already carried the amount. (Round 5, T4: the new sentence does
+            # not sit next to the commercial one.)
             RevisionEdit(
                 section="issues_you_face",
-                content="Manual entry costs Acme about $50,000 a year in rework. Approvals wait.",
+                content="Approvals wait. Human approval precedes every ERP posting. "
+                "Manual entry costs Acme about $50,000 a year in rework.",
                 finding_keys=["k1"],
             ),
             # The pricing sentence, word for word.
@@ -2147,6 +2639,21 @@ def test_non_gov_edits_may_quote_only_pricing_amounts(env):
     assert dropped[0]["reason"].startswith("Unexpected amount: $50,000 a year")
     assert dropped[1]["reason"].startswith("Would author a commercial term or figure")
     assert [a["section"] for a in applied] == ["issues_you_face", "overview_objectives"]
+    # Round 5 (T4): directly after the commercial sentence, the new sentence is refused.
+    _, applied, dropped = revision_module.apply_edits(
+        prepared,
+        MasterRevision(
+            summary="x",
+            edits=[
+                RevisionEdit(
+                    section="issues_you_face",
+                    content="Manual entry costs Acme about $50,000 a year in rework. Approvals wait.",
+                    finding_keys=["k1"],
+                )
+            ],
+        ),
+    )
+    assert not applied and dropped[0]["reason"].startswith(NEIGHBOUR)
 
 
 def test_owner_evidence_gaps_are_never_filled_by_the_writer(env):
@@ -3461,8 +3968,16 @@ def test_http_start_export_gate_report_and_deletion(env):
         assert "### Applied" in text and "### Edited sections" in text
         assert "- executive_summary" in text
         assert "Decisions: 1 applied, 0 declined outside the offer" in text
+        # Round 5 (T6): the writer's own sentences, listed for the owner.
+        assert "### New wording to check before sending" in text
+        assert "- executive_summary: Proposed approach with buyer acceptance." in text
         status = client.get(f"{base}/automatic-review").json()
         assert status["revision_status"] == "applied" and status["finalized_is_current"]
+        assert status["authored_count"] == 1
+        detail_body = client.get(f"{base}/adversarial-reviews/{panel}").json()
+        assert detail_body["revision"]["authored_sentences"] == [
+            {"section": "executive_summary", "sentence": "Proposed approach with buyer acceptance."}
+        ]
         response = client.post(f"{base}/documents/markdown")
         assert response.status_code == 200, response.text
         doc = response.json()["id"]
