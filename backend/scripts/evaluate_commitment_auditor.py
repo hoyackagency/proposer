@@ -73,7 +73,7 @@ def audit_batch(prepared, raw, sentences, boundary):
     started = time.monotonic()
     answer = revision.call_auditor(prepared, request)
     audit = answer if isinstance(answer, CommitmentAudit) else CommitmentAudit.model_validate(answer)
-    matched = revision._match_flags(request, audit)
+    matched, _ = revision._match_flags(request, audit)  # round 8: (commitments, removals)
     flagged = {item["sentence"]: flag for item, flag in matched}
     return flagged, time.monotonic() - started, request.prompt_bytes
 

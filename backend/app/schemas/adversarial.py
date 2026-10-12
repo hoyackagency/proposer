@@ -215,8 +215,17 @@ AUDIT_CATEGORIES = (
 
 
 class CommitmentVerdict(_WriterOutput):
+    """One auditor verdict. A listed sentence (Sn) answers `commitment`; a removed sentence (Rn,
+    round 8) answers `removes_protection`. Which one an id needs is checked against the request."""
+
     id: str = Field(min_length=1)
-    commitment: bool
+    commitment: bool | None = Field(
+        default=None, description="For a listed sentence (Sn): does it create a commitment?"
+    )
+    removes_protection: bool | None = Field(
+        default=None,
+        description="For a removed sentence (Rn): does removing it remove a protection?",
+    )
     category: (
         Literal[
             "price",
@@ -235,6 +244,8 @@ class CommitmentVerdict(_WriterOutput):
 
     @model_validator(mode="after")
     def category_when_commitment(self):
+        if self.commitment is None and self.removes_protection is None:
+            raise ValueError("a verdict needs commitment or removes_protection")
         if self.commitment and self.category is None:
             raise ValueError("category is required when commitment is true")
         return self

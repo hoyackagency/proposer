@@ -301,6 +301,12 @@ def master_revision_markdown(revision):
             if audit.get("status") == "completed"
             else "\nCommitment auditor: no new sentences to audit."
         )
+        if audit.get("removed_sentences"):
+            lines.append(
+                f"Commitment auditor: {audit.get('removal_flag_count', 0)} of "
+                f"{audit['removed_sentences']} removed sentences carried a protective qualifier; "
+                "those sections were left as reviewed."
+            )
     if revision["edits_dropped"]:
         lines.append("\n### Edits not applied")
         lines += [f"- {e['section']}: {e['reason']}" for e in revision["edits_dropped"]]

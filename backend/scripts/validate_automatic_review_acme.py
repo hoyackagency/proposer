@@ -107,21 +107,25 @@ def revision_prompt_parts(prompt):
 
 
 def scripted_commitment_audit(prepared=None, audit=None, prompt=None):
-    """Scripted commitment auditor (round 6, K4; round 7, A1): answers "no commitment" for every
-    listed sentence id. The worker's auditor seam (prepared, request) and the structured call
+    """Scripted commitment auditor (round 6, K4; round 7, A1; round 8, B2): answers "no
+    commitment" for every listed sentence id (Sn) and "no protection removed" for every removed
+    sentence id (Rn). The worker's auditor seam (prepared, request) and the structured call
     (prompt=...) both accept it."""
     from app.schemas.adversarial import CommitmentAudit
     from app.services.adversarial import revision
 
     if audit is not None:
-        assert audit.items and "COMMITMENT AUDIT" in audit.prompt, audit
+        assert (audit.items or audit.removals) and "COMMITMENT AUDIT" in audit.prompt, audit
         ids = [item["id"] for item in audit.items]
+        removed = [item["id"] for item in audit.removals]
     else:
         assert prompt and "COMMITMENT AUDIT" in prompt
         ids = revision.audit_ids(prompt)
-    assert ids, "the auditor prompt lists no sentence ids"
+        removed = revision.audit_removed_ids(prompt)
+    assert ids or removed, "the auditor prompt lists no sentence ids"
     return CommitmentAudit(
         verdicts=[{"id": i, "commitment": False, "reason": "scripted"} for i in ids]
+        + [{"id": i, "removes_protection": False, "reason": "scripted"} for i in removed]
     )
 
 
@@ -619,6 +623,10 @@ def main():
                     ], revision
                     assert revision["edits_dropped"] == [], revision
                     assert revision["authored_sentences"] == AUTHORED, revision
+                    # Round 8 (B2): the replaced guarantee reaches the auditor as a removal.
+                    audit = revision["commitment_audit"]
+                    assert audit["removed_sentences"] == 1, audit
+                    assert audit["removal_flag_count"] == 0, audit
                     by_quote = {
                         f["proposal_quote"]: f["stable_key"]
                         for f in panel["rounds"][0]["findings"]
@@ -822,6 +830,9 @@ def main():
                     decisions=signal["decisions"],
                     authored_count=signal["authored_count"],
                     commitment_flags=signal.get("commitment_flags"),
+                    removed_sentences=(
+                        (panel.get("revision") or {}).get("commitment_audit") or {}
+                    ).get("removed_sentences", 0),
                     base_run_id=draft["id"],
                     finalized_run_id=signal["finalized_run_id"],
                     latest_run_id=latest["id"],

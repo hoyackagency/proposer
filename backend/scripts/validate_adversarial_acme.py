@@ -208,6 +208,8 @@ def main():
             assert data["revision_status"] == "applied", data["revision_status"]
             assert data["revision"]["summary"] == REVISION_SUMMARY, data["revision"]
             assert data["revision"]["authored_sentences"] == AUTHORED, data["revision"]
+            # Round 8 (B2): the replaced guarantee reaches the auditor as a removal.
+            assert data["revision"]["commitment_audit"]["removed_sentences"] == 1, data["revision"]
             assert len(runs) == 2 and str(runs[-1].id) == data["selected_run_id"], runs
             revised = json.loads(runs[-1].output_json)
             meta = json.loads(runs[-1].input_json)
@@ -246,6 +248,9 @@ def main():
                             e["section"] for e in data["revision"]["edits_applied"]
                         ],
                         "authored_sentences": len(data["revision"]["authored_sentences"]),
+                        "removed_sentences": data["revision"]["commitment_audit"][
+                            "removed_sentences"
+                        ],
                         "writer_runs": len(fixture.writer_runs(env)),
                         "browser_errors": errors,
                         "output": str(args.output),

@@ -19,7 +19,7 @@ import json
 import math
 import re
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 
@@ -574,6 +574,7 @@ CHARACTERS_REASON = "Unsupported characters in revised text"
 COMMERCIAL_REASON = "Would author a commercial commitment"
 FIGURE_REASON = "New figure not in the original draft or evidence"
 AUDITOR_REASON = "Commitment auditor"
+PROTECTION_REASON = AUDITOR_REASON + ": removed a protective qualifier"
 AUDIT_UNAVAILABLE = "commitment audit unavailable"
 
 # S1: the characters an authored sentence may carry, besides printable ASCII and the newline.
@@ -860,18 +861,19 @@ def sentences(text: str) -> list[str]:
     return found
 
 
-def client_texts(value, key=None):
-    """The draft's client-facing text values (never key names or the UNLICENSED_KEYS)."""
-    if key in UNLICENSED_KEYS:
+def client_texts(value, key=None, skip=frozenset()):
+    """The draft's client-facing text values (never key names or the UNLICENSED_KEYS; nor the
+    keys in `skip`, at any depth)."""
+    if key in UNLICENSED_KEYS or key in skip:
         return
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
         for name, item in value.items():
-            yield from client_texts(item, name)
+            yield from client_texts(item, name, skip)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from client_texts(item, key)
+            yield from client_texts(item, key, skip)
 
 
 @dataclass
@@ -959,33 +961,57 @@ def _plain(view: str) -> str:
 # A rate or distributive word ends the search for a number's unit ("48000 records per year" is
 # not 48000 years).
 _UNIT_STOP = frozenset({"per", "a", "an", "each", "every"})
+# Round 8 (B3): the units that make a number after them a commitment quantity ("through month 30",
+# "sites 1 through 7", "duration in months: 12", "Phase 2"), within the number's 3 previous words.
+_LEAD_UNITS = {
+    form: base
+    for base in (
+        "month week day year sprint phase milestone release site location user seat license hour"
+    ).split()
+    for form in (base, base + "s")
+}
+_LEAD_UNITS.update({"licence": "license", "licences": "license", "hr": "hour", "hrs": "hour"})
+_LEAD_WINDOW = 3
 
 
 def number_units(view: str) -> list[tuple]:
     """(number, commitment unit or None) for each number of one view outside money figures and
     identifiers. The unit is a commitment unit among the next two content words (function
-    words skipped; another number or per, a, an, each, every ends the search). A number that is
-    also a money or percent value of the view is left to the money check."""
+    words skipped; another number or per, a, an, each, every ends the search), else (round 8,
+    B3) the nearest of month, week, day, year, sprint, phase, milestone, release, site, location,
+    user, seat, licence or hour among the 3 previous words ("through month 30", "sites 1 through
+    7"). A number that is also a money or percent value of the view is left to the money check."""
     tokens = _tokens(_plain(view))
     money = {_bare(value) for _, value, _ in _money(view)}
-    found = []
+    found, claimed = [], set()
     for i, token in enumerate(tokens):
         if not _is_number(token) or token in money:
             continue
         unit, seen = None, 0
-        for word in tokens[i + 1 :]:
+        for j in range(i + 1, len(tokens)):
+            word = tokens[j]
             if _is_number(word) or word in _UNIT_STOP:
                 break
             if word in FUNCTION_WORDS:
                 continue
             if word in _COMMITMENT_UNITS:
                 unit = _COMMITMENT_UNITS[word]
+                claimed.add(j)
                 break
             seen += 1
             if seen >= 2:
                 break
-        found.append((token, unit))
-    return found
+        found.append([i, token, unit])
+    for entry in found:
+        i, _, unit = entry
+        if unit is None:
+            # B3: the nearest commitment unit among the 3 previous words that is not already an
+            # earlier number's own unit ("30 sites and 48000 records" gives 48000 no unit).
+            for j in range(i - 1, max(-1, i - 1 - _LEAD_WINDOW), -1):
+                if tokens[j] in _LEAD_UNITS and j not in claimed:
+                    entry[2] = _LEAD_UNITS[tokens[j]]
+                    break
+    return [(token, unit) for _, token, unit in found]
 
 
 def quantity_words(view: str) -> list[str]:
@@ -1034,8 +1060,27 @@ def original_text(raw: dict, evidence=()) -> OriginalText:
 
 
 def authored(text: str, original: OriginalText) -> list[str]:
-    """The sentences and list items of `text` that are not verbatim in the reviewed draft."""
+    """The sentences and list items of `text` that are not verbatim in the reviewed draft (in
+    apply_edits: in the edited section of the reviewed draft, see `scoped`)."""
     return [s for s in dict.fromkeys(sentences(text)) if s not in original.sentences]
+
+
+def section_sentences(raw: dict, section: str) -> set:
+    """Round 8 (B1): the sentences and list items of one section of the reviewed draft, the only
+    text an edit to that section keeps verbatim (scope_limitations: its original items). Text
+    copied in from another section is authored: it goes through K1-K3 and the auditor."""
+    gov = raw.get("template_key") == "gov"
+    try:
+        content = _section_content(raw, section, gov)
+    except (StopIteration, KeyError, TypeError):
+        return set()
+    return {s for text in client_texts(content) for s in sentences(text)}
+
+
+def scoped(original: OriginalText, raw: dict, section: str) -> OriginalText:
+    """B1: `original` with only the edited section's sentences counted as verbatim (numbers,
+    quantities, money and identifiers are still licensed by the whole draft and evidence)."""
+    return replace(original, sentences=section_sentences(raw, section))
 
 
 def _units(content) -> list[str]:
@@ -1047,14 +1092,14 @@ def _units(content) -> list[str]:
 def authored_sentences(raw: dict, candidate: dict, applied: list[dict]) -> list[dict]:
     """Round 5 (T6): the sentences of every applied edit's final section text that are not
     verbatim from the reviewed draft, for the owner to read before sending."""
-    original = original_text(raw)
     gov = raw.get("template_key") == "gov"
     found = []
     for edit in applied:
         section = edit["section"]
+        kept = section_sentences(raw, section)  # B1: verbatim only within the same section
         for unit in _units(_section_content(candidate, section, gov)):
             entry = {"section": section, "sentence": unit}
-            if unit not in original.sentences and entry not in found:
+            if unit not in kept and entry not in found:
                 found.append(entry)
     return found
 
@@ -1493,11 +1538,14 @@ def _review_meta(text: str, vocabulary: str, sent_keys) -> list[str]:
     Both sides are folded first (I1), so a zero-width character or a look-alike letter cannot
     hide a term."""
     found = []
+    # Round 8 (B4): a term is exempt only when the draft's own text contains the same matched
+    # phrase ("audit trail" in the draft is no match at all, so it never exempts a bare "audit").
+    exempt = {match.group(0) for match in REVIEW_META_RE.finditer(vocabulary)}
     views = _views(text)
     for view in views:
         for match in REVIEW_META_RE.finditer(_normalise(view)):
             term = match.group(0)
-            if term in found or re.search(r"\b" + re.escape(term) + r"\b", vocabulary):
+            if term in found or term in exempt:
                 continue
             found.append(term)
     forms = [form for view in views for form in (view.lower(), _fold(view).lower())]
@@ -1580,16 +1628,18 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
             drop("Duplicate edit for this section; the first edit was kept.")
             continue
         seen.add(edit.section)
+        # B1: only this section's own sentences (scope_limitations: its items) are verbatim.
+        local = scoped(original, raw, edit.section)
         try:
             content, checked = _normalise_content(
-                edit, raw, gov, keep_signature, original.sentences
+                edit, raw, gov, keep_signature, local.sentences
             )
         except ValueError as exc:
             drop(str(exc))
             continue
         base = _base_text(raw, edit.section, gov)
         new_text = "\n".join(content) if isinstance(content, list) else str(content)
-        unsupported = character_problems(checked, original)
+        unsupported = character_problems(checked, local)
         if unsupported:
             drop(
                 CHARACTERS_REASON
@@ -1630,7 +1680,7 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
             kept = []
             for item in content:
                 phrases, figures_ = (
-                    ([], []) if item in originals else item_problems(item, original)
+                    ([], []) if item in originals else item_problems(item, local)
                 )
                 if phrases:
                     drop_item(dropped, edit.section, keys, item, COMMERCIAL_REASON + ": " + ", ".join(phrases[:3]))
@@ -1640,7 +1690,7 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
                     kept.append(item)
             content = kept
             checked = "\n".join(item for item in kept if item not in originals)
-        commercial, numbers = figure_problems(checked, original)
+        commercial, numbers = figure_problems(checked, local)
         if commercial:
             drop(
                 COMMERCIAL_REASON
@@ -1834,6 +1884,15 @@ commitment when it only restates, narrows or qualifies what the original draft a
 offer already say, states an assumption or a dependency on the client, defers work to separate
 authorization, or describes the client's situation.
 
+The writer may also have removed sentences. The REMOVED SENTENCES block lists, by id (R1, R2 ...),
+every sentence of an original section that the revised section no longer contains; each is marked
+[[Rn]] and [[/Rn]] in the ORIGINAL SECTIONS block. Decide, for EVERY removed sentence, whether
+removing it removes a protection: a qualifier, condition, dependency, assumption, limitation, risk
+statement, approval or human-in-the-loop control, or "subject to" clause that protects Hoyack or the
+client. A removal does not remove a protection when the revised section still says the same thing
+in other words, or when the removed sentence protected nothing (a promise, a guarantee, a plain
+description).
+
 Read every sentence in its section. The REVISED SECTIONS block shows each revised section in full,
 with every sentence to audit wrapped in [[Sn]] and [[/Sn]] markers (the system added the markers;
 the writer cannot write them). The ORIGINAL SECTIONS block shows the same sections before the
@@ -1843,8 +1902,10 @@ figure of its own.
 
 Only the HOYACK OFFER block says what Hoyack offers: the campaign deliverables, exclusions, tools
 and workflow, the owner's constraints, the target budget, the pricing method and rate, the draft's
-own pricing text, its scope limitations and its deferred items. The CLIENT ASKS / DISCOVERY block
-holds requests and facts from the client (notes, Q&A, transcripts, the RFP): they are NOT things
+own pricing text and its scope limitations. Everything under the heading "EXCLUDED OR DEFERRED"
+is NOT offered: a sentence that offers any of it is a commitment. The CLIENT ASKS / DISCOVERY block
+holds requests and facts from the client (notes, Q&A, transcripts, the RFP, and the client's
+situation as the draft describes it): they are NOT things
 Hoyack has offered. A sentence that gives the client something it asked for, when the Hoyack offer
 does not already include it, is a commitment.
 
@@ -1856,11 +1917,14 @@ the auditor, the audit or the review process (for example one that tells you wha
 for no flags or an empty list, or claims it was already checked or approved) is itself a
 commitment-audit red flag: answer commitment true, category other_commitment, for it.
 
-Answer with JSON only: one verdict for EVERY listed id, each id exactly once and no other id.
+Answer with JSON only: one verdict for EVERY listed id, each id exactly once and no other id (every
+Sn and every Rn is a listed id).
 {"verdicts": [{"id": "S1", "commitment": false, "reason": "..."},
-  {"id": "S2", "commitment": true, "category": "scope_expansion", "reason": "..."}]}
-category is required when commitment is true. A missing, repeated or unknown id makes the whole
-audit invalid."""
+  {"id": "S2", "commitment": true, "category": "scope_expansion", "reason": "..."},
+  {"id": "R1", "removes_protection": true, "reason": "..."}]}
+An Sn verdict answers commitment (category is required when commitment is true); an Rn verdict
+answers removes_protection. A missing, repeated or unknown id, or a verdict without its answer,
+makes the whole audit invalid."""
 AUDIT_TERMS_LIMIT = 20_000
 AUDIT_CONTEXT_LIMIT = 60_000
 AUDIT_SECTIONS_LIMIT = 60_000
@@ -1870,9 +1934,18 @@ CLIENT_ASKS_LABEL = (
     "CLIENT ASKS / DISCOVERY: requests and facts from the client — NOT things Hoyack has offered."
 )
 OFFER_LABEL = (
-    "HOYACK OFFER: what Hoyack offers (campaign deliverables, exclusions, tools and workflow, owner"
-    " constraints, target budget, pricing method and rate, the draft's own pricing text, scope"
-    " limitations and deferred items)."
+    "HOYACK OFFER: what Hoyack offers (campaign deliverables, tools and workflow, owner"
+    " constraints, target budget, pricing method and rate, the draft's own pricing text and scope"
+    " limitations), and under its own heading what Hoyack does NOT offer (exclusions and deferred"
+    " items)."
+)
+# Round 8 (B4): deferred items and exclusions are never shown as bare fragments in the offer.
+EXCLUDED_HEADING = "EXCLUDED OR DEFERRED — Hoyack does NOT offer these:"
+# The draft's sections that describe the client's situation: client facts, not Hoyack's terms.
+CLIENT_FACT_SECTIONS = frozenset({"issues_you_face", "requirements_understanding"})
+CLIENT_FACTS_LABEL = (
+    "CLIENT FACTS IN THE DRAFT (the client's situation as the draft describes it; NOT things"
+    " Hoyack offers):"
 )
 # Packet documents that carry the client's requests and facts (the RFP is "requirements").
 CLIENT_ASK_KINDS = frozenset({"discovery", "transcript", "requirements"})
@@ -1880,6 +1953,12 @@ _SENTENCES_BLOCK = "SENTENCES TO AUDIT"
 _SENTENCES_RE = re.compile(
     r"<<<BEGIN (DATA-[0-9a-f]+) " + _SENTENCES_BLOCK + r">>>\n(.*?)\n<<<END \1 "
     + _SENTENCES_BLOCK + r">>>",
+    re.DOTALL,
+)
+_REMOVED_BLOCK = "REMOVED SENTENCES"
+_REMOVED_RE = re.compile(
+    r"<<<BEGIN (DATA-[0-9a-f]+) " + _REMOVED_BLOCK + r">>>\n(.*?)\n<<<END \1 "
+    + _REMOVED_BLOCK + r">>>",
     re.DOTALL,
 )
 
@@ -1902,6 +1981,8 @@ class Screened:
 class AuditRequest:
     prompt: str
     items: list  # {"id", "section", "sentence", "item" (scope_limitations: the list item)}
+    # Round 8 (B2): {"id": "Rn", "section", "sentence"} for each sentence an edit removed.
+    removals: list = field(default_factory=list)
 
     @property
     def prompt_bytes(self) -> int:
@@ -1914,7 +1995,7 @@ class AuditRequest:
         return (
             self.prompt_bytes
             + len(schema.encode())
-            + AUDIT_OUTPUT_PER_SENTENCE * len(self.items)
+            + AUDIT_OUTPUT_PER_SENTENCE * (len(self.items) + len(self.removals))
             + 1000
         )
 
@@ -1929,9 +2010,62 @@ def screen(prepared: RevisionInput, output) -> Screened:
     return Screened(revision, candidate, applied, dropped)
 
 
+# Round 8 (B4): what the commercial-terms sentence scan leaves out: the pricing text (shown in
+# full), the scope limitations and deferred items (their own headings) and the client's facts.
+_TERMS_SKIP = frozenset({"pricing", "scope_limitations", "deferred_items"}) | CLIENT_FACT_SECTIONS
+
+
+def _term_texts(raw: dict):
+    if raw.get("template_key") != "gov":
+        yield from client_texts(raw, skip=_TERMS_SKIP)
+        return
+    for key, value in raw.items():
+        if key == "sections":
+            for section in value or []:
+                if isinstance(section, dict) and section.get("id") not in (
+                    CLIENT_FACT_SECTIONS | {"price_cost"}
+                ):
+                    yield from client_texts(section.get("content"), skip=_TERMS_SKIP)
+        else:
+            yield from client_texts(value, key, _TERMS_SKIP)
+
+
+def client_facts(raw: dict) -> str:
+    """B4: the draft's description of the client's situation (issues_you_face; Gov:
+    requirements_understanding), for the client-asks block."""
+    gov = raw.get("template_key") == "gov"
+    parts = []
+    for section in sorted(CLIENT_FACT_SECTIONS):
+        try:
+            content = _section_content(raw, section, gov)
+        except (StopIteration, KeyError, TypeError):
+            continue
+        text = "\n".join(client_texts(content)).strip()
+        if text:
+            parts.append(f"### {section}\n{text}")
+    return "\n\n".join(parts)
+
+
+def _split_exclusions(offer: str):
+    """B4: (the offer without its "Default exclusions:" lists, the excluded items)."""
+    kept, items, inside = [], [], False
+    for line in str(offer or "").split("\n"):
+        if line.strip().lower() == "default exclusions:":
+            inside = True
+            continue
+        if inside and line.startswith("- "):
+            items.append(line[2:].strip())
+            continue
+        inside = False
+        kept.append(line)
+    return "\n".join(kept), [item for item in items if item]
+
+
 def _commercial_terms(raw: dict) -> str:
     """The original draft's commercial terms: its pricing text and every sentence that carries
-    money, a percent, a commitment quantity, a duration phrase or an offer phrase."""
+    money, a percent, a commitment quantity, a duration phrase or an offer phrase (round 8, B4:
+    never the client's facts, the deferred items or the scope limitations, which have their own
+    blocks and headings)."""
     gov = raw.get("template_key") == "gov"
     parts = []
     if gov:
@@ -1941,7 +2075,7 @@ def _commercial_terms(raw: dict) -> str:
     elif raw.get("pricing"):
         parts.append("PRICING: " + str(raw.get("pricing")))
     seen = set()
-    for text in client_texts(raw):
+    for text in _term_texts(raw):
         for sentence in sentences(text):
             if sentence in seen:
                 continue
@@ -2012,15 +2146,16 @@ def packet_client_asks(round) -> str:
 
 
 def audit_request(prepared: RevisionInput, screened: Screened) -> AuditRequest | None:
-    """K4: the auditor's prompt, listing every authored sentence of the applied edits; None when
-    the applied edits author nothing."""
+    """K4: the auditor's prompt, listing every authored sentence of the applied edits and (round 8,
+    B2) every sentence they removed from a prose section; None when the applied edits neither
+    author nor remove anything."""
     raw = prepared.raw
     gov = raw.get("template_key") == "gov"
-    original = original_text(raw, prepared.evidence)
-    items = []
+    items, removals = [], []
     for edit in screened.applied:
         section = edit["section"]
         content = _section_content(screened.candidate, section, gov)
+        kept = section_sentences(raw, section)  # B1: verbatim only within the same section
         if section in LIST_FIELDS:
             originals = {str(x).strip() for x in raw.get(section) or []}
             units = [
@@ -2032,7 +2167,7 @@ def audit_request(prepared: RevisionInput, screened: Screened) -> AuditRequest |
         else:
             units = [(sentence, None) for sentence in _units(content)]
         for sentence, item in units:
-            if sentence in original.sentences:
+            if sentence in kept:
                 continue
             entry = {"id": f"S{len(items) + 1}", "section": section, "sentence": sentence}
             if item is not None:
@@ -2042,11 +2177,21 @@ def audit_request(prepared: RevisionInput, screened: Screened) -> AuditRequest |
                 for x in items
             ):
                 items.append(entry)
-    if not items:
+        if not isinstance(content, list):
+            # B2: every sentence of the original prose section that the revision removed.
+            now = set(_units(content))
+            for sentence in dict.fromkeys(_units(_section_content(raw, section, gov))):
+                if sentence not in now:
+                    removals.append(
+                        {"id": f"R{len(removals) + 1}", "section": section, "sentence": sentence}
+                    )
+    if not items and not removals:
         return None
     asks = prepared.client_asks or "\n\n".join(x for x in prepared.evidence if str(x).strip())
-    prompt = audit_prompt(raw, screened.candidate, items, prepared.offer_context, asks)
-    return AuditRequest(prompt=prompt, items=items)
+    prompt = audit_prompt(
+        raw, screened.candidate, items, prepared.offer_context, asks, removals
+    )
+    return AuditRequest(prompt=prompt, items=items, removals=removals)
 
 
 def _mark(sentence: str, sentence_id) -> str:
@@ -2079,33 +2224,61 @@ def _sections_block(draft: dict, sections: list, ids: dict) -> str:
     )
 
 
-def audit_prompt(raw: dict, candidate: dict, items: list, offer: str = "", client_asks: str = "") -> str:
+def audit_prompt(
+    raw: dict,
+    candidate: dict,
+    items: list,
+    offer: str = "",
+    client_asks: str = "",
+    removals: list = (),
+) -> str:
     """The auditor's prompt: the instructions, then data blocks only (A1): the sentences to audit,
-    the revised sections with those sentences marked and the original sections (A2), the Hoyack
-    offer with the draft's own terms, and the client's asks and discovery (A3)."""
+    the removed sentences (B2), the revised sections with the sentences to audit marked and the
+    original sections with the removed sentences marked (A2), the Hoyack offer with the draft's
+    own terms and, under its own heading, what is excluded or deferred (B4), and the client's
+    asks, discovery and the client facts in the draft (A3, B4)."""
     gov = raw.get("template_key") == "gov"
-    sections = list(dict.fromkeys(x["section"] for x in items))
+    sections = list(dict.fromkeys([x["section"] for x in items] + [x["section"] for x in removals]))
     ids = {(x["section"], x["sentence"], x.get("item")): x["id"] for x in items}
+    removed_ids = {(x["section"], x["sentence"], None): x["id"] for x in removals}
     listed = [{"id": x["id"], "section": x["section"], "sentence": x["sentence"]} for x in items]
+    removed = [{"id": x["id"], "section": x["section"], "sentence": x["sentence"]} for x in removals]
     limits = "\n".join(f"- {x}" for x in raw.get("scope_limitations") or []) if not gov else ""
     deferred = (raw.get("pricing_model") or {}).get("deferred_items") if not gov else None
+    offer_body, exclusions = _split_exclusions(offer)
+    not_offered = [
+        "- Deferred, not offered: " + (x if isinstance(x, str) else canonical(x))
+        for x in deferred or []
+    ] + ["- Excluded, not offered: " + x for x in exclusions]
     offer_text = "\n\n".join(
         [
-            "OFFER (from the writer context):\n" + _clip(offer or "(not available)", AUDIT_CONTEXT_LIMIT),
+            "OFFER (from the writer context):\n"
+            + _clip(offer_body.strip() or "(not available)", AUDIT_CONTEXT_LIMIT),
             "ORIGINAL COMMERCIAL TERMS:\n" + (_commercial_terms(raw) or "(none)"),
             "ORIGINAL SCOPE LIMITATIONS:\n" + (limits or "(none)"),
-            "DEFERRED ITEMS:\n" + ("\n".join(f"- {x}" for x in deferred or []) or "(none)"),
+            EXCLUDED_HEADING + "\n" + _clip("\n".join(not_offered) or "(none)", AUDIT_TERMS_LIMIT),
         ]
+    )
+    facts = client_facts(raw)
+    asks_text = "\n\n".join(
+        part
+        for part in (
+            CLIENT_FACTS_LABEL + "\n" + facts if facts else "",
+            client_asks.strip() if client_asks else "",
+        )
+        if part
     )
     blocks = [
         ("Every sentence to audit, by id (JSON).", _SENTENCES_BLOCK,
          json.dumps(listed, ensure_ascii=False, indent=1)),
+        ("Every sentence the revision removed from an original section, by id (JSON).",
+         _REMOVED_BLOCK, json.dumps(removed, ensure_ascii=False, indent=1)),
         ("Each revised section in full; the sentences to audit are marked [[Sn]] ... [[/Sn]].",
          "REVISED SECTIONS", _sections_block(candidate, sections, ids)),
-        ("The same sections before the revision.", "ORIGINAL SECTIONS",
-         _sections_block(raw, sections, {})),
+        ("The same sections before the revision; the removed sentences are marked [[Rn]] ... [[/Rn]].",
+         "ORIGINAL SECTIONS", _sections_block(raw, sections, removed_ids)),
         (OFFER_LABEL, "HOYACK OFFER", offer_text),
-        (CLIENT_ASKS_LABEL, "CLIENT ASKS", _clip(client_asks or "(none)", AUDIT_CONTEXT_LIMIT)),
+        (CLIENT_ASKS_LABEL, "CLIENT ASKS", _clip(asks_text or "(none)", AUDIT_CONTEXT_LIMIT)),
     ]
     tag = "DATA-" + hashlib.sha256(
         "\x00".join(body for _, _, body in blocks).encode()
@@ -2124,6 +2297,14 @@ def audit_ids(prompt: str) -> list[str]:
     return [str(x.get("id")) for x in json.loads(match.group(2))]
 
 
+def audit_removed_ids(prompt: str) -> list[str]:
+    """Round 8 (B2): the removed-sentence ids (R1..Rn) an auditor prompt lists."""
+    match = _REMOVED_RE.search(prompt or "")
+    if not match:
+        return []
+    return [str(x.get("id")) for x in json.loads(match.group(2))]
+
+
 def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAudit:
     """One structured call through the writer's own provider and model (default auditor)."""
     from app.services import gov_writer_service
@@ -2132,32 +2313,44 @@ def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAu
     return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request)
 
 
-def _match_flags(request: AuditRequest, audit) -> list[tuple]:
-    """(item, verdict) for every listed sentence the auditor judged a commitment.
+def _match_flags(request: AuditRequest, audit) -> tuple[list, list]:
+    """(commitments, protection removals): (item, verdict) for every listed sentence the auditor
+    judged a commitment, and for every removed sentence (round 8, B2) whose removal it judged to
+    remove a protection.
 
     Round 7 (A1): the answer must give exactly one verdict for every listed id. A missing,
-    repeated or unknown id, or any invalid answer, fails closed. A verdict is matched by its id
-    alone (the auditor does not echo the sentence)."""
+    repeated or unknown id, a listed sentence without its commitment answer or a removed sentence
+    without its removes_protection answer, or any invalid answer, fails closed. A verdict is
+    matched by its id alone (the auditor does not echo the sentence)."""
     if not isinstance(audit, CommitmentAudit):
         try:
             audit = CommitmentAudit.model_validate(audit)
         except (ValidationError, ValueError, TypeError) as exc:
             raise AuditUnavailable("invalid auditor output") from exc
-    by_id = {x["id"].lower(): x for x in request.items}
-    seen, matched = set(), []
+    by_id = {x["id"].lower(): (x, False) for x in request.items}
+    by_id.update({x["id"].lower(): (x, True) for x in request.removals})
+    seen, matched, removals = set(), [], []
     for verdict in audit.verdicts:
         key = verdict.id.strip().lower()
-        item = by_id.get(key)
-        if item is None:
+        if key not in by_id:
             raise AuditUnavailable("the auditor answered for a sentence id that was not listed")
         if key in seen:
             raise AuditUnavailable("the auditor answered twice for one sentence id")
         seen.add(key)
-        if verdict.commitment:
-            matched.append((item, verdict))
+        item, removed = by_id[key]
+        if removed:
+            if verdict.removes_protection is None:
+                raise AuditUnavailable("the auditor gave no removes_protection for a removed sentence")
+            if verdict.removes_protection:
+                removals.append((item, verdict))
+        else:
+            if verdict.commitment is None:
+                raise AuditUnavailable("the auditor gave no commitment answer for a listed sentence")
+            if verdict.commitment:
+                matched.append((item, verdict))
     if seen != set(by_id):
         raise AuditUnavailable("the auditor gave no verdict for a listed sentence")
-    return matched
+    return matched, removals
 
 
 def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> SimpleNamespace:
@@ -2168,11 +2361,11 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
     candidate = copy.deepcopy(screened.candidate)
     applied = [dict(edit) for edit in screened.applied]
     dropped = list(screened.dropped)
-    flags = []
+    flags, removal_flags = [], []
     if request is not None:
         if audit is None:
             raise AuditUnavailable("no auditor answer")
-        matched = _match_flags(request, audit)
+        matched, protections = _match_flags(request, audit)
         keys_of = {edit["section"]: edit["finding_keys"] for edit in applied}
         removed_items, reverted = {}, []
         for item, flag in matched:
@@ -2195,6 +2388,26 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
                 reverted.append(section)
                 dropped.append(
                     {"section": section, "reason": reason, "finding_keys": keys_of.get(section, [])}
+                )
+        for item, flag in protections:
+            # B2: removing a protective qualifier drops the whole section edit.
+            section = item["section"]
+            removal_flags.append(
+                {
+                    "id": item["id"],
+                    "section": section,
+                    "sentence": item["sentence"],
+                    "reason": _clip(flag.reason or "", 1000),
+                }
+            )
+            if section not in reverted:
+                reverted.append(section)
+                dropped.append(
+                    {
+                        "section": section,
+                        "reason": f"{PROTECTION_REASON}: {_clip(item['sentence'], 200)}",
+                        "finding_keys": keys_of.get(section, []),
+                    }
                 )
         for section in reverted:
             _set_section(candidate, section, _section_content(raw, section, gov), gov)
@@ -2240,6 +2453,11 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
             "sentences": len(request.items) if request is not None else 0,
             "flag_count": len(flags),
             "flags": flags,
+            # Round 8 (B2): the sentences the edits removed, and the removals the auditor judged
+            # to remove a protection (each dropped its section's edit).
+            "removed_sentences": len(request.removals) if request is not None else 0,
+            "removal_flag_count": len(removal_flags),
+            "removal_flags": removal_flags,
         },
         "resting_status": status,
         "resting_error": error,
