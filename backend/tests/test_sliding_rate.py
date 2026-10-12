@@ -8,15 +8,21 @@ import pytest
 from pydantic import ValidationError
 
 from app.services.pricing.sliding_rate import (
+    ADD_RESOURCES,
     CapacityPlan,
     SlidingRateError,
+    budget_rate,
+    coordination_factor,
     core_unit,
     cost,
     load_plan,
     money,
     p_star,
+    quote,
     rate,
+    retainer_rate,
     roundup,
+    single_milestone,
     standard_unit,
 )
 
@@ -82,6 +88,22 @@ def test_pace_above_maximum_is_infeasible_not_priced_silently() -> None:
     q = rate(D("400"), CapacityPlan(hours_per_resource_week=D("36")), PLAN)
     assert q.feasible is False and "add resources" in q.advice
     assert rate(D("400"), CapacityPlan(hours_per_resource_week=D("34")), PLAN).feasible is True
+
+
+def test_one_coordination_factor_and_one_add_resources_advice() -> None:
+    # Pricing-engine 5.1 and 5.4: one factor, 1 + 0.05 x (R - 1), for billed hours and for the fee, so the fee of a
+    # job without milestones is money(unit x billed hours) at every R.
+    assert [coordination_factor(PLAN, r) for r in (1, 2, 3, 5)] == [D("1"), D("1.05"), D("1.10"), D("1.20")]
+    for resources in (1, 2, 3, 4):
+        r = rate(D("400"), CapacityPlan(resources=resources), PLAN)
+        assert r.billed_hours == D("400") * coordination_factor(PLAN, resources)
+        assert quote(single_milestone(D("400")), CapacityPlan(resources=resources), PLAN).fee.subtotal == money(r.core_unit * r.billed_hours)
+    assert ADD_RESOURCES == "add resources"
+    assert rate(D("400"), CapacityPlan(hours_per_resource_week=D("36")), PLAN).advice == (
+        "add resources: the pace is above the maximum hours per resource per week")
+    budget = "add resources: the budget buys more hours per resource than the maximum pace"
+    assert budget_rate(D("1294.4"), CapacityPlan(weekly_budget=D("10000")), PLAN).advice == budget
+    assert retainer_rate(D("10000"), 1, D("26"), PLAN).advice == budget
 
 
 def test_more_than_four_resources_is_flagged_for_owner_review() -> None:

@@ -60,6 +60,16 @@ def test_premium_requirements_use_the_premium_unit_on_their_hours_only() -> None
     assert q.fee.milestone_prices["M1"] == D("498.2") * q.rate.core_unit
 
 
+def test_premium_tiering_is_per_requirement_inside_a_mixed_milestone() -> None:
+    # Pricing-engine 3 and 5.4: the premium unit applies to that R-id's hours only. M2 mixes core R-003 with
+    # premium R-004, so it is 275.1 h x $151 + 275.0 h x $182, not 550.1 h at the premium unit ($100,118.20).
+    q = quote(milestone_inputs(P70, premium_r_ids=frozenset({"R-004", "R-005"})), CapacityPlan(), PLAN)
+    assert (q.rate.core_unit, q.rate.premium_unit) == (D("151"), D("182"))
+    assert q.fee.milestone_prices["M2"] == D("275.1") * D("151") + D("275.0") * D("182") == D("91590.10")
+    assert q.fee.milestone_prices == {"M1": D("498.2") * D("151"), "M2": D("91590.10"), "M3": D("246.1") * D("182")}
+    assert q.fee.fee == D("211608.50")
+
+
 def test_half_cent_ties_round_up() -> None:
     # Pricing-engine 5: with the standard mix at 2 engineers the unit is $149, and
     # M2 = 550.1 x 1.05 x 149 = 86,063.145 and M3 = 246.1 x 1.05 x 149 = 38,502.345 are exact half-cent ties.
@@ -94,6 +104,23 @@ def test_quote_refuses_infeasible_pace_and_budget_plans() -> None:
         quote(single_milestone(D("400")), CapacityPlan(hours_per_resource_week=D("40")), PLAN)
     with pytest.raises(SlidingRateError, match="budget_quote"):
         quote(single_milestone(D("400")), CapacityPlan(weekly_budget=D("3000")), PLAN)
+
+
+def test_milestones_need_hours_and_requirements_cannot_be_negative() -> None:
+    # A zero-hour milestone would issue a $0.00 balance invoice, or -$0.01 when it is last and absorbs the cents.
+    budget = CapacityPlan(weekly_budget=D("5000"))
+    zero = milestone_inputs([("M1", [("R-001", D("100.3"))]), ("M2", [("R-002", D("77.7"))]), ("M3", [("R-003", D("0"))])])
+    negative = milestone_inputs([("M1", [("R-001", D("100")), ("R-002", D("-10"))])])
+    for milestones, culprit in ((zero, "M3"), (negative, "R-002")):
+        with pytest.raises(SlidingRateError, match=culprit):
+            compute_fee(milestones, rate(D("178"), CapacityPlan(), PLAN), 1, PLAN)
+        with pytest.raises(SlidingRateError, match=culprit):
+            quote(milestones, CapacityPlan(), PLAN)
+        with pytest.raises(SlidingRateError, match=culprit):
+            budget_quote(milestones, budget, PLAN)
+    # A zero-hour R-id inside a milestone that has hours is still priced (it adds nothing).
+    q = quote(milestone_inputs([("M1", [("R-001", D("100")), ("R-002", D("0"))])]), CapacityPlan(), PLAN)
+    assert q.fee.milestone_prices == {"M1": D("100") * q.rate.core_unit}
 
 
 def test_duplicate_milestone_ids_are_refused() -> None:

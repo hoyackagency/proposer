@@ -86,6 +86,13 @@ def test_menu_offers_one_engineer_only_at_estimate_depth() -> None:
     assert "full depth" in requested[-1].advice
 
 
+@pytest.mark.parametrize("depth", ["Full", "full ", "Estimate", "estimate ", "", "deep"])
+def test_unknown_menu_depth_is_refused(depth: str) -> None:
+    # Any depth but "estimate" used to build the R2/R3 rows; only the two depths of section 5.1 exist.
+    with pytest.raises(SlidingRateError, match="depth"):
+        capacity_menu(single_milestone(SCOPE), PLAN, depth=depth)
+
+
 def test_full_depth_menu_rows_hiring_and_budget() -> None:
     rows = capacity_menu(single_milestone(SCOPE), PLAN, depth="full", available_resources=2,
                          requested=CapacityPlan(weekly_budget=D("5000")))

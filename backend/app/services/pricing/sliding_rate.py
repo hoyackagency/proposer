@@ -8,12 +8,15 @@ it is never typed and never overridden. The float helper
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.estimation.engine.uncertainty import STATES
 from app.estimation.registry import Registry, registry
 
 PaymentTerms = Literal["standard", "prepaid", "net30", "net45", "net60"]
@@ -160,8 +163,24 @@ class Rate:
     flags: tuple[str, ...] = ()
 
 
+def coordination_factor(plan: Plan, resources: int) -> Decimal:
+    """1 + coordination x (R - 1): the hours allowance for each resource beyond the first (sections 5.1, 5.4).
+    The one place the factor is written: billed hours, milestone prices and milestone durations all use it."""
+    return 1 + plan.coordination * (resources - 1)
+
+
 def billed(plan: Plan, hours: Decimal, resources: int) -> Decimal:
-    return hours * (1 + plan.coordination * (resources - 1))
+    return hours * coordination_factor(plan, resources)
+
+
+ADD_RESOURCES = "add resources"  # section 5.1: an over-pace plan gets this advice instead of a quote
+PACE_ABOVE_MAXIMUM = "the pace is above the maximum hours per resource per week"
+BUDGET_ABOVE_MAXIMUM = "the budget buys more hours per resource than the maximum pace"
+
+
+def add_resources_advice(feasible: bool, cause: str) -> str | None:
+    """The one "add resources" advice for an infeasible plan; None when the plan is feasible."""
+    return None if feasible else f"{ADD_RESOURCES}: {cause}"
 
 
 def rate(
@@ -198,7 +217,7 @@ def rate(
         premium_unit=tier_unit(plan, core, "premium"),
         standard_unit=standard_unit(plan),
         feasible=feasible,
-        advice=None if feasible else "add resources: the pace is above the maximum hours per resource per week",
+        advice=add_resources_advice(feasible, PACE_ABOVE_MAXIMUM),
         flags=capacity_flags(plan, r),
     )
 
@@ -257,12 +276,20 @@ class Fee:
 def compute_fee(milestones: list[MilestoneInput], r: Rate, resources: int, plan: Plan) -> Fee:
     """Milestone price = money(sum_R unit(tier_R) x displayed R hours x coordination factor);
     fee = sum of milestone prices, raised to 10 x core unit when that binds (hard term, D-P2).
-    Milestone ids must be unique: prices are keyed by id, so a repeated id would drop a milestone's price."""
+    Milestone ids must be unique: prices are keyed by id, so a repeated id would drop a milestone's price.
+    Every milestone must carry hours and no R-id may carry negative hours: a zero-hour milestone would issue a
+    $0.00 balance invoice, or -$0.01 when it is the last milestone and absorbs the cents (section 5.5)."""
     ids = [m.milestone_id for m in milestones]
     duplicates = sorted({mid for mid in ids if ids.count(mid) > 1})
     if duplicates:
         raise SlidingRateError(f"duplicate milestone id(s): {', '.join(duplicates)}")
-    factor = 1 + plan.coordination * (resources - 1)
+    for m in milestones:
+        negative = [q.r_id for q in m.requirements if q.hours < 0]
+        if negative:
+            raise SlidingRateError(f"negative hours for {', '.join(negative)} in milestone {m.milestone_id}")
+        if m.hours <= 0:
+            raise SlidingRateError(f"milestone {m.milestone_id} has no hours to price")
+    factor = coordination_factor(plan, resources)
     prices = {
         m.milestone_id: money(sum(((r.premium_unit if q.premium else r.core_unit) * q.hours * factor for q in m.requirements), Decimal(0)))
         for m in milestones
@@ -366,7 +393,7 @@ def budget_rate(scope_hours: Decimal, capacity: CapacityPlan, plan: Plan, *, m_r
         premium_unit=tier_unit(plan, unit, "premium"),
         standard_unit=standard_unit(plan),
         feasible=feasible,
-        advice=None if feasible else "add resources: the budget buys more hours per resource than the maximum pace",
+        advice=add_resources_advice(feasible, BUDGET_ABOVE_MAXIMUM),
         flags=capacity_flags(plan, resources) + (() if converged else ("budget_did_not_converge",)),
     )
 
@@ -395,7 +422,7 @@ def retainer_rate(weekly_budget: Decimal, resources: int, weeks: Decimal, plan: 
         premium_unit=tier_unit(plan, unit, "premium"),
         standard_unit=standard_unit(plan),
         feasible=feasible,
-        advice=None if feasible else "add resources: the budget buys more hours per resource than the maximum pace",
+        advice=add_resources_advice(feasible, BUDGET_ABOVE_MAXIMUM),
         flags=capacity_flags(plan, resources) + (() if converged else ("budget_did_not_converge",)),
     )
 
@@ -416,8 +443,9 @@ def _row_floor_weeks(capacity: CapacityPlan, milestones: list[MilestoneInput], p
                      critical_path_hours: Decimal | None) -> Decimal | None:
     """Section 5.1: critical_path_floor_weeks = critical-path hours / hpr, at this row's own pace.
     A budget row's hpr is the pace its budget buys before any floor: h / R (section 5.6 steps 1-3).
-    When that pace is above hpr_max, budget_rate() refuses the row whatever the floor, so a critical path
-    never turns an "add resources" refusal into a selectable row."""
+    When that pace is above hpr_max, budget_rate() marks the plan infeasible whatever the floor and
+    budget_quote() refuses it, so _row() shows an unselectable "add resources" row: a critical path never
+    turns that refusal into a selectable row."""
     if critical_path_hours is None:
         return None
     if capacity.hours_per_resource_week is not None:
@@ -449,6 +477,9 @@ def _row(option_id: str, capacity: CapacityPlan, milestones: list[MilestoneInput
     return MenuRow(option_id, capacity, q, not (hiring or review), hiring, advice, vs_standard, per_block)
 
 
+MENU_DEPTHS = ("estimate", "full")
+
+
 def capacity_menu(
     milestones: list[MilestoneInput],
     plan: Plan,
@@ -465,7 +496,13 @@ def capacity_menu(
 
     ``critical_path_hours`` is the longest dependency path in story hours at the priced percentile
     (none at estimate depth). Each row's floor in weeks is derived from it at that row's own pace
-    (section 5.1), so it cannot bind at R = 1, where billed hours >= critical-path hours."""
+    (section 5.1), so it cannot bind at R = 1, where billed hours >= critical-path hours.
+
+    ``depth`` must be "estimate" or "full"; anything else raises SlidingRateError. At depth "full", phase-2
+    callers must pass ``critical_path_hours`` (Decimal(0) when there are no dependencies): without it the
+    R >= 2 rows are priced with no critical-path floor. That requirement is not enforced yet."""
+    if depth not in MENU_DEPTHS:
+        raise SlidingRateError(f"unknown menu depth {depth!r}: use one of {', '.join(MENU_DEPTHS)}")
     rows = []
     defaults = []
     for resources in ((1,) if depth == "estimate" else (1, 2, 3)):
@@ -516,7 +553,7 @@ def invoice_schedule(q: Quote, plan: Plan, schedule: str | None = None) -> list[
     ids = list(q.fee.milestone_prices)
     balances = [money((1 - plan.deposit) * q.fee.milestone_prices[mid]) for mid in ids[:-1]]
     balances.append(balance - sum(balances, Decimal(0)))
-    factor = 1 + plan.coordination * (q.capacity.resources - 1)
+    factor = coordination_factor(plan, q.capacity.resources)
     for m, amount in zip(q.milestones, balances):
         weeks = m.hours * factor / q.rate.hours_per_week
         if weeks <= plan.milestone_short_weeks:
@@ -533,9 +570,12 @@ def milestone_balances(invoices: list[Invoice], milestone_ids: list[str]) -> dic
     return {mid: sum((i.amount for i in invoices if i.label.startswith(f"{mid} ")), Decimal(0)) for mid in milestone_ids}
 
 
-def reduction_true_up(unit_frozen: Decimal, unit_requoted: Decimal, delivered_billed_hours: Decimal, *, enabled: bool = REDUCTIONS_ENABLED) -> Decimal:
+def reduction_true_up(unit_frozen: Decimal, unit_requoted: Decimal, delivered_billed_hours: Decimal, *, enabled: bool | None = None) -> Decimal:
     """max(0, (re-quoted unit - frozen unit) x delivered billed hours); only when the client changes
-    the committed capacity plan itself. Disabled until O-P1 closes."""
+    the committed capacity plan itself. Disabled until O-P1 closes: ``enabled`` defaults to the module's
+    REDUCTIONS_ENABLED flag, read at call time."""
+    if enabled is None:
+        enabled = REDUCTIONS_ENABLED
     if not enabled:
         raise SlidingRateError("capacity-reduction true-up is disabled until O-P1 closes")
     return money(max(Decimal(0), (unit_requoted - unit_frozen) * delivered_billed_hours))
@@ -576,6 +616,8 @@ def unit_schedule(plan: Plan, payment_terms: str = "standard", tier: str = "core
 
 INTERNAL_KEYS = frozenset({"cost_per_hour", "margin", "gross_margin", "stress_margin", "m_u", "m_eff", "advisory_flags", "distance_from_proven_price"})
 NO_PRICE_STATES = frozenset({"ic"})  # planning-suite 6.7.2 and 9.1: no fixed price and no not-to-exceed at IC
+# planning-suite 4.1 and 6.7.2: the priced state is a recorded state other than IC, or rc_on_signature
+PRICED_STATES = (frozenset(STATES) - NO_PRICE_STATES) | {"rc_on_signature"}
 PERCENT = Decimal("0.0001")
 
 
@@ -676,6 +718,29 @@ def internal_view(q: Quote, plan: Plan) -> dict[str, Any]:
     }
 
 
+def _check_states(by_state: dict[str, Any], argument: str) -> None:
+    refused = sorted(set(by_state) & NO_PRICE_STATES)
+    if refused:
+        raise SlidingRateError(f"no price is issued at Initial Concept ({', '.join(refused)}); use budgetary_range()")
+    unknown = sorted(repr(state) for state in set(by_state) - PRICED_STATES)
+    if unknown:
+        raise SlidingRateError(
+            f"unknown maturity state(s) {', '.join(unknown)} in {argument}: priced states are {', '.join(sorted(PRICED_STATES))}; "
+            "Initial Concept is never priced (use budgetary_range())"
+        )
+
+
+def _keys(obj: Any) -> Iterator[Any]:
+    """Every dict key in a JSON-like document, at any depth."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            yield key
+            yield from _keys(value)
+    elif isinstance(obj, (list, tuple)):
+        for value in obj:
+            yield from _keys(value)
+
+
 def pricing_documents(
     quotes_by_state: dict[str, Quote],
     plan: Plan,
@@ -684,10 +749,12 @@ def pricing_documents(
     budgetary: BudgetaryRange | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """(pricing.json, pricing_internal.json): one complete quote per offered maturity state, with its menu.
-    A state in NO_PRICE_STATES is refused: Initial Concept gets only the budgetary range."""
-    refused = sorted(set(quotes_by_state) & NO_PRICE_STATES)
-    if refused:
-        raise SlidingRateError(f"no price is issued at Initial Concept ({', '.join(refused)}); use budgetary_range()")
+    State keys are allow-listed to PRICED_STATES: a state in NO_PRICE_STATES is refused, because Initial
+    Concept gets only the budgetary range, and so is any other key, so no other spelling of IC is priced.
+    The client document is checked at run time for INTERNAL_KEYS at any depth (pricing-engine 7.2), and the
+    internal document holds a copy of each client quote, so editing one document never changes the other."""
+    _check_states(quotes_by_state, "quotes_by_state")
+    _check_states(menus_by_state or {}, "menus_by_state")
     client: dict[str, Any] = {"plan_version": "v1.4", "quotes": {}}
     for state, q in quotes_by_state.items():
         view = client_view(q, plan)
@@ -703,8 +770,11 @@ def pricing_documents(
             "low": _s(budgetary.low),
             "high": _s(budgetary.high),
         }
+    leaked = sorted(set(_keys(client)) & INTERNAL_KEYS)
+    if leaked:
+        raise SlidingRateError(f"internal field(s) in client pricing output: {', '.join(leaked)}")
     internal = {
         "plan_version": "v1.4",
-        "quotes": {state: {"client": client["quotes"][state], "internal": internal_view(q, plan)} for state, q in quotes_by_state.items()},
+        "quotes": {state: {"client": deepcopy(client["quotes"][state]), "internal": internal_view(q, plan)} for state, q in quotes_by_state.items()},
     }
     return client, internal
