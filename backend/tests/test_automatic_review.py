@@ -16,7 +16,7 @@ from app.services import proposal_writer_service as pws
 from app.services.adversarial.dispatch import dispatch_pending, automatic_result
 from app.services.adversarial.packet import canonical
 from app.services.adversarial.service import delivery_guard, start
-from app.services.adversarial.worker import process_panel, run_worker
+from app.services.adversarial.worker import run_worker
 from app.schemas.adversarial import StartReview
 from test_adversarial import env, FakeTransport, reset, writer, WRITER_CALLS  # noqa: F401
 
@@ -470,7 +470,3 @@ def test_owner_needed_list_is_capped_at_twenty(env, monkeypatch):
     assert canonical(data["owner_needed"][0]) == canonical(
         dict(stable_key="k0", severity="medium", summary="s", rationale="r")
     )
-
-
-def test_process_panel_is_importable_for_scripts():
-    assert callable(process_panel)
