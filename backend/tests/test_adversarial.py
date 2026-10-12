@@ -795,6 +795,56 @@ def test_edit_during_master_revision_is_never_overwritten(env):
         assert latest.status == "edited"
 
 
+def test_owner_edit_racing_the_revision_save_is_never_hidden(env, monkeypatch):
+    """C07: an owner edit that commits while finish() saves the revision stays the latest."""
+    from app.services.adversarial import worker
+
+    real_unchanged = worker.unchanged
+    state = {"armed": False, "thread": None, "error": None}
+
+    def owner_edit():
+        try:
+            with Session(env[0]) as s:
+                pws.update_latest_proposal_draft(
+                    s, env[1], pws.ProposalDraftUpdate(issues_you_face="OWNER EDIT.")
+                )
+        except Exception as exc:  # pragma: no cover - surfaced below
+            state["error"] = exc
+
+    def racing_unchanged(session, panel):
+        ok = real_unchanged(session, panel)
+        if state["armed"] and state["thread"] is None:
+            # finish() has checked the draft; the owner saves an edit right now.
+            state["thread"] = threading.Thread(target=owner_edit, daemon=True)
+            state["thread"].start()
+            time.sleep(0.5)
+        return ok
+
+    monkeypatch.setattr(worker, "unchanged", racing_unchanged)
+    inner = writer([("executive_summary", "Proposed approach with buyer acceptance.")])
+
+    def reviser(prepared):
+        state["armed"] = True  # The next unchanged() call is finish()'s.
+        return inner(prepared)
+
+    FakeTransport.behavior = "negative"
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, reviser)
+    state["thread"].join(30)
+    assert state["error"] is None
+    data = result(env, panel)
+    assert data["revision_status"] == "applied"
+    base, revised, edited = writer_runs(env)
+    assert str(revised.id) == data["revision"]["run_id"] and edited.status == "edited"
+    with Session(env[0]) as s:
+        latest = _latest_writer_run(s, env[1])
+        assert latest.id == edited.id
+        after = json.loads(latest.output_json)
+    # The edit was serialized after the revision, so it carries both changes.
+    assert after["issues_you_face"] == "OWNER EDIT."
+    assert after["executive_summary"] == "Proposed approach with buyer acceptance."
+
+
 @pytest.mark.parametrize("failure", ["raise", "invalid_output"])
 def test_revision_failure_keeps_base_draft_final_and_exportable(env, failure):
     from app.services.adversarial.dispatch import automatic_result

@@ -44,6 +44,7 @@ from app.services.proposal_writer_service import (
     _latest_writer_run,
     _loads_dict,
     _without_review_markers,
+    lock_proposal_drafts,
 )
 
 
@@ -439,6 +440,10 @@ def finish(engine, panel_id, error=None):
             changed = canonical(json.loads(correction.candidate_json)) != canonical(
                 json.loads(round.draft_json)
             )
+            if changed:
+                # Hold the per-proposal draft lock from the check to the commit, so an owner
+                # edit saved meanwhile is ordered after the revision instead of hidden by it.
+                lock_proposal_drafts(s, panel.proposal_id)
             if not changed:
                 panel.revision_status = "no_applicable_changes"
             elif unchanged(s, panel):

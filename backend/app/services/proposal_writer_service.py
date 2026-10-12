@@ -383,6 +383,7 @@ def _create_running_writer_run(
         "billing_rate_override": request.billing_rate_override,
     }
     payload.update(_planning_request_fields(request))
+    lock_proposal_drafts(session, proposal.id)  # created_at order must match commit order.
     run = AgentRun(
         proposal_id=proposal.id,
         agent_name="proposal_writer",
@@ -518,6 +519,8 @@ def update_latest_proposal_draft(
 ) -> AgentRun:
     if session.get(Proposal, proposal_id) is None:
         raise ValueError("Proposal not found")
+    # Read the latest draft under the per-proposal draft lock (released when the edit commits).
+    lock_proposal_drafts(session, proposal_id)
     latest_run = _latest_writer_run(session, proposal_id)
     if latest_run is None:
         raise ValueError("Proposal writer run not found")
@@ -680,6 +683,27 @@ def _origin_writer_run(session: Session, run: AgentRun, max_depth: int = 64) -> 
     return current
 
 
+def lock_proposal_drafts(session: Session, proposal_id: UUID) -> None:
+    """Serialize draft writes for one proposal until the current transaction ends.
+
+    Writer runs are ordered by created_at, so a run built before another run's save but committed
+    after it would sort older and be hidden from the latest view. Every draft save (fresh writer
+    run, owner edit, section regeneration, Gov edit, the review's master revision) takes this
+    lock before reading the latest draft or building its run. Postgres: a row lock on the
+    proposal. SQLite has no row locks: a no-op write takes the database write lock instead.
+    """
+    from sqlalchemy import update as sql_update
+
+    if session.get_bind().dialect.name == "sqlite":
+        session.execute(
+            sql_update(Proposal).where(Proposal.id == proposal_id).values(id=Proposal.id)
+        )
+    else:
+        session.exec(
+            select(Proposal.id).where(Proposal.id == proposal_id).with_for_update()
+        ).first()
+
+
 def _latest_writer_run(session: Session, proposal_id: UUID) -> AgentRun | None:
     return session.exec(
         select(AgentRun)
@@ -703,6 +727,7 @@ def _save_draft_run(
         if not extra_fields
         else json.dumps({**extra_fields, **draft.model_dump()}, ensure_ascii=False, separators=(",", ":"))
     )
+    lock_proposal_drafts(session, proposal_id)  # created_at order must match commit order.
     run = AgentRun(
         proposal_id=proposal_id,
         agent_name="proposal_writer",
