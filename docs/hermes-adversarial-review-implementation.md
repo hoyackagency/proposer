@@ -38,9 +38,32 @@ After the round aggregates, the worker decides once (no path loops back to anoth
 **Per-edit guards.** A rejected edit is dropped and its findings become `owner_needed` with the reason; the other edits still apply.
 
 - Default, planning and Thunderstaff: `overview_objectives`, `issues_you_face`, `solutions_that_define_success`, `executive_summary`, and `scope_limitations` (append only: every original item must remain verbatim). Gov: the seven narrative sections.
-- Every number in new content must already appear in the original draft; plain numbers (no currency symbol, no %) may also come from the frozen packet's evidence documents. Money and percentages must already be in the draft.
+- New wording must pass the [revision text guard](#revision-text-guard-final-rules-2026-10-12). A non-Gov, non-planning narrative may quote only the pricing section's amounts.
 - Duplicate edits to a section keep the first.
 - After applying, everything outside the allowed sections must be byte-identical to the base draft (pricing text, `pricing_model`, planning table and scope, subscription pricing, ROI, pricing snapshot, Gov price/cost and review items), and the candidate must parse as the template's draft schema. A non-Gov executive summary keeps its executive signature.
+
+### Revision text guard (final rules, 2026-10-12)
+
+The writer is told not to author commercial terms or quantities. The guard (`backend/app/services/adversarial/revision.py`) is an allow-list backstop for that instruction. It checks every sentence and list item of an edit:
+
+- A sentence kept word for word from the reviewed draft's client-facing text is always accepted.
+- Every other sentence is authored and must pass all of these rules:
+  - **Plain characters.** ASCII letters, digits and punctuation, accented Latin letters and a few typographic marks are allowed. Markup is not: no `<`, `>`, `[`, `]`, `{`, `}` or backtick, so no HTML tags or comments and no links. The PDF and DOCX print markup literally, so the checks read each sentence as written and as a Markdown viewer renders it.
+  - **No commercial wording.** The sentence may not contain `$`, `%` or any listed commercial stem or idiom. The list includes price, pay, cost, fee, free, discount, refund, guarantee, promise, pledge, amount, sum, due and reduce, plus "the total", "off the total", "line item" and "on the company".
+  - **Unit-matched figures.** A number may be reused only with the same unit that a non-commercial sentence of the draft gives it. The unit is the word after the number, skipping function words; when no word follows, the word before it counts instead. Figures that appear only in commercial sentences can never be reused, such as the price section's rate and total.
+  - **No quantity words.** Ordinals before a time or effort unit are refused ("the third month"). So are Roman numerals II to XXIV, durations such as a year, per year, annual and a fortnight, and multiples or coverage such as quadruple, n-fold, an order of magnitude, around the clock and 24/7.
+  - **Neighbour rule.** The sentence may not sit directly before or after a verbatim commercial sentence in the same field.
+- If any authored sentence fails a rule, the whole edit is dropped and its findings become `owner_needed` with the reason.
+
+**Residual risk.** These rules are lists, so a paraphrase that uses no listed word can still pass. One example is "Hoyack assures flawless delivery."; "assur" is not on the list because "quality assurance" is common. For that reason the revision record stores the authored sentences of every applied edit as `authored_sentences`, and the owner reads that wording before sending:
+
+- The panel detail shows them under "New wording to check before sending".
+- The Markdown report lists them under the same heading.
+- `get_review_status` reports their number as `authored_count`.
+
+The proposal stays a draft until the owner sends it.
+
+The rules fail closed, so some ordinary prose is refused as well. Examples are "due to", "reduces manual entry", "line item", "Phase II", "the first phase", "a week" and new wording placed next to a price sentence. The finding behind such an edit goes to the owner.
 
 **Saving.** In a single transaction, and only if the draft and evidence are unchanged since the panel froze them:
 
