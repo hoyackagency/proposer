@@ -447,3 +447,97 @@ def capacity_menu(
         option_id = "budget" if requested.weekly_budget is not None else "requested"
         rows.append(_row(option_id, requested, milestones, plan, m_role, floors.get(requested.resources), depth, available_resources))
     return rows
+
+
+# --- Invoice schedules, reductions and the unit schedule (sections 5.5, 5.7, 7.3) ----------
+
+REDUCTIONS_ENABLED = False  # O-P1: ships behind a flag until reprice_on_reduction is available
+UNIT_SCHEDULE_TOLERANCE = Decimal("1E-12")
+UNIT_SCHEDULE_PLACES = Decimal("0.000001")
+
+
+@dataclass(frozen=True)
+class Invoice:
+    label: str
+    amount: Decimal
+    due: str
+
+
+def _split_equal(total: Decimal, n: int) -> list[Decimal]:
+    each = money(total / n)
+    return [each] * (n - 1) + [total - each * (n - 1)]
+
+
+def invoice_schedule(q: Quote, plan: Plan, schedule: str | None = None) -> list[Invoice]:
+    """20% deposit at signature, then the balance by cadence or by milestone; prepaid is one invoice.
+    Every schedule sums to the fee to the cent."""
+    schedule = schedule or q.capacity.invoice_schedule
+    fee = q.fee.fee
+    if q.capacity.payment_terms == "prepaid":
+        return [Invoice("Prepaid fee", fee, "signature")]
+    deposit = money(plan.deposit * fee)
+    balance = fee - deposit
+    invoices = [Invoice("Deposit", deposit, "signature")]
+    if schedule == "cadence":
+        n = cadence_blocks(q.rate.weeks, plan)
+        invoices += [Invoice(f"Block {k}", amount, f"start of block {k}") for k, amount in enumerate(_split_equal(balance, n), start=1)]
+        return invoices
+    if schedule != "milestone":
+        raise SlidingRateError(f"unknown invoice schedule {schedule!r}")
+    ids = list(q.fee.milestone_prices)
+    balances = [money((1 - plan.deposit) * q.fee.milestone_prices[mid]) for mid in ids[:-1]]
+    balances.append(balance - sum(balances, Decimal(0)))
+    factor = 1 + plan.coordination * (q.capacity.resources - 1)
+    for m, amount in zip(q.milestones, balances):
+        weeks = m.hours * factor / q.rate.hours_per_week
+        if weeks <= plan.milestone_short_weeks:
+            invoices.append(Invoice(f"{m.milestone_id} balance", amount, f"acceptance of {m.milestone_id}"))
+            continue
+        final = money(plan.milestone_final_share * amount)
+        progress = _split_equal(amount - final, cadence_blocks(weeks, plan))
+        invoices += [Invoice(f"{m.milestone_id} progress {k}", part, f"{m.milestone_id} block {k}") for k, part in enumerate(progress, start=1)]
+        invoices.append(Invoice(f"{m.milestone_id} acceptance", final, f"acceptance of {m.milestone_id}"))
+    return invoices
+
+
+def milestone_balances(invoices: list[Invoice], milestone_ids: list[str]) -> dict[str, Decimal]:
+    return {mid: sum((i.amount for i in invoices if i.label.startswith(f"{mid} ")), Decimal(0)) for mid in milestone_ids}
+
+
+def reduction_true_up(unit_frozen: Decimal, unit_requoted: Decimal, delivered_billed_hours: Decimal, *, enabled: bool = REDUCTIONS_ENABLED) -> Decimal:
+    """max(0, (re-quoted unit - frozen unit) x delivered billed hours); only when the client changes
+    the committed capacity plan itself. Disabled until O-P1 closes."""
+    if not enabled:
+        raise SlidingRateError("capacity-reduction true-up is disabled until O-P1 closes")
+    return money(max(Decimal(0), (unit_requoted - unit_frozen) * delivered_billed_hours))
+
+
+@dataclass(frozen=True)
+class UnitStep:
+    unit: Decimal
+    u_from: Decimal
+    u_to: Decimal
+
+
+def unit_schedule(plan: Plan, payment_terms: str = "standard", tier: str = "core", m_role: Decimal = Decimal(1)) -> list[UnitStep]:
+    """unit_schedule.csv rows: the utilization interval that yields each whole-dollar unit.
+    Boundaries are bisected to 1e-12 and stored rounded up to 1e-6, so the unit at u_from is the row's unit."""
+
+    def unit_at(u: Decimal) -> Decimal:
+        return tier_unit(plan, core_unit(plan, u, payment_terms, m_role), tier)
+
+    steps: list[UnitStep] = []
+    start, current = plan.u_min, unit_at(plan.u_min)
+    while unit_at(plan.u_max) != current:
+        low, high = start, plan.u_max
+        while high - low > UNIT_SCHEDULE_TOLERANCE:
+            mid = (low + high) / 2
+            if unit_at(mid) < current:
+                high = mid
+            else:
+                low = mid
+        boundary = high.quantize(UNIT_SCHEDULE_PLACES, rounding=ROUND_CEILING)
+        steps.append(UnitStep(current, start, boundary))
+        start, current = boundary, unit_at(boundary)
+    steps.append(UnitStep(current, start, plan.u_max))
+    return steps
