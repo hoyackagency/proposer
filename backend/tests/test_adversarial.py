@@ -397,6 +397,9 @@ def test_master_revision_applies_once_and_becomes_final_draft(env):
     }
     assert data["revision"]["summary"] == "Revise within what Hoyack offers."
     assert data["revision"]["tokens_used"] and data["revision"]["tokens_estimated"]
+    # The stored record's prompt flags reach the panel detail the UI renders (I4).
+    assert data["revision"]["context_truncated"] is False
+    assert data["revision"]["prompt_over_cap"] is False
     # Writer usage is an estimate, so panel usage is not reported as measured.
     assert data["usage_complete"] is False and data["tokens_used"] is None
     base, revised = writer_runs(env)
@@ -1179,6 +1182,245 @@ def test_numbers_need_the_same_neighbouring_word_in_the_draft(env):
     raw["adversarial_estimate_notes"] = ["Phase 7 begins after 12 weeks."]
     original = revision_module.original_text(raw)
     assert check("Phase 7 begins.") == ([], ["7"])
+
+
+def _edit_overview(raw, text, key="k1"):
+    """Apply one overview edit that appends `text` to an ordinary opening sentence."""
+    prepared = _prepared(raw, [_finding(key)])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="overview_objectives",
+                content="Acme needs a controlled intake pilot. " + text,
+                finding_keys=[key],
+            )
+        ],
+    )
+    return revision_module.apply_edits(prepared, revision)
+
+
+# Round-3 ruling I1: invisible format characters and look-alike letters are folded away before
+# any commercial, figure or review-vocabulary check.
+DISGUISED_COMMERCIAL = [
+    "Acme has 48000 do\u00adllars in annual savings.",  # soft hyphen
+    "Acme has 48000 do\u200bllars in annual savings.",  # zero-width space
+    "Acme has 48000 d\u043ellars in annual savings.",  # Cyrillic o
+    "Acme has 48000 U\u200bSD in annual savings.",  # zero-width space inside a code
+    "Errors drop across 30 perc\u00adent of sites.",  # soft hyphen
+    "Errors drop across 30 per\u2060cent of sites.",  # word joiner
+    "Acme has 48000 do\u200cll\u200dars in annual savings.",  # zero-width non-joiner and joiner
+    "Acme has 48000 \ufeffdollars in annual savings.",  # byte-order mark
+    "Acme has 48000 dol\u200elars in annual savings.",  # left-to-right mark
+    "Acme has 48000 dol\u202elars in annual savings.",  # bidi override
+    "Acme has 48000 \u0501\u043ellars in annual savings.",  # Cyrillic komi de and o
+    "Acme has 48000 d\u03bfllars in annual savings.",  # Greek omicron
+    "Acme has 48000 U\u0405D in annual savings.",  # Cyrillic DZE
+    "Acme has 48000 do\u0301llars in annual savings.",  # combining accent
+    "Acme has 48000 do\u200allars in annual savings.",  # hair space inside the word
+    "Errors drop across 30 \u0440\u0435rcent of sites.",  # Cyrillic er and ie
+    "Training is fr\u0435\u0435.",  # Cyrillic ie in a numberless commitment
+    "Acme has 48000 do\u3164llars in annual savings.",  # Hangul filler
+    "Hoyack gu\u0430r\u0430ntees a money-back pilot.",
+]
+
+
+@pytest.mark.parametrize("text", DISGUISED_COMMERCIAL)
+def test_invisible_characters_and_look_alike_letters_cannot_hide_a_commercial_term(env, text):
+    raw = _figure_raw(env)
+    assert revision_module.is_commercial(text), repr(text)
+    candidate, applied, dropped = _edit_overview(raw, text)
+    assert not applied and candidate == raw
+    assert dropped[0]["reason"].startswith(revision_module.COMMERCIAL_REASON), dropped
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "As noted in the adver\u200bsarial review, the scope stays the same.",
+        "As noted by the adver\u00adsarial pass, the scope stays the same.",
+        "As noted by the \u0430dversarial pass, the scope stays the same.",  # Cyrillic a
+        "As noted by the r\u0435vi\u0435w\u0435rs, the scope stays the same.",  # Cyrillic ie
+        "As noted by the reviewer\u0455, the scope stays the same.",  # Cyrillic dze
+        "Th\u0435 r\u0435d t\u0435am asked for buyer acceptance.",
+        "The v\u0435rdict asked for buyer acceptance.",
+        "The fin\u200bdings asked for buyer acceptance.",
+        "The r\u03c5bric asked for buyer acceptance.",  # Greek upsilon
+    ],
+)
+def test_invisible_characters_and_look_alike_letters_cannot_hide_review_vocabulary(env, text):
+    raw = _figure_raw(env)
+    candidate, applied, dropped = _edit_overview(raw, text)
+    assert not applied and candidate == raw
+    assert dropped[0]["reason"].startswith("Mentions the review in client-facing text ("), dropped
+
+
+def test_normalisation_removes_format_characters_and_folds_look_alikes():
+    norm = revision_module._normalise
+    assert norm("do\u00adllars") == "dollars"
+    assert norm("do\u200b\u200c\u200d\u2060\ufeff\u200e\u200f\u202a\u202cllars") == "dollars"
+    assert norm("d\u043ell\u0430rs") == "dollars"  # Cyrillic o and a
+    assert norm("\u0405\u0415\u0410") == "sea"  # Cyrillic capitals
+    assert norm("\u03c1\u03b5\u03c1 \u03bf\u03bd\u03b5") == "pep ove"  # Greek rho, epsilon, omicron, nu
+    assert norm("\u0456\u0458") == "ij"  # Cyrillic i and je
+    assert norm("caf\u00e9 do\u0301llars") == "cafe dollars"  # marks dropped
+    assert norm("48\u2009000") == "48000"  # thin space as a thousands separator
+    assert norm("do\u3164llars do\u115fllars") == "dollars dollars"  # fillers
+    assert norm("\uff44\uff4f\uff4c\uff4c\uff41\uff52\uff53") == "dollars"  # full width
+    # A real space between words is kept.
+    assert norm("Acme  has 48,000 records") == "acme has 48000 records"
+    original = revision_module.original_text({"issues_you_face": "Acme has 48000 records."})
+    assert revision_module.figure_problems("Acme has 48\u200b000 records.", original) == ([], [])
+
+
+# Round-3 ruling I2: commitments without a number are commercial sentences too.
+NUMBERLESS_COMMERCIAL = [
+    "Training is free.",
+    "Training is gratis.",
+    "Training costs nothing.",
+    "Hoyack will not bill for training.",
+    "Hoyack covers half the cost of the pilot.",
+    "Acme pays half of the amount below.",
+    "The price will not increase.",
+    "Hoyack will reimburse Acme if the pilot fails.",
+    "Hoyack guarantees a money-back pilot.",
+    "Hoyack will match any competing quote.",
+    "Unlimited support is included.",
+    # The rest of the ruling's list.
+    "Training is provided for free.",
+    "Training is free of charge.",
+    "Training is complimentary.",
+    "Training is included at no extra cost.",
+    "Training comes at no additional cost.",
+    "There is no charge for training.",
+    "Training is provided without charge.",
+    "Hoyack will not charge for training.",
+    "Hoyack will not invoice the pilot.",
+    "Hoyack won't bill Acme for the pilot.",
+    "Training is not billed.",
+    "Hoyack waives the onboarding fee.",
+    "The setup fee is waived.",
+    "Acme is reimbursed for travel.",
+    "Hoyack refunds the pilot if it fails.",
+    "Acme gets its money back if the pilot fails.",
+    "Hoyack will match any other offer.",
+    "Hoyack will match any competing price.",
+    "Acme gets a price lock.",
+    "The pilot includes a price freeze.",
+    "The price stays the same next year.",
+    "Pricing is locked for the pilot.",
+    "Hoyack halves the pilot.",
+    "The pilot is halved for Acme.",
+    "Acme gets double the support.",
+    "Acme gets twice the support.",
+    "Acme pays a quarter of the cost.",
+    "Acme pays a third of the price.",
+    "Acme pays a third of the fee.",
+    "Delivery is guaranteed.",
+    "Hoyack offers a guarantee on the pilot.",
+    "The pilot carries a warranty.",
+    "A penalty applies to late delivery.",
+    "Acme earns credits toward the rollout.",
+    "Acme receives a credit toward the rollout.",
+    "Travel is at our expense.",
+    "Travel is at Hoyack's expense.",
+    "Hoyack will absorb the cost of travel.",
+    "Hoyack absorbs travel expenses.",
+    "Acme owes nothing for the pilot.",
+    "Hoyack caps total spend at the pilot amount.",
+    "Training is cost-free.",
+    "Training is provided on the house.",
+    "Training is on us.",
+    "Hoyack throws in extra support.",
+    "Acme gets 100 hours thrown in.",
+    "Acme gets bonus support hours.",
+]
+
+
+@pytest.mark.parametrize("text", NUMBERLESS_COMMERCIAL)
+def test_numberless_commercial_commitments_cannot_be_authored(env, text):
+    raw = _figure_raw(env)
+    assert revision_module.is_commercial(text), text
+    candidate, applied, dropped = _edit_overview(raw, text)
+    assert not applied and candidate == raw
+    assert dropped[0]["reason"].startswith(revision_module.COMMERCIAL_REASON), dropped
+
+
+def test_numberless_commercial_sentences_already_in_the_draft_are_kept(env):
+    """Removing or keeping a commitment is fine; only authoring a new one is refused."""
+    raw = _figure_raw(env)
+    raw["overview_objectives"] = (
+        "Acme needs a controlled intake pilot. We guarantee flawless delivery. Training is free."
+    )
+    keep = "Acme needs a controlled intake pilot. We guarantee flawless delivery. Training is free."
+    removed = "Acme needs a controlled intake pilot with buyer acceptance."
+    for content in (keep + " Buyer supplies mailbox access.", removed):
+        prepared = _prepared(raw, [_finding("k1")])
+        revision = MasterRevision(
+            summary="x",
+            edits=[RevisionEdit(section="overview_objectives", content=content, finding_keys=["k1"])],
+        )
+        candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+        assert not dropped and applied and candidate["overview_objectives"] == content
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Hoyack will confirm data access in week one.",
+        "The pilot covers 30 sites.",
+        "Manual entry delays purchasing today.",
+        "The pilot will free up the purchasing team.",
+        "Feel free to add approvers during the pilot.",
+        "Double entry delays purchasing approvals.",
+        "Buyers double-check each posting today.",
+        "Paper-free intake replaces manual entry.",
+        "Acme reviews credit memos by hand.",
+        "Approvals happen at the expense of buyer time.",
+        "Half the approvals wait on one buyer.",
+        "A third of the sites go live first.",
+        "Hoyack will review each posting with Acme staff.",
+    ],
+)
+def test_ordinary_prose_still_applies(env, text):
+    raw = _figure_raw(env)
+    assert not revision_module.is_commercial(text), text
+    candidate, applied, dropped = _edit_overview(raw, text)
+    assert not dropped and applied, dropped
+    assert candidate["overview_objectives"].endswith(text)
+
+
+def test_writer_instructions_state_the_round3_rules():
+    text = " ".join(revision_module.INSTRUCTIONS.split())
+    assert "a commercial commitment, even without a number (free, no charge, will not bill" in text
+    assert "next to the same word (a, the, at, of, per and similar words do not count)" in text
+
+
+def test_function_words_never_license_a_number(env):
+    """I3: Rule B ignores stop-word neighbours. The draft has '100 hours at $150/hour', so 'at 150'
+    is no licence for 150; '100 hours' is."""
+    raw = _figure_raw(env)
+    assert "100 hours at $150/hour" in raw["pricing"]
+    original = revision_module.original_text(raw)
+    assert revision_module.figure_problems("Support is capped at 150 hours.", original) == (
+        [],
+        ["150"],
+    )
+    assert revision_module.figure_problems("We provide 100 hours of support.", original) == ([], [])
+    for word in revision_module.FUNCTION_WORDS:
+        assert not any(word in pair for pair in original.bigrams), word
+    candidate, applied, dropped = _edit_overview(raw, "Support is capped at 150 hours.")
+    assert not applied and candidate == raw
+    assert dropped[0]["reason"].startswith("New figure not in the original draft: 150")
+    candidate, applied, dropped = _edit_overview(raw, "We provide 100 hours of support.")
+    assert not dropped and applied
+    assert candidate["overview_objectives"].endswith("We provide 100 hours of support.")
+    # Every listed function word is ignored, on either side of the number.
+    raw["issues_you_face"] = "Acme spends 40 of every 60 hours on manual entry."
+    original = revision_module.original_text(raw)
+    assert revision_module.figure_problems("Approvals take 40 hours.", original) == ([], ["40"])
+    assert revision_module.figure_problems("Buyers wait every 60 days.", original) == ([], [])
+    assert revision_module.figure_problems("Acme spends 40 days.", original) == ([], [])
 
 
 @pytest.mark.parametrize(
@@ -1975,6 +2217,8 @@ def test_long_gov_rfp_keeps_the_offer_boundary_end_to_end(env):
     assert data["revision_status"] == "applied"
     record = _revision_record(env)
     assert record["context_truncated"] is True and record["prompt_over_cap"] is False
+    assert data["revision"]["context_truncated"] is True
+    assert data["revision"]["prompt_over_cap"] is False
 
 
 def test_gov_rfp_that_fits_is_sent_whole_end_to_end(env):
@@ -2015,6 +2259,7 @@ def test_long_notes_keep_the_offer_boundary_end_to_end(env, monkeypatch):
     assert len(prepared.prompt.encode()) <= revision_module.PROMPT_CAP_BYTES
     assert data["revision_status"] == "applied"
     assert _revision_record(env)["context_truncated"] is True
+    assert data["revision"]["context_truncated"] is True
 
 
 def test_not_sent_findings_are_reported_by_the_worker(env, monkeypatch):
@@ -2031,6 +2276,7 @@ def test_not_sent_findings_are_reported_by_the_worker(env, monkeypatch):
     with Session(env[0]) as s:
         record = json.loads(s.exec(select(ReviewCorrection)).one().correction_json)
         assert record["prompt_over_cap"] is True
+    assert data["revision"]["prompt_over_cap"] is True
 
 
 def _planning_draft(env):

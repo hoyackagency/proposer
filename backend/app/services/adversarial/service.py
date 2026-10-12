@@ -311,6 +311,10 @@ def revision_detail(session, panel):
         "edits_dropped": record.get("edits_dropped", []),
         "tokens_used": correction.tokens_used if correction else None,
         "tokens_estimated": bool(record.get("usage", {}).get("estimated")),
+        # Long free text was cut to bounded excerpts / the prompt was still over its cap (None
+        # when there is no master-revision record).
+        "context_truncated": record.get("context_truncated"),
+        "prompt_over_cap": record.get("prompt_over_cap"),
         "error": error,
     }
 
