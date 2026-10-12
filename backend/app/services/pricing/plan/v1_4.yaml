@@ -1,0 +1,62 @@
+# Hoyack operating plan v1.4 (docs/pricing-engine-spec.md section 4). Rounded values are canonical.
+# Internal constants never appear in client output; they are still client_facing_allowed because every
+# client price is computed from them (planning-suite spec 13.2: allowed governs use, disclosure governs appearance).
+defaults:
+  class: POLICY
+  verification: owner_approved
+  approved_by: Brandon Cross
+  approved_on: "2026-10-11"
+  plan_version: v1.4
+  client_facing_allowed: true
+  source_id: hoyack-rebuild-plan-v1.4
+  locator: Sliding Rate tab
+constants:
+  - {id: plan.v1_4.F, value: "50071.84", disclosure: internal, meaning: "monthly fixed cost (operating cost less contractor payees), $/month"}
+  - {id: plan.v1_4.V, value: "2574.14", disclosure: internal, meaning: "monthly variable contractor cost, $/month"}
+  - {id: plan.v1_4.D_fix, value: "25644.63", disclosure: internal, meaning: "monthly direct fixed cost (gross-margin view only), $/month"}
+  - {id: plan.v1_4.C, value: "554.32", disclosure: internal, meaning: "billable capacity hours per month"}
+  - {id: plan.v1_4.u_target, value: "0.75", disclosure: client, meaning: "utilization target"}
+  - {id: plan.v1_4.u_min, value: "0.60", disclosure: client, meaning: "lowest modeled job utilization"}
+  - {id: plan.v1_4.u_max, value: "0.85", disclosure: client, meaning: "highest modeled job utilization"}
+  - {id: plan.v1_4.w_fill, value: "0.35", disclosure: client, meaning: "fill weight"}
+  - {id: plan.v1_4.w_scale, value: "0.35", disclosure: client, meaning: "scale weight"}
+  - {id: plan.v1_4.w_term, value: "0.30", disclosure: client, meaning: "term weight"}
+  - {id: plan.v1_4.fill_full, value: "30", disclosure: client, meaning: "pace (h/resource/week) at which fill is full"}
+  - {id: plan.v1_4.scale_full, value: "2.0", disclosure: client, meaning: "team load (FTE) at which scale is full"}
+  - {id: plan.v1_4.fte_hours, value: "40", disclosure: client, meaning: "hours per FTE week"}
+  - {id: plan.v1_4.term_full, value: "520", disclosure: client, meaning: "committed hours at which term is full"}
+  - {id: plan.v1_4.none_multiplier, value: "0.50", disclosure: client, meaning: "term factor multiplier for commitment none"}
+  - {id: plan.v1_4.m_b, value: "0.18", disclosure: internal, meaning: "base margin at or below u_base"}
+  - {id: plan.v1_4.u_base, value: "0.75", disclosure: internal, meaning: "utilization at and below which margin is held at m_b"}
+  - {id: plan.v1_4.k, value: "0.50", disclosure: internal, meaning: "absorption retention"}
+  - {id: plan.v1_4.premium, value: "1.20", disclosure: client, meaning: "premium-tier multiplier"}
+  - {id: plan.v1_4.hpr_default, value: "30", disclosure: client, meaning: "default pace, h/resource/week"}
+  - {id: plan.v1_4.hpr_max, value: "34", disclosure: client, meaning: "maximum pace, h/resource/week"}
+  - {id: plan.v1_4.coordination, value: "0.05", disclosure: client, meaning: "coordination allowance on hours per extra resource"}
+  - {id: plan.v1_4.surcharge.standard, value: "0", disclosure: client, meaning: "payment-terms surcharge, net 15"}
+  - {id: plan.v1_4.surcharge.prepaid, value: "0", disclosure: client, meaning: "payment-terms surcharge, prepaid"}
+  - {id: plan.v1_4.surcharge.net30, value: "0.01", disclosure: client, meaning: "payment-terms surcharge, net 30"}
+  - {id: plan.v1_4.surcharge.net45, value: "0.02", disclosure: client, meaning: "payment-terms surcharge, net 45"}
+  - {id: plan.v1_4.surcharge.net60, value: "0.03", disclosure: client, meaning: "payment-terms surcharge, net 60"}
+  - {id: plan.v1_4.role.project_management, value: "0", disclosure: client, meaning: "role weight"}
+  - {id: plan.v1_4.role.senior, value: "0.13", disclosure: client, meaning: "role weight"}
+  - {id: plan.v1_4.role.engineer_qa, value: "-0.17", disclosure: client, meaning: "role weight"}
+  - {id: plan.v1_4.role.devops, value: "0.13", disclosure: client, meaning: "role weight"}
+  - {id: plan.v1_4.role_standard.project_management, value: "0.10", disclosure: client, meaning: "standard role mix share"}
+  - {id: plan.v1_4.role_standard.senior, value: "0.30", disclosure: client, meaning: "standard role mix share"}
+  - {id: plan.v1_4.role_standard.engineer_qa, value: "0.40", disclosure: client, meaning: "standard role mix share"}
+  - {id: plan.v1_4.role_standard.devops, value: "0.20", disclosure: client, meaning: "standard role mix share"}
+  - {id: plan.v1_4.deposit, value: "0.20", disclosure: client, meaning: "deposit share of the fee at signature (D-P3)"}
+  - {id: plan.v1_4.minimum_fee_units, value: "10", disclosure: client, meaning: "minimum fee in core units, hard contract term (D-P2)"}
+  - {id: plan.v1_4.block_weeks, value: "2", disclosure: client, meaning: "weeks per cadence block"}
+  - {id: plan.v1_4.milestone_short_weeks, value: "4", disclosure: client, meaning: "a milestone this long or shorter invoices its balance on acceptance"}
+  - {id: plan.v1_4.milestone_final_share, value: "0.25", disclosure: client, meaning: "share of a long milestone's balance due on acceptance"}
+  - {id: plan.v1_4.budget_iterations, value: "8", disclosure: client, meaning: "budget-mode fixed-point iterations"}
+  - {id: plan.v1_4.stress_haircut, value: "0.05", disclosure: internal, meaning: "advisory stress test, utilization points"}
+  - {id: plan.v1_4.advisory.survivable_margin, value: "0.14", disclosure: internal, meaning: "advisory flag threshold"}
+  - {id: plan.v1_4.advisory.stress_margin, value: "0.10", disclosure: internal, meaning: "advisory flag threshold"}
+  - {id: plan.v1_4.advisory.min_engagement_units, value: "10", disclosure: internal, meaning: "advisory: suggest bundling below this many units"}
+  - {id: plan.v1_4.advisory.market_slot_low, value: "100", disclosure: internal, meaning: "market slot, $/h"}
+  - {id: plan.v1_4.advisory.market_slot_high, value: "199", disclosure: internal, meaning: "market slot, $/h"}
+  - {id: plan.v1_4.advisory.upwork_expert_top, value: "150", disclosure: internal, meaning: "Upwork expert top, $/h"}
+  - {id: plan.v1_4.advisory.proven_price, value: "125", disclosure: internal, meaning: "Tomball proven price, $/h"}
