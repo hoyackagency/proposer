@@ -343,6 +343,8 @@ export type ReviewFinding = {
   claim: string;
   source_location: string | null;
   source_quote: string | null;
+  /** The reviewer's source citation did not resolve in the evidence packet, so it was cleared. */
+  source_unverified?: boolean;
   explanation: string;
   client_impact: string;
   required_fix: string;
@@ -373,7 +375,17 @@ export type ReviewRound = {
   packet_hash: string;
   jobs: ReviewJob[];
   findings: ReviewFinding[];
-  report: { summary?: string; dimensions?: Record<string, number>; score_explanation?: string };
+  report: {
+    summary?: string;
+    dimensions?: Record<string, number>;
+    score_explanation?: string;
+    /** Citation checks: findings dropped because their proposal quote did not resolve. */
+    dropped_findings?: number;
+    /** Citation locations corrected to where the quote was found. */
+    corrected_locations?: number;
+    /** Findings kept with their source citation cleared as unverified. */
+    source_unverified?: number;
+  };
 };
 
 /** Panel statuses: queued, running, revising, completed, failed, cancelled (legacy: needs_review, redrafting). */

@@ -102,10 +102,11 @@ function Concern({ finding, decision, onAnswer, onSaved }: { finding: ReviewFind
   const save = useMutation({ mutationFn: () => onAnswer(answer), onSuccess: onSaved });
   const tag = decision ? DECISION[decision.decision] : undefined;
   return <Box borderWidth="1px" borderRadius="md" p={3}>
-    <HStack flexWrap="wrap"><Badge colorScheme={finding.severity === "low" ? "gray" : "orange"}>{finding.severity}</Badge><Text fontWeight="600">{label(finding.category)}</Text>{tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}</HStack>
+    <HStack flexWrap="wrap"><Badge colorScheme={finding.severity === "low" ? "gray" : "orange"}>{finding.severity}</Badge><Text fontWeight="600">{label(finding.category)}</Text>{tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}{finding.source_unverified && <Badge colorScheme="yellow" data-testid="source-not-verified">source not verified</Badge>}</HStack>
     <Text mt={2}>{finding.explanation}</Text>
     <Text fontSize="sm" mt={2}><strong>{finding.location}:</strong> {finding.claim}</Text>
     {finding.source_quote && <Text fontSize="sm"><strong>{finding.source_location}:</strong> {finding.source_quote}</Text>}
+    {finding.source_unverified && <Text fontSize="sm" color="orange.800">Source not verified: the reviewer's evidence citation did not resolve in the evidence packet, so it was cleared. Check this concern against the evidence before acting on it.</Text>}
     <Text mt={2}><strong>Buyer impact:</strong> {finding.client_impact}</Text>
     <Text><strong>Fix:</strong> {finding.required_fix}</Text>
     <Text><strong>Verify:</strong> {finding.verification_step}</Text>
@@ -303,6 +304,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
           return <Box key={r.id} borderWidth="1px" borderRadius="md" p={3}>
             <HStack flexWrap="wrap"><Heading as="h3" size="sm">Round {r.number}</Heading><Badge>{r.verdict}</Badge><Badge>{r.score === null ? "Scoring pending" : `${r.score}/100`}</Badge></HStack>
             <Text mt={2}>{r.jobs.filter(j => j.status === "completed").length}/{r.jobs.length} reviews complete · {r.jobs.filter(j => j.status === "failed").length} failed</Text>
+            {r.report.dropped_findings !== undefined && <Text data-testid="citation-checks" fontSize="sm" mt={1}>Findings dropped as unverified: {r.report.dropped_findings} · Citation locations corrected: {r.report.corrected_locations ?? 0} · Sources not verified: {r.report.source_unverified ?? 0}</Text>}
             <Box overflowX="auto" mt={3}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 500 }}><caption style={{ textAlign: "left" }}>Reviewer coverage · each cell lists its shots</caption><thead><tr><th scope="col" style={{ textAlign: "left" }}>Perspective</th>{models.map(m => <th scope="col" key={m} style={{ textAlign: "left", padding: 8 }}>{m}</th>)}</tr></thead><tbody>{[...new Set(r.jobs.map(j => j.role))].map(role => <tr key={role}><th scope="row" style={{ textAlign: "left" }}>{role.toUpperCase()}</th>{models.map(m => <td key={m} style={{ padding: 8, verticalAlign: "top" }}>{r.jobs.filter(j => j.role === role && j.expected_model === m).map(j => <Text key={j.id} fontSize="sm">{j.shot}: {j.status === "completed" ? [...j.attempts].reverse().find(a => a.status === "completed")?.result?.verdict ?? j.status : j.status}</Text>)}</td>)}</tr>)}</tbody></table></Box>
             {r.jobs.filter(j => j.error).map(j => <Text key={j.id} fontSize="sm" color="orange.800">{j.role.toUpperCase()} / {j.expected_model}, shot {j.shot}: {j.error}</Text>)}
             {r.report.dimensions && <Text fontSize="sm" mt={2}>{Object.entries(r.report.dimensions).map(([k, v]) => `${k}: ${v}`).join(" · ")}</Text>}
