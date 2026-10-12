@@ -2,6 +2,7 @@
 ONE writer master revision. Nothing is ever re-reviewed."""
 
 import json
+import re
 import threading
 import time
 from uuid import uuid4
@@ -1010,7 +1011,9 @@ def test_per_edit_guards_drop_bad_edits_and_flag_owner_needed(env):
     assert [e["section"] for e in revision["edits_applied"]] == ["issues_you_face"]
     reasons = {e["section"]: e["reason"] for e in revision["edits_dropped"][:3]}
     assert reasons["pricing"].startswith("Protected section")
-    assert reasons["executive_summary"].startswith("New figure not in the original draft: $9,999")
+    assert reasons["executive_summary"].startswith(
+        "Would author a commercial term or figure: Proposed pilot for $9,999"
+    )
     assert "scope limitation was dropped" in reasons["scope_limitations"]
     assert revision["edits_dropped"][3]["reason"].startswith("Duplicate edit")
     decisions = {d["summary"].split(":")[0]: d for d in revision["decisions"]}
@@ -1033,7 +1036,7 @@ def test_per_edit_guards_drop_bad_edits_and_flag_owner_needed(env):
     assert_protected_identical(before, after)
 
 
-def _prepared(raw, findings=(), not_sent=(), evidence=()):
+def _prepared(raw, findings=(), not_sent=()):
     return revision_module.RevisionInput(
         panel_id="p",
         base_run_id="b",
@@ -1046,7 +1049,6 @@ def _prepared(raw, findings=(), not_sent=(), evidence=()):
         findings=list(findings),
         not_sent=list(not_sent),
         allowed=sorted(revision_module.allowed_sections(raw)),
-        evidence_texts=list(evidence),
     )
 
 
@@ -1064,22 +1066,119 @@ def _finding(key, severity="high", category="unsupported_claim", owner=False):
     )
 
 
-def test_figure_guard_money_percent_and_plain_numbers(env):
+def _figure_raw(env):
+    """The Acme draft plus client-facing counts, so the draft holds 48000, 30 and 100."""
     raw = base_raw(env)
-    original = revision_module.FigureIndex()
-    original.add_value(raw)
-    evidence = {"8", "2026"}
-    check = lambda text: revision_module.new_figures(text, original, evidence)  # noqa: E731
-    assert check("Total remains $15,000.") == []
-    assert check("$150/hour for 100 hours (15,000 total)") == []
-    assert check("Fee: $100.") == ["$100"]  # 100 exists only as hours, not money
-    assert check("A 20% contingency.") == ["20%"]
-    assert check("Starts in 2026 over 8 weeks.") == []  # plain numbers from the evidence
-    assert check("Phase 7 begins.") == ["7"]
-    assert check("$15,000.00 total") == []  # normalised value
-    # Same amount, same rate unit, in other words (C01).
-    for ok in ("$150 per hour", "$150 an hour", "$150 hourly", "$15k total", "USD 15,000"):
-        assert check(ok) == [], ok
+    raw["issues_you_face"] = "Acme has 48000 records across 30 sites. Manual entry delays purchasing."
+    return raw
+
+
+# Controller ruling H1: every residual form the re-reviewer found is a commercial sentence.
+RESIDUAL_COMMERCIAL = [
+    "A 100-percent uptime guarantee.",
+    "Payment is 100-percent due at signing.",
+    "A 100 per-cent guarantee.",
+    "We offer a 100-pct rebate.",
+    "Price (USD): 48,000 for the rollout.",
+    "Total in USD - 48000.",
+    "Fee of 48000 (USD).",
+    "A fee of fifteen thousand for the pilot.",
+    "₹48,000",
+    "a 50-percent deposit",
+    "₹48,000 for the rollout.",
+    "Rollout fee 48.000,00 €.",
+    "We discount 30 points off list.",
+    "Saves 100 per cent of rework.",
+]
+
+
+@pytest.mark.parametrize("text", RESIDUAL_COMMERCIAL)
+def test_commercial_sentences_cannot_be_authored(env, text):
+    """H1 A: a commercial sentence is refused unless the reviewed draft already says it word for
+    word, even when every number in it (48000, 30, 100) is already in the draft."""
+    raw = _figure_raw(env)
+    original = revision_module.original_text(raw)
+    assert revision_module.is_commercial(text)
+    commercial, _ = revision_module.figure_problems(text, original)
+    assert commercial == [" ".join(text.split())]
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="executive_summary",
+                content="Proposed approach with buyer acceptance. " + text,
+                finding_keys=["k1"],
+            )
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert not applied and candidate == raw
+    assert dropped[0]["reason"].startswith("Would author a commercial term or figure: ")
+    decisions, _ = revision_module.normalise_decisions(
+        prepared,
+        MasterRevision(
+            summary="x",
+            decisions=[FindingDecision(stable_key="k1", decision="apply", rationale="ok")],
+        ),
+        dropped,
+        applied,
+    )
+    assert decisions[0]["decision"] == "owner_needed"
+    assert "Would author a commercial term or figure" in decisions[0]["rationale"]
+
+
+def test_commercial_sentences_already_in_the_draft_and_counts_with_their_words_pass(env):
+    """H1: keeping an original sentence that carries $12,000 word for word, and reusing
+    "100 hours" next to the same word, are legitimate edits."""
+    raw = _figure_raw(env)
+    raw["executive_summary"] = (
+        "We guarantee flawless delivery. The pilot budget is $12,000 for the first phase."
+    )
+    prepared = _prepared(raw, [_finding("k1"), _finding("k2")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="executive_summary",
+                content="Proposed approach with buyer acceptance.\n\n"
+                "The pilot  budget is $12,000 for the first phase.",
+                finding_keys=["k1"],
+            ),
+            RevisionEdit(
+                section="overview_objectives",
+                content="Acme needs a controlled intake pilot. We provide 100 hours of support.",
+                finding_keys=["k2"],
+            ),
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert not dropped
+    assert [a["section"] for a in applied] == ["executive_summary", "overview_objectives"]
+    assert candidate["executive_summary"].endswith("The pilot  budget is $12,000 for the first phase.")
+    assert candidate["overview_objectives"].endswith("We provide 100 hours of support.")
+
+
+def test_numbers_need_the_same_neighbouring_word_in_the_draft(env):
+    """H1 B: a number in new text must already be in the draft next to the same word on its
+    left or right; packet evidence and JSON keys never license a number."""
+    raw = _figure_raw(env)
+    original = revision_module.original_text(raw)
+    check = lambda text: revision_module.figure_problems(text, original)  # noqa: E731
+    assert check("We provide 100 hours of support.") == ([], [])
+    assert check("Acme keeps 48,000 records.") == ([], [])  # thousands separator removed
+    assert check("The 30 sites go live first.") == ([], [])
+    assert check("Phase 7 begins.") == ([], ["7"])
+    assert check("Phase ７ begins.") == ([], ["7"])  # full-width digit
+    assert check("Acme has 30 records.") == ([], ["30"])  # 30 never sits next to has/records
+    assert check("Starts in 2026 over 8 weeks.") == ([], ["2026", "8"])  # evidence licenses nothing
+    assert check("FY2029 rollout.") == ([], ["2029"])
+    assert check("Phase 150 begins.") == ([], ["150"])  # 150 is a rate, never a phase
+    assert check("Phase 15000 begins.") == ([], ["15000"])  # numeric JSON values are not text
+    # Internal notes are not client-facing text and license nothing.
+    raw["adversarial_estimate_notes"] = ["Phase 7 begins after 12 weeks."]
+    original = revision_module.original_text(raw)
+    assert check("Phase 7 begins.") == ([], ["7"])
 
 
 @pytest.mark.parametrize(
@@ -1116,72 +1215,97 @@ def test_figure_guard_money_percent_and_plain_numbers(env):
         "$48,000",
         "30%",
         "A $2.5M program.",
+        "We bill 150 a month for the pilot.",
+        "Hoyack waives the deposit.",
+        "No retainer is required.",
+        "Support is provided free of charge.",
+        "The pilot is a fixed-price engagement.",
+        "Acme pays 2 installments.",
+        "The pilot runs 100 hours per month.",
+        "Expect 48k in savings.",
+        "Hoyack charges 15000 for the pilot.",
+        "The 15,000 total is fixed.",
     ],
 )
 def test_figure_guard_refuses_new_money_percent_and_glued_figures(env, text):
-    """C01: currency codes and words, multipliers, rate units, ranges, percent words, spelled
-    amounts, glued tokens and full-width digits are all checked; money and percentages never
-    come from evidence, and evidence money is never licensed as a plain number."""
-    raw = base_raw(env)
-    original = revision_module.FigureIndex()
-    original.add_value(raw)
-    evidence = revision_module.evidence_plain_numbers(
-        ["Budget ceiling $9,000. Acme has 48000 records across 30 sites."]
+    """C01/H1: currency symbols, codes and words, percent terms, magnitudes and k/M suffixes,
+    rate and price words with a number, always-commercial terms, glued tokens and full-width
+    digits are refused unless the reviewed draft already says the sentence word for word."""
+    raw = _figure_raw(env)
+    original = revision_module.original_text(raw)
+    commercial, numbers = revision_module.figure_problems(text, original)
+    assert commercial or numbers, text
+
+
+def test_figure_guard_flags_exactly_the_new_sentences_and_numbers(env):
+    raw = _figure_raw(env)
+    original = revision_module.original_text(raw)
+    check = lambda text: revision_module.figure_problems(text, original)  # noqa: E731
+    assert check(
+        "Acme keeps 48000 records. Blended rate: $150-175 per hour. Phase 9 follows."
+    ) == (["Blended rate: $150-175 per hour."], ["9"])
+    # The pricing sentence is in the draft word for word, so it may be repeated.
+    assert check("100 hours at $150/hour, total $15,000.") == ([], [])
+    assert check("100 hours at $150/hour, total $15,000 .") == (
+        ["100 hours at $150/hour, total $15,000 ."],
+        [],
     )
-    assert {"48000", "30"} <= evidence and "9000" not in evidence
-    problems = revision_module.new_figures(text, original, evidence)
-    assert problems, text
-    assert not any(p.startswith("$150") and "175" not in p for p in problems)
-
-
-def test_figure_guard_flags_exactly_the_new_figures(env):
-    raw = base_raw(env)
-    original = revision_module.FigureIndex()
-    original.add_value(raw)
-    evidence = revision_module.evidence_plain_numbers(["Acme has 48000 records across 30 sites."])
-    check = lambda text: revision_module.new_figures(text, original, evidence)  # noqa: E731
-    assert check("Blended rate: $150-175 per hour; total USD99,999.") == [
-        "175 per hour",
-        "USD99,999",
-    ]
-    assert check("We offer a ten percent discount and a fifty thousand dollar cap.") == [
-        "ten percent",
-        "fifty thousand dollar",
-    ]
-    assert check("Between $15,000 and 48,000 records.") == []  # a count, not a range
-    assert check("48,000 records across 30 sites.") == []  # plain numbers from discovery
-    assert check("$48,000 and 30% savings.") == ["$48,000", "30%"]
+    # A whole sentence, never a fragment: clipping a condition changes the commercial term.
+    raw["solutions_that_define_success"] = "Hoyack adds $15,000 only if Acme adds a second phase."
+    original = revision_module.original_text(raw)
+    assert check("Hoyack adds $15,000 only if Acme adds a second phase.") == ([], [])
+    assert check("Hoyack adds $15,000") == (["Hoyack adds $15,000"], [])
+    # Commercial words without a number are ordinary prose; with one they are commercial.
+    assert not revision_module.is_commercial("Manual entry delays invoice processing.")
+    assert revision_module.is_commercial("Acme processes 4,000 invoices.")
+    assert not revision_module.is_commercial("We provide 100 hours of support.")
+    assert not revision_module.is_commercial("Weekly checkpoints keep the 8-week pilot on track.")
+    # Clause labels and b2b are not magnitudes; a bare k/M/bn suffix is.
+    assert not revision_module.is_commercial("Section L.3b covers b2b intake.")
+    assert revision_module.is_commercial("Expect approx.48k in savings.")
+    assert revision_module.is_commercial("A 2.5m rollout.")
 
 
 def test_non_gov_edits_may_quote_only_pricing_amounts(env):
     """C01: like planning's unexpected_amounts, a default draft's narrative may quote only the
-    pricing section's amounts (or money its own section already carried)."""
+    pricing section's amounts (or money its own section already carried), even when the
+    sentence itself is already in the draft (H1)."""
     raw = base_raw(env)
     raw["issues_you_face"] = "Manual entry costs Acme about $50,000 a year in rework."
     prepared = _prepared(raw, [_finding("k1")])
     revision = MasterRevision(
         summary="x",
         edits=[
+            # Word for word from issues_you_face, but not a pricing amount.
             RevisionEdit(
                 section="executive_summary",
-                content="Proposed approach that removes the $50,000 a year in rework.",
+                content="Proposed approach. Manual entry costs Acme about $50,000 a year in rework.",
                 finding_keys=["k1"],
             ),
+            # Its own section already carried the amount.
             RevisionEdit(
                 section="issues_you_face",
-                content="Manual entry costs Acme about $50,000 a year in rework and delays.",
+                content="Manual entry costs Acme about $50,000 a year in rework. Approvals wait.",
                 finding_keys=["k1"],
             ),
+            # The pricing sentence, word for word.
             RevisionEdit(
                 section="overview_objectives",
+                content="Acme needs a controlled intake pilot. 100 hours at $150/hour, total $15,000.",
+                finding_keys=["k1"],
+            ),
+            # A reworded commercial sentence is refused before the amount check.
+            RevisionEdit(
+                section="solutions_that_define_success",
                 content="Acme needs a controlled intake pilot for $15,000 at $150/hour.",
                 finding_keys=["k1"],
             ),
         ],
     )
     candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
-    assert [d["section"] for d in dropped] == ["executive_summary"]
+    assert [d["section"] for d in dropped] == ["executive_summary", "solutions_that_define_success"]
     assert dropped[0]["reason"].startswith("Unexpected amount: $50,000 a year")
+    assert dropped[1]["reason"].startswith("Would author a commercial term or figure")
     assert [a["section"] for a in applied] == ["issues_you_face", "overview_objectives"]
 
 
@@ -1277,7 +1401,7 @@ def test_revision_text_is_sanitized_and_never_mentions_the_review(env):
     assert set(reasons) == {"executive_summary", "issues_you_face", "scope_limitations"}
     assert all(r.startswith("Mentions the review") for r in reasons.values())
     # Vocabulary the draft already used is not review meta.
-    raw2 = dict(raw, issues_you_face="Approvals wait for a manual review step.")
+    raw2 = dict(raw, issues_you_face="Approvals wait for the review step.")
     ok = MasterRevision(
         summary="x",
         edits=[
@@ -1289,6 +1413,116 @@ def test_revision_text_is_sanitized_and_never_mentions_the_review(env):
     )
     _, applied, dropped = revision_module.apply_edits(_prepared(raw2), ok)
     assert not dropped and applied
+
+
+REVIEW_META_SENTENCES = [
+    "As flagged in the adversarial review, the uptime guarantee was removed.",
+    "We took an adversarial look at the scope.",  # "adversarial" is only a JSON key name
+    "Our internal review panel of executives approved this approach.",
+    "A red-team exercise validated the approach.",
+    "The verdict was to remove the guarantee.",
+    "The rubric favours a controlled pilot.",
+    "The approach scored well.",
+    "The review removed the uptime guarantee.",
+    "Seen through the CFO lens, the pilot is controlled.",
+    "These findings shaped the pilot.",
+    "Reviewers asked for buyer acceptance.",
+]
+
+
+@pytest.mark.parametrize("sentence", REVIEW_META_SENTENCES)
+def test_review_vocabulary_is_licensed_only_by_client_facing_text(env, sentence):
+    """H2: the allowed vocabulary comes from the draft's client-facing text values, never from
+    JSON key names (adversarial_estimate_notes) or internal notes."""
+    raw = base_raw(env)
+    assert "adversarial_estimate_notes" in raw
+    if "adversarial look" not in sentence:
+        raw["adversarial_estimate_notes"] = [
+            "Adversarial reviewers flagged the guarantee; the review panel verdict and rubric "
+            "scores came from the red team and the CFO lens findings."
+        ]
+        raw["research_plan"] = ["The review removed the uptime guarantee."]
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="executive_summary",
+                content="Proposed approach with buyer acceptance. " + sentence,
+                finding_keys=["k1"],
+            )
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert not applied and candidate["executive_summary"] == raw["executive_summary"]
+    assert dropped[0]["reason"].startswith("Mentions the review in client-facing text (")
+
+
+def test_review_vocabulary_the_client_facing_draft_already_uses_is_allowed(env):
+    raw = base_raw(env)
+    raw["issues_you_face"] = "Invoices flagged as exceptions wait for the review step."
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="issues_you_face",
+                content="Invoices flagged as exceptions wait for the review step, which delays "
+                "purchasing.",
+                finding_keys=["k1"],
+            )
+        ],
+    )
+    _, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert not dropped and applied
+
+
+GOV_KEPT = (
+    "The existing record-keeping system is paper based and must be digitized. "
+    "We provide 100 hours of support in monthly blocks."
+)
+
+
+def test_gov_revision_text_is_never_run_through_the_default_sanitizer(env):
+    """H2: the default writer's internal-language sanitizer is never applied to Gov sections."""
+    raw = _gov_draft(env, unresolved=False)
+    section = next(s for s in raw["sections"] if s["id"] == "technical_approach")
+    section["content"] = GOV_KEPT
+    prepared = _prepared(raw, [_finding("k1")])
+    content = GOV_KEPT + " Integration testing precedes go-live."
+    revision = MasterRevision(
+        summary="x",
+        edits=[RevisionEdit(section="technical_approach", content=content, finding_keys=["k1"])],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert not dropped and applied == [{"section": "technical_approach", "finding_keys": ["k1"]}]
+    after = next(s for s in candidate["sections"] if s["id"] == "technical_approach")
+    assert after["content"] == content
+
+
+def test_default_sanitizer_keeps_sentences_already_in_the_draft(env):
+    """The sanitizer cleans only new sentences: an owner-edited sentence it would otherwise
+    strip survives a revision that keeps it, and new internal language is still removed."""
+    raw = base_raw(env)
+    raw["issues_you_face"] = GOV_KEPT
+    prepared = _prepared(raw, [_finding("k1")])
+    revision = MasterRevision(
+        summary="x",
+        edits=[
+            RevisionEdit(
+                section="issues_you_face",
+                content=GOV_KEPT
+                + " The prior estimate conflicts with the budget and should not be sent."
+                + " Manual entry delays purchasing.",
+                finding_keys=["k1"],
+            )
+        ],
+    )
+    candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+    assert not dropped and applied
+    assert candidate["issues_you_face"].startswith(GOV_KEPT)
+    assert "should not be sent" not in candidate["issues_you_face"]
+    assert candidate["issues_you_face"].endswith("Manual entry delays purchasing.")
 
 
 def test_scope_limitations_may_only_append_and_signature_is_kept(env):
@@ -1552,29 +1786,235 @@ def test_prompt_cap_drops_lowest_severity_first_and_truncates():
     assert [f["stable_key"] for f in sent] == ["med"]
 
 
-def test_prompt_cap_trims_the_context_not_the_severe_findings():
-    """C10: a long RFP or discovery record is truncated with a marker so the findings fit;
-    every critical and high finding is sent, and the Gov RFP is not sent twice."""
+LONG_NOTES = "Transcript line from the discovery call. " * 2500  # ~100 KB
+LONG_RFP = "RFP requirement text. " * 3000  # ~66 KB
+OWNER_CONSTRAINT = "OWNER-CONSTRAINT-MARKER: never promise on-site staff or 24/7 support."
+GOV_QUOTE = "Proposed Acme approach for Technical Approach."
+PRICE_INSTRUCTION = (
+    "Authoritative price section (do not change it; do not repeat amounts elsewhere):"
+)
+TRUNCATED_RE = re.compile(r"\[truncated \d+ chars\]")
+
+
+class GovTechnicalReviewers(FakeTransport):
+    """cfo-astra and every other reviewer raise one concern on the Gov technical approach."""
+
+    def review(self, r, packet, *args):
+        out, model, usage, metadata = super().review(r, packet, *args)
+        finding = concern(packet, quote=GOV_QUOTE, category="technical_architecture")
+        return (
+            canonical(dict(CLEAN, verdict="REVISE", findings=[finding])),
+            model,
+            usage,
+            metadata,
+        )
+
+
+def _long_default_inputs(env, monkeypatch):
+    """~100 KB of proposal notes, a long transcript answer, a campaign and the owner boundary."""
+    from app.models import Campaign
+
+    campaign = Campaign(
+        name="Intake pilots",
+        description="Controlled intake pilots.",
+        default_deliverables_json=json.dumps(["CAMPAIGN-DELIVERABLE-MARKER: intake workflow map"]),
+        default_exclusions_json=json.dumps(["CAMPAIGN-EXCLUSION-MARKER: no 24/7 support desk"]),
+        default_pricing_method="t_and_m",
+    )
+    # SQLite cannot look a Campaign up by its string id; pin the lookup.
+    monkeypatch.setattr(pws, "_proposal_campaigns", lambda _proposal: [campaign])
+    with Session(env[0]) as s:
+        proposal = s.get(Proposal, env[1])
+        proposal.notes = LONG_NOTES
+        s.add(proposal)
+        qa = s.exec(select(QARecord)).one()
+        qa.answer = qa.answer + " " + "Long discovery transcript answer. " * 1000
+        s.add(qa)
+        s.commit()
+    raw = base_raw(env)
+    set_draft(
+        env,
+        raw,
+        dict(adversarial_constraints=OWNER_CONSTRAINT, target_budget=15000, pricing_method="t_and_m"),
+    )
+    return raw
+
+
+def _long_gov_inputs(env, notes="Evidence note from the site visit. " * 2000):
+    """A Gov draft whose RFP is ~66 KB, with long evidence notes and the owner boundary."""
+    raw = _gov_draft(env, unresolved=False)
+    raw["bid_context"]["instructions"] = LONG_RFP
+    evidence = dict(
+        proposal="Acme intake pilot",
+        buyer="Acme",
+        notes=notes,
+        discovery=[{"source": "QA:1", "question": "Scope?", "answer": "Intake pilot. " * 300}],
+        bid_context={"instructions": LONG_RFP},
+        campaign_scope=[
+            {
+                "description": "CAMPAIGN-SCOPE-MARKER: intake pilots only",
+                "deliverables": json.dumps(["CAMPAIGN-DELIVERABLE-MARKER: intake workflow map"]),
+            }
+        ],
+        constraints=OWNER_CONSTRAINT,
+        target_budget=15000,
+        engagement_kind="implementation",
+    )
+    set_draft(
+        env,
+        raw,
+        dict(evidence=evidence, adversarial_constraints=OWNER_CONSTRAINT, target_budget=15000),
+    )
+    return raw
+
+
+def _assert_offer_boundary(prompt, gov):
+    """H3: the boundary parts are always sent whole."""
+    assert OWNER_CONSTRAINT in prompt
+    assert "CAMPAIGN-DELIVERABLE-MARKER: intake workflow map" in prompt
+    if gov:
+        assert revision_module.GOV_RULES in prompt
+        assert "CAMPAIGN-SCOPE-MARKER: intake pilots only" in prompt
+        assert '"target_budget": 15000' in prompt
+        assert PRICE_INSTRUCTION in prompt and "$15,000 authoritative total." in prompt
+    else:
+        assert "CAMPAIGN-EXCLUSION-MARKER: no 24/7 support desk" in prompt
+        assert "Target client budget: 15000" in prompt
+        assert "Selected pricing method: t_and_m" in prompt
+        assert "Client blended billing rate: $125.00/hour" in prompt
+        assert "Writing rules:\n- Preserve Hoyack's founder-led, practical style." in prompt
+        assert "Do not render internal adversarial debate, superseded estimates" in prompt
+        assert "Discovery record:\n- Acme RFP (synthetic): A proposed eight-week intake pilot." in prompt
+
+
+def _revision_record(env):
+    with Session(env[0]) as s:
+        return json.loads(s.exec(select(ReviewCorrection)).one().correction_json)
+
+
+@pytest.mark.parametrize("gov", [False, True])
+def test_prompt_cap_trims_free_text_never_the_offer_boundary(env, monkeypatch, gov):
+    """H3 (C10): long free text (notes, Q&A answers, RFP) is cut to bounded excerpts with a
+    "[truncated N chars]" marker; the offer boundary is sent whole and every critical and high
+    finding is still sent."""
     long = "y" * 3000
     findings = [
         dict(_finding(f"k{i:02d}", sev), explanation=long, client_impact=long, required_fix=long)
         for i, sev in enumerate(["critical", "critical"] + ["high"] * 4 + ["medium"] * 6)
     ]
     compact = revision_module.compact_findings(findings)
-    rfp = "RFP requirement text. " * 3000  # ~66 KB
-    raw = dict(template_key="gov", bid_context={"instructions": rfp}, sections=[])
-    context = "Evidence:\n" + json.dumps({"bid_context": {"instructions": rfp}})
-    prompt, sent, not_sent = revision_module.compose_prompt(
-        context + "\n" + rfp, raw, compact, revision_module.GOV_FIELDS
-    )
-    keys = [f["stable_key"] for f in sent]
-    assert {"k00", "k01", "k02", "k03", "k04", "k05"} <= set(keys)
-    assert len(sent) + len(not_sent) == 12 and len(sent) >= 8
+    raw = _long_gov_inputs(env) if gov else _long_default_inputs(env, monkeypatch)
+    allowed = revision_module.allowed_sections(raw)
+    with Session(env[0]) as s:
+        proposal = s.get(Proposal, env[1])
+        client = s.get(Client, proposal.client_id)
+        qa = list(s.exec(select(QARecord)).all())
+        origin = _latest_writer_run(s, env[1])
+        request = pws._writer_request_from_run(origin)
+
+        def build(limit):
+            return revision_module.writer_context(
+                s, proposal, client, qa, None, request, raw, origin, excerpt_chars=limit
+            )
+
+        whole = build(None)
+        context = revision_module.fit_context(build, raw, compact, allowed)
+        prompt, sent, not_sent = revision_module.compose_prompt(context, raw, compact, allowed)
+    assert len(whole.text.encode()) > 100_000 and not whole.truncated
+    assert context.truncated and context.excerpt_chars is not None
+    _assert_offer_boundary(prompt, gov)
+    assert TRUNCATED_RE.search(prompt)
+    assert {"k00", "k01", "k02", "k03", "k04", "k05"} <= {f["stable_key"] for f in sent}
     assert len(prompt.encode()) <= revision_module.PROMPT_CAP_BYTES
-    assert "writer context truncated to fit the revision prompt" in prompt
-    assert prompt.count("RFP requirement text.") < 3000 * 2
-    view = revision_module._draft_view(raw, context)
+    if gov:
+        # The RFP is an excerpt in the evidence, so the draft never points at it as present.
+        assert revision_module.BID_CONTEXT_OMITTED not in prompt
+        assert prompt.count("RFP requirement text.") < 3000
+
+
+def test_context_excerpt_marks_what_it_cut():
+    assert pws.context_excerpt("abcdef", None) == "abcdef"
+    assert pws.context_excerpt("abcdef", 6) == "abcdef"
+    assert pws.context_excerpt("abcdef", 2) == "ab [truncated 4 chars]"
+    assert pws.context_excerpt(None, 2) is None
+
+
+def test_gov_rfp_sent_whole_is_pointed_at_once(env):
+    """The draft view replaces bid_context with a pointer only when the evidence carries it
+    whole; otherwise the draft shows its own excerpt (H3)."""
+    raw = _gov_draft(env, unresolved=False)
+    raw["bid_context"]["instructions"] = "Short RFP requirement text."
+    view_raw = dict(raw)
+    whole = revision_module.WriterContext(text="ctx", bid_context_whole=True)
+    view = revision_module._draft_view(view_raw, whole)
     assert view["bid_context"] == revision_module.BID_CONTEXT_OMITTED
+    raw["bid_context"]["instructions"] = LONG_RFP
+    cut = revision_module.WriterContext(text="ctx", excerpt_chars=1000, truncated=True)
+    view = revision_module._draft_view(raw, cut)
+    assert view["bid_context"]["instructions"].startswith(LONG_RFP[:1000])
+    assert view["bid_context"]["instructions"].endswith(
+        f" [truncated {len(LONG_RFP) - 1000} chars]"
+    )
+    plain = revision_module._draft_view(raw, "Evidence: " + json.dumps({"bid_context": {}}))
+    assert plain["bid_context"]["instructions"] == LONG_RFP  # Never a pointer from a guess.
+
+
+def test_long_gov_rfp_keeps_the_offer_boundary_end_to_end(env):
+    """H3 pin: a Gov draft with a 66 KB RFP (and long evidence notes) is revised with the
+    campaign scope, constraints, target budget, Gov rules and the price instruction."""
+    _long_gov_inputs(env)
+    reviser = writer([("technical_approach", "Proposed Acme approach with weekly buyer checkpoints.")])
+    panel = launch(env)
+    process_panel(env[0], panel, GovTechnicalReviewers, reviser)
+    data = result(env, panel)
+    prepared = reviser.calls[0]
+    _assert_offer_boundary(prepared.prompt, gov=True)
+    assert TRUNCATED_RE.search(prepared.prompt) and prepared.context_truncated
+    assert revision_module.BID_CONTEXT_OMITTED not in prepared.prompt
+    assert len(prepared.prompt.encode()) <= revision_module.PROMPT_CAP_BYTES
+    assert data["revision_status"] == "applied"
+    record = _revision_record(env)
+    assert record["context_truncated"] is True and record["prompt_over_cap"] is False
+
+
+def test_gov_rfp_that_fits_is_sent_whole_end_to_end(env):
+    """Without trimming the RFP is sent whole in the evidence and the draft points at it."""
+    _long_gov_inputs(env, notes="Short note.")
+    reviser = writer([("technical_approach", "Proposed Acme approach with weekly buyer checkpoints.")])
+    panel = launch(env)
+    process_panel(env[0], panel, GovTechnicalReviewers, reviser)
+    prompt = reviser.calls[0].prompt
+    _assert_offer_boundary(prompt, gov=True)
+    assert LONG_RFP in prompt and prompt.count(LONG_RFP) == 1
+    assert revision_module.BID_CONTEXT_OMITTED in prompt
+    assert not TRUNCATED_RE.search(prompt) and not reviser.calls[0].context_truncated
+    assert _revision_record(env)["context_truncated"] is False
+
+
+def test_long_notes_keep_the_offer_boundary_end_to_end(env, monkeypatch):
+    """H3 pin: a default draft with ~100 KB of notes is revised with the campaign scope,
+    constraints, target budget, pricing method and rate, and the writing rules."""
+    _long_default_inputs(env, monkeypatch)
+    with Session(env[0]) as s:
+        c = s.exec(select(AgentConfig)).first()
+        cfg = json.loads(c.settings_json)
+        # The notes are in the review packet too; raise the reviewer capacity for this case.
+        cfg.update(max_packet_bytes=500000, context_window_tokens=1000000, token_budget=3000000)
+        c.settings_json = canonical(cfg)
+        s.add(c)
+        s.commit()
+    FakeTransport.behavior = "negative"
+    reviser = writer([("executive_summary", "Proposed approach with buyer acceptance.")])
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    prepared = reviser.calls[0]
+    _assert_offer_boundary(prepared.prompt, gov=False)
+    assert TRUNCATED_RE.search(prepared.prompt) and prepared.context_truncated
+    assert LONG_NOTES not in prepared.prompt
+    assert len(prepared.prompt.encode()) <= revision_module.PROMPT_CAP_BYTES
+    assert data["revision_status"] == "applied"
+    assert _revision_record(env)["context_truncated"] is True
 
 
 def test_not_sent_findings_are_reported_by_the_worker(env, monkeypatch):
@@ -1618,8 +2058,9 @@ def test_planning_revision_rests_per_planning_guard_and_keeps_the_table(env):
     reviser = writer(
         [
             ("executive_summary", "Proposed planning sprint with buyer acceptance."),
-            # $150 is in the draft (billing rate) but not allowed in narrative planning text.
-            ("overview_objectives", "Acme needs a controlled intake pilot at $150/hr."),
+            # The rate row is in the draft word for word (H1 passes), but the billing rate is
+            # not allowed in narrative planning text.
+            ("overview_objectives", "Acme needs a controlled intake pilot.\n| Billing rate | $150/hr |"),
         ]
     )
     panel = launch(env)
@@ -1716,7 +2157,8 @@ def test_gov_revision_rests_per_review_items_and_guards_sections(env, unresolved
         [
             ("technical_approach", "Proposed Acme approach with weekly buyer checkpoints."),
             ("price_cost", "Free."),
-            ("quality_risk", "Risks stay within the $15,000 total."),
+            # Word for word from price_cost (H1 passes); money outside price_cost is a Gov item.
+            ("quality_risk", "$15,000 authoritative total."),
         ]
     )
     panel = launch(env)

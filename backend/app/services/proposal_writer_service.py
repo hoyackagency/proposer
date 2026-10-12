@@ -1332,6 +1332,22 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
     return PricingCostModel.model_validate_json(_extract_json(raw))
 
 
+def context_excerpt(value, limit: int | None):
+    """value cut to its first `limit` characters with a "[truncated N chars]" marker.
+
+    None (or a short value, or a non-string) is returned unchanged."""
+    if limit is None or not isinstance(value, str) or len(value) <= limit:
+        return value
+    return value[:limit] + f" [truncated {len(value) - limit} chars]"
+
+
+def _excerpt_json(model, fields: set[str], limit: int, exclude: set[str] | None = None) -> str:
+    data = model.model_dump(mode="json", exclude=exclude)
+    for name in fields:
+        data[name] = context_excerpt(data.get(name), limit)
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
 def _proposal_context(
     proposal: Proposal,
     client: Client | None,
@@ -1339,9 +1355,24 @@ def _proposal_context(
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
     planning_block: str | None = None,
+    excerpt_chars: int | None = None,
 ) -> str:
-    qa = "\n".join(f"- {record.question}: {record.answer}" for record in qa_records)
-    client_text = client.model_dump_json() if client else "{}"
+    """The writer's context. excerpt_chars (the master revision only) cuts the long free text
+    (proposal notes, the client's known context, Q&A answers) to bounded excerpts; campaign
+    scope, constraints, budget, pricing method and rate and the writing rules stay whole."""
+    qa = "\n".join(
+        f"- {record.question}: {context_excerpt(record.answer, excerpt_chars)}"
+        for record in qa_records
+    )
+    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa"}
+    if excerpt_chars is None:
+        client_text = client.model_dump_json() if client else "{}"
+        proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
+    else:
+        client_text = (
+            _excerpt_json(client, {"known_context"}, excerpt_chars) if client else "{}"
+        )
+        proposal_text = _excerpt_json(proposal, {"notes"}, excerpt_chars, proposal_exclude)
     pricing_text = pricing.model_dump_json() if pricing else "{}"
     billing_rate = _effective_billing_rate(client, request, proposal)
     campaigns = _proposal_campaigns(proposal)
@@ -1368,7 +1399,7 @@ def _proposal_context(
         planning_rules = PLANNING_RULES_BLOCK
     return f"""
 Client: {client_text}
-Proposal: {proposal.model_dump_json(exclude={"proposal_template", "bid_context_json", "gov_attach_msa"})}
+Proposal: {proposal_text}
 Campaigns:
 {campaign_text}
 Active proposal writer agent settings:
