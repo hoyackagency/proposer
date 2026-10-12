@@ -16,11 +16,19 @@ def config(session):
         )
         .order_by(AgentConfig.updated_at.desc())
     ).first()
-    return (
+    cfg = (
         PanelConfig.model_validate_json(record.settings_json)
         if record
         else PanelConfig()
     )
+
+    if cfg.schema_version == "1.0":
+        # Expanding the registry invalidates prior approval. Require preflight and
+        # explicit enabling of the new routes; never silently drop new reviewers.
+        values = cfg.model_dump(exclude={"reviewers", "schema_version", "enabled"})
+        values["token_budget"] = max(values["token_budget"], 1500000)
+        return PanelConfig(**values, enabled=False)
+    return cfg
 
 
 def acquire(engine, key, owner, seconds):

@@ -104,12 +104,13 @@ def create_round(session, panel, raw, packet, number, cfg):
         packet_hash=packet["packet_sha256"],
         content_hash=packet["content_sha256"],
         draft_json=canonical(raw),
-        expected_jobs=9 * cfg.shots_per_role_model,
+        expected_jobs=len(cfg.reviewers) * cfg.shots_per_role_model,
     )
     session.add(round)
     session.flush()
     # Rotate family order each round; every round still includes the entire matrix.
-    reviewers = cfg.reviewers[(number - 1) * 3 :] + cfg.reviewers[: (number - 1) * 3]
+    offset = ((number - 1) * len({r.role for r in cfg.reviewers})) % len(cfg.reviewers)
+    reviewers = cfg.reviewers[offset:] + cfg.reviewers[:offset]
     for position, reviewer in enumerate(reviewers):
         for shot in range(1, cfg.shots_per_role_model + 1):
             session.add(

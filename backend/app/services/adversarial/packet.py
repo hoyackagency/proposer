@@ -218,10 +218,10 @@ def validate_citations(result, packet):
     docs = {d["document_id"]: d["text"] for d in packet["documents"]}
 
     def resolve(location, quote, proposal=False):
-        match = re.fullmatch(r"([\w-]+):line (\d+)(?:-(\d+))?", location or "")
+        match = re.fullmatch(r"([\w-]+):(?:lines? )?(\d+)(?:-(\d+))?", location or "")
         if not match or not quote:
             raise ValueError(
-                "Citations require an exact excerpt and document-id:line N[-M]"
+                "Citations require an exact excerpt and document-id:line N[-M] or document-id:N[-M]"
             )
         key, start, end = match.groups()
         if (

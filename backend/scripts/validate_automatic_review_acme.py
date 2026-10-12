@@ -336,7 +336,7 @@ def main():
                     f"/proposals/{pid}/adversarial-reviews/{signal['panel_id']}"
                 ).json()
                 assert [r["score"] for r in panel["rounds"]] == expected_scores, panel
-                assert len(calls) == len(expected_scores) * 9
+                assert len(calls) == len(expected_scores) * 16
                 selected = client.get(
                     f"/proposals/{pid}/agents/runs/latest/proposal-writer"
                 ).json()

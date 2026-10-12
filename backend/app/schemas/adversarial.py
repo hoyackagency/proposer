@@ -49,7 +49,7 @@ class ReviewResult(Contract):
 
 
 class Reviewer(Contract):
-    role: Literal["ceo", "cfo", "coo"]
+    role: Literal["ceo", "cfo", "coo", "cto"]
     profile: str = Field(pattern=r"^adversary-[a-z0-9-]+$")
     expected_model: str = Field(min_length=1)
 
@@ -61,13 +61,14 @@ def default_reviewers():
             ("sol", "gpt-5.6-sol"),
             ("astra", "gpt-6-astra"),
             ("deepseek", "deepseek-v4.1-flash"),
+            ("grok", "grok-4.6"),
         ]
-        for role in ["ceo", "cfo", "coo"]
+        for role in ["ceo", "cfo", "coo", "cto"]
     ]
 
 
 class PanelConfig(Contract):
-    schema_version: Literal["1.0"] = "1.0"
+    schema_version: Literal["1.0", "2.0"] = "2.0"
     enabled: bool = False
     auto_review_on_draft: bool = True
     shots_per_role_model: Literal[1, 3] = 1
@@ -75,25 +76,31 @@ class PanelConfig(Contract):
     max_attempts_per_job: int = Field(default=2, ge=1, le=2)
     job_timeout_seconds: int = Field(default=600, ge=5, le=900)
     max_duration_seconds: int = Field(default=3600, ge=30, le=10800)
-    token_budget: int = Field(default=500000, ge=1000, le=3000000)
+    token_budget: int = Field(default=1500000, ge=1000, le=3000000)
     max_packet_bytes: int = Field(default=100000, ge=1000, le=500000)
     context_window_tokens: int = Field(default=32768, ge=4096, le=1000000)
     max_output_tokens: int = Field(default=6000, ge=512, le=12000)
-    concurrency: int = Field(default=3, ge=1, le=9)
+    concurrency: int = Field(default=3, ge=1, le=16)
     reviewers: list[Reviewer] = Field(default_factory=default_reviewers)
 
     @model_validator(mode="after")
     def complete_matrix(self):
-        pairs = {(r.role, r.expected_model) for r in self.reviewers}
+        # Frozen v1 panels remain readable; all new configurations use v2.
+        roles = {"ceo", "cfo", "coo"}
+        if self.schema_version == "2.0":
+            roles.add("cto")
         models = {r.expected_model for r in self.reviewers}
+        pairs = {(r.role, r.expected_model) for r in self.reviewers}
+        expected = {(role, model) for role in roles for model in models}
         if (
-            len(models) != 3
-            or len(self.reviewers) != 9
-            or len(pairs) != 9
-            or len({r.profile for r in self.reviewers}) != 9
+            len(models) != len(roles)
+            or pairs != expected
+            or len(self.reviewers) != len(expected)
+            or len({r.profile for r in self.reviewers}) != len(expected)
         ):
             raise ValueError(
-                "Exactly three distinct models × three roles with nine isolated profiles are required"
+                f"Exactly {len(roles)} distinct models × {len(roles)} roles "
+                f"with {len(roles) ** 2} isolated profiles are required"
             )
         return self
 

@@ -30,6 +30,12 @@ def dimension(category):
             "accept",
             "operat",
             "security",
+            "architect",
+            "technical",
+            "integrat",
+            "migration",
+            "reliab",
+            "scalab",
         ]
     ):
         return "delivery"
@@ -129,7 +135,7 @@ def consolidate(reviews, expected_jobs, packet):
     )
     return {
         "schema_version": "1.0",
-        "rubric_version": "1.0",
+        "rubric_version": "1.1",
         "verdict": "PASS" if passed else "BLOCKED",
         "score": score,
         "dimensions": scores,

@@ -5,7 +5,7 @@ Base: `3737bdb` (deployed Gov proposal feature). Worktree: `/home/hoyack/work/pr
 
 ## Delivered application behavior
 
-The proposal workspace now has an **Adversarial review** panel. A durable database queue runs a fixed CEO/CFO/COO × Sol/Astra/DeepSeek matrix. Standard depth means nine jobs per round; three shots means 27. Different profiles run concurrently (three by default); one profile is serialized across shots, panels and application workers. Dispatch order rotates the model families between rounds. No writer provider or Hermes profile is modified.
+The proposal workspace now has an **Adversarial review** panel. A durable database queue runs a fixed CEO/CFO/COO/CTO × Sol/Astra/DeepSeek/Grok matrix. Standard depth means 16 jobs per round; three shots means 48. Different profiles run concurrently (three by default); one profile is serialized across shots, panels and application workers. Dispatch order rotates the model families between rounds. The writer provider is preserved; each reviewer has its own fixed-model Hermes profile.
 
 Every round freezes the complete rendered Markdown package (including selected contract attachments), structured draft, discovery/Q&A, original transcript text, bid requirements, calculator snapshots, campaign context and buyer information. Reviewers receive identical documents with numbered lines and hashes. Quotes must resolve to those exact lines. Missing evidence, invalid output, unverified effective model identities, oversized input and failed jobs cannot pass. Packet content is never silently truncated.
 
@@ -21,7 +21,7 @@ The implementation is separate from any future planning-suite stage runner. It u
 
 New completed writer revisions now create a `ReviewDispatch` outbox record **in the same database transaction as the draft**. This covers Default, Gov, planning, Thunderstaff, imported drafts, edits and section regeneration. Running/failed writers and intermediate full drafts used during section regeneration are excluded. A rollback removes the draft and dispatch together. Historical drafts are not bulk-enqueued.
 
-When the panel is enabled, `auto_review_on_draft` defaults to `true`. The application lifespan worker drains the outbox, freezes the current draft, and starts the configured nine-reviewer or 27-shot panel with automatic prose correction and a maximum of three rounds. No manual Start action is needed. Drafts that have already been superseded are skipped. The per-proposal start lease and transactional panel/dispatch linkage prevent duplicate panels across worker processes and restarts. A manual start also claims its draft's dispatch record.
+When the panel is enabled, `auto_review_on_draft` defaults to `true`. The application lifespan worker drains the outbox, freezes the current draft, and starts the configured 16-reviewer or 48-shot panel with automatic prose correction and a maximum of three rounds. No manual Start action is needed. Drafts that have already been superseded are skipped. The per-proposal start lease and transactional panel/dispatch linkage prevent duplicate panels across worker processes and restarts. A manual start also claims its draft's dispatch record.
 
 The selected candidate is saved through the existing `proposal_writer` history as `completed` or `needs_review`. Its `adversarial_panel_id` metadata prevents recursive automatic reviews. Incomplete panels retain the original draft and surface their failure; they never invent a best-fit result. The UI polls progress and refreshes the saved draft after selection. Pending automatic work blocks export before a panel has even been created; the existing exact-package approval gate applies afterward.
 
@@ -80,7 +80,7 @@ All nested review, finding, attempt and packet operations check the proposal/pan
 
 `proposal_adversarial_panel` is a separate `AgentConfig`, disabled by default. The UI exposes connection checks and enabling after preflight. Config API: `GET/PUT /api/v1/adversarial/config`; readiness: `POST /api/v1/adversarial/preflight`. Review operations live at `/api/v1/proposals/{id}/adversarial-reviews`, with detail, cancellation, failed-job retry, finding answer, frozen packet, attempt audit and Markdown report endpoints.
 
-Hermes transport uses the existing gateway bearer-key loader and profile URL builder. It sends the configured gateway alias (or an advertised profile alias), never an underlying model ID in place of the alias. Each attempt has fresh messages and a unique request nonce. No prior session header is supplied. Server-returned runtime model metadata, including an authenticated session runtime lookup when available, must match the configured model; an alias or a model's own claim is insufficient.
+Hermes transport uses the existing gateway bearer-key loader and profile URL builder. It sends the configured gateway alias (or an advertised profile alias), never an underlying model ID in place of the alias. Each attempt has fresh messages and a unique request nonce. No prior session header is supplied. Server-returned runtime model metadata, including an authenticated session runtime lookup or the matched, profile-scoped server session record with recorded inference and zero tool calls, must match the configured model; an alias or a model's own claim is insufficient.
 
 Create a **nonsecret** host profile attestation with Hermes' Python/PyYAML:
 
@@ -140,3 +140,29 @@ Verified outcomes on 2026-10-11:
 - All three browser runs had zero JavaScript errors and captured desktop/mobile screenshots. Artifacts: `outputs/adversarial/automatic-pass`, `automatic-best-of-three`, and `automatic-postgres`.
 
 Live gateway checks still returned HTTP 404 for the reviewer routes. These E2Es establish the application handoff and HTTP protocol behavior, not live model acceptance. This branch is not deployed and the existing running stack is unchanged.
+
+
+## Four-role/four-model expansion — 2026-10-12
+
+The active registry is schema 2.0: CEO, CFO, COO and CTO each use Sol (`gpt-5.6-sol`), Astra (`gpt-6-astra`), DeepSeek (`deepseek-v4.1-flash`) and Grok (`grok-4.6`). Seven profiles were added to the shared WSL gateway. Grok OAuth was approved by the owner and stored by Hermes; Proposer holds only its existing gateway credential.
+
+Schema 1.0 frozen panels remain readable. Loading an old active configuration presents the new 16-profile defaults disabled, preserving other limits and raising the token budget to at least 1,500,000. Verify the new matrix and enable it before new reviews; do not reuse old approvals for the expanded registry. Saving a new schema 1.0 configuration is rejected. The fresh default budget is 1,500,000; three-shot runs near the context limit may need the supported 3,000,000 ceiling, and budgets still stop incomplete work without approval.
+
+Reviews run in a background worker with a rolling thread pool: three concurrent calls by default, configurable from one to sixteen. Preflight checks are sequential and finish before any inference. Each round includes all 16 profiles; model-family queue order rotates between rounds. A durable per-profile lease serializes repeated shots and overlapping panels for that profile. Concurrency limits are per panel, not a host-wide provider quota. Round consolidation and correction are sequential barriers. The current worker coordinates one panel at a time per process; multiple processes use durable leases to avoid duplicate work.
+
+`backend/scripts/extend_adversarial_profiles.py --apply` creates missing CTO/Grok profiles from existing reviewer templates and suppresses OAuth-autoenabled X Search on all reviewers, backing up modified existing configs. It never copies OAuth tokens or unrelated environment values. `verify_adversarial_profiles.py` verifies all 16 profiles and requires that explicit suppression. The local CEO and Atlas worker profiles received the same suppression to preserve their prior restricted tool policies after the shared OAuth grant became available.
+
+The transport now accepts the older gateway's authenticated `session.model` record only when its ID matches the response header, its source is `api_server`, inference is recorded, tools were not called, and before/after settings attestation matches with fallback disabled. Missing or incorrect identity still blocks approval; completion aliases and model-authored claims remain insufficient.
+
+CTO concerns about architecture, integrations, data migration, reliability, scalability and technical feasibility map to delivery scoring. Rubric 1.1 keeps the existing dimension weights and severity deductions. A single CTO/Grok material finding blocks approval even when the other 15 reviewers pass. Live model output also exposed harmless citation spellings: `document:line N`, `document:lines N-M`, and `document:N[-M]` are accepted, with unchanged exact-quote and range checks; ambiguous annotations remain rejected.
+
+Validation: all 16 live gateway inference checks returned the expected models with zero tool calls. Controlled Acme HTTP/browser E2E passed with 32 reviews and scores 88 → 100, then with 48 reviews and scores 88 → 94 → 88; the latter restored round two and blocked export. Both browser runs had no errors. The full backend suite passed 333 tests and the frontend production build passed. Existing history, missing coverage, incorrect identity, concurrent execution and idempotent provisioning have regression coverage. Live inference acceptance is recorded separately from deterministic score expectations.
+
+This feature remains on its isolated branch; these checks did not rebuild the running Proposer/Updraft application containers. The live Hermes profiles and OAuth grant are installed. Mount the refreshed nonsecret manifest and deploy the feature branch before enabling automatic reviews in the running Proposer application.
+
+
+### Live Acme acceptance for the expanded panel
+
+The final live worker run completed **16/16 reviewers in 17 attempts**, using eight concurrent reviewers through the single gateway. Every accepted response had matching server session model identity, zero tool calls, valid structured output and grounded citations. Complete coverage was recorded; the deliberately under-specified Acme draft scored **35/100** with material concerns, so the worker saved its selected draft as `needs_review` and kept approval BLOCKED. This was one bounded live round, not a live three-round rewrite test. The controlled HTTP/browser scenarios above cover repeat rounds and best-of-three selection.
+
+A reporting-helper bug (passing a panel ID where `detail` requires a panel object) surfaced after the live worker completed. The helper was fixed and regression-tested. The final live database was preserved and inspected separately: all 16 jobs were completed, one invalid response had a successful bounded retry, the selected writer run existed, and observed peak concurrency was eight. Artifacts are under ignored `outputs/adversarial/cto-live-summary.json`, `cto-live-panel.json` and `cto-live-final/live-snapshot.db`; no credentials are included in the report artifacts.

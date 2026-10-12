@@ -20,8 +20,9 @@ def verify(root, context_tokens):
         ("sol", "gpt-5.6-sol"),
         ("astra", "gpt-6-astra"),
         ("deepseek", "deepseek-v4.1-flash"),
+        ("grok", "grok-4.6"),
     ]:
-        for role in ["ceo", "cfo", "coo"]:
+        for role in ["ceo", "cfo", "coo", "cto"]:
             name = f"adversary-{role}-{family}"
             directory = root / "profiles" / name
             config_bytes = (directory / "config.yaml").read_bytes()
@@ -42,6 +43,7 @@ def verify(root, context_tokens):
             if (
                 actual != model
                 or tools != []
+                or "x_search" not in cfg.get("agent", {}).get("disabled_toolsets", [])
                 or memory.get("memory_enabled") is not False
                 or memory.get("user_profile_enabled") is not False
                 or fallback
@@ -71,7 +73,7 @@ if __name__ == "__main__":
         "--context-tokens",
         type=int,
         required=True,
-        help="Smallest independently verified context window among the three deployed models",
+        help="Smallest independently verified context window among the four deployed models",
     )
     args = parser.parse_args()
     if args.context_tokens < 4096:

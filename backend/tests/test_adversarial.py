@@ -221,13 +221,13 @@ def result(env, panel_id):
         return detail(s, s.get(ReviewPanel, panel_id))
 
 
-def test_nine_complete_reviews_pass_and_gate_binds_edits(env):
+def test_sixteen_complete_reviews_pass_and_gate_binds_edits(env):
     panel = launch(env)
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
     assert data["verdict"] == "PASS" and data["approval_current"]
-    assert len(FakeTransport.calls) == 9 and data["rounds"][0]["score"] == 100
-    assert len({(r.role, r.expected_model) for r, _, _ in FakeTransport.calls}) == 9
+    assert len(FakeTransport.calls) == 16 and data["rounds"][0]["score"] == 100
+    assert len({(r.role, r.expected_model) for r, _, _ in FakeTransport.calls}) == 16
     assert len({p["packet_sha256"] for _, p, _ in FakeTransport.calls}) == 1
     with Session(env[0]) as s:
         assert delivery_guard(s, env[1])
@@ -239,12 +239,12 @@ def test_nine_complete_reviews_pass_and_gate_binds_edits(env):
             delivery_guard(s, env[1])
 
 
-def test_three_shots_are_27_jobs_in_one_round(env):
+def test_three_shots_are_48_jobs_in_one_round(env):
     panel = launch(env, shots_per_role_model=3)
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
-    assert len(FakeTransport.calls) == 27 and len(data["rounds"]) == 1
-    assert len({a for _, _, a in FakeTransport.calls}) == 27
+    assert len(FakeTransport.calls) == 48 and len(data["rounds"]) == 1
+    assert len({a for _, _, a in FakeTransport.calls}) == 48
 
 
 def test_minority_material_finding_blocks_without_retry(env):
@@ -253,7 +253,7 @@ def test_minority_material_finding_blocks_without_retry(env):
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
     assert data["verdict"] == "BLOCKED" and data["status"] == "needs_review"
-    assert len(FakeTransport.calls) == 9
+    assert len(FakeTransport.calls) == 16
     assert data["rounds"][0]["report"]["material_count"] == 1
     assert data["selected_run_id"]
 
@@ -280,7 +280,7 @@ def test_correction_fresh_panel_preserves_money_and_history(env):
     assert (
         data["verdict"] == "PASS"
         and len(data["rounds"]) == 2
-        and len(FakeTransport.calls) == 18
+        and len(FakeTransport.calls) == 32
     )
     assert data["rounds"][0]["findings"] and data["rounds"][1]["score"] == 100
     with Session(env[0]) as s:
@@ -311,7 +311,7 @@ def test_after_three_rounds_selects_highest_not_latest(env):
     panel = launch(env)
     process_panel(env[0], panel, FakeTransport, redraft)
     data = result(env, panel)
-    assert len(data["rounds"]) == 3 and len(FakeTransport.calls) == 27
+    assert len(data["rounds"]) == 3 and len(FakeTransport.calls) == 48
     assert (
         data["selected_round_id"] == data["rounds"][1]["id"]
         and data["verdict"] == "BLOCKED"
@@ -331,7 +331,7 @@ def test_failure_retries_bounded_not_approval(env, behavior):
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
     assert (
-        len(FakeTransport.calls) == 18
+        len(FakeTransport.calls) == 32
         and not data["selected_run_id"]
         and data["verdict"] == "BLOCKED"
     )
@@ -348,7 +348,7 @@ def test_missing_evidence_becomes_material_items(env):
     data = result(env, panel)
     assert data["verdict"] == "BLOCKED"
     f = data["rounds"][0]["findings"][0]
-    assert f["normalized_severity"] == "material" and len(f["provenance"]) == 9
+    assert f["normalized_severity"] == "material" and len(f["provenance"]) == 16
 
 
 def test_unavailable_gateway_has_no_inference(env):
@@ -459,7 +459,7 @@ def test_low_suggestion_passes_and_score_does_not_vote(env):
     low = ReviewResult.model_validate(
         dict(CLEAN, findings=[concern(packet, severity="low", category="clarity")])
     )
-    report = consolidate([(str(i), low) for i in range(9)], 9, packet)
+    report = consolidate([(str(i), low) for i in range(16)], 16, packet)
     assert (
         report["verdict"] == "PASS"
         and report["score"] == 99
@@ -497,9 +497,9 @@ def test_redelivery_keeps_completed_attempt_and_finishes_remaining(env):
     )
     assert len(FakeTransport.calls) == 1
     process_panel(env[0], panel, FakeTransport)
-    assert len(FakeTransport.calls) == 9 and result(env, panel)["verdict"] == "PASS"
+    assert len(FakeTransport.calls) == 16 and result(env, panel)["verdict"] == "PASS"
     process_panel(env[0], panel, FakeTransport)
-    assert len(FakeTransport.calls) == 9
+    assert len(FakeTransport.calls) == 16
 
 
 def test_two_coordinators_never_double_dispatch_same_panel(env):
@@ -512,7 +512,7 @@ def test_two_coordinators_never_double_dispatch_same_panel(env):
         ]
         for f in futures:
             f.result()
-    assert len(FakeTransport.calls) == 9
+    assert len(FakeTransport.calls) == 16
 
 
 def test_arithmetic_and_capacity_block(env):
@@ -642,8 +642,12 @@ def test_uncertain_gateway_timeout_quarantines_profile_without_retry(env):
     assert store.quarantined(env[0], "profile:adversary-ceo-sol")
 
 
+@pytest.mark.parametrize(
+    "identity",
+    ["runtime", "session", "alias_only", "wrong_session", "tools_used", "no_inference"],
+)
 def test_transport_fresh_requests_profile_alias_and_server_identity(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, identity
 ):
     from types import SimpleNamespace
     from app.services.adversarial import transport as t
@@ -688,13 +692,26 @@ def test_transport_fresh_requests_profile_alias_and_server_identity(
             return {"data": [{"id": "hermes-agent"}]}, {}
         if url.endswith("/toolsets"):
             return {"data": []}, {}
+        if "/api/sessions/" in url:
+            return {
+                "session": {
+                    "id": "wrong" if identity == "wrong_session" else "session-test",
+                    "source": "api_server",
+                    "model": reviewer.expected_model,
+                    "api_call_count": 0 if identity == "no_inference" else 1,
+                    "tool_call_count": 1 if identity == "tools_used" else 0,
+                }
+            }, {}
         return {
             "choices": [
                 {"finish_reason": "stop", "message": {"content": canonical(CLEAN)}}
             ],
-            "runtime": {"model": reviewer.expected_model},
+            "model": reviewer.expected_model,  # Never trusted as identity evidence.
+            "runtime": {"model": reviewer.expected_model}
+            if identity == "runtime"
+            else {},
             "usage": {"total_tokens": 150},
-        }, {}
+        }, {} if identity == "alias_only" else {"X-Hermes-Session-Id": "session-test"}
 
     monkeypatch.setattr(transport, "_request", call)
     attestation = transport.preflight(reviewer)
@@ -705,7 +722,14 @@ def test_transport_fresh_requests_profile_alias_and_server_identity(
     a = transport.review(reviewer, packet, "first-attempt", attestation)
     b = transport.review(reviewer, packet, "second-attempt", attestation)
     calls = [r for r in requests if r[1] is not None]
-    assert a[1] == reviewer.expected_model and b[2] == 150
+    expected = reviewer.expected_model if identity in {"runtime", "session"} else None
+    assert a[1] == expected and b[1] == expected and b[2] == 150
+    if identity == "session":
+        assert a[3]["identity_source"] == "hermes_session_record"
+        assert any(
+            url.endswith("/p/adversary-ceo-sol/api/sessions/session-test")
+            for url, _, _ in requests
+        )
     assert calls[0][0].endswith("/p/adversary-ceo-sol/v1/chat/completions")
     assert calls[0][1]["model"] == "hermes-agent" and calls[0][1]["tools"] == []
     assert calls[0][1]["messages"] != calls[1][1]["messages"]
@@ -765,3 +789,215 @@ def test_gov_packet_includes_every_section_and_contract(env):
     text = packet["documents"][0]["text"]
     assert "Synthetic supplied contract attachment." in text
     assert all(d.title in text for d in GOV_SECTIONS)
+
+
+def test_four_by_four_registry_rejects_holes_and_duplicate_profiles():
+    from app.schemas.adversarial import default_reviewers
+
+    cfg = PanelConfig()
+    assert cfg.schema_version == "2.0"
+    assert {(r.role, r.expected_model) for r in cfg.reviewers} == {
+        (role, model)
+        for role in ("ceo", "cfo", "coo", "cto")
+        for model in ("gpt-5.6-sol", "gpt-6-astra", "deepseek-v4.1-flash", "grok-4.6")
+    }
+    for mutation in ("missing", "duplicate_profile", "duplicate_pair"):
+        reviewers = default_reviewers()
+        if mutation == "missing":
+            reviewers.pop()
+        elif mutation == "duplicate_profile":
+            reviewers[-1].profile = reviewers[0].profile
+        else:
+            reviewers[-1].role = "ceo"
+        with pytest.raises(ValidationError):
+            PanelConfig(reviewers=reviewers)
+
+
+def test_legacy_registry_is_readable_but_requires_reenable(env):
+    from app.services.adversarial import store
+    from app.api.routes.adversarial import set_config
+    from fastapi import HTTPException
+
+    legacy = PanelConfig().model_dump()
+    legacy.update(schema_version="1.0", enabled=True)
+    legacy["reviewers"] = [
+        r
+        for r in legacy["reviewers"]
+        if r["role"] != "cto" and not r["profile"].endswith("-grok")
+    ]
+    frozen = PanelConfig.model_validate(legacy)
+    assert len(frozen.reviewers) == 9
+    with Session(env[0]) as s:
+        record = s.exec(select(AgentConfig)).first()
+        record.settings_json = canonical(legacy)
+        s.add(record)
+        s.commit()
+        upgraded = store.config(s)
+        assert not upgraded.enabled and upgraded.schema_version == "2.0"
+        assert len(upgraded.reviewers) == 16
+        # History is not rewritten by reading/upgrading the active settings.
+        assert json.loads(s.get(AgentConfig, record.id).settings_json) == legacy
+        with pytest.raises(HTTPException) as exc:
+            set_config(frozen, s)
+        assert exc.value.status_code == 422
+
+
+def test_cto_grok_minority_finding_blocks_pass(env):
+    class Technical(FakeTransport):
+        def review(self, r, packet, *args):
+            raw, model, usage, metadata = super().review(r, packet, *args)
+            if r.profile == "adversary-cto-grok":
+                raw = canonical(
+                    dict(
+                        CLEAN,
+                        verdict="REVISE",
+                        findings=[concern(packet, category="technical_architecture")],
+                    )
+                )
+            return raw, model, usage, metadata
+
+    panel = launch(env, auto_redraft=False)
+    process_panel(env[0], panel, Technical)
+    data = result(env, panel)
+    assert data["verdict"] != "PASS"
+    assert len(FakeTransport.calls) == 16
+    assert data["rounds"][0]["score"] == 88
+    assert data["rounds"][0]["report"]["dimensions"]["delivery"] == 8
+
+
+def test_reviewers_overlap_with_configured_concurrency(env):
+    class Concurrent(FakeTransport):
+        current = 0
+        peak = 0
+        counter_lock = threading.Lock()
+        overlapped = threading.Event()
+
+        def review(self, *args):
+            with self.counter_lock:
+                type(self).current += 1
+                type(self).peak = max(self.peak, self.current)
+                if self.current == 3:
+                    self.overlapped.set()
+            try:
+                assert self.overlapped.wait(5), "Reviews never overlapped"
+                return super().review(*args)
+            finally:
+                with self.counter_lock:
+                    type(self).current -= 1
+
+    panel = launch(env)
+    process_panel(env[0], panel, Concurrent)
+    assert Concurrent.peak == 3
+    assert len(FakeTransport.calls) == 16
+    assert result(env, panel)["verdict"] == "PASS"
+
+
+def test_profile_provisioning_matches_registry_and_is_idempotent(tmp_path):
+    import importlib.util
+    from pathlib import Path
+    import yaml
+
+    def load_script(name):
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).parents[1] / "scripts" / f"{name}.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    extend = load_script("extend_adversarial_profiles").extend
+    verify = load_script("verify_adversarial_profiles").verify
+    (tmp_path / "config.yaml").write_text("{}")
+    for reviewer in PanelConfig().reviewers:
+        if reviewer.role == "cto" or reviewer.profile.endswith("-grok"):
+            continue
+        path = tmp_path / "profiles" / reviewer.profile
+        path.mkdir(parents=True)
+        (path / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "model": {"default": reviewer.expected_model},
+                    "platform_toolsets": {"cli": [], "api_server": []},
+                    "memory": {"memory_enabled": False, "user_profile_enabled": False},
+                }
+            )
+        )
+        (path / "SOUL.md").write_text(
+            f"# Reviewer\n\nClient {reviewer.role.upper()}: test lens\n\nEvidence policy"
+        )
+        (path / ".env").write_text(
+            "API_SERVER_KEY=synthetic\nOLLAMA_API_KEY=synthetic-ollama\nUNRELATED_SECRET=never-copy\n"
+        )
+    assert len(extend(tmp_path)) == 7
+    assert len(list((tmp_path / "profiles").iterdir())) == 9  # Dry run
+    assert len(extend(tmp_path, apply=True)) == 7
+    assert extend(tmp_path, apply=True) == []
+    manifest = verify(tmp_path, 32768)
+    assert {name: info["model"] for name, info in manifest["profiles"].items()} == {
+        r.profile: r.expected_model for r in PanelConfig().reviewers
+    }
+    for reviewer in PanelConfig().reviewers:
+        if reviewer.role == "cto" or reviewer.profile.endswith("-grok"):
+            env_path = tmp_path / "profiles" / reviewer.profile / ".env"
+            assert env_path.stat().st_mode & 0o777 == 0o600
+            assert "UNRELATED_SECRET" not in env_path.read_text()
+    target = tmp_path / "profiles/adversary-cto-grok/config.yaml"
+    cfg = yaml.safe_load(target.read_text())
+    cfg["agent"]["disabled_toolsets"] = []
+    target.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(ValueError):
+        verify(tmp_path, 32768)
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["proposal:line 1-2", "proposal:lines 1-2", "proposal:1-2", "proposal:2"],
+)
+def test_citation_line_ranges_accept_plural_without_weakening_evidence(location):
+    packet = {
+        "documents": [
+            {
+                "document_id": "proposal",
+                "text": "Heading\nWe guarantee flawless delivery.\nOther text",
+            }
+        ]
+    }
+    finding = concern(packet)
+    finding["proposal_location"] = location
+    review = ReviewResult.model_validate(
+        dict(CLEAN, verdict="REVISE", findings=[finding])
+    )
+    validate_citations(review, packet)
+    review.findings[0].proposal_location = "proposal:lines 3-3"
+    with pytest.raises(ValueError, match="does not resolve"):
+        validate_citations(review, packet)
+
+
+def test_live_acceptance_script_reports_saved_panel(tmp_path, monkeypatch):
+    import importlib
+    from pathlib import Path
+    import sys
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    live = importlib.import_module("validate_live_review_acme")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "validate_live_review_acme.py",
+            "--output",
+            str(tmp_path / "live-report"),
+            "--concurrency",
+            "4",
+        ],
+    )
+    FakeTransport.behavior = "negative"
+    monkeypatch.setattr(
+        live,
+        "process_panel",
+        lambda engine, panel_id: process_panel(engine, panel_id, FakeTransport),
+    )
+    live.main()
+    summary = json.loads((tmp_path / "live-report/summary.json").read_text())
+    assert summary["completed"] == 16 and summary["errors"] == []
+    assert summary["verdict"] == "BLOCKED" and summary["selected_run_id"] != "None"

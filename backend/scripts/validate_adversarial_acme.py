@@ -119,7 +119,7 @@ def main():
             assert (
                 len(data["rounds"]) == 2
                 and data["verdict"] == "PASS"
-                and len(fixture.FakeTransport.calls) == 18
+                and len(fixture.FakeTransport.calls) == 32
             )
             (args.output / "acme-review-validation.json").write_text(
                 json.dumps(data, indent=2) + "\n"
@@ -127,7 +127,7 @@ def main():
             print(
                 json.dumps(
                     {
-                        "reviewer_calls": 18,
+                        "reviewer_calls": 32,
                         "rounds": 2,
                         "verdict": data["verdict"],
                         "scores": [r["score"] for r in data["rounds"]],

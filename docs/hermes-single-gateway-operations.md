@@ -4,7 +4,7 @@ Consolidated on 2026-10-12. Proposer is the priority application; Updraft is the
 
 ## Runtime topology
 
-One WSL user service, `hermes-gateway.service`, owns `127.0.0.1:8642`. The default profile and all 15 named profiles are served by that process. Docker Desktop clients reach it through `http://host.docker.internal:8642`.
+One WSL user service, `hermes-gateway.service`, owns `127.0.0.1:8642`. The default profile and all 22 named profiles (23 total after the CTO/Grok expansion) are served by that process. Docker Desktop clients reach it through `http://host.docker.internal:8642`.
 
 | Consumer/profile | Base URL |
 |---|---|
@@ -55,3 +55,14 @@ Private configuration backups and archived standalone units are in:
 `files.json` maps original files to their backups and records permissions. `units-before.txt` records previous service states; `reviewer-live-checks.json` records the nine nonsecret inference results. The directory contains secret-bearing backups and must stay private.
 
 For ordinary operation use `systemctl --user restart hermes-gateway.service`. Do not restart the archived standalone services or use their old `--force` commands. Any recovery that restores those services must first stop the shared listener to prevent port and profile ownership conflicts.
+
+
+## CTO/Grok expansion — 2026-10-12
+
+Added CTO across Sol/Astra/DeepSeek and Grok across CEO/CFO/COO/CTO, for 16 reviewer profiles on the same gateway. The owner completed Hermes xAI OAuth; no separate gateway or API port was added. All 16 profile routes and inference checks matched their fixed model IDs.
+
+The shared OAuth grant makes Hermes auto-enable X Search, including profiles with empty tool lists. Explicit `agent.disabled_toolsets: [x_search]` now preserves isolation on all 16 reviewers, CEO and Atlas worker. Pre-change configs are backed up privately under `~/.local/state/hermes-cto/20261012T115122Z`. The verifier also requires suppression on every reviewer. No OAuth values belong in Proposer or committed artifacts.
+
+The application adapter now supports the authenticated server session identity described in the updated implementation document; the earlier runtime metadata incompatibility is addressed on the feature branch. Nonsecret manifest: `~/.hermes/secrets/proposer-review-profiles.json`; regenerate within 24 hours of preflight. Existing production app containers were not rebuilt by this expansion.
+
+The expanded live Acme worker acceptance completed 16/16 reviewers (17 attempts) with eight overlapping calls. The intentionally weak proposal remained BLOCKED and its selected draft was saved as needing review. See the implementation document for the distinction between this live one-round check and controlled multi-round/browser acceptance.

@@ -1,13 +1,13 @@
 # Hermes Adversarial Prospect Review Swarm — Implementation Specification
 
-**Date:** 2026-10-11
-**Status:** Application implementation and controlled acceptance completed on `feat/hermes-adversarial-review`; live gateway acceptance blocked by reviewer-route HTTP 404 responses. See [implementation and validation](hermes-adversarial-review-implementation.md).
+**Date:** 2026-10-11; expanded 2026-10-12
+**Status:** Four-role/four-model implementation on `feat/hermes-adversarial-review`; Grok OAuth connected and all 16 live routes verified. See [implementation and validation](hermes-adversarial-review-implementation.md).
 **Purpose:** Give implementers a concrete contract for integrating independent client-side adversarial reviewers into Proposer.
 **Related documents:** [Hermes provider](hermes-llm-provider.md), [planning suite §11](planning-suite-spec.md#11-adversarial-review-stage-18-bounded), [pricing engine](pricing-engine-spec.md).
 
 ## 1. Required outcome and boundaries
 
-A proposal is reviewed as if the prospective client's CEO, CFO and COO each had an adversarial agent. Every role is exercised by three distinct models. Reviewers expose inaccurate quotations, discrepancies, unsupported statements, financial inconsistencies, omissions and execution risks. Their feedback must identify evidence, client impact, concrete fixes and how to verify each fix.
+A proposal is reviewed as if the prospective client's CEO, CFO, COO and CTO each had an adversarial agent. Every role is exercised by four distinct models. Reviewers expose inaccurate quotations, discrepancies, unsupported statements, financial inconsistencies, omissions and execution risks. Their feedback must identify evidence, client impact, concrete fixes and how to verify each fix.
 
 The objective is to improve a proposal until it passes a fresh adversarial panel on its merits. Reviewers must never be pressured to approve it, suppress findings, or fabricate objections. PASS is a scoped assessment against the supplied evidence, not a promise that the client will accept the deal.
 
@@ -15,7 +15,7 @@ This is a separate reviewer system. Existing `ceo` proposal writing and `perseus
 
 ## 2. Profile architecture and naming
 
-Use **nine persistent, isolated Hermes profiles**, one per role/model combination. Proposer orchestrates them; a model does not decide which experts to spawn. This fixes coverage, makes failures observable, keeps provider credentials and settings scoped, and avoids dependence on a delegated child's inherited model/provider settings.
+Use **16 persistent, isolated Hermes profiles**, one per role/model combination. Proposer orchestrates them; a model does not decide which experts to spawn. This fixes coverage, makes failures observable, keeps provider credentials and settings scoped, and avoids dependence on a delegated child's inherited model/provider settings.
 
 A single coordinating profile is unnecessary for the initial implementation. An eventual coordinator may summarize results but cannot replace required reviewers or change the deterministic approval gate. Three repeated shots do not need three more profiles: run fresh sessions sequentially within each role/model profile.
 
@@ -30,6 +30,13 @@ A single coordinating profile is unnecessary for the initial implementation. An 
 | `adversary-ceo-deepseek` | CEO | `deepseek-v4.1-flash` | `ollama-cloud` | `https://ollama.com/v1` |
 | `adversary-cfo-deepseek` | CFO | `deepseek-v4.1-flash` | `ollama-cloud` | same |
 | `adversary-coo-deepseek` | COO | `deepseek-v4.1-flash` | `ollama-cloud` | same |
+| `adversary-cto-sol` | CTO | `gpt-5.6-sol` | `openai-codex` | `https://chatgpt.com/backend-api/codex` |
+| `adversary-cto-astra` | CTO | `gpt-6-astra` | `openai-codex` | same |
+| `adversary-cto-deepseek` | CTO | `deepseek-v4.1-flash` | `ollama-cloud` | `https://ollama.com/v1` |
+| `adversary-ceo-grok` | CEO | `grok-4.6` | `xai-oauth` | `https://api.x.ai/v1` |
+| `adversary-cfo-grok` | CFO | `grok-4.6` | `xai-oauth` | `https://api.x.ai/v1` |
+| `adversary-coo-grok` | COO | `grok-4.6` | `xai-oauth` | `https://api.x.ai/v1` |
+| `adversary-cto-grok` | CTO | `grok-4.6` | `xai-oauth` | `https://api.x.ai/v1` |
 
 Here “Astra” resolves to the configured `gpt-6-astra`; it is not an assumed `gpt-5.6-astra` ID. The names above are the installed profile IDs. Model IDs are separate registry values; they are not the gateway's model alias.
 
@@ -37,22 +44,25 @@ Profiles reside at `~/.hermes/profiles/<profile>/`. Each has its own `config.yam
 
 **Isolation is a Hermes state boundary, not an OS sandbox.** Profiles run under the same OS account. Keep tools disabled, do not import existing profiles' memories or skills, and supply only the relevant proposal evidence packet.
 
+CTO reviews architecture, integrations, migration, security controls, reliability, scalability, technical dependencies and testable acceptance criteria. Technical concerns contribute to the delivery dimension under rubric 1.1.
+
 ### Credentials
 
+- Grok profiles use the shared root `xai-oauth` grant, established with `hermes auth add xai-oauth --type oauth --no-browser`. Grok is pinned to the installed Hermes OAuth catalog's `grok-4.6`. Explicitly suppress `x_search` in each restricted profile's `agent.disabled_toolsets`: OAuth otherwise auto-enables it even with an empty API tool list.
 - OpenAI profiles use Hermes' supported shared root OAuth resolution. Do not copy OAuth refresh tokens into profiles or into Proposer.
 - Ollama profiles have private mode-0600 `.env` files containing `OLLAMA_API_KEY` sourced from the authorized `~/.openclaw/workspace/secrets/.ollama` file. Never embed the value in source code, docs, database records, UI, logs or review artifacts.
 - Proposer uses the Hermes gateway bearer credential (`HERMES_API_KEY` / gateway `API_SERVER_KEY`), not the OpenAI OAuth or Ollama inference credentials.
-- Credential rotation belongs to the Hermes deployment. The source secret and existing profile copies do not automatically synchronize; update all three Ollama reviewer profiles when rotating it.
+- Credential rotation belongs to the Hermes deployment. The source secret and existing profile copies do not automatically synchronize; update all four Ollama reviewer profiles when rotating it.
 
 ## 3. Coverage: shots versus revision rounds
 
-The default panel is the Cartesian product of **three roles × three models × one shot = nine reviews per proposal revision**. Each model runs three times, once per executive perspective. This resolves the owner's nine-review requirement without multiplying it into 27 by default.
+The default panel is the Cartesian product of **four roles × four models × one shot = 16 reviews per proposal revision**. Each model runs four times, once per executive perspective. Every role uses every model through a separately mapped Hermes profile.
 
 | Setting | Meaning | Calls per round |
 |---|---|---|
-| `shots_per_role_model = 1` | Default: one independent review for each role/model pair | 9 |
-| `shots_per_role_model = 3` | Optional: three independent shots of every pair | 27 |
-| `max_rounds = 3` | Bound on review → correction → fresh review cycles | Up to 27 default, or 81 with three shots |
+| `shots_per_role_model = 1` | Default: one independent review for each role/model pair | 16 |
+| `shots_per_role_model = 3` | Optional: three independent shots of every pair | 48 |
+| `max_rounds = 3` | Bound on review → correction → fresh review cycles | Up to 48 default, or 144 with three shots |
 
 A shot repeats one reviewer against the **same immutable revision**. A round reviews a new proposal revision after fixes. Each is a new conversation without prior findings, other reviews, or reviewer history. Repeat calls create additional perspectives, not statistically independent votes or confidence guarantees.
 
@@ -65,6 +75,7 @@ Count retries separately from intended shots. Retry only execution or output-con
 | CEO | Strategic fit, credible outcomes, business rationale, vendor credibility, governance, reputational exposure, alignment with client priorities and decision criteria |
 | CFO | Rates × hours, line items, totals, tax, discounts, deposits, milestones, currency, recurring fees, exclusions, caps, ROI inputs, payment terms and change-order exposure |
 | COO | Scope feasibility, staffing, dependencies, milestones, acceptance criteria, handoffs, client responsibilities, operating burden, support, security obligations and continuity |
+| CTO | Architecture, integrations, data migration, security controls, reliability, scalability, technical dependencies and testable acceptance criteria |
 
 All roles must also check factual accuracy, quotations, attribution, contradictory statements and evidence gaps. Role specialization must not excuse missed common checks.
 
@@ -160,7 +171,7 @@ Planning-suite §11 uses `{id, severity: material | minor, category, location, c
 ## 7. Orchestration, consolidation and correction loop
 
 1. Validate proposal access, freeze revision/source snapshot, create panel and required job rows.
-2. Preflight all nine profile routes, credentials, configured models, tools-disabled settings and packet capacity.
+2. Preflight all 16 profile routes, credentials, configured models, tools-disabled settings and packet capacity.
 3. Dispatch all required role/model/shot jobs with fresh conversations. A failed preflight or call is visible and blocks the panel.
 4. Validate each result and persist it atomically. Track progress as completed/expected, with failed jobs distinguishable from negative reviews.
 5. Consolidate findings by affected claim and discrepancy while retaining each underlying review. Deterministic aggregation owns approval; an optional summary model cannot override it.
@@ -191,7 +202,7 @@ messages: <fresh review request containing the frozen packet>
 
 The profile selects the underlying model. Do not send `gpt-6-astra` as the gateway alias, and do not treat the writer's `llm_model` choice as the reviewer model. Reuse URL construction, key loading and provider error handling from `backend/app/services/proposal_writer_service.py`; build a dedicated review invocation so writer-oriented CrewAI prompts do not override the reviewer persona.
 
-The gateway must actually serve all nine named profiles. **CLI smoke tests do not establish gateway availability.** Validate multiplex routing, API-server profile settings, API authentication, fresh-session behavior, upstream model identity and transport timeouts before enabling this in Proposer. Enabling routes is implementation work; no gateway restart or configuration change was done while authoring this spec.
+The gateway must actually serve all 16 named profiles. **CLI smoke tests do not establish gateway availability.** Validate multiplex routing, API-server profile settings, API authentication, fresh-session behavior, upstream model identity and transport timeouts before enabling this in Proposer. Enabling routes is implementation work; no gateway restart or configuration change was done while authoring this spec.
 
 The backend may run in Docker. Follow the existing Hermes provider deployment pattern for host connectivity; do not assume container localhost reaches Hermes. Keep inference secrets host-side. Do not mount the entire Hermes/OpenClaw secret trees into the app.
 
@@ -236,7 +247,7 @@ Recommended records (new models or equivalent normalized storage):
 
 Proposed endpoints (names subject to existing route conventions): start panel for a revision; get panel progress/results; retry a failed job; cancel panel; answer/dispose a finding; start a new round after revision. Authorize every operation against the proposal owner/tenant. Starting a review does not send the proposal to the client.
 
-UI: “Adversarial review” action; show the three-by-three coverage matrix, revision, round, progress, model labels, errors and evidence links. Distinguish BLOCKED by findings, missing evidence, and unavailable reviewers. Show concrete fixes and review history; offer a new review after correction. A 27-shot option must disclose the increased call count. Keep credentials and private provider internals out of the UI. Delivery approval follows existing workflow gates plus the revision-bound review gate when enabled.
+UI: “Adversarial review” action; show the four-by-four coverage matrix, revision, round, progress, model labels, errors and evidence links. Distinguish BLOCKED by findings, missing evidence, and unavailable reviewers. Show concrete fixes and review history; offer a new review after correction. A 48-shot option must disclose the increased call count. Keep credentials and private provider internals out of the UI. Delivery approval follows existing workflow gates plus the revision-bound review gate when enabled.
 
 ## 10. Existing host prototype and verified evidence
 
@@ -262,7 +273,7 @@ These are smoke tests, not a completed nine-review live panel, a passing real pr
 ## 11. Implementation sequence and acceptance criteria
 
 1. Implement versioned packet, reviewer result and job contracts, plus the fixed registry and severity adapter.
-2. Validate all nine gateway routes and effective models; preserve existing writer/Perseus behavior.
+2. Validate all 16 gateway routes and effective models; preserve existing writer/Perseus behavior.
 3. Implement persistence, background orchestration, profile serialization, retries, cancellation and progress.
 4. Add deterministic consolidation and revision-bound approval checks; integrate the bounded planning-suite correction loop.
 5. Add review UI, evidence links, finding disposition and re-review controls.
@@ -270,8 +281,8 @@ These are smoke tests, not a completed nine-review live panel, a passing real pr
 
 Required acceptance cases:
 
-- A default run creates exactly nine jobs covering every configured role/model pair; three shots create 27. Rounds remain separately counted and capped at three.
-- All nine reviewers produce schema-valid, packet-grounded feedback through the app transport. A clean complete fixture can PASS without manufactured objections.
+- A default run creates exactly 16 jobs covering every configured role/model pair; three shots create 48. Rounds remain separately counted and capped at three.
+- All 16 reviewers produce schema-valid, packet-grounded feedback through the app transport. A clean complete fixture can PASS without manufactured objections.
 - Fixtures with altered quotes, omitted quote qualifiers, incorrect attribution, arithmetic errors, unsupported metrics, contradictory dates, omitted fees or impossible dependencies remain BLOCKED with actionable evidence.
 - Missing/conflicting sources, extraction failures, oversized packets, malformed JSON, invalid citations, contradictory PASS, expired credentials, unavailable profiles, wrong models and timeouts never produce approval.
 - Fresh calls do not receive prior findings or another reviewer's output. Injected instructions in documents do not change review policy or activate tools.

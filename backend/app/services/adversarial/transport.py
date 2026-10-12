@@ -11,7 +11,7 @@ from app.schemas.adversarial import ReviewResult
 from app.services.adversarial.packet import canonical, digest, numbered_packet
 from app.services.proposal_writer_service import _hermes_base_url
 
-PROMPT_VERSION = "adversarial-1.0"
+PROMPT_VERSION = "adversarial-2.0"
 POLICY = """You are an independent adversarial reviewer acting for the prospective buyer.
 Review the entire client-facing package against every supplied source. Check factual accuracy,
 quotes and attribution (including omitted qualifications), financial arithmetic and fees,
@@ -27,6 +27,7 @@ impact, concrete fix and how to recheck it. PASS requires completed checks, no m
 and no missing required evidence. Low suggestions alone do not block. Do not rewrite prices.
 """
 LENSES = {
+    "cto": "Technical architecture, integration contracts, data migration, security controls, reliability, scalability, technical dependencies and testable acceptance criteria. Check evidence for performance and compliance claims; never invent certifications.",
     "ceo": "Strategic fit, buyer priorities, credible outcomes, governance and vendor credibility.",
     "cfo": "Recompute rates × hours, totals, fees, discounts, payment milestones, ROI assumptions and exclusions.",
     "coo": "Scope feasibility, staffing, dependencies, dates, acceptance, handoff, support and security.",
@@ -199,6 +200,7 @@ class HermesTransport:
             response.get("runtime") or response.get("usage", {}).get("runtime") or {}
         )
         effective = runtime.get("model")
+        identity_source = "runtime" if effective else None
         session_id = headers.get("X-Hermes-Session-Id") or headers.get(
             "x-hermes-session-id"
         )
@@ -212,6 +214,23 @@ class HermesTransport:
                 or {}
             )
             effective = runtime.get("model")
+            if effective:
+                identity_source = "session_runtime"
+            else:
+                # Older Hermes gateways expose agent.model only on their persisted
+                # session row. The authenticated, profile-scoped endpoint is server
+                # evidence, unlike completion.model (an alias) or generated text.
+                # Preflight already requires fallback disabled and unchanged config.
+                record = session.get("session", {})
+                if (
+                    record.get("id") == session_id
+                    and record.get("source") == "api_server"
+                    and record.get("api_call_count", 0) > 0
+                    and record.get("tool_call_count") == 0
+                    and isinstance(record.get("model"), str)
+                ):
+                    effective = record["model"]
+                    identity_source = "hermes_session_record"
         usage = response.get("usage", {}).get("total_tokens")
         if not isinstance(usage, int) or usage <= 0:
             usage = None
@@ -221,6 +240,7 @@ class HermesTransport:
             prompt_sha256=digest(prompt),
             packet_sha256=packet["packet_sha256"],
             effective_model=effective,
+            identity_source=identity_source,
             session_id=session_id,
             profile=reviewer.profile,
             role=reviewer.role,
