@@ -201,3 +201,104 @@ def rate(
         advice=None if feasible else "add resources: the pace is above the maximum hours per resource per week",
         flags=capacity_flags(plan, r),
     )
+
+
+# --- Role mix, fee and change orders (sections 5.3-5.4, 5.7) -----------------------------
+
+
+def m_role(role_hours: dict[str, Decimal], plan: Plan) -> Decimal:
+    """sum share_r (1 + w_r) / sum standard_share_r (1 + w_r): the standard mix gives exactly 1."""
+    total = sum((role_hours.get(r, Decimal(0)) for r in ROLES), Decimal(0))
+    if total <= 0:
+        raise SlidingRateError("role mix needs positive base activity hours")
+    job = sum((role_hours.get(r, Decimal(0)) / total * (1 + plan.values[f"role.{r}"]) for r in ROLES), Decimal(0))
+    standard = sum((plan.values[f"role_standard.{r}"] * (1 + plan.values[f"role.{r}"]) for r in ROLES), Decimal(0))
+    return job / standard
+
+
+@dataclass(frozen=True)
+class RequirementHours:
+    r_id: str
+    hours: Decimal               # displayed hours at the priced percentile (owner lines included)
+    premium: bool = False
+
+
+@dataclass(frozen=True)
+class MilestoneInput:
+    milestone_id: str
+    requirements: tuple[RequirementHours, ...]
+
+    @property
+    def hours(self) -> Decimal:
+        return sum((r.hours for r in self.requirements), Decimal(0))
+
+
+def milestone_inputs(groups: list[tuple[str, list[tuple[str, Decimal]]]], premium_r_ids: frozenset[str] = frozenset()) -> list[MilestoneInput]:
+    """Adapter from displayed milestone -> (R-id, hours) groups to engine input."""
+    return [
+        MilestoneInput(mid, tuple(RequirementHours(r, h, r in premium_r_ids) for r, h in reqs))
+        for mid, reqs in groups
+    ]
+
+
+def single_milestone(hours: Decimal) -> list[MilestoneInput]:
+    """A job without milestones: fee = money(unit x billed hours)."""
+    return [MilestoneInput("M1", (RequirementHours("ALL", hours),))]
+
+
+@dataclass(frozen=True)
+class Fee:
+    milestone_prices: dict[str, Decimal]
+    subtotal: Decimal
+    minimum_fee_line: Decimal
+    fee: Decimal
+
+
+def compute_fee(milestones: list[MilestoneInput], r: Rate, resources: int, plan: Plan) -> Fee:
+    """Milestone price = money(sum_R unit(tier_R) x displayed R hours x coordination factor);
+    fee = sum of milestone prices, raised to 10 x core unit when that binds (hard term, D-P2)."""
+    factor = 1 + plan.coordination * (resources - 1)
+    prices = {
+        m.milestone_id: money(sum(((r.premium_unit if q.premium else r.core_unit) * q.hours * factor for q in m.requirements), Decimal(0)))
+        for m in milestones
+    }
+    subtotal = sum(prices.values(), Decimal(0))
+    minimum = plan.minimum_fee_units * r.core_unit
+    line = max(Decimal(0), minimum - subtotal)
+    return Fee(prices, subtotal, line, subtotal + line)
+
+
+def change_order_price(hours: Decimal, resources_frozen: int, unit_frozen: Decimal, plan: Plan) -> Decimal:
+    """money(round_half_up(hours x (1 + coordination x (R_frozen - 1)), 0.1) x unit_frozen)."""
+    return money(round_tenth(billed(plan, hours, resources_frozen)) * unit_frozen)
+
+
+def removal_credit_after_start(credit: Decimal, logged_hours: Decimal, unit_frozen: Decimal) -> Decimal:
+    """Planning-suite 9.3 item 3: the item-1 credit minus logged actual hours x the frozen unit, floored at 0."""
+    return max(Decimal(0), credit - money(logged_hours * unit_frozen))
+
+
+@dataclass(frozen=True)
+class Quote:
+    capacity: CapacityPlan
+    rate: Rate
+    milestones: tuple[MilestoneInput, ...]
+    fee: Fee
+
+
+def quote(
+    milestones: list[MilestoneInput],
+    capacity: CapacityPlan,
+    plan: Plan,
+    *,
+    m_role: Decimal = Decimal(1),
+    floor_weeks: Decimal | None = None,
+) -> Quote:
+    """One complete pace-mode quote. Raises SlidingRateError when the pace is infeasible."""
+    if capacity.weekly_budget is not None:
+        raise SlidingRateError("weekly-budget plans are quoted by budget_quote()")
+    scope = sum((m.hours for m in milestones), Decimal(0))
+    r = rate(scope, capacity, plan, m_role=m_role, floor_weeks=floor_weeks)
+    if not r.feasible:
+        raise SlidingRateError(r.advice or "infeasible capacity plan")
+    return Quote(capacity, r, tuple(milestones), compute_fee(milestones, r, capacity.resources, plan))
