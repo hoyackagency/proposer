@@ -11,7 +11,7 @@ from decimal import Decimal
 from itertools import combinations
 
 from app.estimation.engine.schemas import ElementaryProcess, FunctionList, Item, LogicalFile
-from app.estimation.engine.sizing import name_similarity, sfp
+from app.estimation.engine.sizing import name_similarity, normalise_name, sfp
 from app.estimation.registry import Registry
 
 
@@ -40,11 +40,14 @@ class MajorityResult:
 def _match(
     runs: Sequence[Sequence[Item]], signature: Callable[[int, Item], tuple], needed: int, threshold: Decimal
 ) -> list[list[tuple[int, int]]]:
-    """Greedy matching over (run index, position) keys, run by run in list order.
+    """Best-match grouping over (run index, position) keys, run by run in list order.
 
-    Each unmatched item takes, from every later run, the first unmatched item with the same signature
-    and name similarity >= ``threshold``. A group that reaches ``needed`` members consumes them; a
-    smaller one releases its partners and stays as its first item alone.
+    Each unmatched item takes, from every later run, the unmatched item with the same signature whose
+    name is closest to its own, among those with name similarity >= ``threshold``: an equal normalised
+    name first, then the highest similarity, then the earliest position. Taking the first such item
+    instead would pair sibling LFs whose names are alike (``tier 1 pricing`` / ``tier 2 pricing``)
+    crosswise when a later run lists them in another order. A group that reaches ``needed`` members
+    consumes them; a smaller one releases its partners and stays as its first item alone.
     """
     groups: list[list[tuple[int, int]]] = []
     consumed: set[tuple[int, int]] = set()
@@ -55,15 +58,22 @@ def _match(
                 continue
             consumed.add(key)
             wanted = signature(run_index, item)
+            name = normalise_name(item.name)
             members = [key]
             for other_index in range(run_index + 1, len(runs)):
+                best: tuple[tuple[bool, Decimal], tuple[int, int]] | None = None
                 for other_position, other in enumerate(runs[other_index]):
                     other_key = (other_index, other_position)
-                    if other_key in consumed:
+                    if other_key in consumed or signature(other_index, other) != wanted:
                         continue
-                    if signature(other_index, other) == wanted and name_similarity(item.name, other.name) >= threshold:
-                        members.append(other_key)
-                        break
+                    similarity = name_similarity(item.name, other.name)
+                    if similarity < threshold:
+                        continue
+                    rank = (normalise_name(other.name) == name, similarity)
+                    if best is None or rank > best[0]:  # strictly better, so the earliest position wins a tie
+                        best = (rank, other_key)
+                if best is not None:
+                    members.append(best[1])
             if len(members) >= needed:
                 consumed.update(members)
                 groups.append(members)
@@ -85,7 +95,8 @@ def _unique_id(item_id: str, run_index: int, taken: set[str]) -> str:
 def majority_list(runs: list[FunctionList], reg: Registry) -> MajorityResult:
     """Items present in at least ``repeat.majority`` runs (planning-suite 6.3.4 item 2).
 
-    LFs are matched first, by primary R-id, kind and name similarity >= ``repeat.name_similarity``.
+    LFs are matched first, by primary R-id, kind and name similarity >= ``repeat.name_similarity``; each
+    item pairs with its best match in every later run (``_match``), so alike sibling names do not cross.
     LF ids are run-local, so EPs are then matched by primary R-id, subtype, name similarity and the
     sets of *matched* LFs they read and maintain. The representative of each adopted item is the
     first run's item; its LF references are rewritten through its own run's map onto the adopted

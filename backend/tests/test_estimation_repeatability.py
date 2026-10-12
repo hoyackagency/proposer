@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 
 from app.estimation.engine.repeatability import are, majority_list, single_item_threshold
-from app.estimation.engine.schemas import ElementaryProcess, FunctionList, LogicalFile
+from app.estimation.engine.schemas import ElementaryProcess, FunctionList, LogicalFile, Requirement
 from app.estimation.engine.sizing import name_similarity, sfp, validate_function_list
 from app.estimation.registry import registry
 from estimation_fixtures import QUOTE, appendix_b
@@ -190,3 +190,54 @@ def test_eps_on_an_lf_that_does_not_match_do_not_match() -> None:
     result = majority_list([fl, _rename_lf(fl, "LF-R-001-1", "accounts ledger"), fl], REG)
     assert result.minority == [(1, f"EP-R-001-{j}") for j in range(1, 5)] + [(1, "LF-R-001-1")]
     assert result.function_list == fl
+
+
+def _tier_lf(lf_id: str, name: str) -> LogicalFile:
+    return LogicalFile(lf_id=lf_id, name=name, kind="ILF", r_ids=["R-001"], quote=QUOTE, provenance="client_stated")
+
+
+def _tier_ep(ep_id: str, name: str, maintains: str) -> ElementaryProcess:
+    return ElementaryProcess(
+        ep_id=ep_id, name=name, subtype="EI", maintains=[maintains], r_ids=["R-001"], quote=QUOTE, provenance="client_stated"
+    )
+
+
+def _tier_run(first: str, second: str, tier_1_lf: str) -> FunctionList:
+    """Two sibling LFs under one R-id and kind, LF-1 named ``first`` and LF-2 ``second``; ``tier_1_lf`` holds tier 1.
+
+    EP-1 approves tier 1 pricing and maintains the tier 1 LF; EP-2 imports tier 2 pricing and maintains the other.
+    """
+    tier_2_lf = "LF-2" if tier_1_lf == "LF-1" else "LF-1"
+    return FunctionList(
+        logical_files=[_tier_lf("LF-1", first), _tier_lf("LF-2", second)],
+        elementary_processes=[
+            _tier_ep("EP-1", "approve tier 1 pricing", tier_1_lf),
+            _tier_ep("EP-2", "import tier 2 pricing", tier_2_lf),
+        ],
+    )
+
+
+TIER_REFERENCES = {"approve tier 1 pricing": ([], ["tier 1 pricing"]), "import tier 2 pricing": ([], ["tier 2 pricing"])}
+
+
+@pytest.mark.parametrize("order", ["xyy", "xyx", "xxy", "yxx"])
+def test_sibling_lfs_listed_in_another_order_pair_with_their_best_match(order: str) -> None:
+    """C10: 'tier 1 pricing' and 'tier 2 pricing' are 13/14 alike, so first-fit pairing cross-wired them."""
+    assert REG["repeat.name_similarity"] <= name_similarity("tier 1 pricing", "tier 2 pricing") < 1
+    x = _tier_run("tier 1 pricing", "tier 2 pricing", tier_1_lf="LF-1")
+    y = _tier_run("tier 2 pricing", "tier 1 pricing", tier_1_lf="LF-2")  # the same content with the LFs listed the other way round
+    runs = [{"x": x, "y": y}[run] for run in order]
+    result = majority_list(runs, REG)
+    assert result.minority == []
+    assert result.function_list == runs[0]
+    assert _references_by_name(result.function_list) == TIER_REFERENCES
+    assert validate_function_list(result.function_list, [Requirement(r_id="R-001", provenance="client_stated")], REG) == []
+
+
+def test_an_equal_normalised_name_wins_over_an_earlier_listed_near_match() -> None:
+    x = _tier_run("tier 1 pricing", "tier 2 pricing", tier_1_lf="LF-1")
+    z = _tier_run("TIER 2 PRICING", "Tier-1 Pricing", tier_1_lf="LF-2")  # equal to x's names once normalised, listed the other way round
+    result = majority_list([x, z, z], REG)
+    assert result.minority == []
+    assert result.function_list == x
+    assert _references_by_name(result.function_list) == TIER_REFERENCES
