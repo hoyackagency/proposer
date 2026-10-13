@@ -1717,6 +1717,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [planningScopeMode, setPlanningScopeMode] = useState<"ai" | "manual">("ai");
   const [planningQuote, setPlanningQuote] = useState<PlanningPricingTable | null>(null);
   const [upworkSafe, setUpworkSafe] = useState(false);
+  const [includeCharts, setIncludeCharts] = useState(true);
   const [hideScopeLimitations, setHideScopeLimitations] = useState(false);
   const [supportPercent, setSupportPercent] = useState("");
   const [paymentType, setPaymentType] = useState("");
@@ -1768,6 +1769,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setPricingMethod(proposal.data.pricing_method ?? "auto");
     setBillingRateOverride(proposal.data.billing_rate_override ? String(proposal.data.billing_rate_override) : "");
     setUpworkSafe(Boolean(proposal.data.upwork_safe));
+    setIncludeCharts(proposal.data.include_charts !== false);
     setHideScopeLimitations(Boolean(proposal.data.hide_scope_limitations));
     setSupportPercent(proposal.data.support_annual_percent == null ? "" : String(proposal.data.support_annual_percent));
     setPaymentType(proposal.data.payment_terms?.type ?? "");
@@ -1892,6 +1894,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         pricing_method: engagementKind ? "fixed_price" : pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         upwork_safe: upworkSafe,
+        include_charts: includeCharts,
         hide_scope_limitations: hideScopeLimitations,
       });
       return api.writeFromInput(proposalId, {
@@ -2033,6 +2036,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         pricing_method: pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         upwork_safe: upworkSafe,
+        include_charts: includeCharts,
         hide_scope_limitations: hideScopeLimitations,
       }),
     onSuccess: () => {
@@ -2452,6 +2456,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   pricing_method: pricingMethod,
                   billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
                   upwork_safe: upworkSafe,
+                  include_charts: includeCharts,
                   hide_scope_limitations: hideScopeLimitations,
                 })
               }
@@ -2694,6 +2699,27 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               </HStack>
               <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
                 Save Upwork Safe Setting
+              </Button>
+            </Stack>
+          </CollapsibleSection>
+          <CollapsibleSection
+            title="Charts"
+            isOpen={openGeneratorPanels.settingsCharts ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsCharts")}
+            meta={includeCharts ? "on" : "off"}
+          >
+            <Stack spacing={3}>
+              <HStack justify="space-between" align="center">
+                <Box>
+                  <Text fontWeight="600">Include charts (engine-priced proposals)</Text>
+                  <Text color="gray.600">
+                    Draws the cone, heatmap and timeline charts in exports and previews of engine-priced proposals.
+                  </Text>
+                </Box>
+                <Switch isChecked={includeCharts} onChange={(event) => setIncludeCharts(event.target.checked)} />
+              </HStack>
+              <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
+                Save Charts Setting
               </Button>
             </Stack>
           </CollapsibleSection>
