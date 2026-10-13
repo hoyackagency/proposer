@@ -128,6 +128,14 @@ def test_payment_conflict_advance_percentage_units() -> None:
     assert [f.id for f in run_checks(bad, wide).findings] == ["payment_conflict"]
 
 
+def test_gov_wide_advance_sentence_yields_one_finding() -> None:
+    from app.services.export_check.checks import check_payment_conflict
+    terms = PaymentTerms(type="net", advance_percent=20, net_days=30)
+    wide = ExportFacts(format="md", payment_terms=terms, advance_wording_wide=True)
+    text = ExportText(sections=[Section(heading="Pricing", top="Pricing", text="Hoyack invoices 50% of the fixed price as an advance at the start.")])
+    assert len(check_payment_conflict(text, wide)) == 1
+
+
 def test_later_tranches_are_not_read_as_the_advance_on_standard_proposals() -> None:
     facts = ExportFacts(format="md", payment_terms=PaymentTerms(type="net", advance_percent=20, net_days=30))
     for sentence in ("Payment: 20% at signing, 40% at the start of phase two, 40% at acceptance.",

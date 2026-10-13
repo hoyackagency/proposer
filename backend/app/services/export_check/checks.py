@@ -161,10 +161,14 @@ def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
             match = ESCROW_RE.search(section.text)
             add(section, match, "Escrow language contradicts the structured payment terms")
         if terms is not None:
-            patterns = (ADVANCE_RE, ADVANCE_WIDE_RE) if facts.advance_wording_wide else (ADVANCE_RE,)
-            for match in (m for pattern in patterns for m in pattern.finditer(section.text)):
-                if about_payment(match) and float(match.group(1)) != float(terms.advance_percent):
-                    add(section, match, f"{match.group(1)}% advance contradicts the structured {terms.advance_percent:g}%")
+            handled = []
+            for pattern in (ADVANCE_RE, ADVANCE_WIDE_RE) if facts.advance_wording_wide else (ADVANCE_RE,):
+                for match in pattern.finditer(section.text):
+                    if pattern is ADVANCE_WIDE_RE and any(match.start() < end and start < match.end() for start, end in handled):
+                        continue  # the standard pattern already covered this sentence
+                    handled.append(match.span())
+                    if about_payment(match) and float(match.group(1)) != float(terms.advance_percent):
+                        add(section, match, f"{match.group(1)}% advance contradicts the structured {terms.advance_percent:g}%")
     return hits
 
 

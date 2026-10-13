@@ -47,7 +47,7 @@ export function GovSettings({ proposal, savedTemplate }: { proposal: Proposal; s
   const toast = useToast();
   useEffect(() => { setTemplate(proposal.proposal_template); setContext(proposal.bid_context ?? {}); setAttach(proposal.gov_attach_msa); }, [proposal]);
   const save = useMutation({ mutationFn: () => api.updateProposal(proposal.id, { proposal_template: template, bid_context: context, gov_attach_msa: attach }),
-    onSuccess: () => { query.invalidateQueries({ queryKey: ["proposal", proposal.id] }); toast({ status: "success", title: "Proposal template saved" }); },
+    onSuccess: () => { query.invalidateQueries({ queryKey: ["proposal", proposal.id] }); query.invalidateQueries({ queryKey: ["engine-offer", proposal.id] }); toast({ status: "success", title: "Proposal template saved" }); },
     onError: e => toast({ status: "error", title: "Could not save template", description: String(e) }) });
   return <Stack spacing={3} borderWidth="1px" borderRadius="md" p={4}>
     <FormControl id="proposal-template"><FormLabel>Proposal template</FormLabel><select id="proposal-template" className="select" value={template} onChange={e => setTemplate(e.target.value as "default" | "gov")}><option value="default">Default</option><option value="gov">Gov</option></select></FormControl>

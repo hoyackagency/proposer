@@ -200,6 +200,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         no |, < or > and no line breaks (intro included); 2-8 columns, at most 60 rows and 8 exhibits. An invalid list is rejected with 422 and nothing is
         saved. Send [] to remove all exhibits.
         milestone_scope: {milestone id: one or two sentences} for engine-priced proposals; amounts are never editable
+        On engine-priced proposals a changed `pricing` returns 409 (pricing comes from the engine offer) and rejects the
+        whole call, so leave pricing out when editing narrative.
         """
         body = compact(
             overview_objectives=overview_objectives,
@@ -234,6 +236,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         (e.g. technical_approach or price_cost). instruction optionally guides it.
         Like update_draft, wait until get_review_status is terminal; later regenerations do not trigger
         another review.
+        On engine-priced proposals regenerating pricing returns 409 (pricing comes from the engine offer) and rejects the
+        whole call, so leave pricing out when editing narrative.
         """
         body = compact(section_key=section_key, instruction=instruction)
         return client.post(f"/proposals/{proposal_id}/agents/draft/regenerate-section", json=body)
