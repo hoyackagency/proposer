@@ -23,6 +23,7 @@ from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
 from app.services import exhibits as exhibits_service
+from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from app.services.proposal_writer_service import latest_proposal_draft
@@ -1295,7 +1296,6 @@ def _escape_msa_value(value: str | None) -> str:
     return re.sub(r"\s+", " ", value.replace("\\", "").strip())
 
 
-UPWORK_PLACEHOLDER = "##########"
 
 
 def _cover_url_line(proposal: Proposal) -> str:
@@ -1312,38 +1312,13 @@ def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | No
     if not proposal or not proposal.upwork_safe:
         return value
     sanitized = value
-    address_values = [
-        "118 Broadway, \\#221, San Antonio, TX 78205",
-        "118 Broadway, #221, San Antonio, TX 78205",
-        "118 Broadway, #221, San Antonio TX 78205",
-        "118 Broadway, Suite 221, San Antonio, Texas 78205",
-        "118 Broadway, Suite 221 San Antonio, Texas 78205",
-        "118 Broadway",
-        "Suite 221",
-        "San Antonio, Texas 78205",
-        "San Antonio TX 78205",
-        "San Antonio, TX 78205",
-        client.address if client else None,
-    ]
-    for address in address_values:
+    for address in (*HOYACK_ADDRESSES, client.address if client else None):
         if address:
             sanitized = sanitized.replace(address, UPWORK_PLACEHOLDER)
             sanitized = sanitized.replace(_escape_msa_value(address), UPWORK_PLACEHOLDER)
-    sanitized = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", UPWORK_PLACEHOLDER, sanitized)
-    sanitized = re.sub(r"(?i)https?://calendly\.com/[^\s)<>]+", UPWORK_PLACEHOLDER, sanitized)
-    sanitized = re.sub(r"(?i)\b(?:https?://|www\.)[^\s)<>]+", UPWORK_PLACEHOLDER, sanitized)
-    sanitized = re.sub(
-        r"(?x)(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}(?:\s*-\s*(?:Cell|Office|Mobile|Phone))?",
-        UPWORK_PLACEHOLDER,
-        sanitized,
-    )
-    sanitized = re.sub(
-        r"with offices located at\s+[^()|\n]+",
-        f"with offices located at {UPWORK_PLACEHOLDER} ",
-        sanitized,
-        flags=re.IGNORECASE,
-    )
-    return sanitized
+    for pattern in (EMAIL_RE, CALENDLY_RE, URL_RE, PHONE_RE):
+        sanitized = pattern.sub(UPWORK_PLACEHOLDER, sanitized)
+    return OFFICES_RE.sub(f"with offices located at {UPWORK_PLACEHOLDER} ", sanitized)
 
 
 def _slug(value: str) -> str:
