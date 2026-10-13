@@ -1707,7 +1707,13 @@ def _escrow_payment_terms(constraints: str) -> str:
         advance = 0
     advance = max(0, min(advance, 100))
     holder = "Upwork escrow" if "upwork" in constraints else "escrow"
-    if advance:
+    if advance and holder == "Upwork escrow":
+        text = (
+            f"Payment terms: For each milestone, {advance}% of the milestone price is paid through Upwork as an advance, "
+            "released and cleared before substantive work on that milestone begins. The remaining "
+            f"{100 - advance}% is funded in Upwork escrow before the milestone starts and released on acceptance."
+        )
+    elif advance:
         text = (
             f"Payment terms: Hoyack will invoice {advance}% of each milestone price as an advance, payable and cleared "
             f"before substantive work on that milestone begins. The remaining {100 - advance}% is funded in {holder} "

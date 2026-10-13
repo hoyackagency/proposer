@@ -44,7 +44,9 @@ def preview_template(filename: str, session: SessionDep, client_id: UUID | None 
     client = session.get(Client, client_id) if client_id else _SAMPLE_CLIENT
     if client_id and client is None:
         raise HTTPException(status_code=404, detail="Client not found")
-    populated = _populate_msa_customer_fields(raw, client)
+    from app.services.document_service import _fill_msa_template
+
+    populated = _populate_msa_customer_fields(_fill_msa_template(raw, None, client, None), client)
     return {
         "filename": filename,
         "client": client.company_name if client else None,

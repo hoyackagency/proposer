@@ -135,11 +135,13 @@ def test_bound_markdown_puts_schedules_in_the_sow_and_no_body_section(bound) -> 
     text = docs_module._render_markdown(proposal, client, [], None, draft, tmp_path)
     assert "# Appendices" not in text and "[Appendices]" not in text and "{{" not in text
     schedule_part = text.split("## **Schedule and Responsibilities**")[1].split("## **Fees and Payment**")[0]
-    assert "### Schedule A-1 — Milestone task breakdown" in schedule_part and "| M1 | Plan | 10 |" in schedule_part
+    assert "### Schedule A-1 — Milestone task breakdown" in schedule_part and "Fees and Payment below" in schedule_part
     fees_part = text.split("## **Fees and Payment**")[1].split("## **Support and Maintenance**")[0]
     assert "| M1 | 10 | $1,600 |" in fees_part
     assert "### Schedule A-2 — Delivery range" in text.split("## **Additional Project Details**")[1]
-    assert "This Agreement is between Hoyack LLC and Lighting Maintenance Inc., a " + docs_module.UPWORK_PLACEHOLDER not in text
+    from app.services.msa_fields import BLANK
+
+    assert "This Agreement is between Hoyack LLC and Lighting Maintenance Inc., a " + BLANK in text
     assert "30-day warranty from its acceptance" in text
 
 
@@ -148,9 +150,6 @@ def test_bound_docx_renders_the_schedules_inside_the_msa(bound) -> None:
     import app.services.document_service as docs_module
 
     http, s, proposal, draft, tmp_path = bound
-    monkeypatch_dir = tmp_path / "out"
-    monkeypatch_dir.mkdir()
-    docs_module.get_settings().generated_documents_dir  # settings object exists
     record = docs_module.generate_docx(s, proposal.id)
     paragraphs = [p.text for p in DocxDocument(record.storage_key).paragraphs]
     assert "Schedule A-1 — Milestone task breakdown" in paragraphs and "Appendices" not in paragraphs
@@ -173,3 +172,37 @@ def test_msa_fields_route_reports_values_and_missing(bound) -> None:
     assert body["template"] == "MSA-2026.md" and body["binds_schedules"] is True
     assert body["values"]["client_legal_name"] == "Lighting Maintenance Inc."
     assert body["missing"] == ["client_entity_type"]
+
+
+@pytest.mark.parametrize("fields", [{"commitment_package": "false"}, {"sow_warranty_days": "thirty"}, {"sow_warranty_days": 0}, {"effective_date": {"a": 1}}, {"x": [1]}])
+def test_invalid_msa_fields_are_rejected(api, fields) -> None:
+    http, s, proposal = api
+    assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"msa_fields": fields}).status_code == 422
+
+
+def test_print_html_keeps_hard_line_breaks() -> None:
+    import app.services.document_service as docs_module
+
+    html_text = docs_module._parse_markdown("# Title\n\nClient: LMI  \nProject: X\n", Path("/tmp"))
+    assert "Client: LMI<br>" in html_text.replace("<br> ", "<br>") and "Project: X" in html_text
+
+
+def test_gov_and_preview_fill_placeholders(tmp_path, monkeypatch) -> None:
+    import app.services.document_service as docs_module
+
+    filled = docs_module._fill_msa_template("Between Hoyack and {{client_legal_name}} under {{governing_law_state}} law.", None, Client(company_name="LMI"), None)
+    assert filled == "Between Hoyack and LMI under Texas law."
+
+
+def test_missing_template_does_not_hide_appendices(api) -> None:
+    import app.services.document_service as docs_module
+
+    http, s, proposal = api
+    proposal.msa_template = "Does-Not-Exist.md"
+    assert docs_module._schedules_bound(proposal) is False
+
+
+def test_paragraph_ending_in_double_space_has_no_trailing_break() -> None:
+    import app.services.document_service as docs_module
+
+    assert "<p>Proposal For:</p>" in docs_module._parse_markdown("# Title\n\nProposal For:  \n\nNext\n", Path("/tmp"))

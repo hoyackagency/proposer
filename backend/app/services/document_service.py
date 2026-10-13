@@ -867,7 +867,7 @@ def _parse_markdown(
     def flush_paragraph() -> None:
         nonlocal paragraph
         if paragraph:
-            output.append(f"<p>{_inline_markdown(' '.join(paragraph), base_dir)}</p>")
+            output.append(f"<p>{_inline_markdown(' '.join(paragraph).rstrip(), base_dir)}</p>")
             paragraph = []
 
     def flush_list() -> None:
@@ -1020,7 +1020,8 @@ def _parse_markdown(
             signature_open = True
             continue
 
-        paragraph.append(line.strip())
+        # A trailing double space is a markdown hard line break; keep it so _inline_markdown emits <br>.
+        paragraph.append(line.strip() + ("  " if raw_line.endswith("  ") else ""))
 
     flush_all()
     if in_toc:
@@ -1218,6 +1219,8 @@ def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | No
 def _schedules_bound(proposal: Proposal | None) -> bool:
     """True when the attached MSA has a Statement of Work that takes the exhibit tables as schedules."""
     if proposal is None or _msa_hidden(proposal):
+        return False
+    if not resolve_msa_path(proposal.msa_template).exists():
         return False
     from app.services.msa_fields import binds_schedules
 

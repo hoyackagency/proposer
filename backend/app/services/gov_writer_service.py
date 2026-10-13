@@ -353,7 +353,9 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
             from app.services.msa_template_service import resolve_msa_path
             if proposal.msa_template.lower() in {"none", ""}:
                 raise ValueError("Select an MSA before enabling its attachment")
-            msa_text = resolve_msa_path(proposal.msa_template).read_text(encoding="utf-8")
+            from app.services.document_service import _fill_msa_template
+
+            msa_text = _fill_msa_template(resolve_msa_path(proposal.msa_template).read_text(encoding="utf-8"), proposal, client, None)
         draft = GovProposalDraft(
             sections=sections, assumptions=narrative.assumptions, review_items=narrative.review_items,
             bid_context=context, pricing_snapshot={**snapshot, "section": price.model_dump()}, pricing_source=source,

@@ -11,7 +11,8 @@ UPWORK_PAYMENT_CLAUSE = (
     "Because this engagement is contracted through Upwork, all fees under this Agreement and every Statement of Work, "
     "including milestone payments, are funded and paid through Upwork in accordance with the Upwork Terms of Service. "
     "Upwork's payment, escrow and dispute terms control over any conflicting invoicing, interest, collection or payment "
-    "provision of this Agreement."
+    "provision of this Agreement. Notices under Section 14 may also be given through Upwork messages, and each Party's "
+    "address for notice is the address it has on file with Upwork."
 )
 COMMITMENT_OFF_CLAUSE = (
     "Sections 2.8(b), 3.2.1 and 3.6 (the commitment provisions) apply only when a Statement of Work states a Minimum "
@@ -117,15 +118,6 @@ def _with_schedules(text: str, schedules: list[tuple[str, Exhibit]]) -> str:
     return "\n\n".join([text, *(_schedule_markdown(label, item) for label, item in schedules)]).strip()
 
 
-def _milestone_table(draft: ProposalDraft) -> str:
-    model = draft.pricing_model
-    if not model or not model.milestones:
-        return ""
-    clean = lambda value: _scalar(value).replace("|", "/")
-    rows = [f"| {clean(m.milestone)} | {clean(m.scope)} | {m.hours:g} |" for m in model.milestones]
-    return "\n".join(["| Milestone | Scope | Hours |", "| --- | --- | ---: |", *rows])
-
-
 def _support_text(draft: ProposalDraft, overrides: dict) -> str:
     days = overrides.get("sow_warranty_days")
     if days in (None, ""):
@@ -136,8 +128,8 @@ def _support_text(draft: ProposalDraft, overrides: dict) -> str:
         return f"Warranty: as stated in Section 6.1. {tail}"
     return (
         f"Warranty: each production release carries a {_scalar(days)}-day warranty from its acceptance. For this Statement "
-        "of Work, this period replaces the ninety (90) day period in Section 6.1; the remedies in Section 6.1 otherwise "
-        f"apply. {tail}"
+        "of Work, this warranty replaces the ninety (90) day period from launch in Section 6.1, including when it starts; "
+        f"the remedies in Section 6.1 otherwise apply. {tail}"
     )
 
 
@@ -147,15 +139,9 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         f'The Product and Services are described in Hoyack\'s proposal "{_scalar(proposal.title)}" (sections Overview & '
         "Objectives and Solutions That Define Success), which is incorporated into this Statement of Work."
     )
-    milestones = _milestone_table(draft)
-    schedule = "\n\n".join(
-        part
-        for part in (
-            "Milestones (prices and payment terms are in Fees and Payment below):" if milestones else "",
-            milestones,
-            "Client responsibilities are set out in Section 2.4 and in the incorporated proposal.",
-        )
-        if part
+    schedule = (
+        "Milestones, their scope and their prices are set out in Fees and Payment below. Client responsibilities are set "
+        "out in Section 2.4 and in the incorporated proposal."
     )
     fees = draft.pricing.strip()
     if proposal.upwork_safe:
@@ -183,7 +169,7 @@ def msa_field_values(proposal: Proposal | None, client: Client | None, draft: Pr
                 values[key] = _scalar(value)
     if proposal:
         values["project_name"] = _scalar(proposal.project_name or proposal.title)
-    if overrides.get("commitment_package"):
+    if overrides.get("commitment_package") is True:
         clause = COMMITMENT_ON_CLAUSE
     else:
         clause = COMMITMENT_OFF_CLAUSE

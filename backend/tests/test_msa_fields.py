@@ -70,10 +70,10 @@ def test_sow_sections_from_the_draft() -> None:
     values = mf.msa_field_values(proposal(), client(), draft())
     assert '"LMI Connected Operations"' in values["sow_scope_product_and_specifications"]
     schedule = values["sow_schedule_milestones_and_responsibilities"]
-    assert "| M1 — Planning | Plan / specify | 1485.9 |" in schedule and "$" not in schedule
+    assert "Fees and Payment" in schedule and "$" not in schedule
     assert values["sow_fees_rates_and_payment_terms"].startswith(PRICING)
     support = values["sow_support_and_maintenance"]
-    assert "30-day warranty" in support and "replaces the ninety (90) day period in Section 6.1" in support
+    assert "30-day warranty" in support and "replaces the ninety (90) day period from launch in Section 6.1" in support
     assert "- Hosting is excluded." in values["sow_additional_project_details"]
 
 
@@ -106,3 +106,22 @@ def test_binds_schedules_detects_the_sow_placeholder() -> None:
     assert mf.binds_schedules("x {{sow_schedule_milestones_and_responsibilities}} y")
     assert mf.binds_schedules("x {{sow\\_schedule\\_milestones\\_and\\_responsibilities}} y")
     assert not mf.binds_schedules("# Master Services Agreement\n\nno placeholders")
+
+
+def test_warranty_replaces_period_and_start_of_section_6_1() -> None:
+    support = mf.msa_field_values(proposal(), client(), draft())["sow_support_and_maintenance"]
+    assert "replaces the ninety (90) day period from launch in Section 6.1, including when it starts" in support
+
+
+def test_schedule_section_refers_to_fees_instead_of_duplicating_the_table() -> None:
+    schedule = mf.msa_field_values(proposal(), client(), draft())["sow_schedule_milestones_and_responsibilities"]
+    assert "| Milestone |" not in schedule and "Fees and Payment" in schedule
+
+
+def test_commitment_package_is_strictly_boolean() -> None:
+    values = mf.msa_field_values(proposal(msa_fields_json='{"commitment_package": "false"}'), client(), None)
+    assert values["commitment_package_applicability_clause"] == mf.COMMITMENT_OFF_CLAUSE
+
+
+def test_upwork_clause_covers_notices() -> None:
+    assert "Section 14" in mf.UPWORK_PAYMENT_CLAUSE and "Upwork" in mf.UPWORK_PAYMENT_CLAUSE

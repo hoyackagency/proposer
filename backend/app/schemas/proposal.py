@@ -44,6 +44,23 @@ class ProposalUpdate(BaseModel):
     hide_scope_limitations: bool | None = None
     msa_fields: dict[str, Any] | None = None
 
+    @field_validator("msa_fields")
+    @classmethod
+    def validate_msa_fields(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        # Placeholder overrides are plain text or numbers; the two control keys are typed strictly.
+        if value is None:
+            return None
+        for key, item in value.items():
+            if key == "commitment_package":
+                if not isinstance(item, bool):
+                    raise ValueError("msa_fields.commitment_package must be true or false")
+            elif key == "sow_warranty_days":
+                if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 365:
+                    raise ValueError("msa_fields.sow_warranty_days must be a whole number of days from 1 to 365")
+            elif item is not None and (isinstance(item, bool) or not isinstance(item, (str, int, float))):
+                raise ValueError(f"msa_fields.{key} must be text or a number")
+        return value
+
     @field_validator("status")
     @classmethod
     def validate_status(cls, value: str | None) -> str | None:
