@@ -1,4 +1,5 @@
 import { AdversarialReview } from "./AdversarialReview";
+import { EngineRuns } from "./EngineRuns";
 import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import {
@@ -2461,6 +2462,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         </Stack>
       </Panel>
       <AdversarialReview proposalId={proposalId} currentRunId={visibleRun?.id} onSelected={run => { setLatestRun(run); setLatestDocument(null); refresh(); }} />
+      <EngineRuns proposalId={proposalId} offer={proposal.data?.engine_offer ?? null} />
       <DraftHistory proposalId={proposalId} currentRunId={visibleRun?.id} />
       <Panel title="MVP Actions">
         <HStack flexWrap="wrap">
