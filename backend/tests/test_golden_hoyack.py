@@ -65,6 +65,10 @@ def build_fixture_prompt() -> str:
 
 def test_hoyack_prompt_unchanged(monkeypatch) -> None:
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_AGENT_SETTINGS)
+    # The company profile is stored data; pin the seeded default so the snapshot is deterministic.
+    from app.services import company_profile
+
+    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
     expected = (GOLDEN / "hoyack_prompt.txt").read_text()
     assert build_fixture_prompt() == expected
 

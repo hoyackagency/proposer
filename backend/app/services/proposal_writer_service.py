@@ -66,6 +66,12 @@ EXHIBITS_WRITER_RULE = (
 )
 
 
+def _apply_experience(draft: ProposalDraft, proposal: Proposal) -> ProposalDraft:
+    from app.services import company_profile, experience as experience_service
+
+    return experience_service.apply_experience(draft, company_profile.load(), proposal.experience)
+
+
 def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
     return EXHIBITS_WRITER_RULE if request is not None and request.include_exhibits else ""
 DEFAULT_WEEKLY_HOURS = 15
@@ -299,6 +305,7 @@ def run_proposal_writer(
             request,
         )
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
+        draft = _apply_experience(draft, proposal)
         _log_generation_event(
             "proposal_writer.draft_finalized",
             run=run,
@@ -334,6 +341,7 @@ def run_proposal_writer(
         stage_started = time.perf_counter()
         draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request)
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
+        draft = _apply_experience(draft, proposal)
         _log_generation_event(
             "proposal_writer.fallback_completed",
             run=run,
@@ -1233,10 +1241,10 @@ def _run_crewai_writer(
             "Using the adversarial memo and proposal context, write the proposal as JSON only. "
             "No markdown fences. The JSON must have exactly these keys: "
             "overview_objectives, issues_you_face, solutions_that_define_success, scope_limitations, pricing, "
-            "executive_summary, adversarial_estimate_notes, research_plan, pricing_model"
+            "executive_summary, adversarial_estimate_notes, research_plan, pricing_model, relevant_experience_ids"
             + (", exhibits" if request.include_exhibits else "")
             + ". "
-            "scope_limitations, adversarial_estimate_notes, and research_plan must be arrays of strings. "
+            "scope_limitations, adversarial_estimate_notes, research_plan and relevant_experience_ids must be arrays of strings. "
             + _writer_exhibits_instruction(request)
             + "overview_objectives, issues_you_face, solutions_that_define_success, pricing, and executive_summary must be polished client-facing prose strings. "
             "pricing_model must be the exact structured JSON object produced by the Pricing Model Expert. "
@@ -1403,7 +1411,7 @@ def _proposal_context(
         f"- {record.question}: {context_excerpt(record.answer, excerpt_chars)}"
         for record in qa_records
     )
-    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "msa_fields_json", "support_annual_percent", "payment_terms_json"}
+    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json"}
     if excerpt_chars is None:
         client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction"}) if client else "{}"
         proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
@@ -1426,6 +1434,9 @@ def _proposal_context(
         EXECUTIVE_SIGNATURE_BLOCK,
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
+    from app.services import company_profile, experience as experience_service
+
+    experience_block = "\n\n" + experience_service.prompt_block(company_profile.load(), proposal.experience)
     planning_suffix = ""
     planning_rules = ""
     if _is_planning_request(request):
@@ -1455,7 +1466,7 @@ Adversarial constraints:
 Discovery record:
 {qa}
 
-{writing_rules}{planning_rules}
+{writing_rules}{planning_rules}{experience_block}
 """
 
 

@@ -145,6 +145,14 @@ class Exhibit(BaseModel):
         return value if value in ("computed", "writer") else "writer"
 
 
+class RelevantExperience(BaseModel):
+    """A past performance entry as rendered in this proposal (snapshot of the company library)."""
+
+    id: str
+    title: str
+    text: str
+
+
 class ProposalDraftUpdate(BaseModel):
     overview_objectives: str | None = None
     issues_you_face: str | None = None
@@ -153,6 +161,7 @@ class ProposalDraftUpdate(BaseModel):
     pricing: str | None = None
     executive_summary: str | None = None
     exhibits: list[Exhibit] | None = None
+    relevant_experience: list[RelevantExperience] | None = None
 
 
 class ProposalSectionRegenerateRequest(BaseModel):
@@ -171,6 +180,14 @@ class ProposalDraft(BaseModel):
     research_plan: list[str] = []
     pricing_model: PricingCostModel | None = None
     exhibits: list[Exhibit] = []
+    # Writer output: library ids it chose; finalize turns them into relevant_experience and clears them.
+    relevant_experience_ids: list[str] = []
+    relevant_experience: list[RelevantExperience] = []
+
+    @field_validator("relevant_experience_ids", mode="before")
+    @classmethod
+    def string_ids(cls, value: object) -> list[str]:
+        return [str(item) for item in value if isinstance(item, (str, int))] if isinstance(value, list) else []
 
     @field_validator("exhibits", mode="before")
     @classmethod
@@ -184,8 +201,10 @@ class ProposalDraft(BaseModel):
     def _omit_empty_exhibits(self, handler):
         # Drafts without exhibits serialize exactly as before the Exhibits section existed.
         data = handler(self)
-        if isinstance(data, dict) and not data.get("exhibits"):
-            data.pop("exhibits", None)
+        if isinstance(data, dict):
+            for key in ("exhibits", "relevant_experience_ids", "relevant_experience"):
+                if not data.get(key):
+                    data.pop(key, None)
         return data
 
     @field_validator("pricing", mode="before")

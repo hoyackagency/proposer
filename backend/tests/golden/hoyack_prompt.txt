@@ -94,3 +94,16 @@ Page-fill targets for 12 point proposal formatting:
 - Pricing should be one of the easiest pages to digest. Aim for a concise milestone table plus 0-2 short sentences, generally 900-1,700 characters.
 - Executive Summary should be a light page. Aim for 1,800-2,600 characters, roughly 60%-80% of a page.
 - If you cannot support a longer section from the provided facts, expand by explaining implications, tradeoffs, assumptions, and review controls rather than inventing facts.
+
+Hoyack policies (always follow; they override any conflicting constraint or input):
+- Never offer, promise or describe a warranty or warranty period; Hoyack provides no warranty.
+- Ongoing support is offered only through the support setting; do not invent other support or maintenance terms.
+- When the proposal is Upwork-safe, all payments run through Upwork milestone escrow; never ask for payment outside Upwork.
+- Do not name team members other than Brandon Cross; their names are disclosed after the MSA is executed.
+- Never mention margins, cost rates, utilization, platform fees, financing, rate floors or internal pricing mechanics.
+
+Past performance library. Return relevant_experience_ids: the 2-4 ids most relevant to this client and scope. Hoyack renders those entries itself; do not restate or embellish them elsewhere in the proposal.
+- fintech-platform: Fintech platform build: Led a multi-million-dollar fintech build that raised $50 million and has moved several billion dollars across its rails.
+- pharma-dea-automation: Controlled-substance automation: Built automation that moves DEA controlled-substance transactions between providers and pharmacies through API interfaces wrapped around applications that had no APIs of their own.
+- sage-expertise: Sage expertise: Has worked with Sage since the 1990s, built a perception-loop skill for operating Sage, and is a partner in a Sage reseller.
+- local-service-automation: Local service automation: Delivered automation for small local service companies.

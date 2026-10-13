@@ -198,6 +198,30 @@
       ],
       "title": "PricingTaskEstimate",
       "type": "object"
+    },
+    "RelevantExperience": {
+      "description": "A past performance entry as rendered in this proposal (snapshot of the company library).",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "text"
+      ],
+      "title": "RelevantExperience",
+      "type": "object"
     }
   },
   "properties": {
@@ -260,6 +284,22 @@
         "$ref": "#/$defs/Exhibit"
       },
       "title": "Exhibits",
+      "type": "array"
+    },
+    "relevant_experience_ids": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Relevant Experience Ids",
+      "type": "array"
+    },
+    "relevant_experience": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/RelevantExperience"
+      },
+      "title": "Relevant Experience",
       "type": "array"
     }
   },

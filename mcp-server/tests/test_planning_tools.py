@@ -102,3 +102,10 @@ def test_update_proposal_passes_payment_terms() -> None:
     mcp = build_server(fake)
     call(mcp, "update_proposal", {"proposal_id": "p1", "payment_terms": {"type": "upwork_escrow", "review_days": 5}})
     assert fake.calls[0][3]["payment_terms"] == {"type": "upwork_escrow", "review_days": 5}
+
+
+def test_update_proposal_passes_experience_selection() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "update_proposal", {"proposal_id": "p1", "experience": {"pinned": ["sage-expertise"]}})
+    assert fake.calls[0][3]["experience"] == {"pinned": ["sage-expertise"]}

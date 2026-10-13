@@ -4,7 +4,13 @@ from typing import Any, Literal
 from app.schemas.gov import BidContext
 from app.schemas.payment_terms import PaymentTerms
 
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class ExperienceSelection(BaseModel):
+    pinned: list[str] = []
+    excluded: list[str] = []
 
 
 PROPOSAL_STATUSES = {"draft", "sent", "pending", "accepted", "declined"}
@@ -47,6 +53,7 @@ class ProposalUpdate(BaseModel):
     msa_fields: dict[str, Any] | None = None
     support_annual_percent: float | None = Field(default=None, ge=0, le=100)
     payment_terms: PaymentTerms | None = None
+    experience: ExperienceSelection | None = None
 
     @field_validator("msa_fields")
     @classmethod
@@ -97,6 +104,7 @@ class ProposalRead(BaseModel):
     msa_fields: dict[str, Any] = Field(default_factory=dict)
     support_annual_percent: float | None = None
     payment_terms: PaymentTerms | None = None
+    experience: ExperienceSelection = Field(default_factory=lambda: ExperienceSelection())
     created_at: datetime
     updated_at: datetime
 

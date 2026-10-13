@@ -87,6 +87,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         msa_fields: dict | None = None,
         support_annual_percent: float | None = None,
         payment_terms: dict | None = None,
+        experience: dict | None = None,
     ) -> dict:
         """Update a proposal. Only provided fields change.
 
@@ -102,6 +103,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         payment_terms: structured terms {type: upwork_escrow|deposit_monthly|substantial_completion|net,
         advance_percent (default 20), review_days, net_days}; when set the writer uses them instead of parsing
         the constraint text.
+        experience: {pinned: [ids], excluded: [ids]} for the past performance library (get_company_profile);
+        pinned entries always appear in Relevant Experience, excluded never do, the writer picks the rest.
         """
         body = compact(
             title=title,
@@ -120,6 +123,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             msa_fields=msa_fields,
             support_annual_percent=support_annual_percent,
             payment_terms=payment_terms,
+            experience=experience,
         )
         return client.patch(f"/proposals/{proposal_id}", json=body)
 
