@@ -1,0 +1,55 @@
+# backend/app/services/export_check/facts.py
+"""Structured truth an export is checked against."""
+
+from app.schemas.company_profile import CompanyProfile
+from app.schemas.payment_terms import PaymentTerms
+from app.schemas.proposal_writer import ProposalDraft
+from app.services.export_check.model import ExportFacts
+
+
+def resolve_terms(proposal, profile: CompanyProfile) -> PaymentTerms | None:
+    """Proposal terms, then the company default; Upwork-safe always means Upwork escrow (as the writer resolves them)."""
+    terms = PaymentTerms.model_validate(proposal.payment_terms) if proposal.payment_terms else profile.default_payment_terms
+    if terms is not None and proposal.upwork_safe and terms.type != "upwork_escrow":
+        terms = terms.model_copy(update={"type": "upwork_escrow"})
+    return terms
+
+
+def pricing_total(pricing, draft) -> float | None:
+    model = getattr(draft, "pricing_model", None)
+    if model is not None:
+        if model.total_budget > 0:
+            return float(model.total_budget)
+        total = sum(milestone.estimate for milestone in model.milestones)
+        return float(total) if total > 0 else None
+    if draft is None and pricing is not None and pricing.total_project_budget > 0:
+        return float(pricing.total_project_budget)
+    return None
+
+
+def _msa_missing(proposal, client, draft) -> list[str]:
+    from app.services.document_service import _msa_hidden
+    from app.services.msa_fields import fill_msa, msa_field_values
+    from app.services.msa_template_service import read_msa_template, resolve_msa_path
+
+    if _msa_hidden(proposal) or not resolve_msa_path(proposal.msa_template).exists():
+        return []
+    template = read_msa_template(proposal.msa_template)
+    if "{{" not in template:
+        return []
+    return fill_msa(template, msa_field_values(proposal, client, draft if isinstance(draft, ProposalDraft) else None))[1]
+
+
+def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile) -> ExportFacts:
+    return ExportFacts(
+        format=fmt,
+        upwork_safe=bool(proposal.upwork_safe),
+        pricing_total=pricing_total(pricing, draft),
+        payment_terms=resolve_terms(proposal, profile),
+        msa_missing=_msa_missing(proposal, client, draft),
+        client_address=client.address if client else None,
+    )
+
+
+def gov_facts(proposal, client, fmt: str) -> ExportFacts:
+    return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True, client_address=client.address if client else None)
