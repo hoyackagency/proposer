@@ -404,6 +404,9 @@ def update_gov_draft(session, proposal_id, latest, update):
         price = next(s for s in sections if s.id == "price_cost")
         current_price = next(s for s in draft.sections if s.id == "price_cost")
         if price != current_price:
+            from app.services.engine_pricing import refuse_pricing_edit
+
+            refuse_pricing_edit(session, session.get(Proposal, proposal_id), draft)
             raise ValueError("Pricing is computed; regenerate the price section to change it")
         draft.sections = sections
     if update.milestone_scope is not None:

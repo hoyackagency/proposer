@@ -42,6 +42,18 @@ def _proposal(session: Session, proposal_id: UUID) -> Proposal:
     return proposal
 
 
+REVIEW_RUNNING = "an automatic review is in progress; wait until it finishes before changing the engine offer"
+
+
+def _require_review_settled(session: Session, proposal_id: UUID) -> None:
+    """Changing the offer mid-review would abort the master revision (the packet hashes the bound pricing)."""
+    from app.services.adversarial.dispatch import automatic_result
+    from app.services.engine_pricing import ConflictError
+
+    if not automatic_result(session, proposal_id)["terminal"]:
+        raise ConflictError(REVIEW_RUNNING)
+
+
 def get_run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
     run = session.get(EngineRun, run_id)
     if run is None or run.proposal_id != proposal_id:
@@ -83,6 +95,7 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
 
 def adopt(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
     proposal = _proposal(session, proposal_id)
+    _require_review_settled(session, proposal_id)
     run = get_run(session, proposal_id, run_id)
     if run.status != "complete":
         raise ValueError(f"only a complete run can be adopted; this run is {run.status}")
@@ -102,6 +115,7 @@ def adopt(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
 
 def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) -> dict:
     proposal = _proposal(session, proposal_id)
+    _require_review_settled(session, proposal_id)
     run = get_run(session, proposal_id, run_id)
     if not run.adopted:
         raise ValueError("the offer must come from the adopted run")
@@ -117,6 +131,7 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) ->
 
 def clear_offer(session: Session, proposal_id: UUID) -> dict:
     proposal = _proposal(session, proposal_id)
+    _require_review_settled(session, proposal_id)
     proposal.engine_offer_json = None
     session.add(proposal)
     session.commit()

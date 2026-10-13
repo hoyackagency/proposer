@@ -25,6 +25,19 @@ class OfferView(BaseModel):
     milestone_dates: list[dict] = []
 
 
+class ConflictError(ValueError):
+    """A request the current state refuses (HTTP 409 at the routes)."""
+
+
+PRICING_FROM_OFFER = "pricing comes from the engine offer; change the offer instead"
+
+
+def refuse_pricing_edit(session, proposal, draft) -> None:
+    """Pricing edits cannot take effect on an engine-priced draft: the offer renders the price (WS3c follow-up)."""
+    if proposal is not None and offer_applies(session, proposal, draft) and engine_offer_view(session, proposal) is not None:
+        raise ConflictError(PRICING_FROM_OFFER)
+
+
 def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
     """(view, None) for a usable offer; (None, reason) for a stale one; (None, None) when there is no offer."""
     offer = proposal.engine_offer
