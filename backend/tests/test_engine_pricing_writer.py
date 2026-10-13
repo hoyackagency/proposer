@@ -41,3 +41,51 @@ def test_milestone_scope_is_stored_but_not_in_the_writer_schema() -> None:
     assert ProposalDraft.model_validate_json(draft.model_dump_json()).milestone_scope == {"M1": "Builds."}
     assert "milestone_scope" not in ProposalDraft.model_json_schema()["properties"]
     assert "engine_contract" not in draft.model_copy(update={"engine_contract": {"fees": "x"}}).model_dump()
+
+
+# --- master revision: facts in the writer context, engine amounts as the money guard (WS3c fix) ---
+import json
+
+from app.schemas.proposal_writer import ProposalWriterRequest
+from app.services.adversarial import revision as revision_module
+from tests.test_engine_pricing_standard import fee, offered  # noqa: F401
+from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
+
+
+def _raw(s, proposal):
+    import app.services.document_service as docs
+
+    return docs.latest_proposal_draft(s, proposal.id).model_dump(mode="json")  # the bound fixture's stored draft
+
+
+def _context(s, proposal, raw):
+    from app.models import Client
+
+    return revision_module.writer_context(s, proposal, s.get(Client, proposal.client_id), [], None, ProposalWriterRequest(), raw, None).text
+
+
+def test_revision_context_carries_the_facts_only_with_an_offer(offered) -> None:
+    from app.services import engine_pricing, engine_pricing_render
+
+    s, proposal, run, _ = offered
+    raw = _raw(s, proposal)
+    facts = engine_pricing_render.facts_block(engine_pricing.engine_offer_view(s, proposal), engine_pricing.payment_terms_text(s, proposal)).strip()
+    assert facts in _context(s, proposal, raw)
+    proposal.engine_offer_json = None
+    s.add(proposal); s.commit(); s.refresh(proposal)
+    assert facts not in _context(s, proposal, raw)
+
+
+def test_revision_money_guard_uses_the_engine_offer(offered) -> None:
+    s, proposal, run, _ = offered
+    raw = _raw(s, proposal)
+    raw["pricing_model"] = {"total_budget": 99999.0, "billing_rate": 150.0, "milestones": []}
+    raw["pricing"] = "Total $99,999."
+    engine_raw = revision_module._engine_raw(s, proposal, ProposalWriterRequest(), raw)
+    assert engine_raw is not None
+    allowed = revision_module.authoritative_money(raw, engine_raw)
+    assert "99999" not in allowed and "$99,999" not in allowed
+    assert revision_module.unexpected_amounts("Total $99,999.", allowed) == ["$99,999"]
+    assert revision_module.unexpected_amounts(f"Fee {fee(run)}.", allowed) == []
+    # No offer: unchanged behaviour.
+    assert revision_module.authoritative_money(raw) == revision_module.authoritative_money(raw, None)

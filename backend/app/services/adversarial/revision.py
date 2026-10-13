@@ -164,6 +164,9 @@ class RevisionInput:
     # Round 7 (A3): the client's requests and facts (notes, Q&A, transcripts, RFP), for the
     # auditor, labelled as NOT things Hoyack has offered. Empty: the evidence texts are used.
     client_asks: str = ""
+    # WS3c: when an engine offer prices a standard draft, the only amounts a narrative edit may quote
+    # (the offer's rendered pricing and rebuilt pricing model); None without an offer.
+    engine_raw: dict | None = None
 
     @property
     def prompt_bytes(self) -> int:
@@ -422,6 +425,13 @@ def writer_context(
         planning_block = planning_writer_service.planning_pricing_block(
             table, str(raw.get("pricing", ""))
         )
+    facts = None
+    if proposal is not None and pws._is_standard_writer_path(proposal, request):
+        from app.services import engine_pricing, engine_pricing_render
+
+        view = engine_pricing.engine_offer_view(session, proposal)
+        if view:
+            facts = engine_pricing_render.facts_block(view, engine_pricing.payment_terms_text(session, proposal))
     text = pws._proposal_context(
         proposal,
         client,
@@ -430,6 +440,7 @@ def writer_context(
         request,
         planning_block=planning_block,
         excerpt_chars=excerpt_chars,
+        **({"engine_facts": facts} if facts else {}),
     )
     free_text = [proposal.notes, client.known_context if client else None]
     free_text += [record.answer for record in qa]
@@ -478,7 +489,9 @@ def prepare(session, panel, round, report) -> RevisionInput:
 
     context = fit_context(build, raw, compact, allowed)
     prompt, sent, not_sent = compose_prompt(context, raw, compact, allowed)
+    engine_raw = _engine_raw(session, proposal, request, raw)
     return RevisionInput(
+        engine_raw=engine_raw,
         panel_id=str(panel.id),
         base_run_id=str(panel.base_run_id),
         origin_run_id=str(origin.id),
@@ -497,6 +510,24 @@ def prepare(session, panel, round, report) -> RevisionInput:
         offer_context=audit_offer(proposal, client, pricing, request),
         client_asks=packet_client_asks(round),
     )
+
+
+def _engine_raw(session, proposal, request, raw) -> dict | None:
+    """The offer-bound pricing and pricing_model of a standard draft, or None when no offer prices it."""
+    from app.schemas.proposal_writer import ProposalDraft
+    from app.services import engine_pricing
+    from app.services import proposal_writer_service as pws
+
+    if proposal is None or raw.get("template_key") == "gov" or not pws._is_standard_writer_path(proposal, request):
+        return None
+    if engine_pricing.engine_offer_view(session, proposal) is None:
+        return None
+    try:
+        bound = engine_pricing.bind_standard(session, proposal, ProposalDraft.model_validate(raw))
+    except Exception:
+        return {}  # fail closed: no LLM or stored amount is authoritative
+    data = bound.model_dump()
+    return {"pricing": data.get("pricing"), "pricing_model": data.get("pricing_model")}
 
 
 EVIDENCE_KINDS = frozenset({"discovery", "transcript"})
@@ -1351,9 +1382,12 @@ def money_in(text: str) -> set:
     return {value for kind, value, _ in figures(str(text)) if kind == "money"}
 
 
-def authoritative_money(raw: dict) -> set:
+def authoritative_money(raw: dict, engine_raw: dict | None = None) -> set:
     """Money a non-Gov narrative edit may quote: the pricing section and the stored pricing
-    and subscription figures (the planning and Gov guards cover their own templates)."""
+    and subscription figures (the planning and Gov guards cover their own templates).
+    With an engine offer (engine_raw) only the offer-bound pricing and pricing model count."""
+    if engine_raw is not None:
+        raw = engine_raw
     money = money_in(raw.get("pricing") or "")
 
     def walk(value, key=""):
@@ -1371,7 +1405,7 @@ def authoritative_money(raw: dict) -> set:
             for v in value:
                 walk(v, key)
 
-    for key in ("pricing_model", "pricing_snapshot", "subscription_pricing"):
+    for key in ("pricing_model",) if engine_raw is not None else ("pricing_model", "pricing_snapshot", "subscription_pricing"):
         walk(raw.get(key))
     return money
 
@@ -1611,7 +1645,7 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision):
     base_gov = _gov_open_items(raw, prepared.upwork_safe) if gov else None
     # Non-Gov, non-planning narrative may quote only the authoritative pricing amounts
     # (planning and Gov drafts run their own price guards below).
-    pricing_money = authoritative_money(raw) if not gov and base_planning is None else None
+    pricing_money = authoritative_money(raw, prepared.engine_raw) if not gov and base_planning is None else None
     candidate = copy.deepcopy(raw)
     seen, applied, dropped = set(), [], []
     for edit in revision.edits:
