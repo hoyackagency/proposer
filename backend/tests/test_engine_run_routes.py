@@ -76,7 +76,7 @@ def test_unknown_ids_and_conflicts(api) -> None:
 def test_offer_status_endpoint(api) -> None:
     http, proposal = api
     base = f"/api/v1/proposals/{proposal.id}"
-    assert http.get(f"{base}/engine-offer").json() == {"offer": None, "stale_reason": None, "draft_run_mismatch": False, "milestones": []}
+    assert http.get(f"{base}/engine-offer").json() == {"offer": None, "stale_reason": None, "draft_run_mismatch": False, "milestones": [], "applies": True}
     run = http.post(f"{base}/engine-runs", json=body()).json()
     http.post(f"{base}/engine-runs/{run['id']}/adopt")
     http.put(f"{base}/engine-offer", json={"run_id": run["id"], "row_id": "R1@30"})
