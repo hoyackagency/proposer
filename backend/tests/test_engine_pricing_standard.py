@@ -1,0 +1,80 @@
+from decimal import Decimal
+
+import pytest
+
+import app.services.document_service as docs
+from app.models import Client
+from app.services.engine_runs import service
+from tests.engine_run_fixtures import synthetic_input
+from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
+
+
+@pytest.fixture
+def offered(bound):
+    http, s, proposal, draft, tmp_path = bound
+    client = s.get(Client, proposal.client_id)
+    client.entity_type, client.formation_jurisdiction, client.contact_title = "corporation", "Ohio", "President"
+    s.add(client); s.commit()
+    run = service.create_run(s, proposal.id, synthetic_input(resources_max=3))
+    service.adopt(s, proposal.id, run.id)
+    service.set_offer(s, proposal.id, run.id, "R2@30")
+    s.refresh(proposal)
+    return s, proposal, run, tmp_path
+
+
+def markdown(s, proposal, tmp_path) -> str:
+    record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "out")
+    return open(record.storage_key, encoding="utf-8").read()
+
+
+def fee(run, row_id="R2@30") -> str:
+    row = next(r for r in run.outputs["client"]["menu"] if r["row_id"] == row_id)
+    return f"${Decimal(row['fee']):,.2f}"
+
+
+def test_pricing_and_sow_render_from_the_offer(offered) -> None:
+    s, proposal, run, tmp_path = offered
+    text = markdown(s, proposal, tmp_path)
+    body, contract = text.split("# **Master Services Agreement**", 1)[0], text.split("## **Fees and Payment**")[1].split("## **Support and Maintenance**")[0]
+    assert fee(run) in body and "Other team sizes" in body and "| M1 | 10 | $1,600 |" not in text
+    assert fee(run) in contract and "Other team sizes" not in contract
+    assert "Final completion" in text.split("## **Schedule and Responsibilities**")[1].split("## **Fees and Payment**")[0]
+
+
+def test_export_check_reads_the_engine_total(offered) -> None:
+    s, proposal, run, tmp_path = offered
+    record = docs.generate_markdown(s, proposal.id, output_dir=tmp_path / "out")  # no force: must not block on totals
+    assert "total_mismatch" not in record.check_report_json
+
+
+def test_no_offer_keeps_the_draft_pricing(bound) -> None:
+    http, s, proposal, draft, tmp_path = bound
+    assert "| M1 | 10 | $1,600 |" in markdown(s, proposal, tmp_path)
+
+
+def test_new_adoption_without_offer_falls_back_and_blocks(offered) -> None:
+    s, proposal, run, tmp_path = offered
+    other = service.create_run(s, proposal.id, synthetic_input(resources_max=3))
+    service.adopt(s, proposal.id, other.id)  # clears the offer
+    s.refresh(proposal)
+    assert "| M1 | 10 | $1,600 |" in markdown(s, proposal, tmp_path) and fee(run) not in markdown(s, proposal, tmp_path)
+
+
+def test_upwork_safe_offer_keeps_clause_and_scrubs(offered) -> None:
+    s, proposal, run, tmp_path = offered
+    proposal.upwork_safe = True
+    s.add(proposal); s.commit()
+    rerun = service.create_run(s, proposal.id, synthetic_input(resources_max=3))
+    service.adopt(s, proposal.id, rerun.id)
+    service.set_offer(s, proposal.id, rerun.id, "R2@30")
+    s.refresh(proposal)
+    text = markdown(s, proposal, tmp_path)
+    assert fee(rerun) in text and "Upwork" in text.split("## **Fees and Payment**")[1]
+
+
+def test_docx_carries_the_engine_pricing(offered) -> None:
+    from app.services.export_check.extract import from_docx
+
+    s, proposal, run, tmp_path = offered
+    record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
+    assert any(fee(run) in section.text for section in from_docx(record.storage_key).sections)

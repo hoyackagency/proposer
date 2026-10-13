@@ -2,6 +2,7 @@ import json
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.planning import PLANNING_KINDS, PlanningPricingTable, PlanningScopeInputs
@@ -162,6 +163,7 @@ class ProposalDraftUpdate(BaseModel):
     executive_summary: str | None = None
     exhibits: list[Exhibit] | None = None
     relevant_experience: list[RelevantExperience] | None = None
+    milestone_scope: dict[str, str] | None = None
 
 
 class ProposalSectionRegenerateRequest(BaseModel):
@@ -183,6 +185,10 @@ class ProposalDraft(BaseModel):
     # Writer output: library ids it chose; finalize turns them into relevant_experience and clears them.
     relevant_experience_ids: list[str] = []
     relevant_experience: list[RelevantExperience] = []
+    # WS3c: owner-edited milestone scope lines for the engine tables; hidden from the writer schema.
+    milestone_scope: SkipJsonSchema[dict[str, str]] = {}
+    # Render-time only (bind_standard); never stored.
+    engine_contract: SkipJsonSchema[dict[str, str] | None] = Field(default=None, exclude=True)
 
     @field_validator("relevant_experience_ids", mode="before")
     @classmethod
@@ -202,7 +208,7 @@ class ProposalDraft(BaseModel):
         # Drafts without exhibits serialize exactly as before the Exhibits section existed.
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("exhibits", "relevant_experience_ids", "relevant_experience"):
+            for key in ("exhibits", "relevant_experience_ids", "relevant_experience", "milestone_scope"):
                 if not data.get(key):
                     data.pop(key, None)
         return data

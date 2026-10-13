@@ -25,6 +25,7 @@ from app.schemas.proposal_writer import ProposalDraft
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
 from app.services.export_check import extract
+from app.services.engine_pricing import bind_standard
 from app.services.export_check.facts import standard_facts
 from app.services.export_check.gate import finish, preserving
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
@@ -117,7 +118,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = latest_proposal_draft(session, proposal_id)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
 
     output_dir = Path(output_dir or settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -231,7 +232,7 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = latest_proposal_draft(session, proposal_id)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
     output_dir = Path(settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir)
@@ -252,7 +253,7 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path) 
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = latest_proposal_draft(session, proposal_id)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
     output_dir.mkdir(parents=True, exist_ok=True)
     path = _markdown_export_path(session, proposal_id, output_dir)
     path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir), encoding="utf-8")

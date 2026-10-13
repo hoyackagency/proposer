@@ -87,3 +87,38 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row["weeks"]), milestones,
                                          holidays, date.fromisoformat(row["end_date"])),
     )
+
+
+def payment_terms_text(session, proposal) -> str:
+    from app.services.company_profile import get_profile
+    from app.services.export_check.facts import resolve_terms
+    from app.services.proposal_writer_service import PRICING_PAYMENT_TERMS, _structured_payment_terms
+
+    terms = resolve_terms(proposal, get_profile(session))
+    return _structured_payment_terms(terms) if terms else PRICING_PAYMENT_TERMS
+
+
+def bind_standard(session, proposal, draft):
+    """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed."""
+    from app.schemas.proposal_writer import PlanningDraft, PricingCostModel, ProposalDraft
+    from app.services import engine_pricing_render as render
+    from app.services.exhibits import TASK_BREAKDOWN_TITLE
+
+    if not isinstance(draft, ProposalDraft) or isinstance(draft, PlanningDraft):
+        return draft
+    view = engine_offer_view(session, proposal)
+    if view is None:
+        return draft
+    terms = payment_terms_text(session, proposal)
+    scope = draft.milestone_scope
+    amounts = view.row["milestone_amounts"]
+    model = PricingCostModel(
+        billing_rate=float(view.row["unit"]), total_hours=float(view.hours["P70"]), total_budget=float(view.row["fee"]),
+        milestones=[{"milestone": m["id"], "scope": (scope.get(m["id"]) or "; ".join(m["titles"])), "hours": float(m["hours"]),
+                     "estimate": float(amounts[m["id"]])} for m in view.milestones],
+    )
+    exhibits = [e for e in draft.exhibits if not (e.source == "computed" and e.title == TASK_BREAKDOWN_TITLE)]
+    return draft.model_copy(update={
+        "pricing": render.standard_pricing(view, scope, terms), "pricing_model": model, "exhibits": exhibits,
+        "engine_contract": {"fees": render.contract_fees(view, scope, terms), "schedule": render.contract_schedule(view)},
+    })
