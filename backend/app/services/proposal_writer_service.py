@@ -303,7 +303,11 @@ def run_proposal_writer(
             thinking=llm_config["thinking"],
         )
         stage_started = time.perf_counter()
-        raw_draft = _run_crewai_writer(proposal, client, qa_records, pricing, request, run_id=run.id)
+        from app.services import engine_pricing, engine_pricing_render
+
+        view = engine_pricing.engine_offer_view(session, proposal) if _is_standard_writer_path(proposal, request) else None
+        facts = engine_pricing_render.facts_block(view, engine_pricing.payment_terms_text(session, proposal)) if view else None
+        raw_draft = _run_crewai_writer(proposal, client, qa_records, pricing, request, run_id=run.id, **({"engine_facts": facts} if facts else {}))
         _log_generation_event(
             "proposal_writer.crewai_completed",
             run=run,
@@ -320,6 +324,8 @@ def run_proposal_writer(
         )
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
+        if view:
+            draft = draft.model_copy(update={"milestone_scope": engine_pricing.describe_milestones(view, request)})
         _log_generation_event(
             "proposal_writer.draft_finalized",
             run=run,
@@ -1130,6 +1136,7 @@ def _run_crewai_writer(
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
     run_id: UUID | None = None,
+    engine_facts: str | None = None,
 ) -> ProposalDraft:
     started = time.perf_counter()
     llm_config = _resolve_llm_config(request)
@@ -1167,7 +1174,7 @@ def _run_crewai_writer(
 
     stage_started = time.perf_counter()
     llm = _build_crewai_llm(LLM, llm_config)
-    context = _proposal_context(proposal, client, qa_records, pricing, request)
+    context = _proposal_context(proposal, client, qa_records, pricing, request, engine_facts=engine_facts)
     _log_generation_event(
         "crewai_writer.context_built",
         proposal=proposal,
@@ -1419,6 +1426,7 @@ def _proposal_context(
     request: ProposalWriterRequest,
     planning_block: str | None = None,
     excerpt_chars: int | None = None,
+    engine_facts: str | None = None,
 ) -> str:
     """The writer's context. excerpt_chars (the master revision only) cuts the long free text
     (proposal notes, the client's known context, Q&A answers) to bounded excerpts; campaign
@@ -1464,7 +1472,7 @@ def _proposal_context(
             + (f"\n{planning_block.strip()}" if planning_block else "")
         )
         planning_rules = PLANNING_RULES_BLOCK
-    return f"""
+    context = f"""
 Client: {client_text}
 Proposal: {proposal_text}
 Campaigns:
@@ -1485,6 +1493,7 @@ Discovery record:
 
 {writing_rules}{planning_rules}{experience_block}
 """
+    return context + (f"\n{engine_facts.strip()}\n" if engine_facts else "")
 
 
 def _fallback_draft(

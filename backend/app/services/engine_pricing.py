@@ -1,6 +1,7 @@
 """The adopted engine run and offer as the single source of a proposal's client-facing prices (WS3c)."""
 
 import json
+import logging
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
@@ -152,3 +153,28 @@ def bind_gov(session, proposal, draft):
     price = gov_price_section(view, draft.milestone_scope, terms)
     sections = [price if s.id == "price_cost" else s for s in draft.sections]
     return draft.model_copy(update={"sections": sections, "pricing_snapshot": {**draft.pricing_snapshot, "engine_fee": view.row["fee"]}})
+
+
+class MilestoneScope(BaseModel):
+    id: str
+    scope: str
+
+
+class MilestoneScopes(BaseModel):
+    items: list[MilestoneScope]
+
+
+def describe_milestones(view: OfferView, request) -> dict[str, str]:
+    """One or two plain sentences per engine milestone, written by the writer model; {} when the call fails."""
+    from app.services.gov_writer_service import _call_json
+
+    lines = [f"- {m['id']}: " + "; ".join(m["titles"]) for m in view.milestones]
+    prompt = ("For each milestone below, write one or two plain sentences describing the work it delivers to the client. "
+              "Do not mention prices, hours, rates or dates. Use the milestone ids exactly.\n" + "\n".join(lines))
+    try:
+        result = _call_json(prompt, MilestoneScopes, request)
+    except Exception:
+        logging.getLogger("app.engine_pricing").warning("milestone descriptions failed; requirement titles will be used", exc_info=True)
+        return {}
+    known = {m["id"] for m in view.milestones}
+    return {item.id: item.scope.strip() for item in result.items if item.id in known and item.scope.strip()}

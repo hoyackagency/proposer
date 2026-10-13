@@ -27,3 +27,15 @@ def test_engine_tools_proxy_the_api() -> None:
         ("GET", "/proposals/p1/engine-runs/r1/client-view", None, None),
         ("PUT", "/proposals/p1/engine-offer", None, {"run_id": "r1", "row_id": "R2@30"}),
     ]
+
+
+def test_update_draft_passes_milestone_scope() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "update_draft", {"proposal_id": "p1", "milestone_scope": {"M1": "Builds."}})
+    assert fake.calls[-1] == ("PATCH", "/proposals/p1/agents/draft", None, {"milestone_scope": {"M1": "Builds."}})
+
+
+def test_update_gov_draft_passes_milestone_scope() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "update_gov_draft", {"proposal_id": "p1", "milestone_scope": {"M1": "Builds."}})
+    assert fake.calls[-1] == ("PATCH", "/proposals/p1/agents/draft", None, {"template_key": "gov", "milestone_scope": {"M1": "Builds."}})

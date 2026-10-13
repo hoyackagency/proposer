@@ -373,6 +373,12 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
                    "date": datetime.now(timezone.utc).date().isoformat()},
             attach_msa=proposal.gov_attach_msa, msa_template=proposal.msa_template, msa_text=msa_text,
         )
+        if source.startswith("engine:"):
+            from app.services import engine_pricing
+
+            view = engine_pricing.engine_offer_view(session, proposal)
+            if view:
+                draft.milestone_scope = engine_pricing.describe_milestones(view, request)
         draft = refresh_review(draft, proposal)
         payload.update({"commercial_variant": variant, "pricing_source": source})
         run.output_json = draft.model_dump_json()
