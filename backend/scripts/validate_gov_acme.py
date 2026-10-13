@@ -67,7 +67,11 @@ def main():
             html.write_text(docs.render_preview_html(session, proposal.id))
             artifacts = {"html": str(html)}
             for name, function in [("md", docs.generate_markdown), ("docx", docs.generate_docx), ("pdf", docs.generate_pdf)]:
-                document = function(session, proposal.id)
+                # The synthetic draft keeps owner-input markers ("[Input needed: ...]"); since WS2 the export check
+                # blocks them, so the validation forces the export and asserts the check reported each one.
+                document = function(session, proposal.id, force=True)
+                found = json.loads(document.check_report_json)
+                assert found["forced"] is True and "placeholder" in found["overridden"], found
                 artifacts[name] = document.storage_key
             pdf = PdfReader(artifacts["pdf"])
             text = "\n".join(p.extract_text() for p in pdf.pages)
