@@ -30,7 +30,7 @@ def latest(s, proposal):
 
 def test_markers_and_charts_on_the_bound_draft(offered, fake_render) -> None:
     s, proposal, run, tmp_path = offered
-    bound_draft = bind_standard(s, proposal, latest(s, proposal))
+    bound_draft = bind_standard(s, proposal, latest(s, proposal), charts=True)
     for kind in ("heatmap", "timeline", "cone"):
         assert render.chart_marker(kind) in bound_draft.pricing
     assert set(bound_draft.engine_charts["images"]) == {"heatmap", "timeline", "cone"}
@@ -44,14 +44,14 @@ def test_switch_off_or_no_offer_emits_nothing(offered, fake_render) -> None:
     s, proposal, run, tmp_path = offered
     proposal.include_charts = False
     s.add(proposal); s.commit()
-    bound_draft = bind_standard(s, proposal, latest(s, proposal))
+    bound_draft = bind_standard(s, proposal, latest(s, proposal), charts=True)
     assert "chart:" not in bound_draft.pricing and bound_draft.engine_charts is None
 
 
 def test_omitted_chart_has_no_marker(offered, monkeypatch, fake_render) -> None:
     s, proposal, run, tmp_path = offered
     monkeypatch.setattr(charts.data, "heatmap_spec", lambda *a: (_ for _ in ()).throw(charts.data.ChartOmitted("only one team size is available")))
-    bound_draft = bind_standard(s, proposal, latest(s, proposal))
+    bound_draft = bind_standard(s, proposal, latest(s, proposal), charts=True)
     assert render.chart_marker("heatmap") not in bound_draft.pricing
     assert ("heatmap", "only one team size is available") in bound_draft.engine_charts["omitted"]
 
@@ -59,7 +59,7 @@ def test_omitted_chart_has_no_marker(offered, monkeypatch, fake_render) -> None:
 def test_render_failure_never_raises(offered, monkeypatch) -> None:
     s, proposal, run, tmp_path = offered
     monkeypatch.setattr(charts.render, "render_chart", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
-    bound_draft = bind_standard(s, proposal, latest(s, proposal))
+    bound_draft = bind_standard(s, proposal, latest(s, proposal), charts=True)
     assert "chart:" not in bound_draft.pricing and len(bound_draft.engine_charts["omitted"]) == 3
 
 
@@ -74,7 +74,7 @@ def test_gov_price_section_carries_markers_in_gov_order(session, fake_render) ->
     proposal = seed(session, context=False)
     _, draft = generate(session, proposal)
     offer(session, proposal)
-    bound_draft = bind_gov(session, proposal, draft)
+    bound_draft = bind_gov(session, proposal, draft, charts=True)
     content = next(s for s in bound_draft.sections if s.id == "price_cost").content
     order = [content.index(render.chart_marker(k)) for k in ("timeline", "heatmap", "cone")]
     assert order == sorted(order)
@@ -82,5 +82,41 @@ def test_gov_price_section_carries_markers_in_gov_order(session, fake_render) ->
     assert "engine_charts" not in bound_draft.model_dump()
     proposal.include_charts = False
     session.add(proposal); session.commit()
-    off = bind_gov(session, proposal, draft)
+    off = bind_gov(session, proposal, draft, charts=True)
     assert off.engine_charts is None and "chart:" not in next(s for s in off.sections if s.id == "price_cost").content
+
+
+def test_non_chart_callers_never_render(offered, monkeypatch) -> None:
+    from app.services import engine_pricing
+    from app.services.adversarial import revision
+    from app.services.adversarial.packet import build_packet
+
+    s, proposal, run, tmp_path = offered
+    monkeypatch.setattr(charts.render, "render_chart", lambda *a, **k: (_ for _ in ()).throw(AssertionError("rendered")))
+    draft = latest(s, proposal)
+    assert engine_pricing.bind_standard(s, proposal, draft).engine_charts is None
+    raw = draft.model_dump()
+    out = revision._engine_raw(s, proposal, None, raw)
+    assert out is not None and "chart:" not in str(out)
+    packet = build_packet(s, proposal, raw, "rev")
+    assert "chart:" not in str(packet)
+
+
+def test_msa_fields_route_never_renders(offered, monkeypatch) -> None:
+    s, proposal, run, tmp_path = offered
+    monkeypatch.setattr(charts.render, "render_chart", lambda *a, **k: (_ for _ in ()).throw(AssertionError("rendered")))
+    from fastapi.testclient import TestClient
+    from app.main import app
+    response = TestClient(app).get(f"/api/v1/proposals/{proposal.id}/msa-fields")
+    assert response.status_code == 200 and "chart:" not in response.text
+
+
+def test_resolve_charts_with_missing_run_omits(offered, monkeypatch) -> None:
+    from app.services import engine_pricing
+    s, proposal, run, tmp_path = offered
+    view = engine_pricing.engine_offer_view(s, proposal)
+    monkeypatch.setattr(charts.render, "render_chart", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no spec should render")))
+    monkeypatch.setattr(charts, "wanted", lambda *a: True)
+    monkeypatch.setattr(s, "get", lambda *a, **k: None)
+    result = engine_pricing._resolve_charts(s, proposal, latest(s, proposal), view)
+    assert result["images"] == {} and len(result["omitted"]) == 3

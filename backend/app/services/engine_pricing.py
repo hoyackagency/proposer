@@ -177,7 +177,7 @@ def _resolve_charts(session, proposal, draft, view):
     return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)))
 
 
-def bind_standard(session, proposal, draft):
+def bind_standard(session, proposal, draft, *, charts: bool = False):
     """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed."""
     from app.schemas.proposal_writer import PricingCostModel, ProposalDraft
     from app.services import engine_pricing_render as render
@@ -189,7 +189,7 @@ def bind_standard(session, proposal, draft):
     if view is None:
         return draft
     terms = payment_terms_text(session, proposal)
-    engine_charts = _resolve_charts(session, proposal, draft, view)
+    engine_charts = _resolve_charts(session, proposal, draft, view) if charts else None
     kinds = tuple(engine_charts["images"]) if engine_charts else ()
     scope = draft.milestone_scope
     amounts = view.row["milestone_amounts"]
@@ -214,7 +214,7 @@ def gov_price_section(view, scope, terms_text, charts=()):
     return _table("price_cost", render.gov_rows(view, scope, list(GOV_BY_ID["price_cost"].columns)), render.gov_content(view, terms_text, charts=charts))
 
 
-def bind_gov(session, proposal, draft):
+def bind_gov(session, proposal, draft, *, charts: bool = False):
     """Render-time engine pricing for a Gov draft (WS3c): replaces price_cost; the stored draft is never changed."""
     from app.schemas.gov import BidContext, GovProposalDraft
 
@@ -224,7 +224,7 @@ def bind_gov(session, proposal, draft):
     if view is None:
         return draft
     terms = BidContext.model_validate(proposal.bid_context).payment_terms or payment_terms_text(session, proposal)
-    engine_charts = _resolve_charts(session, proposal, draft, view)
+    engine_charts = _resolve_charts(session, proposal, draft, view) if charts else None
     price = gov_price_section(view, draft.milestone_scope, terms, charts=tuple(engine_charts["images"]) if engine_charts else ())
     sections = [price if s.id == "price_cost" else s for s in draft.sections]
     return draft.model_copy(update={"sections": sections, "pricing_snapshot": {**draft.pricing_snapshot, "engine_fee": view.row["fee"]},
