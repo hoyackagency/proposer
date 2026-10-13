@@ -600,6 +600,15 @@ def update_latest_proposal_draft(
     extra_fields = _planning_extra_fields(raw)
     data = draft.model_dump()
     update_data = update.model_dump(exclude_unset=True)
+    stored_model = draft.pricing_model.model_dump() if draft.pricing_model else None
+    changed = (
+        (update_data.get("pricing") is not None and update_data["pricing"] != draft.pricing)
+        or (update_data.get("pricing_model") is not None and update_data["pricing_model"] != stored_model)
+    )
+    if changed:
+        from app.services.engine_pricing import refuse_pricing_edit
+
+        refuse_pricing_edit(session, session.get(Proposal, proposal_id), draft)
     if update.exhibits is not None:
         exhibits_service.require_valid_exhibits(update.exhibits)
     for key, value in update_data.items():
@@ -646,6 +655,9 @@ def regenerate_proposal_section(
         writer_request.adversarial_constraints = (writer_request.adversarial_constraints or "") + note
     planning = _is_planning_request(writer_request)
     if section_key == "pricing" and not planning:
+        from app.services.engine_pricing import refuse_pricing_edit
+
+        refuse_pricing_edit(session, session.get(Proposal, proposal_id), current)
         return _regenerate_pricing_section(session, proposal_id, current, latest_run, writer_request, request.instruction)
     current_raw = json.loads(latest_run.output_json)
     if planning and section_key != "pricing" and writer_request.planning_scope_override is None:

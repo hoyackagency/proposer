@@ -13,6 +13,7 @@ from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRege
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.import_service import strip_nul_bytes
+from app.services.engine_pricing import ConflictError
 from app.services.proposal_writer_service import regenerate_proposal_section, run_proposal_writer, update_latest_proposal_draft
 from app.services.proposal_service import _cross_to_dict, _pain_to_dict
 
@@ -153,6 +154,8 @@ def update_proposal_draft(proposal_id: UUID, session: SessionDep, payload: GovDr
         return update_latest_proposal_draft(session, proposal_id, payload)
     except ExhibitValidationError as exc:
         raise HTTPException(status_code=422, detail={"message": "Invalid exhibits", "problems": exc.problems}) from exc
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -165,6 +168,8 @@ def regenerate_draft_section(
 ) -> AgentRun:
     try:
         return regenerate_proposal_section(session, proposal_id, payload)
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

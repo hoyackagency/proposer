@@ -128,3 +128,32 @@ def test_thunderstaff_ignores_the_offer(offered, monkeypatch) -> None:
     monkeypatch.setattr(writer, "_proposal_campaigns", lambda p: [Campaign(name="T", variant="thunderstaff_subscription")])
     text = markdown(s, proposal, tmp_path)
     assert "| M1 | 10 | $1,600 |" in text and fee(run) not in text
+
+
+def test_offer_status_reports_whether_the_offer_applies(offered, bound, monkeypatch) -> None:
+    import app.services.proposal_writer_service as writer
+    from app.models import Campaign
+
+    s, proposal, run, tmp_path = offered
+    http = bound[0]
+    url = f"/api/v1/proposals/{proposal.id}/engine-offer"
+    assert http.get(url).json()["applies"] is True
+    monkeypatch.setattr(writer, "_proposal_campaigns", lambda p: [Campaign(name="T", variant="thunderstaff_subscription")])
+    status = http.get(url).json()
+    assert status["offer"] is not None and status["applies"] is False and status["stale_reason"] is None
+
+
+def test_thunderstaff_docx_renders_subheadings_not_literal_hashes(offered, monkeypatch) -> None:
+    import app.services.proposal_writer_service as writer
+    from docx import Document
+    from app.models import Campaign
+
+    s, proposal, run, tmp_path = offered
+    monkeypatch.setattr(writer, "_proposal_campaigns", lambda p: [Campaign(name="T", variant="thunderstaff_subscription")])
+    from app.services.variants import thunderstaff  # noqa: F401  (its pricing text uses ### subheadings)
+
+    monkeypatch.setattr(docs, "_pricing_text", lambda proposal, draft: "Intro.\n\n### Payment Schedule\n\n| A | B |\n|---|---|\n| 1 | 2 |")
+    record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "ts-docx")
+    paragraphs = Document(record.storage_key).paragraphs
+    assert not [p.text for p in paragraphs if "###" in p.text]
+    assert [p.style.name for p in paragraphs if p.text == "Payment Schedule"] == ["Heading 3"]

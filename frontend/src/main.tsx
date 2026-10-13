@@ -1,5 +1,5 @@
 import { AdversarialReview } from "./AdversarialReview";
-import { EngineRuns } from "./EngineRuns";
+import { EngineRuns, ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
 import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import {
@@ -1868,6 +1868,9 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     queryClient.invalidateQueries({ queryKey: ["proposal-writer-run", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["proposals"] });
     queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    // Payment terms and the Upwork-safe flag feed the offer's stale check.
+    queryClient.invalidateQueries({ queryKey: ["engine-offer", proposalId] });
+    queryClient.invalidateQueries({ queryKey: ["engine-runs", proposalId] });
   };
   const answerMutation = useMutation({
     mutationFn: () => api.answerInterview(proposalId, answer),
@@ -2867,6 +2870,7 @@ function ProposalEditor({
     pricing: true,
     executive_summary: false,
   });
+  const enginePriced = useEnginePriced(proposalId);
   const estimatedRows = (value: string, minimum: number) => Math.max(minimum, Math.ceil(value.length / 95));
   const sections: Array<{ title: string; key: string; value: string; rows: number }> = [
     { title: "Overview & Objectives", key: "overview_objectives", value: stringDraftField(draft.overview_objectives), rows: 10 },
@@ -2928,11 +2932,13 @@ function ProposalEditor({
             meta={`${(sectionValues[section.key] ?? section.value).length.toLocaleString()} chars`}
           >
             <HStack justify="flex-end" align="center" mb={2}>
-              <Button size="sm" variant="outline" onClick={() => regenerateMutation.mutate(section.key)} isLoading={regenerateMutation.isPending}>
+              {section.key === "pricing" && enginePriced && <Text fontSize="sm" color="gray.600" mr="auto">{ENGINE_PRICING_NOTE}</Text>}
+              <Button size="sm" variant="outline" onClick={() => regenerateMutation.mutate(section.key)} isLoading={regenerateMutation.isPending}
+                isDisabled={section.key === "pricing" && enginePriced}>
                 Regenerate Section
               </Button>
             </HStack>
-            {section.key === "pricing" && !draft.planning_table && (
+            {section.key === "pricing" && !draft.planning_table && !enginePriced && (
               <PricingTableEditor
                 markdown={sectionValues.pricing ?? section.value}
                 onReplace={(nextMarkdown) => setSectionValues((current) => ({ ...current, pricing: nextMarkdown }))}
@@ -2942,6 +2948,7 @@ function ProposalEditor({
               className="editor-textarea"
               rows={estimatedRows(sectionValues[section.key] ?? section.value, section.rows)}
               value={sectionValues[section.key] ?? section.value}
+              isReadOnly={section.key === "pricing" && enginePriced}
               onChange={(event) => setSectionValues((current) => ({ ...current, [section.key]: event.target.value }))}
             />
             <Input
@@ -3383,6 +3390,9 @@ function CompanyProfileView() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["company-profile"] });
+      // The company profile feeds every engine offer's stale check.
+      queryClient.invalidateQueries({ queryKey: ["engine-offer"] });
+      queryClient.invalidateQueries({ queryKey: ["engine-runs"] });
       toast({ status: "success", title: "Company profile saved" });
     },
     onError: (error) => toast({ status: "error", title: "Save failed", description: error instanceof Error ? error.message : "Unknown error" }),

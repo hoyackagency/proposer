@@ -25,6 +25,19 @@ class OfferView(BaseModel):
     milestone_dates: list[dict] = []
 
 
+class ConflictError(ValueError):
+    """A request the current state refuses (HTTP 409 at the routes)."""
+
+
+PRICING_FROM_OFFER = "pricing comes from the engine offer; change the offer instead"
+
+
+def refuse_pricing_edit(session, proposal, draft) -> None:
+    """Pricing edits cannot take effect on an engine-priced draft: the offer renders the price (WS3c follow-up)."""
+    if proposal is not None and offer_applies(session, proposal, draft) and engine_offer_view(session, proposal) is not None:
+        raise ConflictError(PRICING_FROM_OFFER)
+
+
 def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
     """(view, None) for a usable offer; (None, reason) for a stale one; (None, None) when there is no offer."""
     offer = proposal.engine_offer
@@ -94,6 +107,23 @@ def stale_reason(session, proposal, draft) -> str | None:
     if isinstance(draft, GovProposalDraft):
         return GOV_UNSET_REASON if str(draft.pricing_source or "").startswith("engine:") else None
     return STANDARD_UNSET_REASON if getattr(draft, "engine_run_id", None) else None
+
+
+def draft_run_mismatch(session, proposal, draft) -> bool:
+    """The draft was written from one engine run but the usable offer is now from another (WS3c follow-up)."""
+    from app.schemas.gov import GovProposalDraft
+
+    if draft is None or not offer_applies(session, proposal, draft):
+        return False
+    view = engine_offer_view(session, proposal)
+    if view is None:
+        return False
+    if isinstance(draft, GovProposalDraft):
+        source = str(draft.pricing_source or "")
+        stamped = source[len("engine:"):] if source.startswith("engine:") else None
+    else:
+        stamped = getattr(draft, "engine_run_id", None)
+    return bool(stamped) and str(stamped) != view.run_id
 
 
 def _alternatives(menu: list[dict], row: dict) -> list[dict]:

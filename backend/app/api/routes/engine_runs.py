@@ -11,7 +11,7 @@ from sqlmodel import select
 from app.api.deps import SessionDep
 from app.models.engine_run import EngineRun
 from app.models.proposal import Proposal
-from app.services.engine_pricing import offer_status, stale_reason
+from app.services.engine_pricing import draft_run_mismatch, offer_applies, offer_status, stale_reason
 from app.services.engine_runs import service
 from app.services.engine_runs.schemas import EngineRunInput
 
@@ -89,5 +89,7 @@ def engine_offer_status(proposal_id: UUID, session: SessionDep) -> dict:
     return {
         "offer": proposal.engine_offer,
         "stale_reason": reason,
+        "applies": offer_applies(session, proposal, draft),
+        "draft_run_mismatch": draft_run_mismatch(session, proposal, draft),
         "milestones": [{"id": m["id"], "titles": m.get("titles", [])} for m in view.milestones] if view else [],
     }

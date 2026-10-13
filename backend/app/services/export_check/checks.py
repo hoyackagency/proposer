@@ -124,6 +124,8 @@ def _sentence(text: str, start: int, end: int) -> str:
 
 
 ADVANCE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:up\s*front|upfront|deposit|advance)\b")
+# Gov engine-path prose states the advance as "N% of the fixed price as an advance"; only used when facts.advance_wording_wide.
+ADVANCE_WIDE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:(?:as|is|paid|due)\s+)+(?:an?\s+)?(?:up\s*front|upfront|deposit|advance)\b")
 
 
 def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
@@ -159,9 +161,14 @@ def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
             match = ESCROW_RE.search(section.text)
             add(section, match, "Escrow language contradicts the structured payment terms")
         if terms is not None:
-            for match in ADVANCE_RE.finditer(section.text):
-                if about_payment(match) and float(match.group(1)) != float(terms.advance_percent):
-                    add(section, match, f"{match.group(1)}% advance contradicts the structured {terms.advance_percent:g}%")
+            handled = []
+            for pattern in (ADVANCE_RE, ADVANCE_WIDE_RE) if facts.advance_wording_wide else (ADVANCE_RE,):
+                for match in pattern.finditer(section.text):
+                    if pattern is ADVANCE_WIDE_RE and any(match.start() < end and start < match.end() for start, end in handled):
+                        continue  # the standard pattern already covered this sentence
+                    handled.append(match.span())
+                    if about_payment(match) and float(match.group(1)) != float(terms.advance_percent):
+                        add(section, match, f"{match.group(1)}% advance contradicts the structured {terms.advance_percent:g}%")
     return hits
 
 
@@ -238,6 +245,12 @@ def check_engine_stale(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return [Hit("Pricing", f"Engine offer cannot be used: {facts.engine_stale}")] if facts.engine_stale else []
 
 
+def check_engine_run_changed(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if not facts.engine_run_changed:
+        return []
+    return [Hit("Pricing", "The narrative was written for an earlier engine run; regenerate the draft or check its weeks and dates")]
+
+
 @dataclass(frozen=True)
 class Check:
     fn: Callable[[ExportText, ExportFacts], list[Hit]]
@@ -258,4 +271,5 @@ REGISTRY: dict[str, Check] = {
     "internal_leak": Check(check_internal_leak, "block", "Margins, cost rates, utilization, gross-up, platform fees or rate floors in client text"),
     "layout_overflow": Check(check_layout_overflow, "warn", "A one-page PDF section spilled onto extra pages", frozenset({"pdf"})),
     "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
+    "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
 }

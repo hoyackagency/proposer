@@ -150,7 +150,8 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
     )
     if proposal.notes:
         documents.append(document("proposal-notes", "discovery", proposal.notes))
-    for p in prices:
+    # When the engine offer applies it is the only calculator: stored pricing rows and snapshots are stale beside it.
+    for p in ([] if view is not None else prices):
         documents.append(
             document(
                 f"pricing-{p.id}", "calculator", canonical(p.model_dump(mode="json"))
@@ -163,7 +164,7 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
         "planning_scope",
         "subscription_pricing",
     ):
-        if raw.get(key):
+        if raw.get(key) and not (view is not None and key in ("pricing_model", "pricing_snapshot")):
             documents.append(
                 document(key.replace("_", "-"), "calculator", canonical(raw[key]))
             )
