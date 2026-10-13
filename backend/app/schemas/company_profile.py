@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.payment_terms import PaymentTerms
@@ -22,6 +24,17 @@ class CompanyProfile(BaseModel):
     past_performance: list[ExperienceEntry] = []
     default_support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
     default_payment_terms: PaymentTerms | None = None
+    check_severities: dict[str, Literal["block", "warn", "off"]] = {}
+
+    @field_validator("check_severities")
+    @classmethod
+    def known_checks(cls, value: dict[str, str]) -> dict[str, str]:
+        from app.services.export_check.checks import REGISTRY
+
+        unknown = sorted(set(value) - set(REGISTRY))
+        if unknown:
+            raise ValueError(f"unknown export checks: {', '.join(unknown)}")
+        return value
 
     @field_validator("policies")
     @classmethod

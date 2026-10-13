@@ -1,0 +1,162 @@
+# backend/tests/test_export_check_checks.py
+import pytest
+
+from app.schemas.payment_terms import PaymentTerms
+from app.services.export_check.checks import REGISTRY
+from app.services.export_check.model import ExportFacts, ExportText, Section
+from app.services.export_check.runner import MAX_FINDINGS_PER_CHECK, run
+
+
+def doc(*sections: tuple[str, str], fmt: str = "pdf", contract: list[tuple[str, str, bool]] = (), pages=None) -> ExportText:
+    body = [Section(heading=h, top=h, text=t) for h, t in sections]
+    body += [Section(heading=h, top=h, text=t, in_contract=True, in_sow=sow) for h, t, sow in contract]
+    return ExportText(sections=body, pdf_pages=pages)
+
+
+def ids(report) -> list[str]:
+    return [f.id for f in report.findings]
+
+
+def test_registry_ids_and_defaults() -> None:
+    assert list(REGISTRY) == ["placeholder", "msa_missing", "upwork_leak", "raw_markdown", "total_mismatch",
+                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow"]
+    warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
+    assert warn == {"warranty_language", "stray_dollars", "layout_overflow"}
+
+
+@pytest.mark.parametrize("snippet", ["{{client_entity_type}}", "[[owner]]", "TBD", "TODO", "XXX", "<insert date>", "[input needed: CAGE code]"])
+def test_placeholder_blocks(snippet) -> None:
+    report = run(doc(("Overview & Objectives", f"Start {snippet} end")), ExportFacts(format="pdf"))
+    assert ids(report) == ["placeholder"] and report.findings[0].severity == "block"
+
+
+def test_msa_missing_lists_each_field() -> None:
+    report = run(doc(("Overview & Objectives", "fine")), ExportFacts(format="docx", msa_missing=["client_entity_type", "client_signatory_title"]))
+    assert ids(report) == ["msa_missing", "msa_missing"] and "client_entity_type" in report.findings[0].message
+
+
+def test_upwork_leak_only_when_upwork_safe() -> None:
+    text = doc(("Executive Summary", "Reach me at brandon@hoyack.com or 118 Broadway."))
+    assert ids(run(text, ExportFacts(format="pdf"))) == []
+    leaks = run(text, ExportFacts(format="pdf", upwork_safe=True))
+    assert set(ids(leaks)) == {"upwork_leak"} and len(leaks.findings) == 2
+
+
+def test_upwork_leak_flags_the_client_address() -> None:
+    text = doc(("Cover", "Prepared for 42 Elm St, Dayton OH"))
+    assert ids(run(text, ExportFacts(format="pdf", upwork_safe=True, client_address="42 Elm St, Dayton OH"))) == ["upwork_leak"]
+
+
+@pytest.mark.parametrize("snippet", ["**bold**", "## Heading", "`code`", "| a | b |", "\\_\\_\\_"])
+def test_raw_markdown_blocks_in_pdf_and_docx_not_md(snippet) -> None:
+    text = doc(("Pricing", f"line one\n{snippet}\nline three"))
+    assert set(ids(run(text, ExportFacts(format="pdf")))) == {"raw_markdown"}
+    assert set(ids(run(text, ExportFacts(format="docx")))) == {"raw_markdown"}
+    assert ids(run(text, ExportFacts(format="md"))) == []
+
+
+def test_upwork_placeholder_is_not_raw_markdown_or_placeholder() -> None:
+    text = doc(("Cover", "##########\n########## Hoyack\nwith offices located at ##########"))
+    assert ids(run(text, ExportFacts(format="pdf", upwork_safe=True))) == []
+
+
+def test_total_mismatch_blocks_when_total_differs() -> None:
+    facts = ExportFacts(format="pdf", pricing_total=19200)
+    assert ids(run(doc(("Pricing", "Total project price: $19,200")), facts)) == []
+    assert ids(run(doc(("Pricing", "Total estimated budget | $19,200")), facts)) == []
+    bad = run(doc(("Pricing", "The total investment is $21,000.")), facts)
+    assert "total_mismatch" in ids(bad)
+    assert ids(run(doc(("Pricing", "Total project price: $21,000")), ExportFacts(format="pdf"))) == []  # no facts, no check
+
+
+def test_total_mismatch_ignores_support_and_milestone_lines() -> None:
+    facts = ExportFacts(format="pdf", pricing_total=30000)
+    text = doc(("Pricing",
+                "Ongoing support (optional): 15% of the total project price per year: $4,500 per year, billed monthly.\n"
+                "Milestone 1 total: $6,000\nSubtotal: $6,000\nTotal estimated hours | 180"))
+    assert ids(run(text, facts)) == []
+
+
+def test_payment_conflict_escrow_vs_net_and_wire() -> None:
+    escrow = ExportFacts(format="pdf", upwork_safe=True, payment_terms=PaymentTerms(type="upwork_escrow", advance_percent=20))
+    assert ids(run(doc(("Pricing", "Invoices are payable net 30 by wire transfer.")), escrow)) == ["payment_conflict", "payment_conflict"]
+
+
+def test_payment_conflict_net_days_and_advance() -> None:
+    facts = ExportFacts(format="pdf", payment_terms=PaymentTerms(type="net", advance_percent=20, net_days=15))
+    assert ids(run(doc(("Pricing", "Payment due 15 days after invoice. Hoyack will invoice 20% of the approved project budget up front.")), facts)) == []
+    found = ids(run(doc(("Pricing", "Payment due 30 days after invoice. A 50% deposit is due at signing. Funds are held in escrow.")), facts))
+    assert found.count("payment_conflict") == 3
+
+
+@pytest.mark.parametrize("terms", [
+    PaymentTerms(type="upwork_escrow", advance_percent=20),
+    PaymentTerms(type="deposit_monthly", advance_percent=20, net_days=30),
+    PaymentTerms(type="substantial_completion", advance_percent=0),
+    PaymentTerms(type="net", advance_percent=10, net_days=45, review_days=5),
+])
+def test_writer_payment_text_never_conflicts_with_its_own_terms(terms) -> None:
+    from app.services.proposal_writer_service import _structured_payment_terms
+
+    facts = ExportFacts(format="pdf", upwork_safe=terms.type == "upwork_escrow", payment_terms=terms)
+    assert ids(run(doc(("Pricing", _structured_payment_terms(terms))), facts)) == []
+
+
+def test_meaning_checks_skip_contract_boilerplate() -> None:
+    facts = ExportFacts(format="pdf", upwork_safe=True, pricing_total=1000,
+                        payment_terms=PaymentTerms(type="upwork_escrow", advance_percent=20))
+    boiler = "Client shall pay all invoices within thirty (30) days, net 30. HOYACK DISCLAIMS ALL WARRANTIES. lost capacity utilization. Total fees $9,999."
+    text = doc(contract=[("3.2 Fees", boiler, False), ("Fees and Payment", "Payment through Upwork escrow.", True)])
+    assert ids(run(text, facts)) == []
+    sow_bad = doc(contract=[("Fees and Payment", "Each release carries a 30-day warranty.", True)])
+    assert ids(run(sow_bad, facts)) == ["warranty_language"]
+
+
+def test_warranty_language_warns_but_skips_negations() -> None:
+    assert ids(run(doc(("Solutions That Define Success", "We guarantee 99.9% uptime.")), ExportFacts(format="pdf"))) == ["warranty_language"]
+    assert run(doc(("Pricing", "x warranty")), ExportFacts(format="pdf")).findings[0].severity == "warn"
+    assert ids(run(doc(("Pricing", "Hoyack provides no warranty.")), ExportFacts(format="pdf"))) == []
+
+
+def test_stray_dollars_warns_outside_pricing_sections() -> None:
+    facts = ExportFacts(format="pdf")
+    assert ids(run(doc(("Executive Summary", "for $48,000 you get")), facts)) == ["stray_dollars"]
+    allowed = doc(("Pricing", "$48,000"), ("Relevant Experience", "raised $50 million"), ("Appendix A — Range", "$1,200"))
+    assert ids(run(allowed, facts)) == []
+    nested = ExportText(sections=[Section(heading="Milestones", top="Pricing", text="M1 $1,600")])
+    assert ids(run(nested, facts)) == []
+
+
+@pytest.mark.parametrize("snippet", ["our margin", "a margin of 35%", "blended cost rate", "the 10% gross-up", "Upwork fee", "rate floor", "our bench utilization"])
+def test_internal_leak_blocks(snippet) -> None:
+    report = run(doc(("Pricing", f"Note: {snippet} applies.")), ExportFacts(format="pdf"))
+    assert ids(report) == ["internal_leak"] and report.findings[0].severity == "block"
+
+
+def test_internal_leak_ignores_client_business_terms() -> None:
+    text = doc(("Issues You Face", "Rising costs squeeze your margins and technician utilization; fleet utilization is unknown."))
+    assert ids(run(text, ExportFacts(format="pdf"))) == []
+
+
+def test_layout_overflow_warns_from_pdf_pages() -> None:
+    pages = ["cover", "toc", "history", "Issues You Face ...", "more", "Solutions That Define Success"]
+    report = run(doc(("Issues You Face", "x"), pages=pages), ExportFacts(format="pdf"))
+    assert ids(report) == ["layout_overflow"] and report.findings[0].severity == "warn"
+    assert ids(run(doc(("Issues You Face", "x"), pages=pages), ExportFacts(format="pdf", is_gov=True))) == []
+
+
+def test_severity_overrides_and_off() -> None:
+    text = doc(("Overview & Objectives", "TBD and $5"))
+    assert {f.severity for f in run(text, ExportFacts(format="pdf"), {"placeholder": "warn"}).findings} == {"warn"}
+    assert ids(run(text, ExportFacts(format="pdf"), {"placeholder": "off", "stray_dollars": "off"})) == []
+
+
+def test_findings_are_capped_per_check() -> None:
+    text = doc(("Overview & Objectives", " ".join(["TBD"] * 60)))
+    report = run(text, ExportFacts(format="pdf"))
+    assert len(report.findings) == MAX_FINDINGS_PER_CHECK + 1 and "more" in report.findings[-1].message
+
+
+def test_gov_facts_skip_payment_and_totals() -> None:
+    text = doc(("Volume II Price", "Total price $5,000, net 30, escrow"))
+    assert ids(run(text, ExportFacts(format="pdf", is_gov=True))) == []

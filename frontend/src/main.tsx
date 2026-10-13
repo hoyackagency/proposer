@@ -32,8 +32,9 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
-import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, errorDetail, CompanyProfile, Exhibit, GeneratedDocument, MSATemplate, PaymentTerms, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, GeneratedDocument, MSATemplate, PaymentTerms, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
+import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
 
 const queryClient = new QueryClient();
@@ -1942,18 +1943,25 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       toast({ status: "error", title: "Planning pricing failed", description: errorDetail(error) });
     },
   });
+  const [blockedExport, setBlockedExport] = useState<{ format: "md" | "pdf" | "docx"; report: CheckReport } | null>(null);
+  const [checkReport, setCheckReport] = useState<CheckReport | null>(null);
   const exportMutation = useMutation({
-    mutationFn: (format: "md" | "pdf" | "docx") => {
-      if (format === "md") return api.markdown(proposalId);
-      if (format === "pdf") return api.pdf(proposalId);
-      return api.docx(proposalId);
+    mutationFn: ({ format, force = false }: { format: "md" | "pdf" | "docx"; force?: boolean }) => {
+      if (format === "md") return api.markdown(proposalId, force);
+      if (format === "pdf") return api.pdf(proposalId, force);
+      return api.docx(proposalId, force);
     },
     onSuccess: (document) => {
+      setBlockedExport(null);
       setLatestDocument(document);
       refresh();
       toast({ status: "success", title: `${document.format.toUpperCase()} exported` });
     },
-    onError: (error) => {
+    onError: (error, variables) => {
+      if (error instanceof ExportBlockedError) {
+        setBlockedExport({ format: variables.format, report: error.report });
+        return;
+      }
       // A 409 here means the one-time automatic review is still in progress.
       toast({ status: "error", title: "Export failed", description: errorDetail(error) });
     },
@@ -1967,8 +1975,17 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       toast({ status: "success", title: "PDF preview refreshed" });
     },
     onError: (error) => {
+      if (error instanceof ExportBlockedError) {
+        setBlockedExport({ format: "pdf", report: error.report });
+        return;
+      }
       toast({ status: "error", title: "PDF preview failed", description: errorDetail(error) });
     },
+  });
+  const checkMutation = useMutation({
+    mutationFn: () => api.checkExport(proposalId, "pdf"),
+    onSuccess: (report) => setCheckReport(report),
+    onError: (error) => toast({ status: "error", title: "Export check failed", description: errorDetail(error) }),
   });
   const updateMsaMutation = useMutation({
     mutationFn: (filename: string) => api.updateProposal(proposalId, { msa_template: filename }),
@@ -2317,14 +2334,17 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             <Button colorScheme="blue" onClick={() => writeMutation.mutate()} isDisabled={!combinedInput.trim()} isLoading={writeMutation.isPending}>
               Generate Proposal
             </Button>
-            <Button onClick={() => exportMutation.mutate("md")} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
+            <Button onClick={() => exportMutation.mutate({ format: "md" })} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
               Export .md
             </Button>
-            <Button onClick={() => exportMutation.mutate("pdf")} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
+            <Button onClick={() => exportMutation.mutate({ format: "pdf" })} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
               Export PDF
             </Button>
-            <Button onClick={() => exportMutation.mutate("docx")} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
+            <Button onClick={() => exportMutation.mutate({ format: "docx" })} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
               Export DOCX
+            </Button>
+            <Button variant="outline" onClick={() => checkMutation.mutate()} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={checkMutation.isPending}>
+              Check export
             </Button>
           </HStack>
           <Panel title="Proposal Preview">
@@ -2402,6 +2422,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               <a href={api.downloadUrl(proposalId, latestDocument.id)} target="_blank" rel="noreferrer">
                 Open generated file
               </a>
+              <DocumentChecks report={latestDocument.check_report} />
             </Box>
           )}
           {visibleRun?.status === "needs_review" && outputDraft?.template_key !== "gov" && (
@@ -2446,8 +2467,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           <Button onClick={() => action(() => api.crossExamine(proposalId), "Cross-examination complete")}>Cross-Examine</Button>
           <Button onClick={() => action(() => api.painChain(proposalId), "Pain chain generated")}>Pain Chain</Button>
           <Button onClick={() => action(() => api.tAndM(proposalId, 1, billingRateOverride ? Number(billingRateOverride) : proposal.data?.client?.billing_rate ?? 125), "Pricing generated")}>T&M Pricing</Button>
-          <Button colorScheme="blue" onClick={() => action(() => api.markdown(proposalId), "Markdown generated")}>Generate Markdown</Button>
-          <Button colorScheme="blue" variant="outline" onClick={() => action(() => api.pdf(proposalId), "PDF generated")}>Generate PDF</Button>
+          <Button colorScheme="blue" onClick={() => exportMutation.mutate({ format: "md" })}>Generate Markdown</Button>
+          <Button colorScheme="blue" variant="outline" onClick={() => exportMutation.mutate({ format: "pdf" })}>Generate PDF</Button>
         </HStack>
       </Panel>
       <Panel title="Proposal Settings">
@@ -2808,6 +2829,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           <pre className="json">{JSON.stringify(proposal.data, null, 2)}</pre>
         </CollapsibleSection>
       </Panel>
+      <BlockedExportModal
+        report={blockedExport?.report ?? null}
+        onClose={() => setBlockedExport(null)}
+        onForce={() => blockedExport && exportMutation.mutate({ format: blockedExport.format, force: true })}
+        isForcing={exportMutation.isPending}
+      />
+      <CheckReportModal report={checkReport} onClose={() => setCheckReport(null)} />
     </Stack>
   );
 }
@@ -3325,11 +3353,14 @@ function CompanyProfileView() {
   const [policies, setPolicies] = useState("");
   const [library, setLibrary] = useState("");
   const [support, setSupport] = useState("");
+  const checks = useQuery({ queryKey: ["export-checks"], queryFn: api.exportChecks });
+  const [severities, setSeverities] = useState<Record<string, CheckSeverity>>({});
   useEffect(() => {
     if (!profile.data) return;
     setPolicies(profile.data.policies.join("\n"));
     setLibrary(JSON.stringify(profile.data.past_performance, null, 2));
     setSupport(profile.data.default_support_annual_percent == null ? "" : String(profile.data.default_support_annual_percent));
+    setSeverities(profile.data.check_severities ?? {});
   }, [profile.data]);
   const save = useMutation({
     mutationFn: () => {
@@ -3338,6 +3369,9 @@ function CompanyProfileView() {
         past_performance: JSON.parse(library),
         default_support_annual_percent: support === "" ? null : Number(support),
         default_payment_terms: profile.data?.default_payment_terms ?? null,
+        check_severities: Object.fromEntries(
+          Object.entries(severities).filter(([id, value]) => value !== checks.data?.find((check) => check.id === id)?.default),
+        ),
       };
       return api.updateCompanyProfile(body);
     },
@@ -3362,6 +3396,28 @@ function CompanyProfileView() {
         <FormControl>
           <FormLabel>Default ongoing support (% per year)</FormLabel>
           <Input type="number" min={0} max={100} value={support} onChange={(event) => setSupport(event.target.value)} />
+        </FormControl>
+        <FormControl>
+          <FormLabel>Export checks</FormLabel>
+          <Stack spacing={2}>
+            {(checks.data ?? []).map((check: ExportCheckInfo) => (
+              <HStack key={check.id} justify="space-between" align="start">
+                <Box>
+                  <Text fontWeight="600" fontSize="sm">{check.id}</Text>
+                  <Text fontSize="sm" color="gray.600">{check.description}</Text>
+                </Box>
+                <select
+                  className="select"
+                  value={severities[check.id] ?? check.default}
+                  onChange={(event) => setSeverities({ ...severities, [check.id]: event.target.value as CheckSeverity })}
+                >
+                  <option value="block">block</option>
+                  <option value="warn">warn</option>
+                  <option value="off">off</option>
+                </select>
+              </HStack>
+            ))}
+          </Stack>
         </FormControl>
         <Button colorScheme="blue" onClick={() => save.mutate()} isLoading={save.isPending}>Save Company Profile</Button>
       </Stack>

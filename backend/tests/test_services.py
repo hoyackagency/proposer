@@ -58,7 +58,7 @@ def test_proposal_service_flow(monkeypatch) -> None:
         )
         assert writer_run.agent_name == "proposal_writer"
 
-        document = generate_markdown(session, proposal.id)
+        document = generate_markdown(session, proposal.id, force=True)
         text = open(document.storage_key, encoding="utf-8").read()
         assert document.format == "md"
         assert document.filename.endswith(".md")
@@ -90,7 +90,7 @@ def test_markdown_uses_selected_msa_template(monkeypatch) -> None:
         session.commit()
         session.refresh(proposal)
 
-        document = generate_markdown(session, proposal.id)
+        document = generate_markdown(session, proposal.id, force=True)
         text = open(document.storage_key, encoding="utf-8").read()
 
         assert "shall remain the exclusive property of Hoyack" in text
@@ -111,7 +111,7 @@ def test_docx_cover_and_footer_follow_document_rules(monkeypatch) -> None:
         session.commit()
         session.refresh(proposal)
 
-        document = generate_docx(session, proposal.id)
+        document = generate_docx(session, proposal.id, force=True)
         doc = Document(document.storage_key)
         paragraphs = [paragraph.text for paragraph in doc.paragraphs]
 
@@ -700,7 +700,7 @@ def test_scope_limitations_rendered_by_default(monkeypatch) -> None:
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=False)
     with session:
-        text = open(generate_markdown(session, proposal.id).storage_key, encoding="utf-8").read()
+        text = open(generate_markdown(session, proposal.id, force=True).storage_key, encoding="utf-8").read()
         assert "# Scope Limitations (Phase 1)" in text
         assert "A limitation that must not be rendered when hidden." in text
         assert "- [Scope Limitations (Phase 1)](#scope-limitations-phase-1)" in text
@@ -712,14 +712,14 @@ def test_hide_scope_limitations_removes_section_and_toc_entry(monkeypatch) -> No
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=True)
     with session:
-        text = open(generate_markdown(session, proposal.id).storage_key, encoding="utf-8").read()
+        text = open(generate_markdown(session, proposal.id, force=True).storage_key, encoding="utf-8").read()
         assert "Scope Limitations" not in text
         assert "A limitation that must not be rendered when hidden." not in text
         # Neighbouring sections and the rest of the TOC survive.
         for kept in ("# Solutions That Define Success", "# Pricing", "# Executive Summary"):
             assert kept in text
 
-        document = generate_docx(session, proposal.id)
+        document = generate_docx(session, proposal.id, force=True)
         doc = Document(document.storage_key)
         body = "\n".join(p.text for p in doc.paragraphs)
         for table in doc.tables:
@@ -736,7 +736,7 @@ def test_hide_scope_limitations_html_toc_drops_the_row(monkeypatch, tmp_path) ->
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=True)
     with session:
-        markdown_path = Path(generate_markdown(session, proposal.id).storage_key)
+        markdown_path = Path(generate_markdown(session, proposal.id, force=True).storage_key)
     html = _markdown_to_print_html(markdown_path, toc_pages={"Pricing": 5})
     assert "Scope Limitations" not in html
     assert "Pricing" in html

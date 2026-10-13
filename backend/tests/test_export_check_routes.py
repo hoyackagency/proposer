@@ -1,0 +1,47 @@
+# backend/tests/test_export_check_routes.py
+from types import SimpleNamespace
+
+import pytest
+from sqlmodel import select
+
+import app.services.document_service as docs_module
+from app.models import GeneratedDocument
+
+from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
+
+
+@pytest.fixture
+def setup(bound, tmp_path, monkeypatch):
+    http, s, proposal, draft, _ = bound
+    monkeypatch.setattr(docs_module, "get_settings", lambda: SimpleNamespace(generated_documents_dir=str(tmp_path / "out")))
+    return http, s, proposal
+
+
+def test_blocked_export_is_422_with_the_report(setup) -> None:
+    http, s, proposal = setup
+    response = http.post(f"/api/v1/proposals/{proposal.id}/documents/docx")
+    assert response.status_code == 422
+    body = response.json()
+    assert body["detail"] == "export blocked"
+    assert "msa_missing" in {f["id"] for f in body["check_report"]["findings"]}
+    assert s.exec(select(GeneratedDocument)).all() == []
+
+
+def test_force_exports_and_returns_the_report(setup) -> None:
+    http, s, proposal = setup
+    body = http.post(f"/api/v1/proposals/{proposal.id}/documents/markdown?force=true").json()
+    assert body["format"] == "md" and body["check_report"]["forced"] is True
+
+
+def test_dry_run_returns_report_and_saves_nothing(setup) -> None:
+    http, s, proposal = setup
+    response = http.post(f"/api/v1/proposals/{proposal.id}/documents/check?format=markdown")
+    assert response.status_code == 200
+    assert "msa_missing" in {f["id"] for f in response.json()["findings"]}
+    assert s.exec(select(GeneratedDocument)).all() == []
+
+
+def test_dry_run_rejects_unknown_format_and_missing_proposal(setup) -> None:
+    http, s, proposal = setup
+    assert http.post(f"/api/v1/proposals/{proposal.id}/documents/check?format=rtf").status_code == 422
+    assert http.post("/api/v1/proposals/00000000-0000-0000-0000-000000000000/documents/check?format=pdf").status_code == 404

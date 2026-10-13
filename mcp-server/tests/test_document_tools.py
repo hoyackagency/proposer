@@ -1,0 +1,42 @@
+# mcp-server/tests/test_document_tools.py
+import httpx
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+
+from proposer_mcp.server import build_server
+
+from .test_planning_tools import FakeClient, call, tool_names
+from .test_review_tools import http_client, text_of
+
+BLOCKED = {"detail": "export blocked", "check_report": {"format": "pdf", "forced": False, "overridden": [], "findings": [
+    {"id": "msa_missing", "severity": "block", "section": "Master Services Agreement", "message": "MSA field 'client_entity_type' has no value", "excerpt": "client_entity_type"},
+]}}
+
+
+def test_document_tools_registered() -> None:
+    assert {"generate_document", "check_document"} <= tool_names(build_server(FakeClient()))
+
+
+def test_generate_document_passes_force() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "generate_document", {"proposal_id": "p1", "format": "pdf"})
+    call(mcp, "generate_document", {"proposal_id": "p1", "format": "pdf", "force": True})
+    assert fake.calls == [
+        ("POST", "/proposals/p1/documents/pdf", None, None),
+        ("POST", "/proposals/p1/documents/pdf", {"force": "true"}, None),
+    ]
+
+
+def test_check_document_proxies_the_dry_run() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "check_document", {"proposal_id": "p1", "format": "docx"})
+    assert fake.calls == [("POST", "/proposals/p1/documents/check", {"format": "docx"}, None)]
+
+
+def test_blocked_export_error_lists_findings() -> None:
+    client = http_client(lambda request: httpx.Response(422, json=BLOCKED))
+    with pytest.raises(ToolError) as caught:
+        call(build_server(client), "generate_document", {"proposal_id": "p1", "format": "pdf"})
+    message = str(caught.value)
+    assert "export blocked" in message and "msa_missing" in message and "client_entity_type" in message and "force" in message

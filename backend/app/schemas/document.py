@@ -16,3 +16,4 @@ class GeneratedDocumentRead(BaseModel):
     version: str
     created_at: datetime
     created_by: str
+    check_report: dict | None = None

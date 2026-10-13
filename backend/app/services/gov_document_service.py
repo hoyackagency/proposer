@@ -186,10 +186,10 @@ def _pdf_toc_pages(path, parts):
     return pages
 
 
-def export(session, proposal, draft, format):
+def export(session, proposal, draft, format, *, force=False, output_dir=None, persist=True):
     from app.services.document_service import _render_html_to_pdf, _slug
     client = session.get(Client, proposal.client_id)
-    directory = Path(get_settings().generated_documents_dir).resolve()
+    directory = Path(output_dir or get_settings().generated_documents_dir).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     # Every export has a unique path so earlier generated documents remain downloadable.
     filename = f"{_slug(draft.cover['title'])}-gov-{uuid4().hex[:12]}.{format}"
@@ -203,7 +203,8 @@ def export(session, proposal, draft, format):
         pages = {}
         # Iterate because adding TOC page numbers can affect pagination.
         for _ in range(3):
-            html_path.write_text(preview(draft, proposal, client, pages), encoding="utf-8")
+            last_html = preview(draft, proposal, client, pages)
+            html_path.write_text(last_html, encoding="utf-8")
             _render_html_to_pdf(html_path, path)
             found = _pdf_toc_pages(path, _export_parts(draft))
             if found == pages:
@@ -213,6 +214,16 @@ def export(session, proposal, draft, format):
             raise RuntimeError("Could not locate every Gov heading in the rendered PDF")
     else:
         raise ValueError("Unknown Gov export format")
-    record = GeneratedDocument(proposal_id=proposal.id, format=format, storage_key=str(path), filename=filename, version=draft.cover["version"])
-    session.add(record); session.commit(); session.refresh(record)
-    return record
+    from app.services.export_check import extract
+    from app.services.export_check.facts import gov_facts
+    from app.services.export_check.gate import finish
+
+    if format == "md":
+        text = extract.from_markdown(path.read_text(encoding="utf-8"))
+    elif format == "docx":
+        text = extract.from_docx(path)
+    else:
+        text = extract.from_print_html(last_html)
+    cleanup = (path.with_suffix(".html"),) if format == "pdf" else ()
+    return finish(session, proposal_id=proposal.id, fmt=format, path=path, filename=filename, version=draft.cover["version"],
+                  text=text, facts=gov_facts(proposal, client, format), force=force, persist=persist, cleanup=cleanup)

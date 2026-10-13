@@ -20,7 +20,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Replace the company profile. Send the full object from get_company_profile with your edits:
         policies (list of strings), past_performance (entries with unique slug ids, title, client_type,
         client_name, may_name_client (default false = anonymous), summary, outcomes, tags, active),
-        default_support_annual_percent and default_payment_terms. Policies override conflicting constraints in every
+        default_support_annual_percent, default_payment_terms, and check_severities (export check id -> "block" | "warn" | "off"; omit to keep the defaults). Policies override conflicting constraints in every
         future proposal, so change them only on the owner's instruction."""
         return client.put("/company-profile", json=profile)
 

@@ -1,0 +1,142 @@
+# backend/app/services/export_check/extract.py
+"""Turn a shipped artefact (markdown file, Word file, print HTML) into checkable sections."""
+
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+
+from app.services.export_check.model import ExportText, Section
+
+MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+DOCX_HEADING_RE = re.compile(r"^Heading (\d)$")
+
+
+def _clean_heading(value: str) -> str:
+    return " ".join(re.sub(r"[*_`]", "", value).split())
+
+
+class _Builder:
+    def __init__(self) -> None:
+        self.sections: list[Section] = []
+        self.heading = self.top = "Front matter"
+        self.lines: list[str] = []
+        self.in_contract = self.in_sow = False
+
+    def heading_line(self, level: int, raw: str) -> None:
+        self.flush()
+        heading = _clean_heading(raw)
+        lowered = heading.lower()
+        if "master services agreement" in lowered:
+            self.in_contract = True
+        if self.in_contract and lowered.startswith("exhibit") and "statement of work" in lowered:
+            self.in_sow = True
+        self.heading = heading
+        if level == 1:
+            self.top = heading
+
+    def add(self, line: str) -> None:
+        self.lines.append(line)
+
+    def flush(self) -> None:
+        body = "\n".join(self.lines).strip()
+        if body:
+            self.sections.append(Section(self.heading, self.top, body, self.in_contract, self.in_sow))
+        self.lines = []
+
+    def build(self, pdf_pages: list[str] | None = None) -> ExportText:
+        self.flush()
+        return ExportText(sections=self.sections, pdf_pages=pdf_pages)
+
+
+def from_markdown(markdown: str) -> ExportText:
+    builder = _Builder()
+    for line in markdown.splitlines():
+        match = MD_HEADING_RE.match(line)
+        if match:
+            builder.heading_line(len(match.group(1)), match.group(2))
+        else:
+            builder.add(line)
+    return builder.build()
+
+
+def from_docx(path: Path) -> ExportText:
+    from docx import Document
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    document = Document(str(path))
+    builder = _Builder()
+    for child in document.element.body.iterchildren():
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            paragraph = Paragraph(child, document)
+            style = paragraph.style.name if paragraph.style is not None else ""
+            match = DOCX_HEADING_RE.match(style or "")
+            if match and paragraph.text.strip():
+                builder.heading_line(int(match.group(1)), paragraph.text)
+            else:
+                builder.add(paragraph.text)
+        elif tag == "tbl":
+            for row in Table(child, document).rows:
+                builder.add(" | ".join(cell.text.strip() for cell in row.cells))
+    builder.flush()
+    footer_lines = [p.text for section in document.sections for part in (section.header, section.footer) for p in part.paragraphs if p.text.strip()]
+    if footer_lines:
+        builder.sections.append(Section("Footer", "Footer", "\n".join(footer_lines)))
+    return ExportText(sections=builder.sections)
+
+
+class _HtmlText(HTMLParser):
+    BLOCK = {"p", "div", "li", "tr", "br", "table", "section", "ul", "ol", "blockquote", "pre"}
+    HIDDEN = {"style", "script", "title", "head"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.builder = _Builder()
+        self.hidden = 0
+        self.heading_level: int | None = None
+        self.buffer: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.HIDDEN:
+            self.hidden += 1
+        elif re.fullmatch(r"h[1-6]", tag):
+            self._line()
+            self.heading_level = int(tag[1])
+        elif tag in ("td", "th"):
+            if "".join(self.buffer).strip():
+                self.buffer.append(" | ")
+        elif tag in self.BLOCK:
+            self._line()
+
+    def handle_endtag(self, tag):
+        if tag in self.HIDDEN:
+            self.hidden = max(0, self.hidden - 1)
+        elif self.heading_level and tag == f"h{self.heading_level}":
+            heading = "".join(self.buffer).strip()
+            self.buffer = []
+            level, self.heading_level = self.heading_level, None
+            if heading:
+                self.builder.heading_line(level, heading)
+        elif tag in self.BLOCK:
+            self._line()
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.buffer.append(data)
+
+    def _line(self) -> None:
+        if self.heading_level:
+            return
+        line = " ".join("".join(self.buffer).split())
+        self.buffer = []
+        if line:
+            self.builder.add(line)
+
+
+def from_print_html(html: str, pdf_pages: list[str] | None = None) -> ExportText:
+    parser = _HtmlText()
+    parser.feed(html)
+    parser.close()
+    parser._line()
+    return parser.builder.build(pdf_pages)

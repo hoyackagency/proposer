@@ -15,3 +15,10 @@ def read_company_profile(session: SessionDep) -> CompanyProfile:
 @router.put("", response_model=CompanyProfile)
 def replace_company_profile(payload: CompanyProfile, session: SessionDep) -> CompanyProfile:
     return save_profile(session, payload)
+
+
+@router.get("/export-checks")
+def list_export_checks() -> list[dict]:
+    from app.services.export_check.checks import REGISTRY
+
+    return [{"id": key, "default": check.default, "description": check.description} for key, check in REGISTRY.items()]

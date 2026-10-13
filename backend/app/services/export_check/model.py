@@ -1,0 +1,82 @@
+# backend/app/services/export_check/model.py
+"""Value types for the export check."""
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.schemas.payment_terms import PaymentTerms
+
+Severity = Literal["block", "warn", "off"]
+
+
+@dataclass(frozen=True)
+class Hit:
+    section: str
+    message: str
+    excerpt: str = ""
+
+
+@dataclass(frozen=True)
+class Section:
+    heading: str
+    top: str
+    text: str
+    in_contract: bool = False
+    in_sow: bool = False
+
+    @property
+    def authored(self) -> bool:
+        """Text the writer or owner wrote: everything outside the MSA, plus its Statement of Work."""
+        return not self.in_contract or self.in_sow
+
+
+@dataclass(frozen=True)
+class ExportText:
+    sections: list[Section]
+    pdf_pages: list[str] | None = None
+
+
+@dataclass(frozen=True)
+class ExportFacts:
+    format: str  # "md" | "docx" | "pdf"
+    upwork_safe: bool = False
+    is_gov: bool = False
+    pricing_total: float | None = None
+    payment_terms: PaymentTerms | None = None
+    msa_missing: list[str] = field(default_factory=list)
+    client_address: str | None = None
+
+
+class Finding(BaseModel):
+    id: str
+    severity: Literal["block", "warn"]
+    section: str
+    message: str
+    excerpt: str = ""
+
+
+class CheckReport(BaseModel):
+    checked_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    format: str
+    forced: bool = False
+    findings: list[Finding] = []
+    overridden: list[str] = []
+
+    @property
+    def blocking(self) -> list[Finding]:
+        return [finding for finding in self.findings if finding.severity == "block"]
+
+
+class ExportBlocked(Exception):
+    def __init__(self, report: CheckReport) -> None:
+        super().__init__("export blocked")
+        self.report = report
+
+
+def excerpt(text: str, start: int, end: int, width: int = 80) -> str:
+    """About `width` characters around text[start:end], whitespace collapsed to single spaces."""
+    pad = max(0, (width - (end - start)) // 2)
+    return " ".join(text[max(0, start - pad):min(len(text), end + pad)].split())

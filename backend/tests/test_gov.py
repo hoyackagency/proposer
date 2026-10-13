@@ -182,8 +182,8 @@ def test_no_draft_no_gov_placeholder_export(session):
 def test_markdown_docx_and_html_share_sections_prices_and_no_internal_notes(session):
     proposal = seed(session)
     _, draft = generate(session, proposal)
-    md = docs.generate_markdown(session, proposal.id)
-    word = docs.generate_docx(session, proposal.id)
+    md = docs.generate_markdown(session, proposal.id, force=True)
+    word = docs.generate_docx(session, proposal.id, force=True)
     html = docs.render_preview_html(session, proposal.id)
     markdown = Path(md.storage_key).read_text()
     doc = Document(word.storage_key)
@@ -195,7 +195,7 @@ def test_markdown_docx_and_html_share_sections_prices_and_no_internal_notes(sess
         assert "$18,000.00" in output and "DRAFT" in output
         assert "check:required_volumes" not in output and "Issues You Face" not in output
     assert doc.tables and doc.tables[0].rows[0]._tr.xpath("./w:trPr/w:tblHeader")
-    second = docs.generate_markdown(session, proposal.id)
+    second = docs.generate_markdown(session, proposal.id, force=True)
     assert second.storage_key != md.storage_key and Path(md.storage_key).exists()
 
 
@@ -211,7 +211,7 @@ def test_pdf_toc_tracks_headings_not_matrix_cross_references(session):
     matrix = next(s for s in draft.sections if s.id == "requirements_matrix")
     matrix.content = "\n\n".join(["Requirement response locations are cross-references, not section headings. " * 5] * 15)
     pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
-    pdf = docs.generate_pdf(session, proposal.id)
+    pdf = docs.generate_pdf(session, proposal.id, force=True)
     reader = PdfReader(pdf.storage_key)
     pages = _pdf_toc_pages(Path(pdf.storage_key), _export_parts(draft))
     assert pages["technical_approach"] > pages["requirements_matrix"]

@@ -1,0 +1,256 @@
+# backend/app/services/export_check/checks.py
+"""The export checks: pure functions over the shipped text and the structured facts."""
+
+import re
+from dataclasses import dataclass
+from typing import Callable, Literal
+
+from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
+from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES
+
+ALL_FORMATS = frozenset({"md", "docx", "pdf"})
+RENDERED_FORMATS = frozenset({"docx", "pdf"})
+
+
+def _finditer(sections, patterns, message):
+    hits = []
+    for section in sections:
+        for pattern in patterns:
+            for match in pattern.finditer(section.text):
+                hits.append(Hit(section.heading, message(match), excerpt(section.text, match.start(), match.end())))
+    return hits
+
+
+def _authored(text: ExportText) -> list[Section]:
+    return [section for section in text.sections if section.authored]
+
+
+PLACEHOLDER_RES = (
+    re.compile(r"\{\{[^{}\n]{0,80}\}\}"),
+    re.compile(r"\[\[[^\[\]\n]{0,80}\]\]"),
+    re.compile(r"\b(?:TBD|TODO|XXX)\b"),
+    re.compile(r"<\s*insert\b[^>\n]{0,80}>", re.IGNORECASE),
+    re.compile(r"\[input needed:[^\]\n]{0,120}\]?", re.IGNORECASE),
+)
+
+
+def check_placeholder(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    return _finditer(text.sections, PLACEHOLDER_RES, lambda m: f"Unfilled placeholder {m.group(0)[:40]!r}")
+
+
+def check_msa_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    return [Hit("Master Services Agreement", f"MSA field '{key}' has no value", key) for key in facts.msa_missing]
+
+
+def check_upwork_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if not facts.upwork_safe:
+        return []
+    hits = []
+    needles = [address for address in (*HOYACK_ADDRESSES, facts.client_address) if address]
+    for section in text.sections:
+        for needle in needles:
+            index = section.text.find(needle)
+            if index >= 0:
+                hits.append(Hit(section.heading, "Address visible in an Upwork-safe export", excerpt(section.text, index, index + len(needle))))
+                break
+        for label, pattern in CONTACT_PATTERNS:
+            for match in pattern.finditer(section.text):
+                hits.append(Hit(section.heading, f"{label.capitalize()} visible in an Upwork-safe export", excerpt(section.text, match.start(), match.end())))
+    return hits
+
+
+RAW_MARKDOWN_RES = (
+    ("bold markers", re.compile(r"\*\*[^*\n]{1,200}\*\*")),
+    ("heading marker", re.compile(r"(?m)^[ \t]*#{1,6}[ \t]+\S")),
+    ("code span", re.compile(r"`[^`\n]{1,200}`")),
+    ("pipe-table row", re.compile(r"(?m)^[ \t]*\|.*\|[ \t]*$")),
+    ("escaped markdown", re.compile(r"\\[_*#|`]")),
+)
+
+
+def check_raw_markdown(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    hits = []
+    for label, pattern in RAW_MARKDOWN_RES:
+        hits += _finditer(text.sections, [pattern], lambda m, label=label: f"Unrendered markdown ({label})")
+    return hits
+
+
+PRICING_SECTION_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|payment")
+TOTAL_RE = re.compile(
+    r"(?im)(\btotal\s+(?:estimated\s+)?(?:project\s+)?(?:price|cost|fees?|budget|investment|amount)\b|\bproject\s+price\b"
+    r"|\bcontract\s+value\b|^[ \t]*\|?[ \t]*\**total\**[ \t]*(?=\|))"
+    r"([^$\n]{0,40})\$\s?(\d[\d,]*(?:\.\d{1,2})?)"
+)
+RECURRING_RE = re.compile(r"(?i)\b(per|each|annual|annually|year|yearly|month|monthly|week|weekly|hour|hourly|support)\b")
+LINE_ITEM_RE = re.compile(r"(?i)\b(milestone|phase|sub-?total)\b")
+
+
+def _pricing_sections(text: ExportText) -> list[Section]:
+    """Where prices and payment terms are stated: Pricing-like sections and the MSA Statement of Work."""
+    return [s for s in _authored(text) if s.in_sow or PRICING_SECTION_RE.search(s.heading) or PRICING_SECTION_RE.search(s.top)]
+
+
+def _amount(value: str) -> float:
+    return float(value.replace(",", ""))
+
+
+def check_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if facts.pricing_total is None:
+        return []
+    hits = []
+    for section in _pricing_sections(text):
+        for match in TOTAL_RE.finditer(section.text):
+            line_start = section.text.rfind("\n", 0, match.start()) + 1
+            prefix = section.text[line_start:match.start()]
+            if RECURRING_RE.search(match.group(2)) or LINE_ITEM_RE.search(prefix) or LINE_ITEM_RE.search(match.group(2)):
+                continue
+            if abs(_amount(match.group(3)) - facts.pricing_total) > 1:
+                hits.append(Hit(section.heading, f"Total ${match.group(3)} differs from the priced total ${facts.pricing_total:,.0f}",
+                                excerpt(section.text, match.start(), match.end())))
+    return hits
+
+
+NET_RE = re.compile(r"(?i)\bnet[\s-]*(\d{1,3})\b")
+DUE_DAYS_RE = re.compile(r"(?i)\bdue\s+(?:within\s+)?(\d{1,3})\s+days\b")
+OFF_PLATFORM_RE = re.compile(r"(?i)\b(wire transfer|bank transfer|ACH|paid directly to Hoyack|pay Hoyack directly|check payable)\b")
+ESCROW_RE = re.compile(r"(?i)\bescrow\b")
+PAYMENT_WORD_RE = re.compile(r"(?i)\b(pay|pays|paid|payment|payments|payable|invoice[sd]?|invoicing|deposit|escrow|fund(?:s|ed|ing)?|billed|billing)\b")
+
+
+def _sentence(text: str, start: int, end: int) -> str:
+    left = max(text.rfind(".", 0, start), text.rfind("\n", 0, start)) + 1
+    stops = [i for i in (text.find(".", end), text.find("\n", end)) if i >= 0]
+    return text[left:min(stops) if stops else len(text)]
+
+
+ADVANCE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:up\s*front|upfront|deposit|advance)\b")
+
+
+def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    terms = facts.payment_terms
+    escrow = facts.upwork_safe or (terms is not None and terms.type == "upwork_escrow")
+    if terms is None and not escrow:
+        return []
+    expected_days = None
+    if terms is not None and not escrow:
+        expected_days = terms.net_days or (30 if terms.type in ("net", "substantial_completion") else None)
+    hits = []
+
+    def add(section, match, message):
+        hits.append(Hit(section.heading, message, excerpt(section.text, match.start(), match.end())))
+
+    for section in _pricing_sections(text):
+        def about_payment(match):
+            return PAYMENT_WORD_RE.search(_sentence(section.text, match.start(), match.end()))
+
+        for pattern in (NET_RE, DUE_DAYS_RE):
+            for match in pattern.finditer(section.text):
+                if not about_payment(match):
+                    continue
+                days = int(match.group(1))
+                if escrow:
+                    add(section, match, "Invoice-and-pay terms contradict Upwork escrow")
+                elif expected_days is not None and days != expected_days:
+                    add(section, match, f"{days}-day payment terms contradict the structured {expected_days} days")
+        if escrow:
+            for match in OFF_PLATFORM_RE.finditer(section.text):
+                add(section, match, "Payment outside Upwork contradicts Upwork escrow")
+        elif ESCROW_RE.search(section.text):
+            match = ESCROW_RE.search(section.text)
+            add(section, match, "Escrow language contradicts the structured payment terms")
+        if terms is not None:
+            for match in ADVANCE_RE.finditer(section.text):
+                if about_payment(match) and float(match.group(1)) != float(terms.advance_percent):
+                    add(section, match, f"{match.group(1)}% advance contradicts the structured {terms.advance_percent:g}%")
+    return hits
+
+
+WARRANTY_RE = re.compile(r"(?i)\b(?:SLA guarantee|warrant(?:y|ies|ed|s)?|guarantee[sd]?)\b")
+NEGATION_RE = re.compile(r"(?i)\b(no|not|without|never)\b[^.]{0,20}$")
+
+
+def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    hits = []
+    for section in _authored(text):
+        for match in WARRANTY_RE.finditer(section.text):
+            if NEGATION_RE.search(section.text[max(0, match.start() - 25):match.start()]):
+                continue
+            hits.append(Hit(section.heading, "Warranty or guarantee language conflicts with the no-warranty policy",
+                            excerpt(section.text, match.start(), match.end())))
+    return hits
+
+
+DOLLAR_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|K|M|million|billion))?")
+PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|appendi|exhibit|relevant experience")
+
+
+def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)]
+    return _finditer(sections, [DOLLAR_RE], lambda m: f"Dollar amount {m.group(0)} outside Pricing and the contract")
+
+
+# Margin and utilization are ordinary client vocabulary ("your gross margins", "plant capacity utilization"),
+# so they leak only in Hoyack's own voice; the other terms are Hoyack pricing mechanics wherever they appear.
+INTERNAL_RES = (
+    re.compile(r"(?i)\b(?:our|hoyack(?:'s)?)\s+(?:[\w-]+\s+){0,2}margins?\b"),
+    re.compile(r"(?i)\b(?:our|hoyack(?:'s)?)\s+(?:[\w-]+\s+){0,2}utili[sz]ation\b"),
+    re.compile(r"(?i)\bcost\s+rates?\b"),
+    re.compile(r"(?i)\bgross[- ]?up\b"),
+    re.compile(r"(?i)\bupwork\s+(?:service\s+)?fees?\b"),
+    re.compile(r"(?i)\brate\s+floors?\b"),
+)
+
+
+MARGIN_PERCENT_RE = re.compile(r"(?i)\bmargins?\s+(?:of\s+)?\d+(?:\.\d+)?\s*%")
+
+
+def check_internal_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    message = lambda m: f"Internal pricing mechanics in client text: {m.group(0)!r}"  # noqa: E731
+    # A stated margin percentage is Hoyack's margin only where Hoyack states its price.
+    return _finditer(_authored(text), INTERNAL_RES, message) + _finditer(_pricing_sections(text), [MARGIN_PERCENT_RE], message)
+
+
+SPILL_RULES = (
+    ("Issues You Face", "Solutions That Define Success"),
+    ("Scope Limitations (Phase 1)", "Pricing"),
+)
+
+
+def _first_content_page(pages: list[str], marker: str) -> int | None:
+    for index, page in enumerate(pages[3:], start=3):
+        if marker in page:
+            return index
+    return None
+
+
+def check_layout_overflow(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if not text.pdf_pages or facts.is_gov:
+        return []
+    hits = []
+    for heading, following in SPILL_RULES:
+        start, end = _first_content_page(text.pdf_pages, heading), _first_content_page(text.pdf_pages, following)
+        if start is not None and end is not None and end > start + 1:
+            hits.append(Hit(heading, f"{heading} spilled beyond one printed page"))
+    return hits
+
+
+@dataclass(frozen=True)
+class Check:
+    fn: Callable[[ExportText, ExportFacts], list[Hit]]
+    default: Literal["block", "warn"]
+    description: str
+    formats: frozenset[str] = ALL_FORMATS
+
+
+REGISTRY: dict[str, Check] = {
+    "placeholder": Check(check_placeholder, "block", "Unfilled placeholders: {{…}}, [[…]], TBD, TODO, XXX, <insert…>, [input needed: …]"),
+    "msa_missing": Check(check_msa_missing, "block", "MSA fields with no value"),
+    "upwork_leak": Check(check_upwork_leak, "block", "Hoyack or client address, email, phone, URL or Calendly link in an Upwork-safe export"),
+    "raw_markdown": Check(check_raw_markdown, "block", "Unrendered markdown in the PDF or Word file", RENDERED_FORMATS),
+    "total_mismatch": Check(check_total_mismatch, "block", "A stated total that differs from the priced total"),
+    "payment_conflict": Check(check_payment_conflict, "block", "Payment wording that contradicts the structured payment terms or Upwork escrow"),
+    "warranty_language": Check(check_warranty_language, "warn", "Warranty or guarantee language (Hoyack gives no warranty)"),
+    "stray_dollars": Check(check_stray_dollars, "warn", "Dollar amounts outside Pricing, the schedules and the contract"),
+    "internal_leak": Check(check_internal_leak, "block", "Margins, cost rates, utilization, gross-up, platform fees or rate floors in client text"),
+    "layout_overflow": Check(check_layout_overflow, "warn", "A one-page PDF section spilled onto extra pages", frozenset({"pdf"})),
+}

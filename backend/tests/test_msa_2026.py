@@ -150,7 +150,7 @@ def test_bound_docx_renders_the_schedules_inside_the_msa(bound) -> None:
     import app.services.document_service as docs_module
 
     http, s, proposal, draft, tmp_path = bound
-    record = docs_module.generate_docx(s, proposal.id)
+    record = docs_module.generate_docx(s, proposal.id, force=True)
     paragraphs = [p.text for p in DocxDocument(record.storage_key).paragraphs]
     assert "Schedule A-1 — Milestone task breakdown" in paragraphs and "Appendices" not in paragraphs
     assert not any("{{" in p for p in paragraphs)
