@@ -85,6 +85,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         bid_context: dict | None = None,
         gov_attach_msa: bool | None = None,
         msa_fields: dict | None = None,
+        support_annual_percent: float | None = None,
     ) -> dict:
         """Update a proposal. Only provided fields change.
 
@@ -95,6 +96,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         (true turns on the Minimum Monthly Commitment / Early Termination / Transition fee provisions; then
         supply their amounts) and sow_warranty_days (replaces the 90-day MSA warranty for this SOW).
         See get_msa_fields for the filled values and what is still missing.
+        support_annual_percent: optional ongoing support priced at this % of the total project price per year,
+        paid in 12 monthly installments (shown in Pricing and the SOW). New proposals default to 15; 0 turns it off.
         """
         body = compact(
             title=title,
@@ -111,6 +114,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             bid_context=bid_context,
             gov_attach_msa=gov_attach_msa,
             msa_fields=msa_fields,
+            support_annual_percent=support_annual_percent,
         )
         return client.patch(f"/proposals/{proposal_id}", json=body)
 

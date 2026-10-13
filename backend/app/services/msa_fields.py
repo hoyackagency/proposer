@@ -118,12 +118,15 @@ def _with_schedules(text: str, schedules: list[tuple[str, Exhibit]]) -> str:
     return "\n\n".join([text, *(_schedule_markdown(label, item) for label, item in schedules)]).strip()
 
 
-def _support_text(draft: ProposalDraft, overrides: dict) -> str:
+def _support_text(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> str:
     days = overrides.get("sow_warranty_days")
     if days in (None, ""):
         match = WARRANTY_RE.search(draft.pricing or "")
         days = match.group(1) if match else None
-    tail = "Support and maintenance after the warranty period are not included and are quoted on request under Section 2.3."
+    from app.services.support_pricing import sow_sentence, support_terms
+
+    terms = support_terms(proposal, draft)
+    tail = sow_sentence(terms) if terms else "Support and maintenance after the warranty period are not included and are quoted on request under Section 2.3."
     if days in (None, ""):
         return f"Warranty: as stated in Section 6.1. {tail}"
     return (
@@ -149,7 +152,7 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
     additional = "None."
     if draft.scope_limitations and not proposal.hide_scope_limitations:
         additional = "Exclusions and conditions:\n\n" + "\n".join(f"- {_scalar(item)}" for item in draft.scope_limitations)
-    texts = {"scope": scope, "schedule": schedule, "fees": fees, "support": _support_text(draft, overrides), "additional": additional}
+    texts = {"scope": scope, "schedule": schedule, "fees": fees, "support": _support_text(proposal, draft, overrides), "additional": additional}
     return {SOW_KEYS[section]: _with_schedules(texts[section], schedules[section]) for section in SOW_ORDER}
 
 

@@ -72,3 +72,10 @@ def test_update_proposal_passes_msa_fields_and_get_msa_fields_proxies() -> None:
     assert fake.calls[0][0] == "PATCH" and fake.calls[0][3]["msa_fields"] == {"sow_warranty_days": 30}
     call(mcp, "get_msa_fields", {"proposal_id": "p1"})
     assert fake.calls[1][:2] == ("GET", "/proposals/p1/msa-fields")
+
+
+def test_update_proposal_passes_support_annual_percent() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "update_proposal", {"proposal_id": "p1", "support_annual_percent": 15})
+    assert fake.calls[0][3]["support_annual_percent"] == 15

@@ -31,6 +31,8 @@ class Proposal(SQLModel, table=True):
     msa_template: str = "MSA-2026.md"
     # Per-proposal MSA placeholder overrides plus commitment_package / sow_warranty_days (spec 2026-10-12-msa-2026).
     msa_fields_json: str = "{}"
+    # Optional ongoing support, % of the total project price per year (None/0 = not offered). New proposals: 15.
+    support_annual_percent: float | None = 15.0
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
     billing_rate_override: float | None = None

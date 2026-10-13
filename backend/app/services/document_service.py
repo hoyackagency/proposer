@@ -157,7 +157,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
 
     _add_section_heading(doc, "Pricing", page_break_before="Pricing" not in compact_headings)
     if draft:
-        _add_multiline_text(doc, _upwork_safe_text(draft.pricing, proposal, client))
+        _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client))
     elif pricing:
         table = doc.add_table(rows=1, cols=2)
         table.style = "Table Grid"
@@ -380,7 +380,7 @@ def _render_markdown(
         lines.extend([f"- {item}" for item in scope_items])
     lines.extend(["", "# Pricing", ""])
     if draft:
-        lines.append(draft.pricing)
+        lines.append(_pricing_text(proposal, draft))
     elif pricing:
         lines.extend(
             [
@@ -431,7 +431,7 @@ def _anchor_for_heading(value: str) -> str:
 
 def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing: PricingModel | None, draft: ProposalDraft | None) -> list[tuple[str, str]]:
     if draft:
-        pricing_text = draft.pricing
+        pricing_text = _pricing_text(proposal, draft)
     elif pricing:
         pricing_text = "\n".join(
             [
@@ -1205,6 +1205,14 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
 def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> str:
     filled = _fill_msa_template(read_msa_template(msa_template), proposal, client, draft)
     return _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
+
+
+def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
+    """The draft's Pricing section plus the optional ongoing-support offer, computed from its total."""
+    from app.services.support_pricing import pricing_paragraph, support_terms
+
+    terms = support_terms(proposal, draft)
+    return f"{draft.pricing.rstrip()}\n\n{pricing_paragraph(terms)}" if terms else draft.pricing
 
 
 def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> str:

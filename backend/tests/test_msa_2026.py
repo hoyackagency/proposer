@@ -206,3 +206,10 @@ def test_paragraph_ending_in_double_space_has_no_trailing_break() -> None:
     import app.services.document_service as docs_module
 
     assert "<p>Proposal For:</p>" in docs_module._parse_markdown("# Title\n\nProposal For:  \n\nNext\n", Path("/tmp"))
+
+
+def test_support_annual_percent_round_trip_and_bounds(api) -> None:
+    http, s, proposal = api
+    assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"support_annual_percent": 15}).json()["support_annual_percent"] == 15
+    assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"support_annual_percent": 101}).status_code == 422
+    assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"support_annual_percent": None}).json()["support_annual_percent"] is None

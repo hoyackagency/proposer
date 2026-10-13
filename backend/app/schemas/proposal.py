@@ -24,6 +24,7 @@ class ProposalCreate(BaseModel):
     billing_rate_override: float | None = None
     upwork_safe: bool = False
     hide_scope_limitations: bool = False
+    support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
 
 
 class ProposalUpdate(BaseModel):
@@ -43,6 +44,7 @@ class ProposalUpdate(BaseModel):
     upwork_safe: bool | None = None
     hide_scope_limitations: bool | None = None
     msa_fields: dict[str, Any] | None = None
+    support_annual_percent: float | None = Field(default=None, ge=0, le=100)
 
     @field_validator("msa_fields")
     @classmethod
@@ -94,6 +96,7 @@ class ProposalRead(BaseModel):
     upwork_safe: bool
     hide_scope_limitations: bool
     msa_fields: dict[str, Any] = Field(default_factory=dict)
+    support_annual_percent: float | None = None
     created_at: datetime
     updated_at: datetime
 
