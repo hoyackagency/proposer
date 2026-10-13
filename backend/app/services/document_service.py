@@ -22,6 +22,7 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
+from app.services import exhibits as exhibits_service
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from app.services.proposal_writer_service import latest_proposal_draft
@@ -36,6 +37,7 @@ TOC_ITEMS = [
     "Solutions That Define Success",
     "Scope Limitations (Phase 1)",
     "Pricing",
+    "Exhibits",
     "Executive Summary",
     "Master Services Agreement",
 ]
@@ -45,11 +47,13 @@ PACKABLE_EXPORT_SECTIONS = [
     "Solutions That Define Success",
     "Scope Limitations (Phase 1)",
     "Pricing",
+    "Exhibits",
     "Executive Summary",
 ]
 PAGE_UNIT_CAPACITY = 3300
 SECTION_HEADING_UNITS = 240
 SCOPE_SECTION_HEADING = "Scope Limitations (Phase 1)"
+EXHIBITS_SECTION_HEADING = "Exhibits"
 
 
 def _scope_hidden(proposal: Proposal | None) -> bool:
@@ -67,12 +71,14 @@ def _msa_hidden(proposal: Proposal | None) -> bool:
     return (proposal.msa_template or "").strip().lower() in {"", "none"}
 
 
-def _toc_items(proposal: Proposal | None) -> list[str]:
+def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None) -> list[str]:
     items = list(TOC_ITEMS)
     if _scope_hidden(proposal):
         items = [item for item in items if item != SCOPE_SECTION_HEADING]
     if _msa_hidden(proposal):
         items = [item for item in items if item != MSA_SECTION_HEADING]
+    if not (draft and draft.exhibits):
+        items = [item for item in items if item != EXHIBITS_SECTION_HEADING]
     return items
 
 
@@ -113,7 +119,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     _set_document_defaults(doc)
     _add_docx_footer(doc)
     _add_cover_page(doc, proposal, client)
-    _add_table_of_contents(doc, toc_pages, toc_items=_toc_items(proposal))
+    _add_table_of_contents(doc, toc_pages, toc_items=_toc_items(proposal, draft))
     _add_version_history(doc, proposal)
 
     docx_sections = _docx_export_sections(proposal, qa, pricing, draft)
@@ -171,6 +177,14 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
         doc.add_paragraph(pricing.pricing_rationale)
     else:
         doc.add_paragraph("Pricing should be finalized after the value model and delivery phase are confirmed.")
+
+    if draft and draft.exhibits:
+        _add_section_heading(doc, EXHIBITS_SECTION_HEADING, page_break_before=EXHIBITS_SECTION_HEADING not in compact_headings)
+        for index, item in enumerate(draft.exhibits):
+            _add_section_heading(doc, exhibits_service.exhibit_heading(index, item), level=2)
+            if item.intro.strip():
+                doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client))
+            _add_multiline_text(doc, _upwork_safe_text(exhibits_service.exhibit_table_markdown(item), proposal, client))
 
     _add_section_heading(doc, "Executive Summary", page_break_before="Executive Summary" not in compact_headings)
     if draft:
@@ -329,7 +343,7 @@ def _render_markdown(
         "",
         "# Table of Contents",
         "",
-        *[f"- [{item}](#{_anchor_for_heading(item)})" for item in _toc_items(proposal)],
+        *[f"- [{item}](#{_anchor_for_heading(item)})" for item in _toc_items(proposal, draft)],
         "",
         "# Document Version History",
         "",
@@ -382,6 +396,9 @@ def _render_markdown(
         )
     else:
         lines.append("Pricing should be finalized after the value model and delivery phase are confirmed.")
+
+    if draft and draft.exhibits:
+        lines.extend(["", f"# {EXHIBITS_SECTION_HEADING}", "", exhibits_service.exhibits_markdown(draft.exhibits)])
 
     lines.extend(["", "# Executive Summary", ""])
     if draft:
@@ -449,6 +466,8 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
         ("Pricing", pricing_text),
         ("Executive Summary", draft.executive_summary if draft else ""),
     ]
+    if draft and draft.exhibits:
+        sections.insert(sections.index(("Pricing", pricing_text)) + 1, (EXHIBITS_SECTION_HEADING, exhibits_service.exhibits_markdown(draft.exhibits)))
     if _scope_hidden(proposal):
         return [entry for entry in sections if entry[0] != SCOPE_SECTION_HEADING]
     return sections
@@ -789,6 +808,14 @@ hr {{
 .section.pricing p {{
   margin-bottom: 0.062in;
 }}
+.section.exhibits {{
+  font-size: 10.6pt;
+  line-height: 1.16;
+}}
+.section.exhibits h2 {{
+  break-after: avoid;
+  page-break-after: avoid;
+}}
 .msa {{
   break-before: page;
   page-break-before: always;
@@ -1013,6 +1040,8 @@ def _section_class(text: str, in_msa: bool, heading_index: int, compact_headings
         return _section_class_with_compact("section pricing", text, compact_headings)
     if text == "Issues You Face":
         return _section_class_with_compact("section issues", text, compact_headings)
+    if text == EXHIBITS_SECTION_HEADING:
+        return _section_class_with_compact("section exhibits", text, compact_headings)
     if text in {"Overview & Objectives", "Solutions That Define Success", "Executive Summary"}:
         return _section_class_with_compact("section", text, compact_headings)
     if heading_index == 1:

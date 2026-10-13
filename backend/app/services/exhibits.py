@@ -112,3 +112,24 @@ def require_valid_exhibits(items: list[Exhibit]) -> None:
         problems.append(f"at most {MAX_EXHIBITS} exhibits")
     if problems:
         raise ExhibitValidationError(problems)
+
+
+def exhibit_heading(index: int, ex: Exhibit) -> str:
+    return f"Exhibit {chr(ord('A') + index)} — {ex.title}"
+
+
+def exhibit_table_markdown(ex: Exhibit) -> str:
+    lines = ["| " + " | ".join(ex.columns) + " |", "| " + " | ".join("---" for _ in ex.columns) + " |"]
+    lines += ["| " + " | ".join(row) + " |" for row in ex.rows]
+    return "\n".join(lines)
+
+
+def exhibits_markdown(items: list[Exhibit]) -> str:
+    blocks = []
+    for index, item in enumerate(items):
+        block = [f"## {exhibit_heading(index, item)}", ""]
+        if item.intro.strip():
+            block += [item.intro.strip(), ""]
+        block.append(exhibit_table_markdown(item))
+        blocks.append("\n".join(block))
+    return "\n\n".join(blocks)
