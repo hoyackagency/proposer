@@ -156,3 +156,17 @@ def test_work_files_are_unique_per_render(monkeypatch, tmp_path) -> None:
         with pytest.raises(ChartOmitted):
             render.render_chart(timeline_spec(view), cache_dir=tmp_path)
     assert len(seen) == 2 and seen[0] != seen[1]
+
+
+def test_write_atomic_temp_names_are_unique_per_thread(tmp_path, monkeypatch) -> None:
+    import threading
+    names = []
+    real = Path.write_bytes
+    monkeypatch.setattr(Path, "write_bytes", lambda self, data: (names.append(self.name), real(self, data))[1])
+    target = tmp_path / "chart.svg"
+    render._write_atomic(target, b"a")
+    worker = threading.Thread(target=render._write_atomic, args=(target, b"b"))
+    worker.start()
+    worker.join()
+    assert len(names) == 2 and names[0] != names[1] and target.read_bytes() == b"b"
+    assert not list(tmp_path.glob("*.tmp"))

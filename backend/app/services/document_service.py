@@ -619,9 +619,9 @@ def _chart_figure_html(image) -> str:
     return f'<figure class="chart">{image.svg}<figcaption>{html.escape(image.caption)}</figcaption></figure>'
 
 
-def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path) -> str:
-    """Markdown export: a marker becomes an image link to the PNG copied into <output_dir>/charts/; an absent chart's
-    marker is dropped. Text without markers is returned unchanged."""
+def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path | None = None) -> str:
+    """Markdown export: a marker becomes one self-contained text line, `*Figure: <title>. <alt>*` (the download is the
+    .md alone, so no image links); an absent chart's marker is dropped. Text without markers is returned unchanged."""
     if "<!-- chart:" not in markdown:
         return markdown
     lines = []
@@ -632,15 +632,8 @@ def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path) 
         image = _chart_image(charts, line)
         if image is None:
             continue
-        target = output_dir / "charts" / Path(image.png_path).name
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(image.png_path, target)
-        except OSError as exc:
-            LOGGER.warning("could not copy chart %s: %s", image.kind, exc)
-            continue
-        title = image.title.replace("[", "(").replace("]", ")")
-        lines.append(f"![{title}](charts/{target.name})")
+        text = " ".join(f"{image.title.rstrip('. ')}. {image.alt}".replace("*", "").split())
+        lines.append(f"*Figure: {text}*")
     return "\n".join(lines)
 
 

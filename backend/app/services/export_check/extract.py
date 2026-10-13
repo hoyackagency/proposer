@@ -12,6 +12,7 @@ DOCX_HEADING_RE = re.compile(r"^Heading (\d)$")
 # Chart markup (WS4) is figure furniture, not authored prose: its labels (prices, dates, percentages) must not reach the checks.
 CHART_MARKER_LINE_RE = re.compile(r"^\s*<!--\s*chart:[a-z]+\s*-->\s*$")
 CHART_IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\(charts/[^)]*\)\s*$")
+CHART_FIGURE_LINE_RE = re.compile(r"^\s*\*Figure:.*\*\s*$")  # the markdown export's text stand-in for a chart
 
 
 def _clean_heading(value: str) -> str:
@@ -54,7 +55,7 @@ class _Builder:
 def from_markdown(markdown: str) -> ExportText:
     builder = _Builder()
     for line in markdown.splitlines():
-        if CHART_MARKER_LINE_RE.match(line) or CHART_IMAGE_LINE_RE.match(line):
+        if CHART_MARKER_LINE_RE.match(line) or CHART_IMAGE_LINE_RE.match(line) or CHART_FIGURE_LINE_RE.match(line):
             continue
         match = MD_HEADING_RE.match(line)
         if match:

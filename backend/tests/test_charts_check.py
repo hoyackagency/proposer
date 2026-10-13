@@ -44,10 +44,13 @@ def test_chart_labels_never_reach_the_checks_markdown(offered, fake_render) -> N
     s, proposal, run_, tmp_path = offered
     record = docs.generate_markdown(s, proposal.id, output_dir=tmp_path / "out")
     text = open(record.storage_key, encoding="utf-8").read()
-    assert "charts/" in text
+    assert "*Figure:" in text
     assert not [i for i in _ids(record) if i in LEAKY]
-    extracted = extract.from_markdown(text.replace("![", "<!-- chart:heatmap -->\n![", 1))
-    assert "chart:" not in "\n".join(sec.text for sec in extracted.sections)
+    extracted = extract.from_markdown(text.replace("*Figure:", "<!-- chart:heatmap -->\n*Figure:", 1))
+    joined = "\n".join(sec.text for sec in extracted.sections)
+    assert "chart:" not in joined and "Figure:" not in joined
+    priced = "*Figure: Offer. Our offer ($708,122.80) costs $9,999,999.*"
+    assert "$" not in "\n".join(sec.text for sec in extract.from_markdown("# T\n\nBody.\n\n" + priced + "\n").sections)
 
 
 def test_chart_labels_never_reach_the_checks_docx(offered, fake_render) -> None:

@@ -16,6 +16,7 @@ services:
       retries: 20
 
   backend:
+    init: true
     build:
       context: ./backend
     environment:

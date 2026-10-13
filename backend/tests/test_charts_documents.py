@@ -14,15 +14,15 @@ from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
 needs_chromium = pytest.mark.skipif(chart_render.find_chromium() is None, reason="no Chromium")
 
 
-def test_markdown_export_links_pngs(offered, fake_render) -> None:
+def test_markdown_export_has_text_figure_lines(offered, fake_render) -> None:
     s, proposal, run, tmp_path = offered
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "out")
     text = open(record.storage_key, encoding="utf-8").read()
     assert "chart:" not in text
-    links = re.findall(r"!\[[^\]]+\]\((charts/[^)]+\.png)\)", text)
-    assert len(links) == 3 and all((tmp_path / "out" / link).exists() for link in links)
+    assert len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 3
+    assert "charts/" not in text and "![" not in text and not (tmp_path / "out" / "charts").exists()
     contract = text.split("# **Master Services Agreement**")[1]
-    assert "charts/" not in contract
+    assert "Figure:" not in contract
 
 
 def test_preview_html_inlines_svg(offered, fake_render) -> None:
@@ -64,7 +64,7 @@ def test_missing_chart_marker_writes_nothing(offered, fake_render, monkeypatch) 
     html = docs.render_preview_html(s, proposal.id)
     assert html.count('<figure class="chart">') == 2
     text = open(docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md").storage_key, encoding="utf-8").read()
-    assert len(re.findall(r"!\[[^\]]+\]\(charts/", text)) == 2 and "chart:" not in text
+    assert len(re.findall(r"^\*Figure: ", text, re.M)) == 2 and "chart:" not in text and "charts/" not in text
 
 
 def test_print_html_parser_drops_markers_without_charts() -> None:
@@ -109,12 +109,12 @@ def test_gov_docx_has_three_more_pictures(session, fake_render, tmp_path) -> Non
     assert "chart:" not in on and "chart:" not in off
 
 
-def test_gov_markdown_links_pngs(session, fake_render, tmp_path) -> None:
+def test_gov_markdown_has_text_figure_lines(session, fake_render, tmp_path) -> None:
     proposal = _gov(session)
     record = docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out")
     text = open(record.storage_key, encoding="utf-8").read()
-    links = re.findall(r"!\[[^\]]+\]\((charts/[^)]+\.png)\)", text)
-    assert "chart:" not in text and len(links) == 3 and all((tmp_path / "out" / link).exists() for link in links)
+    assert "chart:" not in text and "charts/" not in text and len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 3
+    assert not (tmp_path / "out" / "charts").exists()
 
 
 @needs_chromium

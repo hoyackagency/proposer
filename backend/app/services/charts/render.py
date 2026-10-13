@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,7 +42,7 @@ def find_chromium() -> str | None:
 
 def _write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    tmp = path.with_name(path.name + f".{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_bytes(data)
     os.replace(tmp, path)
 
@@ -67,7 +68,7 @@ def _chromium(args: list[str]) -> subprocess.CompletedProcess:
     exe = find_chromium()
     if not exe:
         raise ChartOmitted("Chromium is not available")
-    base = [exe, "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--virtual-time-budget=5000"]
+    base = [exe, "--headless", "--disable-gpu", "--disable-dev-shm-usage", "--no-sandbox", "--hide-scrollbars", "--virtual-time-budget=5000"]
     try:
         return subprocess.run(base + args, check=True, capture_output=True, timeout=TIMEOUT)
     except (subprocess.SubprocessError, OSError) as exc:
