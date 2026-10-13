@@ -91,7 +91,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         The returned run is the pre-review draft. Every new draft gets one automatic adversarial review
         and one master revision by the writer: poll get_review_status until terminal is true, then call
         get_latest_draft for the finalized draft. Do not edit the draft while the review is in progress.
-        include_exhibits=true adds an Exhibits section: the milestone task breakdown plus tables built from facts in the input (never dollar amounts).
+        include_exhibits=true adds supporting tables (the milestone task breakdown plus tables built from facts in the input, never dollar amounts). With an MSA-2026 contract they print as Statement of Work schedules; otherwise as Appendices.
         """
         body = {
             "input_text": input_text,
@@ -141,7 +141,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         draft gets one automatic adversarial review and one master revision by the writer. Poll
         get_review_status until terminal is true, then call get_latest_draft for the finalized draft.
         Do not edit the draft while the review is in progress.
-        include_exhibits=true adds an Exhibits section: the milestone task breakdown plus tables built from facts in the input (never dollar amounts).
+        include_exhibits=true adds supporting tables (the milestone task breakdown plus tables built from facts in the input, never dollar amounts). With an MSA-2026 contract they print as Statement of Work schedules; otherwise as Appendices.
         """
         body = _writer_options(
             target_budget=target_budget,

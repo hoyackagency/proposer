@@ -2175,11 +2175,11 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                 </select>
               </FormControl>
               <FormControl>
-                <FormLabel>Exhibits</FormLabel>
+                <FormLabel>Supporting tables</FormLabel>
                 <HStack>
                   <Switch isChecked={includeExhibits} onChange={(event) => setIncludeExhibits(event.target.checked)} />
                   <Text color="gray.600" fontSize="sm">
-                    Add an Exhibits section: milestone task breakdown plus tables from the input. No dollar amounts.
+                    Add supporting tables (milestone task breakdown plus tables from the input; no dollar amounts). They print as SOW schedules under MSA-2026, otherwise as Appendices.
                   </Text>
                 </HStack>
               </FormControl>
