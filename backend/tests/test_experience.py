@@ -104,3 +104,49 @@ def test_context_carries_policies_and_library(session) -> None:
     context = pws._proposal_context(p, session.get(Client, p.client_id), [], None, ProposalWriterRequest())
     assert "Hoyack policies" in context and "pharma-dea-automation" in context and "- sage-expertise:" not in context
     assert "experience_json" not in context
+
+
+def _render_env(tmp_path, monkeypatch):
+    import app.services.document_service as docs
+
+    monkeypatch.setattr(docs, "get_settings", lambda: type("S", (), {"generated_documents_dir": str(tmp_path)})())
+    monkeypatch.setattr(docs, "_build_toc_pages_from_pdf_layout", lambda *a, **k: {})
+    return docs
+
+
+def rendered_draft(entries) -> ProposalDraft:
+    from app.schemas.proposal_writer import RelevantExperience
+
+    return ProposalDraft(overview_objectives="o", issues_you_face="i", solutions_that_define_success="s", scope_limitations=["x"], pricing="p",
+                         executive_summary="e", adversarial_estimate_notes=[], relevant_experience=[RelevantExperience(**e) for e in entries])
+
+
+def test_markdown_section_sits_between_solutions_and_scope_with_toc(tmp_path, monkeypatch) -> None:
+    docs = _render_env(tmp_path, monkeypatch)
+    proposal = Proposal(client_id=Client().id, title="P", msa_template="none")
+    text = docs._render_markdown(proposal, Client(company_name="C"), [], None, rendered_draft([{"id": "a", "title": "Sage expertise", "text": "Since the 1990s."}]), tmp_path)
+    assert text.index("# Solutions That Define Success") < text.index("# Relevant Experience") < text.index("# Scope Limitations")
+    assert "- **Sage expertise**: Since the 1990s." in text and "- [Relevant Experience](#relevant-experience)" in text
+    empty = docs._render_markdown(proposal, Client(company_name="C"), [], None, rendered_draft([]), tmp_path)
+    assert "Relevant Experience" not in empty
+
+
+def test_docx_renders_experience_bullets(session, tmp_path, monkeypatch) -> None:
+    from docx import Document as DocxDocument
+
+    docs = _render_env(tmp_path, monkeypatch)
+    p = seed(session, msa_template="none")
+    monkeypatch.setattr(docs, "latest_proposal_draft", lambda _s, _pid: rendered_draft([{"id": "a", "title": "Sage expertise", "text": "Since the 1990s."}]))
+    paragraphs = [x.text for x in DocxDocument(docs.generate_docx(session, p.id).storage_key).paragraphs]
+    assert "Relevant Experience" in paragraphs and "Sage expertise: Since the 1990s." in paragraphs
+
+
+def test_update_draft_edits_relevant_experience(session, monkeypatch) -> None:
+    from app.schemas.proposal_writer import ProposalDraftUpdate, RelevantExperience
+
+    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *a, **k: draft(["sage-expertise"]))
+    p = seed(session)
+    pws.run_proposal_writer(session, p.id, ProposalWriterRequest(force_llm=True))
+    pws.update_latest_proposal_draft(session, p.id, ProposalDraftUpdate(relevant_experience=[RelevantExperience(id="custom", title="Custom", text="Edited.")]))
+    output = json.loads(pws._latest_writer_run(session, p.id).output_json)
+    assert output["relevant_experience"] == [{"id": "custom", "title": "Custom", "text": "Edited."}]

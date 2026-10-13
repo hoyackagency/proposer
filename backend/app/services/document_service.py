@@ -35,6 +35,7 @@ TOC_ITEMS = [
     "Overview & Objectives",
     "Issues You Face",
     "Solutions That Define Success",
+    "Relevant Experience",
     "Scope Limitations (Phase 1)",
     "Pricing",
     "Appendices",
@@ -45,6 +46,7 @@ PACKABLE_EXPORT_SECTIONS = [
     "Overview & Objectives",
     "Issues You Face",
     "Solutions That Define Success",
+    "Relevant Experience",
     "Scope Limitations (Phase 1)",
     "Pricing",
     "Appendices",
@@ -53,6 +55,7 @@ PACKABLE_EXPORT_SECTIONS = [
 PAGE_UNIT_CAPACITY = 3300
 SECTION_HEADING_UNITS = 240
 SCOPE_SECTION_HEADING = "Scope Limitations (Phase 1)"
+EXPERIENCE_SECTION_HEADING = "Relevant Experience"
 EXHIBITS_SECTION_HEADING = "Appendices"
 
 
@@ -77,6 +80,8 @@ def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None) ->
         items = [item for item in items if item != SCOPE_SECTION_HEADING]
     if _msa_hidden(proposal):
         items = [item for item in items if item != MSA_SECTION_HEADING]
+    if not getattr(draft, "relevant_experience", None):
+        items = [item for item in items if item != EXPERIENCE_SECTION_HEADING]
     if not _body_exhibits(proposal, draft):
         items = [item for item in items if item != EXHIBITS_SECTION_HEADING]
     return items
@@ -148,6 +153,10 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
         _add_answer(doc, qa, "how_will_this_solve")
         _add_answer(doc, qa, "alternatives_tradeoffs")
 
+    experience_text = _experience_markdown(draft)
+    if experience_text:
+        _add_section_heading(doc, EXPERIENCE_SECTION_HEADING, page_break_before=EXPERIENCE_SECTION_HEADING not in compact_headings)
+        _add_multiline_text(doc, _upwork_safe_text(experience_text, proposal, client))
     if not _scope_hidden(proposal):
         _add_section_heading(doc, SCOPE_SECTION_HEADING, page_break_before=SCOPE_SECTION_HEADING not in compact_headings)
         doc.add_paragraph(_default_scope_intro(proposal))
@@ -374,6 +383,9 @@ def _render_markdown(
         ),
         "",
     ])
+    experience_text = _experience_markdown(draft)
+    if experience_text:
+        lines.extend([f"# {EXPERIENCE_SECTION_HEADING}", "", experience_text, ""])
     if not _scope_hidden(proposal):
         lines.extend([f"# {SCOPE_SECTION_HEADING}", "", _default_scope_intro(proposal), ""])
         scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
@@ -464,6 +476,7 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
             "Solutions That Define Success",
             draft.solutions_that_define_success if draft else "\n".join(filter(None, [_answer_text(qa, "what_will_it_take"), _answer_text(qa, "how_will_this_solve"), _answer_text(qa, "alternatives_tradeoffs")])),
         ),
+        *([(EXPERIENCE_SECTION_HEADING, _experience_markdown(draft))] if _experience_markdown(draft) else []),
         (SCOPE_SECTION_HEADING, scope_text),
         ("Pricing", pricing_text),
         ("Executive Summary", draft.executive_summary if draft else ""),
@@ -1048,6 +1061,8 @@ def _section_class(text: str, in_msa: bool, heading_index: int, compact_headings
         return _section_class_with_compact("section pricing", text, compact_headings)
     if text == "Issues You Face":
         return _section_class_with_compact("section issues", text, compact_headings)
+    if text == EXPERIENCE_SECTION_HEADING:
+        return _section_class_with_compact("section", text, compact_headings)
     if text == EXHIBITS_SECTION_HEADING:
         return _section_class_with_compact("section appendices", text, compact_headings)
     if text in {"Overview & Objectives", "Solutions That Define Success", "Executive Summary"}:
@@ -1209,6 +1224,12 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
 def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> str:
     filled = _fill_msa_template(read_msa_template(msa_template), proposal, client, draft)
     return _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
+
+
+def _experience_markdown(draft) -> str:
+    """Relevant Experience bullets, written from the company library snapshot (never by the model)."""
+    entries = getattr(draft, "relevant_experience", None) or []
+    return "\n".join(f"- **{entry.title}**: {entry.text}" for entry in entries)
 
 
 def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:

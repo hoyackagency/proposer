@@ -577,7 +577,7 @@ def update_latest_proposal_draft(
     if update.exhibits is not None:
         exhibits_service.require_valid_exhibits(update.exhibits)
     for key, value in update_data.items():
-        if (key in EDITABLE_DRAFT_FIELDS or key == "exhibits") and value is not None:
+        if (key in EDITABLE_DRAFT_FIELDS or key in ("exhibits", "relevant_experience")) and value is not None:
             data[key] = value
     updated = ProposalDraft.model_validate(data)
     status, error_message, review_fields = _planning_review(updated, extra_fields)
