@@ -40,7 +40,7 @@ def _msa_missing(proposal, client, draft) -> list[str]:
     return fill_msa(template, msa_field_values(proposal, client, draft if isinstance(draft, ProposalDraft) else None))[1]
 
 
-def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile) -> ExportFacts:
+def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile, engine_stale: str | None = None) -> ExportFacts:
     return ExportFacts(
         format=fmt,
         upwork_safe=bool(proposal.upwork_safe),
@@ -48,8 +48,10 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         payment_terms=resolve_terms(proposal, profile),
         msa_missing=_msa_missing(proposal, client, draft),
         client_address=client.address if client else None,
+        engine_stale=engine_stale,
     )
 
 
-def gov_facts(proposal, client, fmt: str) -> ExportFacts:
-    return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True, client_address=client.address if client else None)
+def gov_facts(proposal, client, fmt: str, pricing_total: float | None = None, engine_stale: str | None = None) -> ExportFacts:
+    return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True, pricing_total=pricing_total,
+                       client_address=client.address if client else None, engine_stale=engine_stale)

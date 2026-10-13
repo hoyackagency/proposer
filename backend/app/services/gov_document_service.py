@@ -215,6 +215,7 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
     else:
         raise ValueError("Unknown Gov export format")
     from app.services.export_check import extract
+    from app.services.engine_pricing import offer_status
     from app.services.export_check.facts import gov_facts
     from app.services.export_check.gate import finish
 
@@ -225,5 +226,9 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
     else:
         text = extract.from_print_html(last_html)
     cleanup = (path.with_suffix(".html"),) if format == "pdf" else ()
+    view, engine_stale = offer_status(session, proposal)
+    if view is None and engine_stale is None and str(draft.pricing_source or "").startswith("engine:"):
+        engine_stale = "the draft was priced from an engine offer that is no longer set; choose an offer or regenerate the pricing"
+    engine_fee = float(draft.pricing_snapshot["engine_fee"]) if draft.pricing_snapshot.get("engine_fee") else None
     return finish(session, proposal_id=proposal.id, fmt=format, path=path, filename=filename, version=draft.cover["version"],
-                  text=text, facts=gov_facts(proposal, client, format), force=force, persist=persist, cleanup=cleanup)
+                  text=text, facts=gov_facts(proposal, client, format, pricing_total=engine_fee, engine_stale=engine_stale), force=force, persist=persist, cleanup=cleanup)
