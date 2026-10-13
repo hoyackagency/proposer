@@ -2,15 +2,16 @@
 import { Badge, Box, Button, HStack, Stack, Switch, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { api, errorDetail } from "./api/client";
+import { api, errorDetail, type AgentRun } from "./api/client";
 
 const STATUS_COLOR: Record<string, string> = { complete: "green", gate_failed: "red", needs_review: "orange" };
 
-export function EngineRuns({ proposalId, offer, template = "default", milestoneScope }: {
+export function EngineRuns({ proposalId, offer, template = "default", milestoneScope, onSaved }: {
   proposalId: string;
   offer?: { run_id: string; row_id: string } | null;
   template?: "default" | "gov";
   milestoneScope?: Record<string, string>;
+  onSaved?: (run: AgentRun) => void;
 }) {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -23,6 +24,13 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
     enabled: Boolean(adopted),
   });
   const status = useQuery({ queryKey: ["engine-offer", proposalId], queryFn: () => api.engineOfferStatus(proposalId) });
+  // An edit during the automatic review cancels its master revision, so saving waits for it.
+  const review = useQuery({
+    queryKey: ["engine-review-flag", proposalId],
+    queryFn: () => api.automaticReview(proposalId),
+    refetchInterval: (q) => (q.state.data && !q.state.data.terminal ? 3000 : false),
+  });
+  const reviewRunning = Boolean(review.data && !review.data.terminal);
   const [scope, setScope] = useState<Record<string, string>>({});
   const scopeKey = JSON.stringify(milestoneScope ?? {});
   useEffect(() => setScope(milestoneScope ?? {}), [scopeKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -31,8 +39,9 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
       const milestone_scope = Object.fromEntries(Object.entries(scope).filter(([, text]) => text.trim()));
       return api.updateProposalDraft(proposalId, template === "gov" ? { template_key: "gov", milestone_scope } : { milestone_scope });
     },
-    onSuccess: () => {
+    onSuccess: (run) => {
       queryClient.invalidateQueries({ queryKey: ["proposal-writer-run", proposalId] });
+      onSaved?.(run);
       toast({ status: "success", title: "Milestone descriptions saved" });
     },
     onError: (error) => toast({ status: "error", title: "Save failed", description: errorDetail(error) }),
@@ -89,7 +98,8 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
                 onChange={(e) => setScope({ ...scope, [m.id]: e.target.value })} />
             </Box>
           ))}
-          <Box><Button size="sm" onClick={() => saveScope.mutate()} isLoading={saveScope.isPending}>Save descriptions</Button></Box>
+          <Box><Button size="sm" onClick={() => saveScope.mutate()} isLoading={saveScope.isPending} isDisabled={reviewRunning}
+            title={reviewRunning ? "Wait for the automatic review to finish" : undefined}>Save descriptions</Button></Box>
         </Stack>
       )}
       {client && (
