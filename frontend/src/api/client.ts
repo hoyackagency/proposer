@@ -95,6 +95,7 @@ export type Client = {
 
 export type Proposal = {
   id: string;
+  engine_offer?: { run_id: string; row_id: string } | null;
   client_id: string;
   title: string;
   project_name?: string;
@@ -145,6 +146,8 @@ export type CompanyProfile = {
   default_support_annual_percent: number | null;
   default_payment_terms: PaymentTerms | null;
   check_severities?: Record<string, CheckSeverity>;
+  upwork_fee_percent?: number;
+  rate_floor?: number;
 };
 
 export type ProposalDetail = Proposal & {
@@ -262,6 +265,19 @@ export class ExportBlockedError extends Error {
     this.report = report;
   }
 }
+
+export type EngineRunSummary = { id: string; created_at: string; created_by: string; status: string; reason: string | null; p70_hours: string | null; adopted: boolean };
+export type EngineMenuRow = {
+  row_id: string; resources: number; pace: string; priced: boolean; selectable: boolean; advice: string | null;
+  unit?: string; fee?: string; weeks?: string; end_date?: string; meets_target?: boolean; recommended: boolean;
+};
+export type EngineRun = EngineRunSummary & {
+  proposal_id: string;
+  outputs: {
+    client?: { hours: Record<string, string>; menu: EngineMenuRow[]; recommended: string | null; target_date: string | null };
+    internal?: { rows: Array<Record<string, unknown>> };
+  };
+};
 
 export type AgentRun = {
   id: string;
@@ -658,6 +674,11 @@ export const api = {
   docx: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/docx${force ? "?force=true" : ""}`, { method: "POST" }),
   checkExport: (id: string, format: "markdown" | "pdf" | "docx") => request<CheckReport>(`/proposals/${id}/documents/check?format=${format}`, { method: "POST" }),
   exportChecks: () => request<ExportCheckInfo[]>("/company-profile/export-checks"),
+  engineRuns: (proposalId: string) => request<EngineRunSummary[]>(`/proposals/${proposalId}/engine-runs`),
+  engineRun: (proposalId: string, runId: string) => request<EngineRun>(`/proposals/${proposalId}/engine-runs/${runId}`),
+  adoptEngineRun: (proposalId: string, runId: string) => request<EngineRun>(`/proposals/${proposalId}/engine-runs/${runId}/adopt`, { method: "POST" }),
+  setEngineOffer: (proposalId: string, runId: string, rowId: string) =>
+    request<{ run_id: string; row_id: string }>(`/proposals/${proposalId}/engine-offer`, { method: "PUT", body: JSON.stringify({ run_id: runId, row_id: rowId }) }),
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,
   downloadUrl: (proposalId: string, documentId: string) => `${API_BASE}/proposals/${proposalId}/documents/${documentId}`,

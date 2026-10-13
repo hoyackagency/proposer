@@ -1,0 +1,64 @@
+# backend/tests/engine_run_fixtures.py
+"""Engine-run inputs for tests: the synthetic Appendix B example, and LMI v1 when its (gitignored) mechanics exist."""
+
+import json
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement, UncertaintyFlags
+from app.services.engine_runs.schemas import AdoptRun, CapacitySettings, EngineRunInput, Maturity, RequirementInput
+from tests.estimation_fixtures import appendix_b
+
+LMI_DIR = Path(__file__).resolve().parents[2] / "docs" / "lmi-2026-10" / "mech"
+TITLES = {"R-001": "Accounts", "R-002": "Ordering", "R-003": "Catalog", "R-004": "Administration", "R-005": "Payments"}
+
+
+def synthetic_input(**capacity) -> EngineRunInput:
+    requirements, function_list, classes = appendix_b()
+    depends = {"R-002": ["R-001"], "R-003": ["R-001"], "R-005": ["R-002"]}
+    settings = {"start_date": date(2026, 11, 2), "paces": [Decimal("30")], "resources_min": 1, "resources_max": 3, **capacity}
+    return EngineRunInput(
+        requirements=[RequirementInput(requirement=r, title=TITLES[r.r_id], depends_on=depends.get(r.r_id, [])) for r in requirements],
+        runs=[function_list] * 3,
+        classifications=[classes] * 3,
+        maturity=Maturity(state="apd", evidence="Synthetic client-written scope.", sources=["appendix-b"]),
+        capacity=CapacitySettings(**settings),
+    )
+
+
+def lmi_available() -> bool:
+    return (LMI_DIR / "requirements.json").exists()
+
+
+def lmi_input() -> EngineRunInput:
+    raw = json.loads((LMI_DIR / "requirements.json").read_text())
+    requirements = [
+        RequirementInput(
+            requirement=Requirement(r_id=r["r_id"], provenance=r["provenance"], withdrawn=r["withdrawn"],
+                                    flags=UncertaintyFlags(**r["flags"]), premium=r["premium"]),
+            title=r["title"],
+            depends_on=list(r.get("depends_on") or []),
+        )
+        for r in raw["requirements"]
+    ]
+
+    def run(i: int) -> FunctionList:
+        data = json.loads((LMI_DIR / f"ident-run-{i}.json").read_text())
+        return FunctionList.model_validate(data.get("function_list", data))
+
+    def classes(i: int) -> list[ItemClassification]:
+        return [ItemClassification.model_validate(c) for c in json.loads((LMI_DIR / "compute" / f"classification_run{i}.json").read_text())]
+
+    return EngineRunInput(
+        requirements=requirements,
+        runs=[run(1), run(2), run(3)],
+        classifications=[classes(1), classes(2), classes(3)],
+        adopt=AdoptRun(run=3, reason="LMI v1: the majority list was unusable; run 3 adopted"),
+        maturity=Maturity(state="apd", evidence="Client-written RFP and Upwork post (LMI v1 maturity record).", sources=["snapshot/02", "snapshot/01"]),
+        capacity=CapacitySettings(
+            start_date=date(2026, 10, 26), paces=[Decimal("30"), Decimal("34")], resources_min=1, resources_max=6,
+            target_date=date(2026, 12, 31),
+            holidays=[date(2026, 11, 26), date(2026, 11, 27), date(2026, 12, 24), date(2026, 12, 25), date(2027, 1, 1)],
+        ),
+    )

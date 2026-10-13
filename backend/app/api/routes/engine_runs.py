@@ -1,0 +1,66 @@
+# backend/app/api/routes/engine_runs.py
+"""Engine runs (WS3a): stored estimate-and-price runs, adoption, offer and the client-safe view."""
+
+import json
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+from sqlmodel import select
+
+from app.api.deps import SessionDep
+from app.models.engine_run import EngineRun
+from app.services.engine_runs import service
+from app.services.engine_runs.schemas import EngineRunInput
+
+router = APIRouter(tags=["engine-runs"])
+
+
+class OfferChoice(BaseModel):
+    run_id: UUID
+    row_id: str
+
+
+def _full(run: EngineRun) -> dict:
+    return {**service.summary(run), "proposal_id": str(run.proposal_id), "versions": json.loads(run.versions_json),
+            "inputs": run.inputs, "outputs": run.outputs}
+
+
+def _call(fn, *args):
+    try:
+        return fn(*args)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/proposals/{proposal_id}/engine-runs", status_code=201)
+def create_engine_run(proposal_id: UUID, payload: EngineRunInput, session: SessionDep) -> dict:
+    return _full(_call(service.create_run, session, proposal_id, payload, "mcp"))
+
+
+@router.get("/proposals/{proposal_id}/engine-runs")
+def list_engine_runs(proposal_id: UUID, session: SessionDep) -> list[dict]:
+    runs = session.exec(select(EngineRun).where(EngineRun.proposal_id == proposal_id).order_by(EngineRun.created_at)).all()
+    return [service.summary(run) for run in runs]
+
+
+@router.get("/proposals/{proposal_id}/engine-runs/{run_id}")
+def get_engine_run(proposal_id: UUID, run_id: UUID, session: SessionDep) -> dict:
+    return _full(_call(service.get_run, session, proposal_id, run_id))
+
+
+@router.post("/proposals/{proposal_id}/engine-runs/{run_id}/adopt")
+def adopt_engine_run(proposal_id: UUID, run_id: UUID, session: SessionDep) -> dict:
+    return _full(_call(service.adopt, session, proposal_id, run_id))
+
+
+@router.get("/proposals/{proposal_id}/engine-runs/{run_id}/client-view")
+def engine_run_client_view(proposal_id: UUID, run_id: UUID, session: SessionDep) -> dict:
+    return service.client_view(_call(service.get_run, session, proposal_id, run_id))
+
+
+@router.put("/proposals/{proposal_id}/engine-offer")
+def set_engine_offer(proposal_id: UUID, choice: OfferChoice, session: SessionDep) -> dict:
+    return _call(service.set_offer, session, proposal_id, choice.run_id, choice.row_id)

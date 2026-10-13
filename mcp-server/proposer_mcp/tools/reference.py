@@ -12,7 +12,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def get_company_profile() -> dict:
         """Hoyack's company profile: policies the writer always follows (no warranty, support offer,
         Upwork payment, staffing disclosure, no margins), the past performance library the writer picks
-        relevant experience from, and defaults (support %, payment terms)."""
+        relevant experience from, defaults (support %, payment terms), export check severities, and the
+        internal pricing settings upwork_fee_percent and rate_floor (never quote these to a client)."""
         return client.get("/company-profile")
 
     @mcp.tool()
@@ -20,7 +21,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Replace the company profile. Send the full object from get_company_profile with your edits:
         policies (list of strings), past_performance (entries with unique slug ids, title, client_type,
         client_name, may_name_client (default false = anonymous), summary, outcomes, tags, active),
-        default_support_annual_percent, default_payment_terms, and check_severities (export check id -> "block" | "warn" | "off"; omit to keep the defaults). Policies override conflicting constraints in every
+        default_support_annual_percent, default_payment_terms, and check_severities (export check id -> "block" | "warn" | "off"), upwork_fee_percent and rate_floor. This is a
+        full replace: send every field back, because an omitted field resets to its default. Policies override conflicting constraints in every
         future proposal, so change them only on the owner's instruction."""
         return client.put("/company-profile", json=profile)
 

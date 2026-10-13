@@ -25,6 +25,9 @@ class CompanyProfile(BaseModel):
     default_support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
     default_payment_terms: PaymentTerms | None = None
     check_severities: dict[str, Literal["block", "warn", "off"]] = {}
+    # Internal pricing settings (WS3a): never rendered in client text.
+    upwork_fee_percent: float = Field(default=10.0, ge=0, lt=50)
+    rate_floor: float = Field(default=175.0, ge=0)
 
     @field_validator("check_severities")
     @classmethod
