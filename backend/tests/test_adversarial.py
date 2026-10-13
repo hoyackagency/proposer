@@ -5820,3 +5820,35 @@ def test_r8_b2_the_worker_drops_a_protection_removal_and_reports_it(env):
                for d in revision["decisions"])
     text = "\n".join(master_revision_markdown(revision))
     assert "Commitment auditor: 1 of 1 removed sentences carried a protective qualifier" in text
+
+
+EXHIBIT = dict(title="Capacity options", intro="", columns=["Team", "Finish"], rows=[["6 people", "Mar 31, 2027"]], source="writer")
+
+
+def add_exhibit_to_base_draft(env) -> None:
+    with Session(env[0]) as s:
+        base = s.exec(select(AgentRun).where(AgentRun.proposal_id == env[1])).one()
+        raw = json.loads(base.output_json)
+        raw["exhibits"] = [EXHIBIT]
+        base.output_json = canonical(raw)
+        s.add(base)
+        s.commit()
+
+
+def test_review_packet_includes_exhibits(env):
+    add_exhibit_to_base_draft(env)
+    with Session(env[0]) as s:
+        proposal = s.get(Proposal, env[1])
+        raw = json.loads(s.exec(select(AgentRun).where(AgentRun.proposal_id == env[1])).one().output_json)
+        packet = build_packet(s, proposal, raw, "rev-1")
+    text = next(d["text"] for d in packet["documents"] if d["document_id"] == "proposal")
+    assert "# Exhibits" in text and "| 6 people | Mar 31, 2027 |" in text
+
+
+def test_master_revision_leaves_exhibits_byte_identical(env):
+    add_exhibit_to_base_draft(env)
+    FakeTransport.behavior = "negative"
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, writer([("executive_summary", "Proposed approach.")]))
+    base, revised = writer_runs(env)
+    assert json.loads(revised.output_json)["exhibits"] == json.loads(base.output_json)["exhibits"] == [EXHIBIT]
