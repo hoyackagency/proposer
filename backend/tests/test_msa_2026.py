@@ -222,3 +222,12 @@ def test_upwork_safe_signature_block_closes_before_the_msa() -> None:
     html_text = docs_module._parse_markdown(markdown, Path("/tmp"))
     assert "<p>## " not in html_text and "<p>| A" not in html_text and "<p>---</p>" not in html_text
     assert "<h1>Master Services Agreement</h1>" in html_text and "<h2>Client</h2>" in html_text and "<table" in html_text
+
+
+def test_payment_terms_setting_round_trip_and_validation(api) -> None:
+    http, s, proposal = api
+    terms = {"type": "upwork_escrow", "advance_percent": 20, "review_days": 5}
+    body = http.patch(f"/api/v1/proposals/{proposal.id}", json={"payment_terms": terms}).json()
+    assert body["payment_terms"]["type"] == "upwork_escrow" and body["payment_terms"]["review_days"] == 5
+    assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"payment_terms": {"type": "net", "advance_percent": 120}}).status_code == 422
+    assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"payment_terms": None}).json()["payment_terms"] is None

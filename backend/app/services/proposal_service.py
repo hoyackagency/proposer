@@ -24,7 +24,8 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
         if campaign:
             campaigns.append(campaign.model_dump(mode="json"))
     return {
-        **proposal.model_dump(exclude={"bid_context_json", "msa_fields_json"}),
+        **proposal.model_dump(exclude={"bid_context_json", "msa_fields_json", "payment_terms_json"}),
+        "payment_terms": proposal.payment_terms,
         "bid_context": proposal.bid_context,
         "msa_fields": proposal.msa_fields,
         "client": client.model_dump(mode="json") if client else None,

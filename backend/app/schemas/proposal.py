@@ -2,6 +2,7 @@ from datetime import datetime
 from uuid import UUID
 from typing import Any, Literal
 from app.schemas.gov import BidContext
+from app.schemas.payment_terms import PaymentTerms
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -45,6 +46,7 @@ class ProposalUpdate(BaseModel):
     hide_scope_limitations: bool | None = None
     msa_fields: dict[str, Any] | None = None
     support_annual_percent: float | None = Field(default=None, ge=0, le=100)
+    payment_terms: PaymentTerms | None = None
 
     @field_validator("msa_fields")
     @classmethod
@@ -94,6 +96,7 @@ class ProposalRead(BaseModel):
     hide_scope_limitations: bool
     msa_fields: dict[str, Any] = Field(default_factory=dict)
     support_annual_percent: float | None = None
+    payment_terms: PaymentTerms | None = None
     created_at: datetime
     updated_at: datetime
 

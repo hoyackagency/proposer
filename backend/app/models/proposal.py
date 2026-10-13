@@ -24,6 +24,11 @@ class Proposal(SQLModel, table=True):
         return json.loads(self.bid_context_json or "{}")
 
     @property
+    def payment_terms(self) -> dict | None:
+        import json
+        return json.loads(self.payment_terms_json) if self.payment_terms_json else None
+
+    @property
     def msa_fields(self) -> dict:
         import json
         return json.loads(self.msa_fields_json or "{}")
@@ -33,6 +38,8 @@ class Proposal(SQLModel, table=True):
     msa_fields_json: str = "{}"
     # Optional ongoing support, % of the total project price per year (None/0 = not offered). New proposals: 15.
     support_annual_percent: float | None = 15.0
+    # Structured PaymentTerms JSON; None keeps parsing the constraint text.
+    payment_terms_json: str | None = None
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
     billing_rate_override: float | None = None

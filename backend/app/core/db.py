@@ -65,6 +65,7 @@ def _ensure_proposal_columns() -> None:
         "gov_attach_msa": "ALTER TABLE proposal ADD COLUMN gov_attach_msa BOOLEAN DEFAULT FALSE NOT NULL",
         # NULL for existing proposals so their exports do not change; new proposals default to 15 in the model.
         "support_annual_percent": "ALTER TABLE proposal ADD COLUMN support_annual_percent FLOAT",
+        "payment_terms_json": "ALTER TABLE proposal ADD COLUMN payment_terms_json TEXT",
         "msa_fields_json": "ALTER TABLE proposal ADD COLUMN msa_fields_json TEXT DEFAULT '{}' NOT NULL",
         "hide_scope_limitations": (
             "ALTER TABLE proposal ADD COLUMN hide_scope_limitations BOOLEAN DEFAULT FALSE NOT NULL"

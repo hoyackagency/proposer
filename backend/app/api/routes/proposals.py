@@ -158,6 +158,9 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
             raise HTTPException(status_code=422, detail=f"{key} cannot be null")
     if "bid_context" in data:
         data["bid_context_json"] = json.dumps(data.pop("bid_context"))
+    if "payment_terms" in data:
+        terms = data.pop("payment_terms")
+        data["payment_terms_json"] = json.dumps(terms) if terms else None
     if "msa_fields" in data:
         data["msa_fields_json"] = json.dumps(data.pop("msa_fields") or {})
     if "msa_template" in data:

@@ -17,6 +17,7 @@ from app.core import config as app_config
 from app.core.config import configure_llm_provider_env, get_llm_api_key, get_openai_api_key, get_settings
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
+from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import (
     PLANNING_ENGAGEMENT_KINDS,
     PlanningDraft,
@@ -207,6 +208,15 @@ def run_proposal_writer(
     qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     llm_config: dict[str, object] | None = None
+    if request.payment_terms is None:
+        stored = proposal.payment_terms
+        if stored is None:
+            from app.services.company_profile import load as load_company_profile
+
+            default = load_company_profile().default_payment_terms
+            stored = default.model_dump() if default else None
+        if stored is not None:
+            request = request.model_copy(update={"payment_terms": PaymentTerms.model_validate(stored)})
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
 
     campaigns = _proposal_campaigns(proposal)
@@ -389,6 +399,7 @@ def _create_running_writer_run(
         "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
         "allow_research_plan": request.allow_research_plan,
         **({"include_exhibits": True} if request.include_exhibits else {}),
+        **({"payment_terms": request.payment_terms.model_dump()} if request.payment_terms else {}),
         "force_llm": request.force_llm,
         "llm_provider": request.llm_provider,
         "llm_model": request.llm_model,
@@ -428,6 +439,7 @@ def _writer_run_input_payload(
         "adversarial_constraints": request.adversarial_constraints,
         "allow_research_plan": request.allow_research_plan,
         **({"include_exhibits": True} if request.include_exhibits else {}),
+        **({"payment_terms": request.payment_terms.model_dump()} if request.payment_terms else {}),
         "proposal_title": proposal.title,
         "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
         "llm_provider": llm_config["provider"] if llm_config and status == "completed" else request.llm_provider,
@@ -486,6 +498,7 @@ def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:
             "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
             "allow_research_plan": request.allow_research_plan,
             **({"include_exhibits": True} if request.include_exhibits else {}),
+            **({"payment_terms": request.payment_terms.model_dump()} if request.payment_terms else {}),
             "force_llm": request.force_llm,
             "llm_provider": request.llm_provider,
             "llm_model": request.llm_model,
@@ -853,6 +866,7 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         adversarial_constraints=data.get("adversarial_constraints"),
         allow_research_plan=bool(data.get("allow_research_plan", True)),
         include_exhibits=bool(data.get("include_exhibits", False)),
+        payment_terms=data.get("payment_terms"),
         force_llm=True,
         llm_provider=data.get("llm_provider"),
         llm_model=data.get("llm_model"),
@@ -1389,7 +1403,7 @@ def _proposal_context(
         f"- {record.question}: {context_excerpt(record.answer, excerpt_chars)}"
         for record in qa_records
     )
-    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "msa_fields_json", "support_annual_percent"}
+    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "msa_fields_json", "support_annual_percent", "payment_terms_json"}
     if excerpt_chars is None:
         client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction"}) if client else "{}"
         proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
@@ -1668,7 +1682,24 @@ def _table_cell(value: str) -> str:
     return str(value).replace("|", "\\|").replace("\n", " ").strip()
 
 
+def _structured_payment_terms(terms: PaymentTerms) -> str:
+    advance = int(terms.advance_percent) if float(terms.advance_percent).is_integer() else terms.advance_percent
+    review = f" The client has {terms.review_days} business days to review each delivery." if terms.review_days else ""
+    deposit = f"Hoyack will invoice {advance}% of the approved project budget up front as a project deposit. " if advance else ""
+    if terms.type == "upwork_escrow":
+        return _escrow_text(advance, "Upwork escrow") + review
+    if terms.type == "deposit_monthly":
+        due = f" Invoices are due within {terms.net_days} days." if terms.net_days else ""
+        return f"Payment terms: {deposit}After kickoff, Hoyack will invoice monthly based on time accrued.{due}" + review
+    days = terms.net_days or 30
+    if terms.type == "substantial_completion":
+        return f"Payment terms: {deposit}Hoyack will invoice upon substantial completion, with payment due {days} days after substantial completion." + review
+    return f"Payment terms: {deposit}Hoyack will invoice on acceptance of each milestone, with payment due {days} days after invoice." + review
+
+
 def _payment_terms_for_request(request: ProposalWriterRequest | None) -> str:
+    if request is not None and request.payment_terms is not None:
+        return _structured_payment_terms(request.payment_terms)
     if request is None or not request.adversarial_constraints:
         return PRICING_PAYMENT_TERMS
     constraints = request.adversarial_constraints.lower()
@@ -1707,6 +1738,14 @@ def _escrow_payment_terms(constraints: str) -> str:
         advance = 0
     advance = max(0, min(advance, 100))
     holder = "Upwork escrow" if "upwork" in constraints else "escrow"
+    text = _escrow_text(advance, holder)
+    review = re.search(r"(\d{1,2})\s*business\s*days?", constraints)
+    if review:
+        text += f" The client has {review.group(1)} business days to review each delivery."
+    return text
+
+
+def _escrow_text(advance, holder: str) -> str:
     if advance and holder == "Upwork escrow":
         text = (
             f"Payment terms: For each milestone, {advance}% of the milestone price is paid through Upwork as an advance, "
@@ -1721,9 +1760,6 @@ def _escrow_payment_terms(constraints: str) -> str:
         )
     else:
         text = f"Payment terms: 100% of each milestone price is funded in {holder} before the milestone starts and released on acceptance."
-    review = re.search(r"(\d{1,2})\s*business\s*days?", constraints)
-    if review:
-        text += f" The client has {review.group(1)} business days to review each delivery."
     return text
 
 

@@ -86,6 +86,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         gov_attach_msa: bool | None = None,
         msa_fields: dict | None = None,
         support_annual_percent: float | None = None,
+        payment_terms: dict | None = None,
     ) -> dict:
         """Update a proposal. Only provided fields change.
 
@@ -98,6 +99,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         See get_msa_fields for the filled values and what is still missing.
         support_annual_percent: optional ongoing support priced at this % of the total project price per year,
         paid in 12 monthly installments (shown in Pricing and the SOW). New proposals default to 15; 0 turns it off.
+        payment_terms: structured terms {type: upwork_escrow|deposit_monthly|substantial_completion|net,
+        advance_percent (default 20), review_days, net_days}; when set the writer uses them instead of parsing
+        the constraint text.
         """
         body = compact(
             title=title,
@@ -115,6 +119,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             gov_attach_msa=gov_attach_msa,
             msa_fields=msa_fields,
             support_annual_percent=support_annual_percent,
+            payment_terms=payment_terms,
         )
         return client.patch(f"/proposals/{proposal_id}", json=body)
 

@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
+from app.schemas.payment_terms import PaymentTerms
 from app.schemas.planning import PLANNING_KINDS, PlanningPricingTable, PlanningScopeInputs
 
 PLANNING_ENGAGEMENT_KINDS = PLANNING_KINDS
@@ -52,6 +53,7 @@ class ProposalWriterRequest(BaseModel):
         description="External constraints, objections, emails, budget signals, or delivery notes to apply adversarially.",
     )
     allow_research_plan: bool = True
+    payment_terms: PaymentTerms | None = Field(default=None, description="Structured payment terms; when set they replace parsing of the constraint text.")
     include_exhibits: bool = Field(default=False, description="Add the Exhibits section: the milestone task breakdown plus writer-built tables from the input. No dollar amounts.")
     force_llm: bool = False
     llm_provider: str | None = Field(default=None, description="LLM provider to use for CrewAI generation.")
