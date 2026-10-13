@@ -142,6 +142,13 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
     if any(supplied) and (pws._is_planning_request(request) or variant == "thunderstaff_subscription"):
         # The planning and Thunderstaff calculators price their own rows; never drop the owner's amounts silently.
         raise ValueError("Explicit price item amounts apply only to fixed-price implementation pricing, not planning or subscription calculators")
+    from app.services import engine_pricing
+    view = engine_pricing.engine_offer_view(session, proposal)
+    if view is not None and not pws._is_planning_request(request) and variant != "thunderstaff_subscription":
+        if context.price_items:
+            raise ValueError("An engine offer prices this proposal; remove the explicit price items or clear the offer")
+        section = engine_pricing.gov_price_section(view, {}, terms or engine_pricing.payment_terms_text(session, proposal))
+        return section, {"engine_offer": {"run_id": str(view.run_id), "row_id": view.row["row_id"], "fee": view.row["fee"]}}, f"engine:{view.run_id}", variant
     if pws._is_planning_request(request):
         scope = request.planning_scope_override or planning._size_scope_with_llm(json.dumps(evidence), request, request.engagement_kind)
         scope = scope.model_copy(update={"engagement_kind": request.engagement_kind, **({"tier": request.planning_tier} if request.planning_tier else {})})
@@ -392,6 +399,8 @@ def update_gov_draft(session, proposal_id, latest, update):
         if price != current_price:
             raise ValueError("Pricing is computed; regenerate the price section to change it")
         draft.sections = sections
+    if update.milestone_scope is not None:
+        draft.milestone_scope = update.milestone_scope
     if update.review_items is not None:
         # Operator can resolve known items, but cannot delete findings by dropping them.
         updates = {i.id: i for i in update.review_items}

@@ -100,7 +100,8 @@ def _gov_export_context(session: Session, proposal_id: UUID):
         raise ValueError("Proposal not found")
     draft = latest_proposal_draft(session, proposal_id)
     if isinstance(draft, GovProposalDraft):
-        return proposal, draft
+        from app.services.engine_pricing import bind_gov
+        return proposal, bind_gov(session, proposal, draft)
     if draft is None and proposal.proposal_template == "gov":
         raise ValueError("Generate a valid Gov draft before preview or export")
     return None

@@ -127,3 +127,26 @@ def bind_standard(session, proposal, draft):
         "pricing": render.standard_pricing(view, scope, terms), "pricing_model": model, "exhibits": exhibits,
         "engine_contract": {"fees": render.contract_fees(view, scope, terms), "schedule": render.contract_schedule(view)},
     })
+
+
+def gov_price_section(view, scope, terms_text):
+    from app.services import engine_pricing_render as render
+    from app.services.document_profiles import GOV_BY_ID
+    from app.services.gov_writer_service import _table
+
+    return _table("price_cost", render.gov_rows(view, scope, list(GOV_BY_ID["price_cost"].columns)), render.gov_content(view, terms_text))
+
+
+def bind_gov(session, proposal, draft):
+    """Render-time engine pricing for a Gov draft (WS3c): replaces price_cost; the stored draft is never changed."""
+    from app.schemas.gov import BidContext, GovProposalDraft
+
+    if not isinstance(draft, GovProposalDraft):
+        return draft
+    view = engine_offer_view(session, proposal)
+    if view is None:
+        return draft
+    terms = BidContext.model_validate(proposal.bid_context).payment_terms or payment_terms_text(session, proposal)
+    price = gov_price_section(view, draft.milestone_scope, terms)
+    sections = [price if s.id == "price_cost" else s for s in draft.sections]
+    return draft.model_copy(update={"sections": sections, "pricing_snapshot": {**draft.pricing_snapshot, "engine_fee": view.row["fee"]}})

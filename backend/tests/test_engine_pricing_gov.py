@@ -1,0 +1,60 @@
+import json
+from decimal import Decimal
+
+import pytest
+
+import app.services.document_service as docs
+from app.services.document_profiles import GOV_BY_ID
+from app.services.engine_runs import service
+from tests.engine_run_fixtures import offer_view, synthetic_input
+from tests.test_gov import acme_context, generate, seed, session  # noqa: F401
+
+
+def offer(db, proposal, row_id="R2@30"):
+    run = service.create_run(db, proposal.id, synthetic_input(resources_max=3))
+    service.adopt(db, proposal.id, run.id)
+    service.set_offer(db, proposal.id, run.id, row_id)
+    db.refresh(proposal)
+    row = next(r for r in run.outputs["client"]["menu"] if r["row_id"] == row_id)
+    return run, f"${Decimal(row['fee']):,.2f}"
+
+
+def test_gov_export_prices_from_the_offer(session, tmp_path) -> None:
+    proposal = seed(session, context=False)
+    generate(session, proposal)
+    run, total = offer(session, proposal)
+    text = open(docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out").storage_key, encoding="utf-8").read()
+    assert total in text and "Pricing Summary" in text and "| M1 |" in text
+
+
+def test_gov_writer_records_engine_pricing(session) -> None:
+    proposal = seed(session, context=False)
+    run, total = offer(session, proposal)
+    _, draft = generate(session, proposal)
+    assert draft.pricing_source == f"engine:{run.id}" and draft.pricing_snapshot["engine_offer"]["row_id"] == "R2@30"
+    price = next(s for s in draft.sections if s.id == "price_cost")
+    assert total in price.content
+
+
+def test_gov_offer_with_explicit_price_items_is_refused(session) -> None:
+    proposal = seed(session)
+    context = acme_context().model_dump()
+    context["price_items"] = [{"item_id": "CLIN 0001", "description": "Acme pilot", "period": "Base period"}]
+    proposal.bid_context_json = json.dumps(context); session.add(proposal); session.commit()
+    offer(session, proposal)
+    with pytest.raises(ValueError, match="engine offer"):
+        generate(session, proposal)
+
+
+def test_gov_rows_match_the_price_columns() -> None:
+    from app.services import engine_pricing_render as render
+    columns = list(GOV_BY_ID["price_cost"].columns)
+    rows = render.gov_rows(offer_view(), {}, columns)
+    assert rows and all(list(r) == columns and all(isinstance(v, str) for v in r.values()) for r in rows)
+
+
+def test_gov_without_offer_is_unchanged(session) -> None:
+    proposal = seed(session)
+    _, draft = generate(session, proposal)
+    assert draft.pricing_source and not draft.pricing_source.startswith("engine:")
+    assert "engine_offer" not in draft.pricing_snapshot

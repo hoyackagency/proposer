@@ -133,9 +133,11 @@ class GovProposalDraft(GovNarrative):
     attach_msa: bool = False
     msa_template: str = "none"
     msa_text: str = ""
+    milestone_scope: dict[str, str] = Field(default_factory=dict)
 
 
 class GovDraftUpdate(StrictModel):
     template_key: Literal["gov"]
     sections: list[GovSection] | None = None
     review_items: list[ReviewItem] | None = None
+    milestone_scope: dict[str, str] | None = None
