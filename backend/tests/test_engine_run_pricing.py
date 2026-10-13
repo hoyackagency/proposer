@@ -90,3 +90,20 @@ def test_lmi_v1_engine_units_are_reproduced() -> None:
     assert units == {"R1@30": "148", "R2@30": "145", "R3@30": "144"}
     assert all(internal(result, r)["floor_bound"] for r in units)  # $175 floor binds above every LMI unit
     assert Decimal(result.outputs["critical_path"]["hours"]) > 0  # requirement-level chain; v1's story-level was 766.08
+
+
+@pytest.mark.parametrize("terms, unit, grossed", [("net60", "181", "201.11"), ("net30", "177", "196.67"), ("standard", "175", "194.44")])
+def test_payment_terms_surcharge_loads_the_floor(terms, unit, grossed) -> None:
+    data = synthetic_input(payment_terms=terms)
+    plain = run_engines(data.model_copy(update={"commercial": Commercial(rate_floor=Decimal("175"))}))
+    safe = run_engines(data.model_copy(update={"commercial": Commercial(rate_floor=Decimal("175"), upwork_safe=True)}))
+    assert internal(plain, "R1@30")["floor_bound"] is True
+    assert internal(plain, "R1@30")["loaded_floor"] == unit
+    assert Decimal(row(plain, "R1@30")["unit"]) == Decimal(unit) and row(safe, "R1@30")["unit"] == grossed
+
+
+def test_engine_unit_wins_over_a_lower_loaded_floor() -> None:
+    result = run_engines(synthetic_input(payment_terms="net60").model_copy(update={"commercial": Commercial(rate_floor=Decimal("100"))}))
+    data = internal(result, "R1@30")
+    assert data["loaded_floor"] == "103" and data["floor_bound"] is False
+    assert Decimal(row(result, "R1@30")["unit"]) == Decimal(data["engine_unit"])
