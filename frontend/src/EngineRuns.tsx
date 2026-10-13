@@ -1,12 +1,17 @@
 // frontend/src/EngineRuns.tsx
-import { Badge, Box, Button, HStack, Stack, Switch, Table, Tbody, Td, Text, Th, Thead, Tr, useToast } from "@chakra-ui/react";
+import { Badge, Box, Button, HStack, Stack, Switch, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, errorDetail } from "./api/client";
 
 const STATUS_COLOR: Record<string, string> = { complete: "green", gate_failed: "red", needs_review: "orange" };
 
-export function EngineRuns({ proposalId, offer }: { proposalId: string; offer?: { run_id: string; row_id: string } | null }) {
+export function EngineRuns({ proposalId, offer, template = "default", milestoneScope }: {
+  proposalId: string;
+  offer?: { run_id: string; row_id: string } | null;
+  template?: "default" | "gov";
+  milestoneScope?: Record<string, string>;
+}) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [showInternal, setShowInternal] = useState(false);
@@ -17,7 +22,23 @@ export function EngineRuns({ proposalId, offer }: { proposalId: string; offer?: 
     queryFn: () => api.engineRun(proposalId, adopted!.id),
     enabled: Boolean(adopted),
   });
+  const status = useQuery({ queryKey: ["engine-offer", proposalId], queryFn: () => api.engineOfferStatus(proposalId) });
+  const [scope, setScope] = useState<Record<string, string>>({});
+  const scopeKey = JSON.stringify(milestoneScope ?? {});
+  useEffect(() => setScope(milestoneScope ?? {}), [scopeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveScope = useMutation({
+    mutationFn: () => {
+      const milestone_scope = Object.fromEntries(Object.entries(scope).filter(([, text]) => text.trim()));
+      return api.updateProposalDraft(proposalId, template === "gov" ? { template_key: "gov", milestone_scope } : { milestone_scope });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["proposal-writer-run", proposalId] });
+      toast({ status: "success", title: "Milestone descriptions saved" });
+    },
+    onError: (error) => toast({ status: "error", title: "Save failed", description: errorDetail(error) }),
+  });
   const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["engine-offer", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["engine-runs", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["engine-run", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["proposal", proposalId] });
@@ -51,6 +72,26 @@ export function EngineRuns({ proposalId, offer }: { proposalId: string; offer?: 
           </HStack>
         ))}
       </Stack>
+      {status.data?.stale_reason && (
+        <Box borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3} mb={4}>
+          <Text fontSize="sm" color="orange.800">
+            Engine offer is stale: {status.data.stale_reason}. Re-run the engines and choose the offer again before exporting.
+          </Text>
+        </Box>
+      )}
+      {status.data?.offer && !status.data.stale_reason && status.data.milestones.length > 0 && (
+        <Stack spacing={2} mb={4}>
+          <Text fontWeight="600" fontSize="sm">Milestone descriptions</Text>
+          {status.data.milestones.map((m) => (
+            <Box key={m.id}>
+              <Text fontSize="xs" color="gray.600">{m.id}: {m.titles.join(", ")}</Text>
+              <Textarea size="sm" rows={2} value={scope[m.id] ?? ""} placeholder={m.titles.join("; ")}
+                onChange={(e) => setScope({ ...scope, [m.id]: e.target.value })} />
+            </Box>
+          ))}
+          <Box><Button size="sm" onClick={() => saveScope.mutate()} isLoading={saveScope.isPending}>Save descriptions</Button></Box>
+        </Stack>
+      )}
       {client && (
         <Stack spacing={3}>
           <HStack spacing={4}>

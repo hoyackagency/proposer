@@ -57,3 +57,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def set_engine_offer(proposal_id: str, run_id: str, row_id: str) -> dict:
         """Pick the capacity row (for example "R3@30") of the adopted run that the proposal offers."""
         return client.put(f"/proposals/{proposal_id}/engine-offer", json={"run_id": run_id, "row_id": row_id})
+
+    @mcp.tool()
+    def get_engine_offer_status(proposal_id: str) -> dict:
+        """The proposal's engine offer, why it is stale (stale_reason, null when usable) and its milestones
+        (id, titles). Check before writing or exporting; a stale offer blocks export."""
+        return client.get(f"/proposals/{proposal_id}/engine-offer")

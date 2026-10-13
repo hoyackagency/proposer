@@ -39,3 +39,9 @@ def test_update_gov_draft_passes_milestone_scope() -> None:
     fake = FakeClient()
     call(build_server(fake), "update_gov_draft", {"proposal_id": "p1", "milestone_scope": {"M1": "Builds."}})
     assert fake.calls[-1] == ("PATCH", "/proposals/p1/agents/draft", None, {"template_key": "gov", "milestone_scope": {"M1": "Builds."}})
+
+
+def test_offer_status_tool() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "get_engine_offer_status", {"proposal_id": "p1"})
+    assert fake.calls == [("GET", "/proposals/p1/engine-offer", None, None)]
