@@ -1,6 +1,6 @@
 from datetime import datetime
 from uuid import UUID
-from typing import Literal
+from typing import Any, Literal
 from app.schemas.gov import BidContext
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -42,6 +42,7 @@ class ProposalUpdate(BaseModel):
     billing_rate_override: float | None = None
     upwork_safe: bool | None = None
     hide_scope_limitations: bool | None = None
+    msa_fields: dict[str, Any] | None = None
 
     @field_validator("status")
     @classmethod
@@ -75,6 +76,7 @@ class ProposalRead(BaseModel):
     billing_rate_override: float | None
     upwork_safe: bool
     hide_scope_limitations: bool
+    msa_fields: dict[str, Any] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
 

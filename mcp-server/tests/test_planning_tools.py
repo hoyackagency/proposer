@@ -63,3 +63,12 @@ def test_update_draft_and_writers_pass_exhibits_through() -> None:
     assert fake.calls[1][3]["include_exhibits"] is True
     call(mcp, "write_proposal_from_input", {"proposal_id": "p1", "input_text": "n"})
     assert "include_exhibits" not in fake.calls[2][3]
+
+
+def test_update_proposal_passes_msa_fields_and_get_msa_fields_proxies() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "update_proposal", {"proposal_id": "p1", "msa_fields": {"sow_warranty_days": 30}})
+    assert fake.calls[0][0] == "PATCH" and fake.calls[0][3]["msa_fields"] == {"sow_warranty_days": 30}
+    call(mcp, "get_msa_fields", {"proposal_id": "p1"})
+    assert fake.calls[1][:2] == ("GET", "/proposals/p1/msa-fields")

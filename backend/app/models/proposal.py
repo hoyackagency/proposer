@@ -23,7 +23,14 @@ class Proposal(SQLModel, table=True):
         import json
         return json.loads(self.bid_context_json or "{}")
 
+    @property
+    def msa_fields(self) -> dict:
+        import json
+        return json.loads(self.msa_fields_json or "{}")
+
     msa_template: str = "MSA-2026.md"
+    # Per-proposal MSA placeholder overrides plus commitment_package / sow_warranty_days (spec 2026-10-12-msa-2026).
+    msa_fields_json: str = "{}"
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
     billing_rate_override: float | None = None

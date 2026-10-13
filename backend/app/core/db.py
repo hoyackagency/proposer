@@ -61,6 +61,7 @@ def _ensure_proposal_columns() -> None:
         "proposal_template": "ALTER TABLE proposal ADD COLUMN proposal_template VARCHAR DEFAULT 'default' NOT NULL",
         "bid_context_json": "ALTER TABLE proposal ADD COLUMN bid_context_json TEXT DEFAULT '{}' NOT NULL",
         "gov_attach_msa": "ALTER TABLE proposal ADD COLUMN gov_attach_msa BOOLEAN DEFAULT FALSE NOT NULL",
+        "msa_fields_json": "ALTER TABLE proposal ADD COLUMN msa_fields_json TEXT DEFAULT '{}' NOT NULL",
         "hide_scope_limitations": (
             "ALTER TABLE proposal ADD COLUMN hide_scope_limitations BOOLEAN DEFAULT FALSE NOT NULL"
         ),

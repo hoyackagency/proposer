@@ -84,11 +84,17 @@ def register(mcp: Any, client: ProposerClient) -> None:
         proposal_template: str | None = None,
         bid_context: dict | None = None,
         gov_attach_msa: bool | None = None,
+        msa_fields: dict | None = None,
     ) -> dict:
         """Update a proposal. Only provided fields change.
 
         status must be one of: draft, sent, pending, accepted, declined.
         campaign_ids replaces the attached campaign set.
+        msa_fields replaces the MSA placeholder overrides: any MSA-2026 placeholder key (e.g. client_entity_type,
+        client_formation_jurisdiction, client_notice_address, governing_law_state), plus commitment_package
+        (true turns on the Minimum Monthly Commitment / Early Termination / Transition fee provisions; then
+        supply their amounts) and sow_warranty_days (replaces the 90-day MSA warranty for this SOW).
+        See get_msa_fields for the filled values and what is still missing.
         """
         body = compact(
             title=title,
@@ -104,8 +110,16 @@ def register(mcp: Any, client: ProposerClient) -> None:
             proposal_template=proposal_template,
             bid_context=bid_context,
             gov_attach_msa=gov_attach_msa,
+            msa_fields=msa_fields,
         )
         return client.patch(f"/proposals/{proposal_id}", json=body)
+
+    @mcp.tool()
+    def get_msa_fields(proposal_id: str) -> dict:
+        """Show how the proposal's MSA will be filled: template, whether exhibit tables bind into the
+        Statement of Work as schedules, every placeholder value, and the placeholders still missing
+        (they print as blank lines to complete by hand or via update_proposal msa_fields)."""
+        return client.get(f"/proposals/{proposal_id}/msa-fields")
 
     @mcp.tool()
     def delete_proposal(proposal_id: str) -> dict:
