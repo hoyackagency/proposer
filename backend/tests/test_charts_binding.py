@@ -13,11 +13,12 @@ from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
 def fake_render(monkeypatch, tmp_path):
     from PIL import Image
 
-    png = tmp_path / "c.png"
-    Image.new("RGB", (10, 10), "white").save(png)
-
     def fake(spec, cache_dir=None):
-        return ChartImage(kind=spec["kind"], svg=f'<svg class="{spec["kind"]}"><title>{spec["title"]}</title></svg>',
+        png = tmp_path / f"{spec['kind']}.png"
+        Image.new("RGB", (10, 10), "white").save(png)
+        return ChartImage(kind=spec["kind"],
+                          svg=f'<svg class="{spec["kind"]}"><title>{spec["title"]}</title>'
+                              f'<text x="1" y="2">$12,345</text><text x="1" y="9">40%</text></svg>',
                           png_path=png, title=spec["title"], caption=spec["caption"], alt=spec["alt"])
 
     monkeypatch.setattr(charts.render, "render_chart", fake)

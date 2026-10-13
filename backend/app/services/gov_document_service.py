@@ -253,4 +253,5 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
     engine_fee = float(draft.pricing_snapshot["engine_fee"]) if draft.pricing_snapshot.get("engine_fee") else None
     return finish(session, proposal_id=proposal.id, fmt=format, path=path, filename=filename, version=draft.cover["version"],
                   text=text, facts=gov_facts(proposal, client, format, pricing_total=engine_fee, engine_stale=engine_stale,
-                                    payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft)), force=force, persist=persist, cleanup=cleanup)
+                                    payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                                    chart_omissions=(_charts(draft) or {}).get("omitted", [])), force=force, persist=persist, cleanup=cleanup)

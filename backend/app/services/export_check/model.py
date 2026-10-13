@@ -51,6 +51,7 @@ class ExportFacts:
     engine_stale: str | None = None
     engine_run_changed: bool = False
     advance_wording_wide: bool = False
+    chart_omissions: list[tuple[str, str]] = field(default_factory=list)
 
 
 class Finding(BaseModel):

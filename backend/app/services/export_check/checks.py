@@ -259,6 +259,10 @@ class Check:
     formats: frozenset[str] = ALL_FORMATS
 
 
+def check_chart_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    return [Hit("Pricing", f"Chart {kind} was left out: {reason}") for kind, reason in facts.chart_omissions]
+
+
 REGISTRY: dict[str, Check] = {
     "placeholder": Check(check_placeholder, "block", "Unfilled placeholders: {{…}}, [[…]], TBD, TODO, XXX, <insert…>, [input needed: …]"),
     "msa_missing": Check(check_msa_missing, "block", "MSA fields with no value"),
@@ -272,4 +276,5 @@ REGISTRY: dict[str, Check] = {
     "layout_overflow": Check(check_layout_overflow, "warn", "A one-page PDF section spilled onto extra pages", frozenset({"pdf"})),
     "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
     "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
+    "chart_missing": Check(check_chart_missing, "warn", "A chart was left out of the document"),
 }
