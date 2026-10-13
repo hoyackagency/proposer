@@ -1,12 +1,20 @@
 // frontend/src/EngineRuns.tsx
-import { Badge, Box, Button, HStack, Stack, Switch, Table, Tbody, Td, Text, Th, Thead, Tr, useToast } from "@chakra-ui/react";
+import { Badge, Box, Button, HStack, Stack, Switch, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { api, errorDetail } from "./api/client";
+import { useEffect, useState } from "react";
+import { api, errorDetail, type AgentRun } from "./api/client";
 
 const STATUS_COLOR: Record<string, string> = { complete: "green", gate_failed: "red", needs_review: "orange" };
 
-export function EngineRuns({ proposalId, offer }: { proposalId: string; offer?: { run_id: string; row_id: string } | null }) {
+export function EngineRuns({ proposalId, offer, template = "default", milestoneScope, onSaved, onOfferChanged }: {
+  proposalId: string;
+  offer?: { run_id: string; row_id: string } | null;
+  template?: "default" | "gov";
+  milestoneScope?: Record<string, string>;
+  onSaved?: (run: AgentRun) => void;
+  // Adopting a run or choosing/clearing an offer changes the rendered pricing: the parent reloads its preview.
+  onOfferChanged?: () => void;
+}) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [showInternal, setShowInternal] = useState(false);
@@ -17,10 +25,38 @@ export function EngineRuns({ proposalId, offer }: { proposalId: string; offer?: 
     queryFn: () => api.engineRun(proposalId, adopted!.id),
     enabled: Boolean(adopted),
   });
+  const status = useQuery({ queryKey: ["engine-offer", proposalId], queryFn: () => api.engineOfferStatus(proposalId) });
+  // An edit or an offer change during the automatic review cancels its master revision (the packet hash
+  // includes the bound pricing), so saving, adopting and choosing or clearing the offer wait for it.
+  const review = useQuery({
+    queryKey: ["engine-review-flag", proposalId],
+    queryFn: () => api.automaticReview(proposalId),
+    refetchInterval: (q) => (q.state.data && !q.state.data.terminal ? 3000 : false),
+  });
+  const reviewRunning = Boolean(review.data && !review.data.terminal);
+  const reviewTitle = reviewRunning ? "Wait for the automatic review to finish" : undefined;
+  const [scope, setScope] = useState<Record<string, string>>({});
+  const scopeKey = JSON.stringify(milestoneScope ?? {});
+  useEffect(() => setScope(milestoneScope ?? {}), [scopeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveScope = useMutation({
+    mutationFn: () => {
+      const milestone_scope = Object.fromEntries(Object.entries(scope).filter(([, text]) => text.trim()));
+      return api.updateProposalDraft(proposalId, template === "gov" ? { template_key: "gov", milestone_scope } : { milestone_scope });
+    },
+    onSuccess: (run) => {
+      queryClient.invalidateQueries({ queryKey: ["proposal-writer-run", proposalId] });
+      onSaved?.(run);
+      toast({ status: "success", title: "Milestone descriptions saved" });
+    },
+    onError: (error) => toast({ status: "error", title: "Save failed", description: errorDetail(error) }),
+  });
   const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ["engine-offer", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["engine-runs", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["engine-run", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["proposal", proposalId] });
+    queryClient.invalidateQueries({ queryKey: ["engine-review-flag", proposalId] });
+    onOfferChanged?.();
   };
   const adopt = useMutation({
     mutationFn: (runId: string) => api.adoptEngineRun(proposalId, runId),
@@ -31,6 +67,11 @@ export function EngineRuns({ proposalId, offer }: { proposalId: string; offer?: 
     mutationFn: (rowId: string) => api.setEngineOffer(proposalId, adopted!.id, rowId),
     onSuccess: refresh,
     onError: (error) => toast({ status: "error", title: "Offer failed", description: errorDetail(error) }),
+  });
+  const clear = useMutation({
+    mutationFn: () => api.clearEngineOffer(proposalId),
+    onSuccess: refresh,
+    onError: (error) => toast({ status: "error", title: "Clear failed", description: errorDetail(error) }),
   });
   if (!runs.data?.length) return null;
   const client = detail.data?.outputs.client;
@@ -45,14 +86,40 @@ export function EngineRuns({ proposalId, offer }: { proposalId: string; offer?: 
             <Text fontSize="sm">{new Date(run.created_at).toLocaleString()}</Text>
             <Text fontSize="sm">P70 {run.p70_hours ?? "—"} h</Text>
             {run.adopted ? <Badge colorScheme="blue">adopted</Badge> : run.status === "complete" && (
-              <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending}>Adopt</Button>
+              <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending} isDisabled={reviewRunning}
+                title={reviewTitle}>Adopt</Button>
             )}
             {run.reason && <Text fontSize="sm" color="gray.600">{run.reason}</Text>}
           </HStack>
         ))}
       </Stack>
+      {status.data?.stale_reason && (
+        <Box borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3} mb={4}>
+          <Text fontSize="sm" color="orange.800">
+            Engine offer is stale: {status.data.stale_reason}. Re-run the engines and choose the offer again before exporting.
+          </Text>
+        </Box>
+      )}
+      {status.data?.offer && !status.data.stale_reason && status.data.milestones.length > 0 && (
+        <Stack spacing={2} mb={4}>
+          <Text fontWeight="600" fontSize="sm">Milestone descriptions</Text>
+          {status.data.milestones.map((m) => (
+            <Box key={m.id}>
+              <Text fontSize="xs" color="gray.600">{m.id}: {m.titles.join(", ")}</Text>
+              <Textarea size="sm" rows={2} value={scope[m.id] ?? ""} placeholder={m.titles.join("; ")}
+                onChange={(e) => setScope({ ...scope, [m.id]: e.target.value })} />
+            </Box>
+          ))}
+          <Box><Button size="sm" onClick={() => saveScope.mutate()} isLoading={saveScope.isPending} isDisabled={reviewRunning}
+            title={reviewTitle}>Save descriptions</Button></Box>
+        </Stack>
+      )}
       {client && (
         <Stack spacing={3}>
+          {offer && (
+            <Box><Button size="xs" variant="outline" onClick={() => clear.mutate()} isLoading={clear.isPending}
+              isDisabled={reviewRunning} title={reviewTitle}>Clear offer</Button></Box>
+          )}
           <HStack spacing={4}>
             {Object.entries(client.hours).map(([p, h]) => <Text key={p} fontSize="sm"><b>{p}</b> {h} h</Text>)}
             <HStack><Text fontSize="sm">Internal</Text><Switch size="sm" isChecked={showInternal} onChange={(e) => setShowInternal(e.target.checked)} /></HStack>
@@ -65,6 +132,7 @@ export function EngineRuns({ proposalId, offer }: { proposalId: string; offer?: 
                   <Td>
                     {row.priced && (
                       <input type="radio" name={`offer-${proposalId}`} checked={offer?.run_id === adopted?.id && offer?.row_id === row.row_id}
+                        disabled={reviewRunning} title={reviewTitle}
                         onChange={() => choose.mutate(row.row_id)} />
                     )}
                   </Td>

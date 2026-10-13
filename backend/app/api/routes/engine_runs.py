@@ -10,6 +10,8 @@ from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models.engine_run import EngineRun
+from app.models.proposal import Proposal
+from app.services.engine_pricing import offer_status, stale_reason
 from app.services.engine_runs import service
 from app.services.engine_runs.schemas import EngineRunInput
 
@@ -64,3 +66,28 @@ def engine_run_client_view(proposal_id: UUID, run_id: UUID, session: SessionDep)
 @router.put("/proposals/{proposal_id}/engine-offer")
 def set_engine_offer(proposal_id: UUID, choice: OfferChoice, session: SessionDep) -> dict:
     return _call(service.set_offer, session, proposal_id, choice.run_id, choice.row_id)
+
+
+@router.delete("/proposals/{proposal_id}/engine-offer")
+def clear_engine_offer(proposal_id: UUID, session: SessionDep) -> dict:
+    return _call(service.clear_offer, session, proposal_id)
+
+
+@router.get("/proposals/{proposal_id}/engine-offer")
+def engine_offer_status(proposal_id: UUID, session: SessionDep) -> dict:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    view = offer_status(session, proposal)[0]
+    from app.services import document_service
+
+    try:
+        draft = document_service.latest_proposal_draft(session, proposal_id)
+    except ValueError:
+        draft = None
+    reason = stale_reason(session, proposal, draft)
+    return {
+        "offer": proposal.engine_offer,
+        "stale_reason": reason,
+        "milestones": [{"id": m["id"], "titles": m.get("titles", [])} for m in view.milestones] if view else [],
+    }

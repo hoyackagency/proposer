@@ -71,3 +71,28 @@ def test_unknown_ids_and_conflicts(api) -> None:
     failed = http.post(f"/api/v1/proposals/{proposal.id}/engine-runs", json=data).json()
     assert failed["status"] == "needs_review"
     assert http.post(f"/api/v1/proposals/{proposal.id}/engine-runs/{failed['id']}/adopt").status_code == 409
+
+
+def test_offer_status_endpoint(api) -> None:
+    http, proposal = api
+    base = f"/api/v1/proposals/{proposal.id}"
+    assert http.get(f"{base}/engine-offer").json() == {"offer": None, "stale_reason": None, "milestones": []}
+    run = http.post(f"{base}/engine-runs", json=body()).json()
+    http.post(f"{base}/engine-runs/{run['id']}/adopt")
+    http.put(f"{base}/engine-offer", json={"run_id": run["id"], "row_id": "R1@30"})
+    status = http.get(f"{base}/engine-offer").json()
+    assert status["stale_reason"] is None and status["milestones"][0]["id"] == "M1"
+    assert http.get("/api/v1/proposals/00000000-0000-0000-0000-000000000000/engine-offer").status_code == 404
+
+
+def test_clear_offer_endpoint(api) -> None:
+    http, proposal = api
+    base = f"/api/v1/proposals/{proposal.id}"
+    run = http.post(f"{base}/engine-runs", json=body()).json()
+    http.post(f"{base}/engine-runs/{run['id']}/adopt")
+    http.put(f"{base}/engine-offer", json={"run_id": run["id"], "row_id": "R1@30"})
+    assert http.delete(f"{base}/engine-offer").json() == {"offer": None}
+    assert http.get(f"{base}/engine-offer").json()["offer"] is None
+    assert http.get(base).json()["engine_offer"] is None
+    assert http.delete(f"{base}/engine-offer").status_code == 200  # idempotent
+    assert http.delete("/api/v1/proposals/00000000-0000-0000-0000-000000000000/engine-offer").status_code == 404

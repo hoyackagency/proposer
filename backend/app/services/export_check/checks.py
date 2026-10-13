@@ -234,6 +234,10 @@ def check_layout_overflow(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
+def check_engine_stale(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    return [Hit("Pricing", f"Engine offer cannot be used: {facts.engine_stale}")] if facts.engine_stale else []
+
+
 @dataclass(frozen=True)
 class Check:
     fn: Callable[[ExportText, ExportFacts], list[Hit]]
@@ -253,4 +257,5 @@ REGISTRY: dict[str, Check] = {
     "stray_dollars": Check(check_stray_dollars, "warn", "Dollar amounts outside Pricing, the schedules and the contract"),
     "internal_leak": Check(check_internal_leak, "block", "Margins, cost rates, utilization, gross-up, platform fees or rate floors in client text"),
     "layout_overflow": Check(check_layout_overflow, "warn", "A one-page PDF section spilled onto extra pages", frozenset({"pdf"})),
+    "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
 }

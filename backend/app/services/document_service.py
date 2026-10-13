@@ -25,6 +25,7 @@ from app.schemas.proposal_writer import ProposalDraft
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
 from app.services.export_check import extract
+from app.services.engine_pricing import bind_standard, stale_reason
 from app.services.export_check.facts import standard_facts
 from app.services.export_check.gate import finish, preserving
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
@@ -99,7 +100,8 @@ def _gov_export_context(session: Session, proposal_id: UUID):
         raise ValueError("Proposal not found")
     draft = latest_proposal_draft(session, proposal_id)
     if isinstance(draft, GovProposalDraft):
-        return proposal, draft
+        from app.services.engine_pricing import bind_gov
+        return proposal, bind_gov(session, proposal, draft)
     if draft is None and proposal.proposal_template == "gov":
         raise ValueError("Generate a valid Gov draft before preview or export")
     return None
@@ -117,7 +119,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = latest_proposal_draft(session, proposal_id)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
 
     output_dir = Path(output_dir or settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -213,7 +215,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _append_msa(doc, proposal.msa_template, client, proposal, draft)
         doc.save(path)
 
-        facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session))
+        facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft))
         return finish(session, proposal_id=proposal_id, fmt="docx", path=path, filename=filename, version=proposal.version,
                       text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
@@ -231,7 +233,7 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = latest_proposal_draft(session, proposal_id)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
     output_dir = Path(settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir)
@@ -252,7 +254,7 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path) 
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = latest_proposal_draft(session, proposal_id)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
     output_dir.mkdir(parents=True, exist_ok=True)
     path = _markdown_export_path(session, proposal_id, output_dir)
     path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir), encoding="utf-8")
@@ -267,7 +269,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     directory = Path(output_dir or get_settings().generated_documents_dir)
     with preserving(_markdown_export_path(session, proposal_id, directory)):
         proposal, client, pricing, draft, path = _write_markdown_file(session, proposal_id, directory)
-        facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session))
+        facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft))
         return finish(session, proposal_id=proposal_id, fmt="md", path=path, filename=path.name, version=proposal.version,
                       text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts, force=force, persist=persist)
 
@@ -295,7 +297,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         html_path.write_text(print_html, encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
 
-        facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session))
+        facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft))
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, fmt="pdf", path=pdf_path, filename=pdf_path.name, version=proposal.version,
                       text=text, facts=facts, force=force, persist=persist, cleanup=(markdown_path, html_path, draft_pdf_path))

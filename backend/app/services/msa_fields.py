@@ -133,7 +133,10 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         "Milestones, their scope and their prices are set out in Fees and Payment below. Client responsibilities are set "
         "out in Section 2.4 and in the incorporated proposal."
     )
-    fees = draft.pricing.strip()
+    contract = getattr(draft, "engine_contract", None) or {}
+    fees = (contract.get("fees") or draft.pricing).strip()
+    if contract.get("schedule"):
+        schedule = f"{schedule}\n\n{contract['schedule']}"
     if proposal.upwork_safe:
         fees = f"{fees}\n\n{UPWORK_PAYMENT_CLAUSE}"
     additional = "None."

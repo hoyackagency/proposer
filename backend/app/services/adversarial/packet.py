@@ -40,8 +40,9 @@ def document(document_id, kind, text, version="1"):
 
 
 def proposal_binding(proposal: Proposal) -> dict:
-    """Proposal settings that bind a review. The engine offer is not a writer input yet (WS3a), so choosing
-    or clearing it during a review must not abort the master revision."""
+    """Proposal settings that bind a review. The engine offer itself is left out; its effect on the review is
+    through the rendered proposal, which carries the bound engine pricing (WS3c), so an offer change that
+    changes the client's figures changes the packet hash."""
     return proposal.model_dump(mode="json", exclude={"updated_at", "status", "created_at", "engine_offer_json"})
 
 
@@ -55,6 +56,38 @@ def _draft_date(session: Session, proposal: Proposal, revision_id: str):
     if run is not None and run.created_at:
         return run.created_at
     return proposal.created_at
+
+
+def engine_offer_evidence(view) -> dict:
+    """The engine offer's client-facing figures, as the review's calculator evidence. Built from the OfferView
+    field by field so no internal engine value can reach a reviewer."""
+    from app.services.engine_pricing_render import hours, money, team
+
+    row = view.row
+    evidence = {
+        "source": "Hoyack estimating engine offer (adopted run)",
+        "team": team(row["resources"], row["pace"]),
+        "rate_per_hour": money(row["unit"]),
+        "billed_hours": hours(row["billed_hours"]),
+        "total_price": money(row["fee"]),
+        "estimated_effort_hours": {"P50": hours(view.hours["P50"]), "P70 (priced)": hours(view.hours["P70"]),
+                                   "P80": hours(view.hours["P80"])},
+        "milestones": [{"milestone": m["id"], "titles": list(m["titles"]), "hours": hours(m["hours"]),
+                        "amount": money(row["milestone_amounts"][m["id"]])} for m in view.milestones],
+        "payment_schedule": [{"milestone": i["milestone"], "advance_at_start": money(i["advance"]),
+                              "balance_on_acceptance": money(i["balance"])} for i in row["invoices"]],
+        "start_date": view.start_date,
+        "estimated_completion": row["end_date"],
+        "milestone_completion_dates": [{"milestone": d["id"], "end_date": d["end_date"]} for d in view.milestone_dates],
+        "alternatives": [{"team": team(r["resources"], r["pace"]), "total_price": money(r["fee"]),
+                          "estimated_completion": r["end_date"]} for r in view.alternatives],
+    }
+    if view.uses_premium:
+        evidence["specialized_items_rate_per_hour"] = money(row["premium_unit"])
+    if view.target_date:
+        evidence["target_date"] = view.target_date
+        evidence["target_date_met"] = bool(row.get("meets_target"))
+    return evidence
 
 
 def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: str):
@@ -83,7 +116,16 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
             .order_by(PricingModel.created_at)
         ).all()
     )
+    from app.services.engine_pricing import bind_gov, bind_standard, engine_offer_view, offer_applies
+
+    # Reviewers read what ships: the engine offer's pricing is bound at render time (WS3c). The packet's
+    # proposal version stays the digest of the stored raw draft.
     draft = parse_draft(raw)
+    view = engine_offer_view(session, proposal) if offer_applies(session, proposal, draft) else None
+    if raw.get("template_key") == "gov":
+        draft = bind_gov(session, proposal, draft)
+    else:
+        draft = bind_standard(session, proposal, draft)
     if raw.get("template_key") == "gov":
         rendered = gov_markdown(draft, proposal, client)
     else:
@@ -125,6 +167,10 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
             documents.append(
                 document(key.replace("_", "-"), "calculator", canonical(raw[key]))
             )
+    if view is not None:
+        # The adopted engine offer is the authoritative price for an engine-priced draft (WS3c); the writer
+        # stores no pricing_model on that path. Client-safe figures only.
+        documents.append(document("engine-offer", "calculator", canonical(engine_offer_evidence(view))))
     campaign_ids = json.loads(proposal.campaign_ids_json or "[]")
     for cid in sorted(campaign_ids):
         c = session.get(Campaign, UUID(cid))

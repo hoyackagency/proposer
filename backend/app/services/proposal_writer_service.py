@@ -286,6 +286,7 @@ def run_proposal_writer(
         latest_pricing_id=str(pricing.id) if pricing else None,
     )
 
+    view = None  # the engine offer that prices this draft (WS3c), when there is one
     try:
         stage_started = time.perf_counter()
         llm_config = _resolve_llm_config(request)
@@ -303,7 +304,14 @@ def run_proposal_writer(
             thinking=llm_config["thinking"],
         )
         stage_started = time.perf_counter()
-        raw_draft = _run_crewai_writer(proposal, client, qa_records, pricing, request, run_id=run.id)
+        from app.services import engine_pricing, engine_pricing_render
+
+        view = engine_pricing.engine_offer_view(session, proposal) if _is_standard_writer_path(proposal, request) else None
+        facts = engine_pricing_render.facts_block(view, engine_pricing.payment_terms_text(session, proposal)) if view else None
+        raw_draft = _run_crewai_writer(proposal, client, qa_records, pricing, request, run_id=run.id, **({"engine_facts": facts} if facts else {}))
+        if view:
+            # The engine prices this draft: the writer's own sizing is never rendered or stored.
+            raw_draft = raw_draft.model_copy(update={"pricing_model": None})
         _log_generation_event(
             "proposal_writer.crewai_completed",
             run=run,
@@ -320,6 +328,8 @@ def run_proposal_writer(
         )
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
+        if view:
+            draft = draft.model_copy(update={"milestone_scope": engine_pricing.describe_milestones(view, request)})
         _log_generation_event(
             "proposal_writer.draft_finalized",
             run=run,
@@ -368,8 +378,10 @@ def run_proposal_writer(
         error_message = str(exc)
         model_used = "deterministic-fallback"
 
+    # Stamp the engine run whose offer priced this draft, so a later export without a usable offer blocks.
+    draft = draft.model_copy(update={"engine_run_id": view.run_id if view else None})
     stage_started = time.perf_counter()
-    cost_model_record = _save_ai_cost_model(session, proposal_id, draft.pricing_model)
+    cost_model_record = None if view else _save_ai_cost_model(session, proposal_id, draft.pricing_model)
     _log_generation_event(
         "proposal_writer.cost_model_saved",
         run=run,
@@ -591,7 +603,7 @@ def update_latest_proposal_draft(
     if update.exhibits is not None:
         exhibits_service.require_valid_exhibits(update.exhibits)
     for key, value in update_data.items():
-        if (key in EDITABLE_DRAFT_FIELDS or key in ("exhibits", "relevant_experience")) and value is not None:
+        if (key in EDITABLE_DRAFT_FIELDS or key in ("exhibits", "relevant_experience", "milestone_scope")) and value is not None:
             data[key] = value
     updated = ProposalDraft.model_validate(data)
     status, error_message, review_fields = _planning_review(updated, extra_fields)
@@ -1123,6 +1135,12 @@ def _configure_crewai_provider_env(provider: str) -> None:
     configure_llm_provider_env(provider)
 
 
+ENGINE_PRICING_WRITER_RULE = (
+    "pricing_model must be null: Hoyack prices this proposal from the controlling price facts in the context and "
+    "inserts the pricing tables itself. Keep the pricing field to a short introduction and state no other price. "
+)
+
+
 def _run_crewai_writer(
     proposal: Proposal,
     client: Client | None,
@@ -1130,6 +1148,7 @@ def _run_crewai_writer(
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
     run_id: UUID | None = None,
+    engine_facts: str | None = None,
 ) -> ProposalDraft:
     started = time.perf_counter()
     llm_config = _resolve_llm_config(request)
@@ -1167,7 +1186,7 @@ def _run_crewai_writer(
 
     stage_started = time.perf_counter()
     llm = _build_crewai_llm(LLM, llm_config)
-    context = _proposal_context(proposal, client, qa_records, pricing, request)
+    context = _proposal_context(proposal, client, qa_records, pricing, request, engine_facts=engine_facts)
     _log_generation_event(
         "crewai_writer.context_built",
         proposal=proposal,
@@ -1263,10 +1282,11 @@ def _run_crewai_writer(
             "scope_limitations, adversarial_estimate_notes, research_plan and relevant_experience_ids must be arrays of strings. "
             + _writer_exhibits_instruction(request)
             + "overview_objectives, issues_you_face, solutions_that_define_success, pricing, and executive_summary must be polished client-facing prose strings. "
-            "pricing_model must be the exact structured JSON object produced by the Pricing Model Expert. "
-            "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
-            "If target_budget is present, pricing_model must use that budget and scope must fit it. "
-            "If adversarial constraints are present, apply them faithfully as controlling facts in pricing and scope. "
+            + (ENGINE_PRICING_WRITER_RULE if engine_facts else (
+                "pricing_model must be the exact structured JSON object produced by the Pricing Model Expert. "
+                "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
+                "If target_budget is present, pricing_model must use that budget and scope must fit it. "))
+            + "If adversarial constraints are present, apply them faithfully as controlling facts in pricing and scope. "
             "Explicit In Scope, required, critical, must include, or most important items are protected scope. Do not put protected scope in scope_limitations or pricing_model.deferred_items unless the user explicitly removes it. "
             "If budget pressure exists, reduce optional/stretch work, integrations, implementation depth, or polish before removing protected scope. "
             "Do not mention discarded, overridden, internal, prior, default, legacy, or conflicting estimates in client-facing fields. "
@@ -1286,11 +1306,14 @@ def _run_crewai_writer(
         ),
         expected_output="Valid JSON matching the requested keys.",
         agent=proposal_writer,
-        context=[estimate_task, pricing_task],
+        # With engine facts the engine prices the work, so the pricing sizing task never runs (WS3c).
+        context=[estimate_task] if engine_facts else [estimate_task, pricing_task],
     )
+    agents = [adversarial_estimator, proposal_writer] if engine_facts else [adversarial_estimator, pricing_model_expert, proposal_writer]
+    tasks = [estimate_task, writer_task] if engine_facts else [estimate_task, pricing_task, writer_task]
     crew = Crew(
-        agents=[adversarial_estimator, pricing_model_expert, proposal_writer],
-        tasks=[estimate_task, pricing_task, writer_task],
+        agents=agents,
+        tasks=tasks,
         process=Process.sequential,
         verbose=False,
     )
@@ -1300,8 +1323,8 @@ def _run_crewai_writer(
         client=client,
         request=request,
         agent_run_id=str(run_id) if run_id else None,
-        task_count=3,
-        agent_count=3,
+        task_count=len(tasks),
+        agent_count=len(agents),
         elapsed_ms=_elapsed_ms(started),
     )
     stage_started = time.perf_counter()
@@ -1419,6 +1442,7 @@ def _proposal_context(
     request: ProposalWriterRequest,
     planning_block: str | None = None,
     excerpt_chars: int | None = None,
+    engine_facts: str | None = None,
 ) -> str:
     """The writer's context. excerpt_chars (the master revision only) cuts the long free text
     (proposal notes, the client's known context, Q&A answers) to bounded excerpts; campaign
@@ -1464,7 +1488,7 @@ def _proposal_context(
             + (f"\n{planning_block.strip()}" if planning_block else "")
         )
         planning_rules = PLANNING_RULES_BLOCK
-    return f"""
+    context = f"""
 Client: {client_text}
 Proposal: {proposal_text}
 Campaigns:
@@ -1485,6 +1509,7 @@ Discovery record:
 
 {writing_rules}{planning_rules}{experience_block}
 """
+    return context + (f"\n{engine_facts.strip()}\n" if engine_facts else "")
 
 
 def _fallback_draft(

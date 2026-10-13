@@ -307,6 +307,15 @@ export type ProposalDraftUpdate = {
   pricing?: string;
   executive_summary?: string;
   exhibits?: Exhibit[];
+  milestone_scope?: Record<string, string>;
+};
+
+export type MilestoneScopeUpdate = { template_key?: "gov"; milestone_scope: Record<string, string> };
+
+export type EngineOfferStatus = {
+  offer: { run_id: string; row_id: string } | null;
+  stale_reason: string | null;
+  milestones: { id: string; titles: string[] }[];
 };
 
 export type MSATemplate = {
@@ -652,7 +661,7 @@ export const api = {
     }),
   latestProposalWriterRun: (id: string) => request<AgentRun>(`/proposals/${id}/agents/runs/latest/proposal-writer`),
   proposalRuns: (id: string) => request<AgentRun[]>(`/proposals/${id}/agents/runs`),
-  updateProposalDraft: (id: string, body: ProposalDraftUpdate | GovUpdate) =>
+  updateProposalDraft: (id: string, body: ProposalDraftUpdate | GovUpdate | MilestoneScopeUpdate) =>
     request<AgentRun>(`/proposals/${id}/agents/draft`, { method: "PATCH", body: JSON.stringify(body) }),
   regenerateProposalSection: (id: string, body: { section_key: string; instruction?: string }) =>
     request<AgentRun>(`/proposals/${id}/agents/draft/regenerate-section`, { method: "POST", body: JSON.stringify(body) }),
@@ -677,8 +686,10 @@ export const api = {
   engineRuns: (proposalId: string) => request<EngineRunSummary[]>(`/proposals/${proposalId}/engine-runs`),
   engineRun: (proposalId: string, runId: string) => request<EngineRun>(`/proposals/${proposalId}/engine-runs/${runId}`),
   adoptEngineRun: (proposalId: string, runId: string) => request<EngineRun>(`/proposals/${proposalId}/engine-runs/${runId}/adopt`, { method: "POST" }),
+  engineOfferStatus: (proposalId: string) => request<EngineOfferStatus>(`/proposals/${proposalId}/engine-offer`),
   setEngineOffer: (proposalId: string, runId: string, rowId: string) =>
     request<{ run_id: string; row_id: string }>(`/proposals/${proposalId}/engine-offer`, { method: "PUT", body: JSON.stringify({ run_id: runId, row_id: rowId }) }),
+  clearEngineOffer: (proposalId: string) => request<{ offer: null }>(`/proposals/${proposalId}/engine-offer`, { method: "DELETE" }),
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,
   downloadUrl: (proposalId: string, documentId: string) => `${API_BASE}/proposals/${proposalId}/documents/${documentId}`,

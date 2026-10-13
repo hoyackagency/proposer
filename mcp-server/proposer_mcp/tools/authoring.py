@@ -188,6 +188,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         pricing: str | None = None,
         executive_summary: str | None = None,
         exhibits: list[dict] | None = None,
+        milestone_scope: dict | None = None,
     ) -> dict:
         """Manually edit sections of the latest draft. Only provided sections change.
 
@@ -198,6 +199,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         exhibits replaces the whole Exhibits list: each item is {title, intro, columns, rows, source}; no currency amounts,
         no |, < or > and no line breaks (intro included); 2-8 columns, at most 60 rows and 8 exhibits. An invalid list is rejected with 422 and nothing is
         saved. Send [] to remove all exhibits.
+        milestone_scope: {milestone id: one or two sentences} for engine-priced proposals; amounts are never editable
         """
         body = compact(
             overview_objectives=overview_objectives,
@@ -207,17 +209,21 @@ def register(mcp: Any, client: ProposerClient) -> None:
             pricing=pricing,
             executive_summary=executive_summary,
             exhibits=exhibits,
+            milestone_scope=milestone_scope,
         )
         return client.patch(f"/proposals/{proposal_id}/agents/draft", json=body)
 
     @mcp.tool()
-    def update_gov_draft(proposal_id: str, sections: list[dict] | None = None, review_items: list[dict] | None = None) -> dict:
+    def update_gov_draft(
+        proposal_id: str, sections: list[dict] | None = None, review_items: list[dict] | None = None, milestone_scope: dict | None = None
+    ) -> dict:
         """Edit a saved Gov draft, preserving history. Send the full sections array from get_latest_draft.
 
-        Pricing is computed and cannot be manually changed. Resolved review items need a resolution note.
+        Pricing is computed and cannot be manually changed. milestone_scope is {milestone id: one or two
+        sentences} for engine-priced proposals; amounts are never editable. Resolved review items need a resolution note.
         Like update_draft, wait until get_review_status is terminal; later edits do not trigger another review.
         """
-        return client.patch(f"/proposals/{proposal_id}/agents/draft", json=compact(template_key="gov", sections=sections, review_items=review_items))
+        return client.patch(f"/proposals/{proposal_id}/agents/draft", json=compact(template_key="gov", sections=sections, review_items=review_items, milestone_scope=milestone_scope))
 
     @mcp.tool()
     def regenerate_section(proposal_id: str, section_key: str, instruction: str | None = None) -> dict:

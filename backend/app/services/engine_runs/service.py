@@ -49,7 +49,7 @@ def get_run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
     return run
 
 
-def _commercial(session: Session, proposal: Proposal) -> Commercial:
+def current_commercial(session: Session, proposal: Proposal) -> Commercial:
     profile = get_profile(session)
     terms = proposal.payment_terms or (profile.default_payment_terms.model_dump() if profile.default_payment_terms else None)
     advance = terms["advance_percent"] if terms and terms.get("advance_percent") is not None else 20
@@ -63,7 +63,7 @@ def _commercial(session: Session, proposal: Proposal) -> Commercial:
 
 def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp") -> EngineRun:
     proposal = _proposal(session, proposal_id)
-    stamped = inputs.model_copy(update={"commercial": _commercial(session, proposal)})
+    stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal)})
     reg = registry()
     result = run_engines(stamped, reg, load_plan(reg))
     run = EngineRun(
@@ -113,6 +113,14 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) ->
     session.add(proposal)
     session.commit()
     return offer
+
+
+def clear_offer(session: Session, proposal_id: UUID) -> dict:
+    proposal = _proposal(session, proposal_id)
+    proposal.engine_offer_json = None
+    session.add(proposal)
+    session.commit()
+    return {"offer": None}
 
 
 def client_view(run: EngineRun) -> dict:

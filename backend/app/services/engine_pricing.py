@@ -1,0 +1,213 @@
+"""The adopted engine run and offer as the single source of a proposal's client-facing prices (WS3c)."""
+
+import json
+import logging
+from datetime import date
+from decimal import Decimal
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from app.models.engine_run import EngineRun
+from app.services.engine_runs.calendar import end_date
+from app.services.engine_runs.service import current_commercial
+
+
+class OfferView(BaseModel):
+    run_id: str
+    row: dict
+    milestones: list[dict]
+    hours: dict[str, str]
+    start_date: str
+    target_date: str | None = None
+    uses_premium: bool = False
+    alternatives: list[dict] = []
+    milestone_dates: list[dict] = []
+
+
+def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
+    """(view, None) for a usable offer; (None, reason) for a stale one; (None, None) when there is no offer."""
+    offer = proposal.engine_offer
+    if not offer:
+        return None, None
+    if proposal.proposal_template == "gov" and (proposal.bid_context or {}).get("price_items"):
+        return None, "explicit price items conflict with the engine offer; remove the price items or clear the offer"
+    try:
+        run = session.get(EngineRun, UUID(str(offer.get("run_id"))))
+    except ValueError:
+        run = None
+    if run is None or run.proposal_id != proposal.id:
+        return None, "the offered engine run no longer exists"
+    if not run.adopted:
+        return None, "the offered engine run is no longer the adopted run"
+    client = run.outputs.get("client") or {}
+    row = next((r for r in client.get("menu", []) if r.get("row_id") == offer.get("row_id")), None)
+    if row is None or not row.get("priced"):
+        return None, f"offer row {offer.get('row_id')} is not a priced row of the run"
+    if not client.get("milestones"):
+        return None, "the engine run has no milestones"
+    stamped = run.inputs.get("commercial") or {}
+    current = json.loads(current_commercial(session, proposal).model_dump_json())
+    changed = sorted(key for key, value in current.items() if str(value) != str(stamped.get(key)))
+    if changed:
+        return None, "the engine run was priced with outdated " + ", ".join(changed) + "; re-run the engines"
+    return _view(run, row, client), None
+
+
+def engine_offer_view(session, proposal) -> OfferView | None:
+    return offer_status(session, proposal)[0]
+
+
+NON_ENGINE_GOV_VARIANTS = ("planning_fixed", "thunderstaff_subscription")
+STANDARD_UNSET_REASON = "the draft was priced from an engine offer that is no longer set; choose an offer or regenerate the draft"
+GOV_UNSET_REASON = "the draft was priced from an engine offer that is no longer set; choose an offer or regenerate the pricing"
+
+
+def offer_applies(session, proposal, draft) -> bool:
+    """Whether an engine offer prices this draft at all. Planning and Thunderstaff ignore offers (WS3c)."""
+    from app.schemas.gov import GovProposalDraft
+    from app.schemas.proposal_writer import PlanningDraft
+
+    if isinstance(draft, GovProposalDraft):
+        return draft.commercial_variant not in NON_ENGINE_GOV_VARIANTS
+    if isinstance(draft, PlanningDraft):
+        return False
+    from app.services import proposal_writer_service as writer
+    from app.services.variants import registry
+
+    if registry.variant_for_campaigns(writer._proposal_campaigns(proposal)).key == writer.THUNDERSTAFF_VARIANT_KEY:
+        return False
+    # Stored planning drafts load as plain ProposalDraft; the latest writer run says whether it is planning.
+    latest = writer._latest_writer_run(session, proposal.id) if proposal.id else None
+    return not (latest is not None and writer._is_planning_request(writer._writer_request_from_run(latest)))
+
+
+def stale_reason(session, proposal, draft) -> str | None:
+    """Why the export must not ship on this draft's pricing (the engine_stale finding), or None."""
+    from app.schemas.gov import GovProposalDraft
+
+    if not offer_applies(session, proposal, draft):
+        return None
+    view, reason = offer_status(session, proposal)
+    if view is not None or reason is not None:
+        return reason
+    if isinstance(draft, GovProposalDraft):
+        return GOV_UNSET_REASON if str(draft.pricing_source or "").startswith("engine:") else None
+    return STANDARD_UNSET_REASON if getattr(draft, "engine_run_id", None) else None
+
+
+def _alternatives(menu: list[dict], row: dict) -> list[dict]:
+    same = [r for r in menu if r.get("priced") and r.get("selectable") and r["pace"] == row["pace"] and r["row_id"] != row["row_id"]]
+    smaller = sorted((r for r in same if r["resources"] < row["resources"]), key=lambda r: r["resources"])[-1:]
+    larger = sorted((r for r in same if r["resources"] > row["resources"]), key=lambda r: r["resources"])[:2]
+    return [{k: r[k] for k in ("row_id", "resources", "pace", "fee", "end_date", "weeks")} for r in smaller + larger]
+
+
+def _milestone_dates(start: date, weeks: Decimal, milestones: list[dict], holidays: frozenset, final: date) -> list[dict]:
+    total = sum((Decimal(m["hours"]) for m in milestones), Decimal(0))
+    days, done = [], Decimal(0)
+    for m in milestones:
+        done += Decimal(m["hours"])
+        days.append(end_date(start, weeks * done / total, holidays) if total > 0 else final)
+    days[-1] = final
+    for i in range(len(days) - 2, -1, -1):
+        days[i] = min(days[i], days[i + 1])
+    return [{"id": m["id"], "end_date": d.isoformat()} for m, d in zip(milestones, days)]
+
+
+def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
+    inputs = run.inputs
+    premium = {item["requirement"]["r_id"] for item in inputs.get("requirements", []) if item["requirement"].get("premium")}
+    milestones = client["milestones"]
+    holidays = frozenset(date.fromisoformat(d) for d in inputs.get("capacity", {}).get("holidays", []))
+    return OfferView(
+        run_id=str(run.id), row=row, milestones=milestones, hours=client["hours"],
+        start_date=client["start_date"], target_date=client.get("target_date"),
+        uses_premium=any(r in premium for m in milestones for r in m["r_ids"]),
+        alternatives=_alternatives(client["menu"], row),
+        milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row["weeks"]), milestones,
+                                         holidays, date.fromisoformat(row["end_date"])),
+    )
+
+
+def payment_terms_text(session, proposal) -> str:
+    from app.services.company_profile import get_profile
+    from app.services.export_check.facts import resolve_terms
+    from app.services.proposal_writer_service import PRICING_PAYMENT_TERMS, _structured_payment_terms
+
+    terms = resolve_terms(proposal, get_profile(session))
+    return _structured_payment_terms(terms) if terms else PRICING_PAYMENT_TERMS
+
+
+def bind_standard(session, proposal, draft):
+    """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed."""
+    from app.schemas.proposal_writer import PricingCostModel, ProposalDraft
+    from app.services import engine_pricing_render as render
+    from app.services.exhibits import TASK_BREAKDOWN_TITLE
+
+    if not isinstance(draft, ProposalDraft) or not offer_applies(session, proposal, draft):
+        return draft  # Planning and Thunderstaff ignore offers
+    view = engine_offer_view(session, proposal)
+    if view is None:
+        return draft
+    terms = payment_terms_text(session, proposal)
+    scope = draft.milestone_scope
+    amounts = view.row["milestone_amounts"]
+    model = PricingCostModel(
+        billing_rate=float(view.row["unit"]), total_hours=float(view.hours["P70"]), total_budget=float(view.row["fee"]),
+        milestones=[{"milestone": m["id"], "scope": (scope.get(m["id"]) or "; ".join(m["titles"])), "hours": float(m["hours"]),
+                     "estimate": float(amounts[m["id"]])} for m in view.milestones],
+    )
+    exhibits = [e for e in draft.exhibits if not (e.source == "computed" and e.title == TASK_BREAKDOWN_TITLE)]
+    return draft.model_copy(update={
+        "pricing": render.standard_pricing(view, scope, terms), "pricing_model": model, "exhibits": exhibits,
+        "engine_contract": {"fees": render.contract_fees(view, scope, terms), "schedule": render.contract_schedule(view)},
+    })
+
+
+def gov_price_section(view, scope, terms_text):
+    from app.services import engine_pricing_render as render
+    from app.services.document_profiles import GOV_BY_ID
+    from app.services.gov_writer_service import _table
+
+    return _table("price_cost", render.gov_rows(view, scope, list(GOV_BY_ID["price_cost"].columns)), render.gov_content(view, terms_text))
+
+
+def bind_gov(session, proposal, draft):
+    """Render-time engine pricing for a Gov draft (WS3c): replaces price_cost; the stored draft is never changed."""
+    from app.schemas.gov import BidContext, GovProposalDraft
+
+    if not isinstance(draft, GovProposalDraft) or not offer_applies(session, proposal, draft):
+        return draft  # Planning and Thunderstaff ignore offers
+    view = engine_offer_view(session, proposal)
+    if view is None:
+        return draft
+    terms = BidContext.model_validate(proposal.bid_context).payment_terms or payment_terms_text(session, proposal)
+    price = gov_price_section(view, draft.milestone_scope, terms)
+    sections = [price if s.id == "price_cost" else s for s in draft.sections]
+    return draft.model_copy(update={"sections": sections, "pricing_snapshot": {**draft.pricing_snapshot, "engine_fee": view.row["fee"]}})
+
+
+class MilestoneScope(BaseModel):
+    id: str
+    scope: str
+
+
+class MilestoneScopes(BaseModel):
+    items: list[MilestoneScope]
+
+
+def describe_milestones(view: OfferView, request) -> dict[str, str]:
+    """One or two plain sentences per engine milestone, written by the writer model; {} when the call fails."""
+    from app.services.gov_writer_service import _call_json
+
+    lines = [f"- {m['id']}: " + "; ".join(m["titles"]) for m in view.milestones]
+    prompt = ("For each milestone below, write one or two plain sentences describing the work it delivers to the client. "
+              "Do not mention prices, hours, rates or dates. Use the milestone ids exactly.\n" + "\n".join(lines))
+    try:
+        result = _call_json(prompt, MilestoneScopes, request)
+    except Exception:
+        logging.getLogger("app.engine_pricing").warning("milestone descriptions failed; requirement titles will be used", exc_info=True)
+        return {}
+    known = {m["id"] for m in view.milestones}
+    return {item.id: item.scope.strip() for item in result.items if item.id in known and item.scope.strip()}
