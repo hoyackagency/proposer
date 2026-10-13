@@ -11,6 +11,7 @@ from .tools import (
     campaigns,
     clients,
     documents,
+    engines,
     fireflies,
     interview,
     planning,
@@ -57,6 +58,9 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    only while the automatic review is in progress; wait for get_review_status to be terminal
    and retry. Every export is checked; a blocked export lists its findings, so fix the draft and retry
    (check_document dry-runs the check).
+To price from the engines (WS3a), call run_engines with requirements, three identification runs, classifications,
+the maturity state and capacity settings; adopt the complete run and set_engine_offer to the chosen row; quote only
+get_engine_client_view figures.
 For a fixed-price planning engagement (greenfield build, brownfield takeover, or technical
 audit) pass engagement_kind to write_proposal_from_input; Proposer sizes the scope and prices
 it from the planning catalog. get_planning_catalog and quote_planning_scope price a scope
@@ -80,6 +84,7 @@ def build_server(client: ProposerClient | None = None) -> FastMCP:
         authoring,
         documents,
         review,
+        engines,
         fireflies,
     ):
         module.register(mcp, client)

@@ -1,0 +1,59 @@
+# mcp-server/proposer_mcp/tools/engines.py
+"""Engine runs (WS3a): estimate and price a proposal from requirements and identification runs."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ..client import ProposerClient
+
+
+def register(mcp: Any, client: ProposerClient) -> None:
+    @mcp.tool()
+    def run_engines(proposal_id: str, inputs: dict) -> dict:
+        """Estimate and price a proposal with Proposer's engines; stores an immutable run and returns it.
+
+        inputs = {
+          "requirements": [{"requirement": {"r_id": "R-001", "provenance": "client_stated"|"derived"|"optional",
+                            "withdrawn": false, "flags": {"derived","undocumented_external","no_acceptance_criterion",
+                            "new_technology"}, "premium": false}, "title": "...", "depends_on": ["R-000"]}],
+          "runs": [FunctionList, FunctionList, FunctionList],            # exactly three independent identification runs
+          "classifications": [[ItemClassification...], [...], [...]],   # one list per run, every item_id classified
+          "adopt": "majority" | {"run": 1|2|3, "reason": "why the majority list is not used"},
+          "maturity": {"state": "ic"|"apd"|"rc"|"rc_on_signature"|"uid", "evidence": "...", "sources": ["..."]},
+          "estimate": {"development_type": "new_development"|"enhancement", "activities_excluded": [],
+                       "include_optional": [], "strike": []},
+          "capacity": {"start_date": "YYYY-MM-DD", "paces": [30, 34], "resources_min": 1, "resources_max": 6,
+                       "commitment": "term"|"none", "payment_terms": "standard", "holidays": [], "target_date": null}
+        }
+        Upwork-safe, the fee gross-up, the rate floor and the advance % are taken from the proposal and company
+        profile, never from inputs. status is complete, gate_failed or needs_review (reason says why; fix the inputs
+        and run again: runs are immutable). Then adopt_engine_run and set_engine_offer; documents read only the
+        client view. Never quote internal figures (utilization, engine unit, floor, gross-up) to a client."""
+        return client.post(f"/proposals/{proposal_id}/engine-runs", json=inputs)
+
+    @mcp.tool()
+    def list_engine_runs(proposal_id: str) -> list:
+        """List a proposal's engine runs: id, status, reason, P70 hours, adopted."""
+        return client.get(f"/proposals/{proposal_id}/engine-runs")
+
+    @mcp.tool()
+    def get_engine_run(proposal_id: str, run_id: str) -> dict:
+        """One engine run with its inputs and every stage block (including the owner-only internal block)."""
+        return client.get(f"/proposals/{proposal_id}/engine-runs/{run_id}")
+
+    @mcp.tool()
+    def adopt_engine_run(proposal_id: str, run_id: str) -> dict:
+        """Make a complete run the proposal's adopted run (un-adopts the previous one and clears a stale offer)."""
+        return client.post(f"/proposals/{proposal_id}/engine-runs/{run_id}/adopt")
+
+    @mcp.tool()
+    def get_engine_client_view(proposal_id: str, run_id: str) -> dict:
+        """The client-safe numbers of a run: hours P50/P70/P80, milestones, critical path, capacity menu with
+        unit, fee, weeks, end dates and invoices. Safe to use in client text."""
+        return client.get(f"/proposals/{proposal_id}/engine-runs/{run_id}/client-view")
+
+    @mcp.tool()
+    def set_engine_offer(proposal_id: str, run_id: str, row_id: str) -> dict:
+        """Pick the capacity row (for example "R3@30") of the adopted run that the proposal offers."""
+        return client.put(f"/proposals/{proposal_id}/engine-offer", json={"run_id": run_id, "row_id": row_id})
