@@ -67,6 +67,7 @@ def _ensure_proposal_columns() -> None:
         # NULL for existing proposals so their exports do not change; new proposals default to 15 in the model.
         "support_annual_percent": "ALTER TABLE proposal ADD COLUMN support_annual_percent FLOAT",
         "payment_terms_json": "ALTER TABLE proposal ADD COLUMN payment_terms_json TEXT",
+        "engine_offer_json": "ALTER TABLE proposal ADD COLUMN engine_offer_json TEXT",
         "experience_json": "ALTER TABLE proposal ADD COLUMN experience_json TEXT DEFAULT '{}' NOT NULL",
         "msa_fields_json": "ALTER TABLE proposal ADD COLUMN msa_fields_json TEXT DEFAULT '{}' NOT NULL",
         "hide_scope_limitations": (

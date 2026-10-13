@@ -34,6 +34,11 @@ class Proposal(SQLModel, table=True):
         return json.loads(self.payment_terms_json) if self.payment_terms_json else None
 
     @property
+    def engine_offer(self) -> dict | None:
+        import json
+        return json.loads(self.engine_offer_json) if self.engine_offer_json else None
+
+    @property
     def msa_fields(self) -> dict:
         import json
         return json.loads(self.msa_fields_json or "{}")
@@ -45,6 +50,7 @@ class Proposal(SQLModel, table=True):
     support_annual_percent: float | None = 15.0
     # Structured PaymentTerms JSON; None keeps parsing the constraint text.
     payment_terms_json: str | None = None
+    engine_offer_json: str | None = None
     # {"pinned": [...], "excluded": [...]} past performance ids (WS1).
     experience_json: str = "{}"
     campaign_ids_json: str = "[]"

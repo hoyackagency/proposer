@@ -1,0 +1,125 @@
+# backend/app/services/engine_runs/service.py
+"""Store, adopt and offer engine runs. Commercial settings are stamped from the proposal and the company profile."""
+
+import hashlib
+import json
+from decimal import Decimal
+from uuid import UUID
+
+from sqlmodel import Session, select
+
+from app.estimation.registry import default_paths, registry
+from app.models import Proposal
+from app.models.engine_run import EngineRun
+from app.services.company_profile import get_profile
+from app.services.engine_runs.pipeline import run_engines
+from app.services.engine_runs.schemas import Commercial, EngineRunInput
+from app.services.pricing.sliding_rate import load_plan
+
+ENGINE_VERSION = "ws3a-1"
+PLAN_VERSION = "v1.4"
+
+
+def constants_hash() -> str:
+    """SHA-256 over the constants registry files the engines load (Path or importlib Traversable)."""
+    digest = hashlib.sha256()
+    for path in sorted(default_paths(), key=str):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _plain(value) -> Decimal:
+    """A Decimal that serialises without an exponent: 180.0 -> 180, 12.5 -> 12.5."""
+    number = Decimal(str(value))
+    return number.to_integral_value() if number == number.to_integral_value() else number.normalize()
+
+
+def _proposal(session: Session, proposal_id: UUID) -> Proposal:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise LookupError("Proposal not found")
+    return proposal
+
+
+def _run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
+    run = session.get(EngineRun, run_id)
+    if run is None or run.proposal_id != proposal_id:
+        raise LookupError("Engine run not found")
+    return run
+
+
+def _commercial(session: Session, proposal: Proposal) -> Commercial:
+    profile = get_profile(session)
+    terms = proposal.payment_terms or (profile.default_payment_terms.model_dump() if profile.default_payment_terms else None)
+    advance = terms["advance_percent"] if terms and terms.get("advance_percent") is not None else 20
+    return Commercial(
+        upwork_safe=bool(proposal.upwork_safe),
+        upwork_fee_percent=_plain(profile.upwork_fee_percent),
+        rate_floor=_plain(profile.rate_floor),
+        advance_percent=_plain(advance),
+    )
+
+
+def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp") -> EngineRun:
+    proposal = _proposal(session, proposal_id)
+    stamped = inputs.model_copy(update={"commercial": _commercial(session, proposal)})
+    reg = registry()
+    result = run_engines(stamped, reg, load_plan(reg))
+    run = EngineRun(
+        proposal_id=proposal_id,
+        created_by=created_by,
+        status=result.status,
+        reason=result.reason,
+        inputs_json=stamped.model_dump_json(),
+        outputs_json=json.dumps(result.outputs),
+        versions_json=json.dumps({"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}),
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return run
+
+
+def adopt(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
+    proposal = _proposal(session, proposal_id)
+    run = _run(session, proposal_id, run_id)
+    if run.status != "complete":
+        raise ValueError(f"only a complete run can be adopted; this run is {run.status}")
+    for other in session.exec(select(EngineRun).where(EngineRun.proposal_id == proposal_id, EngineRun.adopted == True)).all():  # noqa: E712
+        other.adopted = False
+        session.add(other)
+    run.adopted = True
+    offer = proposal.engine_offer
+    if offer and offer.get("run_id") != str(run.id):
+        proposal.engine_offer_json = None
+        session.add(proposal)
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    return run
+
+
+def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) -> dict:
+    proposal = _proposal(session, proposal_id)
+    run = _run(session, proposal_id, run_id)
+    if not run.adopted:
+        raise ValueError("the offer must come from the adopted run")
+    rows = {r["row_id"]: r for r in run.outputs.get("client", {}).get("menu", [])}
+    if row_id not in rows or not rows[row_id].get("priced"):
+        raise ValueError(f"row {row_id} is not a priced row of this run")
+    offer = {"run_id": str(run.id), "row_id": row_id}
+    proposal.engine_offer_json = json.dumps(offer)
+    session.add(proposal)
+    session.commit()
+    return offer
+
+
+def client_view(run: EngineRun) -> dict:
+    return run.outputs.get("client", {})
+
+
+def summary(run: EngineRun) -> dict:
+    hours = run.outputs.get("estimate", {}).get("hours", {})
+    return {"id": str(run.id), "created_at": run.created_at.isoformat(), "created_by": run.created_by, "status": run.status,
+            "reason": run.reason, "p70_hours": hours.get("P70"), "adopted": run.adopted}

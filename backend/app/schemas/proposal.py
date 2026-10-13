@@ -105,6 +105,7 @@ class ProposalRead(BaseModel):
     support_annual_percent: float | None = None
     payment_terms: PaymentTerms | None = None
     experience: ExperienceSelection = Field(default_factory=lambda: ExperienceSelection())
+    engine_offer: dict | None = None
     created_at: datetime
     updated_at: datetime
 

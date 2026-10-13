@@ -4,6 +4,7 @@ from app.models.analysis import CrossExamination, PainChainAnalysis
 from app.models.campaign import Campaign
 from app.models.client import Client
 from app.models.document import GeneratedDocument
+from app.models.engine_run import EngineRun
 from app.models.pricing_model import PricingModel
 from app.models.proposal import Proposal
 from app.models.qa_record import QARecord
@@ -15,6 +16,7 @@ __all__ = [
     "Campaign",
     "Client",
     "CrossExamination",
+    "EngineRun",
     "GeneratedDocument",
     "PainChainAnalysis",
     "PricingModel",
