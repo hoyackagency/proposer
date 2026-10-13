@@ -22,6 +22,7 @@ def init_db() -> None:
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
     _ensure_thunderstaff_seeds()
+    _ensure_company_profile()
 
 
 def _run_lightweight_migrations() -> None:
@@ -337,3 +338,10 @@ def _ensure_thunderstaff_seeds() -> None:
 def get_session() -> Generator[Session, None, None]:
     with Session(engine) as session:
         yield session
+
+
+def _ensure_company_profile() -> None:
+    from app.services.company_profile import get_profile
+
+    with Session(engine) as session:
+        get_profile(session)

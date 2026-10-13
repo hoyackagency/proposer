@@ -21,3 +21,6 @@ api_router.include_router(llm.router)
 
 from app.api.routes import adversarial
 api_router.include_router(adversarial.router)
+
+from app.api.routes import company_profile
+api_router.include_router(company_profile.router)

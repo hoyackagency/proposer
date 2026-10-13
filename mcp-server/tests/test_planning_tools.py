@@ -79,3 +79,12 @@ def test_update_proposal_passes_support_annual_percent() -> None:
     mcp = build_server(fake)
     call(mcp, "update_proposal", {"proposal_id": "p1", "support_annual_percent": 15})
     assert fake.calls[0][3]["support_annual_percent"] == 15
+
+
+def test_company_profile_tools_proxy() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "get_company_profile", {})
+    call(mcp, "update_company_profile", {"profile": {"policies": ["x"], "past_performance": []}})
+    assert fake.calls[0][:2] == ("GET", "/company-profile")
+    assert fake.calls[1][:2] == ("PUT", "/company-profile") and fake.calls[1][3]["policies"] == ["x"]

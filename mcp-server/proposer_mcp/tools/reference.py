@@ -9,6 +9,21 @@ from ..client import ProposerClient
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
+    def get_company_profile() -> dict:
+        """Hoyack's company profile: policies the writer always follows (no warranty, support offer,
+        Upwork payment, staffing disclosure, no margins), the past performance library the writer picks
+        relevant experience from, and defaults (support %, payment terms)."""
+        return client.get("/company-profile")
+
+    @mcp.tool()
+    def update_company_profile(profile: dict) -> dict:
+        """Replace the company profile. Send the full object from get_company_profile with your edits:
+        policies (list of strings), past_performance (entries with unique slug ids, title, client_type,
+        client_name, may_name_client (default false = anonymous), summary, outcomes, tags, active),
+        default_support_annual_percent and default_payment_terms."""
+        return client.put("/company-profile", json=profile)
+
+    @mcp.tool()
     def dashboard_summary() -> dict:
         """Pipeline overview: totals, pricing-method breakdown, top clients, and recent proposals."""
         return client.get("/dashboard/summary")

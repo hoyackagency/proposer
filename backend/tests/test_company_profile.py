@@ -1,0 +1,53 @@
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine
+
+from app.core.db import get_session
+from app.main import app
+from app.schemas.company_profile import CompanyProfile
+from app.services import company_profile as cp
+
+
+@pytest.fixture
+def db():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as s:
+        app.dependency_overrides[get_session] = lambda: s
+        try:
+            yield s, TestClient(app)
+        finally:
+            app.dependency_overrides.clear()
+
+
+def test_default_profile_has_the_owner_entries_and_policies() -> None:
+    profile = cp.DEFAULT_PROFILE
+    assert [e.id for e in profile.past_performance] == ["fintech-platform", "pharma-dea-automation", "sage-expertise", "local-service-automation"]
+    assert len(profile.policies) == 5 and any("warrant" in p.lower() for p in profile.policies)
+    assert all(not e.may_name_client for e in profile.past_performance)
+    assert profile.default_support_annual_percent == 15.0
+
+
+def test_get_seeds_and_put_replaces(db) -> None:
+    s, http = db
+    body = http.get("/api/v1/company-profile").json()
+    assert body["policies"] == cp.DEFAULT_PROFILE.policies
+    body["policies"] = ["Only this policy."]
+    assert http.put("/api/v1/company-profile", json=body).status_code == 200
+    assert cp.get_profile(s).policies == ["Only this policy."]
+
+
+def test_duplicate_ids_are_rejected(db) -> None:
+    s, http = db
+    body = cp.DEFAULT_PROFILE.model_dump()
+    body["past_performance"].append(dict(body["past_performance"][0]))
+    assert http.put("/api/v1/company-profile", json=body).status_code == 422
+
+
+def test_load_falls_back_to_default_when_the_database_is_unavailable(monkeypatch) -> None:
+    def broken():
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(cp, "_session", broken)
+    assert cp.load() == cp.DEFAULT_PROFILE

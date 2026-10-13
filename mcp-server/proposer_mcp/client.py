@@ -68,5 +68,8 @@ class ProposerClient:
     def patch(self, path: str, *, json: Any | None = None) -> Any:
         return self.request("PATCH", path, json=json)
 
+    def put(self, path: str, *, json: Any | None = None) -> Any:
+        return self.request("PUT", path, json=json)
+
     def delete(self, path: str) -> Any:
         return self.request("DELETE", path)
