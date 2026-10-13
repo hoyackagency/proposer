@@ -75,12 +75,19 @@ def check_raw_markdown(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
+PRICING_SECTION_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|payment")
 TOTAL_RE = re.compile(
-    r"(?i)\b(total(?:\s+(?:estimated\s+)?(?:project\s+)?(?:price|cost|fees?|budget|investment|amount))?|project\s+price|contract\s+value)\b"
+    r"(?im)(\btotal\s+(?:estimated\s+)?(?:project\s+)?(?:price|cost|fees?|budget|investment|amount)\b|\bproject\s+price\b"
+    r"|\bcontract\s+value\b|^[ \t]*\|?[ \t]*\**total\**[ \t]*(?=\|))"
     r"([^$\n]{0,40})\$\s?(\d[\d,]*(?:\.\d{1,2})?)"
 )
 RECURRING_RE = re.compile(r"(?i)\b(per|each|annual|annually|year|yearly|month|monthly|week|weekly|hour|hourly|support)\b")
 LINE_ITEM_RE = re.compile(r"(?i)\b(milestone|phase|sub-?total)\b")
+
+
+def _pricing_sections(text: ExportText) -> list[Section]:
+    """Where prices and payment terms are stated: Pricing-like sections and the MSA Statement of Work."""
+    return [s for s in _authored(text) if s.in_sow or PRICING_SECTION_RE.search(s.heading) or PRICING_SECTION_RE.search(s.top)]
 
 
 def _amount(value: str) -> float:
@@ -91,11 +98,11 @@ def check_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if facts.pricing_total is None:
         return []
     hits = []
-    for section in _authored(text):
+    for section in _pricing_sections(text):
         for match in TOTAL_RE.finditer(section.text):
             line_start = section.text.rfind("\n", 0, match.start()) + 1
             prefix = section.text[line_start:match.start()]
-            if RECURRING_RE.search(match.group(2)) or LINE_ITEM_RE.search(prefix):
+            if RECURRING_RE.search(match.group(2)) or LINE_ITEM_RE.search(prefix) or LINE_ITEM_RE.search(match.group(2)):
                 continue
             if abs(_amount(match.group(3)) - facts.pricing_total) > 1:
                 hits.append(Hit(section.heading, f"Total ${match.group(3)} differs from the priced total ${facts.pricing_total:,.0f}",
@@ -107,6 +114,15 @@ NET_RE = re.compile(r"(?i)\bnet[\s-]*(\d{1,3})\b")
 DUE_DAYS_RE = re.compile(r"(?i)\bdue\s+(?:within\s+)?(\d{1,3})\s+days\b")
 OFF_PLATFORM_RE = re.compile(r"(?i)\b(wire transfer|bank transfer|ACH|paid directly to Hoyack|pay Hoyack directly|check payable)\b")
 ESCROW_RE = re.compile(r"(?i)\bescrow\b")
+PAYMENT_WORD_RE = re.compile(r"(?i)\b(pay|pays|paid|payment|payments|payable|invoice[sd]?|invoicing|deposit|escrow|fund(?:s|ed|ing)?|billed|billing)\b")
+
+
+def _sentence(text: str, start: int, end: int) -> str:
+    left = max(text.rfind(".", 0, start), text.rfind("\n", 0, start)) + 1
+    stops = [i for i in (text.find(".", end), text.find("\n", end)) if i >= 0]
+    return text[left:min(stops) if stops else len(text)]
+
+
 ADVANCE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:up\s*front|upfront|deposit|advance)\b")
 
 
@@ -123,9 +139,14 @@ def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
     def add(section, match, message):
         hits.append(Hit(section.heading, message, excerpt(section.text, match.start(), match.end())))
 
-    for section in _authored(text):
+    for section in _pricing_sections(text):
+        def about_payment(match):
+            return PAYMENT_WORD_RE.search(_sentence(section.text, match.start(), match.end()))
+
         for pattern in (NET_RE, DUE_DAYS_RE):
             for match in pattern.finditer(section.text):
+                if not about_payment(match):
+                    continue
                 days = int(match.group(1))
                 if escrow:
                     add(section, match, "Invoice-and-pay terms contradict Upwork escrow")
@@ -139,7 +160,7 @@ def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
             add(section, match, "Escrow language contradicts the structured payment terms")
         if terms is not None:
             for match in ADVANCE_RE.finditer(section.text):
-                if float(match.group(1)) != float(terms.advance_percent):
+                if about_payment(match) and float(match.group(1)) != float(terms.advance_percent):
                     add(section, match, f"{match.group(1)}% advance contradicts the structured {terms.advance_percent:g}%")
     return hits
 
@@ -168,19 +189,25 @@ def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return _finditer(sections, [DOLLAR_RE], lambda m: f"Dollar amount {m.group(0)} outside Pricing and the contract")
 
 
+# Margin and utilization are ordinary client vocabulary ("your gross margins", "plant capacity utilization"),
+# so they leak only in Hoyack's own voice; the other terms are Hoyack pricing mechanics wherever they appear.
 INTERNAL_RES = (
-    re.compile(r"(?i)\b(?:our|hoyack(?:'s)?|gross|net|target|project|delivery|contribution)\s+margins?\b"),
-    re.compile(r"(?i)\bmargins?\s+(?:of\s+)?\d+(?:\.\d+)?\s*%"),
+    re.compile(r"(?i)\b(?:our|hoyack(?:'s)?)\s+(?:[\w-]+\s+){0,2}margins?\b"),
+    re.compile(r"(?i)\b(?:our|hoyack(?:'s)?)\s+(?:[\w-]+\s+){0,2}utili[sz]ation\b"),
     re.compile(r"(?i)\bcost\s+rates?\b"),
     re.compile(r"(?i)\bgross[- ]?up\b"),
-    re.compile(r"(?i)\b(?:upwork|platform|service)\s+fees?\b"),
+    re.compile(r"(?i)\bupwork\s+(?:service\s+)?fees?\b"),
     re.compile(r"(?i)\brate\s+floors?\b"),
-    re.compile(r"(?i)\b(?:our|hoyack(?:'s)?|team|staff|bench|capacity|billable)\s+utili[sz]ation\b"),
 )
 
 
+MARGIN_PERCENT_RE = re.compile(r"(?i)\bmargins?\s+(?:of\s+)?\d+(?:\.\d+)?\s*%")
+
+
 def check_internal_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    return _finditer(_authored(text), INTERNAL_RES, lambda m: f"Internal pricing mechanics in client text: {m.group(0)!r}")
+    message = lambda m: f"Internal pricing mechanics in client text: {m.group(0)!r}"  # noqa: E731
+    # A stated margin percentage is Hoyack's margin only where Hoyack states its price.
+    return _finditer(_authored(text), INTERNAL_RES, message) + _finditer(_pricing_sections(text), [MARGIN_PERCENT_RE], message)
 
 
 SPILL_RULES = (

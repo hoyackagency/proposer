@@ -1,6 +1,6 @@
 // frontend/src/ExportCheck.tsx
 import { Badge, Box, Button, HStack, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Stack, Text } from "@chakra-ui/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckFinding, CheckReport } from "./api/client";
 
 const GROUPS: Array<["block" | "warn", string, string]> = [["block", "Blocking", "red"], ["warn", "Warnings", "orange"]];
@@ -61,6 +61,8 @@ export function DocumentChecks({ report }: { report?: CheckReport | null }) {
 
 export function BlockedExportModal({ report, onClose, onForce, isForcing }: { report: CheckReport | null; onClose: () => void; onForce: () => void; isForcing: boolean }) {
   const [confirming, setConfirming] = useState(false);
+  // Every newly blocked export starts unconfirmed, so forcing always takes two deliberate clicks.
+  useEffect(() => setConfirming(false), [report]);
   const close = () => {
     setConfirming(false);
     onClose();

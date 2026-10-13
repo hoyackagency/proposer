@@ -1,7 +1,9 @@
 # backend/app/services/export_check/gate.py
 """The one place an export becomes a saved GeneratedDocument: check, then block, force or save."""
 
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from sqlmodel import Session
 
@@ -30,3 +32,22 @@ def finish(session: Session, *, proposal_id, fmt: str, path: Path, filename: str
     session.commit()
     session.refresh(record)
     return record
+
+
+@contextmanager
+def preserving(*paths: Path):
+    """Set existing files aside while an export renders over them: restored if the export fails or is blocked."""
+    saved = {}
+    for path in paths:
+        if path.exists():
+            backup = path.with_name(f"{path.name}.bak-{uuid4().hex[:8]}")
+            path.replace(backup)
+            saved[path] = backup
+    try:
+        yield
+    except BaseException:
+        for path, backup in saved.items():
+            backup.replace(path)
+        raise
+    for backup in saved.values():
+        backup.unlink(missing_ok=True)

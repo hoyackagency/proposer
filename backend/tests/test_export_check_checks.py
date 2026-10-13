@@ -64,7 +64,7 @@ def test_total_mismatch_blocks_when_total_differs() -> None:
     facts = ExportFacts(format="pdf", pricing_total=19200)
     assert ids(run(doc(("Pricing", "Total project price: $19,200")), facts)) == []
     assert ids(run(doc(("Pricing", "Total estimated budget | $19,200")), facts)) == []
-    bad = run(doc(("Executive Summary", "The total investment is $21,000.")), facts)
+    bad = run(doc(("Pricing", "The total investment is $21,000.")), facts)
     assert "total_mismatch" in ids(bad)
     assert ids(run(doc(("Pricing", "Total project price: $21,000")), ExportFacts(format="pdf"))) == []  # no facts, no check
 
@@ -127,7 +127,7 @@ def test_stray_dollars_warns_outside_pricing_sections() -> None:
     assert ids(run(nested, facts)) == []
 
 
-@pytest.mark.parametrize("snippet", ["our margin", "a margin of 35%", "blended cost rate", "the 10% gross-up", "Upwork fee", "rate floor", "team utilization"])
+@pytest.mark.parametrize("snippet", ["our margin", "a margin of 35%", "blended cost rate", "the 10% gross-up", "Upwork fee", "rate floor", "our bench utilization"])
 def test_internal_leak_blocks(snippet) -> None:
     report = run(doc(("Pricing", f"Note: {snippet} applies.")), ExportFacts(format="pdf"))
     assert ids(report) == ["internal_leak"] and report.findings[0].severity == "block"
