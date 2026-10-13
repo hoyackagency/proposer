@@ -123,3 +123,56 @@ def test_regenerating_pricing_rebuilds_the_computed_exhibit_and_keeps_writer_tab
     output = json.loads(pws._latest_writer_run(session, proposal_id).output_json)
     assert output["exhibits"][0]["rows"] == [["M1", "Redesign intake", "30", ""]]
     assert output["exhibits"][1]["title"] == "Capacity options"
+from fastapi.testclient import TestClient
+
+from app.core.db import get_session
+from app.main import app
+from app.schemas.proposal_writer import Exhibit, ProposalDraftUpdate
+
+
+def saved_output(session, proposal_id) -> dict:
+    return json.loads(pws._latest_writer_run(session, proposal_id).output_json)
+
+
+def test_update_draft_saves_valid_exhibits_and_keeps_them_across_other_edits(session, monkeypatch) -> None:
+    run(session, monkeypatch, ProposalWriterRequest(force_llm=True))
+    proposal_id = session.exec(__import__("sqlmodel").select(Proposal)).one().id
+    pws.update_latest_proposal_draft(session, proposal_id, ProposalDraftUpdate(exhibits=[Exhibit(**WRITER_TABLE)]))
+    assert saved_output(session, proposal_id)["exhibits"][0]["title"] == "Capacity options"
+    pws.update_latest_proposal_draft(session, proposal_id, ProposalDraftUpdate(issues_you_face="Edited."))
+    after = saved_output(session, proposal_id)
+    assert after["issues_you_face"] == "Edited." and after["exhibits"][0]["title"] == "Capacity options"
+    pws.update_latest_proposal_draft(session, proposal_id, ProposalDraftUpdate(exhibits=[]))
+    assert "exhibits" not in saved_output(session, proposal_id)
+
+
+def test_update_draft_rejects_an_invalid_exhibit_and_saves_nothing(session, monkeypatch) -> None:
+    run(session, monkeypatch, ProposalWriterRequest(force_llm=True))
+    proposal_id = session.exec(__import__("sqlmodel").select(Proposal)).one().id
+    before = pws._latest_writer_run(session, proposal_id).id
+    bad = Exhibit(**{**WRITER_TABLE, "rows": [["4 people", "$5,000"]]})
+    with pytest.raises(ex.ExhibitValidationError) as caught:
+        pws.update_latest_proposal_draft(session, proposal_id, ProposalDraftUpdate(exhibits=[bad]))
+    assert any("currency" in p for p in caught.value.problems)
+    assert pws._latest_writer_run(session, proposal_id).id == before
+
+
+def test_patch_route_returns_422_for_invalid_exhibits(session, monkeypatch) -> None:
+    run(session, monkeypatch, ProposalWriterRequest(force_llm=True))
+    proposal_id = session.exec(__import__("sqlmodel").select(Proposal)).one().id
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        response = TestClient(app).patch(f"/api/v1/proposals/{proposal_id}/agents/draft", json={"exhibits": [{**WRITER_TABLE, "rows": [["a", "b", "c"]]}]})
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 422
+    assert "row 1" in json.dumps(response.json())
+
+
+def test_exhibits_are_not_a_regenerable_section(session, monkeypatch) -> None:
+    run(session, monkeypatch, ProposalWriterRequest(force_llm=True, include_exhibits=True))
+    proposal_id = session.exec(__import__("sqlmodel").select(Proposal)).one().id
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+
+    with pytest.raises(ValueError):
+        pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="exhibits"))

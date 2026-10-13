@@ -24,6 +24,7 @@ def _writer_options(
     engagement_kind: str | None,
     planning_tier: str | None,
     planning_scope_override: dict | None,
+    include_exhibits: bool | None = None,
 ) -> dict[str, Any]:
     return compact(
         target_budget=target_budget,
@@ -40,6 +41,7 @@ def _writer_options(
         engagement_kind=engagement_kind,
         planning_tier=planning_tier,
         planning_scope_override=planning_scope_override,
+        include_exhibits=include_exhibits or None,
     )
 
 
@@ -72,6 +74,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         engagement_kind: str | None = None,
         planning_tier: str | None = None,
         planning_scope_override: dict | None = None,
+        include_exhibits: bool = False,
     ) -> dict:
         """Generate a proposal draft directly from pasted notes (the fast path).
 
@@ -88,6 +91,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         The returned run is the pre-review draft. Every new draft gets one automatic adversarial review
         and one master revision by the writer: poll get_review_status until terminal is true, then call
         get_latest_draft for the finalized draft. Do not edit the draft while the review is in progress.
+        include_exhibits=true adds an Exhibits section: the milestone task breakdown plus tables built from facts in the input (never dollar amounts).
         """
         body = {
             "input_text": input_text,
@@ -106,6 +110,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
                 engagement_kind=engagement_kind,
                 planning_tier=planning_tier,
                 planning_scope_override=planning_scope_override,
+                include_exhibits=include_exhibits,
             ),
         }
         return client.post(f"/proposals/{proposal_id}/agents/write-from-input", json=body)
@@ -127,6 +132,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         engagement_kind: str | None = None,
         planning_tier: str | None = None,
         planning_scope_override: dict | None = None,
+        include_exhibits: bool = False,
     ) -> dict:
         """Generate a proposal draft from the proposal's stored Q&A (the guided path).
 
@@ -135,6 +141,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         draft gets one automatic adversarial review and one master revision by the writer. Poll
         get_review_status until terminal is true, then call get_latest_draft for the finalized draft.
         Do not edit the draft while the review is in progress.
+        include_exhibits=true adds an Exhibits section: the milestone task breakdown plus tables built from facts in the input (never dollar amounts).
         """
         body = _writer_options(
             target_budget=target_budget,
@@ -151,6 +158,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             engagement_kind=engagement_kind,
             planning_tier=planning_tier,
             planning_scope_override=planning_scope_override,
+            include_exhibits=include_exhibits,
         )
         return client.post(f"/proposals/{proposal_id}/agents/write-proposal", json=body)
 
@@ -179,6 +187,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         scope_limitations: list[str] | None = None,
         pricing: str | None = None,
         executive_summary: str | None = None,
+        exhibits: list[dict] | None = None,
     ) -> dict:
         """Manually edit sections of the latest draft. Only provided sections change.
 
@@ -186,6 +195,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         Wait until get_review_status is terminal first: an edit made while the automatic review is in
         progress becomes the latest draft and stops the review before its master revision. Edits
         after the draft is finalized do not trigger another review.
+        exhibits replaces the whole Exhibits list: each item is {title, intro, columns, rows, source}; no currency amounts,
+        no |, < or >; 2-8 columns, at most 60 rows and 8 exhibits. An invalid list is rejected with 422 and nothing is
+        saved. Send [] to remove all exhibits.
         """
         body = compact(
             overview_objectives=overview_objectives,
@@ -194,6 +206,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             scope_limitations=scope_limitations,
             pricing=pricing,
             executive_summary=executive_summary,
+            exhibits=exhibits,
         )
         return client.patch(f"/proposals/{proposal_id}/agents/draft", json=body)
 

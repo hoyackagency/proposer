@@ -53,3 +53,13 @@ def test_write_from_input_passes_planning_fields_through() -> None:
     assert body["planning_scope_override"] == SCOPE and body["billing_rate_override"] == 150
     call(mcp, "write_proposal_from_input", {"proposal_id": "p2", "input_text": "notes"})
     assert "engagement_kind" not in fake.calls[1][3]
+def test_update_draft_and_writers_pass_exhibits_through() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    table = {"title": "T", "columns": ["A", "B"], "rows": [["1", "2"]]}
+    call(mcp, "update_draft", {"proposal_id": "p1", "exhibits": [table]})
+    assert fake.calls[0] == ("PATCH", "/proposals/p1/agents/draft", None, {"exhibits": [table]})
+    call(mcp, "write_proposal_from_input", {"proposal_id": "p1", "input_text": "n", "include_exhibits": True})
+    assert fake.calls[1][3]["include_exhibits"] is True
+    call(mcp, "write_proposal_from_input", {"proposal_id": "p1", "input_text": "n"})
+    assert "include_exhibits" not in fake.calls[2][3]

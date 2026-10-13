@@ -98,3 +98,17 @@ def refresh_computed_exhibit(draft: ProposalDraft) -> ProposalDraft:
     rebuilt = build_task_breakdown_exhibit(draft.pricing_model)
     kept = [rebuilt] if rebuilt and not validate_exhibit(rebuilt) else []
     return draft.model_copy(update={"exhibits": kept + writer_tables})
+
+
+class ExhibitValidationError(ValueError):
+    def __init__(self, problems: list[str]) -> None:
+        self.problems = problems
+        super().__init__("Invalid exhibits: " + " | ".join(problems))
+
+
+def require_valid_exhibits(items: list[Exhibit]) -> None:
+    problems = [f'exhibit {index} "{item.title}": {problem}' for index, item in enumerate(items, 1) for problem in validate_exhibit(item)]
+    if len(items) > MAX_EXHIBITS:
+        problems.append(f"at most {MAX_EXHIBITS} exhibits")
+    if problems:
+        raise ExhibitValidationError(problems)
