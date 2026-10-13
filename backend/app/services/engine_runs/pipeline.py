@@ -17,6 +17,7 @@ from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.engine.sizing import sfp, validate_function_list
 from app.estimation.registry import Registry, registry
+from app.services.engine_runs.critical_path import DependencyError, longest_chain
 from app.services.engine_runs.schemas import AdoptRun, EngineRunInput
 from app.services.pricing.sliding_rate import Plan, SlidingRateError, load_plan, m_role
 
@@ -147,6 +148,18 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
     return estimate, role_mix
 
 
+def _critical_path(inputs: EngineRunInput, estimate, out: dict) -> Decimal:
+    hours = dict(estimate.displayed[PRICED].requirements)
+    depends_on = {item.requirement.r_id: list(item.depends_on) for item in inputs.requirements if item.depends_on}
+    known = {item.requirement.r_id for item in inputs.requirements}
+    try:
+        total, chain = longest_chain(hours, depends_on, known)
+    except DependencyError as exc:
+        raise _Stop("needs_review", str(exc)) from exc
+    out["critical_path"] = {"hours": str(total), "r_ids": chain}
+    return total
+
+
 def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None) -> RunResult:
     reg = reg or registry()
     plan = plan or load_plan(reg)
@@ -155,7 +168,8 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         requirements = [item.requirement for item in inputs.requirements]
         _validate(inputs, requirements, reg, out)
         adopted, classes = _gate_and_classify(inputs, reg, out)
-        _estimate(inputs, requirements, adopted, classes, reg, plan, out)
+        estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
+        _critical_path(inputs, estimate, out)
     except _Stop as stop:
         return RunResult(stop.status, stop.reason, out)
     except (EstimationError, SlidingRateError, ValueError) as exc:
