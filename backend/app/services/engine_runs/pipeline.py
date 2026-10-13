@@ -20,7 +20,7 @@ from app.services.engine_runs.calendar import end_date
 from app.services.engine_runs.critical_path import DependencyError, longest_chain
 from app.services.engine_runs.schemas import AdoptRun, EngineRunInput
 from app.services.pricing.sliding_rate import (
-    CapacityPlan, Plan, SlidingRateError, capacity_menu, compute_fee, load_plan, m_role, milestone_inputs, money, tier_unit,
+    CapacityPlan, Plan, SlidingRateError, capacity_menu, compute_fee, load_plan, m_role, milestone_inputs, money, roundup, tier_unit,
 )
 
 PERCENTILES = (50, 70, 80)
@@ -177,7 +177,9 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
     milestones = milestone_inputs(estimate.displayed_milestone_requirements(PRICED), premium)
     cap_in = inputs.capacity
     holidays = frozenset(cap_in.holidays)
-    floor = inputs.commercial.rate_floor
+    # The payment-terms surcharge applies to the fully loaded number (owner, 2026-10-13): the floor is loaded the same
+    # way the engine unit already is, then the higher of the two is billed.
+    floor = roundup(inputs.commercial.rate_floor * (1 + plan.surcharge(cap_in.payment_terms)))
     advance_share = inputs.commercial.advance_percent / 100
     client_rows, internal_rows = [], []
     for pace in cap_in.paces:
@@ -219,7 +221,7 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
                 "invoices": invoices,
             })
             internal_rows.append({
-                "row_id": row_id, "advice": menu_row.advice, "engine_unit": str(engine_unit), "floor_bound": unit != engine_unit,
+                "row_id": row_id, "advice": menu_row.advice, "engine_unit": str(engine_unit), "floor_bound": unit != engine_unit, "loaded_floor": str(floor),
                 "utilization": jsonable(q.rate.utilization), "vs_standard_pct": str(menu_row.vs_standard_pct),
                 "flags": list(q.rate.flags), "billed_hours": str(q.rate.billed_hours),
                 "capacity_weeks": str(q.rate.billed_hours / (resources * pace)), "floor_weeks": str(cp_hours / pace),
