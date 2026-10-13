@@ -79,6 +79,9 @@ export type Client = {
   known_context?: string | null;
   logo_path?: string | null;
   billing_rate: number;
+  legal_name?: string | null;
+  entity_type?: string | null;
+  formation_jurisdiction?: string | null;
 };
 
 export type Proposal = {
@@ -100,6 +103,38 @@ export type Proposal = {
   billing_rate_override?: number | null;
   upwork_safe: boolean;
   hide_scope_limitations: boolean;
+  msa_fields?: Record<string, unknown>;
+  support_annual_percent?: number | null;
+  payment_terms?: PaymentTerms | null;
+  experience?: ExperienceSelection;
+};
+
+export type PaymentTerms = {
+  type: "upwork_escrow" | "deposit_monthly" | "substantial_completion" | "net";
+  advance_percent?: number;
+  review_days?: number | null;
+  net_days?: number | null;
+};
+
+export type ExperienceSelection = { pinned: string[]; excluded: string[] };
+
+export type ExperienceEntry = {
+  id: string;
+  title: string;
+  client_type: string;
+  client_name?: string | null;
+  may_name_client: boolean;
+  summary: string;
+  outcomes: string[];
+  tags: string[];
+  active: boolean;
+};
+
+export type CompanyProfile = {
+  policies: string[];
+  past_performance: ExperienceEntry[];
+  default_support_annual_percent: number | null;
+  default_payment_terms: PaymentTerms | null;
 };
 
 export type ProposalDetail = Proposal & {
@@ -520,8 +555,10 @@ export const api = {
   createProposal: (body: { client_id: string; title: string; proposal_template?: "default" | "gov"; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),
   proposal: (id: string) => request<ProposalDetail>(`/proposals/${id}`),
-  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "hide_scope_limitations">>) =>
+  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience">>) =>
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  companyProfile: () => request<CompanyProfile>("/company-profile"),
+  updateCompanyProfile: (body: CompanyProfile) => request<CompanyProfile>("/company-profile", { method: "PUT", body: JSON.stringify(body) }),
   deleteProposal: (id: string) => request<Record<string, unknown>>(`/proposals/${id}`, { method: "DELETE" }),
   msaTemplates: () => request<MSATemplate[]>("/msa-templates"),
   msaTemplate: (filename: string) =>

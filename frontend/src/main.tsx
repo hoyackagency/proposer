@@ -32,7 +32,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
-import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, errorDetail, Exhibit, GeneratedDocument, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, errorDetail, CompanyProfile, Exhibit, GeneratedDocument, MSATemplate, PaymentTerms, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
 
@@ -125,6 +125,7 @@ function AppShell() {
         <NavLink to="/campaigns" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Campaigns</NavLink>
         <NavLink to="/contracts" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Contracts</NavLink>
         <NavLink to="/agents" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Agents</NavLink>
+        <NavLink to="/profile" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Company Profile</NavLink>
       </HStack>
       <Routes>
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -135,6 +136,7 @@ function AppShell() {
         <Route path="/campaigns" element={<CampaignsView />} />
         <Route path="/contracts" element={<ContractsView />} />
         <Route path="/agents" element={<AgentsView />} />
+        <Route path="/profile" element={<CompanyProfileView />} />
         <Route path="*" element={<Navigate to="/proposals" replace />} />
       </Routes>
     </Container>
@@ -430,6 +432,10 @@ function ClientManager() {
     website: "",
     known_context: "",
     billing_rate: "125",
+    contact_title: "",
+    legal_name: "",
+    entity_type: "",
+    formation_jurisdiction: "",
   });
 
   useEffect(() => {
@@ -442,6 +448,10 @@ function ClientManager() {
       website: selectedClient.website ?? "",
       known_context: selectedClient.known_context ?? "",
       billing_rate: String(selectedClient.billing_rate ?? 125),
+      contact_title: selectedClient.contact_title ?? "",
+      legal_name: selectedClient.legal_name ?? "",
+      entity_type: selectedClient.entity_type ?? "",
+      formation_jurisdiction: selectedClient.formation_jurisdiction ?? "",
     });
   }, [selectedClient]);
 
@@ -541,6 +551,11 @@ function ClientManager() {
               value={form.billing_rate}
               onChange={(event) => setForm((current) => ({ ...current, billing_rate: event.target.value }))}
             />
+            <Text fontWeight="600" mt={2}>Contract details (fill the MSA)</Text>
+            <Input placeholder="Signatory title (e.g. President and CEO)" value={form.contact_title} onChange={(event) => setForm((current) => ({ ...current, contact_title: event.target.value }))} />
+            <Input placeholder="Legal name (if different from company name)" value={form.legal_name} onChange={(event) => setForm((current) => ({ ...current, legal_name: event.target.value }))} />
+            <Input placeholder="Entity type (e.g. corporation, limited liability company)" value={form.entity_type} onChange={(event) => setForm((current) => ({ ...current, entity_type: event.target.value }))} />
+            <Input placeholder="State of formation (e.g. Ohio)" value={form.formation_jurisdiction} onChange={(event) => setForm((current) => ({ ...current, formation_jurisdiction: event.target.value }))} />
             <Button colorScheme="blue" onClick={() => updateMutation.mutate()} isDisabled={!form.company_name} isLoading={updateMutation.isPending}>
               Save Client Details
             </Button>
@@ -1701,6 +1716,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [planningQuote, setPlanningQuote] = useState<PlanningPricingTable | null>(null);
   const [upworkSafe, setUpworkSafe] = useState(false);
   const [hideScopeLimitations, setHideScopeLimitations] = useState(false);
+  const [supportPercent, setSupportPercent] = useState("");
+  const [paymentType, setPaymentType] = useState("");
+  const [advancePercent, setAdvancePercent] = useState("20");
+  const [reviewDays, setReviewDays] = useState("");
+  const [netDays, setNetDays] = useState("");
+  const [pinnedExperience, setPinnedExperience] = useState("");
+  const [excludedExperience, setExcludedExperience] = useState("");
   const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
   const [latestDocument, setLatestDocument] = useState<GeneratedDocument | null>(null);
   const [previewMode, setPreviewMode] = useState<"markdown" | "pdf">("markdown");
@@ -1745,6 +1767,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setBillingRateOverride(proposal.data.billing_rate_override ? String(proposal.data.billing_rate_override) : "");
     setUpworkSafe(Boolean(proposal.data.upwork_safe));
     setHideScopeLimitations(Boolean(proposal.data.hide_scope_limitations));
+    setSupportPercent(proposal.data.support_annual_percent == null ? "" : String(proposal.data.support_annual_percent));
+    setPaymentType(proposal.data.payment_terms?.type ?? "");
+    setAdvancePercent(String(proposal.data.payment_terms?.advance_percent ?? 20));
+    setReviewDays(proposal.data.payment_terms?.review_days ? String(proposal.data.payment_terms.review_days) : "");
+    setNetDays(proposal.data.payment_terms?.net_days ? String(proposal.data.payment_terms.net_days) : "");
+    setPinnedExperience((proposal.data.experience?.pinned ?? []).join(", "));
+    setExcludedExperience((proposal.data.experience?.excluded ?? []).join(", "));
   }, [proposal.data, proposalId]);
 
   // Clear the planning controls whenever the proposal changes. Declared before the
@@ -1961,6 +1990,16 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
         upwork_safe: upworkSafe,
         hide_scope_limitations: hideScopeLimitations,
+        support_annual_percent: supportPercent === "" ? null : Number(supportPercent),
+        payment_terms: paymentType
+          ? {
+              type: paymentType as PaymentTerms["type"],
+              advance_percent: Number(advancePercent) || 0,
+              review_days: reviewDays ? Number(reviewDays) : null,
+              net_days: netDays ? Number(netDays) : null,
+            }
+          : null,
+        experience: { pinned: splitIds(pinnedExperience), excluded: splitIds(excludedExperience) },
       }),
     onSuccess: () => {
       refresh();
@@ -2644,6 +2683,45 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             </Stack>
           </CollapsibleSection>
           <CollapsibleSection
+            title="Commercial Terms"
+            isOpen={openGeneratorPanels.settingsCommercial ?? false}
+            onToggle={() => toggleGeneratorPanel("settingsCommercial")}
+            meta={paymentType || "from constraints"}
+          >
+            <Stack spacing={3}>
+              <FormControl>
+                <FormLabel>Ongoing support (% of total project price per year; blank or 0 = not offered)</FormLabel>
+                <Input type="number" min={0} max={100} value={supportPercent} onChange={(event) => setSupportPercent(event.target.value)} />
+              </FormControl>
+              <FormControl>
+                <FormLabel>Payment terms</FormLabel>
+                <select className="select" value={paymentType} onChange={(event) => setPaymentType(event.target.value)}>
+                  <option value="">Read from constraints (legacy)</option>
+                  <option value="upwork_escrow">Upwork escrow per milestone</option>
+                  <option value="deposit_monthly">Deposit then monthly</option>
+                  <option value="substantial_completion">On substantial completion</option>
+                  <option value="net">On milestone acceptance, net days</option>
+                </select>
+              </FormControl>
+              <HStack>
+                <Input type="number" min={0} max={100} placeholder="Advance %" value={advancePercent} onChange={(event) => setAdvancePercent(event.target.value)} isDisabled={!paymentType} />
+                <Input type="number" min={1} placeholder="Review days" value={reviewDays} onChange={(event) => setReviewDays(event.target.value)} isDisabled={!paymentType} />
+                <Input type="number" min={1} placeholder="Net days" value={netDays} onChange={(event) => setNetDays(event.target.value)} isDisabled={!paymentType} />
+              </HStack>
+              <FormControl>
+                <FormLabel>Relevant experience: pinned ids (comma separated)</FormLabel>
+                <Input value={pinnedExperience} onChange={(event) => setPinnedExperience(event.target.value)} placeholder="e.g. sage-expertise" />
+              </FormControl>
+              <FormControl>
+                <FormLabel>Relevant experience: excluded ids</FormLabel>
+                <Input value={excludedExperience} onChange={(event) => setExcludedExperience(event.target.value)} />
+              </FormControl>
+              <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
+                Save Commercial Terms
+              </Button>
+            </Stack>
+          </CollapsibleSection>
+          <CollapsibleSection
             title="Contract Selector"
             isOpen={openGeneratorPanels.settingsContract ?? false}
             onToggle={() => toggleGeneratorPanel("settingsContract")}
@@ -3221,3 +3299,59 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <App />
   </React.StrictMode>,
 );
+
+
+function splitIds(value: string): string[] {
+  return value.split(",").map((item) => item.trim()).filter(Boolean);
+}
+
+function CompanyProfileView() {
+  const toast = useToast();
+  const queryClient = useQueryClient();
+  const profile = useQuery({ queryKey: ["company-profile"], queryFn: api.companyProfile });
+  const [policies, setPolicies] = useState("");
+  const [library, setLibrary] = useState("");
+  const [support, setSupport] = useState("");
+  useEffect(() => {
+    if (!profile.data) return;
+    setPolicies(profile.data.policies.join("\n"));
+    setLibrary(JSON.stringify(profile.data.past_performance, null, 2));
+    setSupport(profile.data.default_support_annual_percent == null ? "" : String(profile.data.default_support_annual_percent));
+  }, [profile.data]);
+  const save = useMutation({
+    mutationFn: () => {
+      const body: CompanyProfile = {
+        policies: policies.split("\n").map((line) => line.trim()).filter(Boolean),
+        past_performance: JSON.parse(library),
+        default_support_annual_percent: support === "" ? null : Number(support),
+        default_payment_terms: profile.data?.default_payment_terms ?? null,
+      };
+      return api.updateCompanyProfile(body);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["company-profile"] });
+      toast({ status: "success", title: "Company profile saved" });
+    },
+    onError: (error) => toast({ status: "error", title: "Save failed", description: error instanceof Error ? error.message : "Unknown error" }),
+  });
+  return (
+    <Panel title="Company Profile">
+      <Stack spacing={4}>
+        <Text color="gray.600">Policies the writer always follows, the past performance library it picks relevant experience from, and defaults for new proposals.</Text>
+        <FormControl>
+          <FormLabel>Policies (one per line)</FormLabel>
+          <Textarea rows={8} value={policies} onChange={(event) => setPolicies(event.target.value)} />
+        </FormControl>
+        <FormControl>
+          <FormLabel>Past performance library (JSON; entries are anonymous unless may_name_client is true)</FormLabel>
+          <Textarea rows={18} fontFamily="mono" fontSize="sm" value={library} onChange={(event) => setLibrary(event.target.value)} />
+        </FormControl>
+        <FormControl>
+          <FormLabel>Default ongoing support (% per year)</FormLabel>
+          <Input type="number" min={0} max={100} value={support} onChange={(event) => setSupport(event.target.value)} />
+        </FormControl>
+        <Button colorScheme="blue" onClick={() => save.mutate()} isLoading={save.isPending}>Save Company Profile</Button>
+      </Stack>
+    </Panel>
+  );
+}
