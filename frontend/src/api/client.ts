@@ -16,6 +16,15 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
     });
     if (!response.ok) {
       const detail = await response.text();
+      if (response.status === 422) {
+        let parsed: { check_report?: CheckReport } | null = null;
+        try {
+          parsed = JSON.parse(detail);
+        } catch {
+          parsed = null;
+        }
+        if (parsed?.check_report) throw new ExportBlockedError(parsed.check_report);
+      }
       throw new Error(detail || response.statusText);
     }
     return response.json() as Promise<T>;
@@ -135,6 +144,7 @@ export type CompanyProfile = {
   past_performance: ExperienceEntry[];
   default_support_annual_percent: number | null;
   default_payment_terms: PaymentTerms | null;
+  check_severities?: Record<string, CheckSeverity>;
 };
 
 export type ProposalDetail = Proposal & {
@@ -236,7 +246,22 @@ export type GeneratedDocument = {
   version: string;
   created_at: string;
   created_by: string;
+  check_report?: CheckReport | null;
 };
+
+export type CheckFinding = { id: string; severity: "block" | "warn"; section: string; message: string; excerpt: string };
+export type CheckReport = { checked_at: string; format: string; forced: boolean; findings: CheckFinding[]; overridden: string[] };
+export type ExportCheckInfo = { id: string; default: "block" | "warn"; description: string };
+export type CheckSeverity = "block" | "warn" | "off";
+
+export class ExportBlockedError extends Error {
+  report: CheckReport;
+  constructor(report: CheckReport) {
+    super("Export blocked by the export check");
+    this.name = "ExportBlockedError";
+    this.report = report;
+  }
+}
 
 export type AgentRun = {
   id: string;
@@ -628,9 +653,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ scope, billing_rate: billing_rate ?? null }),
     }),
-  markdown: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/markdown`, { method: "POST" }),
-  pdf: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/pdf`, { method: "POST" }),
-  docx: (id: string) => request<GeneratedDocument>(`/proposals/${id}/documents/docx`, { method: "POST" }),
+  markdown: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/markdown${force ? "?force=true" : ""}`, { method: "POST" }),
+  pdf: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/pdf${force ? "?force=true" : ""}`, { method: "POST" }),
+  docx: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/docx${force ? "?force=true" : ""}`, { method: "POST" }),
+  checkExport: (id: string, format: "markdown" | "pdf" | "docx") => request<CheckReport>(`/proposals/${id}/documents/check?format=${format}`, { method: "POST" }),
+  exportChecks: () => request<ExportCheckInfo[]>("/company-profile/export-checks"),
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,
   downloadUrl: (proposalId: string, documentId: string) => `${API_BASE}/proposals/${proposalId}/documents/${documentId}`,

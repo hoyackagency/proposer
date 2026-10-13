@@ -1,0 +1,103 @@
+// frontend/src/ExportCheck.tsx
+import { Badge, Box, Button, HStack, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Stack, Text } from "@chakra-ui/react";
+import { useState } from "react";
+import { CheckFinding, CheckReport } from "./api/client";
+
+const GROUPS: Array<["block" | "warn", string, string]> = [["block", "Blocking", "red"], ["warn", "Warnings", "orange"]];
+
+export function FindingsList({ findings }: { findings: CheckFinding[] }) {
+  if (!findings.length) return <Text fontSize="sm" color="green.600">No problems found.</Text>;
+  return (
+    <Stack spacing={3}>
+      {GROUPS.map(([severity, label, color]) => {
+        const items = findings.filter((finding) => finding.severity === severity);
+        if (!items.length) return null;
+        return (
+          <Box key={severity}>
+            <Text fontWeight="600" mb={1}>{label} ({items.length})</Text>
+            <Stack spacing={2}>
+              {items.map((finding, index) => (
+                <Box key={`${finding.id}-${index}`} borderLeftWidth="3px" borderColor={`${color}.400`} pl={2}>
+                  <HStack spacing={2}>
+                    <Badge colorScheme={color}>{finding.id}</Badge>
+                    <Text fontSize="sm" color="gray.600">{finding.section}</Text>
+                  </HStack>
+                  <Text fontSize="sm">{finding.message}</Text>
+                  {finding.excerpt && <Text fontSize="xs" fontFamily="mono" color="gray.600">“{finding.excerpt}”</Text>}
+                </Box>
+              ))}
+            </Stack>
+          </Box>
+        );
+      })}
+    </Stack>
+  );
+}
+
+export function ReportBadges({ report }: { report?: CheckReport | null }) {
+  if (!report) return null;
+  const warnings = report.findings.filter((finding) => finding.severity === "warn").length;
+  return (
+    <HStack spacing={2}>
+      {report.forced && <Badge colorScheme="red">forced</Badge>}
+      {warnings > 0 && <Badge colorScheme="yellow">{warnings} warning{warnings === 1 ? "" : "s"}</Badge>}
+    </HStack>
+  );
+}
+
+export function DocumentChecks({ report }: { report?: CheckReport | null }) {
+  const [open, setOpen] = useState(false);
+  if (!report || !report.findings.length) return null;
+  return (
+    <Box>
+      <HStack spacing={2}>
+        <ReportBadges report={report} />
+        <Button size="xs" variant="link" onClick={() => setOpen(!open)}>{open ? "Hide findings" : "Show findings"}</Button>
+      </HStack>
+      {open && <Box mt={2}><FindingsList findings={report.findings} /></Box>}
+    </Box>
+  );
+}
+
+export function BlockedExportModal({ report, onClose, onForce, isForcing }: { report: CheckReport | null; onClose: () => void; onForce: () => void; isForcing: boolean }) {
+  const [confirming, setConfirming] = useState(false);
+  const close = () => {
+    setConfirming(false);
+    onClose();
+  };
+  return (
+    <Modal isOpen={report !== null} onClose={close} size="xl" scrollBehavior="inside">
+      <ModalOverlay />
+      <ModalContent>
+        <ModalHeader>Export blocked</ModalHeader>
+        <ModalCloseButton />
+        <ModalBody>
+          <Text mb={3}>The export check found problems a client should not see. Fix them in the draft, or export anyway (the override is recorded on the document).</Text>
+          {report && <FindingsList findings={report.findings} />}
+        </ModalBody>
+        <ModalFooter>
+          <HStack spacing={3}>
+            <Button onClick={close}>Fix first</Button>
+            <Button colorScheme="red" variant={confirming ? "solid" : "outline"} isLoading={isForcing} onClick={() => (confirming ? onForce() : setConfirming(true))}>
+              {confirming ? "Confirm: export anyway" : "Export anyway"}
+            </Button>
+          </HStack>
+        </ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}
+
+export function CheckReportModal({ report, onClose }: { report: CheckReport | null; onClose: () => void }) {
+  return (
+    <Modal isOpen={report !== null} onClose={onClose} size="xl" scrollBehavior="inside">
+      <ModalOverlay />
+      <ModalContent>
+        <ModalHeader>Export check ({report?.format})</ModalHeader>
+        <ModalCloseButton />
+        <ModalBody>{report && <FindingsList findings={report.findings} />}</ModalBody>
+        <ModalFooter><Button onClick={onClose}>Close</Button></ModalFooter>
+      </ModalContent>
+    </Modal>
+  );
+}
