@@ -3366,7 +3366,9 @@ function CompanyProfileView() {
   }, [profile.data]);
   const save = useMutation({
     mutationFn: () => {
+      // Spread the stored profile first so fields this form does not edit (internal pricing settings) survive a save.
       const body: CompanyProfile = {
+        ...profile.data,
         policies: policies.split("\n").map((line) => line.trim()).filter(Boolean),
         past_performance: JSON.parse(library),
         default_support_annual_percent: support === "" ? null : Number(support),

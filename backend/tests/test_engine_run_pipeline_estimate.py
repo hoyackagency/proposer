@@ -3,7 +3,6 @@ from decimal import Decimal
 
 import pytest
 
-from app.estimation.engine.schemas import ItemClassification
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import AdoptRun
 from tests.engine_run_fixtures import lmi_available, lmi_input, synthetic_input
@@ -55,14 +54,14 @@ def test_missing_classification_is_needs_review_naming_items() -> None:
     assert result.outputs["classify"]["missing"] == ["EP-R-001-1"]
 
 
-def test_majority_items_with_run_qualified_ids_find_their_classification() -> None:
-    from app.services.engine_runs.pipeline import classification_for
+def test_majority_list_reports_where_each_adopted_item_came_from() -> None:
+    from app.estimation.engine.repeatability import majority_list
+    from app.estimation.registry import registry
 
     data = synthetic_input()
-    item = data.runs[0].elementary_processes[0]
-    renamed = item.model_copy(update={"ep_id": f"{item.ep_id}-run1"})
-    found = classification_for(renamed, data.runs, data.classifications)
-    assert isinstance(found, ItemClassification) and found.item_id == renamed.ep_id
+    result = majority_list(data.runs, registry())
+    assert set(result.sources) == {item.item_id for item in result.function_list.items()}
+    assert all(run_index == 0 and original == adopted for adopted, (run_index, original) in result.sources.items())
 
 
 @pytest.mark.skipif(not lmi_available(), reason="LMI v1 mechanics are not on this machine (docs/ is gitignored)")

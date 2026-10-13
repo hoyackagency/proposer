@@ -4,7 +4,6 @@
 Pure: no I/O, no database, no LLM. Each stage writes its own block to ``outputs`` so a stopped run shows how
 far it got. Engine errors become needs_review with their message; they never escape as exceptions."""
 
-import re
 from dataclasses import dataclass, field, is_dataclass, replace
 from datetime import date
 from decimal import Decimal
@@ -26,7 +25,6 @@ from app.services.pricing.sliding_rate import (
 
 PERCENTILES = (50, 70, 80)
 PRICED = 70
-RUN_SUFFIX = re.compile(r"-run\d+(?:-\d+)?$")
 
 
 @dataclass
@@ -57,19 +55,6 @@ def jsonable(value):
     if isinstance(value, (list, tuple, set, frozenset)):
         return [jsonable(item) for item in value]
     return value
-
-
-def classification_for(item, runs: list[FunctionList], classifications: list[list[ItemClassification]]) -> ItemClassification | None:
-    """The classification of an adopted item, taken from the run it came from.
-
-    majority_list keeps the representative's id, or qualifies it as ``<id>-run<k>[-n]`` on a clash; the
-    source run is the first run holding an item with the base id, the same name and the same primary R-id."""
-    base = RUN_SUFFIX.sub("", item.item_id)
-    for run, classes in zip(runs, classifications):
-        if any(c.item_id == base and c.name == item.name and c.primary_r_id == item.primary_r_id for c in run.items()):
-            found = next((cls for cls in classes if cls.item_id == base), None)
-            return found.model_copy(update={"item_id": item.item_id}) if found else None
-    return None
 
 
 def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict) -> None:
@@ -103,21 +88,25 @@ def _gate_and_classify(inputs: EngineRunInput, reg: Registry, out: dict) -> tupl
         adopted = inputs.runs[inputs.adopt.run - 1]
         gate["adopted"] = f"run {inputs.adopt.run}"
         gate["override_reason"] = inputs.adopt.reason
-        runs, classifications = [adopted], [inputs.classifications[inputs.adopt.run - 1]]
+        source = lambda item: (inputs.adopt.run - 1, item.item_id)  # noqa: E731
     else:
         if not result.passed:
             raise _Stop("gate_failed", f"repeatability gate failed: max ARE {result.max_are} exceeds {reg['repeat.are_max']}")
         adopted = result.function_list
         gate["adopted"] = "majority"
-        runs, classifications = inputs.runs, inputs.classifications
+        source = lambda item: result.sources.get(item.item_id)  # noqa: E731
     gate["adopted_sfp"] = str(sfp(adopted, reg))
     classes, missing = [], []
     for item in adopted.items():
-        found = classification_for(item, runs, classifications)
+        origin = source(item)
+        found = None
+        if origin is not None:
+            run_index, original_id = origin
+            found = next((c for c in inputs.classifications[run_index] if c.item_id == original_id), None)
         if found is None:
             missing.append(item.item_id)
         else:
-            classes.append(found)
+            classes.append(found.model_copy(update={"item_id": item.item_id}))
     out["classify"] = {"items": len(classes), "missing": missing}
     if missing:
         raise _Stop("needs_review", "no classification for " + ", ".join(missing))
@@ -168,6 +157,17 @@ def _gross(amount: Decimal, inputs: EngineRunInput) -> Decimal:
     return money(amount / (1 - c.upwork_fee_percent / 100)) if c.upwork_safe else money(amount)
 
 
+def _client_advice(menu_row) -> str | None:
+    """Client wording for an engine menu row; the engine's own advice (method detail) stays internal."""
+    if menu_row.quote is None:
+        return "Not available at this capacity"
+    if menu_row.subject_to_hiring:
+        return "Subject to hiring; needs owner approval before signature"
+    if not menu_row.selectable:
+        return "Needs owner review before signature"
+    return None
+
+
 def _row_id(resources: int, pace: Decimal) -> str:
     return f"R{resources}@{pace.normalize():f}"
 
@@ -191,7 +191,7 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
             q = menu_row.quote
             if q is None:
                 client_rows.append({"row_id": row_id, "resources": resources, "pace": str(pace), "priced": False,
-                                    "selectable": False, "advice": menu_row.advice, "recommended": False})
+                                    "selectable": False, "advice": _client_advice(menu_row), "recommended": False})
                 internal_rows.append({"row_id": row_id, "advice": menu_row.advice})
                 continue
             engine_unit = q.rate.core_unit
@@ -209,8 +209,9 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
             finish = end_date(cap_in.start_date, q.rate.weeks, holidays)
             client_rows.append({
                 "row_id": row_id, "resources": resources, "pace": str(pace), "priced": True,
-                "selectable": menu_row.selectable, "advice": menu_row.advice,
-                "unit": str(_gross(unit, inputs)), "fee": str(client_fee),
+                "selectable": menu_row.selectable, "advice": _client_advice(menu_row),
+                "unit": str(_gross(unit, inputs)), "premium_unit": str(_gross(priced_rate.premium_unit, inputs)),
+                "billed_hours": str(q.rate.billed_hours), "fee": str(client_fee),
                 "weeks": str(q.rate.weeks.quantize(Decimal("0.01"))), "end_date": finish.isoformat(),
                 "meets_target": cap_in.target_date is not None and finish <= cap_in.target_date,
                 "recommended": False,
@@ -218,7 +219,7 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
                 "invoices": invoices,
             })
             internal_rows.append({
-                "row_id": row_id, "engine_unit": str(engine_unit), "floor_bound": unit != engine_unit,
+                "row_id": row_id, "advice": menu_row.advice, "engine_unit": str(engine_unit), "floor_bound": unit != engine_unit,
                 "utilization": jsonable(q.rate.utilization), "vs_standard_pct": str(menu_row.vs_standard_pct),
                 "flags": list(q.rate.flags), "billed_hours": str(q.rate.billed_hours),
                 "capacity_weeks": str(q.rate.billed_hours / (resources * pace)), "floor_weeks": str(cp_hours / pace),

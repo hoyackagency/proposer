@@ -146,6 +146,8 @@ export type CompanyProfile = {
   default_support_annual_percent: number | null;
   default_payment_terms: PaymentTerms | null;
   check_severities?: Record<string, CheckSeverity>;
+  upwork_fee_percent?: number;
+  rate_floor?: number;
 };
 
 export type ProposalDetail = Proposal & {

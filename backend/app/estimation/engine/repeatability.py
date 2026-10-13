@@ -6,7 +6,7 @@ Pure functions over the outputs of k identification runs.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import combinations
 
@@ -36,6 +36,8 @@ class MajorityResult:
     max_are: Decimal
     passed: bool
     identical_runs: bool
+    # adopted item id -> (run index, the item's id in that run): where each adopted item came from
+    sources: dict[str, tuple[int, str]] = field(default_factory=dict)
 
 
 def _match(
@@ -173,11 +175,13 @@ def majority_list(runs: list[FunctionList], reg: Registry) -> MajorityResult:
 
     kept_eps: list[ElementaryProcess] = []
     kept_lfs: list[LogicalFile] = []
+    sources: dict[str, tuple[int, str]] = {}
     for kind, index, members in groups:
         if (kind, index) not in adopted_id:
             continue
         run_index, position = members[0]
         item = item_at(kind, run_index, position)
+        sources[adopted_id[(kind, index)]] = (run_index, item.item_id)
         if isinstance(item, ElementaryProcess):
             update = {
                 "ep_id": adopted_id[(kind, index)],
@@ -199,4 +203,5 @@ def majority_list(runs: list[FunctionList], reg: Registry) -> MajorityResult:
         max_are=max_are,
         passed=max_are <= reg["repeat.are_max"],
         identical_runs=len(dumps) == 1,
+        sources=sources,
     )

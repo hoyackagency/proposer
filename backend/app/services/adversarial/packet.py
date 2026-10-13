@@ -39,6 +39,12 @@ def document(document_id, kind, text, version="1"):
     )
 
 
+def proposal_binding(proposal: Proposal) -> dict:
+    """Proposal settings that bind a review. The engine offer is not a writer input yet (WS3a), so choosing
+    or clearing it during a review must not abort the master revision."""
+    return proposal.model_dump(mode="json", exclude={"updated_at", "status", "created_at", "engine_offer_json"})
+
+
 def _draft_date(session: Session, proposal: Proposal, revision_id: str):
     """A stable date for the rendered package: the reviewed run's creation time, never the
     wall clock, so the content hash survives a review that crosses midnight."""
@@ -133,9 +139,7 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
             document("client", "buyer", canonical(client.model_dump(mode="json")))
         )
     # Changes to rendering settings and evidence invalidate approval even if prose stays identical.
-    binding = proposal.model_dump(
-        mode="json", exclude={"updated_at", "status", "created_at"}
-    )
+    binding = proposal_binding(proposal)
     missing = []
     if not (
         qa
