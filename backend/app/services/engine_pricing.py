@@ -58,6 +58,44 @@ def engine_offer_view(session, proposal) -> OfferView | None:
     return offer_status(session, proposal)[0]
 
 
+NON_ENGINE_GOV_VARIANTS = ("planning_fixed", "thunderstaff_subscription")
+STANDARD_UNSET_REASON = "the draft was priced from an engine offer that is no longer set; choose an offer or regenerate the draft"
+GOV_UNSET_REASON = "the draft was priced from an engine offer that is no longer set; choose an offer or regenerate the pricing"
+
+
+def offer_applies(session, proposal, draft) -> bool:
+    """Whether an engine offer prices this draft at all. Planning and Thunderstaff ignore offers (WS3c)."""
+    from app.schemas.gov import GovProposalDraft
+    from app.schemas.proposal_writer import PlanningDraft
+
+    if isinstance(draft, GovProposalDraft):
+        return draft.commercial_variant not in NON_ENGINE_GOV_VARIANTS
+    if isinstance(draft, PlanningDraft):
+        return False
+    from app.services import proposal_writer_service as writer
+    from app.services.variants import registry
+
+    if registry.variant_for_campaigns(writer._proposal_campaigns(proposal)).key == writer.THUNDERSTAFF_VARIANT_KEY:
+        return False
+    # Stored planning drafts load as plain ProposalDraft; the latest writer run says whether it is planning.
+    latest = writer._latest_writer_run(session, proposal.id) if proposal.id else None
+    return not (latest is not None and writer._is_planning_request(writer._writer_request_from_run(latest)))
+
+
+def stale_reason(session, proposal, draft) -> str | None:
+    """Why the export must not ship on this draft's pricing (the engine_stale finding), or None."""
+    from app.schemas.gov import GovProposalDraft
+
+    if not offer_applies(session, proposal, draft):
+        return None
+    view, reason = offer_status(session, proposal)
+    if view is not None or reason is not None:
+        return reason
+    if isinstance(draft, GovProposalDraft):
+        return GOV_UNSET_REASON if str(draft.pricing_source or "").startswith("engine:") else None
+    return STANDARD_UNSET_REASON if getattr(draft, "engine_run_id", None) else None
+
+
 def _alternatives(menu: list[dict], row: dict) -> list[dict]:
     same = [r for r in menu if r.get("priced") and r.get("selectable") and r["pace"] == row["pace"] and r["row_id"] != row["row_id"]]
     smaller = sorted((r for r in same if r["resources"] < row["resources"]), key=lambda r: r["resources"])[-1:]
@@ -103,17 +141,12 @@ def payment_terms_text(session, proposal) -> str:
 
 def bind_standard(session, proposal, draft):
     """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed."""
-    from app.schemas.proposal_writer import PlanningDraft, PricingCostModel, ProposalDraft
+    from app.schemas.proposal_writer import PricingCostModel, ProposalDraft
     from app.services import engine_pricing_render as render
     from app.services.exhibits import TASK_BREAKDOWN_TITLE
 
-    if not isinstance(draft, ProposalDraft) or isinstance(draft, PlanningDraft):
-        return draft
-    from app.services import proposal_writer_service as writer
-    from app.services.variants import registry
-
-    if registry.variant_for_campaigns(writer._proposal_campaigns(proposal)).key == writer.THUNDERSTAFF_VARIANT_KEY:
-        return draft  # Thunderstaff ignores offers
+    if not isinstance(draft, ProposalDraft) or not offer_applies(session, proposal, draft):
+        return draft  # Planning and Thunderstaff ignore offers
     view = engine_offer_view(session, proposal)
     if view is None:
         return draft
@@ -144,7 +177,7 @@ def bind_gov(session, proposal, draft):
     """Render-time engine pricing for a Gov draft (WS3c): replaces price_cost; the stored draft is never changed."""
     from app.schemas.gov import BidContext, GovProposalDraft
 
-    if not isinstance(draft, GovProposalDraft) or draft.commercial_variant in ("planning_fixed", "thunderstaff_subscription"):
+    if not isinstance(draft, GovProposalDraft) or not offer_applies(session, proposal, draft):
         return draft  # Planning and Thunderstaff ignore offers
     view = engine_offer_view(session, proposal)
     if view is None:

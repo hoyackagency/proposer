@@ -59,6 +59,13 @@ def register(mcp: Any, client: ProposerClient) -> None:
         return client.put(f"/proposals/{proposal_id}/engine-offer", json={"run_id": run_id, "row_id": row_id})
 
     @mcp.tool()
+    def clear_engine_offer(proposal_id: str) -> dict:
+        """Clear the proposal's engine offer (the adopted run stays adopted). Documents then use the draft's own
+        pricing, and a draft that was written from an offer blocks export (engine_stale) until an offer is chosen
+        again or the draft is regenerated."""
+        return client.delete(f"/proposals/{proposal_id}/engine-offer")
+
+    @mcp.tool()
     def get_engine_offer_status(proposal_id: str) -> dict:
         """The proposal's engine offer, why it is stale (stale_reason, null when usable) and its milestones
         (id, titles). Check before writing or exporting; a stale offer blocks export."""

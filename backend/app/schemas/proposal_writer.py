@@ -187,6 +187,9 @@ class ProposalDraft(BaseModel):
     relevant_experience: list[RelevantExperience] = []
     # WS3c: owner-edited milestone scope lines for the engine tables; hidden from the writer schema.
     milestone_scope: SkipJsonSchema[dict[str, str]] = {}
+    # WS3c: the engine run whose offer priced this draft at write time; hidden from the writer schema.
+    # A stamped draft with no usable offer blocks export (engine_stale) instead of shipping its own pricing.
+    engine_run_id: SkipJsonSchema[str | None] = None
     # Render-time only (bind_standard); never stored.
     engine_contract: SkipJsonSchema[dict[str, str] | None] = Field(default=None, exclude=True)
 
@@ -208,7 +211,7 @@ class ProposalDraft(BaseModel):
         # Drafts without exhibits serialize exactly as before the Exhibits section existed.
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("exhibits", "relevant_experience_ids", "relevant_experience", "milestone_scope"):
+            for key in ("exhibits", "relevant_experience_ids", "relevant_experience", "milestone_scope", "engine_run_id"):
                 if not data.get(key):
                     data.pop(key, None)
         return data

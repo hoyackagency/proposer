@@ -52,12 +52,42 @@ def test_no_offer_keeps_the_draft_pricing(bound) -> None:
     assert "| M1 | 10 | $1,600 |" in markdown(s, proposal, tmp_path)
 
 
-def test_new_adoption_without_offer_falls_back_and_blocks(offered) -> None:
+def stamp(monkeypatch, run) -> None:
+    """The stored draft was written from this run's offer (run_proposal_writer stamps engine_run_id)."""
+    real = docs.latest_proposal_draft
+    monkeypatch.setattr(docs, "latest_proposal_draft", lambda *a: real(*a).model_copy(update={"engine_run_id": str(run.id)}))
+
+
+def test_new_adoption_without_offer_falls_back_and_blocks(offered, monkeypatch) -> None:
+    from app.services.export_check.model import ExportBlocked
+
     s, proposal, run, tmp_path = offered
+    stamp(monkeypatch, run)
     other = service.create_run(s, proposal.id, synthetic_input(resources_max=3))
     service.adopt(s, proposal.id, other.id)  # clears the offer
     s.refresh(proposal)
+    assert proposal.engine_offer is None
+    with pytest.raises(ExportBlocked) as caught:  # no force: the draft's own pricing must never ship silently
+        docs.generate_markdown(s, proposal.id, output_dir=tmp_path / "out")
+    stale = [f for f in caught.value.report.blocking if f.id == "engine_stale"]
+    assert stale and "no longer set" in stale[0].message
     assert "| M1 | 10 | $1,600 |" in markdown(s, proposal, tmp_path) and fee(run) not in markdown(s, proposal, tmp_path)
+
+
+def test_unstamped_draft_without_offer_is_not_stale(bound) -> None:
+    http, s, proposal, draft, tmp_path = bound
+    record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "out")
+    assert "engine_stale" not in record.check_report_json
+
+
+def test_offer_status_endpoint_reports_the_stamped_draft(offered, bound, monkeypatch) -> None:
+    s, proposal, run, tmp_path = offered
+    http = bound[0]
+    stamp(monkeypatch, run)
+    assert http.get(f"/api/v1/proposals/{proposal.id}/engine-offer").json()["stale_reason"] is None
+    proposal.engine_offer_json = None
+    s.add(proposal); s.commit()
+    assert "no longer set" in http.get(f"/api/v1/proposals/{proposal.id}/engine-offer").json()["stale_reason"]
 
 
 def test_upwork_safe_offer_keeps_clause_and_scrubs(offered, monkeypatch) -> None:

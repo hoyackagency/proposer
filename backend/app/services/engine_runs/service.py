@@ -115,6 +115,14 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) ->
     return offer
 
 
+def clear_offer(session: Session, proposal_id: UUID) -> dict:
+    proposal = _proposal(session, proposal_id)
+    proposal.engine_offer_json = None
+    session.add(proposal)
+    session.commit()
+    return {"offer": None}
+
+
 def client_view(run: EngineRun) -> dict:
     return run.outputs.get("client", {})
 
