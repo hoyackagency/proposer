@@ -23,6 +23,10 @@ from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
 from app.services import exhibits as exhibits_service
+from app.services.company_profile import get_profile
+from app.services.export_check import extract
+from app.services.export_check.facts import standard_facts
+from app.services.export_check.gate import finish
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
@@ -101,11 +105,11 @@ def _gov_export_context(session: Session, proposal_id: UUID):
     return None
 
 
-def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
+def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
     if gov:
         from app.services.gov_document_service import export
-        return export(session, *gov, "docx")
+        return export(session, *gov, "docx", force=force, output_dir=output_dir, persist=persist)
     settings = get_settings()
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
@@ -115,7 +119,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
     draft = latest_proposal_draft(session, proposal_id)
 
-    output_dir = Path(settings.generated_documents_dir)
+    output_dir = Path(output_dir or settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{proposal.title.lower().replace(' ', '-')}-{proposal.version}.docx"
     path = output_dir / filename
@@ -208,17 +212,9 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
         _append_msa(doc, proposal.msa_template, client, proposal, draft)
     doc.save(path)
 
-    record = GeneratedDocument(
-        proposal_id=proposal_id,
-        format="docx",
-        storage_key=str(path),
-        filename=filename,
-        version=proposal.version,
-    )
-    session.add(record)
-    session.commit()
-    session.refresh(record)
-    return record
+    facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session))
+    return finish(session, proposal_id=proposal_id, fmt="docx", path=path, filename=filename, version=proposal.version,
+                  text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
 
 def render_preview_html(session: Session, proposal_id: UUID) -> str:
@@ -241,12 +237,7 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True)
 
 
-def generate_markdown(session: Session, proposal_id: UUID) -> GeneratedDocument:
-    gov = _gov_export_context(session, proposal_id)
-    if gov:
-        from app.services.gov_document_service import export
-        return export(session, *gov, "md")
-    settings = get_settings()
+def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path) -> tuple[Proposal, Client | None, PricingModel | None, ProposalDraft | None, Path]:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
@@ -254,67 +245,48 @@ def generate_markdown(session: Session, proposal_id: UUID) -> GeneratedDocument:
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
     draft = latest_proposal_draft(session, proposal_id)
-
-    output_dir = Path(settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{_slug(proposal.title)}-{proposal.version}.md"
-    path = output_dir / filename
-
+    path = output_dir / f"{_slug(proposal.title)}-{proposal.version}.md"
     path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir), encoding="utf-8")
-    record = GeneratedDocument(
-        proposal_id=proposal_id,
-        format="md",
-        storage_key=str(path),
-        filename=filename,
-        version=proposal.version,
-    )
-    session.add(record)
-    session.commit()
-    session.refresh(record)
-    return record
+    return proposal, client, pricing, draft, path
 
 
-def generate_pdf(session: Session, proposal_id: UUID) -> GeneratedDocument:
+def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
     if gov:
         from app.services.gov_document_service import export
-        return export(session, *gov, "pdf")
-    settings = get_settings()
-    proposal = session.get(Proposal, proposal_id)
-    if proposal is None:
-        raise ValueError("Proposal not found")
+        return export(session, *gov, "md", force=force, output_dir=output_dir, persist=persist)
+    directory = Path(output_dir or get_settings().generated_documents_dir)
+    proposal, client, pricing, draft, path = _write_markdown_file(session, proposal_id, directory)
+    facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session))
+    return finish(session, proposal_id=proposal_id, fmt="md", path=path, filename=path.name, version=proposal.version,
+                  text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts, force=force, persist=persist)
 
-    markdown_document = generate_markdown(session, proposal_id)
-    markdown_path = Path(markdown_document.storage_key)
-    if not markdown_path.exists():
-        raise ValueError(f"Markdown source not found: {markdown_path}")
 
-    output_dir = Path(settings.generated_documents_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{Path(markdown_document.filename).stem}.pdf"
-    pdf_path = output_dir / filename
-    html_path = output_dir / f"{Path(markdown_document.filename).stem}.print.html"
-    draft_pdf_path = output_dir / f"{Path(markdown_document.filename).stem}.draft.pdf"
+def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
+    gov = _gov_export_context(session, proposal_id)
+    if gov:
+        from app.services.gov_document_service import export
+        return export(session, *gov, "pdf", force=force, output_dir=output_dir, persist=persist)
+    directory = Path(output_dir or get_settings().generated_documents_dir)
+    proposal, client, pricing, draft, markdown_path = _write_markdown_file(session, proposal_id, directory)
+    stem = markdown_path.stem
+    pdf_path = directory / f"{stem}.pdf"
+    html_path = directory / f"{stem}.print.html"
+    draft_pdf_path = directory / f"{stem}.draft.pdf"
 
     html_path.write_text(_markdown_to_print_html(markdown_path), encoding="utf-8")
     _render_html_to_pdf(html_path, draft_pdf_path)
     toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
     draft_pdf_path.unlink(missing_ok=True)
-    html_path.write_text(_markdown_to_print_html(markdown_path, toc_pages=toc_pages), encoding="utf-8")
+    print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages)
+    html_path.write_text(print_html, encoding="utf-8")
     _render_html_to_pdf(html_path, pdf_path)
-    _validate_generated_pdf_layout(pdf_path)
 
-    record = GeneratedDocument(
-        proposal_id=proposal_id,
-        format="pdf",
-        storage_key=str(pdf_path),
-        filename=filename,
-        version=proposal.version,
-    )
-    session.add(record)
-    session.commit()
-    session.refresh(record)
-    return record
+    facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session))
+    text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
+    return finish(session, proposal_id=proposal_id, fmt="pdf", path=pdf_path, filename=pdf_path.name, version=proposal.version,
+                  text=text, facts=facts, force=force, persist=persist, cleanup=(markdown_path, html_path, draft_pdf_path))
 
 
 def _render_markdown(
@@ -1133,24 +1105,8 @@ def _plain_text_for_layout(value: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _validate_generated_pdf_layout(pdf_path: Path) -> None:
-    reader = PdfReader(str(pdf_path))
-    page_text = [_normalize_pdf_text(page.extract_text() or "") for page in reader.pages]
-    issues_page = _first_content_page_containing(page_text, "Issues You Face")
-    solutions_page = _first_content_page_containing(page_text, "Solutions That Define Success")
-    if issues_page is not None and solutions_page is not None and solutions_page > issues_page + 1:
-        raise RuntimeError("PDF layout validation failed: Issues You Face spilled beyond one printed page.")
-    scope_page = _first_content_page_containing(page_text, "Scope Limitations (Phase 1)")
-    pricing_page = _first_content_page_containing(page_text, "Pricing")
-    if scope_page is not None and pricing_page is not None and pricing_page > scope_page + 1:
-        raise RuntimeError("PDF layout validation failed: Scope Limitations spilled beyond one printed page.")
-
-
-def _first_content_page_containing(pages: list[str], marker: str) -> int | None:
-    for index, text in enumerate(pages[3:], start=3):
-        if marker in text:
-            return index
-    return None
+def _pdf_page_text(pdf_path: Path) -> list[str]:
+    return [_normalize_pdf_text(page.extract_text() or "") for page in PdfReader(str(pdf_path)).pages]
 
 
 def _normalize_pdf_text(value: str) -> str:
