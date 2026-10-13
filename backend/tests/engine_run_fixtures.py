@@ -62,3 +62,19 @@ def lmi_input() -> EngineRunInput:
             holidays=[date(2026, 11, 26), date(2026, 11, 27), date(2026, 12, 24), date(2026, 12, 25), date(2027, 1, 1)],
         ),
     )
+
+
+def offer_view(row_id: str = "R2@30", **capacity):
+    """An OfferView built from a synthetic run without a database."""
+    from uuid import uuid4
+
+    from app.models.engine_run import EngineRun
+    from app.services.engine_pricing import _view
+    from app.services.engine_runs.pipeline import run_engines
+
+    data = synthetic_input(**capacity)
+    result = run_engines(data)
+    run = EngineRun(proposal_id=uuid4(), status=result.status, inputs_json=data.model_dump_json(),
+                    outputs_json=json.dumps(result.outputs), versions_json="{}", adopted=True)
+    client = result.outputs["client"]
+    return _view(run, next(r for r in client["menu"] if r["row_id"] == row_id), client)
