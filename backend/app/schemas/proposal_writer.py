@@ -112,6 +112,8 @@ class Exhibit(BaseModel):
     columns: list[str] = []
     rows: list[list[str]] = []
     source: Literal["computed", "writer"] = "writer"
+    # Where the table binds inside the MSA Statement of Work; None = computed -> schedule, otherwise additional.
+    sow_section: Literal["scope", "schedule", "fees", "support", "additional"] | None = None
 
     @field_validator("title", "intro", mode="before")
     @classmethod
@@ -129,6 +131,11 @@ class Exhibit(BaseModel):
         if not isinstance(value, list):
             return []
         return [[_exhibit_text(cell) for cell in row] for row in value if isinstance(row, list)]
+
+    @field_validator("sow_section", mode="before")
+    @classmethod
+    def known_section(cls, value: object) -> object:
+        return value if value in ("scope", "schedule", "fees", "support", "additional") else None
 
     @field_validator("source", mode="before")
     @classmethod

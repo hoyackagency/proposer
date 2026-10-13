@@ -1,0 +1,199 @@
+"""Fill MSA-2026 placeholders and its Exhibit A Statement of Work from the proposal (spec 2026-10-12-msa-2026)."""
+
+import re
+
+from app.models import Client, Proposal
+from app.schemas.proposal_writer import Exhibit, ProposalDraft
+
+PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_\\]+)\s*\}\}")
+BLANK = "\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_"
+UPWORK_PAYMENT_CLAUSE = (
+    "Because this engagement is contracted through Upwork, all fees under this Agreement and every Statement of Work, "
+    "including milestone payments, are funded and paid through Upwork in accordance with the Upwork Terms of Service. "
+    "Upwork's payment, escrow and dispute terms control over any conflicting invoicing, interest, collection or payment "
+    "provision of this Agreement."
+)
+COMMITMENT_OFF_CLAUSE = (
+    "Sections 2.8(b), 3.2.1 and 3.6 (the commitment provisions) apply only when a Statement of Work states a Minimum "
+    "Monthly Commitment. No Statement of Work under this Agreement states one, so no Minimum Monthly Commitment, Early "
+    "Termination Fee or Transition Services Fee is payable."
+)
+COMMITMENT_ON_CLAUSE = "The commitment provisions in Sections 2.8(b), 3.2.1 and 3.6 apply to this Agreement."
+DEFAULTS = {
+    "effective_date": "the date of the last signature below",
+    "sow_date": "the Effective Date",
+    "governing_law_state": "Texas",
+    "forum_location": "Bexar County, Texas",
+    "initial_term_months": "twelve (12)",
+    "renewal_term_months": "twelve (12)",
+    "termination_notice_days": "thirty (30)",
+    "transition_assistance_days": "thirty (30)",
+    "early_termination_payment_days": "thirty (30)",
+    "strategic_extension_months": "six (6)",
+    "material_transition_percent": "25",
+    "hoyack_project_manager": "Brandon Cross",
+    "development_price_definition": "the total fees paid and payable under all Statements of Work issued under this Agreement",
+    "hoyack_content_definition": (
+        "the Development Tools and any other software, data, materials or content that Hoyack owns or licenses "
+        "independently of this Agreement and provides in connection with the Services"
+    ),
+    "client_content_definition": "all data, content, materials, trademarks and information that Client or its agents provide to Hoyack in connection with this Agreement",
+}
+COMMITMENT_OFF_VALUES = {
+    "minimum_monthly_commitment_words": "Zero",
+    "minimum_monthly_commitment_amount": "0.00",
+    "early_termination_fee_months": "zero (0)",
+    "transition_fee_months": "zero (0)",
+}
+SOW_ORDER = ("scope", "schedule", "fees", "support", "additional")
+SOW_KEYS = {
+    "scope": "sow_scope_product_and_specifications",
+    "schedule": "sow_schedule_milestones_and_responsibilities",
+    "fees": "sow_fees_rates_and_payment_terms",
+    "support": "sow_support_and_maintenance",
+    "additional": "sow_additional_project_details",
+}
+CONTROL_KEYS = {"commitment_package", "sow_warranty_days"}
+WARRANTY_RE = re.compile(r"(\d{1,3})-day warranty", re.IGNORECASE)
+
+
+def _key(raw: str) -> str:
+    return raw.replace("\\", "")
+
+
+def _scalar(value: object) -> str:
+    return re.sub(r"\s+", " ", str(value)).strip()
+
+
+def binds_schedules(template_text: str) -> bool:
+    return any(_key(m.group(1)) == SOW_KEYS["schedule"] for m in PLACEHOLDER_RE.finditer(template_text))
+
+
+def fill_msa(text: str, values: dict[str, str]) -> tuple[str, list[str]]:
+    """Replace every {{key}}; an unknown or empty value prints a blank line and is reported once in missing."""
+    missing: list[str] = []
+
+    def replace(match: re.Match) -> str:
+        key = _key(match.group(1))
+        value = values.get(key)
+        if value is None or not str(value).strip():
+            if key not in missing:
+                missing.append(key)
+            return BLANK
+        return str(value)
+
+    return PLACEHOLDER_RE.sub(replace, text), missing
+
+
+def _section_of(item: Exhibit) -> str:
+    if item.sow_section:
+        return item.sow_section
+    return "schedule" if item.source == "computed" else "additional"
+
+
+def sow_schedules(items: list[Exhibit]) -> dict[str, list[tuple[str, Exhibit]]]:
+    """Exhibit tables grouped by SOW section and numbered Schedule A-1, A-2... in SOW order."""
+    grouped: dict[str, list[tuple[str, Exhibit]]] = {section: [] for section in SOW_ORDER}
+    number = 0
+    for section in SOW_ORDER:
+        for item in items:
+            if _section_of(item) == section:
+                number += 1
+                grouped[section].append((f"Schedule A-{number}", item))
+    return grouped
+
+
+def _schedule_markdown(label: str, item: Exhibit) -> str:
+    from app.services.exhibits import exhibit_table_markdown
+
+    parts = [f"### {label} — {item.title}"]
+    if item.intro.strip():
+        parts.append(item.intro.strip())
+    parts.append(exhibit_table_markdown(item))
+    return "\n\n".join(parts)
+
+
+def _with_schedules(text: str, schedules: list[tuple[str, Exhibit]]) -> str:
+    return "\n\n".join([text, *(_schedule_markdown(label, item) for label, item in schedules)]).strip()
+
+
+def _milestone_table(draft: ProposalDraft) -> str:
+    model = draft.pricing_model
+    if not model or not model.milestones:
+        return ""
+    clean = lambda value: _scalar(value).replace("|", "/")
+    rows = [f"| {clean(m.milestone)} | {clean(m.scope)} | {m.hours:g} |" for m in model.milestones]
+    return "\n".join(["| Milestone | Scope | Hours |", "| --- | --- | ---: |", *rows])
+
+
+def _support_text(draft: ProposalDraft, overrides: dict) -> str:
+    days = overrides.get("sow_warranty_days")
+    if days in (None, ""):
+        match = WARRANTY_RE.search(draft.pricing or "")
+        days = match.group(1) if match else None
+    tail = "Support and maintenance after the warranty period are not included and are quoted on request under Section 2.3."
+    if days in (None, ""):
+        return f"Warranty: as stated in Section 6.1. {tail}"
+    return (
+        f"Warranty: each production release carries a {_scalar(days)}-day warranty from its acceptance. For this Statement "
+        "of Work, this period replaces the ninety (90) day period in Section 6.1; the remedies in Section 6.1 otherwise "
+        f"apply. {tail}"
+    )
+
+
+def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
+    schedules = sow_schedules(draft.exhibits)
+    scope = (
+        f'The Product and Services are described in Hoyack\'s proposal "{_scalar(proposal.title)}" (sections Overview & '
+        "Objectives and Solutions That Define Success), which is incorporated into this Statement of Work."
+    )
+    milestones = _milestone_table(draft)
+    schedule = "\n\n".join(
+        part
+        for part in (
+            "Milestones (prices and payment terms are in Fees and Payment below):" if milestones else "",
+            milestones,
+            "Client responsibilities are set out in Section 2.4 and in the incorporated proposal.",
+        )
+        if part
+    )
+    fees = draft.pricing.strip()
+    if proposal.upwork_safe:
+        fees = f"{fees}\n\n{UPWORK_PAYMENT_CLAUSE}"
+    additional = "None."
+    if draft.scope_limitations and not proposal.hide_scope_limitations:
+        additional = "Exclusions and conditions:\n\n" + "\n".join(f"- {_scalar(item)}" for item in draft.scope_limitations)
+    texts = {"scope": scope, "schedule": schedule, "fees": fees, "support": _support_text(draft, overrides), "additional": additional}
+    return {SOW_KEYS[section]: _with_schedules(texts[section], schedules[section]) for section in SOW_ORDER}
+
+
+def msa_field_values(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> dict[str, str]:
+    """Every placeholder value, later sources winning: defaults, client, proposal, commitment, Upwork, SOW, overrides."""
+    overrides = proposal.msa_fields if proposal else {}
+    values = dict(DEFAULTS)
+    if client:
+        for key, value in (
+            ("client_legal_name", client.company_name),
+            ("client_notice_address", client.address),
+            ("client_signatory_name", client.contact_name),
+            ("client_project_manager", client.contact_name),
+            ("client_signatory_title", client.contact_title),
+        ):
+            if value and str(value).strip():
+                values[key] = _scalar(value)
+    if proposal:
+        values["project_name"] = _scalar(proposal.project_name or proposal.title)
+    if overrides.get("commitment_package"):
+        clause = COMMITMENT_ON_CLAUSE
+    else:
+        clause = COMMITMENT_OFF_CLAUSE
+        values.update(COMMITMENT_OFF_VALUES)
+    if proposal and proposal.upwork_safe:
+        clause = f"{clause} {UPWORK_PAYMENT_CLAUSE}"
+    values["commitment_package_applicability_clause"] = clause
+    if proposal and draft:
+        values.update(_sow_values(proposal, draft, overrides))
+    for key, value in overrides.items():
+        if key not in CONTROL_KEYS and value is not None:
+            values[key] = _scalar(value)
+    return values

@@ -40,6 +40,25 @@
           ],
           "title": "Source",
           "type": "string"
+        },
+        "sow_section": {
+          "anyOf": [
+            {
+              "enum": [
+                "scope",
+                "schedule",
+                "fees",
+                "support",
+                "additional"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sow Section"
         }
       },
       "title": "Exhibit",

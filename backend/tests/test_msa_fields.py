@@ -1,0 +1,108 @@
+from app.models import Client, Proposal
+from app.schemas.proposal_writer import Exhibit, PricingCostModel, ProposalDraft
+from app.services import msa_fields as mf
+
+PRICING = "| Milestone | Hours | Estimate |\n| --- | ---: | ---: |\n| M1 | 10 | $1,600 |\n\nPayment terms: ... Each production release carries a 30-day warranty."
+
+
+def proposal(**kw) -> Proposal:
+    base = dict(client_id=Client().id, title="LMI Connected Operations", msa_template="MSA-2026.md")
+    base.update(kw)
+    return Proposal(**base)
+
+
+def client(**kw) -> Client:
+    base = dict(company_name="Lighting Maintenance Inc.", contact_name="Michael Yoder")
+    base.update(kw)
+    return Client(**base)
+
+
+def draft(exhibits=None, **kw) -> ProposalDraft:
+    base = dict(
+        overview_objectives="o", issues_you_face="i", solutions_that_define_success="s",
+        scope_limitations=["Hosting is excluded.", "R-047 is not priced."], pricing=PRICING, executive_summary="e",
+        adversarial_estimate_notes=[],
+        pricing_model=PricingCostModel(billing_rate=160, milestones=[dict(milestone="M1 — Planning", scope="Plan | specify", hours=1485.9, estimate=237744, tasks=[dict(task="Plan", hours=1485.9)])]),
+        exhibits=exhibits or [],
+    )
+    base.update(kw)
+    return ProposalDraft(**base)
+
+
+def table(title, section=None, source="writer") -> Exhibit:
+    return Exhibit(title=title, columns=["A", "B"], rows=[["1", "2"]], source=source, sow_section=section)
+
+
+def test_defaults_client_and_project_values() -> None:
+    values = mf.msa_field_values(proposal(), client(), None)
+    assert values["governing_law_state"] == "Texas" and values["forum_location"] == "Bexar County, Texas"
+    assert values["client_legal_name"] == "Lighting Maintenance Inc."
+    assert values["client_signatory_name"] == values["client_project_manager"] == "Michael Yoder"
+    assert values["project_name"] == "LMI Connected Operations"
+    assert values["hoyack_project_manager"] == "Brandon Cross"
+    assert "client_notice_address" not in values and "client_signatory_title" not in values
+
+
+def test_fill_replaces_plain_and_escaped_keys_and_reports_missing() -> None:
+    text, missing = mf.fill_msa("A {{client_legal_name}} B {{client\\_entity\\_type}} C {{client_notice_address}} {{client_entity_type}}", {"client_legal_name": "LMI"})
+    assert text == f"A LMI B {mf.BLANK} C {mf.BLANK} {mf.BLANK}"
+    assert missing == ["client_entity_type", "client_notice_address"]
+
+
+def test_commitment_package_off_by_default_and_on_when_set() -> None:
+    off = mf.msa_field_values(proposal(), client(), None)
+    assert off["commitment_package_applicability_clause"] == mf.COMMITMENT_OFF_CLAUSE
+    assert off["minimum_monthly_commitment_amount"] == "0.00" and off["early_termination_fee_months"] == "zero (0)"
+    on = mf.msa_field_values(proposal(msa_fields_json='{"commitment_package": true, "minimum_monthly_commitment_amount": "25,000.00"}'), client(), None)
+    assert on["commitment_package_applicability_clause"] == mf.COMMITMENT_ON_CLAUSE
+    assert on["minimum_monthly_commitment_amount"] == "25,000.00" and "early_termination_fee_months" not in on
+
+
+def test_upwork_clause_only_in_upwork_safe_mode() -> None:
+    plain = mf.msa_field_values(proposal(), client(), draft())
+    safe = mf.msa_field_values(proposal(upwork_safe=True), client(), draft())
+    assert mf.UPWORK_PAYMENT_CLAUSE not in plain["commitment_package_applicability_clause"] + plain["sow_fees_rates_and_payment_terms"]
+    assert safe["commitment_package_applicability_clause"].endswith(mf.UPWORK_PAYMENT_CLAUSE)
+    assert safe["sow_fees_rates_and_payment_terms"].endswith(mf.UPWORK_PAYMENT_CLAUSE)
+
+
+def test_sow_sections_from_the_draft() -> None:
+    values = mf.msa_field_values(proposal(), client(), draft())
+    assert '"LMI Connected Operations"' in values["sow_scope_product_and_specifications"]
+    schedule = values["sow_schedule_milestones_and_responsibilities"]
+    assert "| M1 — Planning | Plan / specify | 1485.9 |" in schedule and "$" not in schedule
+    assert values["sow_fees_rates_and_payment_terms"].startswith(PRICING)
+    support = values["sow_support_and_maintenance"]
+    assert "30-day warranty" in support and "replaces the ninety (90) day period in Section 6.1" in support
+    assert "- Hosting is excluded." in values["sow_additional_project_details"]
+
+
+def test_warranty_override_and_absence() -> None:
+    override = mf.msa_field_values(proposal(msa_fields_json='{"sow_warranty_days": 45}'), client(), draft())
+    assert "45-day warranty" in override["sow_support_and_maintenance"]
+    none = mf.msa_field_values(proposal(), client(), draft(pricing="No warranty wording."))
+    assert "as stated in Section 6.1" in none["sow_support_and_maintenance"]
+
+
+def test_schedules_are_numbered_in_sow_order_and_placed_by_section() -> None:
+    items = [table("Range", None), table("Tasks", None, "computed"), table("Workflows", "scope")]
+    grouped = mf.sow_schedules(items)
+    assert [(label, ex.title) for label, ex in grouped["scope"]] == [("Schedule A-1", "Workflows")]
+    assert [(label, ex.title) for label, ex in grouped["schedule"]] == [("Schedule A-2", "Tasks")]
+    assert [(label, ex.title) for label, ex in grouped["additional"]] == [("Schedule A-3", "Range")]
+    values = mf.msa_field_values(proposal(), client(), draft(items))
+    assert "### Schedule A-2 — Tasks" in values["sow_schedule_milestones_and_responsibilities"]
+    assert "### Schedule A-1 — Workflows" in values["sow_scope_product_and_specifications"]
+    assert "### Schedule A-3 — Range" in values["sow_additional_project_details"]
+
+
+def test_scalar_values_and_overrides_are_single_line() -> None:
+    values = mf.msa_field_values(proposal(msa_fields_json='{"client_entity_type": "corporation\\n# Injected"}'), client(company_name="LMI  \n Inc."), None)
+    assert values["client_entity_type"] == "corporation # Injected"
+    assert values["client_legal_name"] == "LMI Inc."
+
+
+def test_binds_schedules_detects_the_sow_placeholder() -> None:
+    assert mf.binds_schedules("x {{sow_schedule_milestones_and_responsibilities}} y")
+    assert mf.binds_schedules("x {{sow\\_schedule\\_milestones\\_and\\_responsibilities}} y")
+    assert not mf.binds_schedules("# Master Services Agreement\n\nno placeholders")
