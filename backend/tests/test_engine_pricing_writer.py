@@ -89,3 +89,142 @@ def test_revision_money_guard_uses_the_engine_offer(offered) -> None:
     assert revision_module.unexpected_amounts(f"Fee {fee(run)}.", allowed) == []
     # No offer: unchanged behaviour.
     assert revision_module.authoritative_money(raw) == revision_module.authoritative_money(raw, None)
+
+
+# --- final-review fixes: stamp at write time, no LLM sizing on the engine path, review packet (WS3c) ---
+import hashlib
+import sys
+import types
+from types import SimpleNamespace
+
+import pytest
+from sqlmodel import select
+
+import app.services.proposal_writer_service as pws
+from app.models import PricingModel
+
+
+@pytest.fixture
+def writer_stubs(monkeypatch):
+    from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, writer_draft
+
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_configure_crewai_provider_env", lambda _provider: None)
+    from app.services import engine_pricing as ep
+
+    monkeypatch.setattr(ep, "describe_milestones", lambda view, request: {})
+    seen: dict = {}
+
+    def fake_writer(*args, engine_facts=None, **kwargs):
+        seen["facts"] = engine_facts
+        return writer_draft()
+
+    monkeypatch.setattr(pws, "_run_crewai_writer", fake_writer)
+    return seen
+
+
+def _cost_models(s, proposal):
+    return s.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id, PricingModel.model_type == "ai_cost_model")).all()
+
+
+def test_engine_priced_draft_is_stamped_and_keeps_the_stamp(offered, writer_stubs) -> None:
+    from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest
+
+    s, proposal, run, _ = offered
+    out = json.loads(pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True)).output_json)
+    assert writer_stubs["facts"] and out["engine_run_id"] == str(run.id)
+    edited = pws.update_latest_proposal_draft(s, proposal.id, ProposalDraftUpdate(executive_summary="Pat, thank you."))
+    assert json.loads(edited.output_json)["engine_run_id"] == str(run.id)
+    proposal.engine_offer_json = None  # a regeneration without an offer must not lose the stamp
+    s.add(proposal); s.commit()
+    regenerated = pws.regenerate_proposal_section(s, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
+    assert json.loads(regenerated.output_json)["engine_run_id"] == str(run.id)
+
+
+def test_engine_path_saves_no_llm_cost_model(offered, writer_stubs) -> None:
+    s, proposal, run, _ = offered
+    out = json.loads(pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True)).output_json)
+    assert not out.get("pricing_model") and _cost_models(s, proposal) == []
+
+
+def test_no_offer_draft_is_unstamped_and_saves_the_cost_model(bound, writer_stubs) -> None:
+    http, s, proposal, draft, tmp_path = bound
+    out = json.loads(pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True)).output_json)
+    assert writer_stubs["facts"] is None and "engine_run_id" not in out and out["pricing_model"]
+    assert len(_cost_models(s, proposal)) == 1
+
+
+def test_facts_block_names_the_weeks() -> None:
+    from app.services import engine_pricing_render as render
+
+    view = offer_view()
+    team_line = next(line for line in render.facts_block(view, "").splitlines() if line.startswith("- Team:"))
+    assert f"{view.row['weeks']} weeks" in team_line
+
+
+class _Rec:
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+
+
+@pytest.fixture
+def fake_crew(monkeypatch):
+    from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, writer_draft
+
+    captured: dict = {}
+
+    class Crew(_Rec):
+        def kickoff(self):
+            captured["crew"] = self
+            return SimpleNamespace(raw=writer_draft().model_dump_json())
+
+    module = types.ModuleType("crewai")
+    module.Agent, module.Task, module.Crew, module.LLM = _Rec, _Rec, Crew, object
+    module.Process = SimpleNamespace(sequential="sequential")
+    monkeypatch.setitem(sys.modules, "crewai", module)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_configure_crewai_provider_env", lambda _provider: None)
+    monkeypatch.setattr(pws, "_build_crewai_llm", lambda _llm, _config: None)
+    from app.services import company_profile
+
+    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
+    from tests.test_golden_hoyack import CLIENT_ID, FIXED_TIME, PROPOSAL_ID
+    from app.models import Client, Proposal
+
+    client = Client(id=CLIENT_ID, company_name="Golden Co", contact_name="Pat Golden", billing_rate=125, created_at=FIXED_TIME, updated_at=FIXED_TIME)
+    proposal = Proposal(id=PROPOSAL_ID, client_id=CLIENT_ID, title="Golden Proposal", created_at=FIXED_TIME, updated_at=FIXED_TIME)
+
+    def crew(**kwargs):
+        pws._run_crewai_writer(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), **kwargs)
+        return captured["crew"]
+
+    return crew
+
+
+# sha256 of the writer crew's agent roles and task descriptions without engine facts, taken before the
+# engine-path change: the no-offer crew must stay byte-identical.
+NO_FACTS_CREW_SHA = "f0c7c7f75c38bd87e1128ae1809f0aed1b4d5de3fbd09c1f0a8703fafd3deadf"
+
+
+def _crew_fingerprint(crew) -> str:
+    parts = [a.role for a in crew.agents] + [t.description for t in crew.tasks] + [str(len(t.context or [])) for t in crew.tasks if hasattr(t, "context")]
+    return hashlib.sha256("\x00".join(parts).encode()).hexdigest()
+
+
+def test_no_facts_crew_is_unchanged(fake_crew) -> None:
+    crew = fake_crew()
+    assert [a.role for a in crew.agents] == ["Adversarial Proposal Estimator", "Pricing Model Expert", "Hoyack Proposal Writer"]
+    assert _crew_fingerprint(crew) == NO_FACTS_CREW_SHA
+
+
+def test_facts_crew_skips_the_pricing_sizing_task(fake_crew) -> None:
+    crew = fake_crew(engine_facts="FACTS LINE")
+    assert "Pricing Model Expert" not in [a.role for a in crew.agents]
+    assert len(crew.tasks) == 2 and not any("structured pricing cost model" in t.description for t in crew.tasks)
+    writer = crew.tasks[-1].description
+    assert "FACTS LINE" in writer
+    assert "produced by the Pricing Model Expert" not in writer and "scope must fit it" not in writer
+    assert "pricing_model must be null" in writer and not crew.tasks[-1].context[1:]
+

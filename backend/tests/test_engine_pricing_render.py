@@ -59,3 +59,8 @@ def test_facts_block_lists_every_milestone_and_the_total() -> None:
     view = offer_view()
     facts = render.facts_block(view, "Payment terms: X.")
     assert f"${Decimal(view.row['fee']):,.2f}" in facts and all(f"- {m['id']} (" in facts for m in view.milestones)
+
+
+def test_facts_block_overrides_the_general_pricing_rules() -> None:
+    facts = render.facts_block(offer_view(), "")
+    assert "target budget" in facts and "Pricing Model Expert" in facts
