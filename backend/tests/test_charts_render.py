@@ -77,3 +77,82 @@ def test_cache_write_is_atomic(tmp_path) -> None:
     target = tmp_path / "a.svg"
     render._write_atomic(target, b"<svg/>")
     assert target.read_bytes() == b"<svg/>" and not list(tmp_path.glob("*.tmp"))
+
+
+def _all_specs():
+    view, run = build()
+    return [cone_spec(view, run), heatmap_spec(view, run), timeline_spec(view)]
+
+
+@needs_chromium
+def test_svg_carries_its_own_scoped_style() -> None:
+    cache = Path.home() / ".cache" / "proposer-chart-tests" / "styled"
+    for spec in _all_specs():
+        svg = render.render_chart(spec, cache_dir=cache).svg
+        assert 'class="hoyack-chart' in svg.split(">", 1)[0]
+        assert "<style>" in svg and "svg.hoyack-chart text.title{" in svg
+        assert "svg.hoyack-chart .grid line{stroke:#D1D5DB" in svg
+        rules = svg.split("<style>", 1)[1].split("</style>", 1)[0]
+        selectors = [sel for rule in rules.split("}") if rule.strip() for sel in rule.split("{", 1)[0].split(",")]
+        assert selectors and all(sel.strip().startswith("svg.hoyack-chart") for sel in selectors)
+
+
+HOSTILE = """<!doctype html><html><head><meta charset='utf-8'>
+<style>body{font-size:16pt;font-weight:700;font-family:serif;margin:0} text{fill:red}</style></head><body>%s
+<script>
+const bad = [];
+document.querySelectorAll("svg.hoyack-chart").forEach(svg => {
+  const r = svg.getBoundingClientRect();
+  svg.querySelectorAll("text").forEach(t => { const b = t.getBoundingClientRect();
+    if (b.left < r.left - 0.5 || b.top < r.top - 0.5 || b.right > r.right + 0.5 || b.bottom > r.bottom + 0.5)
+      bad.push("overflow:" + t.textContent); });
+  const title = getComputedStyle(svg.querySelector("text.title"));
+  if (title.fontWeight !== "700" || title.fontSize !== "13px") bad.push("title " + title.fontWeight + " " + title.fontSize);
+  svg.querySelectorAll("text.label").forEach(t => { const c = getComputedStyle(t);
+    if (c.fontSize !== "10px" || (c.fontWeight !== "400" && !t.style.fontWeight)) bad.push("label " + c.fontSize + " " + t.textContent); });
+  svg.querySelectorAll(".grid line").forEach(l => { if (getComputedStyle(l).stroke === "none") bad.push("grid stroke"); });
+});
+document.body.dataset.bad = bad.length ? bad.join("|") : "none";
+</script></body></html>"""
+
+
+@needs_chromium
+def test_svg_holds_up_inline_in_a_hostile_document() -> None:
+    cache = Path.home() / ".cache" / "proposer-chart-tests" / "styled"
+    svgs = [render.render_chart(spec, cache_dir=cache).svg for spec in _all_specs()]
+    page = cache / "work" / "hostile.html"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(HOSTILE % "\n".join(svgs), encoding="utf-8")
+    dom = render._chromium(["--dump-dom", page.as_uri()]).stdout.decode("utf-8")
+    assert dom.count("svg.hoyack-chart text.title{") == 3
+    assert 'data-bad="none"' in dom, dom.split("data-bad=", 1)[1][:400]
+
+
+def test_spec_json_cannot_close_the_script() -> None:
+    view, run = build()
+    spec = {**timeline_spec(view), "title": "</script><!-- x"}
+    page = render._page(spec)
+    assert "</script><!--" not in page and "\\u003c/script>\\u003c!-- x" in page
+
+
+def test_os_errors_omit(monkeypatch, tmp_path) -> None:
+    view, run = build()
+    monkeypatch.setattr(render, "_read", lambda name: (_ for _ in ()).throw(PermissionError(name)))
+    with pytest.raises(ChartOmitted):
+        render.render_chart(timeline_spec(view), cache_dir=tmp_path)
+
+
+def test_work_files_are_unique_per_render(monkeypatch, tmp_path) -> None:
+    seen = []
+    monkeypatch.setattr(render, "find_chromium", lambda: "/bin/chromium")
+
+    def fake_run(args, **kwargs):
+        seen.append(args[-1])
+        raise subprocess.TimeoutExpired("chromium", 20)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    view, run = build()
+    for _ in range(2):
+        with pytest.raises(ChartOmitted):
+            render.render_chart(timeline_spec(view), cache_dir=tmp_path)
+    assert len(seen) == 2 and seen[0] != seen[1]

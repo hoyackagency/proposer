@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,7 +14,8 @@ from app.core.config import get_settings
 from app.services.charts.data import ChartOmitted
 
 STATIC = Path(__file__).resolve().parents[2] / "charts_static"
-STATIC_VERSION = (STATIC / "VERSION").read_text().split()[2]
+STATIC_VERSION = (STATIC / "VERSION").read_text(encoding="utf-8").split()[2]
+SCRIPTS = ("d3.min.js", "common.js")
 TIMEOUT = 20
 SVG_RE = re.compile(r"<svg[\s\S]*?</svg>")
 
@@ -44,16 +46,20 @@ def _write_atomic(path: Path, data: bytes) -> None:
     os.replace(tmp, path)
 
 
+def _read(name: str) -> str:
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
 def _key(spec: dict) -> str:
     blob = (json.dumps(spec, sort_keys=True, separators=(",", ":")) + STATIC_VERSION
-            + (STATIC / f"{spec['kind']}.js").read_text() + (STATIC / "chart.css").read_text())
-    return hashlib.sha256(blob.encode()).hexdigest()[:32]
+            + _read("common.js") + _read(f"{spec['kind']}.js") + _read("chart.css"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 
 def _page(spec: dict) -> str:
-    js = (STATIC / "d3.min.js").read_text() + "\n" + (STATIC / f"{spec['kind']}.js").read_text()
-    data = json.dumps(spec).replace("</", "<\\/")
-    return (f"<!doctype html><html><head><meta charset='utf-8'><style>{(STATIC / 'chart.css').read_text()}</style></head>"
+    js = "\n".join(_read(name) for name in (*SCRIPTS, f"{spec['kind']}.js"))
+    data = json.dumps(spec).replace("<", "\\u003c")  # no </script> or <!-- can survive in the spec
+    return (f"<!doctype html><html><head><meta charset='utf-8'><style>{_read('chart.css')}</style></head>"
             f"<body><div id='chart'></div><script>window.CHART_SPEC={data};</script><script>{js}</script></body></html>")
 
 
@@ -72,29 +78,35 @@ _default_dir = cache_dir
 
 
 def render_chart(spec: dict, cache_dir: Path | None = None) -> ChartImage:
+    try:
+        return _render(spec, cache_dir)
+    except OSError as exc:  # static files, cache writes or reads: never block an export
+        raise ChartOmitted(f"the chart cache failed ({type(exc).__name__})") from exc
+
+
+def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
     # Absolute paths throughout: snap Chromium cannot read /tmp and resolves a relative --screenshot against its own cwd.
     root = (cache_dir if cache_dir is not None else _default_dir()).absolute()
     key = _key(spec)
     svg_path, png_path = root / f"{key}.svg", root / f"{key}.png"
     if not (svg_path.exists() and png_path.exists()):
-        page = root / "work" / f"{key}.html"
-        shot = root / "work" / f"{key}.png"
-        _write_atomic(page, _page(spec).encode())
+        stem = f"{key}.{os.getpid()}.{uuid.uuid4().hex}"  # unique per render: concurrent same-key renders never collide
+        page, shot = root / "work" / f"{stem}.html", root / "work" / f"{stem}.png"
+        _write_atomic(page, _page(spec).encode("utf-8"))
         try:
             uri = page.as_uri()
             dom = _chromium(["--dump-dom", uri]).stdout.decode("utf-8", "replace")
             match = SVG_RE.search(dom)
             if not match:
                 raise ChartOmitted("the chart did not draw")
-            shot.unlink(missing_ok=True)
             _chromium(["--force-device-scale-factor=2", f"--window-size={spec['width']},{spec['height']}",
                        f"--screenshot={shot}", uri])
             if not shot.exists() or shot.stat().st_size == 0:
                 raise ChartOmitted("the chart image is empty")
             _write_atomic(png_path, shot.read_bytes())
-            _write_atomic(svg_path, match.group(0).encode())
+            _write_atomic(svg_path, match.group(0).encode("utf-8"))
         finally:
             shot.unlink(missing_ok=True)
             page.unlink(missing_ok=True)
-    return ChartImage(kind=spec["kind"], svg=svg_path.read_text(), png_path=png_path, title=spec["title"],
+    return ChartImage(kind=spec["kind"], svg=svg_path.read_text(encoding="utf-8"), png_path=png_path, title=spec["title"],
                       caption=spec["caption"], alt=spec["alt"])

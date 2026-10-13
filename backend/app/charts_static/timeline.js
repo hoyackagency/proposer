@@ -1,11 +1,7 @@
 (function () {
   const s = window.CHART_SPEC, m = { top: 34, right: 16, bottom: 36, left: 200 }, rowH = 30;
   const parse = d3.utcParse("%Y-%m-%d"), fmt = d3.utcFormat("%b %Y");
-  const svg = d3.select("#chart").append("svg").attr("xmlns", "http://www.w3.org/2000/svg")
-    .attr("width", s.width).attr("height", s.height).attr("viewBox", `0 0 ${s.width} ${s.height}`)
-    .attr("font-family", "Arial, 'Liberation Sans', Helvetica, sans-serif");
-  svg.append("title").text(s.title); svg.append("desc").text(s.alt);
-  svg.append("text").attr("class", "title").attr("x", 0).attr("y", 14).text(s.title);
+  const svg = window.hoyackChart(s);
   const start = parse(s.start), final = parse(s.final), target = s.target ? parse(s.target) : null;
   const last = d3.max([final, target].concat(s.bars.map(b => parse(b.end))).filter(Boolean));
   const x = d3.scaleUtc().domain([start, last]).range([m.left, s.width - m.right]);

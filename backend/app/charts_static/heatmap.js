@@ -1,10 +1,6 @@
 (function () {
   const s = window.CHART_SPEC, m = { top: 34, right: 12, bottom: 22, left: 210 };
-  const svg = d3.select("#chart").append("svg").attr("xmlns", "http://www.w3.org/2000/svg")
-    .attr("width", s.width).attr("height", s.height).attr("viewBox", `0 0 ${s.width} ${s.height}`)
-    .attr("font-family", "Arial, 'Liberation Sans', Helvetica, sans-serif");
-  svg.append("title").text(s.title); svg.append("desc").text(s.alt);
-  svg.append("text").attr("class", "title").attr("x", 0).attr("y", 14).text(s.title);
+  const svg = window.hoyackChart(s);
   const w = s.width - m.left - m.right, rowH = 34;
   const x = d3.scaleBand().domain(d3.range(s.months.length)).range([m.left, m.left + w]).padding(0.04);
   const color = d3.scaleLinear().domain([0, 1]).range(["#EEF1FE", "#4463F4"]);
@@ -37,6 +33,15 @@
   if (s.target_index !== null && s.target_index !== undefined) svg.append("text").attr("class", "label")
     .attr("x", Math.min(x(s.target_index) + x.bandwidth(), s.width - m.right - 16)).attr("y", m.top - 7)
     .attr("text-anchor", "middle").text("Target");
+  // Legend: the colour scale, needed when cells are too narrow for percentages.
+  const legend = svg.append("g").attr("class", "legend"), ly = axisY + 12;
+  let lx = m.left;
+  const word = (t) => { const n = legend.append("text").attr("class", "label").attr("x", lx).attr("y", ly + 8).text(t);
+    lx += n.node().getComputedTextLength() + 6; };
+  word("Chance of finishing:"); word("0%");
+  d3.range(10).forEach(i => { legend.append("rect").attr("x", lx + i * 12).attr("y", ly).attr("width", 12).attr("height", 9)
+    .attr("fill", color((i + 0.5) / 10)); });
+  lx += 10 * 12 + 6; word("100%");
   svg.append("text").attr("class", "source").attr("x", s.width - m.right).attr("y", s.height - 4)
     .attr("text-anchor", "end").text(s.source);
   document.body.dataset.ready = "1";

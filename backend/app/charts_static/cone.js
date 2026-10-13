@@ -1,11 +1,7 @@
 (function () {
   const s = window.CHART_SPEC, m = { top: 34, right: 24, bottom: 52, left: 52 };
   const parse = d3.utcParse("%Y-%m-%d"), fmt = d3.utcFormat("%b %Y"), num = d3.format(",.0f");
-  const svg = d3.select("#chart").append("svg").attr("xmlns", "http://www.w3.org/2000/svg")
-    .attr("width", s.width).attr("height", s.height).attr("viewBox", `0 0 ${s.width} ${s.height}`)
-    .attr("font-family", "Arial, 'Liberation Sans', Helvetica, sans-serif");
-  svg.append("title").text(s.title); svg.append("desc").text(s.alt);
-  svg.append("text").attr("class", "title").attr("x", 0).attr("y", 14).text(s.title);
+  const svg = window.hoyackChart(s);
   const pts = s.points.map(p => ({ p: p.p, h: +p.hours, y: p.p / 100, date: p.date, marked: p.marked }));
   const lo = pts[0].h, hi = pts[pts.length - 1].h, pad = (hi - lo) * 0.08;
   const x = d3.scaleLinear().domain([Math.max(0, lo - pad), hi + pad]).range([m.left, s.width - m.right]);
@@ -29,15 +25,14 @@
     .attr("text-anchor", "middle").text("Chance of finishing");
   svg.append("path").datum(pts).attr("fill", "none").attr("stroke", "#4463F4").attr("stroke-width", 2)
     .attr("d", d3.line().x(d => x(d.h)).y(d => y(d.y)).curve(d3.curveMonotoneX));
-  const names = { 50: "50%", 70: "70% (priced)", 80: "80%" };
-  pts.filter(p => p.marked).forEach(p => {
+    pts.filter(p => p.marked).forEach(p => {
     const priced = p.p === s.priced;
     svg.append("line").attr("x1", x(p.h)).attr("x2", x(p.h)).attr("y1", y(p.y)).attr("y2", y(0))
       .attr("stroke", priced ? "#111827" : "#D1D5DB").attr("stroke-dasharray", "3 3");
     svg.append("circle").attr("class", "marker").attr("cx", x(p.h)).attr("cy", y(p.y)).attr("r", priced ? 5 : 4)
       .attr("fill", priced ? "#111827" : "#4463F4").attr("stroke", "#ffffff").attr("stroke-width", 1.5);
     svg.append("text").attr("class", "label").attr("x", x(p.h) - 8).attr("y", y(p.y) + 4).attr("text-anchor", "end")
-      .attr("font-weight", priced ? 700 : null).text(`${names[p.p] || p.p + "%"} · ${fmt(parse(p.date))}`);
+      .style("font-weight", priced ? 700 : null).text(`${p.p}%${priced ? " (priced)" : ""} · ${fmt(parse(p.date))}`);
   });
   svg.append("text").attr("class", "source").attr("x", s.width - m.right).attr("y", s.height - 4)
     .attr("text-anchor", "end").text(s.source);
