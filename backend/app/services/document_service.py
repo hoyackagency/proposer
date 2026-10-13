@@ -181,7 +181,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     if draft and draft.exhibits:
         _add_section_heading(doc, EXHIBITS_SECTION_HEADING, page_break_before=EXHIBITS_SECTION_HEADING not in compact_headings)
         for index, item in enumerate(draft.exhibits):
-            _add_section_heading(doc, exhibits_service.exhibit_heading(index, item), level=2)
+            _add_section_heading(doc, _upwork_safe_text(exhibits_service.exhibit_heading(index, item), proposal, client), level=2)
             if item.intro.strip():
                 doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client))
             _add_multiline_text(doc, _upwork_safe_text(exhibits_service.exhibit_table_markdown(item), proposal, client))

@@ -176,3 +176,27 @@ def test_exhibits_are_not_a_regenerable_section(session, monkeypatch) -> None:
 
     with pytest.raises(ValueError):
         pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="exhibits"))
+
+
+def test_writer_intro_whitespace_is_collapsed_not_dropped(session, monkeypatch) -> None:
+    table = {**WRITER_TABLE, "intro": "Two staffing\noptions.\n# Executive Summary"}
+    output = run(session, monkeypatch, ProposalWriterRequest(force_llm=True, include_exhibits=True), exhibits=[table])
+    assert output["exhibits"][1]["intro"] == "Two staffing options. # Executive Summary"
+
+
+def test_non_object_writer_exhibits_are_noted(session, monkeypatch) -> None:
+    raw = {**writer_draft().model_dump(), "exhibits": ["a string table", None, WRITER_TABLE]}
+    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *a, **k: ProposalDraft.model_validate(raw))
+    result = pws.run_proposal_writer(session, seed(session).id, ProposalWriterRequest(force_llm=True, include_exhibits=True))
+    output = json.loads(result.output_json)
+    assert [e["title"] for e in output["exhibits"]] == ["Milestone task breakdown", "Capacity options"]
+    assert any('Exhibit "a string table" was dropped' in n for n in output["adversarial_estimate_notes"])
+    assert any('Exhibit "(not an object)" was dropped' in n for n in output["adversarial_estimate_notes"])
+
+
+def test_include_exhibits_is_recorded_on_the_run_and_restored(session, monkeypatch) -> None:
+    run(session, monkeypatch, ProposalWriterRequest(force_llm=True, include_exhibits=True))
+    proposal_id = session.exec(__import__("sqlmodel").select(Proposal)).one().id
+    latest = pws._latest_writer_run(session, proposal_id)
+    assert json.loads(latest.input_json)["include_exhibits"] is True
+    assert pws._writer_request_from_run(latest).include_exhibits is True

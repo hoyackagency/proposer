@@ -97,7 +97,13 @@ def test_empty_exhibits_are_left_out_of_serialized_drafts() -> None:
 
 def test_writer_shaped_exhibits_are_coerced_and_junk_is_dropped() -> None:
     parsed = ProposalDraft.model_validate({**draft().model_dump(), "exhibits": ["junk", {"title": "T", "columns": ["A", 2], "rows": [[1, None]]}]})
-    assert len(parsed.exhibits) == 1
-    assert parsed.exhibits[0].columns == ["A", "2"] and parsed.exhibits[0].rows == [["1", ""]]
+    assert len(parsed.exhibits) == 2
+    assert parsed.exhibits[0].title == "junk" and ex.validate_exhibit(parsed.exhibits[0])
+    assert parsed.exhibits[1].columns == ["A", "2"] and parsed.exhibits[1].rows == [["1", ""]]
     missing = ProposalDraft.model_validate({**draft().model_dump(), "exhibits": [{"title": "No columns"}]})
     assert missing.exhibits[0].columns == [] and ex.validate_exhibit(missing.exhibits[0])
+
+
+def test_intro_line_breaks_are_rejected() -> None:
+    assert any("line breaks" in p for p in ex.validate_exhibit(table(intro="Intro line\n# Executive Summary")))
+    assert any("line breaks" in p for p in ex.validate_exhibit(table(intro="a\rb")))

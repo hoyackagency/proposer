@@ -168,7 +168,8 @@ class ProposalDraft(BaseModel):
     def keep_exhibit_objects(cls, value: object) -> list:
         if not isinstance(value, list):
             return []
-        return [item for item in value if isinstance(item, (dict, Exhibit))]
+        # A non-object entry becomes a titled, column-less exhibit so validation drops it with a note.
+        return [item if isinstance(item, (dict, Exhibit)) else {"title": item[:120] if isinstance(item, str) and item.strip() else "(not an object)"} for item in value]
 
     @model_serializer(mode="wrap")
     def _omit_empty_exhibits(self, handler):

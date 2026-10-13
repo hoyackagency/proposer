@@ -13,7 +13,7 @@ MAX_TITLE, MAX_INTRO, MAX_COLUMN, MAX_CELL = 120, 600, 60, 300
 TASK_BREAKDOWN_TITLE = "Milestone task breakdown"
 CURRENCY_RE = re.compile(r"\$\s?\d|\d[\d,.]*\s?(?:USD|dollars?)\b|\bUSD\s?\d", re.IGNORECASE)
 CELL_MARKUP_RE = re.compile(r"[|<>\n\r]")
-INTRO_MARKUP_RE = re.compile(r"[|<>]")
+INTRO_MARKUP_RE = re.compile(r"[|<>\n\r]")
 
 
 def validate_exhibit(ex: Exhibit) -> list[str]:
@@ -75,7 +75,7 @@ def apply_exhibits(draft: ProposalDraft, include: bool) -> ProposalDraft:
     if computed:
         candidates.append(computed)
     for index, item in enumerate(draft.exhibits):
-        writer_table = item.model_copy(update={"source": "writer"})
+        writer_table = item.model_copy(update={"source": "writer", "intro": re.sub(r"\s+", " ", item.intro).strip()})
         if index >= MAX_WRITER_EXHIBITS:
             notes.append(f'Exhibit "{writer_table.title}" was dropped: more than {MAX_WRITER_EXHIBITS} writer exhibits.')
             continue

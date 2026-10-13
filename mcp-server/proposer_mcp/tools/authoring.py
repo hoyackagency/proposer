@@ -196,7 +196,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         progress becomes the latest draft and stops the review before its master revision. Edits
         after the draft is finalized do not trigger another review.
         exhibits replaces the whole Exhibits list: each item is {title, intro, columns, rows, source}; no currency amounts,
-        no |, < or >; 2-8 columns, at most 60 rows and 8 exhibits. An invalid list is rejected with 422 and nothing is
+        no |, < or > and no line breaks (intro included); 2-8 columns, at most 60 rows and 8 exhibits. An invalid list is rejected with 422 and nothing is
         saved. Send [] to remove all exhibits.
         """
         body = compact(

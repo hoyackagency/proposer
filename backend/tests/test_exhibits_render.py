@@ -84,3 +84,14 @@ def test_upwork_safe_sanitizes_exhibit_cells_in_docx_and_markdown(env, monkeypat
     cells = [c.text for t in document.tables for r in t.rows for c in r.cells]
     assert "pat@golden.example" not in cells and docs.UPWORK_PLACEHOLDER in cells
     assert "pat@golden.example" not in markdown(env, [leaky])
+
+
+def test_upwork_safe_sanitizes_exhibit_titles_in_docx(env, monkeypatch) -> None:
+    s, proposal, client, tmp_path = env
+    proposal.upwork_safe = True
+    s.add(proposal)
+    s.commit()
+    leaky = TABLE.model_copy(update={"title": "Contacts at pat@golden.example"})
+    monkeypatch.setattr(docs, "latest_proposal_draft", lambda _s, _pid: draft([leaky]))
+    paragraphs = [p.text for p in DocxDocument(docs.generate_docx(s, proposal.id).storage_key).paragraphs]
+    assert not any("pat@golden.example" in p for p in paragraphs)
