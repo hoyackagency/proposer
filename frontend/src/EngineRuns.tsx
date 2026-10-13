@@ -26,13 +26,15 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
     enabled: Boolean(adopted),
   });
   const status = useQuery({ queryKey: ["engine-offer", proposalId], queryFn: () => api.engineOfferStatus(proposalId) });
-  // An edit during the automatic review cancels its master revision, so saving waits for it.
+  // An edit or an offer change during the automatic review cancels its master revision (the packet hash
+  // includes the bound pricing), so saving, adopting and choosing or clearing the offer wait for it.
   const review = useQuery({
     queryKey: ["engine-review-flag", proposalId],
     queryFn: () => api.automaticReview(proposalId),
     refetchInterval: (q) => (q.state.data && !q.state.data.terminal ? 3000 : false),
   });
   const reviewRunning = Boolean(review.data && !review.data.terminal);
+  const reviewTitle = reviewRunning ? "Wait for the automatic review to finish" : undefined;
   const [scope, setScope] = useState<Record<string, string>>({});
   const scopeKey = JSON.stringify(milestoneScope ?? {});
   useEffect(() => setScope(milestoneScope ?? {}), [scopeKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -53,6 +55,7 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
     queryClient.invalidateQueries({ queryKey: ["engine-runs", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["engine-run", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["proposal", proposalId] });
+    queryClient.invalidateQueries({ queryKey: ["engine-review-flag", proposalId] });
     onOfferChanged?.();
   };
   const adopt = useMutation({
@@ -83,7 +86,8 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
             <Text fontSize="sm">{new Date(run.created_at).toLocaleString()}</Text>
             <Text fontSize="sm">P70 {run.p70_hours ?? "—"} h</Text>
             {run.adopted ? <Badge colorScheme="blue">adopted</Badge> : run.status === "complete" && (
-              <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending}>Adopt</Button>
+              <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending} isDisabled={reviewRunning}
+                title={reviewTitle}>Adopt</Button>
             )}
             {run.reason && <Text fontSize="sm" color="gray.600">{run.reason}</Text>}
           </HStack>
@@ -107,13 +111,14 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
             </Box>
           ))}
           <Box><Button size="sm" onClick={() => saveScope.mutate()} isLoading={saveScope.isPending} isDisabled={reviewRunning}
-            title={reviewRunning ? "Wait for the automatic review to finish" : undefined}>Save descriptions</Button></Box>
+            title={reviewTitle}>Save descriptions</Button></Box>
         </Stack>
       )}
       {client && (
         <Stack spacing={3}>
           {offer && (
-            <Box><Button size="xs" variant="outline" onClick={() => clear.mutate()} isLoading={clear.isPending}>Clear offer</Button></Box>
+            <Box><Button size="xs" variant="outline" onClick={() => clear.mutate()} isLoading={clear.isPending}
+              isDisabled={reviewRunning} title={reviewTitle}>Clear offer</Button></Box>
           )}
           <HStack spacing={4}>
             {Object.entries(client.hours).map(([p, h]) => <Text key={p} fontSize="sm"><b>{p}</b> {h} h</Text>)}
@@ -127,6 +132,7 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
                   <Td>
                     {row.priced && (
                       <input type="radio" name={`offer-${proposalId}`} checked={offer?.run_id === adopted?.id && offer?.row_id === row.row_id}
+                        disabled={reviewRunning} title={reviewTitle}
                         onChange={() => choose.mutate(row.row_id)} />
                     )}
                   </Td>
