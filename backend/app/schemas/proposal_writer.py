@@ -1,7 +1,7 @@
 import json
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
 
 from app.schemas.planning import PLANNING_KINDS, PlanningPricingTable, PlanningScopeInputs
 
@@ -52,6 +52,7 @@ class ProposalWriterRequest(BaseModel):
         description="External constraints, objections, emails, budget signals, or delivery notes to apply adversarially.",
     )
     allow_research_plan: bool = True
+    include_exhibits: bool = Field(default=False, description="Add the Exhibits section: the milestone task breakdown plus writer-built tables from the input. No dollar amounts.")
     force_llm: bool = False
     llm_provider: str | None = Field(default=None, description="LLM provider to use for CrewAI generation.")
     llm_model: str | None = Field(default=None, description="Provider model name to use for CrewAI generation.")
@@ -98,6 +99,43 @@ class ProposalWriterInputRequest(ProposalWriterRequest):
     input_text: str = Field(description="Raw discovery notes, requirements, transcript, or proposal input.")
 
 
+def _exhibit_text(value: object) -> str:
+    return "" if value is None else str(value)
+
+
+class Exhibit(BaseModel):
+    """One supporting table in the Exhibits section. Fields are lenient so a writer's output always
+    parses; app.services.exhibits.validate_exhibit enforces the content rules."""
+
+    title: str = ""
+    intro: str = ""
+    columns: list[str] = []
+    rows: list[list[str]] = []
+    source: Literal["computed", "writer"] = "writer"
+
+    @field_validator("title", "intro", mode="before")
+    @classmethod
+    def text_fields(cls, value: object) -> str:
+        return _exhibit_text(value)
+
+    @field_validator("columns", mode="before")
+    @classmethod
+    def column_labels(cls, value: object) -> list[str]:
+        return [_exhibit_text(item) for item in value] if isinstance(value, list) else []
+
+    @field_validator("rows", mode="before")
+    @classmethod
+    def row_cells(cls, value: object) -> list[list[str]]:
+        if not isinstance(value, list):
+            return []
+        return [[_exhibit_text(cell) for cell in row] for row in value if isinstance(row, list)]
+
+    @field_validator("source", mode="before")
+    @classmethod
+    def known_source(cls, value: object) -> str:
+        return value if value in ("computed", "writer") else "writer"
+
+
 class ProposalDraftUpdate(BaseModel):
     overview_objectives: str | None = None
     issues_you_face: str | None = None
@@ -105,6 +143,7 @@ class ProposalDraftUpdate(BaseModel):
     scope_limitations: list[str] | None = None
     pricing: str | None = None
     executive_summary: str | None = None
+    exhibits: list[Exhibit] | None = None
 
 
 class ProposalSectionRegenerateRequest(BaseModel):
@@ -122,6 +161,22 @@ class ProposalDraft(BaseModel):
     adversarial_estimate_notes: list[str]
     research_plan: list[str] = []
     pricing_model: PricingCostModel | None = None
+    exhibits: list[Exhibit] = []
+
+    @field_validator("exhibits", mode="before")
+    @classmethod
+    def keep_exhibit_objects(cls, value: object) -> list:
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, (dict, Exhibit))]
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_exhibits(self, handler):
+        # Drafts without exhibits serialize exactly as before the Exhibits section existed.
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("exhibits"):
+            data.pop("exhibits", None)
+        return data
 
     @field_validator("pricing", mode="before")
     @classmethod

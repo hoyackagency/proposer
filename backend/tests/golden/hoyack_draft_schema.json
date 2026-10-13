@@ -1,5 +1,50 @@
 {
   "$defs": {
+    "Exhibit": {
+      "description": "One supporting table in the Exhibits section. Fields are lenient so a writer's output always\nparses; app.services.exhibits.validate_exhibit enforces the content rules.",
+      "properties": {
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        },
+        "intro": {
+          "default": "",
+          "title": "Intro",
+          "type": "string"
+        },
+        "columns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "rows": {
+          "default": [],
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Rows",
+          "type": "array"
+        },
+        "source": {
+          "default": "writer",
+          "enum": [
+            "computed",
+            "writer"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "title": "Exhibit",
+      "type": "object"
+    },
     "PricingCostModel": {
       "properties": {
         "billing_rate": {
@@ -189,6 +234,14 @@
         }
       ],
       "default": null
+    },
+    "exhibits": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Exhibit"
+      },
+      "title": "Exhibits",
+      "type": "array"
     }
   },
   "required": [
