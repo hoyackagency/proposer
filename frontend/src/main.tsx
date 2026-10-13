@@ -1981,15 +1981,10 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       toast({ status: "error", title: "MSA selection failed", description: error instanceof Error ? error.message : "Unknown error" });
     },
   });
-  const updateProposalSettingsMutation = useMutation({
+  // Commercial terms save on their own, so other panels' saves never overwrite terms set through MCP.
+  const commercialTermsMutation = useMutation({
     mutationFn: () =>
       api.updateProposal(proposalId, {
-        campaign_ids_json: JSON.stringify(workspaceCampaignIds),
-        status: proposalStatus,
-        pricing_method: pricingMethod,
-        billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
-        upwork_safe: upworkSafe,
-        hide_scope_limitations: hideScopeLimitations,
         support_annual_percent: supportPercent === "" ? null : Number(supportPercent),
         payment_terms: paymentType
           ? {
@@ -2000,6 +1995,24 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             }
           : null,
         experience: { pinned: splitIds(pinnedExperience), excluded: splitIds(excludedExperience) },
+      }),
+    onSuccess: () => {
+      refresh();
+      toast({ status: "success", title: "Commercial terms saved" });
+    },
+    onError: (error) => {
+      toast({ status: "error", title: "Save failed", description: error instanceof Error ? error.message : "Unknown error" });
+    },
+  });
+  const updateProposalSettingsMutation = useMutation({
+    mutationFn: () =>
+      api.updateProposal(proposalId, {
+        campaign_ids_json: JSON.stringify(workspaceCampaignIds),
+        status: proposalStatus,
+        pricing_method: pricingMethod,
+        billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+        upwork_safe: upworkSafe,
+        hide_scope_limitations: hideScopeLimitations,
       }),
     onSuccess: () => {
       refresh();
@@ -2716,7 +2729,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                 <FormLabel>Relevant experience: excluded ids</FormLabel>
                 <Input value={excludedExperience} onChange={(event) => setExcludedExperience(event.target.value)} />
               </FormControl>
-              <Button colorScheme="blue" variant="outline" onClick={() => updateProposalSettingsMutation.mutate()} isLoading={updateProposalSettingsMutation.isPending}>
+              <Button colorScheme="blue" variant="outline" onClick={() => commercialTermsMutation.mutate()} isLoading={commercialTermsMutation.isPending}>
                 Save Commercial Terms
               </Button>
             </Stack>

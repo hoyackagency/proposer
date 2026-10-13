@@ -41,7 +41,7 @@ def test_text_is_anonymous_unless_naming_is_allowed() -> None:
     result = xp.apply_experience(draft(["x", "y"]), profile, {})
     x, y = result.relevant_experience
     assert "Acme" not in x.text and "a utility" in x.text and "Cut close time 40%" in x.text
-    assert "Beta Grid" in y.text and "a utility" not in y.text
+    assert y.text.startswith("For Beta Grid:")
 
 
 def test_prompt_blocks_list_policies_and_active_non_excluded_entries() -> None:
@@ -150,3 +150,34 @@ def test_update_draft_edits_relevant_experience(session, monkeypatch) -> None:
     pws.update_latest_proposal_draft(session, p.id, ProposalDraftUpdate(relevant_experience=[RelevantExperience(id="custom", title="Custom", text="Edited.")]))
     output = json.loads(pws._latest_writer_run(session, p.id).output_json)
     assert output["relevant_experience"] == [{"id": "custom", "title": "Custom", "text": "Edited."}]
+
+
+def test_regenerating_pricing_keeps_structured_payment_terms(session, monkeypatch) -> None:
+    from app.schemas.proposal_writer import PricingCostModel, ProposalDraftUpdate, ProposalSectionRegenerateRequest
+
+    model = PricingCostModel(billing_rate=150, total_hours=10, total_budget=1500, milestones=[dict(milestone="M1", scope="s", hours=10, estimate=1500, tasks=[dict(task="t", hours=10)])])
+    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *a, **k: draft([]).model_copy(update={"pricing_model": model}))
+    monkeypatch.setattr(pws, "_run_crewai_pricing_modeler", lambda *a, **k: model)
+    p = seed(session, payment_terms_json='{"type": "upwork_escrow", "advance_percent": 20, "review_days": 5}', upwork_safe=True)
+    pws.run_proposal_writer(session, p.id, ProposalWriterRequest(force_llm=True))
+    pws.update_latest_proposal_draft(session, p.id, ProposalDraftUpdate(issues_you_face="Edited."))
+    pws.regenerate_proposal_section(session, p.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    pricing = json.loads(pws._latest_writer_run(session, p.id).output_json)["pricing"]
+    assert "paid through Upwork as an advance" in pricing and "invoice 20% of the approved project budget" not in pricing
+
+
+def test_upwork_safe_coerces_invoice_terms_to_upwork_escrow(session) -> None:
+    p = seed(session, payment_terms_json='{"type": "net", "advance_percent": 20, "net_days": 30}', upwork_safe=True)
+    terms = pws._resolve_payment_terms(ProposalWriterRequest(), p)
+    assert terms.type == "upwork_escrow" and terms.advance_percent == 20
+
+
+def test_planning_and_thunderstaff_contexts_have_no_experience_block(session) -> None:
+    p = seed(session)
+    context = pws._proposal_context(p, session.get(Client, p.client_id), [], None, ProposalWriterRequest(engagement_kind="greenfield"))
+    assert "Past performance library" not in context
+
+
+def test_named_entries_prefix_the_client_name() -> None:
+    profile = CompanyProfile(past_performance=[entry("y", client_name="Beta Grid", may_name_client=True, summary="Built a grid tool.")])
+    assert xp.apply_experience(draft(["y"]), profile, {}).relevant_experience[0].text.startswith("For Beta Grid: Built a grid tool.")

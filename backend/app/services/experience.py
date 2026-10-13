@@ -21,7 +21,7 @@ def entry_text(entry: ExperienceEntry) -> str:
     """The library wording, anonymous unless the entry allows naming its client."""
     summary = entry.summary
     if entry.may_name_client and entry.client_name:
-        summary = summary.replace(entry.client_type, entry.client_name)
+        summary = f"For {entry.client_name}: {summary}"
     if entry.outcomes:
         summary = f"{summary.rstrip('.')}. Outcomes: {'; '.join(entry.outcomes)}."
     return summary

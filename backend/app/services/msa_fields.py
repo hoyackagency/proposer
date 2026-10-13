@@ -149,7 +149,7 @@ def msa_field_values(proposal: Proposal | None, client: Client | None, draft: Pr
     values = dict(DEFAULTS)
     if client:
         for key, value in (
-            ("client_legal_name", client.legal_name or client.company_name),
+            ("client_legal_name", (client.legal_name or "").strip() or client.company_name),
             ("client_entity_type", client.entity_type),
             ("client_formation_jurisdiction", client.formation_jurisdiction),
             ("client_notice_address", client.address),

@@ -30,6 +30,10 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> Proposal:
     _validate_msa_template(payload.msa_template)
     proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context"}))
     proposal.bid_context_json = payload.bid_context.model_dump_json()
+    if "support_annual_percent" not in payload.model_fields_set:
+        from app.services.company_profile import get_profile
+
+        proposal.support_annual_percent = get_profile(session).default_support_annual_percent
     session.add(proposal)
     session.commit()
     session.refresh(proposal)

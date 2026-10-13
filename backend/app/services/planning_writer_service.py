@@ -309,7 +309,7 @@ def run_planning_writer(
         narrative = _write_narrative_with_llm(narrative_context, request)
         narrative = pws._strengthen_executive_summary(pws._sanitize_client_facing_draft(narrative), client)
         draft = PlanningDraft(
-            **narrative.model_dump(exclude={"pricing", "pricing_model"}),
+            **narrative.model_dump(exclude={"pricing", "pricing_model", "relevant_experience", "relevant_experience_ids"}),
             pricing=pricing_markdown,
             pricing_model=planning_table_to_cost_model(table),
             planning_table=table,

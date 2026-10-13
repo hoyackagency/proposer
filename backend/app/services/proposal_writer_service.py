@@ -66,6 +66,27 @@ EXHIBITS_WRITER_RULE = (
 )
 
 
+def _is_standard_writer_path(proposal: Proposal, request: ProposalWriterRequest) -> bool:
+    """The Hoyack consultative path: not Gov, not a planning engagement, not the Thunderstaff variant."""
+    if proposal.proposal_template == "gov" or _is_planning_request(request):
+        return False
+    return variant_registry.variant_for_campaigns(_proposal_campaigns(proposal)).key != THUNDERSTAFF_VARIANT_KEY
+
+
+def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal | None) -> PaymentTerms | None:
+    """Request, then proposal, then company default. Upwork-safe proposals always pay through Upwork escrow."""
+    terms = request.payment_terms
+    if terms is None and proposal is not None and proposal.payment_terms:
+        terms = PaymentTerms.model_validate(proposal.payment_terms)
+    if terms is None:
+        from app.services.company_profile import load as load_company_profile
+
+        terms = load_company_profile().default_payment_terms
+    if terms is not None and proposal is not None and proposal.upwork_safe and terms.type != "upwork_escrow":
+        terms = terms.model_copy(update={"type": "upwork_escrow"})
+    return terms
+
+
 def _apply_experience(draft: ProposalDraft, proposal: Proposal) -> ProposalDraft:
     from app.services import company_profile, experience as experience_service
 
@@ -214,15 +235,8 @@ def run_proposal_writer(
     qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     llm_config: dict[str, object] | None = None
-    if request.payment_terms is None:
-        stored = proposal.payment_terms
-        if stored is None:
-            from app.services.company_profile import load as load_company_profile
-
-            default = load_company_profile().default_payment_terms
-            stored = default.model_dump() if default else None
-        if stored is not None:
-            request = request.model_copy(update={"payment_terms": PaymentTerms.model_validate(stored)})
+    if _is_standard_writer_path(proposal, request):
+        request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal)})
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
 
     campaigns = _proposal_campaigns(proposal)
@@ -799,6 +813,8 @@ def _regenerate_pricing_section(
     client = session.get(Client, proposal.client_id)
     qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
+    if _is_standard_writer_path(proposal, writer_request):
+        writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
     model_used = "deterministic-pricing-fallback"
     try:
         cost_model = _run_crewai_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request)
@@ -1436,7 +1452,8 @@ def _proposal_context(
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
     from app.services import company_profile, experience as experience_service
 
-    experience_block = "\n\n" + experience_service.prompt_block(company_profile.load(), proposal.experience)
+    standard_path = not _is_planning_request(request) and variant.key != THUNDERSTAFF_VARIANT_KEY
+    experience_block = "\n\n" + experience_service.prompt_block(company_profile.load(), proposal.experience) if standard_path else ""
     planning_suffix = ""
     planning_rules = ""
     if _is_planning_request(request):

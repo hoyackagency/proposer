@@ -51,3 +51,17 @@ def test_load_falls_back_to_default_when_the_database_is_unavailable(monkeypatch
 
     monkeypatch.setattr(cp, "_session", broken)
     assert cp.load() == cp.DEFAULT_PROFILE
+
+
+def test_new_proposals_take_the_company_default_support_percent(db) -> None:
+    from app.models import Client
+
+    s, http = db
+    body = http.get("/api/v1/company-profile").json()
+    body["default_support_annual_percent"] = 12
+    http.put("/api/v1/company-profile", json=body)
+    c = Client(company_name="C"); s.add(c); s.commit()
+    created = http.post("/api/v1/proposals", json={"client_id": str(c.id), "title": "T"}).json()
+    assert created["support_annual_percent"] == 12
+    explicit = http.post("/api/v1/proposals", json={"client_id": str(c.id), "title": "T2", "support_annual_percent": 0}).json()
+    assert explicit["support_annual_percent"] == 0
