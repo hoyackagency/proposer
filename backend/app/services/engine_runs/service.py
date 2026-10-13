@@ -42,7 +42,7 @@ def _proposal(session: Session, proposal_id: UUID) -> Proposal:
     return proposal
 
 
-def _run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
+def get_run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
     run = session.get(EngineRun, run_id)
     if run is None or run.proposal_id != proposal_id:
         raise LookupError("Engine run not found")
@@ -83,7 +83,7 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
 
 def adopt(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
     proposal = _proposal(session, proposal_id)
-    run = _run(session, proposal_id, run_id)
+    run = get_run(session, proposal_id, run_id)
     if run.status != "complete":
         raise ValueError(f"only a complete run can be adopted; this run is {run.status}")
     for other in session.exec(select(EngineRun).where(EngineRun.proposal_id == proposal_id, EngineRun.adopted == True)).all():  # noqa: E712
@@ -102,7 +102,7 @@ def adopt(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
 
 def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) -> dict:
     proposal = _proposal(session, proposal_id)
-    run = _run(session, proposal_id, run_id)
+    run = get_run(session, proposal_id, run_id)
     if not run.adopted:
         raise ValueError("the offer must come from the adopted run")
     rows = {r["row_id"]: r for r in run.outputs.get("client", {}).get("menu", [])}
