@@ -57,6 +57,7 @@ class Proposal(SQLModel, table=True):
     pricing_method: str = "auto"
     billing_rate_override: float | None = None
     upwork_safe: bool = False
+    include_charts: bool = True
     hide_scope_limitations: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

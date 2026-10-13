@@ -169,6 +169,14 @@ def payment_terms_text(session, proposal) -> str:
     return _structured_payment_terms(terms) if terms else PRICING_PAYMENT_TERMS
 
 
+def _resolve_charts(session, proposal, draft, view):
+    from app.services import charts as chart_service
+
+    if not chart_service.wanted(session, proposal, draft):
+        return None
+    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)))
+
+
 def bind_standard(session, proposal, draft):
     """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed."""
     from app.schemas.proposal_writer import PricingCostModel, ProposalDraft
@@ -181,6 +189,8 @@ def bind_standard(session, proposal, draft):
     if view is None:
         return draft
     terms = payment_terms_text(session, proposal)
+    engine_charts = _resolve_charts(session, proposal, draft, view)
+    kinds = tuple(engine_charts["images"]) if engine_charts else ()
     scope = draft.milestone_scope
     amounts = view.row["milestone_amounts"]
     model = PricingCostModel(
@@ -190,17 +200,18 @@ def bind_standard(session, proposal, draft):
     )
     exhibits = [e for e in draft.exhibits if not (e.source == "computed" and e.title == TASK_BREAKDOWN_TITLE)]
     return draft.model_copy(update={
-        "pricing": render.standard_pricing(view, scope, terms), "pricing_model": model, "exhibits": exhibits,
+        "pricing": render.standard_pricing(view, scope, terms, charts=kinds), "pricing_model": model, "exhibits": exhibits,
         "engine_contract": {"fees": render.contract_fees(view, scope, terms), "schedule": render.contract_schedule(view)},
+        "engine_charts": engine_charts,
     })
 
 
-def gov_price_section(view, scope, terms_text):
+def gov_price_section(view, scope, terms_text, charts=()):
     from app.services import engine_pricing_render as render
     from app.services.document_profiles import GOV_BY_ID
     from app.services.gov_writer_service import _table
 
-    return _table("price_cost", render.gov_rows(view, scope, list(GOV_BY_ID["price_cost"].columns)), render.gov_content(view, terms_text))
+    return _table("price_cost", render.gov_rows(view, scope, list(GOV_BY_ID["price_cost"].columns)), render.gov_content(view, terms_text, charts=charts))
 
 
 def bind_gov(session, proposal, draft):
@@ -213,9 +224,11 @@ def bind_gov(session, proposal, draft):
     if view is None:
         return draft
     terms = BidContext.model_validate(proposal.bid_context).payment_terms or payment_terms_text(session, proposal)
-    price = gov_price_section(view, draft.milestone_scope, terms)
+    engine_charts = _resolve_charts(session, proposal, draft, view)
+    price = gov_price_section(view, draft.milestone_scope, terms, charts=tuple(engine_charts["images"]) if engine_charts else ())
     sections = [price if s.id == "price_cost" else s for s in draft.sections]
-    return draft.model_copy(update={"sections": sections, "pricing_snapshot": {**draft.pricing_snapshot, "engine_fee": view.row["fee"]}})
+    return draft.model_copy(update={"sections": sections, "pricing_snapshot": {**draft.pricing_snapshot, "engine_fee": view.row["fee"]},
+                                    "engine_charts": engine_charts})
 
 
 class MilestoneScope(BaseModel):
