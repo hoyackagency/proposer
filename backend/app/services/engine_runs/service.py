@@ -42,7 +42,7 @@ def _proposal(session: Session, proposal_id: UUID) -> Proposal:
     return proposal
 
 
-REVIEW_RUNNING = "an automatic review is in progress; wait until it finishes before changing the engine offer"
+REVIEW_RUNNING = "an automatic review or draft is in progress; wait until it finishes before changing the engine offer"
 
 
 def _require_review_settled(session: Session, proposal_id: UUID) -> None:

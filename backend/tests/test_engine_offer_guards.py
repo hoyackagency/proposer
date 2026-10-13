@@ -10,7 +10,7 @@ from tests.engine_run_fixtures import synthetic_input
 from tests.test_engine_pricing_standard import offered  # noqa: F401
 from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
 
-RUNNING = "an automatic review is in progress; wait until it finishes before changing the engine offer"
+RUNNING = "an automatic review or draft is in progress; wait until it finishes before changing the engine offer"
 FROM_OFFER = "pricing comes from the engine offer; change the offer instead"
 
 
@@ -31,7 +31,7 @@ def test_offer_changes_are_refused_while_a_review_runs(offered, monkeypatch) -> 
         lambda: service.set_offer(s, proposal.id, run.id, "R1@30"),
         lambda: service.clear_offer(s, proposal.id),
     ):
-        with pytest.raises(ConflictError, match="automatic review is in progress"):
+        with pytest.raises(ConflictError, match="automatic review or draft is in progress"):
             call()
     s.refresh(proposal)
     assert proposal.engine_offer == {"run_id": str(run.id), "row_id": "R2@30"}
@@ -92,6 +92,13 @@ def test_pricing_edit_is_refused_when_engine_priced(stored) -> None:
         pws.update_latest_proposal_draft(s, proposal.id, ProposalDraftUpdate(pricing="new pricing"))
     updated = pws.update_latest_proposal_draft(s, proposal.id, ProposalDraftUpdate(executive_summary="edited", milestone_scope={"M1": "Builds."}))
     assert json.loads(updated.output_json)["executive_summary"] == "edited"
+
+
+def test_unchanged_pricing_with_other_edits_is_saved(stored) -> None:
+    s, proposal, _ = stored
+    same = json.loads(pws._latest_writer_run(s, proposal.id).output_json)["pricing"]
+    updated = pws.update_latest_proposal_draft(s, proposal.id, ProposalDraftUpdate(pricing=same, executive_summary="edited again"))
+    assert json.loads(updated.output_json)["executive_summary"] == "edited again"
 
 
 def test_pricing_section_regeneration_is_refused_when_engine_priced(stored) -> None:

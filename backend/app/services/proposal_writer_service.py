@@ -600,7 +600,12 @@ def update_latest_proposal_draft(
     extra_fields = _planning_extra_fields(raw)
     data = draft.model_dump()
     update_data = update.model_dump(exclude_unset=True)
-    if any(update_data.get(k) is not None for k in ("pricing", "pricing_model")):
+    stored_model = draft.pricing_model.model_dump() if draft.pricing_model else None
+    changed = (
+        (update_data.get("pricing") is not None and update_data["pricing"] != draft.pricing)
+        or (update_data.get("pricing_model") is not None and update_data["pricing_model"] != stored_model)
+    )
+    if changed:
         from app.services.engine_pricing import refuse_pricing_edit
 
         refuse_pricing_edit(session, session.get(Proposal, proposal_id), draft)
