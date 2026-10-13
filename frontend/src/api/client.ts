@@ -689,6 +689,7 @@ export const api = {
   engineOfferStatus: (proposalId: string) => request<EngineOfferStatus>(`/proposals/${proposalId}/engine-offer`),
   setEngineOffer: (proposalId: string, runId: string, rowId: string) =>
     request<{ run_id: string; row_id: string }>(`/proposals/${proposalId}/engine-offer`, { method: "PUT", body: JSON.stringify({ run_id: runId, row_id: rowId }) }),
+  clearEngineOffer: (proposalId: string) => request<{ offer: null }>(`/proposals/${proposalId}/engine-offer`, { method: "DELETE" }),
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,
   downloadUrl: (proposalId: string, documentId: string) => `${API_BASE}/proposals/${proposalId}/documents/${documentId}`,

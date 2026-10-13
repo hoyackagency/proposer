@@ -2463,7 +2463,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       </Panel>
       <AdversarialReview proposalId={proposalId} currentRunId={visibleRun?.id} onSelected={run => { setLatestRun(run); setLatestDocument(null); refresh(); }} />
       <EngineRuns proposalId={proposalId} offer={proposal.data?.engine_offer ?? null} template={proposal.data?.proposal_template ?? "default"} milestoneScope={(outputDraft?.milestone_scope as Record<string, string> | undefined) ?? undefined}
-        onSaved={(run) => { setLatestRun(run); setLatestDocument(null); refresh(); }} />
+        onSaved={(run) => { setLatestRun(run); setLatestDocument(null); refresh(); }}
+        onOfferChanged={() => { setLatestDocument(null); setPreviewRevision(Date.now().toString()); refresh(); }} />
       <DraftHistory proposalId={proposalId} currentRunId={visibleRun?.id} />
       <Panel title="MVP Actions">
         <HStack flexWrap="wrap">

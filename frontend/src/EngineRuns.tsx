@@ -6,12 +6,14 @@ import { api, errorDetail, type AgentRun } from "./api/client";
 
 const STATUS_COLOR: Record<string, string> = { complete: "green", gate_failed: "red", needs_review: "orange" };
 
-export function EngineRuns({ proposalId, offer, template = "default", milestoneScope, onSaved }: {
+export function EngineRuns({ proposalId, offer, template = "default", milestoneScope, onSaved, onOfferChanged }: {
   proposalId: string;
   offer?: { run_id: string; row_id: string } | null;
   template?: "default" | "gov";
   milestoneScope?: Record<string, string>;
   onSaved?: (run: AgentRun) => void;
+  // Adopting a run or choosing/clearing an offer changes the rendered pricing: the parent reloads its preview.
+  onOfferChanged?: () => void;
 }) {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -51,6 +53,7 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
     queryClient.invalidateQueries({ queryKey: ["engine-runs", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["engine-run", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["proposal", proposalId] });
+    onOfferChanged?.();
   };
   const adopt = useMutation({
     mutationFn: (runId: string) => api.adoptEngineRun(proposalId, runId),
@@ -61,6 +64,11 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
     mutationFn: (rowId: string) => api.setEngineOffer(proposalId, adopted!.id, rowId),
     onSuccess: refresh,
     onError: (error) => toast({ status: "error", title: "Offer failed", description: errorDetail(error) }),
+  });
+  const clear = useMutation({
+    mutationFn: () => api.clearEngineOffer(proposalId),
+    onSuccess: refresh,
+    onError: (error) => toast({ status: "error", title: "Clear failed", description: errorDetail(error) }),
   });
   if (!runs.data?.length) return null;
   const client = detail.data?.outputs.client;
@@ -104,6 +112,9 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
       )}
       {client && (
         <Stack spacing={3}>
+          {offer && (
+            <Box><Button size="xs" variant="outline" onClick={() => clear.mutate()} isLoading={clear.isPending}>Clear offer</Button></Box>
+          )}
           <HStack spacing={4}>
             {Object.entries(client.hours).map(([p, h]) => <Text key={p} fontSize="sm"><b>{p}</b> {h} h</Text>)}
             <HStack><Text fontSize="sm">Internal</Text><Switch size="sm" isChecked={showInternal} onChange={(e) => setShowInternal(e.target.checked)} /></HStack>
