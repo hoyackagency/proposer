@@ -5842,7 +5842,7 @@ def test_review_packet_includes_exhibits(env):
         raw = json.loads(s.exec(select(AgentRun).where(AgentRun.proposal_id == env[1])).one().output_json)
         packet = build_packet(s, proposal, raw, "rev-1")
     text = next(d["text"] for d in packet["documents"] if d["document_id"] == "proposal")
-    assert "# Exhibits" in text and "| 6 people | Mar 31, 2027 |" in text
+    assert "# Appendices" in text and "| 6 people | Mar 31, 2027 |" in text
 
 
 def test_master_revision_leaves_exhibits_byte_identical(env):

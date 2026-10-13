@@ -115,7 +115,7 @@ def require_valid_exhibits(items: list[Exhibit]) -> None:
 
 
 def exhibit_heading(index: int, ex: Exhibit) -> str:
-    return f"Exhibit {chr(ord('A') + index)} — {ex.title}"
+    return f"Appendix {chr(ord('A') + index)} — {ex.title}"
 
 
 def exhibit_table_markdown(ex: Exhibit) -> str:

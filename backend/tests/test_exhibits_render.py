@@ -40,27 +40,27 @@ def markdown(env, items) -> str:
 
 
 def test_heading_and_table_helpers() -> None:
-    assert ex.exhibit_heading(0, TABLE) == "Exhibit A — Capacity options"
-    assert ex.exhibit_heading(7, TABLE).startswith("Exhibit H — ")
+    assert ex.exhibit_heading(0, TABLE) == "Appendix A — Capacity options"
+    assert ex.exhibit_heading(7, TABLE).startswith("Appendix H — ")
     assert ex.exhibit_table_markdown(TABLE).splitlines() == ["| Team | Finish |", "| --- | --- |", "| 6 people | Mar 31, 2027 |"]
 
 
 def test_markdown_has_the_section_between_pricing_and_summary_and_a_toc_entry(env) -> None:
     text = markdown(env, [TABLE])
-    assert text.index("# Pricing") < text.index("# Exhibits") < text.index("# Executive Summary")
-    assert "## Exhibit A — Capacity options" in text and "Two staffing options." in text
+    assert text.index("# Pricing") < text.index("# Appendices") < text.index("# Executive Summary")
+    assert "## Appendix A — Capacity options" in text and "Two staffing options." in text
     assert "| 6 people | Mar 31, 2027 |" in text
-    assert "- [Exhibits](#exhibits)" in text
+    assert "- [Appendices](#appendices)" in text
 
 
 def test_no_section_and_no_toc_entry_without_exhibits(env) -> None:
     text = markdown(env, [])
-    assert "# Exhibits" not in text and "[Exhibits]" not in text
+    assert "# Appendices" not in text and "[Appendices]" not in text
 
 
 def test_print_html_gives_the_section_its_class(env) -> None:
     html_text = docs._markdown_text_to_print_html(markdown(env, [TABLE]), env[3], "Pilot")
-    assert '<section class="section exhibits' in html_text and "<h2>Exhibit A — Capacity options</h2>" in html_text
+    assert '<section class="section appendices' in html_text and "<h2>Appendix A — Capacity options</h2>" in html_text
 
 
 def test_docx_renders_heading_intro_and_table(env, monkeypatch) -> None:
@@ -69,7 +69,7 @@ def test_docx_renders_heading_intro_and_table(env, monkeypatch) -> None:
     record = docs.generate_docx(s, proposal.id)
     document = DocxDocument(record.storage_key)
     paragraphs = [p.text for p in document.paragraphs]
-    assert "Exhibits" in paragraphs and "Exhibit A — Capacity options" in paragraphs and "Two staffing options." in paragraphs
+    assert "Appendices" in paragraphs and "Appendix A — Capacity options" in paragraphs and "Two staffing options." in paragraphs
     assert any(t.rows[0].cells[0].text == "Team" and t.rows[1].cells[1].text == "Mar 31, 2027" for t in document.tables)
 
 

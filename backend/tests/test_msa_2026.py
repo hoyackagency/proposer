@@ -4,10 +4,14 @@ import app.services.document_service as docs
 from app.models import Client, Proposal
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, list_msa_templates
 
-MSA_2026 = Path(__file__).resolve().parents[2] / "docs" / "MSA-2026.md"
 
 
-def test_msa_2026_is_the_default_template() -> None:
+def test_msa_2026_is_the_default_template(tmp_path, monkeypatch) -> None:
+    import app.services.msa_template_service as service
+
+    monkeypatch.setattr(service, "DOCS_DIR", tmp_path)
+    (tmp_path / "MSA-2026.md").write_text("# **Master Services Agreement**\n", encoding="utf-8")
+    (tmp_path / "MSA-2024.md").write_text("# **Master Services Agreement**\n", encoding="utf-8")
     assert DEFAULT_MSA_FILENAME == "MSA-2026.md"
     assert Proposal(client_id=Client().id, title="t").msa_template == "MSA-2026.md"
     defaults = [t.filename for t in list_msa_templates() if t.is_default]
@@ -15,7 +19,10 @@ def test_msa_2026_is_the_default_template() -> None:
 
 
 def test_upwork_safe_scrubs_the_msa_2026_address_completely() -> None:
-    first_paragraph = MSA_2026.read_text(encoding="utf-8").split("\n\n")[1]
+    first_paragraph = (
+        "This Master Services Agreement, dated as of {{effective_date}}, is by and between Hoyack LLC, a Texas limited "
+        "liability company with offices located at 118 Broadway, \\#221, San Antonio, TX 78205 (“Hoyack”), and Client."
+    )
     proposal = Proposal(client_id=Client().id, title="t", upwork_safe=True)
     scrubbed = docs._upwork_safe_text(first_paragraph, proposal, None)
     for fragment in ("118 Broadway", "#221", "78205", "San Antonio"):
@@ -60,3 +67,109 @@ def test_msa_fields_are_stored_and_returned(api) -> None:
     s.refresh(proposal)
     assert json.loads(proposal.msa_fields_json) == fields and proposal.msa_fields == fields
     assert http.get(f"/api/v1/proposals/{proposal.id}").json()["msa_fields"] == fields
+
+
+TEMPLATE = """# **Master Services Agreement**
+
+This Agreement is between Hoyack LLC and {{client_legal_name}}, a {{client_entity_type}}.
+
+## **1.7  Application of Commitment Provisions**
+
+{{commitment_package_applicability_clause}}
+
+# **Exhibit A Statement of Work**
+
+Project: {{project_name}}
+
+## **Scope and Product**
+
+{{sow_scope_product_and_specifications}}
+
+## **Schedule and Responsibilities**
+
+{{sow_schedule_milestones_and_responsibilities}}
+
+## **Fees and Payment**
+
+{{sow_fees_rates_and_payment_terms}}
+
+## **Support and Maintenance**
+
+{{sow_support_and_maintenance}}
+
+## **Additional Project Details**
+
+{{sow_additional_project_details}}
+"""
+
+
+@pytest.fixture
+def bound(api, tmp_path, monkeypatch):
+    import app.services.document_service as docs_module
+    import app.services.msa_template_service as service
+    from app.schemas.proposal_writer import Exhibit, PricingCostModel, ProposalDraft
+
+    monkeypatch.setattr(service, "DOCS_DIR", tmp_path)
+    (tmp_path / "MSA-2026.md").write_text(TEMPLATE, encoding="utf-8")
+    http, s, proposal = api
+    proposal.msa_template = "MSA-2026.md"
+    s.add(proposal)
+    s.commit()
+    draft = ProposalDraft(
+        overview_objectives="o", issues_you_face="i", solutions_that_define_success="s", scope_limitations=["Hosting is excluded."],
+        pricing="| Milestone | Hours | Estimate |\n| --- | ---: | ---: |\n| M1 | 10 | $1,600 |\n\nPayment terms: advance. Each production release carries a 30-day warranty.",
+        executive_summary="e", adversarial_estimate_notes=[],
+        pricing_model=PricingCostModel(billing_rate=160, milestones=[dict(milestone="M1", scope="Plan", hours=10, estimate=1600, tasks=[dict(task="Map", hours=10)])]),
+        exhibits=[Exhibit(title="Milestone task breakdown", columns=["Milestone", "Task"], rows=[["M1", "Map"]], source="computed"),
+                  Exhibit(title="Delivery range", columns=["Point", "Hours"], rows=[["P50", "8"]], source="writer")],
+    )
+    monkeypatch.setattr(docs_module, "latest_proposal_draft", lambda _s, _pid: draft)
+    return http, s, proposal, draft, tmp_path
+
+
+def test_bound_markdown_puts_schedules_in_the_sow_and_no_body_section(bound) -> None:
+    import app.services.document_service as docs_module
+
+    http, s, proposal, draft, tmp_path = bound
+    client = s.get(Client, proposal.client_id)
+    text = docs_module._render_markdown(proposal, client, [], None, draft, tmp_path)
+    assert "# Appendices" not in text and "[Appendices]" not in text and "{{" not in text
+    schedule_part = text.split("## **Schedule and Responsibilities**")[1].split("## **Fees and Payment**")[0]
+    assert "### Schedule A-1 — Milestone task breakdown" in schedule_part and "| M1 | Plan | 10 |" in schedule_part
+    fees_part = text.split("## **Fees and Payment**")[1].split("## **Support and Maintenance**")[0]
+    assert "| M1 | 10 | $1,600 |" in fees_part
+    assert "### Schedule A-2 — Delivery range" in text.split("## **Additional Project Details**")[1]
+    assert "This Agreement is between Hoyack LLC and Lighting Maintenance Inc., a " + docs_module.UPWORK_PLACEHOLDER not in text
+    assert "30-day warranty from its acceptance" in text
+
+
+def test_bound_docx_renders_the_schedules_inside_the_msa(bound) -> None:
+    from docx import Document as DocxDocument
+    import app.services.document_service as docs_module
+
+    http, s, proposal, draft, tmp_path = bound
+    monkeypatch_dir = tmp_path / "out"
+    monkeypatch_dir.mkdir()
+    docs_module.get_settings().generated_documents_dir  # settings object exists
+    record = docs_module.generate_docx(s, proposal.id)
+    paragraphs = [p.text for p in DocxDocument(record.storage_key).paragraphs]
+    assert "Schedule A-1 — Milestone task breakdown" in paragraphs and "Appendices" not in paragraphs
+    assert not any("{{" in p for p in paragraphs)
+
+
+def test_unbound_proposal_prints_appendices_in_the_body(bound) -> None:
+    import app.services.document_service as docs_module
+
+    http, s, proposal, draft, tmp_path = bound
+    proposal.msa_template = "none"
+    client = s.get(Client, proposal.client_id)
+    text = docs_module._render_markdown(proposal, client, [], None, draft, tmp_path)
+    assert "# Appendices" in text and "## Appendix A — Milestone task breakdown" in text and "- [Appendices](#appendices)" in text
+
+
+def test_msa_fields_route_reports_values_and_missing(bound) -> None:
+    http, s, proposal, draft, tmp_path = bound
+    body = http.get(f"/api/v1/proposals/{proposal.id}/msa-fields").json()
+    assert body["template"] == "MSA-2026.md" and body["binds_schedules"] is True
+    assert body["values"]["client_legal_name"] == "Lighting Maintenance Inc."
+    assert body["missing"] == ["client_entity_type"]

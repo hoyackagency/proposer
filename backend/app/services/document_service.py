@@ -37,7 +37,7 @@ TOC_ITEMS = [
     "Solutions That Define Success",
     "Scope Limitations (Phase 1)",
     "Pricing",
-    "Exhibits",
+    "Appendices",
     "Executive Summary",
     "Master Services Agreement",
 ]
@@ -47,13 +47,13 @@ PACKABLE_EXPORT_SECTIONS = [
     "Solutions That Define Success",
     "Scope Limitations (Phase 1)",
     "Pricing",
-    "Exhibits",
+    "Appendices",
     "Executive Summary",
 ]
 PAGE_UNIT_CAPACITY = 3300
 SECTION_HEADING_UNITS = 240
 SCOPE_SECTION_HEADING = "Scope Limitations (Phase 1)"
-EXHIBITS_SECTION_HEADING = "Exhibits"
+EXHIBITS_SECTION_HEADING = "Appendices"
 
 
 def _scope_hidden(proposal: Proposal | None) -> bool:
@@ -77,7 +77,7 @@ def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None) ->
         items = [item for item in items if item != SCOPE_SECTION_HEADING]
     if _msa_hidden(proposal):
         items = [item for item in items if item != MSA_SECTION_HEADING]
-    if not (draft and draft.exhibits):
+    if not _body_exhibits(proposal, draft):
         items = [item for item in items if item != EXHIBITS_SECTION_HEADING]
     return items
 
@@ -178,9 +178,10 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
     else:
         doc.add_paragraph("Pricing should be finalized after the value model and delivery phase are confirmed.")
 
-    if draft and draft.exhibits:
+    body_exhibits = _body_exhibits(proposal, draft)
+    if body_exhibits:
         _add_section_heading(doc, EXHIBITS_SECTION_HEADING, page_break_before=EXHIBITS_SECTION_HEADING not in compact_headings)
-        for index, item in enumerate(draft.exhibits):
+        for index, item in enumerate(body_exhibits):
             _add_section_heading(doc, _upwork_safe_text(exhibits_service.exhibit_heading(index, item), proposal, client), level=2)
             if item.intro.strip():
                 doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client))
@@ -194,7 +195,7 @@ def generate_docx(session: Session, proposal_id: UUID) -> GeneratedDocument:
 
     if not _msa_hidden(proposal):
         doc.add_page_break()
-        _append_msa(doc, proposal.msa_template, client, proposal)
+        _append_msa(doc, proposal.msa_template, client, proposal, draft)
     doc.save(path)
 
     record = GeneratedDocument(
@@ -397,8 +398,9 @@ def _render_markdown(
     else:
         lines.append("Pricing should be finalized after the value model and delivery phase are confirmed.")
 
-    if draft and draft.exhibits:
-        lines.extend(["", f"# {EXHIBITS_SECTION_HEADING}", "", exhibits_service.exhibits_markdown(draft.exhibits)])
+    body_exhibits = _body_exhibits(proposal, draft)
+    if body_exhibits:
+        lines.extend(["", f"# {EXHIBITS_SECTION_HEADING}", "", exhibits_service.exhibits_markdown(body_exhibits)])
 
     lines.extend(["", "# Executive Summary", ""])
     if draft:
@@ -408,7 +410,7 @@ def _render_markdown(
 
     if not _msa_hidden(proposal):
         lines.extend(["", "---", ""])
-        lines.append(_msa_markdown(proposal.msa_template, client, proposal))
+        lines.append(_msa_markdown(proposal.msa_template, client, proposal, draft))
     rendered = "\n".join(_rstrip_lines(lines)).strip() + "\n"
     return _upwork_safe_text(rendered, proposal, client)
 
@@ -466,8 +468,9 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
         ("Pricing", pricing_text),
         ("Executive Summary", draft.executive_summary if draft else ""),
     ]
-    if draft and draft.exhibits:
-        sections.insert(sections.index(("Pricing", pricing_text)) + 1, (EXHIBITS_SECTION_HEADING, exhibits_service.exhibits_markdown(draft.exhibits)))
+    body_exhibits = _body_exhibits(proposal, draft)
+    if body_exhibits:
+        sections.insert(sections.index(("Pricing", pricing_text)) + 1, (EXHIBITS_SECTION_HEADING, exhibits_service.exhibits_markdown(body_exhibits)))
     if _scope_hidden(proposal):
         return [entry for entry in sections if entry[0] != SCOPE_SECTION_HEADING]
     return sections
@@ -808,11 +811,11 @@ hr {{
 .section.pricing p {{
   margin-bottom: 0.062in;
 }}
-.section.exhibits {{
+.section.appendices {{
   font-size: 10.6pt;
   line-height: 1.16;
 }}
-.section.exhibits h2 {{
+.section.appendices h2 {{
   break-after: avoid;
   page-break-after: avoid;
 }}
@@ -1041,7 +1044,7 @@ def _section_class(text: str, in_msa: bool, heading_index: int, compact_headings
     if text == "Issues You Face":
         return _section_class_with_compact("section issues", text, compact_headings)
     if text == EXHIBITS_SECTION_HEADING:
-        return _section_class_with_compact("section exhibits", text, compact_headings)
+        return _section_class_with_compact("section appendices", text, compact_headings)
     if text in {"Overview & Objectives", "Solutions That Define Success", "Executive Summary"}:
         return _section_class_with_compact("section", text, compact_headings)
     if heading_index == 1:
@@ -1198,8 +1201,33 @@ def _deterministic_executive_summary_markdown(client: Client | None, qa: list[QA
     )
 
 
-def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None) -> str:
-    return _upwork_safe_text(_populate_msa_customer_fields(read_msa_template(msa_template), client), proposal, client)
+def _msa_markdown(msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> str:
+    filled = _fill_msa_template(read_msa_template(msa_template), proposal, client, draft)
+    return _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
+
+
+def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> str:
+    """Fill {{placeholder}} templates (MSA-2026); templates without placeholders (MSA-2024) pass through unchanged."""
+    if "{{" not in text:
+        return text
+    from app.services.msa_fields import fill_msa, msa_field_values
+
+    return fill_msa(text, msa_field_values(proposal, client, draft if isinstance(draft, ProposalDraft) else None))[0]
+
+
+def _schedules_bound(proposal: Proposal | None) -> bool:
+    """True when the attached MSA has a Statement of Work that takes the exhibit tables as schedules."""
+    if proposal is None or _msa_hidden(proposal):
+        return False
+    from app.services.msa_fields import binds_schedules
+
+    return binds_schedules(read_msa_template(proposal.msa_template))
+
+
+def _body_exhibits(proposal: Proposal | None, draft) -> list:
+    """Tables printed in the proposal body as Appendices: none when they bind into the MSA SOW."""
+    exhibits = getattr(draft, "exhibits", None) or []
+    return [] if not exhibits or _schedules_bound(proposal) else exhibits
 
 
 def _populate_msa_customer_fields(msa_text: str, client: Client | None) -> str:
@@ -1490,7 +1518,7 @@ def _add_section_heading(doc: Document, text: str, level: int = 1, page_break_be
         run.font.color.rgb = BRAND_BLUE if level == 1 else RGBColor(34, 34, 34)
 
 
-def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None) -> None:
+def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> None:
     _add_section_heading(doc, "Master Services Agreement")
     seen_msa_heading = False
     pending_table: list[list[str]] = []
@@ -1520,7 +1548,8 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
     if not msa_path.exists():
         doc.add_paragraph("MSA template not found.")
         return
-    msa_text = _upwork_safe_text(_populate_msa_customer_fields(msa_path.read_text(encoding="utf-8"), client), proposal, client)
+    filled = _fill_msa_template(msa_path.read_text(encoding="utf-8"), proposal, client, draft)
+    msa_text = _upwork_safe_text(_populate_msa_customer_fields(filled, client), proposal, client)
     for raw_line in msa_text.splitlines():
         line = _clean_markdown(raw_line)
         if not line or line == "#":
