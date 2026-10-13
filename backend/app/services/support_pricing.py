@@ -50,7 +50,7 @@ def _installments(terms: SupportTerms) -> str:
 
 def pricing_paragraph(terms: SupportTerms) -> str:
     return (
-        f"Ongoing support (optional): after the warranty period, Hoyack provides ongoing support and maintenance at "
+        f"Ongoing support (optional): Hoyack provides ongoing support and maintenance at "
         f"{_percent(terms.percent)} of the total project price per year: {_usd(terms.annual)} per year, {_installments(terms)}. "
         "Support is not included in the milestone prices and starts only when elected in writing."
     )
@@ -58,7 +58,7 @@ def pricing_paragraph(terms: SupportTerms) -> str:
 
 def sow_sentence(terms: SupportTerms) -> str:
     return (
-        f"After the warranty period, Client may elect ongoing support and maintenance at {_percent(terms.percent)} of the "
+        f"Client may elect ongoing support and maintenance at {_percent(terms.percent)} of the "
         f"total project price per year: {_usd(terms.annual)} per year, {_installments(terms)}. Support is provided under a "
         "separate support agreement as Section 2.3 requires and is not included in the milestone prices."
     )

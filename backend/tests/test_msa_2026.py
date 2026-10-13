@@ -142,7 +142,7 @@ def test_bound_markdown_puts_schedules_in_the_sow_and_no_body_section(bound) -> 
     from app.services.msa_fields import BLANK
 
     assert "This Agreement is between Hoyack LLC and Lighting Maintenance Inc., a " + BLANK in text
-    assert "30-day warranty from its acceptance" in text
+    assert "warranty" not in text.split("## **Support and Maintenance**")[1].split("## **Additional Project Details**")[0].lower()
 
 
 def test_bound_docx_renders_the_schedules_inside_the_msa(bound) -> None:
@@ -174,7 +174,7 @@ def test_msa_fields_route_reports_values_and_missing(bound) -> None:
     assert body["missing"] == ["client_entity_type"]
 
 
-@pytest.mark.parametrize("fields", [{"commitment_package": "false"}, {"sow_warranty_days": "thirty"}, {"sow_warranty_days": 0}, {"effective_date": {"a": 1}}, {"x": [1]}])
+@pytest.mark.parametrize("fields", [{"commitment_package": "false"}, {"effective_date": {"a": 1}}, {"x": [1]}])
 def test_invalid_msa_fields_are_rejected(api, fields) -> None:
     http, s, proposal = api
     assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"msa_fields": fields}).status_code == 422
@@ -213,3 +213,12 @@ def test_support_annual_percent_round_trip_and_bounds(api) -> None:
     assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"support_annual_percent": 15}).json()["support_annual_percent"] == 15
     assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"support_annual_percent": 101}).status_code == 422
     assert http.patch(f"/api/v1/proposals/{proposal.id}", json={"support_annual_percent": None}).json()["support_annual_percent"] is None
+
+
+def test_upwork_safe_signature_block_closes_before_the_msa() -> None:
+    import app.services.document_service as docs_module
+
+    markdown = "# Executive Summary\n\nThanks.\n\n-Brandon Cross\nCEO, Hoyack LLC\n\n##########\n\n---\n\n# **Master Services Agreement**\n\n## **Client**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+    html_text = docs_module._parse_markdown(markdown, Path("/tmp"))
+    assert "<p>## " not in html_text and "<p>| A" not in html_text and "<p>---</p>" not in html_text
+    assert "<h1>Master Services Agreement</h1>" in html_text and "<h2>Client</h2>" in html_text and "<table" in html_text

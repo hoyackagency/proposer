@@ -19,7 +19,7 @@ def test_escrow_constraints_produce_milestone_escrow_terms() -> None:
     assert "80%" in text and "Upwork escrow" in text
     assert "released on acceptance" in text
     assert "5 business days" in text
-    assert "30-day warranty" in text
+    assert "warranty" not in text
     assert "monthly" not in text and "time accrued" not in text
 
 

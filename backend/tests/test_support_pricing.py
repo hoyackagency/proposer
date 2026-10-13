@@ -45,6 +45,7 @@ def test_pricing_paragraph_and_sow_sentence() -> None:
     terms = sp.support_terms(proposal(), draft(735726.4))
     paragraph = sp.pricing_paragraph(terms)
     assert paragraph.startswith("Ongoing support (optional):") and "15% of the total project price per year" in paragraph
+    assert "warrant" not in paragraph.lower() and "warrant" not in sp.sow_sentence(terms).lower()
     assert "$110,358.90 per year" in paragraph and "12 monthly installments of $9,196.58" in paragraph and "$9,196.52" in paragraph
     sentence = sp.sow_sentence(terms)
     assert "$110,358.90 per year" in sentence and "Section 2.3" in sentence

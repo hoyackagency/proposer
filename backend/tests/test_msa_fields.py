@@ -73,16 +73,14 @@ def test_sow_sections_from_the_draft() -> None:
     assert "Fees and Payment" in schedule and "$" not in schedule
     assert values["sow_fees_rates_and_payment_terms"].startswith(PRICING)
     support = values["sow_support_and_maintenance"]
-    assert "30-day warranty" in support and "replaces the ninety (90) day period from launch in Section 6.1" in support
+    assert "warrant" not in support.lower()
     assert "- Hosting is excluded." in values["sow_additional_project_details"]
 
 
-def test_warranty_override_and_absence() -> None:
-    override = mf.msa_field_values(proposal(msa_fields_json='{"sow_warranty_days": 45}'), client(), draft())
-    assert "45-day warranty" in override["sow_support_and_maintenance"]
-    none = mf.msa_field_values(proposal(), client(), draft(pricing="No warranty wording."))
-    assert "as stated in Section 6.1" in none["sow_support_and_maintenance"]
-
+def test_support_section_never_mentions_a_warranty() -> None:
+    for fields in ('{"sow_warranty_days": 45}', "{}"):
+        support = mf.msa_field_values(proposal(msa_fields_json=fields), client(), draft())["sow_support_and_maintenance"]
+        assert "warrant" not in support.lower() and "Section 2.3" in support
 
 def test_schedules_are_numbered_in_sow_order_and_placed_by_section() -> None:
     items = [table("Range", None), table("Tasks", None, "computed"), table("Workflows", "scope")]
@@ -106,11 +104,6 @@ def test_binds_schedules_detects_the_sow_placeholder() -> None:
     assert mf.binds_schedules("x {{sow_schedule_milestones_and_responsibilities}} y")
     assert mf.binds_schedules("x {{sow\\_schedule\\_milestones\\_and\\_responsibilities}} y")
     assert not mf.binds_schedules("# Master Services Agreement\n\nno placeholders")
-
-
-def test_warranty_replaces_period_and_start_of_section_6_1() -> None:
-    support = mf.msa_field_values(proposal(), client(), draft())["sow_support_and_maintenance"]
-    assert "replaces the ninety (90) day period from launch in Section 6.1, including when it starts" in support
 
 
 def test_schedule_section_refers_to_fees_instead_of_duplicating_the_table() -> None:

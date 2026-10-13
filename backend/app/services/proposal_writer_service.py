@@ -1724,9 +1724,6 @@ def _escrow_payment_terms(constraints: str) -> str:
     review = re.search(r"(\d{1,2})\s*business\s*days?", constraints)
     if review:
         text += f" The client has {review.group(1)} business days to review each delivery."
-    warranty = re.search(r"(\d{1,3})[\s-]*day\s+warranty", constraints)
-    if warranty:
-        text += f" Each production release carries a {warranty.group(1)}-day warranty."
     return text
 
 

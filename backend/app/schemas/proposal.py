@@ -56,9 +56,6 @@ class ProposalUpdate(BaseModel):
             if key == "commitment_package":
                 if not isinstance(item, bool):
                     raise ValueError("msa_fields.commitment_package must be true or false")
-            elif key == "sow_warranty_days":
-                if isinstance(item, bool) or not isinstance(item, int) or not 1 <= item <= 365:
-                    raise ValueError("msa_fields.sow_warranty_days must be a whole number of days from 1 to 365")
             elif item is not None and (isinstance(item, bool) or not isinstance(item, (str, int, float))):
                 raise ValueError(f"msa_fields.{key} must be text or a number")
         return value

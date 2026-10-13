@@ -55,7 +55,6 @@ SOW_KEYS = {
     "additional": "sow_additional_project_details",
 }
 CONTROL_KEYS = {"commitment_package", "sow_warranty_days"}
-WARRANTY_RE = re.compile(r"(\d{1,3})-day warranty", re.IGNORECASE)
 
 
 def _key(raw: str) -> str:
@@ -118,23 +117,11 @@ def _with_schedules(text: str, schedules: list[tuple[str, Exhibit]]) -> str:
     return "\n\n".join([text, *(_schedule_markdown(label, item) for label, item in schedules)]).strip()
 
 
-def _support_text(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> str:
-    days = overrides.get("sow_warranty_days")
-    if days in (None, ""):
-        match = WARRANTY_RE.search(draft.pricing or "")
-        days = match.group(1) if match else None
+def _support_text(proposal: Proposal, draft: ProposalDraft) -> str:
     from app.services.support_pricing import sow_sentence, support_terms
 
     terms = support_terms(proposal, draft)
-    tail = sow_sentence(terms) if terms else "Support and maintenance after the warranty period are not included and are quoted on request under Section 2.3."
-    if days in (None, ""):
-        return f"Warranty: as stated in Section 6.1. {tail}"
-    return (
-        f"Warranty: each production release carries a {_scalar(days)}-day warranty from its acceptance. For this Statement "
-        "of Work, this warranty replaces the ninety (90) day period from launch in Section 6.1, including when it starts; "
-        f"the remedies in Section 6.1 otherwise apply. {tail}"
-    )
-
+    return sow_sentence(terms) if terms else "Support and maintenance are not included and are quoted on request under Section 2.3."
 
 def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
     schedules = sow_schedules(draft.exhibits)
@@ -152,7 +139,7 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
     additional = "None."
     if draft.scope_limitations and not proposal.hide_scope_limitations:
         additional = "Exclusions and conditions:\n\n" + "\n".join(f"- {_scalar(item)}" for item in draft.scope_limitations)
-    texts = {"scope": scope, "schedule": schedule, "fees": fees, "support": _support_text(proposal, draft, overrides), "additional": additional}
+    texts = {"scope": scope, "schedule": schedule, "fees": fees, "support": _support_text(proposal, draft), "additional": additional}
     return {SOW_KEYS[section]: _with_schedules(texts[section], schedules[section]) for section in SOW_ORDER}
 
 

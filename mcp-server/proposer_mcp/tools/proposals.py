@@ -94,7 +94,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         msa_fields replaces the MSA placeholder overrides: any MSA-2026 placeholder key (e.g. client_entity_type,
         client_formation_jurisdiction, client_notice_address, governing_law_state), plus commitment_package
         (true turns on the Minimum Monthly Commitment / Early Termination / Transition fee provisions; then
-        supply their amounts) and sow_warranty_days (replaces the 90-day MSA warranty for this SOW).
+        supply their amounts).
         See get_msa_fields for the filled values and what is still missing.
         support_annual_percent: optional ongoing support priced at this % of the total project price per year,
         paid in 12 monthly installments (shown in Pricing and the SOW). New proposals default to 15; 0 turns it off.

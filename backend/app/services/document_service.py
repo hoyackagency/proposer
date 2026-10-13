@@ -924,6 +924,10 @@ def _parse_markdown(
 
     for raw_line in lines:
         line = raw_line.rstrip()
+        if signature_open and (line.strip() == "---" or re.match(r"^#{1,6}\s", line)):
+            # The signature normally ends at the Calendly link; Upwork-safe mode masks that link, so a rule or a
+            # heading (the MSA after the executive summary) also ends it and is then rendered normally.
+            close_signature()
         if signature_open:
             if line.strip():
                 output.append(f"<p>{_inline_markdown(line.strip(), base_dir)}</p>")
