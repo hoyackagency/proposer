@@ -20,6 +20,7 @@ def init_db() -> None:
     _ensure_client_legal_columns()
     _ensure_campaign_columns()
     _ensure_review_columns()
+    _ensure_document_columns()
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
     _ensure_thunderstaff_seeds()
@@ -77,6 +78,14 @@ def _ensure_proposal_columns() -> None:
         for name, statement in new_columns.items():
             if name not in existing:
                 connection.execute(text(statement))
+
+
+def _ensure_document_columns() -> None:
+    """The export check report on generated documents (WS2); NULL for documents exported before it existed."""
+    with engine.begin() as connection:
+        existing = {column["name"] for column in inspect(connection).get_columns("generateddocument")}
+        if "check_report_json" not in existing:
+            connection.execute(text("ALTER TABLE generateddocument ADD COLUMN check_report_json TEXT"))
 
 
 def _ensure_review_columns() -> None:
