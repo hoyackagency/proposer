@@ -88,3 +88,10 @@ def test_company_profile_tools_proxy() -> None:
     call(mcp, "update_company_profile", {"profile": {"policies": ["x"], "past_performance": []}})
     assert fake.calls[0][:2] == ("GET", "/company-profile")
     assert fake.calls[1][:2] == ("PUT", "/company-profile") and fake.calls[1][3]["policies"] == ["x"]
+
+
+def test_client_tools_pass_legal_details() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "update_client", {"client_id": "c1", "legal_name": "LMI, Inc.", "entity_type": "corporation", "formation_jurisdiction": "Ohio"})
+    assert fake.calls[0][3] == {"legal_name": "LMI, Inc.", "entity_type": "corporation", "formation_jurisdiction": "Ohio"}

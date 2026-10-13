@@ -118,3 +118,10 @@ def test_commitment_package_is_strictly_boolean() -> None:
 
 def test_upwork_clause_covers_notices() -> None:
     assert "Section 14" in mf.UPWORK_PAYMENT_CLAUSE and "Upwork" in mf.UPWORK_PAYMENT_CLAUSE
+
+
+def test_client_legal_details_fill_the_msa() -> None:
+    values = mf.msa_field_values(proposal(), client(legal_name="Lighting Maintenance, Inc.", entity_type="corporation", formation_jurisdiction="Ohio"), None)
+    assert values["client_legal_name"] == "Lighting Maintenance, Inc."
+    assert values["client_entity_type"] == "corporation" and values["client_formation_jurisdiction"] == "Ohio"
+    assert mf.msa_field_values(proposal(), client(), None)["client_legal_name"] == "Lighting Maintenance Inc."

@@ -31,6 +31,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         location: str | None = None,
         known_context: str | None = None,
         billing_rate: float = 125,
+        legal_name: str | None = None,
+        entity_type: str | None = None,
+        formation_jurisdiction: str | None = None,
     ) -> dict:
         """Create a client. Only company_name is required.
 
@@ -48,6 +51,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
             location=location,
             known_context=known_context,
             billing_rate=billing_rate,
+            legal_name=legal_name,
+            entity_type=entity_type,
+            formation_jurisdiction=formation_jurisdiction,
         )
         return client.post("/clients", json=body)
 
@@ -64,6 +70,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         location: str | None = None,
         known_context: str | None = None,
         billing_rate: float | None = None,
+        legal_name: str | None = None,
+        entity_type: str | None = None,
+        formation_jurisdiction: str | None = None,
     ) -> dict:
         """Update fields on an existing client. Only provided fields change."""
         body = compact(
@@ -77,5 +86,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
             location=location,
             known_context=known_context,
             billing_rate=billing_rate,
+            legal_name=legal_name,
+            entity_type=entity_type,
+            formation_jurisdiction=formation_jurisdiction,
         )
         return client.patch(f"/clients/{client_id}", json=body)

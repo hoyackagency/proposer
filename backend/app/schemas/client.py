@@ -10,6 +10,9 @@ class ClientCreate(BaseModel):
     contact_email: str | None = None
     contact_title: str | None = None
     address: str | None = None
+    legal_name: str | None = None
+    entity_type: str | None = None
+    formation_jurisdiction: str | None = None
     industry: str | None = None
     website: str | None = None
     location: str | None = None
@@ -24,6 +27,9 @@ class ClientUpdate(BaseModel):
     contact_email: str | None = None
     contact_title: str | None = None
     address: str | None = None
+    legal_name: str | None = None
+    entity_type: str | None = None
+    formation_jurisdiction: str | None = None
     industry: str | None = None
     website: str | None = None
     location: str | None = None

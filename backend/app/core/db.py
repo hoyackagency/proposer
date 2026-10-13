@@ -17,6 +17,7 @@ def init_db() -> None:
     SQLModel.metadata.create_all(engine)
     _run_lightweight_migrations()
     _ensure_proposal_columns()
+    _ensure_client_legal_columns()
     _ensure_campaign_columns()
     _ensure_review_columns()
     _ensure_default_campaigns()
@@ -345,3 +346,12 @@ def _ensure_company_profile() -> None:
 
     with Session(engine) as session:
         get_profile(session)
+
+
+def _ensure_client_legal_columns() -> None:
+    """Client contract details (WS1); VARCHAR without defaults is valid on SQLite and Postgres."""
+    with engine.begin() as connection:
+        existing = {column["name"] for column in inspect(connection).get_columns("client")}
+        for name in ("legal_name", "entity_type", "formation_jurisdiction"):
+            if name not in existing:
+                connection.execute(text(f"ALTER TABLE client ADD COLUMN {name} VARCHAR"))
