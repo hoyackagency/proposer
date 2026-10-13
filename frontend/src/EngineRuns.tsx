@@ -4,6 +4,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, errorDetail, type AgentRun } from "./api/client";
 
+// True when an adopted offer prices the draft and is current: the pricing text and its regeneration are then locked.
+export function useEnginePriced(proposalId: string): boolean {
+  const status = useQuery({ queryKey: ["engine-offer", proposalId], queryFn: () => api.engineOfferStatus(proposalId) });
+  return Boolean(status.data?.offer && !status.data.stale_reason);
+}
+
+export const ENGINE_PRICING_NOTE = "Pricing comes from the engine offer";
+
 const STATUS_COLOR: Record<string, string> = { complete: "green", gate_failed: "red", needs_review: "orange" };
 
 export function EngineRuns({ proposalId, offer, template = "default", milestoneScope, onSaved, onOfferChanged }: {

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Box, Button, Checkbox, FormControl, FormLabel, Heading, Input, Stack, Text, Textarea, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AgentRun, api, Proposal } from "./api/client";
+import { ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
 
 export type GovSection = { id: string; title: string; content: string; applicable: boolean; omission_reason: string; sources: string[]; table: { columns: string[]; rows: Record<string, string>[] } | null };
 export type GovReview = { id: string; kind: string; severity: string; section_id: string; requirement_id: string; explanation: string; resolved: boolean; resolution: string };
@@ -98,6 +99,7 @@ export function GovEditor({ draft, proposalId, onSaved }: { draft: GovDraft; pro
   const [reviews, setReviews] = useState(draft.review_items);
   const [instructions, setInstructions] = useState<Record<string, string>>({});
   const toast = useToast();
+  const enginePriced = useEnginePriced(proposalId);
   useEffect(() => { setSections(draft.sections); setReviews(draft.review_items); }, [draft]);
   const save = useMutation({ mutationFn: () => api.updateProposalDraft(proposalId, { template_key: "gov", sections, review_items: reviews }), onSuccess: onSaved, onError: e => toast({ status: "error", title: "Could not save draft", description: String(e) }) });
   const regen = useMutation({ mutationFn: async (key: string) => {
@@ -123,7 +125,8 @@ export function GovEditor({ draft, proposalId, onSaved }: { draft: GovDraft; pro
           {!s.applicable && <Input placeholder="Reason this section does not apply" value={s.omission_reason} onChange={e => patch(s.id, { omission_reason: e.target.value })} />}</>}
         <Textarea rows={8} isReadOnly={s.id === "price_cost"} value={s.content} onChange={e => patch(s.id, { content: e.target.value })} />
         {s.table && <Rows columns={s.table.columns} rows={s.table.rows} readOnly={s.id === "price_cost"} onChange={rows => patch(s.id, { table: { ...s.table!, rows } })} />}
-        {!['administrative', 'appendices', 'qualifications_past_performance'].includes(s.id) && <><Input placeholder="Section regeneration instructions" value={instructions[s.id] ?? ""} onChange={e => setInstructions({ ...instructions, [s.id]: e.target.value })} /><Button alignSelf="start" onClick={() => regen.mutate(s.id)} isLoading={regen.isPending} isDisabled={save.isPending}>Regenerate Section</Button></>}
+        {s.id === "price_cost" && enginePriced && <Text fontSize="sm" color="gray.600">{ENGINE_PRICING_NOTE}</Text>}
+        {!['administrative', 'appendices', 'qualifications_past_performance'].includes(s.id) && !(s.id === "price_cost" && enginePriced) && <><Input placeholder="Section regeneration instructions" value={instructions[s.id] ?? ""} onChange={e => setInstructions({ ...instructions, [s.id]: e.target.value })} /><Button alignSelf="start" onClick={() => regen.mutate(s.id)} isLoading={regen.isPending} isDisabled={save.isPending}>Regenerate Section</Button></>}
       </Stack></details>
     </Box>)}
   </Stack>;
