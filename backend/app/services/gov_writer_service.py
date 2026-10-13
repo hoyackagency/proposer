@@ -143,10 +143,11 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         # The planning and Thunderstaff calculators price their own rows; never drop the owner's amounts silently.
         raise ValueError("Explicit price item amounts apply only to fixed-price implementation pricing, not planning or subscription calculators")
     from app.services import engine_pricing
-    view = engine_pricing.engine_offer_view(session, proposal)
-    if view is not None and not pws._is_planning_request(request) and variant != "thunderstaff_subscription":
-        if context.price_items:
-            raise ValueError("An engine offer prices this proposal; remove the explicit price items or clear the offer")
+    engine_priced = not pws._is_planning_request(request) and variant != "thunderstaff_subscription"
+    if engine_priced and proposal.engine_offer and context.price_items:
+        raise ValueError("An engine offer prices this proposal; remove the explicit price items or clear the offer")
+    view = engine_pricing.engine_offer_view(session, proposal) if engine_priced else None
+    if view is not None:
         section = engine_pricing.gov_price_section(view, {}, terms or engine_pricing.payment_terms_text(session, proposal))
         return section, {"engine_offer": {"run_id": str(view.run_id), "row_id": view.row["row_id"], "fee": view.row["fee"]}}, f"engine:{view.run_id}", variant
     if pws._is_planning_request(request):

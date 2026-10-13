@@ -58,3 +58,33 @@ def test_gov_without_offer_is_unchanged(session) -> None:
     _, draft = generate(session, proposal)
     assert draft.pricing_source and not draft.pricing_source.startswith("engine:")
     assert "engine_offer" not in draft.pricing_snapshot
+
+
+def _price_text(session, proposal, tmp_path):
+    text = open(docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out").storage_key, encoding="utf-8").read()
+    return text
+
+
+def test_planning_and_thunderstaff_gov_drafts_keep_their_price_table(session, tmp_path) -> None:
+    from app.services import engine_pricing
+    proposal = seed(session, context=False)
+    _, draft = generate(session, proposal)
+    offer(session, proposal)
+    for variant in ("planning_fixed", "thunderstaff_subscription"):
+        d = draft.model_copy(update={"commercial_variant": variant})
+        assert engine_pricing.bind_gov(session, proposal, d) is d
+    assert engine_pricing.bind_gov(session, proposal, draft) is not draft
+
+
+def test_price_items_added_after_the_offer_conflict(session, tmp_path) -> None:
+    from app.services import engine_pricing
+    proposal = seed(session)
+    context = acme_context().model_dump()
+    context["price_items"] = [{"item_id": "CLIN 0001", "description": "Acme pilot", "period": "Base period"}]
+    _, draft = generate(session, proposal)
+    offer(session, proposal)
+    proposal.bid_context_json = json.dumps(context); session.add(proposal); session.commit()
+    view, reason = engine_pricing.offer_status(session, proposal)
+    assert view is None and "explicit price items conflict" in reason
+    assert engine_pricing.bind_gov(session, proposal, draft) is draft
+    assert "Pricing Summary" not in _price_text(session, proposal, tmp_path)

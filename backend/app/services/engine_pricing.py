@@ -29,6 +29,8 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
     offer = proposal.engine_offer
     if not offer:
         return None, None
+    if proposal.proposal_template == "gov" and (proposal.bid_context or {}).get("price_items"):
+        return None, "explicit price items conflict with the engine offer; remove the price items or clear the offer"
     try:
         run = session.get(EngineRun, UUID(str(offer.get("run_id"))))
     except ValueError:
@@ -141,8 +143,8 @@ def bind_gov(session, proposal, draft):
     """Render-time engine pricing for a Gov draft (WS3c): replaces price_cost; the stored draft is never changed."""
     from app.schemas.gov import BidContext, GovProposalDraft
 
-    if not isinstance(draft, GovProposalDraft):
-        return draft
+    if not isinstance(draft, GovProposalDraft) or draft.commercial_variant in ("planning_fixed", "thunderstaff_subscription"):
+        return draft  # Planning and Thunderstaff ignore offers
     view = engine_offer_view(session, proposal)
     if view is None:
         return draft
