@@ -56,14 +56,24 @@ class ProposerClient:
         except ValueError:
             return response.text or response.reason_phrase
         if isinstance(payload, dict) and "detail" in payload:
-            return str(payload["detail"])
+            detail = str(payload["detail"])
+            report = payload.get("check_report")
+            if isinstance(report, dict) and report.get("findings"):
+                lines = []
+                for finding in report["findings"]:
+                    line = f"- [{finding.get('severity')}] {finding.get('id')} in {finding.get('section')}: {finding.get('message')}"
+                    if finding.get("excerpt"):
+                        line += f' ("{finding['excerpt']}")'
+                    lines.append(line)
+                detail += "\n" + "\n".join(lines) + "\nFix the draft (update_draft) and retry, or pass force=true to export anyway."
+            return detail
         return response.text
 
     def get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
         return self.request("GET", path, params=params)
 
-    def post(self, path: str, *, json: Any | None = None) -> Any:
-        return self.request("POST", path, json=json)
+    def post(self, path: str, *, json: Any | None = None, params: dict[str, Any] | None = None) -> Any:
+        return self.request("POST", path, params=params, json=json)
 
     def patch(self, path: str, *, json: Any | None = None) -> Any:
         return self.request("PATCH", path, json=json)

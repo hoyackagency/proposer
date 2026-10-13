@@ -11,20 +11,30 @@ _FORMATS = {"docx", "markdown", "pdf"}
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def generate_document(proposal_id: str, format: str = "docx") -> dict:
+    def generate_document(proposal_id: str, format: str = "docx", force: bool = False) -> dict:
         """Generate a deliverable from the current draft. format is docx, markdown, or pdf.
 
-        Returns the generated-document record (id, filename, format). The selected MSA/contract is
-        appended after the executive summary. Use get_document_download_url to share the file.
-        Fails with 409 ("Automatic review in progress; the finalized draft will be ready shortly.")
-        only while the one-time automatic review of the latest draft is in progress: poll
-        get_review_status until terminal is true and retry. It is never blocked after that, whatever
-        the review verdict.
+        Every export runs the export check (placeholders, missing MSA fields, Upwork-safe leaks, raw markdown,
+        total and payment-term contradictions, internal pricing wording). A blocking problem fails with
+        "export blocked" and the list of findings: fix the draft with update_draft and retry. Pass force=true only
+        when the owner has decided to export anyway; the override is recorded on the document.
+        Returns the generated-document record (id, filename, format, check_report with any warnings).
+        Fails with 409 only while the one-time automatic review of the latest draft is in progress: poll
+        get_review_status until terminal is true and retry.
         """
         fmt = format.lower().strip()
         if fmt not in _FORMATS:
             raise ValueError(f"format must be one of {sorted(_FORMATS)}, got {format!r}")
-        return client.post(f"/proposals/{proposal_id}/documents/{fmt}")
+        return client.post(f"/proposals/{proposal_id}/documents/{fmt}", params={"force": "true"} if force else None)
+
+    @mcp.tool()
+    def check_document(proposal_id: str, format: str = "pdf") -> dict:
+        """Dry-run the export check without saving a document. Returns {findings: [{id, severity, section,
+        message, excerpt}], ...}. Use it before generate_document to see blocking problems and warnings."""
+        fmt = format.lower().strip()
+        if fmt not in _FORMATS:
+            raise ValueError(f"format must be one of {sorted(_FORMATS)}, got {format!r}")
+        return client.post(f"/proposals/{proposal_id}/documents/check", params={"format": fmt})
 
     @mcp.tool()
     def list_documents(proposal_id: str) -> list:

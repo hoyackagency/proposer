@@ -55,7 +55,8 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
      revision. Once the draft is finalized, edits are fine and do not trigger another review.
 6. Produce the deliverable with generate_document (docx, markdown, or pdf). It returns 409
    only while the automatic review is in progress; wait for get_review_status to be terminal
-   and retry.
+   and retry. Every export is checked; a blocked export lists its findings, so fix the draft and retry
+   (check_document dry-runs the check).
 For a fixed-price planning engagement (greenfield build, brownfield takeover, or technical
 audit) pass engagement_kind to write_proposal_from_input; Proposer sizes the scope and prices
 it from the planning catalog. get_planning_catalog and quote_planning_scope price a scope
