@@ -215,6 +215,14 @@ export type AgentRun = {
   created_at: string;
 };
 
+export type Exhibit = {
+  title: string;
+  intro?: string;
+  columns: string[];
+  rows: string[][];
+  source?: "computed" | "writer";
+};
+
 export type ProposalDraftUpdate = {
   overview_objectives?: string;
   issues_you_face?: string;
@@ -222,6 +230,7 @@ export type ProposalDraftUpdate = {
   scope_limitations?: string[];
   pricing?: string;
   executive_summary?: string;
+  exhibits?: Exhibit[];
 };
 
 export type MSATemplate = {
@@ -545,6 +554,7 @@ export const api = {
       adversarial_constraints?: string;
       force_llm?: boolean;
       allow_research_plan?: boolean;
+      include_exhibits?: boolean;
       llm_provider?: string;
       llm_model?: string;
       reasoning_effort?: string;

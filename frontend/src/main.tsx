@@ -32,7 +32,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
-import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, errorDetail, GeneratedDocument, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, Client, DashboardBucket, errorDetail, Exhibit, GeneratedDocument, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
 
@@ -1687,6 +1687,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [thinkingMode, setThinkingMode] = useState("off");
   const [thinkingBudgetTokens, setThinkingBudgetTokens] = useState("2048");
   const [researchMode, setResearchMode] = useState("plan");
+  const [includeExhibits, setIncludeExhibits] = useState(false);
   const [workspaceCampaignIds, setWorkspaceCampaignIds] = useState<string[]>([]);
   const [proposalStatus, setProposalStatus] = useState("draft");
   const [pricingMethod, setPricingMethod] = useState("auto");
@@ -1864,6 +1865,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         adversarial_constraints: combinedConstraints,
         force_llm: true,
         allow_research_plan: researchMode !== "off",
+        include_exhibits: includeExhibits,
         llm_provider: llmProvider,
         llm_model: llmModel,
         reasoning_effort: reasoningEffort,
@@ -2171,6 +2173,15 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   <option value="plan">internal plan</option>
                   <option value="deep">deep internal plan</option>
                 </select>
+              </FormControl>
+              <FormControl>
+                <FormLabel>Exhibits</FormLabel>
+                <HStack>
+                  <Switch isChecked={includeExhibits} onChange={(event) => setIncludeExhibits(event.target.checked)} />
+                  <Text color="gray.600" fontSize="sm">
+                    Add an Exhibits section: milestone task breakdown plus tables from the input. No dollar amounts.
+                  </Text>
+                </HStack>
               </FormControl>
             </Grid>
           </CollapsibleSection>
@@ -2818,6 +2829,35 @@ function ProposalEditor({
             />
           </CollapsibleSection>
         ))}
+        {Array.isArray(draft.exhibits) && draft.exhibits.length > 0 && (
+          <CollapsibleSection
+            title="Exhibits"
+            isOpen={openSections.exhibits ?? false}
+            onToggle={() => toggleSection("exhibits")}
+            meta={`${(draft.exhibits as Exhibit[]).length} tables · read-only (edit via API/MCP)`}
+          >
+            <Stack spacing={4}>
+              {(draft.exhibits as Exhibit[]).map((exhibit, index) => (
+                <Box key={`${exhibit.title}-${index}`}>
+                  <Text fontWeight="600">{`Exhibit ${String.fromCharCode(65 + index)} — ${exhibit.title}`}</Text>
+                  {exhibit.intro ? <Text color="gray.600" mb={2}>{exhibit.intro}</Text> : null}
+                  <Box overflowX="auto">
+                    <table className="exhibit-table">
+                      <thead>
+                        <tr>{exhibit.columns.map((column, c) => <th key={c}>{column}</th>)}</tr>
+                      </thead>
+                      <tbody>
+                        {exhibit.rows.map((row, r) => (
+                          <tr key={r}>{row.map((cell, c) => <td key={c}>{cell}</td>)}</tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </Box>
+                </Box>
+              ))}
+            </Stack>
+          </CollapsibleSection>
+        )}
       </Stack>
     </Box>
   );
