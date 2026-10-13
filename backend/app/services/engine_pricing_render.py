@@ -86,9 +86,12 @@ def effort_range(view) -> str:
             f"{hours(h['P80'])} hours (80%). {EFFORT_NOTE}")
 
 
+SCHEDULE_HEADING = "### Schedule and key dates"
+
+
 def standard_pricing(view, scope, terms_text) -> str:
     parts = [milestone_table(view, scope), pricing_summary(view, terms_text), payment_schedule(view), alternatives(view),
-             "Schedule and key dates", key_dates(view), effort_range(view)]
+             SCHEDULE_HEADING, key_dates(view), effort_range(view)]
     return "\n\n".join(p for p in parts if p)
 
 
@@ -101,7 +104,7 @@ def contract_schedule(view) -> str:
 
 
 def gov_content(view, terms_text) -> str:
-    parts = [pricing_summary(view, terms_text), payment_schedule(view), "Schedule and key dates", key_dates(view),
+    parts = [pricing_summary(view, terms_text), payment_schedule(view), SCHEDULE_HEADING, key_dates(view),
              alternatives(view), effort_range(view)]
     return "\n\n".join(p for p in parts if p)
 

@@ -64,3 +64,24 @@ def test_facts_block_lists_every_milestone_and_the_total() -> None:
 def test_facts_block_overrides_the_general_pricing_rules() -> None:
     facts = render.facts_block(offer_view(), "")
     assert "target budget" in facts and "Pricing Model Expert" in facts
+
+
+def test_schedule_is_a_subheading_in_standard_and_gov_text() -> None:
+    view = offer_view()
+    for text in (render.standard_pricing(view, {}, "Terms."), render.gov_content(view, "Terms.")):
+        lines = text.splitlines()
+        assert "### Schedule and key dates" in lines
+        assert "Schedule and key dates" not in [line for line in lines if not line.startswith("#")]
+
+
+def test_subheading_renders_as_heading_in_docx_without_a_toc_entry(tmp_path) -> None:
+    from docx import Document
+    from app.services.document_service import _add_multiline_text, _markdown_text_to_print_html
+
+    doc = Document()
+    _add_multiline_text(doc, "Intro.\n\n### Schedule and key dates\n\nBody.")
+    headings = [p for p in doc.paragraphs if p.style.name.startswith("Heading")]
+    assert [(p.text, p.style.name) for p in headings] == [("Schedule and key dates", "Heading 3")]
+    html = _markdown_text_to_print_html("# Table of Contents\n\n- [Pricing](#pricing)\n\n# Pricing\n\n### Schedule and key dates\n\nBody.", tmp_path, "x")
+    assert "<h3>Schedule and key dates</h3>" in html
+    assert html.count("Schedule and key dates") == 1

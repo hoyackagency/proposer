@@ -1721,7 +1721,9 @@ def _add_multiline_text(doc: Document, text: str) -> None:
         flush_table()
         bullet = re.match(r"^[-*]\s+(.*)$", stripped)
         numbered = re.match(r"^\d+\.\s+(.*)$", stripped)
-        if bullet:
+        if stripped.startswith("### "):
+            _add_section_heading(doc, _clean_markdown(stripped[4:]), level=3)
+        elif bullet:
             doc.add_paragraph(_clean_markdown(bullet.group(1)), style="List Bullet")
         elif numbered:
             doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number")
