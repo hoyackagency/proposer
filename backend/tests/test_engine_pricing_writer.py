@@ -239,3 +239,44 @@ def test_review_packet_renders_the_engine_pricing(offered) -> None:
     proposal.engine_offer_json = None
     s.add(proposal); s.commit(); s.refresh(proposal)
     assert fee(run) not in build_packet(s, proposal, raw, "rev")["documents"][0]["text"]
+
+
+ENGINE_INTERNAL_WORDS = ("utilization", "margin", "floor", "loaded_floor", "gross", "engine unit", "engine_unit", "isbsg",
+                         "cost rate", "cost_rate")
+
+
+def _engine_raw(s, proposal, run):
+    """An engine-priced standard draft as the writer stores it: no pricing_model, stamped with its run."""
+    raw = _raw(s, proposal)
+    raw.update(pricing_model=None, engine_run_id=str(run.id))
+    return raw
+
+
+def test_review_packet_carries_the_engine_offer_as_calculator_evidence(offered) -> None:
+    import re
+
+    from app.services.adversarial.packet import build_packet
+
+    s, proposal, run, _ = offered
+    packet = build_packet(s, proposal, _engine_raw(s, proposal, run), "rev")
+    calculators = [d for d in packet["documents"] if d["kind"] == "calculator"]
+    assert [d["document_id"] for d in calculators] == ["engine-offer"]
+    text = calculators[0]["text"]
+    assert fee(run) in text and "P50" in text and "P70" in text and "P80" in text and "advance" in text.lower()
+    assert "engine-offer" in packet["source_policy"]["authoritative_document_ids"]
+    assert not any("calculator" in m for m in packet["source_policy"]["missing_evidence"])
+    lowered = text.lower()
+    assert not [w for w in ENGINE_INTERNAL_WORDS if w in lowered]
+    assert not re.search(r"\bARE\b", text)
+
+
+def test_review_packet_without_an_offer_has_no_engine_calculator(offered) -> None:
+    from app.services.adversarial.packet import build_packet
+
+    s, proposal, run, _ = offered
+    raw = _engine_raw(s, proposal, run)
+    proposal.engine_offer_json = None
+    s.add(proposal); s.commit(); s.refresh(proposal)
+    packet = build_packet(s, proposal, raw, "rev")
+    assert not any(d["kind"] == "calculator" for d in packet["documents"])
+    assert "An authoritative pricing/calculator snapshot is missing." in packet["source_policy"]["missing_evidence"]
