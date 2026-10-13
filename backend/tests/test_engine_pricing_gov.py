@@ -88,3 +88,23 @@ def test_price_items_added_after_the_offer_conflict(session, tmp_path) -> None:
     assert view is None and "explicit price items conflict" in reason
     assert engine_pricing.bind_gov(session, proposal, draft) is draft
     assert "Pricing Summary" not in _price_text(session, proposal, tmp_path)
+
+
+def test_gov_rows_tie_quantity_times_unit_price_to_the_amount() -> None:
+    import re
+
+    from app.services import engine_pricing_render as render
+
+    def number(text: str) -> Decimal:
+        return Decimal(re.sub(r"[^\d.]", "", text))
+
+    view = offer_view("R2@30")  # two specialists: the amounts include the coordination allowance
+    assert view.row["resources"] > 1
+    rows = render.gov_rows(view, {}, list(GOV_BY_ID["price_cost"].columns))
+    for row, m in zip(rows, view.milestones):
+        assert row["Quantity / unit"] == "1 milestone"
+        assert number(row["Quantity / unit"]) * number(row["Rate / unit price"]) == number(row["Amount"])
+        assert number(row["Amount"]) == Decimal(view.row["milestone_amounts"][m["id"]])
+        assert row["Assumptions"] == f"{render.hours(m['hours'])} estimated hours"
+    assert sum(number(r["Amount"]) for r in rows) == Decimal(view.row["fee"])
+

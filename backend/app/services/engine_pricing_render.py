@@ -107,9 +107,14 @@ def gov_content(view, terms_text) -> str:
 
 
 def gov_rows(view, scope, columns) -> list[dict]:
-    return [dict(zip(columns, [m["id"], _cell(_scope(view, scope, m)), f"{hours(m['hours'])} hours",
-                              f"{money(view.row['unit'])} / hour", money(view.row["milestone_amounts"][m["id"]]),
-                              "Base scope", ""])) for m in view.milestones]
+    """One row per milestone priced as a unit, so quantity x unit price = amount on every row (the amounts carry the
+    team coordination allowance and any specialized-item rate, which an hours x rate row would not tie to)."""
+    rows = []
+    for m in view.milestones:
+        amount = money(view.row["milestone_amounts"][m["id"]])
+        rows.append(dict(zip(columns, [m["id"], _cell(_scope(view, scope, m)), "1 milestone", amount, amount,
+                                       "Base scope", f"{hours(m['hours'])} estimated hours"])))
+    return rows
 
 
 def facts_block(view, terms_text) -> str:
