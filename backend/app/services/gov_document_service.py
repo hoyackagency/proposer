@@ -215,7 +215,9 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
     else:
         raise ValueError("Unknown Gov export format")
     from app.services.export_check import extract
-    from app.services.engine_pricing import stale_reason
+    from app.services.company_profile import get_profile
+    from app.services.engine_pricing import draft_run_mismatch, engine_offer_view, offer_applies, stale_reason
+    from app.services.export_check.facts import resolve_terms
     from app.services.export_check.facts import gov_facts
     from app.services.export_check.gate import finish
 
@@ -227,6 +229,11 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
         text = extract.from_print_html(last_html)
     cleanup = (path.with_suffix(".html"),) if format == "pdf" else ()
     engine_stale = stale_reason(session, proposal, draft)
+    # On the engine path the price section prints authored payment text beside a structured advance table:
+    # hand the check the structured terms so a conflicting percentage or net-days wording is flagged.
+    on_engine = offer_applies(session, proposal, draft) and engine_offer_view(session, proposal) is not None
+    terms = resolve_terms(proposal, get_profile(session)) if on_engine else None
     engine_fee = float(draft.pricing_snapshot["engine_fee"]) if draft.pricing_snapshot.get("engine_fee") else None
     return finish(session, proposal_id=proposal.id, fmt=format, path=path, filename=filename, version=draft.cover["version"],
-                  text=text, facts=gov_facts(proposal, client, format, pricing_total=engine_fee, engine_stale=engine_stale), force=force, persist=persist, cleanup=cleanup)
+                  text=text, facts=gov_facts(proposal, client, format, pricing_total=engine_fee, engine_stale=engine_stale,
+                                    payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft)), force=force, persist=persist, cleanup=cleanup)

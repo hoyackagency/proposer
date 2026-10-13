@@ -109,6 +109,23 @@ def stale_reason(session, proposal, draft) -> str | None:
     return STANDARD_UNSET_REASON if getattr(draft, "engine_run_id", None) else None
 
 
+def draft_run_mismatch(session, proposal, draft) -> bool:
+    """The draft was written from one engine run but the usable offer is now from another (WS3c follow-up)."""
+    from app.schemas.gov import GovProposalDraft
+
+    if draft is None or not offer_applies(session, proposal, draft):
+        return False
+    view = engine_offer_view(session, proposal)
+    if view is None:
+        return False
+    if isinstance(draft, GovProposalDraft):
+        source = str(draft.pricing_source or "")
+        stamped = source[len("engine:"):] if source.startswith("engine:") else None
+    else:
+        stamped = getattr(draft, "engine_run_id", None)
+    return bool(stamped) and str(stamped) != view.run_id
+
+
 def _alternatives(menu: list[dict], row: dict) -> list[dict]:
     same = [r for r in menu if r.get("priced") and r.get("selectable") and r["pace"] == row["pace"] and r["row_id"] != row["row_id"]]
     smaller = sorted((r for r in same if r["resources"] < row["resources"]), key=lambda r: r["resources"])[-1:]

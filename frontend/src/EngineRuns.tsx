@@ -100,6 +100,13 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
           </Text>
         </Box>
       )}
+      {status.data?.draft_run_mismatch && !status.data.stale_reason && (
+        <Box borderWidth="1px" borderColor="gray.300" bg="gray.50" borderRadius="md" p={3} mb={4}>
+          <Text fontSize="sm" color="gray.700">
+            The draft narrative was written for an earlier engine run. Regenerate the draft, or check its weeks and dates, before exporting.
+          </Text>
+        </Box>
+      )}
       {status.data?.offer && !status.data.stale_reason && status.data.milestones.length > 0 && (
         <Stack spacing={2} mb={4}>
           <Text fontWeight="600" fontSize="sm">Milestone descriptions</Text>

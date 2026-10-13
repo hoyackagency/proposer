@@ -315,6 +315,7 @@ export type MilestoneScopeUpdate = { template_key?: "gov"; milestone_scope: Reco
 export type EngineOfferStatus = {
   offer: { run_id: string; row_id: string } | null;
   stale_reason: string | null;
+  draft_run_mismatch: boolean;
   milestones: { id: string; titles: string[] }[];
 };
 

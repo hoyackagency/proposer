@@ -49,6 +49,7 @@ class ExportFacts:
     msa_missing: list[str] = field(default_factory=list)
     client_address: str | None = None
     engine_stale: str | None = None
+    engine_run_changed: bool = False
 
 
 class Finding(BaseModel):

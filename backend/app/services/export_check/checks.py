@@ -123,7 +123,7 @@ def _sentence(text: str, start: int, end: int) -> str:
     return text[left:min(stops) if stops else len(text)]
 
 
-ADVANCE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:up\s*front|upfront|deposit|advance)\b")
+ADVANCE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:(?:as|is|paid|due)\s+)*(?:an?\s+)?(?:up\s*front|upfront|deposit|advance|at\s+(?:the\s+)?(?:start|signing|kickoff))\b")
 
 
 def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
@@ -238,6 +238,12 @@ def check_engine_stale(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return [Hit("Pricing", f"Engine offer cannot be used: {facts.engine_stale}")] if facts.engine_stale else []
 
 
+def check_engine_run_changed(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if not facts.engine_run_changed:
+        return []
+    return [Hit("Pricing", "The narrative was written for an earlier engine run; regenerate the draft or check its weeks and dates")]
+
+
 @dataclass(frozen=True)
 class Check:
     fn: Callable[[ExportText, ExportFacts], list[Hit]]
@@ -258,4 +264,5 @@ REGISTRY: dict[str, Check] = {
     "internal_leak": Check(check_internal_leak, "block", "Margins, cost rates, utilization, gross-up, platform fees or rate floors in client text"),
     "layout_overflow": Check(check_layout_overflow, "warn", "A one-page PDF section spilled onto extra pages", frozenset({"pdf"})),
     "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
+    "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
 }
