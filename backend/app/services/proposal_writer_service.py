@@ -1647,6 +1647,8 @@ def _payment_terms_for_request(request: ProposalWriterRequest | None) -> str:
     if request is None or not request.adversarial_constraints:
         return PRICING_PAYMENT_TERMS
     constraints = request.adversarial_constraints.lower()
+    if re.search(r"\bescrow\b", constraints):
+        return _escrow_payment_terms(constraints)
     no_deposit = bool(re.search(r"\b(no|without)\s+(project\s+)?deposit\b", constraints))
     substantial_completion = "substantial completion" in constraints
     days_match = re.search(r"\bnet\s*(\d{1,3})\b", constraints) or re.search(r"\b(?:due|payment due|terms?)\D{0,20}(\d{1,3})\s*days?\b", constraints)
@@ -1662,6 +1664,39 @@ def _payment_terms_for_request(request: ProposalWriterRequest | None) -> str:
     if no_deposit:
         return "Payment terms: Hoyack will not invoice a project deposit for this engagement. Remaining payment timing will follow the approved proposal terms."
     return PRICING_PAYMENT_TERMS
+
+
+def _escrow_payment_terms(constraints: str) -> str:
+    """Per-milestone advance plus escrow, read from constraints that mention escrow."""
+    advance_match = re.search(r"(\d{1,3})\s*%\s*(?:of\s+[^.;%]{0,30})?(?:project\s+)?(?:deposit|advance|up\s*front|upfront|released|cleared)", constraints) or re.search(
+        r"(?:deposit|advance)\D{0,20}(\d{1,3})\s*%", constraints
+    )
+    escrow_match = re.search(r"(\d{1,3})\s*%[^.;%]{0,60}\bescrow\b", constraints)
+    if re.search(r"\b(no|without)\s+(project\s+)?(deposit|advance)\b", constraints):
+        advance = 0
+    elif advance_match:
+        advance = int(advance_match.group(1))
+    elif escrow_match:
+        advance = 100 - int(escrow_match.group(1))
+    else:
+        advance = 0
+    advance = max(0, min(advance, 100))
+    holder = "Upwork escrow" if "upwork" in constraints else "escrow"
+    if advance:
+        text = (
+            f"Payment terms: Hoyack will invoice {advance}% of each milestone price as an advance, payable and cleared "
+            f"before substantive work on that milestone begins. The remaining {100 - advance}% is funded in {holder} "
+            "before the milestone starts and released on acceptance."
+        )
+    else:
+        text = f"Payment terms: 100% of each milestone price is funded in {holder} before the milestone starts and released on acceptance."
+    review = re.search(r"(\d{1,2})\s*business\s*days?", constraints)
+    if review:
+        text += f" The client has {review.group(1)} business days to review each delivery."
+    warranty = re.search(r"(\d{1,3})[\s-]*day\s+warranty", constraints)
+    if warranty:
+        text += f" Each production release carries a {warranty.group(1)}-day warranty."
+    return text
 
 
 def _ensure_pricing_payment_terms(pricing: str, payment_terms: str = PRICING_PAYMENT_TERMS) -> str:
