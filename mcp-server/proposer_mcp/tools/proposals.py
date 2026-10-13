@@ -80,6 +80,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         pricing_method: str | None = None,
         billing_rate_override: float | None = None,
         upwork_safe: bool | None = None,
+        include_charts: bool | None = None,
         hide_scope_limitations: bool | None = None,
         proposal_template: str | None = None,
         bid_context: dict | None = None,
@@ -93,6 +94,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         status must be one of: draft, sent, pending, accepted, declined.
         campaign_ids replaces the attached campaign set.
+        include_charts: draw the cone, heatmap and timeline charts on engine-priced proposals (default true).
         msa_fields replaces the MSA placeholder overrides: any MSA-2026 placeholder key (e.g. client_entity_type,
         client_formation_jurisdiction, client_notice_address, governing_law_state), plus commitment_package
         (true turns on the Minimum Monthly Commitment / Early Termination / Transition fee provisions; then
@@ -116,6 +118,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             pricing_method=pricing_method,
             billing_rate_override=billing_rate_override,
             upwork_safe=upwork_safe,
+            include_charts=include_charts,
             hide_scope_limitations=hide_scope_limitations,
             proposal_template=proposal_template,
             bid_context=bid_context,

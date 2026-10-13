@@ -26,6 +26,7 @@ from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
+from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE
 from app.services.export_check.facts import standard_facts
 from app.services.export_check.gate import finish, preserving
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
@@ -63,6 +64,13 @@ SECTION_HEADING_UNITS = 240
 SCOPE_SECTION_HEADING = "Scope Limitations (Phase 1)"
 EXPERIENCE_SECTION_HEADING = "Relevant Experience"
 EXHIBITS_SECTION_HEADING = "Appendices"
+# A chart figure (about 3 in tall with its caption) counts as roughly a third of a printed page.
+CHART_PRINT_UNITS = 1100
+CHART_FIGURE_CSS = """
+figure.chart { margin: 10px 0 14px; page-break-inside: avoid; break-inside: avoid; }
+figure.chart svg { display: block; width: 100%; height: auto; }
+figure.chart figcaption { font-size: 9pt; color: #6B7280; }
+"""
 
 
 def _scope_hidden(proposal: Proposal | None) -> bool:
@@ -101,7 +109,7 @@ def _gov_export_context(session: Session, proposal_id: UUID):
     draft = latest_proposal_draft(session, proposal_id)
     if isinstance(draft, GovProposalDraft):
         from app.services.engine_pricing import bind_gov
-        return proposal, bind_gov(session, proposal, draft)
+        return proposal, bind_gov(session, proposal, draft, charts=True)
     if draft is None and proposal.proposal_template == "gov":
         raise ValueError("Generate a valid Gov draft before preview or export")
     return None
@@ -119,7 +127,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
 
     output_dir = Path(output_dir or settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -127,6 +135,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     path = output_dir / filename
     with preserving(path):
         toc_pages = _build_toc_pages_from_pdf_layout(proposal, client, qa, pricing, draft, output_dir, path.stem)
+        charts = _draft_charts(draft)
 
         doc = Document()
         _set_document_defaults(doc)
@@ -174,7 +183,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
         _add_section_heading(doc, "Pricing", page_break_before="Pricing" not in compact_headings)
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client))
+            _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client), charts=charts)
         elif pricing:
             table = doc.add_table(rows=1, cols=2)
             table.style = "Table Grid"
@@ -216,7 +225,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         doc.save(path)
 
         facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
-                              engine_run_changed=draft_run_mismatch(session, proposal, draft))
+                              engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []))
         return finish(session, proposal_id=proposal_id, fmt="docx", path=path, filename=filename, version=proposal.version,
                       text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
@@ -234,11 +244,12 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
     output_dir = Path(settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir)
-    return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True)
+    return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True,
+                                        charts=_draft_charts(draft))
 
 
 def _markdown_export_path(session: Session, proposal_id: UUID, output_dir: Path) -> Path:
@@ -248,17 +259,22 @@ def _markdown_export_path(session: Session, proposal_id: UUID, output_dir: Path)
     return output_dir / f"{_slug(proposal.title)}-{proposal.version}.md"
 
 
-def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path) -> tuple[Proposal, Client | None, PricingModel | None, ProposalDraft | None, Path]:
+def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, *, chart_links: bool = False) -> tuple[Proposal, Client | None, PricingModel | None, ProposalDraft | None, Path]:
+    """Write the proposal markdown. chart_links=True (the markdown export) turns chart markers into PNG image links;
+    otherwise markers stay for the print HTML builder (PDF), which swaps them for inline SVG."""
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id))
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = _markdown_export_path(session, proposal_id, output_dir)
-    path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir), encoding="utf-8")
+    markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir)
+    if chart_links:
+        markdown = _chart_markdown_links(markdown, _draft_charts(draft), output_dir)
+    path.write_text(markdown, encoding="utf-8")
     return proposal, client, pricing, draft, path
 
 
@@ -269,9 +285,10 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
         return export(session, *gov, "md", force=force, output_dir=output_dir, persist=persist)
     directory = Path(output_dir or get_settings().generated_documents_dir)
     with preserving(_markdown_export_path(session, proposal_id, directory)):
-        proposal, client, pricing, draft, path = _write_markdown_file(session, proposal_id, directory)
+        proposal, client, pricing, draft, path = _write_markdown_file(session, proposal_id, directory, chart_links=True)
         facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
-                              engine_run_changed=draft_run_mismatch(session, proposal, draft))
+                              engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []))
         return finish(session, proposal_id=proposal_id, fmt="md", path=path, filename=path.name, version=proposal.version,
                       text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts, force=force, persist=persist)
 
@@ -291,16 +308,18 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         html_path = directory / f"{stem}.print.html"
         draft_pdf_path = directory / f"{stem}.draft.pdf"
 
-        html_path.write_text(_markdown_to_print_html(markdown_path), encoding="utf-8")
+        charts = _draft_charts(draft)
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts), encoding="utf-8")
         _render_html_to_pdf(html_path, draft_pdf_path)
         toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
         draft_pdf_path.unlink(missing_ok=True)
-        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages)
+        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts)
         html_path.write_text(print_html, encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
 
         facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
-                              engine_run_changed=draft_run_mismatch(session, proposal, draft))
+                              engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []))
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, fmt="pdf", path=pdf_path, filename=pdf_path.name, version=proposal.version,
                       text=text, facts=facts, force=force, persist=persist, cleanup=(markdown_path, html_path, draft_pdf_path))
@@ -523,7 +542,9 @@ def _estimate_print_units(heading: str, body: str) -> int:
     table_rows = sum(1 for line in body.splitlines() if line.strip().startswith("|") and line.strip().endswith("|"))
     list_rows = sum(1 for line in body.splitlines() if re.match(r"^\s*[-*]\s+", line))
     paragraph_text = _plain_text_for_layout(body)
-    return SECTION_HEADING_UNITS + len(paragraph_text) + (table_rows * 150) + (list_rows * 70) + (120 if heading == "Pricing" else 0)
+    chart_rows = sum(1 for line in body.splitlines() if CHART_MARKER_RE.match(line.strip()))
+    return (SECTION_HEADING_UNITS + len(paragraph_text) + (table_rows * 150) + (list_rows * 70) + (120 if heading == "Pricing" else 0)
+            + chart_rows * CHART_PRINT_UNITS)
 
 
 def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
@@ -565,7 +586,7 @@ def _build_toc_pages_from_pdf_layout(
     pdf_path = output_dir / f"{stem}.docx-toc.pdf"
     try:
         markdown_path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir), encoding="utf-8")
-        html_path.write_text(_markdown_to_print_html(markdown_path), encoding="utf-8")
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=_draft_charts(draft)), encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
         return _extract_pdf_toc_pages(pdf_path)
     except Exception:
@@ -576,9 +597,44 @@ def _build_toc_pages_from_pdf_layout(
         pdf_path.unlink(missing_ok=True)
 
 
-def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None) -> str:
+def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None) -> str:
     markdown = markdown_path.read_text(encoding="utf-8")
-    return _markdown_text_to_print_html(markdown, markdown_path.parent, markdown_path.stem, toc_pages=toc_pages)
+    return _markdown_text_to_print_html(markdown, markdown_path.parent, markdown_path.stem, toc_pages=toc_pages, charts=charts)
+
+
+def _draft_charts(draft) -> dict | None:
+    """The rendered charts a bound draft carries (WS4), or None."""
+    return getattr(draft, "engine_charts", None)
+
+
+def _chart_image(charts: dict | None, line: str):
+    """The ChartImage for a chart marker line, or None (not a marker, or that chart is absent)."""
+    match = CHART_MARKER_RE.match(line.strip())
+    if not match or not charts:
+        return None
+    return (charts.get("images") or {}).get(match.group(1))
+
+
+def _chart_figure_html(image) -> str:
+    return f'<figure class="chart">{image.svg}<figcaption>{html.escape(image.caption)}</figcaption></figure>'
+
+
+def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path | None = None) -> str:
+    """Markdown export: a marker becomes one self-contained text line, `*Figure: <title>. <alt>*` (the download is the
+    .md alone, so no image links); an absent chart's marker is dropped. Text without markers is returned unchanged."""
+    if "<!-- chart:" not in markdown:
+        return markdown
+    lines = []
+    for line in markdown.split("\n"):
+        if not CHART_MARKER_RE.match(line.strip()):
+            lines.append(line)
+            continue
+        image = _chart_image(charts, line)
+        if image is None:
+            continue
+        text = " ".join(f"{image.title.rstrip('. ')}. {image.alt}".replace("*", "").split())
+        lines.append(f"*Figure: {text}*")
+    return "\n".join(lines)
 
 
 def _markdown_text_to_print_html(
@@ -587,9 +643,11 @@ def _markdown_text_to_print_html(
     title: str,
     toc_pages: dict[str, int] | None = None,
     preview: bool = False,
+    charts: dict | None = None,
 ) -> str:
     compact_headings = _compact_headings_for_markdown(markdown)
-    body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings)
+    body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts)
+    chart_css = CHART_FIGURE_CSS if charts and charts.get("images") else ""
     preview_css = """
 html {
   background: #eef2f7;
@@ -831,7 +889,7 @@ hr {{
 .msa h1 {{
   font-size: 16pt;
 }}
-{preview_css}
+{chart_css}{preview_css}
 </style>
 </head>
 <body>
@@ -846,6 +904,7 @@ def _parse_markdown(
     base_dir: Path,
     toc_pages: dict[str, int] | None = None,
     compact_headings: set[str] | None = None,
+    charts: dict | None = None,
 ) -> str:
     lines = markdown.splitlines()
     # Build the printed TOC from the headings this document actually contains, so a
@@ -961,6 +1020,10 @@ def _parse_markdown(
             continue
 
         if line.strip().startswith("<!--"):
+            image = _chart_image(charts, line)
+            if image is not None:
+                flush_all()
+                output.append(_chart_figure_html(image))
             continue
 
         raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())
@@ -1389,7 +1452,7 @@ def _docx_safe_image(path: Path) -> Path | None:
         return None
 
 
-def _add_picture_safely(doc: Document, path: Path, **size: object) -> None:
+def _add_picture_safely(doc: Document, path: Path, **size: object):
     """Embed an image, skipping it if it cannot be embedded.
 
     A logo that python-docx rejects previously raised UnrecognizedImageError and
@@ -1398,11 +1461,12 @@ def _add_picture_safely(doc: Document, path: Path, **size: object) -> None:
     """
     usable = _docx_safe_image(path)
     if usable is None:
-        return
+        return None
     try:
-        _add_centered_paragraph(doc).add_run().add_picture(str(usable), **size)
+        return _add_centered_paragraph(doc).add_run().add_picture(str(usable), **size)
     except Exception as exc:
         LOGGER.warning("skipping unembeddable image %s: %s", usable, exc)
+        return None
 
 
 def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None) -> None:
@@ -1678,7 +1742,19 @@ def _add_answer(doc: Document, records: list[QARecord], key: str) -> None:
         doc.add_paragraph(answer)
 
 
-def _add_multiline_text(doc: Document, text: str) -> None:
+def _add_chart_picture(doc: Document, image) -> None:
+    """A chart as a 6.5 in PNG picture described by its alt text, then a small grey caption (WS4)."""
+    picture = _add_picture_safely(doc, Path(image.png_path), width=Inches(6.5))
+    if picture is None:
+        return
+    picture._inline.docPr.set("descr", image.alt)
+    caption = doc.add_paragraph()
+    run = caption.add_run(image.caption)
+    run.font.size = Pt(9)
+    run.font.color.rgb = RGBColor(107, 114, 128)
+
+
+def _add_multiline_text(doc: Document, text: str, charts: dict | None = None) -> None:
     pending_table: list[list[str]] = []
     in_signature = False
 
@@ -1719,6 +1795,11 @@ def _add_multiline_text(doc: Document, text: str) -> None:
             pending_table.append([cell.strip() for cell in stripped.strip("|").split("|")])
             continue
         flush_table()
+        if CHART_MARKER_RE.match(stripped):
+            image = _chart_image(charts, stripped)
+            if image is not None:
+                _add_chart_picture(doc, image)
+            continue
         bullet = re.match(r"^[-*]\s+(.*)$", stripped)
         numbered = re.match(r"^\d+\.\s+(.*)$", stripped)
         if stripped.startswith("### "):

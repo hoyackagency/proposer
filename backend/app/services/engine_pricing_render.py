@@ -1,5 +1,6 @@
 """Client-facing markdown for an engine offer (WS3c). Pure: OfferView in, markdown out."""
 
+import re
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -89,9 +90,18 @@ def effort_range(view) -> str:
 SCHEDULE_HEADING = "### Schedule and key dates"
 
 
-def standard_pricing(view, scope, terms_text) -> str:
+MARKER_RE = re.compile(r"^<!-- chart:(heatmap|timeline|cone) -->$")
+
+
+def chart_marker(kind: str) -> str:
+    return f"<!-- chart:{kind} -->"
+
+
+def standard_pricing(view, scope, terms_text, charts=()) -> str:
+    def mark(kind):
+        return chart_marker(kind) if kind in charts else ""
     parts = [milestone_table(view, scope), pricing_summary(view, terms_text), payment_schedule(view), alternatives(view),
-             SCHEDULE_HEADING, key_dates(view), effort_range(view)]
+             mark("heatmap"), SCHEDULE_HEADING, key_dates(view), mark("timeline"), effort_range(view), mark("cone")]
     return "\n\n".join(p for p in parts if p)
 
 
@@ -103,9 +113,11 @@ def contract_schedule(view) -> str:
     return key_dates(view)
 
 
-def gov_content(view, terms_text) -> str:
-    parts = [pricing_summary(view, terms_text), payment_schedule(view), SCHEDULE_HEADING, key_dates(view),
-             alternatives(view), effort_range(view)]
+def gov_content(view, terms_text, charts=()) -> str:
+    def mark(kind):
+        return chart_marker(kind) if kind in charts else ""
+    parts = [pricing_summary(view, terms_text), payment_schedule(view), SCHEDULE_HEADING, key_dates(view), mark("timeline"),
+             alternatives(view), mark("heatmap"), effort_range(view), mark("cone")]
     return "\n\n".join(p for p in parts if p)
 
 

@@ -109,3 +109,9 @@ def test_update_proposal_passes_experience_selection() -> None:
     mcp = build_server(fake)
     call(mcp, "update_proposal", {"proposal_id": "p1", "experience": {"pinned": ["sage-expertise"]}})
     assert fake.calls[0][3]["experience"] == {"pinned": ["sage-expertise"]}
+
+
+def test_update_proposal_passes_include_charts() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "update_proposal", {"proposal_id": "p1", "include_charts": False})
+    assert fake.calls[-1][3] == {"include_charts": False}

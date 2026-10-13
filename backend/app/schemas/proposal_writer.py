@@ -192,6 +192,7 @@ class ProposalDraft(BaseModel):
     engine_run_id: SkipJsonSchema[str | None] = None
     # Render-time only (bind_standard); never stored.
     engine_contract: SkipJsonSchema[dict[str, str] | None] = Field(default=None, exclude=True)
+    engine_charts: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
 
     @field_validator("relevant_experience_ids", mode="before")
     @classmethod

@@ -1,0 +1,173 @@
+"""Client-safe chart specs from an engine offer (WS4). Pure: no browser, no database."""
+
+from calendar import monthrange
+from datetime import date, timedelta
+from decimal import Decimal
+
+from app.estimation.engine.uncertainty import multiplier, normal_cdf, sigmas
+from app.estimation.registry import registry
+from app.services.engine_pricing_render import hours as fmt_hours
+from app.services.engine_pricing_render import money, team
+from app.services.engine_runs.calendar import end_date
+
+KINDS = ("heatmap", "timeline", "cone")
+WIDTH = 624
+SOURCE = "Hoyack estimate"
+CONE_PERCENTILES = (10, 20, 30, 50, 70, 80, 90)
+MAX_ROWS = 8
+MAX_MONTHS = 24
+
+
+class ChartOmitted(Exception):
+    """A chart cannot be drawn; .args[0] is the client-safe reason."""
+
+
+def _state(run) -> str:
+    return run.inputs["maturity"]["state"]
+
+
+def _holidays(run) -> frozenset[date]:
+    return frozenset(date.fromisoformat(d) for d in run.inputs.get("capacity", {}).get("holidays", []))
+
+
+def _rate(row: dict, p70: Decimal) -> Decimal:
+    weeks = Decimal(str(row["weeks"]))
+    if weeks <= 0:
+        raise ChartOmitted("a team size has no duration")
+    return p70 / weeks
+
+
+def effort_cdf(hours: Decimal, base: Decimal, state: str, reg) -> Decimal:
+    """P(total effort <= hours) under the engine's split lognormal centred on the P50 base."""
+    if hours <= 0:
+        return Decimal(0)
+    up, down = sigmas(state, reg)
+    x = (hours / base).ln()
+    return normal_cdf(x / (up if x >= 0 else down))
+
+
+def _working_weeks(start: date, until: date, holidays: frozenset[date]) -> Decimal:
+    days, day = 0, start
+    while day <= until:
+        if day.weekday() < 5 and day not in holidays:
+            days += 1
+        day += timedelta(days=1)
+    return Decimal(days) / 5
+
+
+def _month_end(year: int, month: int) -> date:
+    return date(year, month, monthrange(year, month)[1])
+
+
+def _months(start: date, last: date) -> list[date]:
+    ends, y, m = [], start.year, start.month
+    while len(ends) < MAX_MONTHS:
+        ends.append(_month_end(y, m))
+        if ends[-1] >= last:
+            break
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    if len(ends) < MAX_MONTHS:  # one more month past the latest end
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+        ends.append(_month_end(y, m))
+    return ends
+
+
+def cone_spec(view, run) -> dict:
+    reg = registry()
+    base, p70 = Decimal(view.hours["P50"]), Decimal(view.hours["P70"])
+    if base <= 0 or p70 <= 0:
+        raise ChartOmitted("the estimate has no hours")
+    state, start, holidays = _state(run), date.fromisoformat(view.start_date), _holidays(run)
+    rate = _rate(view.row, p70)
+    points = []
+    for p in CONE_PERCENTILES:
+        h = Decimal(view.hours[f"P{p}"]) if p in (50, 70, 80) else (base * multiplier(state, p, reg)).quantize(Decimal("0.1"))
+        points.append({"p": p, "hours": str(h), "date": end_date(start, h / rate, holidays).isoformat(),
+                       "marked": p in (50, 70, 80)})
+    for prev, nxt in zip(points, points[1:]):  # the run's quoted hours anchor 50/70/80; keep the band strictly rising
+        if Decimal(nxt["hours"]) <= Decimal(prev["hours"]):
+            if nxt["marked"]:
+                raise ChartOmitted("the estimate range is not increasing")
+            nxt["hours"] = str(Decimal(prev["hours"]) + Decimal("0.1"))
+            nxt["date"] = end_date(start, Decimal(nxt["hours"]) / rate, holidays).isoformat()
+    p = {pt["p"]: pt for pt in points}
+    return {
+        "kind": "cone", "title": "Estimated effort and finish date",
+        "caption": "The band shows the likely range of total effort; we price at the 70% estimate.",
+        "alt": (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at 50%, {fmt_hours(p[70]['hours'])} hours at 70% (priced), "
+                f"{fmt_hours(p[80]['hours'])} hours at 80%, with finish dates {p[50]['date']}, {p[70]['date']} and {p[80]['date']}."),
+        "source": SOURCE, "width": WIDTH, "height": 300, "priced": 70, "points": points,
+    }
+
+
+def _menu_rows(view, run) -> list[dict]:
+    menu = run.outputs["client"]["menu"]
+    same = [r for r in menu if r.get("priced") and r.get("selectable") and r["pace"] == view.row["pace"]]
+    if not any(r["row_id"] == view.row["row_id"] for r in same):
+        same.append(view.row)
+    same.sort(key=lambda r: (abs(r["resources"] - view.row["resources"]), r["resources"]))
+    return sorted(same[:MAX_ROWS], key=lambda r: r["resources"])
+
+
+def heatmap_spec(view, run) -> dict:
+    reg, state, holidays = registry(), _state(run), _holidays(run)
+    base, p70 = Decimal(view.hours["P50"]), Decimal(view.hours["P70"])
+    if base <= 0:
+        raise ChartOmitted("the estimate has no hours")
+    rows = _menu_rows(view, run)
+    if len(rows) < 2:
+        raise ChartOmitted("only one team size is available")
+    start = date.fromisoformat(view.start_date)
+    last = max(date.fromisoformat(r["end_date"]) for r in rows)
+    ends = _months(start, last)
+    weeks = [_working_weeks(start, e, holidays) for e in ends]
+    out_rows = []
+    for r in rows:
+        rate = _rate(r, p70)
+        cells = [float(min(Decimal(1), max(Decimal(0), effort_cdf(rate * w, base, state, reg)))) for w in weeks]
+        out_rows.append({"label": team(r["resources"], r["pace"]), "price": money(r["fee"]),
+                         "offer": r["row_id"] == view.row["row_id"], "cells": [round(c, 3) for c in cells]})
+    target_index = None
+    if view.target_date:
+        target = date.fromisoformat(view.target_date)
+        target_index = next((i for i, e in enumerate(ends) if e >= target and target >= start), None)
+    offer = next(r for r in out_rows if r["offer"])
+    offer_end = date.fromisoformat(view.row["end_date"])
+    end_index = next((i for i, e in enumerate(ends) if e >= offer_end), len(ends) - 1)
+    by_target = f" and {round(offer['cells'][target_index] * 100)}% by the target date" if target_index is not None else ""
+    alt = (f"Our offer ({offer['label']}, {offer['price']}) has a {round(offer['cells'][end_index] * 100)}% chance of finishing by "
+           f"{ends[end_index]:%B %Y}{by_target}.")
+    return {
+        "kind": "heatmap", "title": "Chance of finishing by each month, by team size",
+        "caption": "Each cell is the estimated chance of finishing by the end of that month. The outlined row is our offer.",
+        "alt": alt,
+        "source": SOURCE, "width": WIDTH, "height": 90 + 34 * len(out_rows),
+        "months": [{"label": f"{e:%b %Y}", "end": e.isoformat()} for e in ends],
+        "rows": out_rows, "target_index": target_index,
+    }
+
+
+def timeline_spec(view) -> dict:
+    if not view.milestones or not view.milestone_dates:
+        raise ChartOmitted("the offer has no milestones")
+    dates = {d["id"]: d["end_date"] for d in view.milestone_dates}
+    if any(m["id"] not in dates for m in view.milestones):
+        raise ChartOmitted("the offer has no milestone dates")
+    bars, begin = [], view.start_date
+    for m in view.milestones:
+        title = (m["titles"][0] if m["titles"] else "")[:40]
+        bars.append({"id": m["id"], "label": f"{m['id']} {title}".strip(), "begin": begin, "end": dates[m["id"]]})
+        begin = dates[m["id"]]
+    target = view.target_date
+    if target:
+        t = date.fromisoformat(target)
+        if not (date.fromisoformat(view.start_date) <= t <= date.fromisoformat(view.row["end_date"]) + timedelta(days=180)):
+            target = None
+    return {
+        "kind": "timeline", "title": "Milestones and estimated completion",
+        "caption": "Each bar runs from the end of the previous milestone to that milestone's estimated completion.",
+        "alt": f"Start {view.start_date}; " + "; ".join(f"{b['id']} ends {b['end']}" for b in bars)
+               + f"; final completion {view.row['end_date']}.",
+        "source": SOURCE, "width": WIDTH, "height": 70 + 30 * len(bars),
+        "start": view.start_date, "bars": bars, "final": view.row["end_date"], "target": target,
+    }

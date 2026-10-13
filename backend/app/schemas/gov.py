@@ -2,6 +2,7 @@
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 class StrictModel(BaseModel):
@@ -126,6 +127,7 @@ class GovProposalDraft(GovNarrative):
     template_version: Literal[1] = 1
     bid_context: BidContext = Field(default_factory=BidContext)
     pricing_snapshot: dict = Field(default_factory=dict)
+    engine_charts: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
     pricing_source: str = ""
     commercial_variant: str
     engagement_kind: str

@@ -79,8 +79,16 @@ def markdown(draft, proposal, client):
     return _safe("\n\n".join(lines) + "\n", proposal, client)
 
 
-def _body_html(text):
-    """Small safe renderer for generated paragraphs, lists, headings and tables."""
+def _charts(draft):
+    """The rendered charts a bound draft carries (WS4), or None."""
+    return getattr(draft, "engine_charts", None)
+
+
+def _body_html(text, charts=None):
+    """Small safe renderer for generated paragraphs, lists, headings and tables. A chart marker line becomes an inline
+    SVG figure when the draft carries that chart, and nothing otherwise."""
+    from app.services.document_service import CHART_MARKER_RE, _chart_figure_html, _chart_image
+
     result, table = [], []
 
     def flush():
@@ -102,6 +110,11 @@ def _body_html(text):
             table.append([c.strip() for c in line.strip("|").split("|")])
         else:
             flush()
+            if CHART_MARKER_RE.match(line):
+                image = _chart_image(charts, line)
+                if image is not None:
+                    result.append(_chart_figure_html(image))
+                continue
             if line:
                 tag = "h3" if line.startswith("#") else "p"
                 result.append(f"<{tag}>" + html.escape(line.lstrip("# ")) + f"</{tag}>")
@@ -113,7 +126,10 @@ def preview(draft, proposal, client, pages=None):
     cover = [_safe(v, proposal, client) for v in _cover(draft)]
     parts = [(k, t, _safe(b, proposal, client)) for k, t, b in _export_parts(draft)]
     toc = "".join(f'<li><a href="#{k}">{html.escape(t)}</a><span>{(pages or {}).get(k, "")}</span></li>' for k, t, _ in parts)
-    sections = "".join(f'<section><h2 id="{k}">{html.escape(t)}</h2>{_body_html(b)}</section>' for k, t, b in parts)
+    charts = _charts(draft)
+    sections = "".join(f'<section><h2 id="{k}">{html.escape(t)}</h2>{_body_html(b, charts)}</section>' for k, t, b in parts)
+    from app.services.document_service import CHART_FIGURE_CSS
+    chart_css = CHART_FIGURE_CSS if charts and charts.get("images") else ""
     identity = html.escape(re.sub(r"[^\w .-]", "", cover[0])[:75])
     stamp = "DRAFT · " if _incomplete(draft) else ""
     return f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{html.escape(cover[0])}</title>
@@ -126,7 +142,7 @@ th,td {{ border:1px solid #aab2bc; padding:5pt; vertical-align:top; overflow-wra
 thead {{ display:table-header-group; }} tr {{ break-inside:avoid; }} .cover,.toc {{ break-after:page; }}
 .cover {{ padding-top:1in; }} .toc li {{ margin:8pt 0; }} .toc span {{ float:right; }} a {{ color:inherit; text-decoration:none; }}
 @media screen {{ body {{ padding:36px; }} .cover,.toc {{ margin-bottom:40px; }} }}
-</style></head><body><div class="cover"><h1>{html.escape(cover[0])}</h1>{''.join('<p>' + html.escape(v) + '</p>' for v in cover[1:])}</div>
+{chart_css}</style></head><body><div class="cover"><h1>{html.escape(cover[0])}</h1>{''.join('<p>' + html.escape(v) + '</p>' for v in cover[1:])}</div>
 <nav class="toc"><h2>Table of Contents</h2><ul>{toc}</ul></nav>{sections}</body></html>'''
 
 
@@ -160,7 +176,7 @@ def _docx(draft, proposal, client, path):
         start.set(qn("w:id"), str(i)); start.set(qn("w:name"), "gov_" + key)
         end = OxmlElement("w:bookmarkEnd"); end.set(qn("w:id"), str(i))
         heading._p.insert(0, start); heading._p.append(end)
-        _add_multiline_text(doc, _safe(body, proposal, client))
+        _add_multiline_text(doc, _safe(body, proposal, client), charts=_charts(draft))
     for table in doc.tables:
         flag = OxmlElement("w:tblHeader")
         table.rows[0]._tr.get_or_add_trPr().append(flag)
@@ -195,7 +211,8 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
     filename = f"{_slug(draft.cover['title'])}-gov-{uuid4().hex[:12]}.{format}"
     path = directory / filename
     if format == "md":
-        path.write_text(markdown(draft, proposal, client), encoding="utf-8")
+        from app.services.document_service import _chart_markdown_links
+        path.write_text(_chart_markdown_links(markdown(draft, proposal, client), _charts(draft), directory), encoding="utf-8")
     elif format == "docx":
         _docx(draft, proposal, client, path)
     elif format == "pdf":
@@ -236,4 +253,5 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
     engine_fee = float(draft.pricing_snapshot["engine_fee"]) if draft.pricing_snapshot.get("engine_fee") else None
     return finish(session, proposal_id=proposal.id, fmt=format, path=path, filename=filename, version=draft.cover["version"],
                   text=text, facts=gov_facts(proposal, client, format, pricing_total=engine_fee, engine_stale=engine_stale,
-                                    payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft)), force=force, persist=persist, cleanup=cleanup)
+                                    payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                                    chart_omissions=(_charts(draft) or {}).get("omitted", [])), force=force, persist=persist, cleanup=cleanup)

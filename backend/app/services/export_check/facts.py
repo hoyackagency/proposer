@@ -41,7 +41,7 @@ def _msa_missing(proposal, client, draft) -> list[str]:
 
 
 def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile, engine_stale: str | None = None,
-                   engine_run_changed: bool = False) -> ExportFacts:
+                   engine_run_changed: bool = False, chart_omissions=()) -> ExportFacts:
     return ExportFacts(
         format=fmt,
         upwork_safe=bool(proposal.upwork_safe),
@@ -51,11 +51,12 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         client_address=client.address if client else None,
         engine_stale=engine_stale,
         engine_run_changed=engine_run_changed,
+        chart_omissions=list(chart_omissions),
     )
 
 
 def gov_facts(proposal, client, fmt: str, pricing_total: float | None = None, engine_stale: str | None = None,
-              payment_terms: PaymentTerms | None = None, engine_run_changed: bool = False) -> ExportFacts:
+              payment_terms: PaymentTerms | None = None, engine_run_changed: bool = False, chart_omissions=()) -> ExportFacts:
     return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True, pricing_total=pricing_total,
                        payment_terms=payment_terms, advance_wording_wide=payment_terms is not None, client_address=client.address if client else None,
-                       engine_stale=engine_stale, engine_run_changed=engine_run_changed)
+                       engine_stale=engine_stale, engine_run_changed=engine_run_changed, chart_omissions=list(chart_omissions))

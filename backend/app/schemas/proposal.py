@@ -30,6 +30,7 @@ class ProposalCreate(BaseModel):
     pricing_method: str = "auto"
     billing_rate_override: float | None = None
     upwork_safe: bool = False
+    include_charts: bool = True
     hide_scope_limitations: bool = False
     support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
 
@@ -49,6 +50,7 @@ class ProposalUpdate(BaseModel):
     pricing_method: str | None = None
     billing_rate_override: float | None = None
     upwork_safe: bool | None = None
+    include_charts: bool | None = None
     hide_scope_limitations: bool | None = None
     msa_fields: dict[str, Any] | None = None
     support_annual_percent: float | None = Field(default=None, ge=0, le=100)
@@ -100,6 +102,7 @@ class ProposalRead(BaseModel):
     pricing_method: str
     billing_rate_override: float | None
     upwork_safe: bool
+    include_charts: bool = True
     hide_scope_limitations: bool
     msa_fields: dict[str, Any] = Field(default_factory=dict)
     support_annual_percent: float | None = None

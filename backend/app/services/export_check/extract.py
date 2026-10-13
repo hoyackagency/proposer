@@ -9,6 +9,10 @@ from app.services.export_check.model import ExportText, Section
 
 MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 DOCX_HEADING_RE = re.compile(r"^Heading (\d)$")
+# Chart markup (WS4) is figure furniture, not authored prose: its labels (prices, dates, percentages) must not reach the checks.
+CHART_MARKER_LINE_RE = re.compile(r"^\s*<!--\s*chart:[a-z]+\s*-->\s*$")
+CHART_IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\(charts/[^)]*\)\s*$")
+CHART_FIGURE_LINE_RE = re.compile(r"^\s*\*Figure:.*\*\s*$")  # the markdown export's text stand-in for a chart
 
 
 def _clean_heading(value: str) -> str:
@@ -51,6 +55,8 @@ class _Builder:
 def from_markdown(markdown: str) -> ExportText:
     builder = _Builder()
     for line in markdown.splitlines():
+        if CHART_MARKER_LINE_RE.match(line) or CHART_IMAGE_LINE_RE.match(line) or CHART_FIGURE_LINE_RE.match(line):
+            continue
         match = MD_HEADING_RE.match(line)
         if match:
             builder.heading_line(len(match.group(1)), match.group(2))
@@ -94,11 +100,19 @@ class _HtmlText(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.builder = _Builder()
         self.hidden = 0
+        self.figures: list[bool] = []  # one flag per open <figure>: True for a chart figure
         self.heading_level: int | None = None
         self.buffer: list[str] = []
 
     def handle_starttag(self, tag, attrs):
-        if tag in self.HIDDEN:
+        if tag == "figure":
+            is_chart = "chart" in (dict(attrs).get("class") or "").split()
+            self.figures.append(is_chart)
+            if is_chart:
+                self.hidden += 1
+        elif tag == "svg":
+            self.hidden += 1
+        elif tag in self.HIDDEN:
             self.hidden += 1
         elif re.fullmatch(r"h[1-6]", tag):
             self._line()
@@ -110,7 +124,12 @@ class _HtmlText(HTMLParser):
             self._line()
 
     def handle_endtag(self, tag):
-        if tag in self.HIDDEN:
+        if tag == "figure":
+            if self.figures and self.figures.pop():
+                self.hidden = max(0, self.hidden - 1)
+        elif tag == "svg":
+            self.hidden = max(0, self.hidden - 1)
+        elif tag in self.HIDDEN:
             self.hidden = max(0, self.hidden - 1)
         elif self.heading_level and tag == f"h{self.heading_level}":
             heading = "".join(self.buffer).strip()
