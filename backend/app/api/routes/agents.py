@@ -100,6 +100,7 @@ def write_proposal_from_input(
         target_budget=payload.target_budget,
         adversarial_constraints=payload.adversarial_constraints,
         allow_research_plan=payload.allow_research_plan,
+        include_exhibits=payload.include_exhibits,
         force_llm=payload.force_llm,
         llm_provider=payload.llm_provider,
         llm_model=payload.llm_model,

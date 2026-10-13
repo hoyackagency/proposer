@@ -3,7 +3,7 @@
 
 import re
 
-from app.schemas.proposal_writer import Exhibit, PricingCostModel
+from app.schemas.proposal_writer import Exhibit, PricingCostModel, ProposalDraft
 
 MAX_EXHIBITS = 8
 MAX_WRITER_EXHIBITS = 6
@@ -59,3 +59,42 @@ def build_task_breakdown_exhibit(cost_model: PricingCostModel | None) -> Exhibit
     if not rows:
         return None
     return Exhibit(title=TASK_BREAKDOWN_TITLE, columns=["Milestone", "Task", "Hours", "Notes"], rows=rows, source="computed")
+
+
+
+def apply_exhibits(draft: ProposalDraft, include: bool) -> ProposalDraft:
+    """Final exhibits for a fresh writer draft: none when the flag is off; otherwise the computed
+    task breakdown first, then valid writer tables (source forced to writer, capped). Every
+    dropped table is noted in adversarial_estimate_notes."""
+    if not include:
+        return draft.model_copy(update={"exhibits": []})
+    notes = list(draft.adversarial_estimate_notes)
+    kept: list[Exhibit] = []
+    candidates = []
+    computed = build_task_breakdown_exhibit(draft.pricing_model)
+    if computed:
+        candidates.append(computed)
+    for index, item in enumerate(draft.exhibits):
+        writer_table = item.model_copy(update={"source": "writer"})
+        if index >= MAX_WRITER_EXHIBITS:
+            notes.append(f'Exhibit "{writer_table.title}" was dropped: more than {MAX_WRITER_EXHIBITS} writer exhibits.')
+            continue
+        candidates.append(writer_table)
+    for candidate in candidates:
+        problems = validate_exhibit(candidate)
+        if problems:
+            notes.append(f'Exhibit "{candidate.title}" was dropped: {"; ".join(problems)}.')
+        elif len(kept) < MAX_EXHIBITS:
+            kept.append(candidate)
+    return draft.model_copy(update={"exhibits": kept, "adversarial_estimate_notes": notes})
+
+
+def refresh_computed_exhibit(draft: ProposalDraft) -> ProposalDraft:
+    """Rebuild the computed task breakdown from the draft's current pricing model (after a pricing
+    regeneration). Writer tables are kept in place; drafts without a computed exhibit are unchanged."""
+    if not any(item.source == "computed" for item in draft.exhibits):
+        return draft
+    writer_tables = [item for item in draft.exhibits if item.source != "computed"]
+    rebuilt = build_task_breakdown_exhibit(draft.pricing_model)
+    kept = [rebuilt] if rebuilt and not validate_exhibit(rebuilt) else []
+    return draft.model_copy(update={"exhibits": kept + writer_tables})

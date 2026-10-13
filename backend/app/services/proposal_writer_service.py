@@ -28,6 +28,7 @@ from app.schemas.proposal_writer import (
 )
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
+from app.services import exhibits as exhibits_service
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -53,6 +54,19 @@ PRICING_PAYMENT_TERMS = (
     "After kickoff, Hoyack will invoice monthly based on time accrued."
 )
 DEFAULT_BILLING_RATE = 125
+
+EXHIBITS_WRITER_RULE = (
+    "Also include the key exhibits: an array (at most 6) of supporting tables for the Exhibits section, each an object with "
+    "title, intro, columns (2-8 short labels) and rows (arrays of plain-text cells, one per column). Add a table only for tabular "
+    "facts stated in the input or adversarial constraints, such as scope by workflow, schedule, capacity options or the P50-P80 range. "
+    "Copy those facts exactly; never invent or derive numbers. Never put dollar amounts or any currency in an exhibit; money belongs in "
+    "the Pricing section only. Do not use the characters |, < or > in exhibits. Do not add a milestone task table; Hoyack adds that one. "
+    "Use an empty array when the input has no such facts. "
+)
+
+
+def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
+    return EXHIBITS_WRITER_RULE if request is not None and request.include_exhibits else ""
 DEFAULT_WEEKLY_HOURS = 15
 THUNDERSTAFF_VARIANT_KEY = "thunderstaff_subscription"
 
@@ -274,6 +288,7 @@ def run_proposal_writer(
             client,
             request,
         )
+        draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         _log_generation_event(
             "proposal_writer.draft_finalized",
             run=run,
@@ -308,6 +323,7 @@ def run_proposal_writer(
             raise
         stage_started = time.perf_counter()
         draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request)
+        draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         _log_generation_event(
             "proposal_writer.fallback_completed",
             run=run,
@@ -770,7 +786,7 @@ def _regenerate_pricing_section(
     if normalized:
         data["pricing_model"] = normalized.model_dump()
         data["pricing"] = _render_pricing_model_markdown(normalized, _payment_terms_for_request(writer_request))
-    merged = ProposalDraft.model_validate(data)
+    merged = exhibits_service.refresh_computed_exhibit(ProposalDraft.model_validate(data))
     cost_model_record = _save_ai_cost_model(session, proposal_id, normalized)
     return _save_draft_run(
         session,
@@ -1197,9 +1213,12 @@ def _run_crewai_writer(
             "Using the adversarial memo and proposal context, write the proposal as JSON only. "
             "No markdown fences. The JSON must have exactly these keys: "
             "overview_objectives, issues_you_face, solutions_that_define_success, scope_limitations, pricing, "
-            "executive_summary, adversarial_estimate_notes, research_plan, pricing_model. "
+            "executive_summary, adversarial_estimate_notes, research_plan, pricing_model"
+            + (", exhibits" if request.include_exhibits else "")
+            + ". "
             "scope_limitations, adversarial_estimate_notes, and research_plan must be arrays of strings. "
-            "overview_objectives, issues_you_face, solutions_that_define_success, pricing, and executive_summary must be polished client-facing prose strings. "
+            + _writer_exhibits_instruction(request)
+            + "overview_objectives, issues_you_face, solutions_that_define_success, pricing, and executive_summary must be polished client-facing prose strings. "
             "pricing_model must be the exact structured JSON object produced by the Pricing Model Expert. "
             "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
             "If target_budget is present, pricing_model must use that budget and scope must fit it. "
