@@ -32,7 +32,8 @@ def test_cone_matches_the_run_and_rises() -> None:
     assert hours == sorted(hours) and len(set(hours)) == 7
     by_p = {p["p"]: Decimal(p["hours"]) for p in spec["points"]}
     for p in (50, 70, 80):
-        assert abs(by_p[p] - Decimal(view.hours[f"P{p}"])) <= Decimal("0.1")
+        assert by_p[p] == Decimal(view.hours[f"P{p}"])
+    assert next(p for p in spec["points"] if p["p"] == 70)["date"] == view.row["end_date"]
     dates = [p["date"] for p in spec["points"]]
     assert dates == sorted(dates)
     assert {p["p"] for p in spec["points"] if p["marked"]} == {50, 70, 80}
@@ -96,3 +97,39 @@ def test_no_milestones_or_hours_omit() -> None:
         data.timeline_spec(view.model_copy(update={"milestones": [], "milestone_dates": []}))
     with pytest.raises(data.ChartOmitted):
         data.cone_spec(view.model_copy(update={"hours": {"P50": "0", "P70": "0", "P80": "0"}}), run)
+
+
+def test_heatmap_runs_one_month_past_the_latest_end() -> None:
+    view, run = build()
+    spec = data.heatmap_spec(view, run)
+    latest = max(date.fromisoformat(r["end_date"]) for r in run.outputs["client"]["menu"]
+                 if r.get("priced") and r.get("selectable") and r["pace"] == view.row["pace"])
+    ends = [date.fromisoformat(m["end"]) for m in spec["months"]]
+    assert ends[-1] > latest and (len(ends) < 2 or ends[-2] >= latest or len(ends) == 24)
+
+
+@pytest.mark.parametrize("start", [date(2026, 11, 17), date(2026, 11, 14)])
+def test_offer_hits_seventy_percent_at_its_end_month_for_odd_starts(start) -> None:
+    holidays = [date(2026, 11, 26), date(2026, 12, 25), date(2027, 1, 1)]
+    view, run = build(start_date=start, holidays=holidays)
+    spec = data.heatmap_spec(view, run)
+    offer = next(r for r in spec["rows"] if r["offer"])
+    end = date.fromisoformat(view.row["end_date"])
+    index = next(i for i, m in enumerate(spec["months"]) if date.fromisoformat(m["end"]) >= end)
+    assert offer["cells"][index] >= 0.70
+    assert f"{round(offer['cells'][index] * 100)}%" in spec["alt"]
+
+
+def test_repeated_milestone_dates_chain_zero_length_bars() -> None:
+    view, run = build()
+    first = view.milestone_dates[0]["end_date"]
+    dates = [{**d, "end_date": first} for d in view.milestone_dates]
+    spec = data.timeline_spec(view.model_copy(update={"milestone_dates": dates}))
+    for prev, nxt in zip(spec["bars"], spec["bars"][1:]):
+        assert nxt["begin"] == prev["end"]
+
+
+def test_missing_milestone_date_omits() -> None:
+    view, run = build()
+    with pytest.raises(data.ChartOmitted):
+        data.timeline_spec(view.model_copy(update={"milestone_dates": view.milestone_dates[:-1]}))

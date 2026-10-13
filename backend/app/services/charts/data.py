@@ -66,6 +66,8 @@ def _months(start: date, last: date) -> list[date]:
         if ends[-1] > last:
             break
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    if len(ends) < MAX_MONTHS:
+        ends.append(_month_end(y, m))
     return ends
 
 
@@ -78,9 +80,15 @@ def cone_spec(view, run) -> dict:
     rate = _rate(view.row, p70)
     points = []
     for p in CONE_PERCENTILES:
-        h = (base * multiplier(state, p, reg)).quantize(Decimal("0.1"))
+        h = Decimal(view.hours[f"P{p}"]) if p in (50, 70, 80) else (base * multiplier(state, p, reg)).quantize(Decimal("0.1"))
         points.append({"p": p, "hours": str(h), "date": end_date(start, h / rate, holidays).isoformat(),
                        "marked": p in (50, 70, 80)})
+    for prev, nxt in zip(points, points[1:]):  # the run's quoted hours anchor 50/70/80; keep the band strictly rising
+        if Decimal(nxt["hours"]) <= Decimal(prev["hours"]):
+            if nxt["marked"]:
+                raise ChartOmitted("the estimate range is not increasing")
+            nxt["hours"] = str(Decimal(prev["hours"]) + Decimal("0.1"))
+            nxt["date"] = end_date(start, Decimal(nxt["hours"]) / rate, holidays).isoformat()
     p = {pt["p"]: pt for pt in points}
     return {
         "kind": "cone", "title": "Estimated effort and finish date",
@@ -123,12 +131,15 @@ def heatmap_spec(view, run) -> dict:
         target = date.fromisoformat(view.target_date)
         target_index = next((i for i, e in enumerate(ends) if e >= target and target >= start), None)
     offer = next(r for r in out_rows if r["offer"])
+    offer_end = date.fromisoformat(view.row["end_date"])
+    end_index = next((i for i, e in enumerate(ends) if e >= offer_end), len(ends) - 1)
     by_target = f" and {round(offer['cells'][target_index] * 100)}% by the target date" if target_index is not None else ""
+    alt = (f"Our offer ({offer['label']}, {offer['price']}) has a {round(offer['cells'][end_index] * 100)}% chance of finishing by "
+           f"{ends[end_index]:%B %Y}{by_target}.")
     return {
         "kind": "heatmap", "title": "Chance of finishing by each month, by team size",
         "caption": "Each cell is the estimated chance of finishing by the end of that month. The outlined row is our offer.",
-        "alt": f"Our offer ({offer['label']}, {offer['price']}) has a {round(max(offer['cells']) * 100)}% chance of finishing by "
-               f"{ends[-1]:%B %Y}{by_target}.",
+        "alt": alt,
         "source": SOURCE, "width": WIDTH, "height": 90 + 34 * len(out_rows),
         "months": [{"label": f"{e:%b %Y}", "end": e.isoformat()} for e in ends],
         "rows": out_rows, "target_index": target_index,
@@ -139,6 +150,8 @@ def timeline_spec(view) -> dict:
     if not view.milestones or not view.milestone_dates:
         raise ChartOmitted("the offer has no milestones")
     dates = {d["id"]: d["end_date"] for d in view.milestone_dates}
+    if any(m["id"] not in dates for m in view.milestones):
+        raise ChartOmitted("the offer has no milestone dates")
     bars, begin = [], view.start_date
     for m in view.milestones:
         title = (m["titles"][0] if m["titles"] else "")[:40]
