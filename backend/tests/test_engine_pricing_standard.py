@@ -60,7 +60,7 @@ def test_new_adoption_without_offer_falls_back_and_blocks(offered) -> None:
     assert "| M1 | 10 | $1,600 |" in markdown(s, proposal, tmp_path) and fee(run) not in markdown(s, proposal, tmp_path)
 
 
-def test_upwork_safe_offer_keeps_clause_and_scrubs(offered) -> None:
+def test_upwork_safe_offer_keeps_clause_and_scrubs(offered, monkeypatch) -> None:
     s, proposal, run, tmp_path = offered
     proposal.upwork_safe = True
     s.add(proposal); s.commit()
@@ -68,8 +68,11 @@ def test_upwork_safe_offer_keeps_clause_and_scrubs(offered) -> None:
     service.adopt(s, proposal.id, rerun.id)
     service.set_offer(s, proposal.id, rerun.id, "R2@30")
     s.refresh(proposal)
+    real = docs.latest_proposal_draft
+    monkeypatch.setattr(docs, "latest_proposal_draft", lambda *a: real(*a).model_copy(update={"milestone_scope": {"M1": "Contact scrub.me@example.com"}}))
     text = markdown(s, proposal, tmp_path)
     assert fee(rerun) in text and "Upwork" in text.split("## **Fees and Payment**")[1]
+    assert "Contact " in text and "scrub.me@example.com" not in text
 
 
 def test_docx_carries_the_engine_pricing(offered) -> None:
@@ -78,3 +81,20 @@ def test_docx_carries_the_engine_pricing(offered) -> None:
     s, proposal, run, tmp_path = offered
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
     assert any(fee(run) in section.text for section in from_docx(record.storage_key).sections)
+
+
+def test_msa_fields_endpoint_uses_the_engine_fee(offered, bound) -> None:
+    s, proposal, run, tmp_path = offered
+    http = bound[0]
+    body = http.get(f"/api/v1/proposals/{proposal.id}/msa-fields").json()
+    assert fee(run) in str(body["values"])
+
+
+def test_thunderstaff_ignores_the_offer(offered, monkeypatch) -> None:
+    import app.services.proposal_writer_service as writer
+    from app.models import Campaign
+
+    s, proposal, run, tmp_path = offered
+    monkeypatch.setattr(writer, "_proposal_campaigns", lambda p: [Campaign(name="T", variant="thunderstaff_subscription")])
+    text = markdown(s, proposal, tmp_path)
+    assert "| M1 | 10 | $1,600 |" in text and fee(run) not in text

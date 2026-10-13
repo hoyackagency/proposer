@@ -106,6 +106,11 @@ def bind_standard(session, proposal, draft):
 
     if not isinstance(draft, ProposalDraft) or isinstance(draft, PlanningDraft):
         return draft
+    from app.services import proposal_writer_service as writer
+    from app.services.variants import registry
+
+    if registry.variant_for_campaigns(writer._proposal_campaigns(proposal)).key == writer.THUNDERSTAFF_VARIANT_KEY:
+        return draft  # Thunderstaff ignores offers
     view = engine_offer_view(session, proposal)
     if view is None:
         return draft
