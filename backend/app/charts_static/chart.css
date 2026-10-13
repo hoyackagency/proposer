@@ -1,0 +1,8 @@
+html, body { margin: 0; padding: 0; background: #ffffff; overflow: hidden; }
+body { font-family: Arial, "Liberation Sans", Helvetica, sans-serif; color: #111827; }
+#chart svg { display: block; }
+.title { font-size: 13px; font-weight: 700; fill: #111827; }
+.axis text, .label { font-size: 10px; fill: #374151; }
+.axis path, .axis line, .grid line { stroke: #D1D5DB; }
+.source { font-size: 9px; fill: #6B7280; }
+.pct { font-size: 9px; }
