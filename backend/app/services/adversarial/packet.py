@@ -40,8 +40,9 @@ def document(document_id, kind, text, version="1"):
 
 
 def proposal_binding(proposal: Proposal) -> dict:
-    """Proposal settings that bind a review. The engine offer is not a writer input yet (WS3a), so choosing
-    or clearing it during a review must not abort the master revision."""
+    """Proposal settings that bind a review. The engine offer itself is left out; its effect on the review is
+    through the rendered proposal, which carries the bound engine pricing (WS3c), so an offer change that
+    changes the client's figures changes the packet hash."""
     return proposal.model_dump(mode="json", exclude={"updated_at", "status", "created_at", "engine_offer_json"})
 
 
@@ -83,7 +84,15 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
             .order_by(PricingModel.created_at)
         ).all()
     )
+    from app.services.engine_pricing import bind_gov, bind_standard
+
+    # Reviewers read what ships: the engine offer's pricing is bound at render time (WS3c). The packet's
+    # proposal version stays the digest of the stored raw draft.
     draft = parse_draft(raw)
+    if raw.get("template_key") == "gov":
+        draft = bind_gov(session, proposal, draft)
+    else:
+        draft = bind_standard(session, proposal, draft)
     if raw.get("template_key") == "gov":
         rendered = gov_markdown(draft, proposal, client)
     else:

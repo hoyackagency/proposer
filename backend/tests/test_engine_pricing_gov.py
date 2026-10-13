@@ -108,3 +108,14 @@ def test_gov_rows_tie_quantity_times_unit_price_to_the_amount() -> None:
         assert row["Assumptions"] == f"{render.hours(m['hours'])} estimated hours"
     assert sum(number(r["Amount"]) for r in rows) == Decimal(view.row["fee"])
 
+
+def test_gov_review_packet_carries_the_engine_fee(session) -> None:
+    from app.services.adversarial.packet import build_packet, digest
+    from app.services.proposal_writer_service import _latest_writer_run
+
+    proposal = seed(session, context=False)
+    generate(session, proposal)  # written without an offer: the stored price section is not the engine's
+    raw = json.loads(_latest_writer_run(session, proposal.id).output_json)
+    run, total = offer(session, proposal)
+    packet = build_packet(session, proposal, raw, "rev")
+    assert total in packet["documents"][0]["text"] and packet["documents"][0]["version"] == digest(raw)

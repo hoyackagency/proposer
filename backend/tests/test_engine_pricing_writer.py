@@ -228,3 +228,14 @@ def test_facts_crew_skips_the_pricing_sizing_task(fake_crew) -> None:
     assert "produced by the Pricing Model Expert" not in writer and "scope must fit it" not in writer
     assert "pricing_model must be null" in writer and not crew.tasks[-1].context[1:]
 
+
+def test_review_packet_renders_the_engine_pricing(offered) -> None:
+    from app.services.adversarial.packet import build_packet, digest
+
+    s, proposal, run, _ = offered
+    raw = _raw(s, proposal)
+    packet = build_packet(s, proposal, raw, "rev")
+    assert fee(run) in packet["documents"][0]["text"] and packet["documents"][0]["version"] == digest(raw)
+    proposal.engine_offer_json = None
+    s.add(proposal); s.commit(); s.refresh(proposal)
+    assert fee(run) not in build_packet(s, proposal, raw, "rev")["documents"][0]["text"]
