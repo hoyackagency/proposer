@@ -123,7 +123,9 @@ def _sentence(text: str, start: int, end: int) -> str:
     return text[left:min(stops) if stops else len(text)]
 
 
-ADVANCE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:(?:as|is|paid|due)\s+)*(?:an?\s+)?(?:up\s*front|upfront|deposit|advance|at\s+(?:the\s+)?(?:start|signing|kickoff))\b")
+ADVANCE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:up\s*front|upfront|deposit|advance)\b")
+# Gov engine-path prose states the advance as "N% of the fixed price as an advance"; only used when facts.advance_wording_wide.
+ADVANCE_WIDE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s*(?:(?:as|is|paid|due)\s+)+(?:an?\s+)?(?:up\s*front|upfront|deposit|advance)\b")
 
 
 def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
@@ -159,7 +161,8 @@ def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
             match = ESCROW_RE.search(section.text)
             add(section, match, "Escrow language contradicts the structured payment terms")
         if terms is not None:
-            for match in ADVANCE_RE.finditer(section.text):
+            patterns = (ADVANCE_RE, ADVANCE_WIDE_RE) if facts.advance_wording_wide else (ADVANCE_RE,)
+            for match in (m for pattern in patterns for m in pattern.finditer(section.text)):
                 if about_payment(match) and float(match.group(1)) != float(terms.advance_percent):
                     add(section, match, f"{match.group(1)}% advance contradicts the structured {terms.advance_percent:g}%")
     return hits

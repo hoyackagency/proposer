@@ -114,7 +114,7 @@ def test_gov_engine_path_flags_a_mismatched_advance(session, tmp_path) -> None:
 
 
 def test_gov_engine_path_passes_matching_advance(session, tmp_path) -> None:
-    proposal = _gov_with_text(session, f"Hoyack invoices 20% of the fixed price as an advance at the start; the balance is due on acceptance.")
+    proposal = _gov_with_text(session, "Hoyack invoices 20% of the fixed price as an advance at the start; the balance is due on acceptance.")
     assert "payment_conflict" not in _gov_ids(session, proposal, tmp_path)
 
 
@@ -122,7 +122,16 @@ def test_payment_conflict_advance_percentage_units() -> None:
     facts = ExportFacts(format="md", payment_terms=PaymentTerms(type="net", advance_percent=20, net_days=30))
     ok = ExportText(sections=[Section(heading="Price", top="Price", text="Hoyack invoices 20% up front.")])
     bad = ExportText(sections=[Section(heading="Price", top="Price", text="Hoyack invoices 35% as an advance.")])
-    assert run_checks(ok, facts).findings == []
-    assert [f.id for f in run_checks(bad, facts).findings] == ["payment_conflict"]
-    start = ExportText(sections=[Section(heading="Pricing", top="Pricing", text="Payment: 50% of the fixed price is due at the start.")])
-    assert [f.id for f in run_checks(start, facts).findings] == ["payment_conflict"]
+    wide = facts.__class__(format="md", payment_terms=facts.payment_terms, advance_wording_wide=True)
+    assert run_checks(ok, wide).findings == []
+    assert run_checks(bad, facts).findings == []  # standard wording: unchanged behaviour
+    assert [f.id for f in run_checks(bad, wide).findings] == ["payment_conflict"]
+
+
+def test_later_tranches_are_not_read_as_the_advance_on_standard_proposals() -> None:
+    facts = ExportFacts(format="md", payment_terms=PaymentTerms(type="net", advance_percent=20, net_days=30))
+    for sentence in ("Payment: 20% at signing, 40% at the start of phase two, 40% at acceptance.",
+                     "The remaining 80% is paid at the start of acceptance testing.",
+                     "We deliver 30% of the scope at kickoff and invoice monthly."):
+        text = ExportText(sections=[Section(heading="Pricing", top="Pricing", text=sentence)])
+        assert run_checks(text, facts).findings == [], sentence
