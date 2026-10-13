@@ -105,7 +105,17 @@ def test_heatmap_runs_one_month_past_the_latest_end() -> None:
     latest = max(date.fromisoformat(r["end_date"]) for r in run.outputs["client"]["menu"]
                  if r.get("priced") and r.get("selectable") and r["pace"] == view.row["pace"])
     ends = [date.fromisoformat(m["end"]) for m in spec["months"]]
-    assert ends[-1] > latest and (len(ends) < 2 or ends[-2] >= latest or len(ends) == 24)
+    assert ends == sorted(set(ends))
+    following = (latest.year + (latest.month == 12), latest.month % 12 + 1)
+    assert len(ends) == 24 or (ends[-1].year, ends[-1].month) == following
+
+
+def test_months_helper_mid_month_and_month_end() -> None:
+    assert data._months(date(2026, 11, 17), date(2027, 2, 10)) == [
+        date(2026, 11, 30), date(2026, 12, 31), date(2027, 1, 31), date(2027, 2, 28), date(2027, 3, 31)]
+    assert data._months(date(2026, 11, 17), date(2027, 1, 31)) == [
+        date(2026, 11, 30), date(2026, 12, 31), date(2027, 1, 31), date(2027, 2, 28)]
+    assert len(data._months(date(2026, 1, 1), date(2040, 1, 1))) == 24
 
 
 @pytest.mark.parametrize("start", [date(2026, 11, 17), date(2026, 11, 14)])

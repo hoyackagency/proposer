@@ -63,10 +63,11 @@ def _months(start: date, last: date) -> list[date]:
     ends, y, m = [], start.year, start.month
     while len(ends) < MAX_MONTHS:
         ends.append(_month_end(y, m))
-        if ends[-1] > last:
+        if ends[-1] >= last:
             break
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
-    if len(ends) < MAX_MONTHS:
+    if len(ends) < MAX_MONTHS:  # one more month past the latest end
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
         ends.append(_month_end(y, m))
     return ends
 
