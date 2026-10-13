@@ -106,7 +106,7 @@ def test_docx_cover_and_footer_follow_document_rules(monkeypatch) -> None:
         session.commit()
         session.refresh(client)
 
-        proposal = Proposal(client_id=client.id, title="Acme Automation Proposal")
+        proposal = Proposal(client_id=client.id, title="Acme Automation Proposal", msa_template="MSA-2024.md")
         session.add(proposal)
         session.commit()
         session.refresh(proposal)
@@ -446,7 +446,7 @@ def test_msa_rename_moves_file_and_protects_default(tmp_path, monkeypatch) -> No
     assert not source.exists()
 
     with pytest.raises(ValueError):
-        msa_template_service.rename_msa_template("MSA-2024.md", "Whatever.md")
+        msa_template_service.rename_msa_template(msa_template_service.DEFAULT_MSA_FILENAME, "Whatever.md")
 
 
 def test_msa_preview_populates_sample_client(tmp_path, monkeypatch) -> None:

@@ -1249,6 +1249,8 @@ def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | No
         return value
     sanitized = value
     address_values = [
+        "118 Broadway, \\#221, San Antonio, TX 78205",
+        "118 Broadway, #221, San Antonio, TX 78205",
         "118 Broadway, #221, San Antonio TX 78205",
         "118 Broadway, Suite 221, San Antonio, Texas 78205",
         "118 Broadway, Suite 221 San Antonio, Texas 78205",
@@ -1256,6 +1258,7 @@ def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | No
         "Suite 221",
         "San Antonio, Texas 78205",
         "San Antonio TX 78205",
+        "San Antonio, TX 78205",
         client.address if client else None,
     ]
     for address in address_values:

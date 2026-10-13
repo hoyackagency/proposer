@@ -1090,7 +1090,7 @@ function ContractManager() {
   const [previewClientId, setPreviewClientId] = useState("");
   const [preview, setPreview] = useState<{ client: string | null; is_sample: boolean; content: string } | null>(null);
 
-  const isDefault = selectedFilename === "MSA-2024.md";
+  const isDefault = selectedFilename === "MSA-2026.md";
 
   const onError = (error: unknown, title: string) =>
     toast({ status: "error", title, description: error instanceof Error ? error.message : "Unknown error" });
@@ -1734,7 +1734,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   }, [existingInput, proposalId]);
 
   useEffect(() => {
-    setMsaFilename(proposal.data?.msa_template ?? "MSA-2024.md");
+    setMsaFilename(proposal.data?.msa_template ?? "MSA-2026.md");
   }, [proposal.data?.msa_template, proposalId]);
 
   useEffect(() => {
@@ -1986,7 +1986,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     onSuccess: (_, filename) => {
       queryClient.invalidateQueries({ queryKey: ["msa-templates"] });
       if (msaFilename === filename) {
-        updateMsaMutation.mutate("MSA-2024.md");
+        updateMsaMutation.mutate("MSA-2026.md");
       }
       toast({ status: "success", title: "MSA removed" });
     },
@@ -2013,7 +2013,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           <Badge colorScheme={proposalStatusColor(proposal.data?.status)}>{proposal.data?.status}</Badge>
           <Badge>v{proposal.data?.version}</Badge>
           <Badge>{proposal.data?.input_mode}</Badge>
-          <Badge>{proposal.data?.msa_template ?? "MSA-2024.md"}</Badge>
+          <Badge>{proposal.data?.msa_template ?? "MSA-2026.md"}</Badge>
           <Badge>{proposal.data?.pricing_method ?? "auto"}</Badge>
         </HStack>
       </Panel>
@@ -2647,7 +2647,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             title="Contract Selector"
             isOpen={openGeneratorPanels.settingsContract ?? false}
             onToggle={() => toggleGeneratorPanel("settingsContract")}
-            meta={msaFilename || "MSA-2024.md"}
+            meta={msaFilename || "MSA-2026.md"}
           >
             <Stack spacing={3}>
               <FormControl>
@@ -2674,7 +2674,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                 <Button
                   colorScheme="red"
                   variant="outline"
-                  isDisabled={!msaFilename || msaFilename === "MSA-2024.md"}
+                  isDisabled={!msaFilename || msaFilename === "MSA-2026.md"}
                   isLoading={deleteMsaMutation.isPending}
                   onClick={() => deleteMsaMutation.mutate(msaFilename)}
                 >

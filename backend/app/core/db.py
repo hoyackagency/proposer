@@ -30,7 +30,7 @@ def _run_lightweight_migrations() -> None:
     with engine.begin() as connection:
         columns = {column["name"] for column in inspect(connection).get_columns("proposal")}
         if "msa_template" not in columns:
-            connection.execute(text("ALTER TABLE proposal ADD COLUMN msa_template VARCHAR DEFAULT 'MSA-2024.md' NOT NULL"))
+            connection.execute(text("ALTER TABLE proposal ADD COLUMN msa_template VARCHAR DEFAULT 'MSA-2026.md' NOT NULL"))
         if "campaign_ids_json" not in columns:
             connection.execute(text("ALTER TABLE proposal ADD COLUMN campaign_ids_json VARCHAR DEFAULT '[]' NOT NULL"))
         if "pricing_method" not in columns:

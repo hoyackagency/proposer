@@ -23,7 +23,7 @@ class Proposal(SQLModel, table=True):
         import json
         return json.loads(self.bid_context_json or "{}")
 
-    msa_template: str = "MSA-2024.md"
+    msa_template: str = "MSA-2026.md"
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
     billing_rate_override: float | None = None

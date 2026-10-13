@@ -28,7 +28,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         project_name: str | None = None,
         campaign_ids: list[str] | None = None,
         pricing_method: str = "auto",
-        msa_template: str = "MSA-2024.md",
+        msa_template: str = "MSA-2026.md",
         billing_rate_override: float | None = None,
         upwork_safe: bool = False,
         hide_scope_limitations: bool = False,

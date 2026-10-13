@@ -18,7 +18,7 @@ class ProposalCreate(BaseModel):
     proposal_template: Literal["default", "gov"] = "default"
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False
-    msa_template: str = "MSA-2024.md"
+    msa_template: str = "MSA-2026.md"
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
     billing_rate_override: float | None = None
@@ -103,4 +103,4 @@ class ProposalImportRequest(BaseModel):
     proposal_template: Literal["default", "gov"] = "default"
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False
-    msa_template: str = "MSA-2024.md"
+    msa_template: str = "MSA-2026.md"

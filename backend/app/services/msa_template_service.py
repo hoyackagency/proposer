@@ -6,7 +6,7 @@ from app.schemas.msa_template import MSATemplateRead
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DOCS_DIR = REPO_ROOT / "docs"
-DEFAULT_MSA_FILENAME = "MSA-2024.md"
+DEFAULT_MSA_FILENAME = "MSA-2026.md"
 
 
 def list_msa_templates() -> list[MSATemplateRead]:
