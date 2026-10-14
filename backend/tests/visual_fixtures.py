@@ -1,10 +1,12 @@
 """Shared fixtures for WS5 visuals tests: an in-memory DB with a standard proposal and a real stored draft."""
 
 import json
+from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -66,3 +68,21 @@ def visual_api(visual_db):
         yield SimpleNamespace(http=TestClient(app), **vars(visual_db))
     finally:
         app.dependency_overrides.clear()
+
+
+def _png(image: Image.Image) -> bytes:
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def noise_png(width: int, height: int) -> bytes:
+    """A busy image: no flat rows or columns, so nothing is trimmed (compresses badly; keep it small)."""
+    return _png(Image.effect_noise((width, height), 80).convert("RGB"))
+
+
+def gradient_png(width: int = 640, height: int = 272) -> bytes:
+    """A smooth image that varies along both axes: nothing is trimmed and it compresses well."""
+    horizontal = Image.linear_gradient("L").rotate(90, expand=True).resize((width, height))
+    vertical = Image.linear_gradient("L").resize((width, height))
+    return _png(Image.merge("RGB", (horizontal, vertical, Image.new("L", (width, height), 128))))
