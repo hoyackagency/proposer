@@ -11,6 +11,41 @@ from typing import Any
 from ..client import ProposerClient
 from ._util import compact
 
+IN_FLIGHT = ("queued", "submitted")
+
+
+def _newer_ready(candidates: list, pick: str | None) -> int:
+    """Ready candidates newer than the pick. The list is newest first, so count until the pick is reached."""
+    if pick is None:
+        return 0
+    newer = 0
+    for candidate in candidates:
+        if candidate.get("id") == pick:
+            return newer
+        if candidate.get("status") == "ready":
+            newer += 1
+    return 0
+
+
+def _hint(counts: dict, request: dict, slots: list[dict]) -> str:
+    """One sentence per condition that holds, in order; the no-work sentences only when none holds."""
+    sentences = []
+    if request.get("active") or any(slot["generating_candidates"] for slot in slots):
+        sentences.append("Visuals are generating (a full set takes about 10 minutes). "
+                         "Poll get_visuals every 30-60 seconds.")
+    if counts.get("choose"):
+        sentences.append(f"{counts['choose']} slot(s) are waiting for the owner's pick in the Visuals panel of the "
+                         "Proposer UI. Picking happens only there; tell the owner.")
+    newer = [slot["label"] for slot in slots if slot["newer_ready_candidates"]]
+    if newer:
+        sentences.append(f"Newer candidates are ready for {', '.join(newer)}. The owner can switch the pick in the "
+                         "Visuals panel of the Proposer UI; until then the current pick stays in the documents.")
+    if sentences:
+        return " ".join(sentences)
+    if request.get("status") == "failed":
+        return f"The last generation failed: {request.get('error')}"
+    return "No visual work is in progress."
+
 
 def _summary(state: Any) -> Any:
     if not isinstance(state, dict) or "slots" not in state:
@@ -20,25 +55,20 @@ def _summary(state: Any) -> Any:
     slots = []
     for slot in state.get("slots") or []:
         candidates = slot.get("candidates") or []
+        pick = slot.get("approved_candidate_id")
         slots.append({
             "slot": slot.get("slot"), "label": slot.get("label"), "status": slot.get("status"),
             "scene": slot.get("scene"), "caption": slot.get("caption"),
+            "has_pick": pick is not None, "skipped": bool(slot.get("skipped")),
             "ready_candidates": sum(1 for c in candidates if c.get("status") == "ready"),
+            "generating_candidates": sum(1 for c in candidates if c.get("status") in IN_FLIGHT),
+            "newer_ready_candidates": _newer_ready(candidates, pick),
             "failed_candidates": sum(1 for c in candidates if c.get("status") == "failed"),
             "last_error": next((c.get("error") for c in candidates if c.get("error")), None),
         })
-    if counts.get("choose"):
-        hint = (f"{counts['choose']} slot(s) are waiting for the owner's pick in the Visuals panel of the Proposer UI. "
-                "Picking happens only there; tell the owner.")
-    elif counts.get("generating") or request.get("active"):
-        hint = "Visuals are generating (a full set takes about 10 minutes). Poll get_visuals every 30-60 seconds."
-    elif request.get("status") == "failed":
-        hint = f"The last generation failed: {request.get('error')}"
-    else:
-        hint = "No visual work is in progress."
     return {"proposal_id": state.get("proposal_id"), "include_visuals": state.get("include_visuals"),
             "applies": state.get("applies"), "review_in_progress": state.get("review_in_progress"),
-            "request": state.get("request"), "counts": counts, "slots": slots, "hint": hint}
+            "request": state.get("request"), "counts": counts, "slots": slots, "hint": _hint(counts, request, slots)}
 
 
 def register(mcp: Any, client: ProposerClient) -> None:
@@ -68,6 +98,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         slot is one of cover, banner_overview, banner_issues, banner_solutions, concept_1, concept_2. A scene is
         two to four sentences describing only the picture: no names, brands, text, digits, quotes or people.
+        An existing pick stays in the documents until the owner picks again in the Visuals panel of the Proposer UI.
         """
         return _summary(client.post(f"/proposals/{proposal_id}/visuals/{slot}/regenerate", json=compact(scene=scene)))
 
@@ -77,7 +108,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Edit a slot's scene, or a concept slot's caption (at most 100 characters, no $), or skip the slot.
 
         Editing does not regenerate; call regenerate_visual for new images. A skipped slot gets no image and no
-        export warning.
+        export warning, but a slot with a pick keeps its image even when skipped: the owner clears the pick in the
+        Visuals panel of the Proposer UI first. skipped=false un-skips the slot.
         """
         return _summary(client.put(f"/proposals/{proposal_id}/visuals/{slot}",
                                    json=compact(scene=scene, caption=caption, skipped=skipped)))

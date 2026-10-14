@@ -1,6 +1,8 @@
 # mcp-server/tests/test_visual_tools.py
 """Visual tools proxy the visuals API, summarise the state, and never offer a pick."""
 
+import json
+
 from proposer_mcp.server import INSTRUCTIONS, build_server
 
 from .test_planning_tools import FakeClient, call, tool_names
@@ -55,3 +57,57 @@ def test_update_proposal_passes_include_visuals_and_instructions_mention_visuals
     call(build_server(fake), "update_proposal", {"proposal_id": "p1", "include_visuals": False})
     assert fake.calls[-1][3] == {"include_visuals": False}
     assert "generate_visuals" in INSTRUCTIONS and "Proposer UI" in INSTRUCTIONS
+
+
+class FixedStateClient(FakeClient):
+    def __init__(self, state) -> None:
+        super().__init__()
+        self.state = state
+
+    def request(self, method, path, *, params=None, json=None):
+        self.calls.append((method, path, params, json))
+        return self.state
+
+
+def _tool_json(result) -> dict:
+    content = result[0] if isinstance(result, tuple) else result
+    return json.loads("".join(block.text for block in content))
+
+
+# A regenerate on a picked slot: the pick stays placed while two new candidates are queued.
+PICKED_BUSY = {
+    "proposal_id": "p1", "include_visuals": True, "applies": True, "review_in_progress": False,
+    "request": {"id": "r2", "status": "queued", "slots": ["cover"], "error": None, "active": True},
+    "counts": {"choose": 0, "generating": 0, "failed": 0},
+    "slots": [{"slot": "cover", "label": "Cover", "status": "approved", "scene": "s", "caption": None,
+               "skipped": False, "approved_candidate_id": "c1",
+               "candidates": [{"id": "c3", "status": "queued", "error": None},
+                              {"id": "c4", "status": "queued", "error": None},
+                              {"id": "c1", "status": "ready", "error": None}]}],
+}
+
+# A picked concept that is also skipped, with a newer ready candidate the owner has not chosen yet.
+PICKED_SKIPPED_NEWER = {
+    "proposal_id": "p1", "include_visuals": True, "applies": True, "review_in_progress": False,
+    "request": None,
+    "counts": {"choose": 0, "generating": 0, "failed": 0},
+    "slots": [{"slot": "concept_1", "label": "Concept 1", "status": "approved", "scene": "s", "caption": "One record",
+               "skipped": True, "approved_candidate_id": "c1",
+               "candidates": [{"id": "c2", "status": "ready", "error": None},
+                              {"id": "c1", "status": "ready", "error": None}]}],
+}
+
+
+def test_picked_slot_with_queued_candidates_reports_work_in_progress() -> None:
+    summary = _tool_json(call(build_server(FixedStateClient(PICKED_BUSY)), "get_visuals", {"proposal_id": "p1"}))
+    slot = summary["slots"][0]
+    assert slot["status"] == "approved" and slot["has_pick"] is True
+    assert slot["generating_candidates"] == 2
+    assert "Visuals are generating" in summary["hint"] and "No visual work" not in summary["hint"]
+
+
+def test_picked_skipped_slot_with_newer_candidate_names_it_and_the_panel() -> None:
+    summary = _tool_json(call(build_server(FixedStateClient(PICKED_SKIPPED_NEWER)), "get_visuals", {"proposal_id": "p1"}))
+    slot = summary["slots"][0]
+    assert slot["skipped"] is True and slot["newer_ready_candidates"] == 1
+    assert "Concept 1" in summary["hint"] and "Visuals panel" in summary["hint"]
