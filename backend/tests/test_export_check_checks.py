@@ -19,9 +19,10 @@ def ids(report) -> list[str]:
 
 def test_registry_ids_and_defaults() -> None:
     assert list(REGISTRY) == ["placeholder", "msa_missing", "upwork_leak", "raw_markdown", "total_mismatch",
-                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "engine_run_changed", "chart_missing"]
+                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "engine_run_changed", "chart_missing",
+                              "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
-    assert warn == {"warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing"}
+    assert warn == {"warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
 
 
 @pytest.mark.parametrize("snippet", ["{{client_entity_type}}", "[[owner]]", "TBD", "TODO", "XXX", "<insert date>", "[input needed: CAGE code]"])
