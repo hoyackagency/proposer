@@ -212,10 +212,11 @@ def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConf
 
 
 def start_generation(session, proposal) -> ProposalVisualRequest:
-    from app.services.proposal_writer_service import _latest_writer_run
+    from app.services.proposal_writer_service import _latest_writer_run, lock_proposal_drafts
 
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
+    lock_proposal_drafts(session, proposal.id)  # simultaneous Generates queue here; the second then sees the first's request
     if active_request(session, proposal.id) is not None:
         raise VisualConflict("Visuals are already being generated for this proposal")
     _config(session)

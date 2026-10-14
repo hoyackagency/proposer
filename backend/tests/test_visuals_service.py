@@ -77,6 +77,28 @@ def test_start_generation_conflicts(visual_db, monkeypatch) -> None:
         service.regenerate(s, p, "cover", SCENE)
 
 
+def test_start_generation_takes_the_draft_lock_before_checking_for_an_active_request(visual_db, monkeypatch) -> None:
+    """Two simultaneous Generates serialize on the draft lock, so the one that waited must see the other's request."""
+    from sqlmodel import select
+
+    import app.services.proposal_writer_service as writer
+
+    s, p = visual_db.session, visual_db.proposal
+    seen = []
+
+    def lock_spy(session, proposal_id):
+        seen.append((proposal_id, service.active_request(session, proposal_id)))
+        # By the time this Generate gets the lock, the one that held it first has committed its request.
+        session.add(ProposalVisualRequest(proposal_id=proposal_id, slots_json='["cover"]'))
+        session.commit()
+
+    monkeypatch.setattr(writer, "lock_proposal_drafts", lock_spy)
+    with pytest.raises(VisualConflict, match="already being generated"):
+        service.start_generation(s, p)
+    assert seen == [(p.id, None)]
+    assert len(s.exec(select(ProposalVisualRequest)).all()) == 1
+
+
 def test_nothing_to_generate_is_rejected(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     for key in ("cover", "banner_overview", "banner_issues", "banner_solutions", "concept_1", "concept_2"):
