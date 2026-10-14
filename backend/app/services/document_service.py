@@ -17,6 +17,7 @@ from docx.enum.table import WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT, WD_CELL_VERT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
+from docx.text.paragraph import Paragraph
 from pypdf import PdfReader
 from sqlmodel import Session, select
 
@@ -141,26 +142,28 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
+    visuals = _export_visuals(session, proposal, client, draft)
 
     output_dir = Path(output_dir or settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     filename = f"{proposal.title.lower().replace(' ', '-')}-{proposal.version}.docx"
     path = output_dir / filename
     with preserving(path):
-        toc_pages = _build_toc_pages_from_pdf_layout(proposal, client, qa, pricing, draft, output_dir, path.stem)
+        toc_pages = _build_toc_pages_from_pdf_layout(proposal, client, qa, pricing, draft, output_dir, path.stem, visuals=visuals)
         charts = _draft_charts(draft)
 
         doc = Document()
         _set_document_defaults(doc)
         _add_docx_footer(doc)
-        _add_cover_page(doc, proposal, client)
+        _add_cover_page(doc, proposal, client, cover=visuals.placed.get("cover") if visuals else None)
         _add_table_of_contents(doc, toc_pages, toc_items=_toc_items(proposal, draft))
         _add_version_history(doc, proposal)
 
-        docx_sections = _docx_export_sections(proposal, qa, pricing, draft)
+        docx_sections = _docx_export_sections(proposal, qa, pricing, draft, visuals=visuals)
         compact_headings = _compact_headings_for_sections(docx_sections)
 
-        _add_section_heading(doc, "Overview & Objectives", page_break_before=True)
+        heading = _add_section_heading(doc, "Overview & Objectives", page_break_before=True)
+        _add_banner(doc, heading, visuals, "banner_overview")
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.overview_objectives, proposal, client))
         else:
@@ -168,20 +171,23 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _add_answer(doc, qa, "what_using_today")
             _add_answer(doc, qa, "why_need_this")
 
-        _add_section_heading(doc, "Issues You Face", page_break_before="Issues You Face" not in compact_headings)
+        heading = _add_section_heading(doc, "Issues You Face", page_break_before="Issues You Face" not in compact_headings)
+        _add_banner(doc, heading, visuals, "banner_issues")
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.issues_you_face, proposal, client))
         else:
             _add_answer(doc, qa, "what_is_your_pain")
             _add_answer(doc, qa, "where_are_the_problems")
 
-        _add_section_heading(doc, "Solutions That Define Success", page_break_before="Solutions That Define Success" not in compact_headings)
+        heading = _add_section_heading(doc, "Solutions That Define Success", page_break_before="Solutions That Define Success" not in compact_headings)
+        _add_banner(doc, heading, visuals, "banner_solutions")
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.solutions_that_define_success, proposal, client))
         else:
             _add_answer(doc, qa, "what_will_it_take")
             _add_answer(doc, qa, "how_will_this_solve")
             _add_answer(doc, qa, "alternatives_tradeoffs")
+        _add_concepts(doc, visuals)
 
         experience_text = _experience_markdown(draft)
         if experience_text:
@@ -469,7 +475,8 @@ def _anchor_for_heading(value: str) -> str:
     return re.sub(r"\s+", "-", anchor).strip("-")
 
 
-def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing: PricingModel | None, draft: ProposalDraft | None) -> list[tuple[str, str]]:
+def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing: PricingModel | None, draft: ProposalDraft | None,
+                          visuals=None) -> list[tuple[str, str]]:
     if draft:
         pricing_text = _pricing_text(proposal, draft)
     elif pricing:
@@ -494,15 +501,24 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
     sections = [
         (
             "Overview & Objectives",
-            draft.overview_objectives if draft else "\n".join(filter(None, [_answer_text(qa, "what_need_to_accomplish"), _answer_text(qa, "what_using_today"), _answer_text(qa, "why_need_this")])),
+            visual_placement.section_with_visuals(
+                "Overview & Objectives",
+                draft.overview_objectives if draft else "\n".join(filter(None, [_answer_text(qa, "what_need_to_accomplish"), _answer_text(qa, "what_using_today"), _answer_text(qa, "why_need_this")])),
+                visuals),
         ),
         (
             "Issues You Face",
-            draft.issues_you_face if draft else "\n".join(filter(None, [_answer_text(qa, "what_is_your_pain"), _answer_text(qa, "where_are_the_problems")])),
+            visual_placement.section_with_visuals(
+                "Issues You Face",
+                draft.issues_you_face if draft else "\n".join(filter(None, [_answer_text(qa, "what_is_your_pain"), _answer_text(qa, "where_are_the_problems")])),
+                visuals),
         ),
         (
             "Solutions That Define Success",
-            draft.solutions_that_define_success if draft else "\n".join(filter(None, [_answer_text(qa, "what_will_it_take"), _answer_text(qa, "how_will_this_solve"), _answer_text(qa, "alternatives_tradeoffs")])),
+            visual_placement.section_with_visuals(
+                "Solutions That Define Success",
+                draft.solutions_that_define_success if draft else "\n".join(filter(None, [_answer_text(qa, "what_will_it_take"), _answer_text(qa, "how_will_this_solve"), _answer_text(qa, "alternatives_tradeoffs")])),
+                visuals),
         ),
         *([(EXPERIENCE_SECTION_HEADING, _experience_markdown(draft))] if _experience_markdown(draft) else []),
         (SCOPE_SECTION_HEADING, scope_text),
@@ -599,13 +615,14 @@ def _build_toc_pages_from_pdf_layout(
     draft: ProposalDraft | None,
     output_dir: Path,
     stem: str,
+    visuals=None,
 ) -> dict[str, int]:
     markdown_path = output_dir / f"{stem}.docx-toc.md"
     html_path = output_dir / f"{stem}.docx-toc.html"
     pdf_path = output_dir / f"{stem}.docx-toc.pdf"
     try:
-        markdown_path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir), encoding="utf-8")
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=_draft_charts(draft)), encoding="utf-8")
+        markdown_path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals), encoding="utf-8")
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=_draft_charts(draft), visuals=visuals), encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
         return _extract_pdf_toc_pages(pdf_path)
     except Exception:
@@ -1521,14 +1538,17 @@ def _add_picture_safely(doc: Document, path: Path, **size: object):
         return None
 
 
-def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None) -> None:
+def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, cover=None) -> None:
     client_name = client.company_name if client else "Client"
     client_logo = Path(client.logo_path) if client and client.logo_path else None
     if client_logo and client_logo.exists():
         _add_picture_safely(doc, client_logo, height=Inches(1.0))
     if LOGO_PATH.exists():
-        _add_picture_safely(doc, LOGO_PATH, width=Inches(4.9))
-    _add_cover_spacer(doc, 6)
+        _add_picture_safely(doc, LOGO_PATH, width=Inches(3.4 if cover is not None else 4.9))
+    if cover is not None:
+        _add_visual_picture(doc, cover, DECORATIVE)
+    gap = 3 if cover is not None else 6
+    _add_cover_spacer(doc, gap)
     title = _add_centered_paragraph(doc, after=4)
     run = title.add_run(proposal.title)
     run.bold = True
@@ -1538,7 +1558,7 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None) ->
     proposal_for = _add_centered_paragraph(doc, after=1)
     proposal_for.add_run("Proposal For:").bold = True
     _add_brand_text(doc, client_name)
-    _add_cover_spacer(doc, 6)
+    _add_cover_spacer(doc, gap)
     prepared = _add_centered_paragraph(doc, after=6)
     prepared.add_run("Prepared by: Brandon Cross").bold = True
     company = _add_centered_paragraph(doc, after=0)
@@ -1546,7 +1566,7 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None) ->
     company.add_run(f"{_upwork_safe_value('118 Broadway', proposal)}\n")
     company.add_run(f"{_upwork_safe_value('Suite 221', proposal)}\n")
     company.add_run(_upwork_safe_value("San Antonio, Texas 78205", proposal))
-    _add_cover_spacer(doc, 6)
+    _add_cover_spacer(doc, gap)
     website = _add_centered_paragraph(doc, after=6)
     website.add_run(_upwork_safe_value("www.hoyack.com", proposal))
     version = _add_centered_paragraph(doc, after=0)
@@ -1610,12 +1630,13 @@ def _add_version_history(doc: Document, proposal: Proposal) -> None:
     doc.add_paragraph()
 
 
-def _add_section_heading(doc: Document, text: str, level: int = 1, page_break_before: bool = False) -> None:
+def _add_section_heading(doc: Document, text: str, level: int = 1, page_break_before: bool = False) -> Paragraph:
     if page_break_before:
         doc.add_page_break()
     heading = doc.add_heading(text, level=level)
     for run in heading.runs:
         run.font.color.rgb = BRAND_BLUE if level == 1 else RGBColor(34, 34, 34)
+    return heading
 
 
 def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> None:
@@ -1804,6 +1825,42 @@ def _add_chart_picture(doc: Document, image) -> None:
     run = caption.add_run(image.caption)
     run.font.size = Pt(9)
     run.font.color.rgb = RGBColor(107, 114, 128)
+
+
+DECORATIVE = "Decorative illustration"
+
+
+def _add_visual_picture(doc: Document, placed, description: str):
+    """A 6.5 in visual (WS5) described for screen readers; None when the file cannot be embedded."""
+    picture = _add_picture_safely(doc, Path(placed.print_path), width=Inches(6.5))
+    if picture is not None:
+        picture._inline.docPr.set("descr", description)
+    return picture
+
+
+def _add_banner(doc: Document, heading, visuals, key: str) -> None:
+    placed = visuals.placed.get(key) if visuals else None
+    if placed is None:
+        return
+    heading.paragraph_format.keep_with_next = True
+    _add_visual_picture(doc, placed, DECORATIVE)
+
+
+def _add_concepts(doc: Document, visuals) -> None:
+    from app.services.visuals.slots import CONCEPT_KEYS
+
+    for key in CONCEPT_KEYS:
+        placed = visuals.placed.get(key) if visuals else None
+        if placed is None:
+            continue
+        picture = _add_visual_picture(doc, placed, placed.caption or DECORATIVE)
+        if picture is None or not placed.caption:
+            continue
+        doc.paragraphs[-1].paragraph_format.keep_with_next = True
+        caption = doc.add_paragraph()
+        run = caption.add_run(f"Concept: {placed.caption}")
+        run.font.size = Pt(9)
+        run.font.color.rgb = RGBColor(107, 114, 128)
 
 
 def _add_multiline_text(doc: Document, text: str, charts: dict | None = None) -> None:
