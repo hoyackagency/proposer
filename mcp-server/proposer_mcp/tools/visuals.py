@@ -6,12 +6,16 @@ Picking a candidate happens only in the Proposer UI, where the owner sees the im
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 
 from ..client import ProposerClient
 from ._util import compact
 
 IN_FLIGHT = ("queued", "submitted")
+# The six slot keys, as the backend defines them. A Literal (and a UUID for the proposal) keeps a tool argument from
+# carrying path text, such as "cover/pick?", to a route the tool was never meant to reach.
+SlotKey = Literal["cover", "banner_overview", "banner_issues", "banner_solutions", "concept_1", "concept_2"]
 
 
 def _newer_ready(candidates: list, pick: str | None) -> int:
@@ -73,37 +77,37 @@ def _summary(state: Any) -> Any:
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def get_visuals(proposal_id: str) -> dict:
+    def get_visuals(proposal_id: UUID) -> dict:
         """Return the proposal's visual slots (WS5): a cover band, three section banners and two captioned concepts.
 
         Each slot has status approved, skipped, generating, choose (candidates ready and waiting for the owner's
         pick), failed or empty, plus its scene and caption; hint says what to do next. Picking a candidate happens
         only in the Proposer UI, and no tool can do it.
         """
-        return _summary(client.get(f"/proposals/{proposal_id}/visuals"))
+        return _summary(client.get(f"/proposals/{str(proposal_id)}/visuals"))
 
     @mcp.tool()
-    def generate_visuals(proposal_id: str) -> dict:
+    def generate_visuals(proposal_id: UUID) -> dict:
         """Start visuals for every slot that is not approved, skipped or already generating.
 
         The art-director Hermes profile writes one scene per slot from the draft, then Comfy Cloud renders two
         candidates per slot (about 10 minutes for a full set). Standard proposals only. Returns 409 while the
         automatic review runs or a generation is already in progress. Poll get_visuals.
         """
-        return _summary(client.post(f"/proposals/{proposal_id}/visuals/generate"))
+        return _summary(client.post(f"/proposals/{str(proposal_id)}/visuals/generate"))
 
     @mcp.tool()
-    def regenerate_visual(proposal_id: str, slot: str, scene: str | None = None) -> dict:
+    def regenerate_visual(proposal_id: UUID, slot: SlotKey, scene: str | None = None) -> dict:
         """Queue two new candidates for one slot, optionally with a new scene.
 
         slot is one of cover, banner_overview, banner_issues, banner_solutions, concept_1, concept_2. A scene is
         two to four sentences describing only the picture: no names, brands, text, digits, quotes or people.
         An existing pick stays in the documents until the owner picks again in the Visuals panel of the Proposer UI.
         """
-        return _summary(client.post(f"/proposals/{proposal_id}/visuals/{slot}/regenerate", json=compact(scene=scene)))
+        return _summary(client.post(f"/proposals/{str(proposal_id)}/visuals/{slot}/regenerate", json=compact(scene=scene)))
 
     @mcp.tool()
-    def update_visual_slot(proposal_id: str, slot: str, scene: str | None = None, caption: str | None = None,
+    def update_visual_slot(proposal_id: UUID, slot: SlotKey, scene: str | None = None, caption: str | None = None,
                            skipped: bool | None = None) -> dict:
         """Edit a slot's scene, or a concept slot's caption (at most 100 characters, no $), or skip the slot.
 
@@ -111,5 +115,5 @@ def register(mcp: Any, client: ProposerClient) -> None:
         export warning, but a slot with a pick keeps its image even when skipped: the owner clears the pick in the
         Visuals panel of the Proposer UI first. skipped=false un-skips the slot.
         """
-        return _summary(client.put(f"/proposals/{proposal_id}/visuals/{slot}",
+        return _summary(client.put(f"/proposals/{str(proposal_id)}/visuals/{slot}",
                                    json=compact(scene=scene, caption=caption, skipped=skipped)))

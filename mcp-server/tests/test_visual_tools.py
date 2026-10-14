@@ -7,6 +7,8 @@ from proposer_mcp.server import INSTRUCTIONS, build_server
 
 from .test_planning_tools import FakeClient, call, tool_names
 
+PID = "11111111-1111-4111-8111-111111111111"  # the visuals tools take a proposal UUID, never free path text
+
 STATE = {
     "proposal_id": "p1", "include_visuals": True, "applies": True, "review_in_progress": False,
     "request": {"id": "r1", "status": "done", "slots": ["cover"], "error": None, "active": False},
@@ -31,22 +33,22 @@ def test_visual_tools_are_registered_without_a_pick() -> None:
 def test_tools_proxy_the_visuals_endpoints() -> None:
     fake = FakeClient()
     mcp = build_server(fake)
-    call(mcp, "get_visuals", {"proposal_id": "p1"})
-    call(mcp, "generate_visuals", {"proposal_id": "p1"})
-    call(mcp, "regenerate_visual", {"proposal_id": "p1", "slot": "cover", "scene": "new scene"})
-    call(mcp, "update_visual_slot", {"proposal_id": "p1", "slot": "concept_1", "caption": "One record"})
-    call(mcp, "update_visual_slot", {"proposal_id": "p1", "slot": "banner_issues", "skipped": True})
+    call(mcp, "get_visuals", {"proposal_id": PID})
+    call(mcp, "generate_visuals", {"proposal_id": PID})
+    call(mcp, "regenerate_visual", {"proposal_id": PID, "slot": "cover", "scene": "new scene"})
+    call(mcp, "update_visual_slot", {"proposal_id": PID, "slot": "concept_1", "caption": "One record"})
+    call(mcp, "update_visual_slot", {"proposal_id": PID, "slot": "banner_issues", "skipped": True})
     assert fake.calls == [
-        ("GET", "/proposals/p1/visuals", None, None),
-        ("POST", "/proposals/p1/visuals/generate", None, None),
-        ("POST", "/proposals/p1/visuals/cover/regenerate", None, {"scene": "new scene"}),
-        ("PUT", "/proposals/p1/visuals/concept_1", None, {"caption": "One record"}),
-        ("PUT", "/proposals/p1/visuals/banner_issues", None, {"skipped": True}),
+        ("GET", f"/proposals/{PID}/visuals", None, None),
+        ("POST", f"/proposals/{PID}/visuals/generate", None, None),
+        ("POST", f"/proposals/{PID}/visuals/cover/regenerate", None, {"scene": "new scene"}),
+        ("PUT", f"/proposals/{PID}/visuals/concept_1", None, {"caption": "One record"}),
+        ("PUT", f"/proposals/{PID}/visuals/banner_issues", None, {"skipped": True}),
     ]
 
 
 def test_summary_tells_the_agent_the_owner_must_pick() -> None:
-    result = call(build_server(StateClient()), "get_visuals", {"proposal_id": "p1"})
+    result = call(build_server(StateClient()), "get_visuals", {"proposal_id": PID})
     content = result[0] if isinstance(result, tuple) else result
     text = "".join(block.text for block in content)
     assert "waiting for the owner's pick" in text and "ready_candidates" in text and "boom" in text
@@ -99,7 +101,7 @@ PICKED_SKIPPED_NEWER = {
 
 
 def test_picked_slot_with_queued_candidates_reports_work_in_progress() -> None:
-    summary = _tool_json(call(build_server(FixedStateClient(PICKED_BUSY)), "get_visuals", {"proposal_id": "p1"}))
+    summary = _tool_json(call(build_server(FixedStateClient(PICKED_BUSY)), "get_visuals", {"proposal_id": PID}))
     slot = summary["slots"][0]
     assert slot["status"] == "approved" and slot["has_pick"] is True
     assert slot["generating_candidates"] == 2
@@ -107,7 +109,7 @@ def test_picked_slot_with_queued_candidates_reports_work_in_progress() -> None:
 
 
 def test_picked_skipped_slot_with_newer_candidate_names_it_and_the_panel() -> None:
-    summary = _tool_json(call(build_server(FixedStateClient(PICKED_SKIPPED_NEWER)), "get_visuals", {"proposal_id": "p1"}))
+    summary = _tool_json(call(build_server(FixedStateClient(PICKED_SKIPPED_NEWER)), "get_visuals", {"proposal_id": PID}))
     slot = summary["slots"][0]
     assert slot["skipped"] is True and slot["newer_ready_candidates"] == 1
     assert "Concept 1" in summary["hint"] and "Visuals panel" in summary["hint"]
