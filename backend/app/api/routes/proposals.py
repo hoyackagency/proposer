@@ -202,8 +202,12 @@ def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     for document in documents:
         _delete_generated_file(document.storage_key)
         session.delete(document)
+    from app.services.visuals import service as visual_service, storage as visual_storage
+    visual_service.delete_rows(session, proposal_id)
+    session.flush()  # children must be deleted before the proposal: no ORM relationship orders the DELETEs
     session.delete(proposal)
     session.commit()
+    visual_storage.delete_proposal_files(proposal_id)
     return {"status": "deleted", "proposal_id": str(proposal_id)}
 
 

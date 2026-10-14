@@ -1,0 +1,132 @@
+"""The visuals API: state, generation rules, scene/caption edits, picks, image files and proposal deletion."""
+
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine, select
+
+from app.core.db import get_session
+from app.main import app
+from app.models import AgentRun, Proposal, QARecord
+from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
+from app.services.visuals import service, storage
+from tests.visual_fixtures import add_candidate, seed_standard, visual_api, visual_db  # noqa: F401
+
+SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
+
+
+def base(env) -> str:
+    return f"/api/v1/proposals/{env.proposal.id}/visuals"
+
+
+def test_state_has_six_slots(visual_api) -> None:
+    body = visual_api.http.get(base(visual_api)).json()
+    assert [s["slot"] for s in body["slots"]][0] == "cover" and len(body["slots"]) == 6
+    assert all(s["status"] == "empty" for s in body["slots"]) and body["applies"] is True
+
+
+def test_generate_creates_one_request(visual_api) -> None:
+    body = visual_api.http.post(base(visual_api) + "/generate").json()
+    assert body["request"]["status"] == "queued" and body["request"]["active"] is True
+    assert body["counts"]["generating"] == 6
+
+
+def test_double_generate_conflicts(visual_api) -> None:
+    assert visual_api.http.post(base(visual_api) + "/generate").status_code == 200
+    second = visual_api.http.post(base(visual_api) + "/generate")
+    assert second.status_code == 409 and "already being generated" in second.json()["detail"]
+    requests = visual_api.session.exec(select(ProposalVisualRequest)).all()
+    assert len(requests) == 1
+
+
+def test_generate_without_a_draft_is_rejected(visual_api) -> None:
+    bare = seed_standard(visual_api.session, draft=None)
+    response = visual_api.http.post(f"/api/v1/proposals/{bare.id}/visuals/generate")
+    assert response.status_code == 400 and "draft" in response.json()["detail"]
+    assert visual_api.http.post(f"/api/v1/proposals/{uuid4()}/visuals/generate").status_code == 404
+
+
+def test_scene_and_caption_edits_are_guarded(visual_api) -> None:
+    url = base(visual_api)
+    assert visual_api.http.put(url + "/cover", json={"scene": SCENE + " Five 24 hour depots."}).status_code == 400
+    assert visual_api.http.put(url + "/cover", json={"caption": "Nope"}).status_code == 400
+    assert visual_api.http.put(url + "/footer", json={"skipped": True}).status_code == 404
+    body = visual_api.http.put(url + "/concept_1", json={"scene": SCENE, "caption": "One record for every job"}).json()
+    concept = next(s for s in body["slots"] if s["slot"] == "concept_1")
+    assert concept["scene"] == SCENE and concept["caption"] == "One record for every job"
+    skipped = visual_api.http.put(url + "/banner_issues", json={"skipped": True}).json()
+    assert next(s for s in skipped["slots"] if s["slot"] == "banner_issues")["status"] == "skipped"
+
+
+def test_regenerate_route(visual_api) -> None:
+    url = base(visual_api)
+    assert visual_api.http.post(url + "/cover/regenerate", json={}).status_code == 400
+    body = visual_api.http.post(url + "/cover/regenerate", json={"scene": SCENE}).json()
+    cover = body["slots"][0]
+    assert cover["status"] == "generating" and len(cover["candidates"]) == 2
+
+
+def test_pick_and_image_routes(visual_api) -> None:
+    s, p = visual_api.session, visual_api.proposal
+    candidate = add_candidate(s, p.id, "cover")
+    body = visual_api.http.post(base(visual_api) + "/cover/pick", json={"candidate_id": str(candidate.id)}).json()
+    assert body["slots"][0]["status"] == "approved" and body["slots"][0]["candidates"][0]["approved"] is True
+    image = visual_api.http.get(base(visual_api) + f"/candidates/{candidate.id}/image?size=print")
+    assert image.status_code == 200 and image.headers["content-type"] == "image/jpeg" and image.content.startswith(b"\xff\xd8\xff")
+    assert visual_api.http.get(base(visual_api) + f"/candidates/{candidate.id}/image?size=huge").status_code == 422
+    other = seed_standard(s)
+    assert visual_api.http.get(f"/api/v1/proposals/{other.id}/visuals/candidates/{candidate.id}/image").status_code == 404
+    cleared = visual_api.http.post(base(visual_api) + "/cover/pick", json={"candidate_id": None}).json()
+    assert cleared["slots"][0]["status"] == "choose"
+
+
+def test_deleting_the_proposal_removes_visual_rows_and_files(visual_api) -> None:
+    s, p = visual_api.session, visual_api.proposal
+    add_candidate(s, p.id, "cover")
+    folder = storage.proposal_dir(p.id)
+    assert folder.exists()
+    assert visual_api.http.delete(f"/api/v1/proposals/{p.id}").status_code == 200
+    assert not folder.exists()
+    assert all(not items for items in service.candidates_by_slot(s, p.id).values())
+
+
+def _enforce_foreign_keys(connection, _record) -> None:
+    cursor = connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+@pytest.mark.usefixtures("visual_db")  # patches client_assets_dir, so add_candidate writes real files under tmp_path
+def test_delete_respects_foreign_keys() -> None:
+    """Postgres rejects a proposal DELETE that runs before its children's. SQLite checks foreign keys only when asked."""
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    event.listen(engine, "connect", _enforce_foreign_keys)
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        assert session.connection().exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+        proposal = seed_standard(session)
+        proposal_id = proposal.id
+        candidate = add_candidate(session, proposal_id, "cover")
+        session.add(ProposalVisualSlot(proposal_id=proposal_id, slot="cover", approved_candidate_id=candidate.id))
+        session.add(ProposalVisualRequest(proposal_id=proposal_id, slots_json='["cover"]', status="done"))
+        session.add(QARecord(proposal_id=proposal_id, section="overview", question_key="goal",
+                             question="What is the goal?", answer="Fewer follow-ups"))
+        session.commit()
+        children = (AgentRun, QARecord, ProposalVisualSlot, ProposalVisualRequest, ProposalVisualCandidate)
+        assert all(len(session.exec(select(model)).all()) == 1 for model in children)
+        folder = storage.proposal_dir(proposal_id)
+        assert folder.exists()
+
+        app.dependency_overrides[get_session] = lambda: session
+        try:
+            response = TestClient(app).delete(f"/api/v1/proposals/{proposal_id}")
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 200
+        assert session.get(Proposal, proposal_id) is None
+        assert all(not session.exec(select(model)).all() for model in children)
+        assert not folder.exists()
