@@ -1,5 +1,6 @@
 import { AdversarialReview } from "./AdversarialReview";
 import { EngineRuns, ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
+import { VisualsPanel } from "./VisualsPanel";
 import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import {
@@ -1428,6 +1429,7 @@ function AgentConfigManager() {
               <option value="proposal_writer">Proposal Writer Crew</option>
               <option value="pricing_model_expert">Pricing Model Expert</option>
               <option value="adversarial_estimator">Adversarial Estimator</option>
+              <option value="visual_art_director">Visual Art Director</option>
             </select>
             <Textarea rows={3} value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} placeholder="Description" />
             <label>
@@ -2473,6 +2475,10 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       <EngineRuns proposalId={proposalId} offer={proposal.data?.engine_offer ?? null} template={proposal.data?.proposal_template ?? "default"} milestoneScope={(outputDraft?.milestone_scope as Record<string, string> | undefined) ?? undefined}
         onSaved={(run) => { setLatestRun(run); setLatestDocument(null); refresh(); }}
         onOfferChanged={() => { setLatestDocument(null); setPreviewRevision(Date.now().toString()); refresh(); }} />
+      {proposal.data?.proposal_template !== "gov" && (
+        <VisualsPanel proposalId={proposalId}
+          onChanged={() => { setLatestDocument(null); setPreviewRevision(Date.now().toString()); refresh(); }} />
+      )}
       <DraftHistory proposalId={proposalId} currentRunId={visibleRun?.id} />
       <Panel title="MVP Actions">
         <HStack flexWrap="wrap">

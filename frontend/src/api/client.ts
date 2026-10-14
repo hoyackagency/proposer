@@ -51,6 +51,46 @@ export function errorDetail(error: unknown): string {
   return message || "Unknown error";
 }
 
+/** Absolute URL for a backend-relative visual image path (state preview_url / print_url). */
+export function visualImageUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
+export type VisualCandidate = {
+  id: string;
+  status: "queued" | "submitted" | "ready" | "failed";
+  error?: string | null;
+  created_at?: string | null;
+  approved: boolean;
+  preview_url?: string | null;
+  print_url?: string | null;
+};
+
+export type VisualSlot = {
+  slot: string;
+  label: string;
+  kind: "wide" | "concept";
+  status: "approved" | "skipped" | "generating" | "choose" | "failed" | "empty";
+  scene?: string | null;
+  caption?: string | null;
+  approved_candidate_id?: string | null;
+  skipped: boolean;
+  candidates: VisualCandidate[];
+};
+
+export type VisualRequest = { id: string; status: "queued" | "writing" | "done" | "failed"; slots: string[]; error?: string | null; active: boolean };
+
+export type VisualState = {
+  proposal_id: string;
+  include_visuals: boolean;
+  standard: boolean;
+  applies: boolean;
+  review_in_progress: boolean;
+  request: VisualRequest | null;
+  slots: VisualSlot[];
+  counts: { choose: number; generating: number; failed: number };
+};
+
 async function uploadRequest<T>(path: string, body: FormData): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -113,6 +153,7 @@ export type Proposal = {
   billing_rate_override?: number | null;
   upwork_safe: boolean;
   include_charts?: boolean;
+  include_visuals?: boolean;
   hide_scope_limitations: boolean;
   msa_fields?: Record<string, unknown>;
   support_annual_percent?: number | null;
@@ -609,7 +650,7 @@ export const api = {
   createProposal: (body: { client_id: string; title: string; proposal_template?: "default" | "gov"; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),
   proposal: (id: string) => request<ProposalDetail>(`/proposals/${id}`),
-  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "include_charts" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience">>) =>
+  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "include_charts" | "include_visuals" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience">>) =>
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   companyProfile: () => request<CompanyProfile>("/company-profile"),
   updateCompanyProfile: (body: CompanyProfile) => request<CompanyProfile>("/company-profile", { method: "PUT", body: JSON.stringify(body) }),
@@ -703,6 +744,14 @@ export const api = {
   automaticReview: (proposalId: string, runId?: string) =>
     request<AutomaticReview>(`/proposals/${proposalId}/automatic-review${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
   reviewPanels: (proposalId: string) => request<ReviewPanel[]>(`/proposals/${proposalId}/adversarial-reviews`),
+  visuals: (proposalId: string) => request<VisualState>(`/proposals/${proposalId}/visuals`),
+  generateVisuals: (proposalId: string) => request<VisualState>(`/proposals/${proposalId}/visuals/generate`, { method: "POST" }),
+  regenerateVisual: (proposalId: string, slot: string, scene?: string) =>
+    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}/regenerate`, { method: "POST", body: JSON.stringify(scene ? { scene } : {}) }),
+  updateVisualSlot: (proposalId: string, slot: string, body: { scene?: string; caption?: string; skipped?: boolean }) =>
+    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}`, { method: "PUT", body: JSON.stringify(body) }),
+  pickVisual: (proposalId: string, slot: string, candidateId: string | null) =>
+    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}/pick`, { method: "POST", body: JSON.stringify({ candidate_id: candidateId }) }),
   startReview: (proposalId: string, body: StartReviewBody) =>
     request<ReviewPanel>(`/proposals/${proposalId}/adversarial-reviews`, { method: "POST", body: JSON.stringify(body) }),
   cancelReview: (proposalId: string, panelId: string) =>
