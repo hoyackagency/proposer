@@ -86,3 +86,25 @@ def gradient_png(width: int = 640, height: int = 272) -> bytes:
     horizontal = Image.linear_gradient("L").rotate(90, expand=True).resize((width, height))
     vertical = Image.linear_gradient("L").resize((width, height))
     return _png(Image.merge("RGB", (horizontal, vertical, Image.new("L", (width, height), 128))))
+
+
+def add_candidate(session, proposal_id, slot: str = "cover", status: str = "ready"):
+    """A candidate row; a ready one gets real files under the patched client_assets_dir."""
+    from app.models.visual import ProposalVisualCandidate
+    from app.services.visuals import images, slots, storage
+
+    candidate = ProposalVisualCandidate(proposal_id=proposal_id, slot=slot, scene="A calm scene " * 4, prompt="p",
+                                        model="gemini-3-pro-image-preview", resolution="2K",
+                                        aspect_ratio=slots.get(slot).aspect_ratio, seed=1, status=status)
+    session.add(candidate)
+    session.commit()
+    session.refresh(candidate)
+    if status == "ready":
+        processed = images.process(gradient_png(640, 272), slots.get(slot).final_ratio)
+        for name, value in storage.write_candidate(proposal_id, candidate.id, processed).items():
+            setattr(candidate, name, value)
+        candidate.width, candidate.height = processed.width, processed.height
+        session.add(candidate)
+        session.commit()
+        session.refresh(candidate)
+    return candidate
