@@ -160,7 +160,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     data = payload.model_dump(exclude_unset=True)
-    for key in ("proposal_template", "bid_context", "gov_attach_msa"):
+    for key in ("proposal_template", "bid_context", "gov_attach_msa", "include_charts", "include_visuals"):
         if key in data and data[key] is None:
             raise HTTPException(status_code=422, detail=f"{key} cannot be null")
     if "bid_context" in data:

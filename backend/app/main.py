@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
@@ -23,7 +24,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         threading.Thread(target=run_worker, args=(engine, stop), daemon=True, name="adversarial-worker").start()
     from app.services.visuals.worker import run_worker as run_visuals_worker
     if settings.visuals_worker_enabled:
-        threading.Thread(target=run_visuals_worker, args=(engine, stop), daemon=True, name="visuals-worker").start()
+        visuals = threading.Thread(target=run_visuals_worker, args=(engine, stop), daemon=True, name="visuals-worker")
+        visuals.start()
+        # The app has no logging config, so INFO from its own loggers is dropped. uvicorn gives uvicorn.error a handler
+        # at INFO, so this line shows in `docker compose logs backend` (the spec's ops check that the worker started).
+        logging.getLogger("uvicorn.error").info("%s thread started", visuals.name)
     try:
         yield
     finally:

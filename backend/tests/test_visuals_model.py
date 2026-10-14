@@ -42,6 +42,16 @@ def test_include_visuals_defaults_true_and_is_patchable(visual_api) -> None:
     assert visual_api.http.patch(url, json={"include_visuals": False}).json()["include_visuals"] is False
 
 
+@pytest.mark.parametrize("field", ["include_visuals", "include_charts"])
+def test_a_null_switch_is_a_422_not_a_server_error(visual_api, field) -> None:
+    """Final review: the column is NOT NULL, so a null used to reach the database and come back as a 500."""
+    url = f"/api/v1/proposals/{visual_api.proposal.id}"
+    response = visual_api.http.patch(url, json={field: None})
+    assert response.status_code == 422 and response.json()["detail"] == f"{field} cannot be null"
+    assert visual_api.http.get(url).json()[field] is True  # untouched
+    assert visual_api.http.patch(url, json={field: False}).json()[field] is False  # a real value still saves
+
+
 def test_include_visuals_stays_out_of_review_binding_and_writer_context(visual_db, monkeypatch) -> None:
     from app.schemas.proposal_writer import ProposalWriterRequest
     from app.services import proposal_writer_service as pws
