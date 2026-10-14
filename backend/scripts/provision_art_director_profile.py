@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Create the art-director Hermes profile (WS5) from the no-tools adversary-ceo-sol profile.
 
-It writes config.yaml (reasoning medium, no API-server tools, memory off), SOUL.md from the repo
+It writes config.yaml (reasoning medium, no API-server tools, memory off, X Search disabled), SOUL.md from the repo
 (backend/app/services/visuals/art_director_soul.md) and a 0600 .env holding only API_SERVER_KEY. An existing
 profile is never overwritten; --update-soul rewrites only its SOUL.md. Without --apply nothing is written.
 Restart the gateway afterwards: systemctl --user restart hermes-gateway.service
@@ -36,6 +36,12 @@ def provision(root: Path, apply: bool = False, update_soul: bool = False) -> str
     cfg.setdefault("agent", {})["reasoning_effort"] = "medium"
     cfg.setdefault("platform_toolsets", {})["api_server"] = []
     cfg["memory"] = {"memory_enabled": False, "user_profile_enabled": False}
+    # Suppress X Search here, not only through the source: a source that drops it must not re-enable it.
+    agent = cfg["agent"]
+    disabled = agent.get("disabled_toolsets") or []
+    if "x_search" not in disabled:
+        disabled.append("x_search")
+    agent["disabled_toolsets"] = disabled
     env = [line for line in (source / ".env").read_text().splitlines() if line.partition("=")[0] == "API_SERVER_KEY"]
     if not env:
         raise ValueError(f"{SOURCE} has no API_SERVER_KEY to copy")

@@ -21,11 +21,12 @@ def load():
 def hermes(tmp_path):
     source = tmp_path / "profiles" / "adversary-ceo-sol"
     source.mkdir(parents=True)
+    # Deliberately non-compliant, so each override in the script has an effect the tests can see.
     (source / "config.yaml").write_text(yaml.safe_dump({
         "model": {"default": "gpt-5.6-sol", "provider": "openai-codex"},
         "agent": {"max_turns": 4, "reasoning_effort": "high"},
-        "platform_toolsets": {"cli": [], "api_server": []},
-        "memory": {"memory_enabled": False, "user_profile_enabled": False},
+        "platform_toolsets": {"cli": [], "api_server": ["terminal"]},
+        "memory": {"memory_enabled": True, "user_profile_enabled": True},
     }))
     (source / "SOUL.md").write_text("# Reviewer\n")
     (source / ".env").write_text("API_SERVER_KEY=synthetic\nUNRELATED_SECRET=never-copy\n")
@@ -43,10 +44,32 @@ def test_apply_creates_the_profile(hermes) -> None:
     cfg = yaml.safe_load((dest / "config.yaml").read_text())
     assert cfg["model"]["default"] == "gpt-5.6-sol" and cfg["agent"]["reasoning_effort"] == "medium"
     assert cfg["platform_toolsets"]["api_server"] == [] and cfg["memory"]["memory_enabled"] is False
+    assert cfg["memory"]["user_profile_enabled"] is False
+    assert "x_search" in cfg["agent"]["disabled_toolsets"]
     assert (dest / "SOUL.md").read_text() == SOUL.read_text()
     env = dest / ".env"
     assert env.read_text() == "API_SERVER_KEY=synthetic\n" and env.stat().st_mode & 0o777 == 0o600
     assert [p.name for p in (hermes / "profiles").iterdir() if p.name.startswith(".")] == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "expected"),
+    [
+        ([], ["x_search"]),
+        (["web"], ["web", "x_search"]),
+        (["x_search"], ["x_search"]),
+        (["web", "x_search"], ["web", "x_search"]),
+    ],
+    ids=["empty-list", "others-kept", "x-search-only", "no-duplicate"],
+)
+def test_x_search_is_added_once_and_existing_entries_are_kept(hermes, listed, expected) -> None:
+    source = hermes / "profiles" / "adversary-ceo-sol" / "config.yaml"
+    cfg = yaml.safe_load(source.read_text())
+    cfg["agent"]["disabled_toolsets"] = listed
+    source.write_text(yaml.safe_dump(cfg))
+    assert load().provision(hermes, apply=True) == "created"
+    created = yaml.safe_load((hermes / "profiles" / "art-director" / "config.yaml").read_text())
+    assert created["agent"]["disabled_toolsets"] == expected
 
 
 def test_existing_profile_is_never_overwritten_unless_updating_the_soul(hermes) -> None:
