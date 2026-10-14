@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 from PIL import Image
+from sqlalchemy import delete as sql_delete
 from sqlmodel import Session, select
 
 from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
@@ -421,3 +422,33 @@ def test_an_unexpected_error_after_the_claim_fails_the_request_and_a_new_generat
     worker.tick(db.engine, deps)
     assert second.id != first.id and rows(db.engine, Request, id=second.id)[0].status == "done"
     assert len(rows(db.engine, Candidate)) == 12 and len(comfy.submitted) == 12
+
+
+# --- Final review M3: a delete that lands between _update's read and its write is not an error ---
+
+
+def test_a_candidate_deleted_between_the_read_and_the_write_is_not_an_error(world, monkeypatch) -> None:
+    """The UPDATE then matches no row. The StaleDataError used to escape the tick, leave the files just written behind
+    and skip the rest of that tick's polls."""
+    db, comfy, clock, deps = world
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)  # two jobs are now at Comfy
+    doomed: list = []
+
+    class DeletedByAnotherRequest(Session):
+        def commit(self) -> None:
+            ready = next((o for o in self.dirty if isinstance(o, Candidate) and o.status == "ready"), None)
+            if ready is not None and not doomed:
+                doomed.append(ready.id)
+                with db.engine.begin() as other:  # the owner deletes the proposal in a transaction of its own
+                    other.execute(sql_delete(Candidate.__table__).where(Candidate.__table__.c.id == ready.id))
+            super().commit()
+
+    monkeypatch.setattr(worker, "Session", DeletedByAnotherRequest)
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)  # must not raise
+    survivors = rows(db.engine, Candidate)
+    assert len(doomed) == 1 and [c.id for c in survivors] != doomed and len(survivors) == 1
+    assert survivors[0].status == "ready"  # the other candidate was still polled in the same tick
+    left = sorted(path.name for path in storage.proposal_dir(db.proposal.id).iterdir())
+    assert left and all(name.startswith(str(survivors[0].id)) for name in left)  # nothing is left for the deleted one

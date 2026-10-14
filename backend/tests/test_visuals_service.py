@@ -145,6 +145,28 @@ def test_regenerate_rules(visual_db) -> None:
         service.regenerate(s, p, "cover", SCENE)
 
 
+def test_regenerate_conflicts_while_the_slot_has_candidates_in_flight(visual_db) -> None:
+    """Final review M1: the panel locks its button, but nothing stopped a second call (MCP) from stacking paid jobs."""
+    s, p = visual_db.session, visual_db.proposal
+    queued = service.regenerate(s, p, "cover", SCENE)
+    with pytest.raises(VisualConflict, match="still being generated; wait for them to finish"):
+        service.regenerate(s, p, "cover", SCENE + " A second take at dawn.")
+    assert len(service.candidates_by_slot(s, p.id)["cover"]) == 2  # no extra paid candidates ...
+    assert service.slot_rows(s, p.id)["cover"].scene == SCENE  # ... and the refused scene was not kept
+    queued[0].status = "submitted"  # a job at Comfy counts as in flight too
+    s.add(queued[0])
+    s.commit()
+    with pytest.raises(VisualConflict, match="still being generated"):
+        service.regenerate(s, p, "cover", SCENE)
+    assert len(service.regenerate(s, p, "banner_issues", SCENE)) == 2  # another slot is not held up
+    for candidate, status in zip(queued, ("ready", "failed")):  # once every candidate has settled, it is allowed again
+        candidate.status = status
+        s.add(candidate)
+    s.commit()
+    assert len(service.regenerate(s, p, "cover", SCENE)) == 2
+    assert len(service.candidates_by_slot(s, p.id)["cover"]) == 4
+
+
 def test_update_slot_rules(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     with pytest.raises(VisualRejected, match="Only concept slots"):

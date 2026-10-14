@@ -18,6 +18,8 @@ MAX_IMAGE_BYTES = 30 * 1024 * 1024
 SUCCESS = {"success", "completed"}
 FAILED = {"error", "non_retryable_error", "lost", "cancelled", "canceled", "failed"}
 REDIRECTS = {301, 302, 303, 307, 308}
+MAX_REDIRECTS = 5
+SAVE_NODE = "2"  # graph() puts the SaveImage node here; its output is the image
 # A submit that fails one of these ways cannot have queued a job, so it is safe to try again.
 NEVER_REACHED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)
 REFUSED_STATUSES = {429, 503}
@@ -52,8 +54,16 @@ def graph(prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: 
         "1": {"class_type": "GeminiImage2Node", "inputs": {
             "prompt": prompt, "model": model, "seed": seed, "aspect_ratio": aspect_ratio,
             "resolution": resolution, "response_modalities": "IMAGE"}},
-        "2": {"class_type": "SaveImage", "inputs": {"filename_prefix": "proposer_visual", "images": ["1", 0]}},
+        SAVE_NODE: {"class_type": "SaveImage", "inputs": {"filename_prefix": "proposer_visual", "images": ["1", 0]}},
     }
+
+
+def _saved_image(outputs: dict) -> dict | None:
+    """The finished job's image: the SaveImage node's first, then any output-type image, then the lowest node id's.
+    The sort is stable, so ties keep node-id order (which was the only rule before)."""
+    found = [(node, image) for node in sorted(outputs) for image in ((outputs[node] or {}).get("images") or [])]
+    found.sort(key=lambda pair: (pair[0] != SAVE_NODE, pair[1].get("type") != "output"))
+    return found[0][1] if found else None
 
 
 class ComfyClient:
@@ -100,18 +110,24 @@ class ComfyClient:
         return map_status(raw), raw
 
     def fetch_image(self, prompt_id: str) -> bytes:
-        """The job's first saved image. ValueError when the finished job has no usable image."""
+        """The job's saved image. ValueError when the finished job has no usable image."""
         outputs = self._json("GET", f"/api/jobs/{prompt_id}").get("outputs") or {}
-        image = next((item for key in sorted(outputs) for item in ((outputs[key] or {}).get("images") or [])), None)
+        image = _saved_image(outputs)
         if not image or not image.get("filename"):
             raise ValueError("the finished job has no image output")
         params = {"filename": image["filename"], "subfolder": image.get("subfolder") or "", "type": image.get("type") or "output"}
         response = self._send(self._api, "GET", "/api/view", params=params)
-        if response.status_code in REDIRECTS:
+        redirects = 0
+        while response.status_code in REDIRECTS:
+            redirects += 1
+            if redirects > MAX_REDIRECTS:
+                raise ComfyError("the image redirected too many times")
             location = response.headers.get("location")
             if not location:
                 raise ComfyError("the image redirect had no location")
-            response = self._send(self._storage, "GET", location)
+            target = response.request.url.join(location)  # a relative Location is relative to the URL that redirected
+            # The key stays on its own origin: only a redirect back to the API's host is followed with the API client.
+            response = self._send(self._api if self._is_api_origin(target) else self._storage, "GET", str(target))
         if response.status_code != 200:
             raise ComfyError(f"image download returned HTTP {response.status_code}")
         data = response.content
@@ -120,6 +136,10 @@ class ComfyClient:
         if not (data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff")):
             raise ValueError("the download is not a PNG or JPEG image")
         return data
+
+    def _is_api_origin(self, url: httpx.URL) -> bool:
+        base = self._api.base_url
+        return (url.scheme, url.host, url.port) == (base.scheme, base.host, base.port)
 
     def _send(self, http: httpx.Client, method: str, url: str, *, uncertain: type[ComfyError] = ComfyError,
               **kwargs) -> httpx.Response:

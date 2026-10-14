@@ -98,11 +98,13 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def regenerate_visual(proposal_id: UUID, slot: SlotKey, scene: str | None = None) -> dict:
-        """Queue two new candidates for one slot, optionally with a new scene.
+        """Queue new candidates for one slot (two by default), optionally with a new scene.
 
         slot is one of cover, banner_overview, banner_issues, banner_solutions, concept_1, concept_2. A scene is
         two to four sentences describing only the picture: no names, brands, text, digits, quotes or people.
         An existing pick stays in the documents until the owner picks again in the Visuals panel of the Proposer UI.
+        Returns 409 while the slot's earlier candidates are still being generated (each one is a paid job): wait until
+        get_visuals shows them settled, then call again.
         """
         return _summary(client.post(f"/proposals/{str(proposal_id)}/visuals/{slot}/regenerate", json=compact(scene=scene)))
 

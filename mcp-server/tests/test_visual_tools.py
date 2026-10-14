@@ -113,3 +113,12 @@ def test_picked_skipped_slot_with_newer_candidate_names_it_and_the_panel() -> No
     slot = summary["slots"][0]
     assert slot["skipped"] is True and slot["newer_ready_candidates"] == 1
     assert "Concept 1" in summary["hint"] and "Visuals panel" in summary["hint"]
+
+
+def test_regenerate_visual_says_the_candidate_count_varies_and_that_it_can_conflict() -> None:
+    import asyncio
+
+    tools = {tool.name: tool for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    description = tools["regenerate_visual"].description
+    assert "new candidates for one slot (two by default)" in description and "two new candidates" not in description
+    assert "409" in description and "still being generated" in description

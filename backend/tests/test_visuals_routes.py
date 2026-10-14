@@ -69,6 +69,15 @@ def test_regenerate_route(visual_api) -> None:
     assert cover["status"] == "generating" and len(cover["candidates"]) == 2
 
 
+def test_a_second_regenerate_conflicts_while_the_first_is_in_flight(visual_api) -> None:
+    url = base(visual_api)
+    assert visual_api.http.post(url + "/cover/regenerate", json={"scene": SCENE}).status_code == 200
+    second = visual_api.http.post(url + "/cover/regenerate", json={"scene": SCENE})
+    assert second.status_code == 409 and "still being generated" in second.json()["detail"]
+    assert len(visual_api.session.exec(select(ProposalVisualCandidate)).all()) == 2  # only the first call queued paid jobs
+    assert visual_api.http.post(url + "/banner_issues/regenerate", json={"scene": SCENE}).status_code == 200
+
+
 def test_pick_and_image_routes(visual_api) -> None:
     s, p = visual_api.session, visual_api.proposal
     candidate = add_candidate(s, p.id, "cover")

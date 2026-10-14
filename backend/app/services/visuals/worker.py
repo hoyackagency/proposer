@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from sqlalchemy import or_, update
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import Session, func, select
 
 from app.core.config import get_settings
@@ -271,15 +272,18 @@ def _submit_one(engine, deps: Deps, comfy, candidate_id) -> None:
 
 def _update(engine, candidate_id, **changes) -> bool:
     """Apply changes to a still-submitted candidate; False when it is gone or settled."""
-    with Session(engine) as session:
-        candidate = session.get(Candidate, candidate_id)
-        if candidate is None or candidate.status != "submitted":
-            return False
-        for name, value in changes.items():
-            setattr(candidate, name, value)
-        session.add(candidate)
-        session.commit()
-        return True
+    try:
+        with Session(engine) as session:
+            candidate = session.get(Candidate, candidate_id)
+            if candidate is None or candidate.status != "submitted":
+                return False
+            for name, value in changes.items():
+                setattr(candidate, name, value)
+            session.add(candidate)
+            session.commit()
+            return True
+    except (StaleDataError, ObjectDeletedError):
+        return False  # the proposal was deleted between the read and the write; the caller removes any files
 
 
 def _poll_submitted(engine, deps: Deps, comfy) -> None:

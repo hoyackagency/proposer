@@ -109,14 +109,17 @@ def test_status_reads_the_job_status_endpoint() -> None:
     assert client_with(handler).status("p-1") == ("running", "executing")
 
 
-def _job_routes(view_response, storage_response=None, seen=None):
+SAVED = {"2": {"images": [{"filename": "a.png", "subfolder": "", "type": "output"}]}}
+
+
+def _job_routes(view_response, storage_response=None, seen=None, outputs=None):
     def handler(request):
         if seen is not None:
             seen.append(request)
         if request.url.host == "storage.test":
             return storage_response
         if request.url.path == "/api/jobs/p-1":
-            return httpx.Response(200, json={"outputs": {"2": {"images": [{"filename": "a.png", "subfolder": "", "type": "output"}]}}})
+            return httpx.Response(200, json={"outputs": outputs or SAVED})
         if request.url.path == "/api/view":
             return view_response
         return httpx.Response(404)
@@ -261,3 +264,100 @@ def test_an_empty_key_redacts_nothing() -> None:
     with pytest.raises(ComfyError) as info:
         keyed_client(boom, "").submit("draw", **JOB)
     assert str(info.value).endswith("HTTP 500: boom")
+
+
+# --- Final review M8: the image redirect and the choice of image ---------------------------------------------------------
+
+
+def _redirecting(hops: dict[str, str], png: bytes, seen: list):
+    """/api/view redirects to hops["/api/view"]; each later path redirects on to hops[path]; any other path serves png."""
+    def handler(request):
+        seen.append(request)
+        if request.url.path == "/api/jobs/p-1":
+            return httpx.Response(200, json={"outputs": SAVED})
+        if request.url.path in hops:
+            return httpx.Response(302, headers={"location": hops[request.url.path]})
+        return httpx.Response(200, content=png)
+
+    return handler
+
+
+def _keyed_hosts(seen: list) -> dict[str, bool]:
+    """Whether each host that was called ever received the key."""
+    hosts: dict[str, bool] = {}
+    for request in seen:
+        hosts[request.url.host] = hosts.get(request.url.host, False) or ("x-api-key" in request.headers)
+    return hosts
+
+
+def test_a_relative_redirect_is_followed_with_the_key_on_the_api_host_only() -> None:
+    png, seen = gradient_png(64, 32), []
+    handler = _redirecting({"/api/view": "/files/a.png?sig=1"}, png, seen)
+    assert client_with(handler).fetch_image("p-1") == png
+    download = seen[-1]
+    assert download.url.host == "cloud.test" and download.url.path == "/files/a.png" and download.url.params["sig"] == "1"
+    assert download.headers["x-api-key"] == "k-123"  # it is the API's own host, so the API client followed it
+    assert _keyed_hosts(seen) == {"cloud.test": True}
+
+
+def test_an_absolute_redirect_to_another_host_carries_no_key() -> None:
+    png, seen = gradient_png(64, 32), []
+    handler = _redirecting({"/api/view": "https://storage.test/a.png?sig=1"}, png, seen)
+    assert client_with(handler).fetch_image("p-1") == png
+    assert seen[-1].url.host == "storage.test"
+    assert _keyed_hosts(seen) == {"cloud.test": True, "storage.test": False}
+
+
+@pytest.mark.parametrize("location", ["//storage.test/a.png?sig=1", "http://cloud.test/files/a.png"], ids=["protocol-relative", "other scheme"])
+def test_a_redirect_that_changes_host_or_scheme_carries_no_key(location) -> None:
+    """The key goes only to the API's own origin: a protocol-relative Location names another host, and http is not https."""
+    png, seen = gradient_png(64, 32), []
+    handler = _redirecting({"/api/view": location}, png, seen)
+    assert client_with(handler).fetch_image("p-1") == png
+    download = seen[-1]
+    assert "x-api-key" not in download.headers and download.url.path in ("/a.png", "/files/a.png")
+
+
+def test_a_chain_of_redirects_is_followed_hop_by_hop_and_the_key_stays_home() -> None:
+    png, seen = gradient_png(64, 32), []
+    handler = _redirecting({"/api/view": "/files/a.png", "/files/a.png": "https://storage.test/a.png"}, png, seen)
+    assert client_with(handler).fetch_image("p-1") == png
+    assert [r.url.path for r in seen] == ["/api/jobs/p-1", "/api/view", "/files/a.png", "/a.png"]
+    assert _keyed_hosts(seen) == {"cloud.test": True, "storage.test": False}
+
+
+def test_a_redirect_loop_is_a_retryable_error_not_an_endless_one() -> None:
+    seen: list = []
+    handler = _redirecting({"/api/view": "/api/view", }, b"", seen)
+    with pytest.raises(ComfyError, match="too many") as info:
+        client_with(handler).fetch_image("p-1")
+    assert not isinstance(info.value, ComfySubmitFailed) and len(seen) < 20
+
+
+def _viewed(outputs: dict) -> str:
+    seen: list = []
+    jpeg = b"\xff\xd8\xff\xe0" + b"0" * 64
+    client_with(_job_routes(httpx.Response(200, content=jpeg), seen=seen, outputs=outputs)).fetch_image("p-1")
+    return next(r for r in seen if r.url.path == "/api/view").url.params["filename"]
+
+
+def test_the_save_image_node_is_preferred_to_a_lower_node_id() -> None:
+    outputs = {"1": {"images": [{"filename": "preview.png", "type": "temp"}]},
+               "2": {"images": [{"filename": "saved.png", "type": "output"}]}}
+    assert _viewed(outputs) == "saved.png"
+
+
+def test_output_type_images_are_preferred_and_the_lowest_node_id_is_the_fallback() -> None:
+    both = {"1": {"images": [{"filename": "temp.png", "type": "temp"}]},
+            "2": {"images": [{"filename": "scratch.png", "type": "temp"}, {"filename": "saved.png", "type": "output"}]},
+            "3": {"images": [{"filename": "other.png", "type": "output"}]}}
+    assert _viewed(both) == "saved.png"  # node 2's output beats node 2's temp image and every other node
+    assert _viewed({"1": {"images": [{"filename": "temp.png", "type": "temp"}]},
+                    "3": {"images": [{"filename": "other.png", "type": "output"}]}}) == "other.png"
+    assert _viewed({"5": {"images": [{"filename": "five.png", "type": "temp"}]},
+                    "3": {"images": [{"filename": "three.png", "type": "temp"}]}}) == "three.png"  # the old rule
+
+
+def test_the_graph_and_the_image_choice_share_the_save_node_id() -> None:
+    graph = comfy.graph("draw", model="m", seed=1, aspect_ratio="16:9", resolution="2K")
+    assert graph[comfy.SAVE_NODE]["class_type"] == "SaveImage"

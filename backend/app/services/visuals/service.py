@@ -187,6 +187,13 @@ def _covered(session, proposal_id, key: str) -> bool:
     return request is not None and key in request.slots
 
 
+def _in_flight(session, proposal_id, key: str) -> bool:
+    """Whether the slot has candidates queued or submitted (paid jobs that have not settled)."""
+    return session.exec(select(ProposalVisualCandidate.id).where(
+        ProposalVisualCandidate.proposal_id == proposal_id, ProposalVisualCandidate.slot == key,
+        ProposalVisualCandidate.status.in_(IN_FLIGHT)).limit(1)).first() is not None
+
+
 def slot_row(session, proposal_id, key: str) -> ProposalVisualSlot:
     """The slot's row, created when missing. The caller commits."""
     row = session.exec(select(ProposalVisualSlot).where(ProposalVisualSlot.proposal_id == proposal_id,
@@ -237,6 +244,8 @@ def regenerate(session, proposal, key: str, scene: str | None = None) -> list[Pr
     _require_no_review(session, proposal)
     if _covered(session, proposal.id, key):
         raise VisualConflict("The art director is writing this slot's scene; wait for it to finish")
+    if _in_flight(session, proposal.id, key):  # the panel locks its button, but an MCP client could stack paid jobs
+        raise VisualConflict("New images for this slot are still being generated; wait for them to finish")
     cfg = _config(session)
     row = slot_row(session, proposal.id, key)
     if scene is not None:
