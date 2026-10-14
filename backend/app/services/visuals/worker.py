@@ -1,8 +1,10 @@
 """The visuals worker: art direction, then Comfy submission and polling.
 
 Restart-safe: a request interrupted while writing is re-queued (at most twice), and a candidate that has a
-comfy_prompt_id is only ever polled, never resubmitted. Known limitation: if the process dies in the
-milliseconds between Comfy accepting a job and the prompt id commit, that one job is submitted again.
+comfy_prompt_id is only ever polled, never resubmitted. A failed submit is retried (3 attempts, with backoff) only
+when the job surely never reached Comfy; an unconfirmed one fails the candidate at once, and the owner can
+regenerate it. Known limitation: if the process dies in the milliseconds between Comfy accepting a job and the
+prompt id commit, that one job is submitted again; apart from that crash window an unconfirmed submit is never retried.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from app.models import Client, Proposal
 from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
 from app.services.hermes_client import HermesError
 from app.services.visuals import art_direction, images, service, slots, storage
-from app.services.visuals.comfy import ComfyClient, ComfyError
+from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed
 from app.services.visuals.config import load_config
 
 LOG = logging.getLogger(__name__)
@@ -196,6 +198,23 @@ def _submit_queued(engine, deps: Deps, comfy) -> None:
         _submit_one(engine, deps, comfy, candidate_id)
 
 
+def _record_failed_submit(engine, deps: Deps, candidate_id, exc: Exception, *, retry: bool) -> None:
+    """Count a failed submit on a candidate that is still queued. With retry, back off until the attempts run out;
+    without it, fail the candidate now."""
+    with Session(engine) as session:
+        candidate = session.get(Candidate, candidate_id)
+        if candidate is None or candidate.status != "queued":
+            return
+        now = deps.now()
+        candidate.attempts += 1
+        if retry and candidate.attempts < MAX_SUBMIT_ATTEMPTS:
+            candidate.next_poll_at = now + timedelta(seconds=POLL_SECONDS * candidate.attempts)
+        else:
+            _fail(candidate, f"Submission failed: {exc}", now)
+        session.add(candidate)
+        session.commit()
+
+
 def _submit_one(engine, deps: Deps, comfy, candidate_id) -> None:
     with Session(engine) as session:
         candidate = session.get(Candidate, candidate_id)
@@ -211,33 +230,20 @@ def _submit_one(engine, deps: Deps, comfy, candidate_id) -> None:
                "resolution": candidate.resolution}
     try:
         prompt_id = comfy.submit(prompt, **job)
-    except ComfyError as exc:
-        with Session(engine) as session:
-            candidate = session.get(Candidate, candidate_id)
-            if candidate is None or candidate.status != "queued":
-                return
-            now = deps.now()
-            candidate.attempts += 1
-            if candidate.attempts >= MAX_SUBMIT_ATTEMPTS:
-                _fail(candidate, f"Submission failed: {exc}", now)
-            else:
-                candidate.next_poll_at = now + timedelta(seconds=POLL_SECONDS * candidate.attempts)
-            session.add(candidate)
-            session.commit()
+    except ComfySubmitFailed as exc:
+        # Comfy may have queued (and charged) the job, so a retry could charge a second one. Fail it now.
+        LOG.warning("submit for visual candidate %s failed and is not retried: %s", candidate_id, exc)
+        _record_failed_submit(engine, deps, candidate_id, exc, retry=False)
+        return
+    except ComfyError as exc:  # the job surely never reached Comfy, so trying again is safe
+        _record_failed_submit(engine, deps, candidate_id, exc, retry=True)
         return
     except Exception as exc:
-        # Unexpected, so it is not retried: Comfy may already have accepted the job, and a second submission would be
-        # charged twice. Failing this one candidate also keeps the error from escaping tick, which would leave the
-        # candidate queued and due and stall submission and polling for every proposal.
+        # Unexpected, so it is not retried either: Comfy may already have accepted the job, and a second submission
+        # would be charged twice. Failing this one candidate also keeps the error from escaping tick, which would
+        # leave the candidate queued and due and stall submission and polling for every proposal.
         LOG.exception("unexpected error submitting visual candidate %s", candidate_id)
-        with Session(engine) as session:
-            candidate = session.get(Candidate, candidate_id)
-            if candidate is None or candidate.status != "queued":
-                return
-            candidate.attempts += 1
-            _fail(candidate, f"Submission failed: {exc}", deps.now())
-            session.add(candidate)
-            session.commit()
+        _record_failed_submit(engine, deps, candidate_id, exc, retry=False)
         return
     with Session(engine) as session:
         candidate = session.get(Candidate, candidate_id)

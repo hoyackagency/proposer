@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
 from app.services.hermes_client import HermesError
 from app.services.visuals import service, slots, storage, worker
-from app.services.visuals.comfy import ComfyError, map_status
+from app.services.visuals.comfy import ComfyError, ComfySubmitFailed, map_status
 from tests.visual_fixtures import gradient_png, visual_db  # noqa: F401
 
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
@@ -332,3 +332,28 @@ def test_unexpected_submit_error_fails_one_candidate_and_the_worker_carries_on(w
     assert rows(db.engine, Candidate, id=waiting[0].id)[0].status == "ready"
     assert rows(db.engine, Candidate, id=failed[0].id)[0].status == "failed"
     assert len(calls) == 2  # the failed candidate was not submitted again
+
+
+# --- Ruling R18: a submit that may have queued a paid job is never retried ---
+
+
+def test_an_unconfirmed_submit_is_never_retried(world, caplog) -> None:
+    db, comfy, clock, deps = world
+    calls: list[str] = []
+
+    def unconfirmed(prompt, **job):
+        calls.append(prompt)
+        raise ComfySubmitFailed("Comfy Cloud did not answer before the timeout")  # Comfy may have queued the job
+
+    comfy.submit = unconfirmed
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    for _ in range(4):
+        worker.tick(db.engine, deps)
+        clock.advance(seconds=60)  # far past any backoff
+    candidates = rows(db.engine, Candidate)
+    assert len(candidates) == 2
+    assert all(c.status == "failed" and c.attempts == 1 and c.comfy_prompt_id is None for c in candidates)
+    assert all(c.error == "Submission failed: Comfy Cloud did not answer before the timeout" for c in candidates)
+    assert len(calls) == 2  # one submit per candidate; a retry could queue and charge a second job
+    warnings = " ".join(r.getMessage() for r in caplog.records if r.name == worker.LOG.name and r.levelname == "WARNING")
+    assert all(str(c.id) in warnings for c in candidates)

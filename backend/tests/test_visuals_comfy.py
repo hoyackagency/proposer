@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app.services.visuals import comfy
-from app.services.visuals.comfy import ComfyClient, ComfyError
+from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed
 from tests.visual_fixtures import gradient_png
 
 BASE = "https://cloud.test"
@@ -51,6 +51,38 @@ def test_submit_failures_are_comfy_errors(response, message) -> None:
 
     with pytest.raises(ComfyError, match=message) as info:
         client_with(handler).submit("x", model="m", seed=1, aspect_ratio="16:9", resolution="2K")
+    assert "k-123" not in str(info.value)
+
+
+@pytest.mark.parametrize("outcome, retryable", [
+    pytest.param(httpx.ConnectError("refused"), True, id="connect error"),
+    pytest.param(httpx.ConnectTimeout("slow connect"), True, id="connect timeout"),
+    pytest.param(httpx.PoolTimeout("no free connection"), True, id="pool timeout"),
+    pytest.param(httpx.UnsupportedProtocol("no scheme"), True, id="unsupported protocol"),
+    pytest.param(httpx.Response(503, text="busy"), True, id="HTTP 503"),
+    pytest.param(httpx.Response(429, text="slow down"), True, id="HTTP 429"),
+    pytest.param(httpx.ReadTimeout("slow"), False, id="read timeout"),
+    pytest.param(httpx.WriteTimeout("slow"), False, id="write timeout"),
+    pytest.param(httpx.ReadError("reset"), False, id="read error"),
+    pytest.param(httpx.RemoteProtocolError("server disconnected"), False, id="remote protocol error"),
+    pytest.param(httpx.Response(500, text="boom"), False, id="HTTP 500"),
+    pytest.param(httpx.Response(502, text="bad gateway"), False, id="HTTP 502"),
+    pytest.param(httpx.Response(400, text="bad request"), False, id="HTTP 400"),
+    pytest.param(httpx.Response(200, json={"error": "bad node"}), False, id="200 with an error"),
+    pytest.param(httpx.Response(200, json={}), False, id="200 without a prompt_id"),
+    pytest.param(httpx.Response(200, text="not json"), False, id="200 not JSON"),
+    pytest.param(httpx.Response(200, json=["p-1"]), False, id="200 not an object"),
+])
+def test_only_a_submit_that_never_reached_comfy_is_retryable(outcome, retryable) -> None:
+    """A plain ComfyError tells the worker to retry; a ComfySubmitFailed may have queued a paid job, so it must not."""
+    def handler(request):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    with pytest.raises(ComfyError) as info:
+        client_with(handler).submit("x", model="m", seed=1, aspect_ratio="16:9", resolution="2K")
+    assert isinstance(info.value, ComfySubmitFailed) is not retryable
     assert "k-123" not in str(info.value)
 
 
@@ -118,3 +150,23 @@ def test_fetch_image_content_problems_are_value_errors(monkeypatch) -> None:
 def test_download_http_errors_are_retryable() -> None:
     with pytest.raises(ComfyError, match="HTTP 503"):
         client_with(_job_routes(httpx.Response(503))).fetch_image("p-1")
+
+
+def test_reads_keep_plain_comfy_errors() -> None:
+    """status and fetch_image are idempotent reads: every failure on them stays a plain, retryable ComfyError."""
+    def read_timeout(request):
+        raise httpx.ReadTimeout("slow")
+
+    def server_error(request):
+        return httpx.Response(500, text="boom")
+
+    calls = [
+        lambda: client_with(read_timeout).status("p-1"),
+        lambda: client_with(server_error).status("p-1"),
+        lambda: client_with(read_timeout).fetch_image("p-1"),
+        lambda: client_with(_job_routes(httpx.Response(500, text="boom"))).fetch_image("p-1"),
+    ]
+    for call in calls:
+        with pytest.raises(ComfyError) as info:
+            call()
+        assert not isinstance(info.value, ComfySubmitFailed)

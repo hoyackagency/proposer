@@ -2,6 +2,10 @@
 
 The key goes only in the X-API-Key header and extra_data (partner nodes need it). The image redirect is
 followed by a second client without the key, so it never reaches the storage host.
+
+A submit is the one call that costs money, so its failures are told apart: only one that cannot have queued a job
+is a plain ComfyError (the worker retries it); every other is a ComfySubmitFailed (the worker never retries it).
+status and fetch_image are idempotent reads, so all their failures are plain ComfyErrors.
 """
 
 from __future__ import annotations
@@ -12,10 +16,23 @@ MAX_IMAGE_BYTES = 30 * 1024 * 1024
 SUCCESS = {"success", "completed"}
 FAILED = {"error", "non_retryable_error", "lost", "cancelled", "canceled", "failed"}
 REDIRECTS = {301, 302, 303, 307, 308}
+# A submit that fails one of these ways cannot have queued a job, so it is safe to try again.
+NEVER_REACHED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)
+REFUSED_STATUSES = {429, 503}
 
 
 class ComfyError(RuntimeError):
-    """Comfy Cloud could not be reached or refused a call; worth retrying later."""
+    """Comfy Cloud could not be reached or refused a call; worth retrying later.
+
+    A submit raises it (and not ComfySubmitFailed) only when the job surely never reached Comfy.
+    """
+
+
+class ComfySubmitFailed(ComfyError):
+    """A submit that may have reached Comfy and queued a paid job, or that Comfy answered without a job id.
+
+    Never retry it: another submit could queue and charge a second job.
+    """
 
 
 def map_status(raw: str | None) -> str:
@@ -54,14 +71,16 @@ class ComfyClient:
         self._storage.close()
 
     def submit(self, prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: str) -> str:
+        """The new job's prompt id. A plain ComfyError means the job surely never reached Comfy (safe to retry);
+        every other failure is a ComfySubmitFailed, because the job may be queued and charged."""
         body = {"prompt": graph(prompt, model=model, seed=seed, aspect_ratio=aspect_ratio, resolution=resolution),
                 "extra_data": {"api_key_comfy_org": self._key}}
-        data = self._json("POST", "/api/prompt", json=body)
+        data = self._json("POST", "/api/prompt", uncertain=ComfySubmitFailed, json=body)
         if data.get("error"):
-            raise ComfyError(f"Comfy rejected the workflow: {_brief(data['error'])}")
+            raise ComfySubmitFailed(f"Comfy rejected the workflow: {_brief(data['error'])}")
         prompt_id = data.get("prompt_id")
         if not prompt_id:
-            raise ComfyError("Comfy did not return a prompt_id")
+            raise ComfySubmitFailed("Comfy did not return a prompt_id")
         return str(prompt_id)
 
     def status(self, prompt_id: str) -> tuple[str, str]:
@@ -90,22 +109,27 @@ class ComfyClient:
             raise ValueError("the download is not a PNG or JPEG image")
         return data
 
-    def _send(self, http: httpx.Client, method: str, url: str, **kwargs) -> httpx.Response:
+    def _send(self, http: httpx.Client, method: str, url: str, *, uncertain: type[ComfyError] = ComfyError,
+              **kwargs) -> httpx.Response:
+        """`uncertain` is the error for a failure after which Comfy may have acted on the request (a submit passes
+        ComfySubmitFailed). A failure that cannot have reached Comfy is always a plain, retryable ComfyError."""
         try:
             return http.request(method, url, **kwargs)
-        except httpx.TimeoutException as exc:
-            raise ComfyError("Comfy Cloud did not answer before the timeout") from exc
         except httpx.HTTPError as exc:
-            raise ComfyError(f"Comfy Cloud is unreachable ({type(exc).__name__})") from exc
+            error = ComfyError if isinstance(exc, NEVER_REACHED) else uncertain
+            if isinstance(exc, httpx.TimeoutException):
+                raise error("Comfy Cloud did not answer before the timeout") from exc
+            raise error(f"Comfy Cloud is unreachable ({type(exc).__name__})") from exc
 
-    def _json(self, method: str, path: str, **kwargs) -> dict:
-        response = self._send(self._api, method, path, **kwargs)
+    def _json(self, method: str, path: str, *, uncertain: type[ComfyError] = ComfyError, **kwargs) -> dict:
+        response = self._send(self._api, method, path, uncertain=uncertain, **kwargs)
         if response.status_code >= 400:
-            raise ComfyError(f"Comfy Cloud returned HTTP {response.status_code}: {_brief(response.text)}")
+            error = ComfyError if response.status_code in REFUSED_STATUSES else uncertain
+            raise error(f"Comfy Cloud returned HTTP {response.status_code}: {_brief(response.text)}")
         try:
             data = response.json()
         except ValueError as exc:
-            raise ComfyError("Comfy Cloud returned a non-JSON response") from exc
+            raise uncertain("Comfy Cloud returned a non-JSON response") from exc
         if not isinstance(data, dict):
-            raise ComfyError("Comfy Cloud returned an unexpected response")
+            raise uncertain("Comfy Cloud returned an unexpected response")
         return data
