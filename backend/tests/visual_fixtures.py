@@ -108,3 +108,13 @@ def add_candidate(session, proposal_id, slot: str = "cover", status: str = "read
         session.commit()
         session.refresh(candidate)
     return candidate
+
+
+def place_all(session, proposal) -> None:
+    """Approve a ready candidate in every slot; concept slots get captions."""
+    from app.services.visuals import service, slots
+
+    for key in slots.SLOT_KEYS:
+        service.pick(session, proposal, key, add_candidate(session, proposal.id, key).id)
+        if key in slots.CONCEPT_KEYS:
+            service.update_slot(session, proposal, key, caption=f"Caption for {key}")

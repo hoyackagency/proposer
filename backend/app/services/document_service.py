@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 from datetime import datetime
@@ -29,6 +30,7 @@ from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE
 from app.services.export_check.facts import standard_facts
 from app.services.export_check.gate import finish, preserving
+from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
@@ -70,6 +72,17 @@ CHART_FIGURE_CSS = """
 figure.chart { margin: 10px 0 14px; page-break-inside: avoid; break-inside: avoid; }
 figure.chart svg { display: block; width: 100%; height: auto; }
 figure.chart figcaption { font-size: 9pt; color: #6B7280; }
+"""
+# WS5 visuals: full-width art. With a cover band the Hoyack logo shrinks so the cover stays on one page.
+VISUAL_CSS = """
+img.cover-art { display: block; width: 100%; max-width: 6.5in; height: auto; margin: 0.06in auto 0.04in; }
+img.logo:has(+ img.cover-art) { max-width: 3.4in; margin: 0.06in auto 0.12in; }
+img.cover-art + section.cover { padding-top: 0.04in; }
+img.cover-art + section.cover h1 { margin-top: 0.08in; }
+figure.visual { margin: 0.04in 0 0.16in; page-break-inside: avoid; break-inside: avoid; }
+figure.visual img { display: block; width: 100%; height: auto; }
+figure.visual-concept figcaption { font-size: 9pt; color: #6B7280; margin-top: 0.04in; }
+h1 + figure.visual-banner { break-before: avoid; page-break-before: avoid; }
 """
 
 
@@ -245,11 +258,12 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
+    visuals = _export_visuals(session, proposal, client, draft)
     output_dir = Path(settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir)
+    markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True,
-                                        charts=_draft_charts(draft))
+                                        charts=_draft_charts(draft), visuals=visuals)
 
 
 def _markdown_export_path(session: Session, proposal_id: UUID, output_dir: Path) -> Path:
@@ -259,9 +273,10 @@ def _markdown_export_path(session: Session, proposal_id: UUID, output_dir: Path)
     return output_dir / f"{_slug(proposal.title)}-{proposal.version}.md"
 
 
-def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, *, chart_links: bool = False) -> tuple[Proposal, Client | None, PricingModel | None, ProposalDraft | None, Path]:
+def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, *, chart_links: bool = False) -> tuple[Proposal, Client | None, PricingModel | None, ProposalDraft | None, Path, object]:
     """Write the proposal markdown. chart_links=True (the markdown export) turns chart markers into PNG image links;
-    otherwise markers stay for the print HTML builder (PDF), which swaps them for inline SVG."""
+    otherwise markers stay for the print HTML builder (PDF), which swaps them for inline SVG.
+    It also returns the export's approved visuals (None when they do not apply), for the print HTML builder."""
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
@@ -271,11 +286,13 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = _markdown_export_path(session, proposal_id, output_dir)
-    markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir)
+    visuals = _export_visuals(session, proposal, client, draft)
+    markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     if chart_links:
         markdown = _chart_markdown_links(markdown, _draft_charts(draft), output_dir)
+        markdown = visual_placement.markdown_export_lines(markdown, visuals)
     path.write_text(markdown, encoding="utf-8")
-    return proposal, client, pricing, draft, path
+    return proposal, client, pricing, draft, path, visuals
 
 
 def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
@@ -285,7 +302,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
         return export(session, *gov, "md", force=force, output_dir=output_dir, persist=persist)
     directory = Path(output_dir or get_settings().generated_documents_dir)
     with preserving(_markdown_export_path(session, proposal_id, directory)):
-        proposal, client, pricing, draft, path = _write_markdown_file(session, proposal_id, directory, chart_links=True)
+        proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, chart_links=True)
         facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(_draft_charts(draft) or {}).get("omitted", []))
@@ -302,18 +319,18 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     markdown_target = _markdown_export_path(session, proposal_id, directory)
     stem = markdown_target.stem
     with preserving(markdown_target, directory / f"{stem}.pdf", directory / f"{stem}.print.html"):
-        proposal, client, pricing, draft, markdown_path = _write_markdown_file(session, proposal_id, directory)
+        proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory)
         stem = markdown_path.stem
         pdf_path = directory / f"{stem}.pdf"
         html_path = directory / f"{stem}.print.html"
         draft_pdf_path = directory / f"{stem}.draft.pdf"
 
         charts = _draft_charts(draft)
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts), encoding="utf-8")
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals), encoding="utf-8")
         _render_html_to_pdf(html_path, draft_pdf_path)
         toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
         draft_pdf_path.unlink(missing_ok=True)
-        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts)
+        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals)
         html_path.write_text(print_html, encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
 
@@ -333,6 +350,7 @@ def _render_markdown(
     draft: ProposalDraft | None,
     output_dir: Path,
     prepared_at: datetime | None = None,
+    visuals=None,
 ) -> str:
     # prepared_at pins the cover and version-history date (the review packet uses the draft's
     # creation time so its content hash never changes when the calendar day changes).
@@ -346,6 +364,7 @@ def _render_markdown(
     lines.extend([
         f'<p align="center"><img src="{logo_ref}" alt="Hoyack" width="520" /></p>',
         "",
+        *visual_placement.cover_lines(visuals),
         f"# {proposal.title}",
         "",
         "Proposal For:  ",
@@ -372,24 +391,24 @@ def _render_markdown(
         "",
         "# Overview & Objectives",
         "",
-        _markdown_section_text(
+        visual_placement.section_with_visuals("Overview & Objectives", _markdown_section_text(
             draft.overview_objectives if draft else None,
             [_answer_text(qa, "what_need_to_accomplish"), _answer_text(qa, "what_using_today"), _answer_text(qa, "why_need_this")],
-        ),
+        ), visuals),
         "",
         "# Issues You Face",
         "",
-        _markdown_section_text(
+        visual_placement.section_with_visuals("Issues You Face", _markdown_section_text(
             draft.issues_you_face if draft else None,
             [_answer_text(qa, "what_is_your_pain"), _answer_text(qa, "where_are_the_problems")],
-        ),
+        ), visuals),
         "",
         "# Solutions That Define Success",
         "",
-        _markdown_section_text(
+        visual_placement.section_with_visuals("Solutions That Define Success", _markdown_section_text(
             draft.solutions_that_define_success if draft else None,
             [_answer_text(qa, "what_will_it_take"), _answer_text(qa, "how_will_this_solve"), _answer_text(qa, "alternatives_tradeoffs")],
-        ),
+        ), visuals),
         "",
     ])
     experience_text = _experience_markdown(draft)
@@ -544,7 +563,7 @@ def _estimate_print_units(heading: str, body: str) -> int:
     paragraph_text = _plain_text_for_layout(body)
     chart_rows = sum(1 for line in body.splitlines() if CHART_MARKER_RE.match(line.strip()))
     return (SECTION_HEADING_UNITS + len(paragraph_text) + (table_rows * 150) + (list_rows * 70) + (120 if heading == "Pricing" else 0)
-            + chart_rows * CHART_PRINT_UNITS)
+            + chart_rows * CHART_PRINT_UNITS + visual_placement.marker_units(body))
 
 
 def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
@@ -597,14 +616,38 @@ def _build_toc_pages_from_pdf_layout(
         pdf_path.unlink(missing_ok=True)
 
 
-def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None) -> str:
+def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
+                            visuals=None) -> str:
     markdown = markdown_path.read_text(encoding="utf-8")
-    return _markdown_text_to_print_html(markdown, markdown_path.parent, markdown_path.stem, toc_pages=toc_pages, charts=charts)
+    return _markdown_text_to_print_html(markdown, markdown_path.parent, markdown_path.stem, toc_pages=toc_pages,
+                                        charts=charts, visuals=visuals)
 
 
 def _draft_charts(draft) -> dict | None:
     """The rendered charts a bound draft carries (WS4), or None."""
     return getattr(draft, "engine_charts", None)
+
+
+def _export_visuals(session: Session, proposal: Proposal, client: Client | None, draft):
+    """Approved visuals for this export with Upwork-safe captions (WS5), or None when visuals do not apply."""
+    visuals = visual_placement.for_export(session, proposal, draft)
+    if visuals is None:
+        return None
+    placed = {key: replace(item, caption=_upwork_safe_text(item.caption, proposal, client) if item.caption else None)
+              for key, item in visuals.placed.items()}
+    return replace(visuals, placed=placed)
+
+
+def _visual_html(placed, base_dir: Path) -> str:
+    """An approved visual (WS5): the cover band, a decorative banner, or a captioned concept figure."""
+    src = _asset_uri(str(placed.print_path), base_dir)
+    if placed.slot == "cover":
+        return f'<img class="cover-art" src="{src}" alt="">'
+    if placed.slot.startswith("banner_"):
+        return f'<figure class="visual visual-banner"><img src="{src}" alt="" role="presentation"></figure>'
+    caption = html.escape(placed.caption or "")
+    figcaption = f"<figcaption>Concept: {caption}</figcaption>" if placed.caption else ""
+    return f'<figure class="visual visual-concept"><img src="{src}" alt="{caption}">{figcaption}</figure>'
 
 
 def _chart_image(charts: dict | None, line: str):
@@ -644,10 +687,13 @@ def _markdown_text_to_print_html(
     toc_pages: dict[str, int] | None = None,
     preview: bool = False,
     charts: dict | None = None,
+    visuals=None,
 ) -> str:
     compact_headings = _compact_headings_for_markdown(markdown)
-    body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts)
+    body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
+                           visuals=visuals)
     chart_css = CHART_FIGURE_CSS if charts and charts.get("images") else ""
+    chart_css += VISUAL_CSS if visuals and visuals.placed else ""
     preview_css = """
 html {
   background: #eef2f7;
@@ -905,6 +951,7 @@ def _parse_markdown(
     toc_pages: dict[str, int] | None = None,
     compact_headings: set[str] | None = None,
     charts: dict | None = None,
+    visuals=None,
 ) -> str:
     lines = markdown.splitlines()
     # Build the printed TOC from the headings this document actually contains, so a
@@ -1020,6 +1067,11 @@ def _parse_markdown(
             continue
 
         if line.strip().startswith("<!--"):
+            placed = visual_placement.placed_for_line(visuals, line)
+            if placed is not None:
+                flush_all()
+                output.append(_visual_html(placed, base_dir))
+                continue
             image = _chart_image(charts, line)
             if image is not None:
                 flush_all()
