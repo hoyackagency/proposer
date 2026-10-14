@@ -11,7 +11,8 @@ SUFFIXES = {"original_file": ".png", "print_file": ".print.jpg", "preview_file":
 
 
 def visuals_root() -> Path:
-    return Path(get_settings().client_assets_dir) / "visuals"
+    """Absolute, so writes, served images and export print paths agree when client_assets_dir is relative (the default)."""
+    return Path(get_settings().client_assets_dir).resolve() / "visuals"
 
 
 def proposal_dir(proposal_id) -> Path:

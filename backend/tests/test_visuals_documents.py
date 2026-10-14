@@ -9,6 +9,7 @@ import pytest
 from pypdf import PdfReader
 
 import app.services.document_service as docs
+from app.core.config import get_settings
 from app.services.charts import render as chart_render
 from app.services.visuals import placement, service, storage
 from tests.visual_fixtures import add_candidate, place_all, visual_db  # noqa: F401
@@ -57,6 +58,19 @@ def test_missing_print_file_is_skipped(visual_db) -> None:
     storage.file_path(p.id, f"{cover.approved_candidate_id}.print.jpg").unlink()
     html = docs.render_preview_html(s, p.id)
     assert 'class="cover-art"' not in html and html.count('<figure class="visual visual-banner">') == 3
+
+
+def test_relative_assets_dir_still_embeds_the_images(visual_db, monkeypatch) -> None:
+    """client_assets_dir defaults to a relative path; placed images must still embed, not leave empty <img> tags."""
+    s, p = visual_db.session, visual_db.proposal
+    monkeypatch.chdir(visual_db.tmp_path)
+    monkeypatch.setattr(get_settings(), "client_assets_dir", "assets")
+    place_all(s, p)
+    html = docs.render_preview_html(s, p.id)
+    assert '<img class="cover-art" src="data:image/jpeg;base64,' in html
+    assert html.count('<figure class="visual visual-banner"><img src="data:image/jpeg;base64,') == 3
+    assert html.count('<figure class="visual visual-concept"><img src="data:image/jpeg;base64,') == 2
+    assert ".print.jpg" not in html
 
 
 def test_markdown_export_has_concept_lines_only(visual_db) -> None:
