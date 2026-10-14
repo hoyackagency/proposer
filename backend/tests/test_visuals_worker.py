@@ -1,0 +1,296 @@
+"""Visuals worker: request -> scenes -> candidates -> one submission each -> polling -> files. Restart-safe."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from PIL import Image
+from sqlmodel import Session, select
+
+from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
+from app.services.hermes_client import HermesError
+from app.services.visuals import service, slots, storage, worker
+from app.services.visuals.comfy import ComfyError, map_status
+from tests.visual_fixtures import gradient_png, visual_db  # noqa: F401
+
+SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
+
+
+class FakeComfy:
+    def __init__(self) -> None:
+        self.submitted: list[str] = []
+        self.default = "success"
+        self.fail_submit = 0
+        self.image = gradient_png(320, 136)
+        self.on_fetch = None
+
+    def submit(self, prompt, *, model, seed, aspect_ratio, resolution):
+        if self.fail_submit:
+            self.fail_submit -= 1
+            raise ComfyError("network down")
+        self.submitted.append(prompt)
+        return f"job-{len(self.submitted)}"
+
+    def status(self, prompt_id):
+        return map_status(self.default), self.default
+
+    def fetch_image(self, prompt_id):
+        if self.on_fetch:
+            self.on_fetch()
+        return self.image
+
+    def close(self) -> None:
+        pass
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.t = datetime(2026, 10, 13, 12, 0, tzinfo=timezone.utc)
+
+    def __call__(self) -> datetime:
+        return self.t
+
+    def advance(self, **delta) -> None:
+        self.t += timedelta(**delta)
+
+
+def scenes_for(client, draft, requested, approved, cfg, *, timeout):
+    return {key: (SCENE, "One record for every job" if key.startswith("concept") else None) for key in requested}
+
+
+@pytest.fixture
+def world(visual_db):
+    comfy, clock = FakeComfy(), Clock()
+    deps = worker.Deps(comfy=lambda: comfy, write_scenes=scenes_for, now=clock)
+    return visual_db, comfy, clock, deps
+
+
+def rows(engine, model, **where):
+    with Session(engine) as s:
+        query = select(model)
+        for name, value in where.items():
+            query = query.where(getattr(model, name) == value)
+        return s.exec(query).all()
+
+
+def test_happy_path_from_request_to_ready_files(world) -> None:
+    db, comfy, clock, deps = world
+    service.start_generation(db.session, db.proposal)
+    worker.tick(db.engine, deps)
+    assert rows(db.engine, Request)[0].status == "done"
+    assert len(comfy.submitted) == 12 and all(c.status == "submitted" for c in rows(db.engine, Candidate))
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    ready = rows(db.engine, Candidate)
+    assert all(c.status == "ready" and c.width == 1950 for c in ready)
+    assert all(storage.file_path(db.proposal.id, c.print_file).is_file() for c in ready)
+    db.session.expire_all()
+    assert set(service.statuses(db.session, db.proposal.id).values()) == {"choose"}
+    assert service.slot_rows(db.session, db.proposal.id)["concept_1"].caption == "One record for every job"
+
+
+def test_each_candidate_is_submitted_exactly_once(world) -> None:
+    db, comfy, clock, deps = world
+    comfy.default = "executing"
+    service.start_generation(db.session, db.proposal)
+    for _ in range(4):
+        worker.tick(db.engine, deps)
+        clock.advance(seconds=11)
+    assert len(comfy.submitted) == 12
+    assert all(c.status == "submitted" for c in rows(db.engine, Candidate))
+
+
+def test_submission_is_retried_then_fails(world) -> None:
+    db, comfy, clock, deps = world
+    comfy.fail_submit = 10_000
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    for _ in range(3):
+        worker.tick(db.engine, deps)
+        clock.advance(seconds=60)
+    candidates = rows(db.engine, Candidate)
+    assert all(c.status == "failed" and c.attempts == 3 and "Submission failed" in c.error for c in candidates)
+
+
+def test_comfy_failure_marks_the_candidate_failed(world) -> None:
+    db, comfy, clock, deps = world
+    comfy.default = "non_retryable_error"
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    assert all(c.status == "failed" and "non_retryable_error" in c.error for c in rows(db.engine, Candidate))
+
+
+def test_jobs_time_out_after_thirty_minutes(world) -> None:
+    db, comfy, clock, deps = world
+    comfy.default = "executing"
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+    clock.advance(minutes=31)
+    worker.tick(db.engine, deps)
+    assert all(c.status == "failed" and c.error == "Timed out after 30 minutes" for c in rows(db.engine, Candidate))
+
+
+def test_missing_comfy_key_fails_candidates_with_a_clear_message(world) -> None:
+    db, comfy, clock, deps = world
+    deps.comfy = lambda: None
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+    assert all(c.status == "failed" and c.error == worker.NO_KEY for c in rows(db.engine, Candidate))
+
+
+def test_art_direction_failure_fails_the_request_without_candidates(world) -> None:
+    db, comfy, clock, deps = world
+
+    def down(*args, **kwargs):
+        raise HermesError("Hermes is unreachable (ConnectError).")
+
+    deps.write_scenes = down
+    service.start_generation(db.session, db.proposal)
+    worker.tick(db.engine, deps)
+    request = rows(db.engine, Request)[0]
+    assert request.status == "failed" and "unreachable" in request.error and rows(db.engine, Candidate) == []
+
+
+def test_recover_requeues_writing_once_and_never_resubmits(world) -> None:
+    db, comfy, clock, deps = world
+    s, p = db.session, db.proposal
+    s.add(Request(proposal_id=p.id, slots_json='["cover"]', status="writing", attempts=1))
+    s.add(Request(proposal_id=p.id, slots_json='["banner_issues"]', status="writing", attempts=2))
+    s.add(Candidate(proposal_id=p.id, slot="concept_1", scene=SCENE, prompt="p", model="m", resolution="2K",
+                    aspect_ratio="16:9", seed=3, status="submitted", comfy_prompt_id="job-x", submitted_at=clock()))
+    s.commit()
+    worker.recover(db.engine)
+    statuses = sorted((r.slots[0], r.status) for r in rows(db.engine, Request))
+    assert statuses == [("banner_issues", "failed"), ("cover", "queued")]
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    collected = rows(db.engine, Candidate, comfy_prompt_id="job-x")[0]
+    assert collected.status == "ready"
+    assert all("Scene: " in prompt for prompt in comfy.submitted) and len(comfy.submitted) == 2  # only the re-queued cover
+
+
+def test_in_flight_cap(world, monkeypatch) -> None:
+    db, comfy, clock, deps = world
+    monkeypatch.setattr(worker, "MAX_IN_FLIGHT", 2)
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    service.regenerate(db.session, db.proposal, "banner_issues", SCENE)
+    comfy.default = "executing"
+    worker.tick(db.engine, deps)
+    assert len(comfy.submitted) == 2
+
+
+def test_result_for_a_deleted_proposal_leaves_no_files(world) -> None:
+    db, comfy, clock, deps = world
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+
+    def delete_everything():
+        with Session(db.engine) as s:
+            service.delete_rows(s, db.proposal.id)
+            s.commit()
+
+    comfy.on_fetch = delete_everything
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    folder = storage.proposal_dir(db.proposal.id)
+    assert not folder.exists() or list(folder.iterdir()) == []
+
+
+def test_run_worker_returns_when_stopped(world) -> None:
+    import threading
+
+    db, comfy, clock, deps = world
+    stop = threading.Event()
+    stop.set()
+    worker.run_worker(db.engine, stop, deps)
+
+
+# --- Rulings R12 and R13: a failure the worker did not foresee settles the candidate; it is never polled forever ---
+
+
+def logged_failures(caplog) -> list:
+    """The worker's logged exceptions (records that carry a traceback)."""
+    return [record for record in caplog.records if record.name == worker.LOG.name and record.exc_info]
+
+
+def test_unexpected_error_collecting_the_image_fails_the_candidate(world, caplog) -> None:
+    db, comfy, clock, deps = world
+    fetches: list[int] = []
+
+    def unexpected_output_shape():
+        fetches.append(1)
+        raise TypeError("'NoneType' object is not iterable")
+
+    comfy.on_fetch = unexpected_output_shape
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    candidates = rows(db.engine, Candidate)
+    assert len(candidates) == 2
+    assert all(c.status == "failed" and c.error.startswith("Could not collect the image") for c in candidates)
+    assert [record.exc_info[0] for record in logged_failures(caplog)] == [TypeError, TypeError]
+    clock.advance(seconds=60)
+    worker.tick(db.engine, deps)
+    assert len(fetches) == 2  # one fetch per candidate; a failed candidate is not fetched again
+
+
+def test_unexpected_error_processing_the_image_fails_the_candidate_and_leaves_no_files(world, monkeypatch, caplog) -> None:
+    db, comfy, clock, deps = world
+    calls: list[int] = []
+
+    def bomb(raw, final_ratio):
+        calls.append(1)
+        raise Image.DecompressionBombError("Image size exceeds the limit")  # neither a ValueError nor an OSError
+
+    monkeypatch.setattr(worker.images, "process", bomb)
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    candidates = rows(db.engine, Candidate)
+    assert len(candidates) == 2
+    assert all(c.status == "failed" and c.error.startswith("Could not process the image") for c in candidates)
+    folder = storage.proposal_dir(db.proposal.id)
+    assert not folder.exists() or list(folder.iterdir()) == []
+    assert [record.exc_info[0] for record in logged_failures(caplog)] == [Image.DecompressionBombError] * 2
+    clock.advance(seconds=60)
+    worker.tick(db.engine, deps)
+    assert len(calls) == 2  # one attempt per candidate; a failed candidate is not processed again
+
+
+def test_failed_processing_removes_partly_written_files(world, monkeypatch) -> None:
+    db, comfy, clock, deps = world
+
+    def disk_fills_after_the_original(proposal_id, candidate_id, processed):
+        folder = storage.proposal_dir(proposal_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{candidate_id}.png").write_bytes(processed.original_png)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(worker.storage, "write_candidate", disk_fills_after_the_original)
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    candidates = rows(db.engine, Candidate)
+    assert len(candidates) == 2
+    assert all(c.status == "failed" and c.error.startswith("Could not process the image") for c in candidates)
+    assert list(storage.proposal_dir(db.proposal.id).iterdir()) == []
+
+
+def test_comfy_outage_while_collecting_keeps_polling_until_the_timeout(world) -> None:
+    db, comfy, clock, deps = world
+
+    def outage():
+        raise ComfyError("Comfy Cloud is unreachable (ConnectError)")
+
+    comfy.on_fetch = outage
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    assert all(c.status == "submitted" for c in rows(db.engine, Candidate))  # an outage does not fail a paid job
+    clock.advance(minutes=31)
+    worker.tick(db.engine, deps)
+    assert all(c.status == "failed" and c.error == "Timed out after 30 minutes" for c in rows(db.engine, Candidate))

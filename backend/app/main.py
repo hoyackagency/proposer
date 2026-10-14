@@ -21,6 +21,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     stop = threading.Event()
     if settings.adversarial_worker_enabled:
         threading.Thread(target=run_worker, args=(engine, stop), daemon=True, name="adversarial-worker").start()
+    from app.services.visuals.worker import run_worker as run_visuals_worker
+    if settings.visuals_worker_enabled:
+        threading.Thread(target=run_visuals_worker, args=(engine, stop), daemon=True, name="visuals-worker").start()
     try:
         yield
     finally:
