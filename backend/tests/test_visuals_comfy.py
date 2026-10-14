@@ -10,10 +10,16 @@ from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFaile
 from tests.visual_fixtures import gradient_png
 
 BASE = "https://cloud.test"
+KEY = "comfy-sk-0123456789abcdef"
+JOB = {"model": "m", "seed": 1, "aspect_ratio": "16:9", "resolution": "2K"}
 
 
 def client_with(handler) -> ComfyClient:
     return ComfyClient(BASE, "k-123", transport=httpx.MockTransport(handler))
+
+
+def keyed_client(handler, key: str = KEY) -> ComfyClient:
+    return ComfyClient(BASE, key, transport=httpx.MockTransport(handler))
 
 
 def test_submit_posts_the_graph_with_the_key() -> None:
@@ -170,3 +176,88 @@ def test_reads_keep_plain_comfy_errors() -> None:
         with pytest.raises(ComfyError) as info:
             call()
         assert not isinstance(info.value, ComfySubmitFailed)
+
+
+# --- Final review I2: Comfy's reply is quoted in error messages, and a reply may echo the key back ---------------------
+
+
+def echoed_body(request) -> str:
+    """The submit body as a server might echo it back: parsed and re-serialised with sorted keys, so extra_data (which
+    holds the key) comes first. Echoed in file order it would sit after the prompt, outside the 300-character excerpt."""
+    return json.dumps(json.loads(request.content), sort_keys=True)
+
+
+def test_an_http_error_that_echoes_the_request_does_not_leak_the_key() -> None:
+    """The submit body carries the key in extra_data, and a server may quote a rejected request back in its error."""
+    def echo(request):
+        return httpx.Response(400, text=echoed_body(request))
+
+    with pytest.raises(ComfyError) as info:
+        keyed_client(echo).submit("draw", **JOB)
+    message = str(info.value)
+    assert "HTTP 400" in message and "api_key_comfy_org" in message  # the echo is still quoted ...
+    assert KEY not in message  # ... without the key
+
+
+@pytest.mark.parametrize("quote", [
+    pytest.param(lambda body: "invalid extra_data " + json.dumps(body["extra_data"]), id="string"),
+    pytest.param(lambda body: {"message": "invalid extra_data", "extra_data": body["extra_data"]}, id="object"),
+])
+def test_a_rejected_workflow_that_quotes_the_request_does_not_leak_the_key(quote) -> None:
+    def echo(request):
+        return httpx.Response(200, json={"error": quote(json.loads(request.content))})
+
+    with pytest.raises(ComfySubmitFailed, match="rejected the workflow") as info:
+        keyed_client(echo).submit("draw", **JOB)
+    message = str(info.value)
+    assert "api_key_comfy_org" in message and KEY not in message
+
+
+def test_a_reply_that_echoes_the_key_header_does_not_leak_it_on_a_read_either() -> None:
+    def echo(request):
+        return httpx.Response(401, text=f"unknown credentials {request.headers['x-api-key']} for {request.url.path}")
+
+    with pytest.raises(ComfyError) as info:
+        keyed_client(echo).status("p-1")
+    assert "HTTP 401" in str(info.value) and "/api/job/p-1/status" in str(info.value) and KEY not in str(info.value)
+
+    def job_echo(request):
+        return httpx.Response(500, text=f"{request.headers['x-api-key']} failed")
+
+    with pytest.raises(ComfyError) as info:
+        keyed_client(job_echo).fetch_image("p-1")
+    assert "HTTP 500" in str(info.value) and KEY not in str(info.value)
+
+
+def test_the_key_is_removed_before_the_reply_is_cut_short() -> None:
+    """A key that straddles the 300-character cut must not be left half visible."""
+    def straddles(request):
+        return httpx.Response(500, text="x" * 295 + KEY + " and more")
+
+    with pytest.raises(ComfyError) as info:
+        keyed_client(straddles).submit("draw", **JOB)
+    message = str(info.value)
+    assert KEY[:5] not in message and message.count("x") == 295
+
+
+def test_a_key_that_json_escapes_is_removed_from_an_echoed_body() -> None:
+    odd = 'ab"cd\\ef-123'  # ab"cd\ef-123: an echoed JSON body shows it as ab\"cd\\ef-123
+
+    def echo(request):
+        return httpx.Response(400, text=echoed_body(request))
+
+    with pytest.raises(ComfyError) as info:
+        keyed_client(echo, odd).submit("draw", **JOB)
+    message = str(info.value)
+    assert "api_key_comfy_org" in message
+    assert odd not in message and json.dumps(odd)[1:-1] not in message and "ef-123" not in message
+
+
+def test_an_empty_key_redacts_nothing() -> None:
+    """Guards the implementation: replacing an empty string would insert the marker between every character."""
+    def boom(request):
+        return httpx.Response(500, text="boom")
+
+    with pytest.raises(ComfyError) as info:
+        keyed_client(boom, "").submit("draw", **JOB)
+    assert str(info.value).endswith("HTTP 500: boom")

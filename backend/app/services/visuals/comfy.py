@@ -10,6 +10,8 @@ status and fetch_image are idempotent reads, so all their failures are plain Com
 
 from __future__ import annotations
 
+import json
+
 import httpx
 
 MAX_IMAGE_BYTES = 30 * 1024 * 1024
@@ -54,14 +56,15 @@ def graph(prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: 
     }
 
 
-def _brief(value: object) -> str:
-    return " ".join(str(value).split())[:300]
-
-
 class ComfyClient:
     def __init__(self, base_url: str, api_key: str, *, timeout: float = 60.0,
                  transport: httpx.BaseTransport | None = None) -> None:
         self._key = api_key
+        # What an error message must never carry: the key as it is, and as the JSON body it travels in would show it
+        # (a server may echo that body back). Longest first, so one form never breaks up another. An empty key
+        # redacts nothing: replacing "" would put the marker between every character.
+        forms = {api_key, json.dumps(api_key)[1:-1]} - {""}
+        self._secrets = sorted(forms, key=len, reverse=True)
         self._api = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout, transport=transport,
                                  headers={"X-API-Key": api_key})
         self._storage = httpx.Client(timeout=timeout, transport=transport, follow_redirects=True)
@@ -70,6 +73,15 @@ class ComfyClient:
         self._api.close()
         self._storage.close()
 
+    def _brief(self, value: object) -> str:
+        """A short excerpt of Comfy's reply for an error message. Every message that quotes Comfy goes through here,
+        so this is the one place the key is removed (spec: the key is never logged, and these messages reach the
+        panel, the MCP summary and the log). It goes first, so a key at the cut is not left half visible."""
+        text = str(value)
+        for secret in self._secrets:
+            text = text.replace(secret, "[redacted]")
+        return " ".join(text.split())[:300]
+
     def submit(self, prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: str) -> str:
         """The new job's prompt id. A plain ComfyError means the job surely never reached Comfy (safe to retry);
         every other failure is a ComfySubmitFailed, because the job may be queued and charged."""
@@ -77,7 +89,7 @@ class ComfyClient:
                 "extra_data": {"api_key_comfy_org": self._key}}
         data = self._json("POST", "/api/prompt", uncertain=ComfySubmitFailed, json=body)
         if data.get("error"):
-            raise ComfySubmitFailed(f"Comfy rejected the workflow: {_brief(data['error'])}")
+            raise ComfySubmitFailed(f"Comfy rejected the workflow: {self._brief(data['error'])}")
         prompt_id = data.get("prompt_id")
         if not prompt_id:
             raise ComfySubmitFailed("Comfy did not return a prompt_id")
@@ -125,7 +137,7 @@ class ComfyClient:
         response = self._send(self._api, method, path, uncertain=uncertain, **kwargs)
         if response.status_code >= 400:
             error = ComfyError if response.status_code in REFUSED_STATUSES else uncertain
-            raise error(f"Comfy Cloud returned HTTP {response.status_code}: {_brief(response.text)}")
+            raise error(f"Comfy Cloud returned HTTP {response.status_code}: {self._brief(response.text)}")
         try:
             data = response.json()
         except ValueError as exc:

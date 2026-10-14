@@ -1,7 +1,9 @@
 """Visuals worker: request -> scenes -> candidates -> one submission each -> polling -> files. Restart-safe."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
 from PIL import Image
 from sqlmodel import Session, select
@@ -9,7 +11,7 @@ from sqlmodel import Session, select
 from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
 from app.services.hermes_client import HermesError
 from app.services.visuals import service, slots, storage, worker
-from app.services.visuals.comfy import ComfyError, ComfySubmitFailed, map_status
+from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed, map_status
 from tests.visual_fixtures import gradient_png, visual_db  # noqa: F401
 
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
@@ -357,3 +359,24 @@ def test_an_unconfirmed_submit_is_never_retried(world, caplog) -> None:
     assert len(calls) == 2  # one submit per candidate; a retry could queue and charge a second job
     warnings = " ".join(r.getMessage() for r in caplog.records if r.name == worker.LOG.name and r.levelname == "WARNING")
     assert all(str(c.id) in warnings for c in candidates)
+
+
+# --- Final review I2: the key never reaches a candidate's error text (so the panel and the MCP last_error) or the log ---
+
+
+def test_a_comfy_reply_that_echoes_the_key_never_reaches_the_candidate_or_the_log(world, caplog) -> None:
+    db, comfy, clock, deps = world
+    secret = "sk-live-9f8e7d6c5b4a3210"
+
+    def echoes_the_request(request):
+        # parsed and re-serialised with sorted keys, so extra_data (which holds the key) comes first
+        return httpx.Response(400, text=json.dumps(json.loads(request.content), sort_keys=True))
+
+    deps.comfy = lambda: ComfyClient("https://cloud.test", secret, transport=httpx.MockTransport(echoes_the_request))
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)
+    candidates = rows(db.engine, Candidate)
+    assert len(candidates) == 2
+    assert all(c.status == "failed" and c.error.startswith("Submission failed: Comfy Cloud returned HTTP 400") for c in candidates)
+    assert all("api_key_comfy_org" in c.error and secret not in c.error for c in candidates)
+    assert "not retried" in caplog.text and secret not in caplog.text
