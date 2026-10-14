@@ -23,6 +23,7 @@ def init_db() -> None:
     _ensure_document_columns()
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
+    _ensure_visual_agent_config()
     _ensure_thunderstaff_seeds()
     _ensure_company_profile()
 
@@ -235,6 +236,22 @@ def _ensure_default_agent_configs() -> None:
             ),
         )
         session.add(config)
+        session.commit()
+
+
+def _ensure_visual_agent_config() -> None:
+    """Seed the WS5 art-director settings (Hermes profile and Comfy image model) once."""
+    from app.services.visuals.config import AGENT_KEY, AGENT_NAME, DEFAULT_SETTINGS
+
+    with Session(engine) as session:
+        if session.exec(select(AgentConfig).where(AgentConfig.agent_key == AGENT_KEY)).first() is not None:
+            return
+        session.add(AgentConfig(
+            name=AGENT_NAME,
+            agent_key=AGENT_KEY,
+            description="Hermes art-director profile and Comfy Cloud image settings for proposal visuals (WS5).",
+            settings_json=json.dumps(DEFAULT_SETTINGS, indent=2),
+        ))
         session.commit()
 
 
