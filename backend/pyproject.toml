@@ -17,11 +17,12 @@ dependencies = [
   "pillow>=10.0.0",
   "crewai[anthropic,openai]>=0.175.0; python_version < '3.14'",
   "pyyaml>=6.0",
+  # hermes_client, the Comfy client and the Fireflies client call out over HTTP at runtime.
+  "httpx>=0.27.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-  "httpx>=0.27.0",
   "pytest>=8.3.0",
 ]
 

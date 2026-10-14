@@ -160,7 +160,7 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     data = payload.model_dump(exclude_unset=True)
-    for key in ("proposal_template", "bid_context", "gov_attach_msa"):
+    for key in ("proposal_template", "bid_context", "gov_attach_msa", "include_charts", "include_visuals"):
         if key in data and data[key] is None:
             raise HTTPException(status_code=422, detail=f"{key} cannot be null")
     if "bid_context" in data:
@@ -202,8 +202,12 @@ def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     for document in documents:
         _delete_generated_file(document.storage_key)
         session.delete(document)
+    from app.services.visuals import service as visual_service, storage as visual_storage
+    visual_service.delete_rows(session, proposal_id)
+    session.flush()  # children must be deleted before the proposal: no ORM relationship orders the DELETEs
     session.delete(proposal)
     session.commit()
+    visual_storage.delete_proposal_files(proposal_id)
     return {"status": "deleted", "proposal_id": str(proposal_id)}
 
 

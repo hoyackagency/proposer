@@ -76,14 +76,12 @@ STANDARD_UNSET_REASON = "the draft was priced from an engine offer that is no lo
 GOV_UNSET_REASON = "the draft was priced from an engine offer that is no longer set; choose an offer or regenerate the pricing"
 
 
-def offer_applies(session, proposal, draft) -> bool:
-    """Whether an engine offer prices this draft at all. Planning and Thunderstaff ignore offers (WS3c)."""
+def standard_template(session, proposal, draft) -> bool:
+    """A standard Hoyack draft: not Gov, not Planning, not the Thunderstaff variant (shared by offers and WS5 visuals)."""
     from app.schemas.gov import GovProposalDraft
     from app.schemas.proposal_writer import PlanningDraft
 
-    if isinstance(draft, GovProposalDraft):
-        return draft.commercial_variant not in NON_ENGINE_GOV_VARIANTS
-    if isinstance(draft, PlanningDraft):
+    if isinstance(draft, (GovProposalDraft, PlanningDraft)):
         return False
     from app.services import proposal_writer_service as writer
     from app.services.variants import registry
@@ -93,6 +91,15 @@ def offer_applies(session, proposal, draft) -> bool:
     # Stored planning drafts load as plain ProposalDraft; the latest writer run says whether it is planning.
     latest = writer._latest_writer_run(session, proposal.id) if proposal.id else None
     return not (latest is not None and writer._is_planning_request(writer._writer_request_from_run(latest)))
+
+
+def offer_applies(session, proposal, draft) -> bool:
+    """Whether an engine offer prices this draft at all. Planning and Thunderstaff ignore offers (WS3c)."""
+    from app.schemas.gov import GovProposalDraft
+
+    if isinstance(draft, GovProposalDraft):
+        return draft.commercial_variant not in NON_ENGINE_GOV_VARIANTS
+    return standard_template(session, proposal, draft)
 
 
 def stale_reason(session, proposal, draft) -> str | None:

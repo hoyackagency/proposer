@@ -9,6 +9,7 @@ from app.models.pricing_model import PricingModel
 from app.models.proposal import Proposal
 from app.models.qa_record import QARecord
 from app.models.transcript import Transcript
+from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
 
 __all__ = [
     "AgentRun",
@@ -21,6 +22,9 @@ __all__ = [
     "PainChainAnalysis",
     "PricingModel",
     "Proposal",
+    "ProposalVisualCandidate",
+    "ProposalVisualRequest",
+    "ProposalVisualSlot",
     "QARecord",
     "Transcript",
 ]

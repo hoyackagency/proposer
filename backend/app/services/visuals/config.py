@@ -1,0 +1,50 @@
+"""The visual_art_director agent config: Hermes profile, image model, resolution, style and candidates per slot."""
+
+import json
+from typing import Literal
+
+from pydantic import BaseModel, Field, ValidationError
+from sqlmodel import select
+
+from app.models import AgentConfig
+
+AGENT_KEY = "visual_art_director"
+AGENT_NAME = "Default Visual Art Director"
+DEFAULT_SETTINGS = {
+    "hermes_profile": "art-director",
+    "image_model": "gemini-3-pro-image-preview",
+    "resolution": "2K",
+    "style": "editorial_illustration",
+    "candidates_per_slot": 2,
+}
+
+
+class VisualConfig(BaseModel):
+    hermes_profile: str = "art-director"
+    image_model: str = "gemini-3-pro-image-preview"
+    resolution: Literal["1K", "2K", "4K"] = "2K"
+    style: str = "editorial_illustration"
+    candidates_per_slot: int = Field(default=2, ge=1, le=4)
+
+
+def load_config(session) -> VisualConfig:
+    """The active config merged over the defaults. ValueError when a value is out of range or unknown."""
+    from app.services.visuals.prompts import STYLE_PRESETS
+
+    record = session.exec(
+        select(AgentConfig)
+        .where(AgentConfig.agent_key == AGENT_KEY, AgentConfig.is_active == True)  # noqa: E712
+        .order_by(AgentConfig.updated_at.desc())
+    ).first()
+    try:
+        stored = json.loads(record.settings_json) if record else {}
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"The {AGENT_KEY} settings are not valid JSON") from exc
+    try:
+        cfg = VisualConfig.model_validate({**DEFAULT_SETTINGS, **(stored if isinstance(stored, dict) else {})})
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        raise ValueError(f"Invalid {AGENT_KEY} setting {'.'.join(map(str, first['loc']))}: {first['msg']}") from exc
+    if cfg.style not in STYLE_PRESETS:
+        raise ValueError(f"Unknown visual style: {cfg.style}")
+    return cfg

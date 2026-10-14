@@ -7,6 +7,7 @@ from typing import Callable, Literal
 
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES
+from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
 RENDERED_FORMATS = frozenset({"docx", "pdf"})
@@ -263,6 +264,13 @@ def check_chart_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return [Hit("Pricing", f"Chart {kind} was left out: {reason}") for kind, reason in facts.chart_omissions]
 
 
+def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    if not facts.visual_pending:
+        return []
+    labels = ", ".join(VISUAL_SLOTS[key].label if key in VISUAL_SLOTS else key for key in facts.visual_pending)
+    return [Hit("Visuals", f"Visuals waiting for a pick: {labels}. Pick or skip them in the Visuals panel, or turn visuals off.")]
+
+
 REGISTRY: dict[str, Check] = {
     "placeholder": Check(check_placeholder, "block", "Unfilled placeholders: {{…}}, [[…]], TBD, TODO, XXX, <insert…>, [input needed: …]"),
     "msa_missing": Check(check_msa_missing, "block", "MSA fields with no value"),
@@ -277,4 +285,5 @@ REGISTRY: dict[str, Check] = {
     "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
     "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
     "chart_missing": Check(check_chart_missing, "warn", "A chart was left out of the document"),
+    "visual_unapproved": Check(check_visual_unapproved, "warn", "Generated visuals that are still waiting for the owner's pick"),
 }

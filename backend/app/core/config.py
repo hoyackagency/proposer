@@ -42,6 +42,14 @@ class Settings(BaseSettings):
     hermes_model_alias: str = "hermes-agent"
     hermes_timeout_seconds: float = 600.0
     hermes_review_manifest_file: str = "/run/hermes-review-profiles.json"
+
+    # WS5 visuals: Comfy Cloud renders the images; the key comes from COMFY_CLOUD_API_KEY in the project .env.
+    comfy_cloud_api_key: str | None = None
+    comfy_cloud_base_url: str = "https://cloud.comfy.org"
+    visuals_worker_enabled: bool = True
+    visuals_job_timeout_minutes: int = 30
+    visuals_art_direction_timeout_seconds: float = 240.0
+
     adversarial_worker_enabled: bool = True
 
 

@@ -1,0 +1,325 @@
+"""Visual slots for a proposal: derived status, the state payload and the owner's actions."""
+
+from __future__ import annotations
+
+import json
+import random
+from datetime import datetime, timezone
+from pathlib import Path
+
+from sqlmodel import select
+
+from app.models import Client
+from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
+from app.services.visuals import guard, prompts, slots, storage
+from app.services.visuals.config import VisualConfig, load_config
+
+ACTIVE = ("queued", "writing")
+IN_FLIGHT = ("queued", "submitted")
+UNSET = object()
+
+
+class VisualConflict(ValueError):
+    """The action conflicts with work in progress (HTTP 409)."""
+
+
+class VisualRejected(ValueError):
+    """The request or the text is not acceptable (HTTP 400)."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def standard_draft(session, proposal):
+    """The latest draft when it is a standard Hoyack draft, else None."""
+    from app.services import engine_pricing
+    from app.services.proposal_writer_service import latest_proposal_draft
+
+    try:
+        draft = latest_proposal_draft(session, proposal.id)
+    except ValueError:
+        return None
+    if draft is None or not engine_pricing.standard_template(session, proposal, draft):
+        return None
+    return draft
+
+
+def applies(session, proposal, draft) -> bool:
+    """Visuals are placed only on standard drafts with the switch on."""
+    from app.services import engine_pricing
+
+    return (bool(getattr(proposal, "include_visuals", True)) and draft is not None
+            and engine_pricing.standard_template(session, proposal, draft))
+
+
+def slot_rows(session, proposal_id) -> dict[str, ProposalVisualSlot]:
+    rows = session.exec(select(ProposalVisualSlot).where(ProposalVisualSlot.proposal_id == proposal_id)).all()
+    return {row.slot: row for row in rows}
+
+
+def candidates_by_slot(session, proposal_id) -> dict[str, list[ProposalVisualCandidate]]:
+    """Every slot's candidates, newest first."""
+    rows = session.exec(select(ProposalVisualCandidate).where(ProposalVisualCandidate.proposal_id == proposal_id)
+                        .order_by(ProposalVisualCandidate.created_at.desc())).all()
+    grouped: dict[str, list[ProposalVisualCandidate]] = {key: [] for key in slots.SLOT_KEYS}
+    for row in rows:
+        grouped.setdefault(row.slot, []).append(row)
+    return grouped
+
+
+def active_request(session, proposal_id) -> ProposalVisualRequest | None:
+    return session.exec(select(ProposalVisualRequest).where(ProposalVisualRequest.proposal_id == proposal_id,
+                                                            ProposalVisualRequest.status.in_(ACTIVE))).first()
+
+
+def latest_request(session, proposal_id) -> ProposalVisualRequest | None:
+    return session.exec(select(ProposalVisualRequest).where(ProposalVisualRequest.proposal_id == proposal_id)
+                        .order_by(ProposalVisualRequest.created_at.desc())).first()
+
+
+def slot_status(key: str, row, slot_candidates: list, requested: set[str]) -> str:
+    """approved > skipped > generating > choose > failed > empty (spec: the first rule that matches wins)."""
+    if row is not None and row.approved_candidate_id is not None:
+        if any(c.id == row.approved_candidate_id and c.status == "ready" for c in slot_candidates):
+            return "approved"
+    if row is not None and row.skipped:
+        return "skipped"
+    if key in requested or any(c.status in IN_FLIGHT for c in slot_candidates):
+        return "generating"
+    if any(c.status == "ready" for c in slot_candidates):
+        return "choose"
+    return "failed" if slot_candidates else "empty"
+
+
+def statuses(session, proposal_id) -> dict[str, str]:
+    rows, grouped = slot_rows(session, proposal_id), candidates_by_slot(session, proposal_id)
+    request = active_request(session, proposal_id)
+    requested = set(request.slots) if request else set()
+    return {key: slot_status(key, rows.get(key), grouped[key], requested) for key in slots.SLOT_KEYS}
+
+
+def _image_url(proposal_id, candidate_id, size: str) -> str:
+    return f"/proposals/{proposal_id}/visuals/candidates/{candidate_id}/image?size={size}"
+
+
+def _candidate_payload(candidate: ProposalVisualCandidate, approved_id) -> dict:
+    ready = candidate.status == "ready"
+    return {
+        "id": str(candidate.id),
+        "status": candidate.status,
+        "error": candidate.error,
+        "created_at": candidate.created_at.isoformat() if candidate.created_at else None,
+        "approved": candidate.id == approved_id,
+        "preview_url": _image_url(candidate.proposal_id, candidate.id, "preview") if ready else None,
+        "print_url": _image_url(candidate.proposal_id, candidate.id, "print") if ready else None,
+    }
+
+
+def _request_payload(request: ProposalVisualRequest | None) -> dict | None:
+    if request is None:
+        return None
+    return {
+        "id": str(request.id), "status": request.status, "slots": request.slots, "error": request.error,
+        "active": request.status in ACTIVE,
+        "created_at": request.created_at.isoformat() if request.created_at else None,
+        "finished_at": request.finished_at.isoformat() if request.finished_at else None,
+    }
+
+
+def state(session, proposal) -> dict:
+    from app.services.adversarial import service as adversarial
+
+    draft = standard_draft(session, proposal)
+    rows, grouped = slot_rows(session, proposal.id), candidates_by_slot(session, proposal.id)
+    request = active_request(session, proposal.id)
+    requested = set(request.slots) if request else set()
+    counts = {"choose": 0, "generating": 0, "failed": 0}
+    payload = []
+    for slot in slots.SLOTS:
+        row = rows.get(slot.key)
+        status = slot_status(slot.key, row, grouped[slot.key], requested)
+        if status in counts:
+            counts[status] += 1
+        approved_id = row.approved_candidate_id if row else None
+        payload.append({
+            "slot": slot.key, "label": slot.label, "kind": slot.kind, "status": status,
+            "scene": row.scene if row else None, "caption": row.caption if row else None,
+            "approved_candidate_id": str(approved_id) if approved_id else None,
+            "skipped": bool(row.skipped) if row else False,
+            "candidates": [_candidate_payload(c, approved_id) for c in grouped[slot.key]],
+        })
+    return {
+        "proposal_id": str(proposal.id),
+        "include_visuals": bool(proposal.include_visuals),
+        "standard": draft is not None,
+        "applies": draft is not None and bool(proposal.include_visuals),
+        "review_in_progress": bool(adversarial.review_in_progress(session, proposal.id)),
+        "request": _request_payload(latest_request(session, proposal.id)),
+        "slots": payload,
+        "counts": counts,
+    }
+
+
+def _config(session) -> VisualConfig:
+    try:
+        return load_config(session)
+    except ValueError as exc:
+        raise VisualRejected(str(exc)) from exc
+
+
+def _require_standard(session, proposal):
+    draft = standard_draft(session, proposal)
+    if draft is None:
+        raise VisualRejected("Visuals need a standard proposal with a draft; write the draft first")
+    return draft
+
+
+def _require_no_review(session, proposal) -> None:
+    from app.services.adversarial import service as adversarial
+
+    if adversarial.review_in_progress(session, proposal.id):
+        raise VisualConflict("Wait for the automatic review to finish; its master revision may change the text the scenes come from")
+
+
+def _covered(session, proposal_id, key: str) -> bool:
+    request = active_request(session, proposal_id)
+    return request is not None and key in request.slots
+
+
+def _in_flight(session, proposal_id, key: str) -> bool:
+    """Whether the slot has candidates queued or submitted (paid jobs that have not settled)."""
+    return session.exec(select(ProposalVisualCandidate.id).where(
+        ProposalVisualCandidate.proposal_id == proposal_id, ProposalVisualCandidate.slot == key,
+        ProposalVisualCandidate.status.in_(IN_FLIGHT)).limit(1)).first() is not None
+
+
+def slot_row(session, proposal_id, key: str) -> ProposalVisualSlot:
+    """The slot's row, created when missing. The caller commits."""
+    row = session.exec(select(ProposalVisualSlot).where(ProposalVisualSlot.proposal_id == proposal_id,
+                                                        ProposalVisualSlot.slot == key)).first()
+    if row is None:
+        row = ProposalVisualSlot(proposal_id=proposal_id, slot=key)
+        session.add(row)
+    return row
+
+
+def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConfig) -> list[ProposalVisualCandidate]:
+    """Queue cfg.candidates_per_slot candidates for one slot. The caller commits."""
+    slot = slots.get(key)
+    prompt = prompts.build(key, scene, cfg.style)
+    queued = []
+    for _ in range(cfg.candidates_per_slot):
+        candidate = ProposalVisualCandidate(proposal_id=proposal_id, slot=key, scene=scene, prompt=prompt,
+                                            model=cfg.image_model, resolution=cfg.resolution,
+                                            aspect_ratio=slot.aspect_ratio, seed=random.randint(0, 2**31 - 1))
+        session.add(candidate)
+        queued.append(candidate)
+    return queued
+
+
+def start_generation(session, proposal) -> ProposalVisualRequest:
+    from app.services.proposal_writer_service import _latest_writer_run, lock_proposal_drafts
+
+    _require_standard(session, proposal)
+    _require_no_review(session, proposal)
+    lock_proposal_drafts(session, proposal.id)  # simultaneous Generates queue here; the second then sees the first's request
+    if active_request(session, proposal.id) is not None:
+        raise VisualConflict("Visuals are already being generated for this proposal")
+    _config(session)
+    wanted = [key for key, status in statuses(session, proposal.id).items() if status not in ("approved", "skipped", "generating")]
+    if not wanted:
+        raise VisualRejected("Every slot is approved, skipped or generating")
+    run = _latest_writer_run(session, proposal.id)
+    request = ProposalVisualRequest(proposal_id=proposal.id, slots_json=json.dumps(wanted), draft_run_id=run.id if run else None)
+    session.add(request)
+    session.commit()
+    session.refresh(request)
+    return request
+
+
+def regenerate(session, proposal, key: str, scene: str | None = None) -> list[ProposalVisualCandidate]:
+    slots.get(key)
+    _require_standard(session, proposal)
+    _require_no_review(session, proposal)
+    if _covered(session, proposal.id, key):
+        raise VisualConflict("The art director is writing this slot's scene; wait for it to finish")
+    if _in_flight(session, proposal.id, key):  # the panel locks its button, but an MCP client could stack paid jobs
+        raise VisualConflict("New images for this slot are still being generated; wait for them to finish")
+    cfg = _config(session)
+    row = slot_row(session, proposal.id, key)
+    if scene is not None:
+        problems = guard.check_scene(scene, session.get(Client, proposal.client_id))
+        if problems:
+            raise VisualRejected("; ".join(problems))
+        row.scene = " ".join(scene.split())
+    if not row.scene:
+        raise VisualRejected("Generate visuals first or provide a scene")
+    row.skipped = False
+    row.updated_at = _now()
+    queued = queue_candidates(session, proposal.id, key, row.scene, cfg)
+    session.commit()
+    return queued
+
+
+def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skipped=UNSET) -> ProposalVisualSlot:
+    slot = slots.get(key)
+    if (scene is not UNSET or caption is not UNSET) and _covered(session, proposal.id, key):
+        raise VisualConflict("The art director is writing this slot's scene; wait for it to finish")
+    problems: list[str] = []
+    if scene is not UNSET:
+        problems += guard.check_scene(scene, session.get(Client, proposal.client_id))
+    if caption is not UNSET:
+        if slot.kind != "concept":
+            raise VisualRejected("Only concept slots have captions")
+        problems += guard.check_caption(caption)
+    if problems:
+        raise VisualRejected("; ".join(problems))
+    row = slot_row(session, proposal.id, key)
+    if scene is not UNSET:
+        row.scene = " ".join(scene.split())
+    if caption is not UNSET:
+        row.caption = " ".join(caption.split())
+    if skipped is not UNSET:
+        row.skipped = bool(skipped)
+    row.updated_at = _now()
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def pick(session, proposal, key: str, candidate_id) -> ProposalVisualSlot:
+    slots.get(key)
+    row = slot_row(session, proposal.id, key)
+    if candidate_id is None:
+        row.approved_candidate_id = None
+    else:
+        candidate = session.get(ProposalVisualCandidate, candidate_id)
+        if candidate is None or candidate.proposal_id != proposal.id or candidate.slot != key:
+            raise LookupError("Candidate not found for this slot")
+        if candidate.status != "ready":
+            raise VisualConflict("Only a ready candidate can be picked")
+        row.approved_candidate_id = candidate.id
+        row.skipped = False
+    row.updated_at = _now()
+    session.commit()
+    session.refresh(row)
+    return row
+
+
+def candidate_file(session, proposal_id, candidate_id, size: str) -> Path:
+    candidate = session.get(ProposalVisualCandidate, candidate_id)
+    if candidate is None or candidate.proposal_id != proposal_id or candidate.status != "ready":
+        raise LookupError("Image not found")
+    name = candidate.preview_file if size == "preview" else candidate.print_file
+    path = storage.file_path(proposal_id, name) if name else None
+    if path is None or not path.is_file():
+        raise LookupError("Image not found")
+    return path
+
+
+def delete_rows(session, proposal_id) -> None:
+    """Delete the proposal's visual rows. The caller commits, then removes the files."""
+    for model in (ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot):
+        for record in session.exec(select(model).where(model.proposal_id == proposal_id)).all():
+            session.delete(record)

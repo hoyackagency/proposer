@@ -18,6 +18,7 @@ from .tools import (
     proposals,
     reference,
     review,
+    visuals,
 )
 
 INSTRUCTIONS = """\
@@ -65,6 +66,8 @@ For a fixed-price planning engagement (greenfield build, brownfield takeover, or
 audit) pass engagement_kind to write_proposal_from_input; Proposer sizes the scope and prices
 it from the planning catalog. get_planning_catalog and quote_planning_scope price a scope
 without a proposal.
+Optional visuals (standard proposals, WS5): generate_visuals, then poll get_visuals; the owner picks one image per
+slot in the Proposer UI (no tool picks or approves images). update_proposal(include_visuals=false) turns them off.
 Use list_msa_templates to choose a contract, and manage reusable settings with the
 campaign and agent-config tools.
 """
@@ -85,6 +88,7 @@ def build_server(client: ProposerClient | None = None) -> FastMCP:
         documents,
         review,
         engines,
+        visuals,
         fireflies,
     ):
         module.register(mcp, client)
