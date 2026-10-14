@@ -34,6 +34,7 @@ MAX_IN_FLIGHT = 12
 MAX_SUBMIT_ATTEMPTS = 3
 MAX_REQUEST_ATTEMPTS = 2
 NO_KEY = "COMFY_CLOUD_API_KEY is not configured"
+UNEXPECTED = "The visuals request failed unexpectedly"
 CLIENT_FIELDS = ("company_name", "legal_name", "contact_name", "website", "industry", "location", "known_context")
 
 
@@ -128,6 +129,18 @@ def _process_request(engine, deps: Deps) -> None:
         session.commit()
         if claimed.rowcount != 1:
             return
+    try:
+        _write_scenes(engine, deps, request_id, proposal_id, requested)
+    except Exception:
+        # The request is claimed ("writing"). Left that way it blocks Generate, Regenerate and scene edits for its slots
+        # with a 409, and only recover() at startup would release it. _apply_scenes is one transaction, so a failure
+        # in it leaves no partial candidates. The log names the request only (the traceback carries the cause).
+        LOG.exception("visuals request %s failed unexpectedly", request_id)
+        _finish_request(engine, request_id, UNEXPECTED, deps.now())
+
+
+def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> None:
+    with Session(engine) as session:
         proposal = session.get(Proposal, proposal_id)
         draft = service.standard_draft(session, proposal) if proposal is not None else None
         error, cfg = None, None

@@ -380,3 +380,44 @@ def test_a_comfy_reply_that_echoes_the_key_never_reaches_the_candidate_or_the_lo
     assert all(c.status == "failed" and c.error.startswith("Submission failed: Comfy Cloud returned HTTP 400") for c in candidates)
     assert all("api_key_comfy_org" in c.error and secret not in c.error for c in candidates)
     assert "not retried" in caplog.text and secret not in caplog.text
+
+
+# --- Final review I3: an unexpected error after the claim fails the request; it must not wedge it in "writing" ---
+
+
+def raises_once(real, error):
+    """Wrap a function so its first call raises `error` and later calls go through."""
+    calls: list[int] = []
+
+    def wrapper(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        return real(*args, **kwargs)
+
+    return wrapper
+
+
+@pytest.mark.parametrize("target", [
+    pytest.param("standard_draft", id="first read after the claim"),
+    pytest.param("slot_rows", id="later read after the claim"),
+    pytest.param("queue_candidates", id="applying the scenes"),
+])
+def test_an_unexpected_error_after_the_claim_fails_the_request_and_a_new_generate_is_accepted(world, monkeypatch, caplog, target) -> None:
+    db, comfy, clock, deps = world
+    first = service.start_generation(db.session, db.proposal)
+    monkeypatch.setattr(service, target, raises_once(getattr(service, target), RuntimeError("connection lost")))
+    worker.tick(db.engine, deps)
+    request = rows(db.engine, Request, id=first.id)[0]
+    assert request.status == "failed" and request.error == "The visuals request failed unexpectedly"
+    assert request.finished_at is not None
+    assert rows(db.engine, Candidate) == [] and rows(db.engine, service.ProposalVisualSlot) == []  # one transaction: nothing partial
+    [record] = logged_failures(caplog)  # the traceback is logged, and the message names only the request
+    assert record.exc_info[0] is RuntimeError and record.getMessage() == f"visuals request {first.id} failed unexpectedly"
+    db.session.expire_all()
+    assert service.active_request(db.session, db.proposal.id) is None
+
+    second = service.start_generation(db.session, db.proposal)  # not a 409: the failed request no longer holds the proposal
+    worker.tick(db.engine, deps)
+    assert second.id != first.id and rows(db.engine, Request, id=second.id)[0].status == "done"
+    assert len(rows(db.engine, Candidate)) == 12 and len(comfy.submitted) == 12
