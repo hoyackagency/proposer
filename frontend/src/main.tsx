@@ -1875,6 +1875,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     // Payment terms and the Upwork-safe flag feed the offer's stale check.
     queryClient.invalidateQueries({ queryKey: ["engine-offer", proposalId] });
     queryClient.invalidateQueries({ queryKey: ["engine-runs", proposalId] });
+    // Whether a draft exists and whether the automatic review is running gate Generate and Regenerate in the Visuals panel.
+    queryClient.invalidateQueries({ queryKey: ["visuals", proposalId] });
   };
   const answerMutation = useMutation({
     mutationFn: () => api.answerInterview(proposalId, answer),

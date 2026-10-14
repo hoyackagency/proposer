@@ -19,8 +19,14 @@ const RATIO: Record<string, number> = { cover: 3, banner_overview: 4, banner_iss
 
 type OnError = (title: string) => (error: unknown) => void;
 
+// Work in flight is read from the candidates themselves: a pick makes the slot status "approved", which hides
+// queued or submitted candidates (so counts.generating stays 0 while Regenerate on a picked slot is running).
+const candidateInFlight = (candidate: VisualCandidate): boolean => candidate.status === "queued" || candidate.status === "submitted";
+const inFlight = (slot: VisualSlot): boolean => slot.candidates.some(candidateInFlight);
+
+// Poll while scenes are being written, images are in flight, or an automatic review holds the Generate/Regenerate lock.
 function busy(state?: VisualState): boolean {
-  return Boolean(state && (state.request?.active || state.counts.generating > 0));
+  return Boolean(state && (state.request?.active || state.slots.some(inFlight) || state.review_in_progress));
 }
 
 export function VisualsPanel({ proposalId, onChanged }: { proposalId: string; onChanged?: () => void }) {
@@ -77,11 +83,12 @@ export function VisualsPanel({ proposalId, onChanged }: { proposalId: string; on
 }
 
 function StatusLine({ state }: { state: VisualState }) {
+  const generating = state.slots.reduce((total, slot) => total + slot.candidates.filter(candidateInFlight).length, 0);
   if (state.request?.active) {
     return <HStack><Spinner size="sm" /><Text fontSize="sm">Writing scenes…</Text></HStack>;
   }
-  if (state.counts.generating > 0) {
-    return <HStack><Spinner size="sm" /><Text fontSize="sm">{state.counts.generating} generating</Text></HStack>;
+  if (generating > 0) {
+    return <HStack><Spinner size="sm" /><Text fontSize="sm">{generating} generating</Text></HStack>;
   }
   if (state.request?.status === "failed") {
     return <Text fontSize="sm" color="red.600">Last generation failed: {state.request.error}</Text>;
@@ -161,7 +168,7 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
       <HStack mt={2}>
         <Button size="xs" onClick={() => save.mutate()} isLoading={save.isPending} isDisabled={generating || !(sceneChanged || captionChanged)}>Save</Button>
         <Button size="xs" colorScheme="blue" variant="outline" onClick={() => regenerate.mutate()} isLoading={regenerate.isPending}
-          isDisabled={generating || locked || !scene.trim()} title={locked ? "Wait for the automatic review to finish" : undefined}>
+          isDisabled={generating || inFlight(slot) || locked || !scene.trim()} title={locked ? "Wait for the automatic review to finish" : undefined}>
           Regenerate with this scene
         </Button>
       </HStack>
