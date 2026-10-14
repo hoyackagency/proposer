@@ -294,3 +294,41 @@ def test_comfy_outage_while_collecting_keeps_polling_until_the_timeout(world) ->
     clock.advance(minutes=31)
     worker.tick(db.engine, deps)
     assert all(c.status == "failed" and c.error == "Timed out after 30 minutes" for c in rows(db.engine, Candidate))
+
+
+# --- Ruling R17: an unexpected error while submitting fails that one candidate; it must not stall the worker ---
+
+
+def test_unexpected_submit_error_fails_one_candidate_and_the_worker_carries_on(world, caplog) -> None:
+    db, comfy, clock, deps = world
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)  # two jobs are now at Comfy, due for their first poll in ten seconds
+    assert {c.status for c in rows(db.engine, Candidate)} == {"submitted"}
+
+    real_submit, calls = comfy.submit, []
+
+    def breaks_on_the_first_call(prompt, **job):
+        calls.append(prompt)
+        if len(calls) == 1:
+            raise RuntimeError("unexpected reply shape")  # not a ComfyError
+        return real_submit(prompt, **job)
+
+    comfy.submit = breaks_on_the_first_call
+    service.regenerate(db.session, db.proposal, "banner_issues", SCENE)
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    banners = rows(db.engine, Candidate, slot="banner_issues")
+    failed = [c for c in banners if c.status == "failed"]
+    waiting = [c for c in banners if c.status == "submitted"]
+    assert len(failed) == 1 and len(waiting) == 1  # the submit loop went on to the next candidate
+    assert failed[0].error == "Submission failed: unexpected reply shape"
+    assert failed[0].attempts == 1 and failed[0].comfy_prompt_id is None  # failed at once; no retry
+    assert [record.exc_info[0] for record in logged_failures(caplog)] == [RuntimeError]
+    covers = rows(db.engine, Candidate, slot="cover")
+    assert len(covers) == 2 and all(c.status == "ready" for c in covers)  # polling still ran in the same tick
+
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    assert rows(db.engine, Candidate, id=waiting[0].id)[0].status == "ready"
+    assert rows(db.engine, Candidate, id=failed[0].id)[0].status == "failed"
+    assert len(calls) == 2  # the failed candidate was not submitted again

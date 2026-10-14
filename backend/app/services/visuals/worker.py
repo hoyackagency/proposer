@@ -225,6 +225,20 @@ def _submit_one(engine, deps: Deps, comfy, candidate_id) -> None:
             session.add(candidate)
             session.commit()
         return
+    except Exception as exc:
+        # Unexpected, so it is not retried: Comfy may already have accepted the job, and a second submission would be
+        # charged twice. Failing this one candidate also keeps the error from escaping tick, which would leave the
+        # candidate queued and due and stall submission and polling for every proposal.
+        LOG.exception("unexpected error submitting visual candidate %s", candidate_id)
+        with Session(engine) as session:
+            candidate = session.get(Candidate, candidate_id)
+            if candidate is None or candidate.status != "queued":
+                return
+            candidate.attempts += 1
+            _fail(candidate, f"Submission failed: {exc}", deps.now())
+            session.add(candidate)
+            session.commit()
+        return
     with Session(engine) as session:
         candidate = session.get(Candidate, candidate_id)
         if candidate is None:
