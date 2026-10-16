@@ -108,7 +108,11 @@ def _with_note(text: str, milestone: dict) -> str:
 
 def _scope(view, scope: dict, milestone: dict) -> str:
     text = ((scope or {}).get(milestone["id"]) or "").strip()
-    return _with_note(text or milestone_summary(milestone), milestone)
+    if not text:
+        text = milestone_summary(milestone)
+        if milestone.get("parts"):  # a plan summary can start in lower case ("build, testing and implementation of ...")
+            text = text[:1].upper() + text[1:]
+    return _with_note(text, milestone)
 
 
 def milestone_table(view, scope) -> str:

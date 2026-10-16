@@ -251,3 +251,35 @@ def test_a_milestone_without_parts_keeps_its_facts_line() -> None:
     lines = render.facts_block(view, "").splitlines()
     assert all(facts_head(view, m) + "; ".join(m["titles"]) in lines for m in view.milestones)
     assert facts_head(view, view.milestones[0]) + "Accounts; Ordering" in lines
+
+
+# --- F5: a plan milestone's fallback cell starts with a capital ---
+
+
+def test_a_plan_milestones_fallback_cell_starts_with_a_capital() -> None:
+    view = lmi_shaped()
+    rule = "Build, testing and implementation of Accounts; Ordering; Catalog"
+    assert render.milestone_summary(view.milestones[1]) == "build, testing and implementation of Accounts; Ordering; Catalog"
+    for table in (render.milestone_table(view, {}), render.milestone_table(view, {"M2": "  ", "M9": "ignored"}),
+                  render.contract_fees(view, {}, "Terms."), render.standard_pricing(view, {}, "Terms.")):
+        assert f"| M2 | {rule} |" in table
+    assert render.gov_rows(view, {}, GOV_COLUMNS)[1]["scope"] == rule
+    table = render.milestone_table(view, {})
+    assert ("| M1 | Planning and feasibility: Payments; planning, specification and design of Accounts; Ordering; Catalog. "
+            f"{FIRST_NOTE} |") in table
+    assert f"| M3 | Production: Administration. {LAST_NOTE} |" in table
+    lower_label = {**view.milestones[1], "label": "hand-off"}
+    assert render._scope(view, {}, lower_label) == "Hand-off: build, testing and implementation of Accounts; Ordering; Catalog"
+
+
+def test_a_writers_scope_keeps_its_own_first_letter() -> None:
+    assert "| M2 | builds the ordering flow. |" in render.milestone_table(lmi_shaped(), {"M2": "builds the ordering flow."})
+    assert render.gov_rows(lmi_shaped(), {"M2": " builds it "}, GOV_COLUMNS)[1]["scope"] == "builds it"
+
+
+def test_a_cell_without_a_plan_keeps_a_lower_case_title() -> None:
+    view = offer_view(row_id="R1@30")
+    lowered = view.model_copy(update={"milestones": [{**view.milestones[0], "titles": ["accounts", "Ordering"]}, *view.milestones[1:]]})
+    assert render.milestone_table(lowered, {}).splitlines()[2].startswith("| M1 | accounts; Ordering | ")
+    assert render.gov_rows(lowered, {}, GOV_COLUMNS)[0]["scope"] == "accounts; Ordering"
+    assert render.contract_fees(lowered, {}, "Terms.").splitlines()[2].startswith("| M1 | accounts; Ordering | ")
