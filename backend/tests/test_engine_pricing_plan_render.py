@@ -184,8 +184,10 @@ def test_the_prompt_line_ends_the_parts_before_the_condition(monkeypatch) -> Non
                       "note": "Paid first."}
     assert engine_pricing.describe_line(ends_in_a_stop) == "- M1: all work for: Accounts. Condition: Paid first."
     prompt = prompt_for(monkeypatch, view)
-    assert f"- M3 (Production): all work for: Administration. Condition: {LAST_NOTE}" in prompt
+    assert ("- M1 (Planning and feasibility): all work for: Payments | planning, specification and design only for: "
+            f"Accounts; Ordering; Catalog. Condition: {FIRST_NOTE}\n") in prompt
     assert "- M2: build, testing and implementation only for: Accounts; Ordering; Catalog\n" in prompt
+    assert f"- M3 (Production): all work for: Administration. Condition: {LAST_NOTE}" in prompt
 
 
 def test_the_prompt_says_the_condition_is_printed_after_the_writers_sentences(monkeypatch) -> None:
@@ -283,3 +285,39 @@ def test_a_cell_without_a_plan_keeps_a_lower_case_title() -> None:
     assert render.milestone_table(lowered, {}).splitlines()[2].startswith("| M1 | accounts; Ordering | ")
     assert render.gov_rows(lowered, {}, GOV_COLUMNS)[0]["scope"] == "accounts; Ordering"
     assert render.contract_fees(lowered, {}, "Terms.").splitlines()[2].startswith("| M1 | accounts; Ordering | ")
+
+
+# --- F3: the "all" parts an LMI-shaped plan renders (WS6 final review) ---
+
+
+def test_the_pipeline_marks_whole_requirement_parts_all() -> None:
+    first, rule, last = lmi_shaped().milestones
+    assert first["parts"] == [{"activities": "all", "r_ids": ["R-005"]},
+                              {"activities": "plan+specify+design", "r_ids": ["R-001", "R-002", "R-003"]}]
+    assert rule["parts"] == [{"activities": "build+test+implement", "r_ids": ["R-001", "R-002", "R-003"]}]
+    assert last["parts"] == [{"activities": "all", "r_ids": ["R-004"]}]
+    assert [(m["label"], m["note"]) for m in (first, rule, last)] == [
+        ("Planning and feasibility", FIRST_NOTE), (None, None), ("Production", LAST_NOTE)]
+
+
+def test_a_summary_joins_an_all_part_to_the_partial_part() -> None:
+    first, rule, last = lmi_shaped().milestones
+    assert render.parts_text(first) == "Payments; planning, specification and design of Accounts; Ordering; Catalog"
+    assert render.milestone_summary(first) == (
+        "Planning and feasibility: Payments; planning, specification and design of Accounts; Ordering; Catalog")
+    assert render.milestone_summary(last) == "Production: Administration"
+
+
+def test_an_all_part_with_more_than_three_requirements_is_counted() -> None:
+    r_ids, names = ["R-001", "R-002", "R-003", "R-004"], ["Accounts", "Ordering", "Catalog", "Administration"]
+
+    def milestone(count: int, **more) -> dict:
+        return {"id": "M1", "r_ids": r_ids[:count], "titles": names[:count], "hours": "10.0", "label": None, "note": None,
+                "parts": [{"activities": "all", "r_ids": r_ids[:count]}], **more}
+
+    assert render.parts_text(milestone(3)) == "Accounts; Ordering; Catalog"
+    assert render.parts_text(milestone(4)) == "4 requirements (all work)"
+    assert render.milestone_summary(milestone(4, label="Everything")) == "Everything: 4 requirements (all work)"
+    mixed = milestone(4, parts=[{"activities": "all", "r_ids": r_ids}, {"activities": "build+test", "r_ids": ["R-001"]}])
+    assert render.parts_text(mixed) == "4 requirements (all work); build and testing of Accounts"
+    assert render.parts_detail(mixed) == "all work for: Accounts; Ordering; Catalog; Administration | build and testing only for: Accounts"
