@@ -282,7 +282,8 @@ def _client_milestone(m: dict, titles: dict, priced_hours: dict) -> dict:
 
 def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) -> dict | None:
     """Target-date facts (WS6 spec A3): the verdict, where the longest dependency chain ends at the fastest pace, and
-    how much of each priced row's billed effort falls by the target (pro rata, the model the milestone dates use)."""
+    how much of each priced row's billed effort falls by the target (pro rata, the model the milestone dates use); a row
+    that misses the target shows at most 99%."""
     cap = inputs.capacity
     if cap.target_date is None:
         return None
@@ -293,7 +294,7 @@ def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) 
         if row["priced"]:
             weeks = Decimal(row["weeks"])
             share = 100 if weeks <= 0 else int((by_target / weeks * 100).to_integral_value(rounding=ROUND_HALF_UP))
-            row["done_by_target_pct"] = min(100, share)
+            row["done_by_target_pct"] = min(100 if row.get("meets_target") else 99, share)
     if any(row["priced"] and row["selectable"] and row["meets_target"] for row in client_rows):
         verdict = "met"
     elif chain_end > cap.target_date:

@@ -52,6 +52,12 @@ def test_a_larger_team_meeting_the_target_is_still_met() -> None:
     assert (rows(client)["R1@30"]["done_by_target_pct"], rows(client)["R2@30"]["done_by_target_pct"]) == (71, 100)
 
 
+def test_a_row_that_misses_the_target_shows_at_most_99_percent() -> None:
+    client = client_for(target_date=date(2027, 5, 15))
+    assert rows(client)["R2@30"]["meets_target"] is False
+    assert rows(client)["R2@30"]["done_by_target_pct"] == 99
+
+
 def test_a_target_on_or_before_the_start_is_zero_done_and_not_achievable() -> None:
     client = client_for(target_date=date(2026, 10, 1))
     assert client["target"]["verdict"] == "not_achievable"
