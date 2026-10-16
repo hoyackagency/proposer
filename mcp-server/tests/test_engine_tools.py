@@ -61,3 +61,26 @@ def test_run_engines_documents_the_milestone_plan() -> None:
     descriptions = {tool.name: tool.description for tool in asyncio.run(build_server(FakeClient()).list_tools())}
     text = descriptions["run_engines"]
     assert "milestone_plan" in text and '"rest"' in text and "exactly once" in text and "never put money" in text
+
+
+def _descriptions() -> dict[str, str]:
+    import asyncio
+
+    return {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+
+
+def test_run_engines_says_the_note_reaches_the_client_and_states_the_limits() -> None:
+    text = _descriptions()["run_engines"]
+    assert "printed after the milestone's scope in the price table" in text and "condition for the client" in text
+    assert "label (up to 80 characters)" in text and "note (up to 300)" in text and "at most one rule entry" in text
+
+
+def test_run_engines_keeps_the_next_steps_with_the_status_sentence() -> None:
+    text = _descriptions()["run_engines"]
+    assert "runs are immutable). Then adopt_engine_run and set_engine_offer; documents read only the client view." in text
+    assert "hours in them. Then adopt_engine_run" not in text
+
+
+def test_offer_status_documents_the_plan_label_and_note() -> None:
+    text = _descriptions()["get_engine_offer_status"]
+    assert "milestones (id, titles" in text and "label and note" in text and "milestone plan" in text
