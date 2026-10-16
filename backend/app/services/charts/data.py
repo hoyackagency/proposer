@@ -146,7 +146,7 @@ def timeline_spec(view) -> dict:
         raise ChartOmitted("the offer has no milestone dates")
     bars, begin = [], view.start_date
     for m in view.milestones:
-        title = (m["titles"][0] if m["titles"] else "")[:40]
+        title = (m.get("label") or (m["titles"][0] if m["titles"] else ""))[:40]
         bars.append({"id": m["id"], "label": f"{m['id']} {title}".strip(), "begin": begin, "end": dates[m["id"]]})
         begin = dates[m["id"]]
     target = view.target_date

@@ -53,3 +53,11 @@ def test_clear_offer_tool() -> None:
     assert "clear_engine_offer" in tool_names(mcp)
     call(mcp, "clear_engine_offer", {"proposal_id": "p1"})
     assert fake.calls == [("DELETE", "/proposals/p1/engine-offer", None, None)]
+
+
+def test_run_engines_documents_the_milestone_plan() -> None:
+    import asyncio
+
+    descriptions = {tool.name: tool.description for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    text = descriptions["run_engines"]
+    assert "milestone_plan" in text and '"rest"' in text and "exactly once" in text and "never put money" in text

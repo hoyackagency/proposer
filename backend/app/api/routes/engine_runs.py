@@ -91,5 +91,14 @@ def engine_offer_status(proposal_id: UUID, session: SessionDep) -> dict:
         "stale_reason": reason,
         "applies": offer_applies(session, proposal, draft),
         "draft_run_mismatch": draft_run_mismatch(session, proposal, draft),
-        "milestones": [{"id": m["id"], "titles": m.get("titles", [])} for m in view.milestones] if view else [],
+        "milestones": [_status_milestone(m) for m in view.milestones] if view else [],
     }
+
+
+def _status_milestone(m: dict) -> dict:
+    """A milestone for the offer status: id and titles, plus the plan label and note when it has them (WS6)."""
+    entry = {"id": m["id"], "titles": m.get("titles", [])}
+    for key in ("label", "note"):
+        if m.get(key):
+            entry[key] = m[key]
+    return entry

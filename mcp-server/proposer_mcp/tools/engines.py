@@ -22,13 +22,22 @@ def register(mcp: Any, client: ProposerClient) -> None:
           "adopt": "majority" | {"run": 1|2|3, "reason": "why the majority list is not used"},
           "maturity": {"state": "ic"|"apd"|"rc"|"rc_on_signature"|"uid", "evidence": "...", "sources": ["..."]},
           "estimate": {"development_type": "new_development"|"enhancement", "activities_excluded": [],
-                       "include_optional": [], "strike": []},
+                       "include_optional": [], "strike": [],
+                       "milestone_plan": null | [                     # optional owner milestones
+                         {"label": "...", "note": "...",
+                          "lines": [{"r_ids": ["R-015"] | "rest", "activities": "all" | ["plan", "specify", "design"]}]},
+                         {"rule": true, "activities": ["build", "test", "implement"]}]},
           "capacity": {"start_date": "YYYY-MM-DD", "paces": [30, 34], "resources_min": 1, "resources_max": 6,
                        "commitment": "term"|"none", "payment_terms": "standard", "holidays": [], "target_date": null}
         }
         Upwork-safe, the fee gross-up, the rate floor and the advance % are taken from the proposal and company
         profile, never from inputs. status is complete, gate_failed or needs_review (reason says why; fix the inputs
-        and run again: runs are immutable). Then adopt_engine_run and set_engine_offer; documents read only the
+        and run again: runs are immutable).
+        A milestone plan carves milestones by requirement and activity: named lines claim first, "rest" lines then take
+        what is left of their activities, and the one rule entry groups the remainder with the engine's size rule (it
+        expands in place). Every priced (requirement, activity) pair must land exactly once, or the run is needs_review.
+        Labels and notes are plain words: never put money, percentages or hours in them.
+        Then adopt_engine_run and set_engine_offer; documents read only the
         client view. Never quote internal figures (utilization, engine unit, floor, gross-up) to a client."""
         return client.post(f"/proposals/{proposal_id}/engine-runs", json=inputs)
 
