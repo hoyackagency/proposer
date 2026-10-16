@@ -23,6 +23,7 @@ class OfferView(BaseModel):
     uses_premium: bool = False
     alternatives: list[dict] = []
     milestone_dates: list[dict] = []
+    target: dict | None = None  # WS6: {"date", "verdict", "chain_end"} when the run has a target date
 
 
 class ConflictError(ValueError):
@@ -164,6 +165,7 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         alternatives=_alternatives(client["menu"], row),
         milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row["weeks"]), milestones,
                                          holidays, date.fromisoformat(row["end_date"])),
+        target=client.get("target"),
     )
 
 
@@ -202,7 +204,7 @@ def bind_standard(session, proposal, draft, *, charts: bool = False):
     amounts = view.row["milestone_amounts"]
     model = PricingCostModel(
         billing_rate=float(view.row["unit"]), total_hours=float(view.hours["P70"]), total_budget=float(view.row["fee"]),
-        milestones=[{"milestone": m["id"], "scope": (scope.get(m["id"]) or "; ".join(m["titles"])), "hours": float(m["hours"]),
+        milestones=[{"milestone": m["id"], "scope": render._scope(view, scope, m), "hours": float(m["hours"]),
                      "estimate": float(amounts[m["id"]])} for m in view.milestones],
     )
     exhibits = [e for e in draft.exhibits if not (e.source == "computed" and e.title == TASK_BREAKDOWN_TITLE)]
@@ -247,11 +249,26 @@ class MilestoneScopes(BaseModel):
     items: list[MilestoneScope]
 
 
+def describe_line(m: dict) -> str:
+    """One milestone of the describe_milestones prompt: its titles today; with a plan, the label, each part and the note."""
+    from app.services.engine_pricing_render import activity_words
+
+    if not m.get("parts"):
+        return f"- {m['id']}: " + "; ".join(m["titles"])
+    titles = dict(zip(m["r_ids"], m["titles"]))
+    parts = []
+    for part in m["parts"]:
+        what = "all work" if part["activities"] == "all" else f"{activity_words(part['activities'])} only"
+        parts.append(f"{what} for: " + "; ".join(titles.get(r, r) for r in part["r_ids"]))
+    text = f"- {m['id']}" + (f" ({m['label']})" if m.get("label") else "") + ": " + " | ".join(parts)
+    return text + (f" Condition: {m['note']}" if m.get("note") else "")
+
+
 def describe_milestones(view: OfferView, request) -> dict[str, str]:
     """One or two plain sentences per engine milestone, written by the writer model; {} when the call fails."""
     from app.services.gov_writer_service import _call_json
 
-    lines = [f"- {m['id']}: " + "; ".join(m["titles"]) for m in view.milestones]
+    lines = [describe_line(m) for m in view.milestones]
     prompt = ("For each milestone below, write one or two plain sentences describing the work it delivers to the client. "
               "Do not mention prices, hours, rates or dates. Use the milestone ids exactly.\n" + "\n".join(lines))
     try:

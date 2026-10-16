@@ -31,9 +31,55 @@ def team(resources: int, pace: str) -> str:
     return f"{people} at {Decimal(pace).normalize():f} hours/week"
 
 
+ACTIVITY_WORDS = {"plan": "planning", "specify": "specification", "design": "design", "build": "build", "test": "testing",
+                  "implement": "implementation"}
+
+
+def join_words(words: list[str]) -> str:
+    """"a", "a and b", "a, b and c"."""
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def activity_words(activities: str) -> str:
+    """A plan part's activity key ("plan+specify+design") in client words ("planning, specification and design")."""
+    return join_words([ACTIVITY_WORDS[a] for a in activities.split("+")])
+
+
+def parts_text(milestone: dict) -> str:
+    """What a milestone delivers, from its plan parts. A milestone without parts lists its requirement titles (today)."""
+    parts = milestone.get("parts")
+    if not parts:
+        return "; ".join(milestone["titles"])
+    titles = dict(zip(milestone["r_ids"], milestone["titles"]))
+    phrases = []
+    for part in parts:
+        names = [titles.get(r, r) for r in part["r_ids"]]
+        named = "; ".join(names) if len(names) <= 3 else f"{len(names)} requirements"
+        if part["activities"] == "all":
+            phrases.append(named if len(names) <= 3 else f"{named} (all work)")
+        else:
+            phrases.append(f"{activity_words(part['activities'])} of {named}")
+    return "; ".join(phrases)
+
+
+def milestone_summary(milestone: dict) -> str:
+    """Plain client words for a milestone: its label (when it has one), then what it delivers."""
+    text = parts_text(milestone)
+    return f"{milestone['label']}: {text}" if milestone.get("label") else text
+
+
+def _with_note(text: str, milestone: dict) -> str:
+    """The owner's note is always appended, so a condition such as "only after a go decision" survives writer wording."""
+    note = (milestone.get("note") or "").strip()
+    if not note:
+        return text
+    text = text.rstrip()
+    return f"{text}{'' if text.endswith(('.', '!', '?')) else '.'} {note}"
+
+
 def _scope(view, scope: dict, milestone: dict) -> str:
     text = ((scope or {}).get(milestone["id"]) or "").strip()
-    return text or "; ".join(milestone["titles"])
+    return _with_note(text or milestone_summary(milestone), milestone)
 
 
 def milestone_table(view, scope) -> str:
@@ -68,9 +114,49 @@ def key_dates(view) -> str:
     lines += [f"| {d['id']} | {day(d['end_date'])} (estimated) |" for d in view.milestone_dates]
     lines.append(f"| Final completion | {day(view.row['end_date'])} |")
     if view.target_date:
-        state = "met" if view.row.get("meets_target") else "not met at this team size"
-        lines.append(f"| Target date | {day(view.target_date)} ({state}) |")
+        lines += _target_rows(view)
     return "\n".join(lines)
+
+
+def _target_rows(view) -> list[str]:
+    """Target rows of the key-dates table; a run without target facts keeps today's single row."""
+    row, target = view.row, view.target or {}
+    met = bool(row.get("meets_target"))
+    verdict = target.get("verdict")
+    if met:
+        state = "met"
+    elif verdict == "not_achievable":
+        state = "not achievable at any team size"
+    elif verdict == "not_met_offered":
+        state = "not met by any team size offered"
+    else:
+        state = "not met at this team size"
+    rows = [f"| Target date | {day(view.target_date)} ({state}) |"]
+    if not met and verdict == "not_achievable":
+        rows.append(f"| Longest dependency chain ends | about {day(target['chain_end'])} |")
+    if not met and row.get("done_by_target_pct") is not None:
+        rows.append(f"| Done by the target date | about {row['done_by_target_pct']}% of the priced scope |")
+    return rows
+
+
+def target_fact(view) -> str | None:
+    """The target-date fact for the writer (WS6 spec A3); None for a run without target facts."""
+    target, row = view.target, view.row
+    if not target or not view.target_date:
+        return None
+    when, end = day(view.target_date), day(row["end_date"])
+    share = row.get("done_by_target_pct")
+    if row.get("meets_target"):
+        return f"- The target date {when} is met at this team size."
+    if target["verdict"] == "not_achievable":
+        return (f"- A finish by {when} is not achievable at any team size: the longest dependency chain alone runs to about "
+                f"{day(target['chain_end'])}. At this team size about {share}% of the priced scope is done by {when}; "
+                f"estimated completion {end}.")
+    if target["verdict"] == "not_met_offered":
+        return (f"- No team size offered finishes by {when}; at this team size about {share}% of the priced scope is done by "
+                f"then; estimated completion {end}.")
+    return (f"- This team size finishes after {when}, with about {share}% of the priced scope done by then; "
+            f"estimated completion {end}.")
 
 
 def alternatives(view) -> str:
@@ -136,10 +222,14 @@ def facts_block(view, terms_text) -> str:
     row = view.row
     lines = ["Controlling price facts (computed by Hoyack's estimating engine; use them exactly and never change, round or recompute them):",
              f"- Team: {team(row['resources'], row['pace'])} for {row['weeks']} weeks; estimated completion {day(row['end_date'])}.",
-             f"- Total price: {money(row['fee'])}. Do not state any other total, rate or hour figure.",
-             "- Milestones:"]
-    lines += [f"  - {m['id']} ({hours(m['hours'])} hours, {money(row['milestone_amounts'][m['id']])}): " + "; ".join(m["titles"])
-              for m in view.milestones]
+             f"- Total price: {money(row['fee'])}. Do not state any other total, rate or hour figure."]
+    fact = target_fact(view)
+    if fact:
+        lines.append(fact)
+    lines.append("- Milestones:")
+    for m in view.milestones:
+        head = f"  - {m['id']}" + (f" — {m['label']}" if m.get("label") else "")
+        lines.append(f"{head} ({hours(m['hours'])} hours, {money(row['milestone_amounts'][m['id']])}): " + _with_note(parts_text(m), m))
     if terms_text:
         lines.append(f"- Payment terms: {terms_text.strip()}")
     lines.append("These facts replace the general pricing rules, the Pricing Model Expert guidance and any target budget above: "
