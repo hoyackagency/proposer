@@ -42,7 +42,7 @@ class Maturity(_Strict):
 
 Activity = Literal["plan", "specify", "design", "build", "test", "implement"]
 # Labels and notes are plain words: money, percentages and hour figures come only from the engine (WS6 spec A1).
-FIGURES = re.compile(r"[$%]|\d\s*(?:h|hrs?|hours?)\b", re.IGNORECASE)
+FIGURES = re.compile(r"[$%]|\d[\s-]*(?:h|hrs?|hours?)\b", re.IGNORECASE)
 
 
 def _distinct(value, what: str):

@@ -41,7 +41,8 @@ def test_bad_plan_shapes_are_refused(plan) -> None:
         EstimateSettings(milestone_plan=plan)
 
 
-@pytest.mark.parametrize("text", ["Costs $5,000", "About 20% of the work", "Takes 40 hours", "An 8h sprint", "24 hrs of support"])
+@pytest.mark.parametrize("text", ["Costs $5,000", "About 20% of the work", "Takes 40 hours", "An 8h sprint", "24 hrs of support",
+                                  "A 40-hour sprint", "An 8-hr day"])
 def test_labels_and_notes_never_carry_figures(text) -> None:
     for field in ("label", "note"):
         with pytest.raises(ValidationError):
