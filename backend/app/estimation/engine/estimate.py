@@ -9,7 +9,10 @@ from typing import Iterable
 from app.estimation.engine.activities import AI_ACTIVITIES, ACTIVITIES, activities_in_scope, activity_split, phase_ratios
 from app.estimation.engine.ai import HIGH_COMPLEXITY, item_ai_r
 from app.estimation.engine.errors import EstimationError
-from app.estimation.engine.milestones import epic_order, group_milestones, milestone_ids
+from app.estimation.engine.milestones import (
+    PlanLine, PlanMilestoneSpec, PlanRuleSpec, ResolvedMilestone, epic_order, group_milestones, milestone_ids, resolve_plan,
+    rounding_order,
+)
 from app.estimation.engine.pdr import MeasuredPdr, PdrSelection, select_pdr
 from app.estimation.engine.rounding import DisplayedHours, hierarchical_round
 from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement
@@ -30,6 +33,7 @@ class EstimateOptions:
     include_optional: tuple[str, ...] = ()       # option R-ids added on top of the base (9.2)
     strike: tuple[str, ...] = ()                  # derived R-ids struck by the client (9.2)
     milestone_groups: tuple[tuple[str, ...], ...] | None = None  # owner grouping instead of the rule
+    milestone_plan: tuple[PlanMilestoneSpec | PlanRuleSpec, ...] | None = None  # WS6: owner plan with activity carve-outs
     dependencies: dict[str, set[str]] | None = None
     measured: MeasuredPdr | None = None
 
@@ -72,8 +76,15 @@ class Estimate:
     role_hours: dict[str, Decimal]
     activities: tuple[str, ...]
     flags: tuple[str, ...] = field(default_factory=tuple)
+    plan: tuple[ResolvedMilestone, ...] | None = None        # WS6: the resolved owner milestone plan
+    plan_displayed: dict[int, DisplayedHours] | None = None  # its hours, rounded milestone -> line
 
     def displayed_milestone_requirements(self, percentile: int) -> list[tuple[str, list[tuple[str, Decimal]]]]:
+        """(milestone id, [(R-id or plan line key, displayed hours)]) in the order pricing reads them."""
+        if self.plan is not None:
+            require_percentile(percentile, self.plan_displayed)
+            shown = self.plan_displayed[percentile]
+            return [(m.milestone_id, [(line.key, shown.requirements[line.key]) for line in rounding_order(m.lines)]) for m in self.plan]
         require_percentile(percentile, self.displayed)
         shown = self.displayed[percentile]
         return [
@@ -139,6 +150,18 @@ def role_hours(items: list[ItemEstimate], classes: dict[str, ItemClassification]
     return out
 
 
+def plan_line_hours(items: list[ItemEstimate], hours: dict[str, Decimal], line: PlanLine) -> Decimal:
+    """A plan line's hours at one percentile: each item of the line's requirement contributes its percentile hours
+    in proportion to the line's share of its base activity hours (v1's carve-out method, WS6 spec A1)."""
+    total = Decimal(0)
+    for item in items:
+        if item.primary_r_id != line.r_id or item.base <= 0:
+            continue
+        share = sum((item.base_activity_hours[a] for a in line.activities), Decimal(0))
+        total += hours[item.item_id] * share / item.base
+    return total
+
+
 def build_estimate(
     requirements: list[Requirement],
     function_list: FunctionList,
@@ -195,6 +218,8 @@ def build_estimate(
         }
         for p in options.percentiles
     }
+    if options.milestone_plan is not None and options.milestone_groups is not None:
+        raise EstimationError("use either milestone_groups or milestone_plan, not both", status="needs_review")
     if options.milestone_groups is not None:
         groups = [list(g) for g in options.milestone_groups]
         if not all(groups):
@@ -210,6 +235,24 @@ def build_estimate(
         p: hierarchical_round([(mid, [(r, requirement_hours[p][r]) for r in sorted(g)]) for mid, g in zip(ids, groups)], quantum)
         for p in options.percentiles
     }
+    plan, plan_displayed = None, None
+    if options.milestone_plan is not None:
+        p50_activities = {r: {a: Decimal(0) for a in ACTIVITIES} for r in r_order}
+        for item in items:
+            for a in ACTIVITIES:
+                p50_activities[item.primary_r_id][a] += item.base_activity_hours[a]
+        plan = tuple(resolve_plan(options.milestone_plan, {r.r_id: r.withdrawn for r in requirements}, r_order, in_scope_acts,
+                                  p50_activities, options.dependencies, reg["milestone.cut_hours"]))
+        plan_displayed = {}
+        for p in options.percentiles:
+            shown = hierarchical_round(
+                [(m.milestone_id, [(line.key, plan_line_hours(items, item_hours[p], line)) for line in rounding_order(m.lines)])
+                 for m in plan],
+                quantum,
+            )
+            if shown.total != displayed[p].total:
+                raise EstimationError("the milestone plan's hours do not reconcile with the estimate total", status="needs_review")
+            plan_displayed[p] = shown
     mean_m = mean_multiplier(options.priced_state, reg)
     return Estimate(
         size=size,
@@ -234,4 +277,6 @@ def build_estimate(
         role_hours=role_hours(items, classes),
         activities=in_scope_acts,
         flags=selection.flags,
+        plan=plan,
+        plan_displayed=plan_displayed,
     )

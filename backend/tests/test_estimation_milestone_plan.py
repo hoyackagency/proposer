@@ -103,3 +103,97 @@ def test_plan_errors_name_the_problem(plan, message) -> None:
         resolve(plan)
     assert exc.value.status == "needs_review"
     assert message in str(exc.value)
+
+
+# --- the estimate (Appendix B, rc) ------------------------------------------------------------------------------------
+
+from app.estimation.engine.estimate import EstimateOptions, build_estimate, plan_line_hours  # noqa: E402
+from app.estimation.engine.schemas import Requirement  # noqa: E402
+from app.estimation.registry import registry  # noqa: E402
+from estimation_fixtures import appendix_b  # noqa: E402
+
+REG = registry()
+P1 = (PlanMilestoneSpec(lines=(PlanLineSpec(None, PSD),), label="Discovery and design"), PlanRuleSpec(BTI))
+P2 = (PlanMilestoneSpec(lines=(PlanLineSpec(("R-005",), None), PlanLineSpec(None, PSD)), label="Core payments",
+                        note="Delivered first."), PlanRuleSpec(BTI))
+
+
+def estimate(plan=None, *, requirements=None, **kw):
+    reqs, fl, classes = appendix_b()
+    return build_estimate(requirements or reqs, fl, classes, REG, EstimateOptions(priced_state="rc", milestone_plan=plan, **kw))
+
+
+def test_planning_carve_out_hours_on_appendix_b() -> None:
+    est = estimate(P1)
+    assert [m.milestone_id for m in est.plan] == ["M1", "M2", "M3"]
+    expected = {50: ("1096.5", ["364.0", "450.0", "282.5"]), 70: ("1294.4", ["429.8", "517.3", "347.3"]),
+                80: ("1431.1", ["475.3", "563.8", "392.0"])}
+    for p, (total, milestones) in expected.items():
+        shown = est.plan_displayed[p]
+        assert shown.total == D(total) == est.displayed[p].total
+        assert [shown.milestones[m] for m in ("M1", "M2", "M3")] == [D(x) for x in milestones]
+    assert est.plan_displayed[70].requirements == {
+        "R-001 plan+specify+design": D("58.8"), "R-002 plan+specify+design": D("106.3"), "R-003 plan+specify+design": D("90.8"),
+        "R-004 plan+specify+design": D("90.8"), "R-005 plan+specify+design": D("83.1"),
+        "R-001 build+test+implement": D("119.2"), "R-002 build+test+implement": D("213.9"),
+        "R-003 build+test+implement": D("184.2"), "R-004 build+test+implement": D("184.3"),
+        "R-005 build+test+implement": D("163.0"),
+    }
+
+
+def test_a_named_whole_requirement_and_the_milestone_requirements_view() -> None:
+    est = estimate(P2)
+    assert [(m.label, m.note) for m in est.plan] == [("Core payments", "Delivered first."), (None, None), (None, None)]
+    assert [est.plan_displayed[70].milestones[m] for m in ("M1", "M2", "M3")] == [D("592.9"), D("517.3"), D("184.2")]
+    view = est.displayed_milestone_requirements(70)
+    assert view[0] == ("M1", [("R-001 plan+specify+design", D("58.8")), ("R-002 plan+specify+design", D("106.4")),
+                              ("R-003 plan+specify+design", D("90.8")), ("R-004 plan+specify+design", D("90.8")),
+                              ("R-005", D("246.1"))])
+    assert view[2] == ("M3", [("R-004 build+test+implement", D("184.2"))])
+
+
+def test_a_line_with_every_activity_is_its_requirement_and_lines_add_up() -> None:
+    est = estimate(P2)
+    q = D("0.0001")
+    whole = next(line for line in est.plan[0].lines if line.key == "R-005")
+    assert plan_line_hours(est.items, est.item_hours[70], whole).quantize(q) == est.requirement_hours[70]["R-005"].quantize(q)
+    for r_id in ("R-001", "R-002", "R-003", "R-004"):
+        parts = [line for m in est.plan for line in m.lines if line.r_id == r_id]
+        assert len(parts) == 2
+        total = sum(plan_line_hours(est.items, est.item_hours[70], line) for line in parts)
+        assert total.quantize(q) == est.requirement_hours[70][r_id].quantize(q)
+
+
+def test_requirement_hours_and_the_rule_grouping_are_unchanged_by_a_plan() -> None:
+    plain, planned = estimate(), estimate(P1)
+    assert plain.plan is None and plain.plan_displayed is None
+    for p in (50, 70, 80):
+        assert planned.displayed[p] == plain.displayed[p]
+    assert planned.milestone_groups == plain.milestone_groups
+    assert plain.displayed_milestone_requirements(70)[0] == ("M1", [("R-001", D("177.9")), ("R-002", D("320.3"))])
+
+
+def test_with_implement_excluded_all_means_the_activities_in_scope() -> None:
+    est = estimate((PlanMilestoneSpec(lines=(PlanLineSpec(None, PSD),)), PlanRuleSpec(None)), activities_excluded=("implement",))
+    assert est.plan[1].lines[0].key == "R-001 build+test"
+    assert est.plan_displayed[70].total == est.displayed[70].total
+    with pytest.raises(EstimationError) as exc:
+        estimate((PlanMilestoneSpec(lines=(PlanLineSpec(None, PSD),)), PlanRuleSpec(BTI)), activities_excluded=("implement",))
+    assert "activity implement, which is not in scope" in str(exc.value)
+
+
+def test_a_requirement_without_priced_work_is_named_in_the_error() -> None:
+    reqs, _, _ = appendix_b()
+    extra = reqs + [Requirement(r_id="R-006", provenance="client_stated"),
+                    Requirement(r_id="R-007", provenance="client_stated", withdrawn=True)]
+    for r_id, message in (("R-006", "R-006, which has no priced work"), ("R-007", "withdrawn requirement R-007")):
+        plan = (PlanMilestoneSpec(lines=(PlanLineSpec((r_id,), None),)), PlanMilestoneSpec(lines=(PlanLineSpec(None, None),)))
+        with pytest.raises(EstimationError) as exc:
+            estimate(plan, requirements=extra)
+        assert exc.value.status == "needs_review" and message in str(exc.value)
+
+
+def test_a_plan_and_an_owner_grouping_together_are_refused() -> None:
+    with pytest.raises(EstimationError) as exc:
+        estimate(P1, milestone_groups=(("R-001", "R-002", "R-003", "R-004", "R-005"),))
+    assert exc.value.status == "needs_review" and "either milestone_groups or milestone_plan" in str(exc.value)
