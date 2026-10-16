@@ -3,15 +3,40 @@
 from datetime import date
 from decimal import Decimal
 
+import pytest
+
 from app.services import engine_pricing
 from app.services import engine_pricing_render as render
-from tests.engine_run_fixtures import SYNTHETIC_PLAN, offer_view
+from tests.engine_run_fixtures import LMI_SHAPED_PLAN, SYNTHETIC_PLAN, offer_view
 
 NOTE = "Paid before the build starts."
+FIRST_NOTE, LAST_NOTE = LMI_SHAPED_PLAN[0]["note"], LMI_SHAPED_PLAN[2]["note"]
+GOV_COLUMNS = ["id", "scope", "qty", "unit", "amount", "type", "notes"]
+PROMPT_INTRO = ("For each milestone below, write one or two plain sentences describing the work it delivers to the client. "
+                "Do not mention prices, hours, rates or dates. Use the milestone ids exactly.")
+CONDITION_SENTENCE = "Each milestone's condition is printed after your sentences; keep your text consistent with it but do not repeat it."
 
 
 def planned(**capacity):
     return offer_view(row_id="R1@30", milestone_plan=SYNTHETIC_PLAN, **capacity)
+
+
+def lmi_shaped(**capacity):
+    return offer_view(row_id="R1@30", milestone_plan=LMI_SHAPED_PLAN, **capacity)
+
+
+def prompt_for(monkeypatch, view) -> str:
+    import app.services.gov_writer_service as gov
+
+    seen = {}
+
+    def fake(prompt, model, request):
+        seen["prompt"] = prompt
+        return engine_pricing.MilestoneScopes(items=[])
+
+    monkeypatch.setattr(gov, "_call_json", fake)
+    engine_pricing.describe_milestones(view, None)
+    return seen["prompt"]
 
 
 def test_milestone_summary_reads_the_plan_parts() -> None:
@@ -99,7 +124,84 @@ def test_describe_milestones_prompt_gives_label_parts_and_condition(monkeypatch)
     monkeypatch.setattr(gov, "_call_json", fake)
     engine_pricing.describe_milestones(planned(), None)
     assert ("- M1 (Discovery and design): planning, specification and design only for: Accounts; Ordering; Catalog; "
-            f"Administration; Payments Condition: {NOTE}") in seen["prompt"]
+            f"Administration; Payments. Condition: {NOTE}") in seen["prompt"]
     assert "- M2: build, testing and implementation only for: Accounts; Ordering; Catalog" in seen["prompt"]
     engine_pricing.describe_milestones(offer_view(row_id="R1@30"), None)
     assert "- M1: Accounts; Ordering" in seen["prompt"]
+
+
+# --- F1: the owner's condition prints once ---
+
+
+@pytest.mark.parametrize("text", [
+    f"Plans every workflow. {NOTE}",
+    "Plans every workflow. paid BEFORE the build starts.",
+    "Plans every workflow. Paid  before\nthe build   starts.",
+    "Plans every workflow. Paid before the build starts",
+    "Paid before the build starts, as agreed, and the planning follows.",
+])
+def test_a_note_the_text_already_carries_is_not_printed_again(text) -> None:
+    assert render._with_note(text, {"note": NOTE}) == text
+
+
+def test_a_note_the_text_lacks_is_appended_as_its_own_sentence() -> None:
+    assert render._with_note("Plans the work", {"note": NOTE}) == f"Plans the work. {NOTE}"
+    assert render._with_note("Plans the work.  ", {"note": NOTE}) == f"Plans the work. {NOTE}"
+    assert render._with_note("Is it ready?", {"note": NOTE}) == f"Is it ready? {NOTE}"
+    assert render._with_note("Plans the work ", {"note": None}) == "Plans the work "
+    assert render._with_note("Plans the work ", {}) == "Plans the work "
+
+
+def test_a_scope_that_restates_the_condition_prints_it_once_in_every_client_cell() -> None:
+    view = lmi_shaped()
+    loose = LAST_NOTE.lower().rstrip(".")  # the writer's own casing, without the closing full stop
+    scope = {"M1": f"Plans payments and every workflow. {FIRST_NOTE}", "M3": f"Builds administration. {loose}"}
+    table = render.milestone_table(view, scope)
+    assert f"| M1 | {scope['M1']} |" in table and f"| M3 | {scope['M3']} |" in table
+    rows = render.gov_rows(view, scope, GOV_COLUMNS)
+    assert (rows[0]["scope"], rows[2]["scope"]) == (scope["M1"], scope["M3"])
+    for text in (table, render.contract_fees(view, scope, "Terms."), render.standard_pricing(view, scope, "Terms.")):
+        assert text.count(FIRST_NOTE) == 1 and text.lower().count(loose) == 1
+
+
+def test_a_scope_without_the_condition_gets_it_once_as_its_own_sentence() -> None:
+    view = lmi_shaped()
+    scope = {"M1": "Plans payments and every workflow", "M3": "Builds administration."}
+    table = render.milestone_table(view, scope)
+    assert f"| M1 | Plans payments and every workflow. {FIRST_NOTE} |" in table
+    assert f"| M3 | Builds administration. {LAST_NOTE} |" in table
+    rows = render.gov_rows(view, scope, GOV_COLUMNS)
+    assert (rows[0]["scope"], rows[2]["scope"]) == (f"Plans payments and every workflow. {FIRST_NOTE}", f"Builds administration. {LAST_NOTE}")
+    assert table.count(FIRST_NOTE) == 1 and table.count(LAST_NOTE) == 1
+
+
+def test_the_prompt_line_ends_the_parts_before_the_condition(monkeypatch) -> None:
+    view = lmi_shaped()
+    assert engine_pricing.describe_line(view.milestones[0]) == (
+        "- M1 (Planning and feasibility): all work for: Payments | planning, specification and design only for: "
+        f"Accounts; Ordering; Catalog. Condition: {FIRST_NOTE}")
+    ends_in_a_stop = {"id": "M1", "r_ids": ["R-001"], "titles": ["Accounts."], "parts": [{"activities": "all", "r_ids": ["R-001"]}],
+                      "note": "Paid first."}
+    assert engine_pricing.describe_line(ends_in_a_stop) == "- M1: all work for: Accounts. Condition: Paid first."
+    prompt = prompt_for(monkeypatch, view)
+    assert f"- M3 (Production): all work for: Administration. Condition: {LAST_NOTE}" in prompt
+    assert "- M2: build, testing and implementation only for: Accounts; Ordering; Catalog\n" in prompt
+
+
+def test_the_prompt_says_the_condition_is_printed_after_the_writers_sentences(monkeypatch) -> None:
+    for view in (planned(), lmi_shaped()):
+        prompt = prompt_for(monkeypatch, view)
+        lines = "\n".join(engine_pricing.describe_line(m) for m in view.milestones)
+        assert prompt == f"{PROMPT_INTRO} {CONDITION_SENTENCE}\n{lines}"
+    one_note = [{k: v for k, v in entry.items() if k != "note"} for entry in LMI_SHAPED_PLAN]
+    one_note[2]["note"] = LAST_NOTE
+    assert CONDITION_SENTENCE in prompt_for(monkeypatch, offer_view(row_id="R1@30", milestone_plan=one_note))
+
+
+def test_without_a_note_the_prompt_is_exactly_what_it_was(monkeypatch) -> None:
+    plain = offer_view(row_id="R1@30")
+    assert prompt_for(monkeypatch, plain) == PROMPT_INTRO + "\n- M1: Accounts; Ordering\n- M2: Catalog; Administration\n- M3: Payments"
+    no_notes = [{k: v for k, v in entry.items() if k != "note"} for entry in LMI_SHAPED_PLAN]
+    view = offer_view(row_id="R1@30", milestone_plan=no_notes)
+    lines = "\n".join(engine_pricing.describe_line(m) for m in view.milestones)
+    assert prompt_for(monkeypatch, view) == f"{PROMPT_INTRO}\n{lines}" and "Condition" not in lines

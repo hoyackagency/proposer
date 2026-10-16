@@ -27,6 +27,15 @@ LMI_PLAN = [
     {"label": "A2 production", "note": "Purchased only after a positive A2 go decision.",
      "lines": [{"r_ids": ["R-016", "R-017"], "activities": "all"}]},
 ]
+# LMI's shape on the synthetic requirements (R-001..R-005): a labelled first milestone with a note that mixes a whole named
+# requirement ("all") with a partial "rest" line, the size rule in the middle, and a labelled last milestone with a note.
+LMI_SHAPED_PLAN = [
+    {"label": "Planning and feasibility", "note": "Minimum initial commitment; payable whatever the outcome.",
+     "lines": [{"r_ids": ["R-005"], "activities": "all"}, {"r_ids": "rest", "activities": ["plan", "specify", "design"]}]},
+    {"rule": True, "activities": ["build", "test", "implement"]},
+    {"label": "Production", "note": "Purchased only after a go decision.",
+     "lines": [{"r_ids": ["R-004"], "activities": "all"}]},
+]
 
 
 def synthetic_input(*, milestone_plan=None, **capacity) -> EngineRunInput:

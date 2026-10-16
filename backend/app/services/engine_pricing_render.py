@@ -68,13 +68,27 @@ def milestone_summary(milestone: dict) -> str:
     return f"{milestone['label']}: {text}" if milestone.get("label") else text
 
 
+def end_sentence(text: str) -> str:
+    """text with a full stop at the end, unless it already ends a sentence."""
+    text = text.rstrip()
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
+def _plain(text: str) -> str:
+    """Wording as a reader compares it: whitespace collapsed, case ignored."""
+    return " ".join(text.split()).casefold()
+
+
 def _with_note(text: str, milestone: dict) -> str:
-    """The owner's note is always appended, so a condition such as "only after a go decision" survives writer wording."""
+    """The owner's note ends the text as its own sentence, so a condition such as "only after a go decision" survives
+    writer wording; text that already carries the note (ignoring case, spacing and the note's closing full stop) keeps it once."""
     note = (milestone.get("note") or "").strip()
     if not note:
         return text
-    text = text.rstrip()
-    return f"{text}{'' if text.endswith(('.', '!', '?')) else '.'} {note}"
+    carried = _plain(note).rstrip(". ")
+    if carried and carried in _plain(text):
+        return text
+    return f"{end_sentence(text)} {note}"
 
 
 def _scope(view, scope: dict, milestone: dict) -> str:

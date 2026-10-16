@@ -251,7 +251,7 @@ class MilestoneScopes(BaseModel):
 
 def describe_line(m: dict) -> str:
     """One milestone of the describe_milestones prompt: its titles today; with a plan, the label, each part and the note."""
-    from app.services.engine_pricing_render import activity_words
+    from app.services.engine_pricing_render import activity_words, end_sentence
 
     if not m.get("parts"):
         return f"- {m['id']}: " + "; ".join(m["titles"])
@@ -261,7 +261,7 @@ def describe_line(m: dict) -> str:
         what = "all work" if part["activities"] == "all" else f"{activity_words(part['activities'])} only"
         parts.append(f"{what} for: " + "; ".join(titles.get(r, r) for r in part["r_ids"]))
     text = f"- {m['id']}" + (f" ({m['label']})" if m.get("label") else "") + ": " + " | ".join(parts)
-    return text + (f" Condition: {m['note']}" if m.get("note") else "")
+    return f"{end_sentence(text)} Condition: {m['note']}" if m.get("note") else text
 
 
 def describe_milestones(view: OfferView, request) -> dict[str, str]:
@@ -269,8 +269,11 @@ def describe_milestones(view: OfferView, request) -> dict[str, str]:
     from app.services.gov_writer_service import _call_json
 
     lines = [describe_line(m) for m in view.milestones]
-    prompt = ("For each milestone below, write one or two plain sentences describing the work it delivers to the client. "
-              "Do not mention prices, hours, rates or dates. Use the milestone ids exactly.\n" + "\n".join(lines))
+    intro = ("For each milestone below, write one or two plain sentences describing the work it delivers to the client. "
+             "Do not mention prices, hours, rates or dates. Use the milestone ids exactly.")
+    if any(m.get("note") for m in view.milestones):
+        intro += " Each milestone's condition is printed after your sentences; keep your text consistent with it but do not repeat it."
+    prompt = intro + "\n" + "\n".join(lines)
     try:
         result = _call_json(prompt, MilestoneScopes, request)
     except Exception:
