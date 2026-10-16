@@ -107,6 +107,7 @@ def test_plan_errors_name_the_problem(plan, message) -> None:
 
 # --- the estimate (Appendix B, rc) ------------------------------------------------------------------------------------
 
+from app.estimation.engine.changes import scope_variant  # noqa: E402
 from app.estimation.engine.estimate import EstimateOptions, build_estimate, plan_line_hours  # noqa: E402
 from app.estimation.engine.schemas import Requirement  # noqa: E402
 from app.estimation.registry import registry  # noqa: E402
@@ -197,3 +198,14 @@ def test_a_plan_and_an_owner_grouping_together_are_refused() -> None:
     with pytest.raises(EstimationError) as exc:
         estimate(P1, milestone_groups=(("R-001", "R-002", "R-003", "R-004", "R-005"),))
     assert exc.value.status == "needs_review" and "either milestone_groups or milestone_plan" in str(exc.value)
+
+
+def test_a_scope_variant_drops_the_plan_as_it_drops_the_owner_grouping() -> None:
+    reqs, fl, classes = appendix_b()
+    reqs = [r.model_copy(update={"provenance": "derived"}) if r.r_id == "R-004" else r for r in reqs]  # derived, so it can be struck
+    plan = tuple(PlanMilestoneSpec(lines=(PlanLineSpec((r_id,), None),)) for r_id in ("R-001", "R-002", "R-003", "R-004", "R-005"))
+    plain = scope_variant(reqs, fl, classes, REG, EstimateOptions(priced_state="rc"), 70, strike=("R-004",))
+    planned = scope_variant(reqs, fl, classes, REG, EstimateOptions(priced_state="rc", milestone_plan=plan), 70, strike=("R-004",))
+    # The base keeps the plan; the variant, which no longer prices R-004, is built without it (and so does not refuse it).
+    assert planned.base.plan is not None and planned.variant.plan is None
+    assert planned.delta_hours == plain.delta_hours < 0
