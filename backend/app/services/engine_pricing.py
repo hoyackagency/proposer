@@ -251,16 +251,11 @@ class MilestoneScopes(BaseModel):
 
 def describe_line(m: dict) -> str:
     """One milestone of the describe_milestones prompt: its titles today; with a plan, the label, each part and the note."""
-    from app.services.engine_pricing_render import activity_words, end_sentence
+    from app.services.engine_pricing_render import end_sentence, parts_detail
 
     if not m.get("parts"):
-        return f"- {m['id']}: " + "; ".join(m["titles"])
-    titles = dict(zip(m["r_ids"], m["titles"]))
-    parts = []
-    for part in m["parts"]:
-        what = "all work" if part["activities"] == "all" else f"{activity_words(part['activities'])} only"
-        parts.append(f"{what} for: " + "; ".join(titles.get(r, r) for r in part["r_ids"]))
-    text = f"- {m['id']}" + (f" ({m['label']})" if m.get("label") else "") + ": " + " | ".join(parts)
+        return f"- {m['id']}: " + parts_detail(m)
+    text = f"- {m['id']}" + (f" ({m['label']})" if m.get("label") else "") + ": " + parts_detail(m)
     return f"{end_sentence(text)} Condition: {m['note']}" if m.get("note") else text
 
 

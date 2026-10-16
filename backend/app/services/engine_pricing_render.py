@@ -62,6 +62,21 @@ def parts_text(milestone: dict) -> str:
     return "; ".join(phrases)
 
 
+def parts_detail(milestone: dict) -> str:
+    """What a milestone delivers, for the writer: every part with all its requirement titles ("all work for: A; B" or
+    "planning and design only for: A; B"), parts joined by " | ". One wording for the describe_milestones prompt and the
+    facts block. A milestone without parts lists its requirement titles (today)."""
+    parts = milestone.get("parts")
+    if not parts:
+        return parts_text(milestone)
+    titles = dict(zip(milestone["r_ids"], milestone["titles"]))
+    phrases = []
+    for part in parts:
+        what = "all work" if part["activities"] == "all" else f"{activity_words(part['activities'])} only"
+        phrases.append(f"{what} for: " + "; ".join(titles.get(r, r) for r in part["r_ids"]))
+    return " | ".join(phrases)
+
+
 def milestone_summary(milestone: dict) -> str:
     """Plain client words for a milestone: its label (when it has one), then what it delivers."""
     text = parts_text(milestone)
@@ -243,7 +258,7 @@ def facts_block(view, terms_text) -> str:
     lines.append("- Milestones:")
     for m in view.milestones:
         head = f"  - {m['id']}" + (f" — {m['label']}" if m.get("label") else "")
-        lines.append(f"{head} ({hours(m['hours'])} hours, {money(row['milestone_amounts'][m['id']])}): " + _with_note(parts_text(m), m))
+        lines.append(f"{head} ({hours(m['hours'])} hours, {money(row['milestone_amounts'][m['id']])}): " + _with_note(parts_detail(m), m))
     if terms_text:
         lines.append(f"- Payment terms: {terms_text.strip()}")
     lines.append("These facts replace the general pricing rules, the Pricing Model Expert guidance and any target budget above: "

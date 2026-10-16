@@ -61,8 +61,8 @@ def test_facts_name_the_label_parts_and_note() -> None:
     view = planned()
     facts = render.facts_block(view, "")
     amount = f"${Decimal(view.row['milestone_amounts']['M1']):,.2f}"
-    assert (f"  - M1 — Discovery and design (483.7 hours, {amount}): planning, specification and design of 5 requirements. "
-            f"{NOTE}") in facts
+    assert (f"  - M1 — Discovery and design (483.7 hours, {amount}): planning, specification and design only for: "
+            f"Accounts; Ordering; Catalog; Administration; Payments. {NOTE}") in facts
     assert "  - M2 (572.3 hours, " in facts
 
 
@@ -205,3 +205,49 @@ def test_without_a_note_the_prompt_is_exactly_what_it_was(monkeypatch) -> None:
     view = offer_view(row_id="R1@30", milestone_plan=no_notes)
     lines = "\n".join(engine_pricing.describe_line(m) for m in view.milestones)
     assert prompt_for(monkeypatch, view) == f"{PROMPT_INTRO}\n{lines}" and "Condition" not in lines
+
+
+# --- F2: the writer facts name every requirement, in the wording of the prompt ---
+
+
+def facts_head(view, m, label="") -> str:
+    return f"  - {m['id']}{label} ({render.hours(m['hours'])} hours, {render.money(view.row['milestone_amounts'][m['id']])}): "
+
+
+def test_facts_name_every_requirement_of_every_part() -> None:
+    view = lmi_shaped()
+    lines = render.facts_block(view, "").splitlines()
+    first, rule, last = view.milestones
+    assert (facts_head(view, first, " — Planning and feasibility") + "all work for: Payments | planning, specification and design "
+            f"only for: Accounts; Ordering; Catalog. {FIRST_NOTE}") in lines
+    assert facts_head(view, rule) + "build, testing and implementation only for: Accounts; Ordering; Catalog" in lines
+    assert facts_head(view, last, " — Production") + f"all work for: Administration. {LAST_NOTE}" in lines
+
+
+def test_facts_do_not_cut_a_long_part_to_a_count_but_client_cells_do() -> None:
+    view = offer_view(row_id="R1@30")
+    r_ids = ["R-001", "R-002", "R-003", "R-004", "R-005"]
+    long = {**view.milestones[0], "r_ids": r_ids, "titles": ["Accounts", "Ordering", "Catalog", "Administration", "Payments"],
+            "parts": [{"activities": "all", "r_ids": r_ids}], "label": None, "note": None}
+    changed = view.model_copy(update={"milestones": [long, *view.milestones[1:]]})
+    lines = render.facts_block(changed, "").splitlines()
+    assert facts_head(changed, long) + "all work for: Accounts; Ordering; Catalog; Administration; Payments" in lines
+    assert not [line for line in lines if "5 requirements" in line]
+    assert "| M1 | 5 requirements (all work) |" in render.milestone_table(changed, {})
+    assert render.gov_rows(changed, {}, GOV_COLUMNS)[0]["scope"] == "5 requirements (all work)"
+
+
+def test_the_prompt_and_the_facts_share_one_parts_wording() -> None:
+    for view in (planned(), lmi_shaped()):
+        facts = render.facts_block(view, "")
+        for m in view.milestones:
+            assert render.parts_detail(m) in engine_pricing.describe_line(m) and render.parts_detail(m) in facts
+    plain = offer_view(row_id="R1@30")
+    assert [render.parts_detail(m) for m in plain.milestones] == ["; ".join(m["titles"]) for m in plain.milestones]
+
+
+def test_a_milestone_without_parts_keeps_its_facts_line() -> None:
+    view = offer_view(row_id="R1@30")
+    lines = render.facts_block(view, "").splitlines()
+    assert all(facts_head(view, m) + "; ".join(m["titles"]) in lines for m in view.milestones)
+    assert facts_head(view, view.milestones[0]) + "Accounts; Ordering" in lines
