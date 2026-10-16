@@ -6,7 +6,7 @@ far it got. Engine errors become needs_review with their message; they never esc
 
 from dataclasses import dataclass, field, is_dataclass, replace
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import BaseModel
 
@@ -17,7 +17,7 @@ from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.engine.sizing import sfp, validate_function_list
 from app.estimation.registry import Registry, registry
-from app.services.engine_runs.calendar import end_date
+from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.engine_runs.critical_path import DependencyError, longest_chain
 from app.services.engine_runs.schemas import AdoptRun, EngineRunInput, PlanRuleInput
 from app.services.pricing.sliding_rate import (
@@ -280,7 +280,30 @@ def _client_milestone(m: dict, titles: dict, priced_hours: dict) -> dict:
     return entry
 
 
-def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict) -> None:
+def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) -> dict | None:
+    """Target-date facts (WS6 spec A3): the verdict, where the longest dependency chain ends at the fastest pace, and
+    how much of each priced row's billed effort falls by the target (pro rata, the model the milestone dates use)."""
+    cap = inputs.capacity
+    if cap.target_date is None:
+        return None
+    holidays = frozenset(cap.holidays)
+    chain_end = end_date(cap.start_date, cp_hours / max(cap.paces), holidays)
+    by_target = working_weeks(cap.start_date, cap.target_date, holidays)
+    for row in client_rows:
+        if row["priced"]:
+            weeks = Decimal(row["weeks"])
+            share = 100 if weeks <= 0 else int((by_target / weeks * 100).to_integral_value(rounding=ROUND_HALF_UP))
+            row["done_by_target_pct"] = min(100, share)
+    if any(row["priced"] and row["selectable"] and row["meets_target"] for row in client_rows):
+        verdict = "met"
+    elif chain_end > cap.target_date:
+        verdict = "not_achievable"
+    else:
+        verdict = "not_met_offered"
+    return {"date": cap.target_date.isoformat(), "verdict": verdict, "chain_end": chain_end.isoformat()}
+
+
+def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict, target: dict | None = None) -> None:
     titles = {item.requirement.r_id: item.title for item in inputs.requirements}
     est = out["estimate"]
     priced_hours = est["requirement_hours"][f"P{PRICED}"]
@@ -296,6 +319,8 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
         "menu": client_rows,
         "recommended": next((r["row_id"] for r in client_rows if r.get("recommended")), None),
     }
+    if target is not None:
+        out["client"]["target"] = target
     out["internal"] = {"m_role": est["m_role"], "pdr": est["pdr"], "gate": out["gate"], "rows": internal_rows}
 
 
@@ -310,8 +335,9 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
         cp_hours = _critical_path(inputs, estimate, out)
         client_rows, internal_rows = _menu(inputs, estimate, role_mix, cp_hours, plan, out)
+        target = _target(inputs, cp_hours, client_rows)
         out["menu"] = {"rows": len(client_rows)}
-        _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out)
+        _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
     except _Stop as stop:
         return RunResult(stop.status, stop.reason, out)
     except (EstimationError, SlidingRateError, ValueError) as exc:

@@ -15,3 +15,14 @@ def end_date(start: date, weeks: Decimal, holidays: frozenset[date] = frozenset(
             if counted >= needed:
                 return day
         day += timedelta(days=1)
+
+
+def working_weeks(start: date, end: date, holidays: frozenset[date] = frozenset()) -> Decimal:
+    """Working days from ``start`` through ``end`` inclusive (Monday to Friday, minus holidays), in engine weeks of
+    five days. An ``end`` before ``start`` gives 0."""
+    days, day = 0, start
+    while day <= end:
+        if day.weekday() < 5 and day not in holidays:
+            days += 1
+        day += timedelta(days=1)
+    return Decimal(days) / 5
