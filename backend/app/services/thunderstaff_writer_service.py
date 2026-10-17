@@ -169,7 +169,7 @@ def build_draft(
 def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, configure_env, build_llm, extract_json):
     """Single-agent crew: connectors plus narrative, no figures."""
     llm_config = resolve_llm(request)
-    configure_env(llm_config["provider"])
+    configure_env(llm_config)
     os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
     os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
 
@@ -250,16 +250,11 @@ def run_thunderstaff_writer(
             "defaults": defaults,
             "status": status,
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
-            # The writer request, so a later master revision or regeneration reuses this
-            # writer's provider, model and the owner's constraints.
+            # The writer request, so a later master revision or regeneration reuses this writer's profile and the owner's constraints.
             "target_budget": request.target_budget,
             "adversarial_constraints": request.adversarial_constraints,
             "allow_research_plan": request.allow_research_plan,
-            "llm_provider": request.llm_provider,
-            "llm_model": request.llm_model,
-            "reasoning_effort": request.reasoning_effort,
-            "thinking_mode": request.thinking_mode,
-            "thinking_budget_tokens": request.thinking_budget_tokens,
+            "hermes_profile": request.hermes_profile,
             "research_mode": request.research_mode,
             "pricing_method": request.pricing_method,
             "billing_rate_override": request.billing_rate_override,

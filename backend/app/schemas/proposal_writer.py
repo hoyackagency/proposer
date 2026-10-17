@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
@@ -8,6 +9,19 @@ from app.schemas.payment_terms import PaymentTerms
 from app.schemas.planning import PLANNING_KINDS, PlanningPricingTable, PlanningScopeInputs
 
 PLANNING_ENGAGEMENT_KINDS = PLANNING_KINDS
+
+# A Hermes gateway profile name: one segment of the route /p/<profile>/v1.
+HERMES_PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+DIRECT_PROVIDERS_DISABLED = (
+    "Direct model providers are disabled; Proposer calls models through Hermes profiles. Set hermes_profile instead."
+)
+LLM_MODEL_NEEDS_HERMES = (
+    'llm_model is only accepted together with llm_provider "hermes", as a Hermes profile name; use hermes_profile.'
+)
+
+
+def invalid_profile_message(profile: str) -> str:
+    return f"Invalid Hermes profile name {profile!r}: use letters, digits, '-' or '_' (e.g. 'proposal-writer')."
 
 
 class PricingTaskEstimate(BaseModel):
@@ -57,11 +71,16 @@ class ProposalWriterRequest(BaseModel):
     payment_terms: PaymentTerms | None = Field(default=None, description="Structured payment terms; when set they replace parsing of the constraint text.")
     include_exhibits: bool = Field(default=False, description="Add the Exhibits section: the milestone task breakdown plus writer-built tables from the input. No dollar amounts.")
     force_llm: bool = False
-    llm_provider: str | None = Field(default=None, description="LLM provider to use for CrewAI generation.")
-    llm_model: str | None = Field(default=None, description="Provider model name to use for CrewAI generation.")
-    reasoning_effort: str | None = Field(default=None, description="Reasoning effort for providers/models that support it.")
-    thinking_mode: str | None = Field(default=None, description="Provider thinking mode such as off, adaptive, or manual.")
-    thinking_budget_tokens: int | None = Field(default=None, ge=1024, description="Manual Anthropic thinking token budget.")
+    hermes_profile: str | None = Field(
+        default=None,
+        description=(
+            "Hermes gateway profile that writes this draft. Blank means the configured default: the proposal_writer "
+            "agent config's hermes_profile, then HERMES_PROFILE. Hermes owns the model and the reasoning settings."
+        ),
+    )
+    # Input-only aliases for existing callers: llm_provider must be "hermes" and llm_model is then the profile name.
+    llm_provider: str | None = Field(default=None, description='Deprecated alias: only "hermes" is accepted; direct model providers are disabled.')
+    llm_model: str | None = Field(default=None, description='Deprecated alias for hermes_profile; accepted only together with llm_provider "hermes".')
     research_mode: str | None = Field(default=None, description="Internal research depth mode such as off, plan, or deep.")
     pricing_method: str | None = Field(default=None, description="Pricing method such as auto, t_and_m, fixed_price, value_pricing, subscription, or license.")
     billing_rate_override: float | None = Field(default=None, description="Optional blended billing rate override for this proposal generation.")
@@ -72,7 +91,7 @@ class ProposalWriterRequest(BaseModel):
     planning_tier: Literal["poc", "sprint", "program"] | None = Field(default=None, description="Force the planning tier instead of letting the calculator decide.")
     planning_scope_override: PlanningScopeInputs | None = Field(default=None, description="Hand the planning counts in directly and skip the scope-sizing model.")
 
-    @field_validator("llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "research_mode", "pricing_method")
+    @field_validator("hermes_profile", "llm_provider", "llm_model", "research_mode", "pricing_method")
     @classmethod
     def normalize_blank_strings(cls, value: str | None) -> str | None:
         if value is None:
@@ -86,6 +105,21 @@ class ProposalWriterRequest(BaseModel):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @model_validator(mode="after")
+    def hermes_is_the_only_provider(self) -> "ProposalWriterRequest":
+        provider = self.llm_provider.lower() if self.llm_provider else None
+        if provider not in (None, "hermes"):
+            raise ValueError(DIRECT_PROVIDERS_DISABLED)
+        if provider is None and self.llm_model:
+            raise ValueError(LLM_MODEL_NEEDS_HERMES)
+        if provider == "hermes":
+            self.llm_provider = "hermes"
+            if self.llm_model and not self.hermes_profile:
+                self.hermes_profile = self.llm_model
+        if self.hermes_profile and not HERMES_PROFILE_RE.match(self.hermes_profile):
+            raise ValueError(invalid_profile_message(self.hermes_profile))
+        return self
 
     @model_validator(mode="after")
     def force_fixed_price_for_planning(self) -> "ProposalWriterRequest":

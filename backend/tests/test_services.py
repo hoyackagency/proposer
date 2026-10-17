@@ -18,8 +18,13 @@ from app.services.pricing_service import create_t_and_m_pricing
 import app.services.proposal_writer_service as proposal_writer_service
 
 
+def _no_gateway(_config):
+    """Stands in for the unreachable gateway so the writer takes its deterministic fallback at once."""
+    raise RuntimeError("no gateway in tests")
+
+
 def test_proposal_service_flow(monkeypatch) -> None:
-    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
@@ -72,7 +77,7 @@ def test_proposal_service_flow(monkeypatch) -> None:
 
 
 def test_markdown_uses_selected_msa_template(monkeypatch) -> None:
-    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
@@ -97,7 +102,7 @@ def test_markdown_uses_selected_msa_template(monkeypatch) -> None:
 
 
 def test_docx_cover_and_footer_follow_document_rules(monkeypatch) -> None:
-    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
@@ -569,63 +574,6 @@ def test_extract_import_text_rejects_unknown_binary() -> None:
         extract_import_text("image.png", b"\x89PNG\r\n\x1a\x00binary")
 
 
-def test_reasoning_effort_passthrough_for_gpt_5_6() -> None:
-    assert proposal_writer_service._normalized_reasoning_effort("xhigh", "gpt-5.6-sol") == "xhigh"
-    assert proposal_writer_service._normalized_reasoning_effort("max", "gpt-5.6-terra") == "max"
-    assert proposal_writer_service._normalized_reasoning_effort("low", "gpt-5.6-luna") == "low"
-    # Older GPT-5.x models keep the conservative clamp
-    assert proposal_writer_service._normalized_reasoning_effort("xhigh", "gpt-5.5") == "high"
-    assert proposal_writer_service._normalized_reasoning_effort("max", "gpt-5.4") == "high"
-
-
-def test_adaptive_only_regex_covers_opus_5_and_fable_5() -> None:
-    assert proposal_writer_service.ANTHROPIC_ADAPTIVE_ONLY_RE.search("claude-opus-5")
-    assert proposal_writer_service.ANTHROPIC_ADAPTIVE_ONLY_RE.search("claude-fable-5")
-    assert proposal_writer_service.ANTHROPIC_ADAPTIVE_ONLY_RE.search("claude-opus-4-8")
-    assert not proposal_writer_service.ANTHROPIC_ADAPTIVE_ONLY_RE.search("claude-haiku-4-5")
-
-
-def test_crewai_kwargs_gpt_5_6_sends_full_effort_range() -> None:
-    kwargs = proposal_writer_service._crewai_llm_kwargs(
-        {
-            "provider": "openai",
-            "model_name": "gpt-5.6-sol",
-            "model_string": "openai/gpt-5.6-sol",
-            "reasoning_effort": "xhigh",
-            "anthropic_effort": "xhigh",
-            "supports_reasoning_effort": True,
-            "thinking": None,
-        }
-    )
-    assert kwargs["reasoning_effort"] == "xhigh"
-    assert "temperature" not in kwargs
-
-
-def test_crewai_kwargs_opus_5_uses_effort_output_config() -> None:
-    kwargs = proposal_writer_service._crewai_llm_kwargs(
-        {
-            "provider": "anthropic",
-            "model_name": "claude-opus-5",
-            "model_string": "anthropic/claude-opus-5",
-            "reasoning_effort": "max",
-            "anthropic_effort": "max",
-            "supports_reasoning_effort": False,
-            "thinking": {"type": "adaptive", "display": "omitted"},
-        }
-    )
-    assert kwargs["_anthropic_output_config"] == {"effort": "max"}
-    assert kwargs["_post_init_thinking"] == {"type": "adaptive", "display": "omitted"}
-    assert "temperature" not in kwargs
-
-
-def test_anthropic_thinking_config_adaptive_for_opus_5() -> None:
-    request = ProposalWriterRequest(thinking_mode="manual", thinking_budget_tokens=2048)
-    config = proposal_writer_service._anthropic_thinking_config("anthropic", "claude-opus-5", request)
-    assert config == {"type": "adaptive", "display": "omitted"}
-    fable = proposal_writer_service._anthropic_thinking_config("anthropic", "claude-fable-5", ProposalWriterRequest(thinking_mode="adaptive"))
-    assert fable == {"type": "adaptive", "display": "omitted"}
-
-
 def test_docx_safe_image_passes_through_native_formats(tmp_path) -> None:
     from app.services.document_service import _docx_safe_image
     png = tmp_path / "logo.png"
@@ -695,7 +643,7 @@ def _seeded_proposal_session(engine, *, hide_scope: bool):
 
 
 def test_scope_limitations_rendered_by_default(monkeypatch) -> None:
-    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=False)
@@ -707,7 +655,7 @@ def test_scope_limitations_rendered_by_default(monkeypatch) -> None:
 
 
 def test_hide_scope_limitations_removes_section_and_toc_entry(monkeypatch) -> None:
-    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=True)
@@ -731,7 +679,7 @@ def test_hide_scope_limitations_removes_section_and_toc_entry(monkeypatch) -> No
 
 
 def test_hide_scope_limitations_html_toc_drops_the_row(monkeypatch, tmp_path) -> None:
-    monkeypatch.setattr(proposal_writer_service, "get_openai_api_key", lambda: None)
+    monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=True)

@@ -17,7 +17,9 @@ import app.services.proposal_writer_service as pws
 GOLDEN = Path(__file__).parent / "golden"
 
 # _active_agent_settings queries the module-level engine, which would make the
-# snapshot depend on database state. Pin it instead.
+# snapshot depend on database state. Pin it instead. The model keys are a pre-WS8
+# config row: the resolver ignores them, and the prompt renders this dict verbatim,
+# so changing them would move the snapshot.
 FIXED_AGENT_SETTINGS = {
     "llm_provider": "openai",
     "llm_model": "gpt-5.6-sol",

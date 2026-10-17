@@ -64,7 +64,7 @@ def acme_narrative(*args, **kwargs):
 def session(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _: {"llm_provider": "openai", "llm_model": "test-model"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _: {"hermes_profile": "test-profile"})
     monkeypatch.setattr(pws, "_proposal_campaigns", lambda _: [])
     monkeypatch.setattr(gov, "_generate_narrative", acme_narrative)
     monkeypatch.setattr(docs.get_settings(), "generated_documents_dir", str(tmp_path / "exports"))

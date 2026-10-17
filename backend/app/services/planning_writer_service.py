@@ -160,7 +160,7 @@ def _crewai():
 def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str) -> PlanningScopeInputs:
     """Stage 1: counts only. Replaced in tests."""
     llm_config = pws._resolve_llm_config(request)
-    pws._configure_crewai_provider_env(llm_config["provider"])
+    pws._prepare_hermes(llm_config)
     LLM, Agent, Crew, Process, Task = _crewai()
     llm = pws._build_crewai_llm(LLM, llm_config)
     sizer = Agent(
@@ -205,7 +205,7 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
 def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> ProposalDraft:
     """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
     llm_config = pws._resolve_llm_config(request)
-    pws._configure_crewai_provider_env(llm_config["provider"])
+    pws._prepare_hermes(llm_config)
     LLM, Agent, Crew, Process, Task = _crewai()
     llm = pws._build_crewai_llm(LLM, llm_config)
     estimator = Agent(
@@ -345,11 +345,7 @@ def run_planning_writer(
             "proposal_title": proposal.title,
             "client_id": str(client.id) if client else None,
             "pricing_model_id": str(record.id) if record else None,
-            "llm_provider": request.llm_provider,
-            "llm_model": request.llm_model,
-            "reasoning_effort": request.reasoning_effort,
-            "thinking_mode": request.thinking_mode,
-            "thinking_budget_tokens": request.thinking_budget_tokens,
+            "hermes_profile": request.hermes_profile,
             "research_mode": request.research_mode,
             "pricing_method": "fixed_price",
             "billing_rate_override": request.billing_rate_override,

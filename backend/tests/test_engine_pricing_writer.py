@@ -110,7 +110,7 @@ def writer_stubs(monkeypatch):
 
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
-    monkeypatch.setattr(pws, "_configure_crewai_provider_env", lambda _provider: None)
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     from app.services import engine_pricing as ep
 
     monkeypatch.setattr(ep, "describe_milestones", lambda view, request: {})
@@ -185,7 +185,7 @@ def fake_crew(monkeypatch):
     monkeypatch.setitem(sys.modules, "crewai", module)
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
-    monkeypatch.setattr(pws, "_configure_crewai_provider_env", lambda _provider: None)
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     monkeypatch.setattr(pws, "_build_crewai_llm", lambda _llm, _config: None)
     from app.services import company_profile
 

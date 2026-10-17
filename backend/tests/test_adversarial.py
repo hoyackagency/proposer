@@ -3797,8 +3797,7 @@ def test_thunderstaff_extras_survive_the_revision(env):
 
 def test_revision_uses_the_origin_writer_request_and_context(env):
     origin_input = dict(
-        llm_provider="openai",
-        llm_model="gpt-test-origin",
+        hermes_profile="origin-profile",
         adversarial_constraints="No deposit; invoice net 30.",
         target_budget=15000,
         pricing_method="t_and_m",
@@ -3821,18 +3820,18 @@ def test_revision_uses_the_origin_writer_request_and_context(env):
     prepared = reviser.calls[0]
     assert prepared.origin_run_id == str(origin_id)
     assert prepared.base_run_id == str(edited_id)
-    assert prepared.request.llm_model == "gpt-test-origin"
+    assert prepared.request.hermes_profile == "origin-profile"
     assert prepared.request.adversarial_constraints == "No deposit; invoice net 30."
     assert "No deposit; invoice net 30." in prepared.prompt
     assert "Target client budget: 15000" in prepared.prompt
     assert "Discovery record:" in prepared.prompt
-    assert prepared.model_used == "openai/gpt-test-origin"
+    assert prepared.model_used == "hermes/origin-profile"
     revised = writer_runs(env)[-1]
     meta = json.loads(revised.input_json)
-    assert meta["llm_model"] == "gpt-test-origin"
+    assert meta["hermes_profile"] == "origin-profile"
     assert meta["master_revision_of"] == str(edited_id)
     assert "edited_from_run_id" not in meta
-    assert revised.model_used == "openai/gpt-test-origin"
+    assert revised.model_used == "hermes/origin-profile"
     assert json.loads(revised.output_json)["issues_you_face"] == (
         "Manual entry delays purchasing approvals."
     )

@@ -38,8 +38,12 @@ def hermes(**kwargs) -> ProposalWriterRequest:
     return ProposalWriterRequest(llm_provider="hermes", **kwargs)
 
 
+def profile(name, **kwargs):
+    return ProposalWriterRequest(hermes_profile=name, **kwargs)
+
+
 def test_default_profile_uses_the_root_v1_path(hermes_env) -> None:
-    cfg = pws._resolve_llm_config(hermes())
+    cfg = pws._resolve_llm_config(profile("default"))
     assert cfg["provider"] == "hermes"
     assert cfg["model_string"] == "openai/hermes-agent"
     assert cfg["base_url"] == "http://gateway.test:8643/v1"
@@ -50,7 +54,7 @@ def test_default_profile_uses_the_root_v1_path(hermes_env) -> None:
 
 
 def test_named_profile_uses_the_multiplexed_path(hermes_env) -> None:
-    cfg = pws._resolve_llm_config(hermes(llm_model="ceo"))
+    cfg = pws._resolve_llm_config(profile("ceo"))
     assert cfg["base_url"] == "http://gateway.test:8643/p/ceo/v1"
     assert pws._llm_model_used(cfg) == "hermes/ceo"
 
@@ -58,44 +62,50 @@ def test_named_profile_uses_the_multiplexed_path(hermes_env) -> None:
 def test_trailing_slash_and_v1_suffix_on_the_base_are_tolerated(hermes_env) -> None:
     hermes_env.setenv("HERMES_API_BASE", "http://gateway.test:8643/v1/")
     config.get_settings.cache_clear()
-    assert pws._resolve_llm_config(hermes(llm_model="ceo"))["base_url"] == "http://gateway.test:8643/p/ceo/v1"
+    assert pws._resolve_llm_config(profile("ceo"))["base_url"] == "http://gateway.test:8643/p/ceo/v1"
 
 
 def test_model_alias_is_configurable(hermes_env) -> None:
     hermes_env.setenv("HERMES_MODEL_ALIAS", "archon")
     config.get_settings.cache_clear()
-    assert pws._resolve_llm_config(hermes())["model_string"] == "openai/archon"
+    assert pws._resolve_llm_config(ProposalWriterRequest())["model_string"] == "openai/archon"
 
 
 def test_profile_resolution_order(hermes_env) -> None:
+    assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "proposal-writer"  # the code default
     hermes_env.setenv("HERMES_PROFILE", "envprofile")
     config.get_settings.cache_clear()
-    assert pws._resolve_llm_config(hermes())["hermes_profile"] == "envprofile"
-    hermes_env.setattr(pws, "_active_agent_settings", lambda _key: {"llm_provider": "hermes", "hermes_profile": "agentprofile", "llm_model": "gpt-5.6-sol"})
-    assert pws._resolve_llm_config(hermes())["hermes_profile"] == "agentprofile"
+    assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "envprofile"
+    hermes_env.setattr(pws, "_active_agent_settings", lambda _key: {"hermes_profile": "agentprofile", "llm_provider": "openai", "llm_model": "gpt-5.6-sol"})
     assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "agentprofile"
+    assert pws._resolve_llm_config(profile("ceo"))["hermes_profile"] == "ceo"
     assert pws._resolve_llm_config(hermes(llm_model="ceo"))["hermes_profile"] == "ceo"
+    hermes_env.setattr(pws, "_active_agent_settings", lambda _key: {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium"})
+    assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "envprofile"  # old keys are ignored
 
 
 def test_invalid_profile_name_is_rejected(hermes_env) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="Hermes profile"):
+        profile("../admin")
+    hermes_env.setattr(pws, "_active_agent_settings", lambda _key: {"hermes_profile": "../admin"})
     with pytest.raises(RuntimeError, match="Hermes profile"):
-        pws._resolve_llm_config(hermes(llm_model="../admin"))
-    with pytest.raises(RuntimeError, match="Hermes profile"):
-        pws._resolve_llm_config(hermes(llm_model="gpt-5.6-sol"))
+        pws._resolve_llm_config(ProposalWriterRequest())
 
 
 def test_missing_base_raises_a_clear_error(hermes_env) -> None:
     hermes_env.delenv("HERMES_API_BASE")
     config.get_settings.cache_clear()
     with pytest.raises(RuntimeError, match="HERMES_API_BASE"):
-        pws._resolve_llm_config(hermes())
+        pws._resolve_llm_config(ProposalWriterRequest())
 
 
 def test_missing_key_raises_a_clear_error(hermes_env, monkeypatch) -> None:
     hermes_env.delenv("HERMES_API_KEY")
-    monkeypatch.setattr(config, "get_llm_api_key", lambda provider: None)
+    monkeypatch.setattr(config, "_dotenv_value", lambda names: None)
     with pytest.raises(RuntimeError, match="HERMES_API_KEY"):
-        pws._resolve_llm_config(hermes())
+        pws._resolve_llm_config(ProposalWriterRequest())
 
 
 def test_key_falls_back_to_the_mounted_hermes_env_file(hermes_env, monkeypatch, tmp_path) -> None:
@@ -103,9 +113,9 @@ def test_key_falls_back_to_the_mounted_hermes_env_file(hermes_env, monkeypatch, 
     secret_file.write_text("API_SERVER_KEY=from-file\nOTHER=x\n")
     hermes_env.delenv("HERMES_API_KEY")
     hermes_env.setenv("HERMES_API_KEY_FILE", str(secret_file))
-    monkeypatch.setattr(config, "get_llm_api_key", lambda provider: None)
+    monkeypatch.setattr(config, "_dotenv_value", lambda names: None)
     config.get_settings.cache_clear()
-    assert pws._resolve_llm_config(hermes())["api_key"] == "from-file"
+    assert pws._resolve_llm_config(ProposalWriterRequest())["api_key"] == "from-file"
 
 
 def test_env_key_beats_the_mounted_file(hermes_env, tmp_path) -> None:
@@ -113,30 +123,30 @@ def test_env_key_beats_the_mounted_file(hermes_env, tmp_path) -> None:
     secret_file.write_text("API_SERVER_KEY=from-file\n")
     hermes_env.setenv("HERMES_API_KEY_FILE", str(secret_file))
     config.get_settings.cache_clear()
-    assert pws._resolve_llm_config(hermes())["api_key"] == FAKE_KEY
+    assert pws._resolve_llm_config(ProposalWriterRequest())["api_key"] == FAKE_KEY
 
 
-def test_kwargs_send_base_and_key_but_no_reasoning_thinking_or_temperature(hermes_env) -> None:
-    cfg = pws._resolve_llm_config(hermes(llm_model="ceo", reasoning_effort="xhigh", thinking_mode="adaptive", thinking_budget_tokens=4096))
-    kwargs = pws._crewai_llm_kwargs(cfg)
-    assert kwargs["model"] == "hermes-agent"
-    assert kwargs["provider"] == "openai"
-    assert kwargs["base_url"] == "http://gateway.test:8643/p/ceo/v1"
-    assert kwargs["api_key"] == FAKE_KEY
-    for banned in ("reasoning_effort", "thinking", "temperature", "max_tokens", "_post_init_thinking", "_anthropic_output_config"):
-        assert banned not in kwargs
+def test_kwargs_send_only_the_gateway_binding(hermes_env) -> None:
+    kwargs = pws._crewai_llm_kwargs(pws._resolve_llm_config(profile("ceo")))
+    assert kwargs == {
+        "model": "hermes-agent",
+        "provider": "openai",
+        "base_url": "http://gateway.test:8643/p/ceo/v1",
+        "api_key": FAKE_KEY,
+        "timeout": 900.0,
+    }
 
 
-def test_configure_env_exports_nothing_and_validates(hermes_env, monkeypatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    pws._configure_crewai_provider_env("hermes")
+def test_prepare_hermes_exports_nothing_and_validates(hermes_env, monkeypatch) -> None:
     import os
 
+    cfg = pws._resolve_llm_config(profile("ceo"))
+    pws._prepare_hermes(cfg)
     assert "OPENAI_API_KEY" not in os.environ
     hermes_env.delenv("HERMES_API_BASE")
     config.get_settings.cache_clear()
     with pytest.raises(RuntimeError, match="HERMES_API_BASE"):
-        pws._configure_crewai_provider_env("hermes")
+        pws._prepare_hermes(cfg)
 
 
 # --- fake gateway -----------------------------------------------------------------
@@ -197,7 +207,7 @@ def gateway(hermes_env):
 def _real_llm(request: ProposalWriterRequest):
     LLM = planning_writer._crewai()[0]
     cfg = pws._resolve_llm_config(request)
-    pws._configure_crewai_provider_env(cfg["provider"])
+    pws._prepare_hermes(cfg)
     llm = pws._build_crewai_llm(LLM, cfg)
     if hasattr(llm, "max_retries"):
         llm.max_retries = 0
@@ -205,7 +215,7 @@ def _real_llm(request: ProposalWriterRequest):
 
 
 def test_crewai_llm_calls_the_profile_endpoint_with_the_key(gateway) -> None:
-    llm = _real_llm(hermes(llm_model="ceo", reasoning_effort="high"))
+    llm = _real_llm(profile("ceo"))
     assert llm.call("ping") == "pong"
     sent = gateway.requests[-1]
     assert sent["path"] == "/p/ceo/v1/chat/completions"
@@ -217,7 +227,7 @@ def test_crewai_llm_calls_the_profile_endpoint_with_the_key(gateway) -> None:
 
 def test_gateway_401_surfaces_as_an_error(gateway) -> None:
     gateway.set(lambda path, body: (401, {"error": {"message": "Invalid API key", "type": "invalid_request_error"}}))
-    llm = _real_llm(hermes(llm_model="ceo"))
+    llm = _real_llm(profile("ceo"))
     with pytest.raises(Exception, match="(?i)401|auth|api key"):
         llm.call("ping")
 
@@ -263,7 +273,8 @@ def test_planning_run_through_hermes_completes_and_records_the_profile(gateway, 
     assert run.model_used == "hermes/ceo"
     assert json.loads(run.output_json)["planning_table"]["fixed_fee"] == 15000
     assert {r["path"] for r in gateway.requests} == {"/p/ceo/v1/chat/completions"}
-    assert json.loads(run.input_json)["llm_provider"] == "hermes"
+    stored = json.loads(run.input_json)
+    assert stored["hermes_profile"] == "ceo" and "llm_provider" not in stored
 
 
 def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:
@@ -277,7 +288,7 @@ def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:
         return 200, completion("too late")
 
     gateway.set(slow)
-    llm = _real_llm(hermes(llm_model="ceo"))
+    llm = _real_llm(profile("ceo"))
     with pytest.raises(Exception, match="(?i)time"):
         llm.call("ping")
 
