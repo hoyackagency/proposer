@@ -32,7 +32,11 @@ def _probe(url: str, api_key: str | None, timeout: float = 10.0) -> tuple[int | 
 
 @router.get("/hermes/health")
 def hermes_health(profile: str | None = None) -> dict:
-    """Is the Hermes gateway reachable, does the profile accept our key, and is it tool-less?"""
+    """Is the Hermes gateway reachable, does the profile accept our key, and is it tool-less?
+
+    It applies the predicates of hermes_client.preflight (a model is advertised, the toolsets are reported, and none is
+    enabled; a toolset entry that is not an object counts as enabled), so a green result means the writer accepts the profile.
+    """
     settings = get_settings()
     default_profile = pws.default_hermes_profile()
     profile = (profile or default_profile).strip()
@@ -62,15 +66,17 @@ def hermes_health(profile: str | None = None) -> dict:
     result["gateway_health"] = status if status is not None else error
     status, body, error = _probe(f"{profile_url}/models", api_key)
     result["models_status"] = status if status is not None else error
-    if isinstance(body, dict):
-        result["models"] = [m.get("id") for m in body.get("data", []) if isinstance(m, dict)]
+    advertised = body.get("data") if isinstance(body, dict) else None
+    if isinstance(advertised, list):
+        result["models"] = [m["id"] for m in advertised if isinstance(m, dict) and m.get("id")]
     tools_status, tools_body, tools_error = _probe(f"{profile_url}/toolsets", api_key)
     result["toolsets_status"] = tools_status if tools_status is not None else tools_error
     if isinstance(tools_body, dict) and isinstance(tools_body.get("data"), list):
-        result["tools_enabled"] = sum(1 for t in tools_body["data"] if isinstance(t, dict) and t.get("enabled"))
+        result["tools_enabled"] = sum(1 for t in tools_body["data"] if not isinstance(t, dict) or t.get("enabled"))
     result["ok"] = (
         result["gateway_health"] == 200
         and result["models_status"] == 200
+        and bool(result["models"])
         and result["toolsets_status"] == 200
         and result["tools_enabled"] == 0
     )
@@ -83,7 +89,9 @@ def hermes_health(profile: str | None = None) -> dict:
         errors.append("The gateway does not serve this profile (multiplexing off, or the profile is not loaded).")
     elif status == 401 and api_key:
         errors.append("The gateway rejected the key for this profile (named profiles need their own API_SERVER_KEY).")
-    if status == 200 and result["toolsets_status"] != 200:
+    if status == 200 and not result["models"]:
+        errors.append("The profile advertises no model.")
+    if status == 200 and result["tools_enabled"] is None:
         errors.append("The profile did not report its toolsets.")
     if result["tools_enabled"]:
         errors.append("This profile has tools enabled; Proposer writes only through tool-less profiles.")

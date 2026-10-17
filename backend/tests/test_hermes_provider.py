@@ -9,6 +9,7 @@ import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import httpx
 import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -359,14 +360,18 @@ def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:
 # --- GET /api/v1/llm/hermes/health ------------------------------------------------
 
 
-def _health_probe(seen, models_status=200, toolsets=None):
+def _health_probe(seen, models_status=200, toolsets=None, models=None, models_body=None, toolsets_body=None):
+    """A fake _probe. models and toolsets are the entries served under "data"; models_body and toolsets_body replace the 200 body."""
+
     def fake_probe(url, api_key, timeout=10.0):
         seen.append((url, api_key))
         if url.endswith("/health"):
             return 200, {"status": "ok"}, None
         if url.endswith("/toolsets"):
-            return 200, {"data": toolsets if toolsets is not None else [{"name": "terminal", "enabled": False}]}, None
-        return models_status, ({"data": [{"id": "ceo"}]} if models_status == 200 else None), None
+            body = toolsets_body if toolsets_body is not None else {"data": toolsets if toolsets is not None else [{"name": "terminal", "enabled": False}]}
+            return 200, body, None
+        body = models_body if models_body is not None else {"data": models if models is not None else [{"id": "ceo"}]}
+        return models_status, (body if models_status == 200 else None), None
 
     return fake_probe
 
@@ -425,3 +430,36 @@ def test_health_route_flags_a_profile_with_tools_enabled(hermes_env) -> None:
     body = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
     assert body["ok"] is False and body["tools_enabled"] == 1
     assert any("has tools enabled" in e for e in body["errors"])
+
+
+@pytest.mark.parametrize(
+    ("served", "models", "tools_enabled", "message"),
+    [
+        pytest.param({"toolsets": [{"name": "terminal", "enabled": False}, "web"]}, ["ceo"], 1, "has tools enabled", id="toolset-entry-that-is-not-an-object"),
+        pytest.param({"models": []}, [], 0, "advertises no model", id="no-model-listed"),
+        pytest.param({"models": [{"object": "model"}]}, [], 0, "advertises no model", id="model-entry-without-an-id"),
+        pytest.param({"models_body": {"data": None}}, [], 0, "advertises no model", id="models-data-is-null"),
+        pytest.param({"models_body": {"data": 5}}, [], 0, "advertises no model", id="models-data-is-not-a-list"),
+        pytest.param({"toolsets_body": {"unexpected": True}}, ["ceo"], None, "did not report its toolsets", id="toolsets-body-without-a-data-list"),
+    ],
+)
+def test_health_route_is_never_greener_than_the_writer_preflight(hermes_env, served, models, tools_enabled, message) -> None:
+    """Check gateway must not show green for a profile hermes_client.preflight refuses: same predicates, same answers."""
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+
+    probe = _health_probe([], **served)
+    hermes_env.setattr(llm_routes, "_probe", probe)
+    body = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
+    assert body["ok"] is False
+    assert body["models"] == models and body["tools_enabled"] == tools_enabled
+    assert any(message in e for e in body["errors"])
+
+    def gateway(request: httpx.Request) -> httpx.Response:
+        status, payload, _ = probe(str(request.url), None)
+        return httpx.Response(status, json=payload)
+
+    with pytest.raises(hermes_client.HermesError):
+        hermes_client.preflight("ceo", transport=httpx.MockTransport(gateway))

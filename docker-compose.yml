@@ -36,8 +36,9 @@ services:
       - "8000:8000"
     volumes:
       - ./.env:/app/.env:ro
-      # Read-only, single-key file holding only API_SERVER_KEY=<the ceo profile's gateway key>.
-      # The backend reads it when HERMES_API_KEY is unset. Never mount the whole Hermes env.
+      # Read-only, single-key file holding only API_SERVER_KEY: the gateway key shared by every Proposer-facing
+      # profile (proposal-writer, art-director, the reviewers); the file is named for the ceo profile that first
+      # used it. The backend reads it when HERMES_API_KEY is unset. Never mount the whole Hermes env.
       - ${HERMES_ENV_FILE:-${HOME}/.hermes/secrets/proposer-ceo-api.env}:/run/secrets/hermes.env:ro
       # Nonsecret adversarial-reviewer attestation (docs/hermes-adversarial-review-implementation.md).
       # Written on the host by backend/scripts/verify_adversarial_profiles.py; preflight rejects it
