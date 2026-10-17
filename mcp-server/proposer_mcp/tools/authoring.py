@@ -7,6 +7,10 @@ from typing import Any
 from ..client import ProposerClient
 from ._util import compact
 
+# Writes and section regenerations run the writer crew on the server, which may take 20 minutes; wait past that
+# rather than the client's 600-second default.
+WRITE_TIMEOUT_SECONDS = 1500
+
 
 def _writer_options(
     *,
@@ -102,7 +106,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
                 include_exhibits=include_exhibits,
             ),
         }
-        return client.post(f"/proposals/{proposal_id}/agents/write-from-input", json=body)
+        return client.post(f"/proposals/{proposal_id}/agents/write-from-input", json=body, timeout=WRITE_TIMEOUT_SECONDS)
 
     @mcp.tool()
     def write_proposal(
@@ -146,7 +150,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             planning_scope_override=planning_scope_override,
             include_exhibits=include_exhibits,
         )
-        return client.post(f"/proposals/{proposal_id}/agents/write-proposal", json=body)
+        return client.post(f"/proposals/{proposal_id}/agents/write-proposal", json=body, timeout=WRITE_TIMEOUT_SECONDS)
 
     @mcp.tool()
     def get_latest_draft(proposal_id: str) -> dict:
@@ -226,4 +230,4 @@ def register(mcp: Any, client: ProposerClient) -> None:
         whole call, so leave pricing out when editing narrative.
         """
         body = compact(section_key=section_key, instruction=instruction)
-        return client.post(f"/proposals/{proposal_id}/agents/draft/regenerate-section", json=body)
+        return client.post(f"/proposals/{proposal_id}/agents/draft/regenerate-section", json=body, timeout=WRITE_TIMEOUT_SECONDS)

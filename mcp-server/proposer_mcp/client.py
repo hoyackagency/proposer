@@ -16,6 +16,9 @@ class ProposerError(RuntimeError):
     """
 
 
+WRITE_STILL_RUNNING = "The write is still running on the server; poll get_review_status / get_latest_draft instead of retrying."
+
+
 class ProposerClient:
     """Wraps httpx with base URL, timeout, and friendly error extraction."""
 
@@ -30,7 +33,11 @@ class ProposerClient:
         *,
         params: dict[str, Any] | None = None,
         json: Any | None = None,
+        timeout: float | None = None,
     ) -> Any:
+        """timeout replaces the client default for this one call; only the long-running writes pass one. The server
+        keeps working on a write whose answer did not arrive in time, so that error says the write is still running and
+        tells the caller to poll rather than retry."""
         if "?" in path or "#" in path:
             # httpx reads a `?` or `#` in a path as the start of the query or fragment. A tool argument that carried one
             # could cut off the rest of the path the tool built and reach a route the tool was never meant to (such as
@@ -40,8 +47,13 @@ class ProposerClient:
                 "the route that is reached. Pass query values as params, and keep ids free of '?' and '#'."
             )
         try:
-            response = self._client.request(method, path, params=params, json=json)
+            response = self._client.request(
+                method, path, params=params, json=json, timeout=httpx.USE_CLIENT_DEFAULT if timeout is None else timeout
+            )
         except httpx.HTTPError as exc:
+            if timeout is not None and isinstance(exc, httpx.ReadTimeout):
+                # The server took the request and is still running it; a retry would start a second write.
+                raise ProposerError(f"{method} {path} did not answer within {timeout:g} seconds. {WRITE_STILL_RUNNING}") from exc
             raise ProposerError(
                 f"Could not reach the Proposer API at {self.base_url} ({method} {path}): {exc}. "
                 "Is the backend running? Set PROPOSER_API_BASE if it lives elsewhere."
@@ -80,8 +92,10 @@ class ProposerClient:
     def get(self, path: str, *, params: dict[str, Any] | None = None) -> Any:
         return self.request("GET", path, params=params)
 
-    def post(self, path: str, *, json: Any | None = None, params: dict[str, Any] | None = None) -> Any:
-        return self.request("POST", path, params=params, json=json)
+    def post(
+        self, path: str, *, json: Any | None = None, params: dict[str, Any] | None = None, timeout: float | None = None
+    ) -> Any:
+        return self.request("POST", path, params=params, json=json, timeout=timeout)
 
     def patch(self, path: str, *, json: Any | None = None) -> Any:
         return self.request("PATCH", path, json=json)
