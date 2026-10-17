@@ -132,6 +132,28 @@ def test_edit_regenerate_and_template_switch_preserve_history(session, monkeypat
     assert "Technical Approach" in docs.render_preview_html(session, proposal.id)
 
 
+def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_through_the_default_profile(session, monkeypatch):
+    """WS8: a Gov run stored before the cut-over names llm_provider "openai"; regenerating a section must not trip the
+    new request validation, and the section is rewritten through the configured default profile, never the old model."""
+    proposal = seed(session)
+    run, _ = generate(session, proposal)
+    stored = json.loads(run.input_json)
+    stored.pop("hermes_profile")
+    stored.update(llm_provider="openai", llm_model="gpt-5.6-sol", reasoning_effort="medium", thinking_mode=None, thinking_budget_tokens=None)
+    run.input_json = json.dumps(stored)
+    session.add(run); session.commit()
+    requests = []
+
+    def regen(*args):
+        requests.append(args[2])
+        return GovNarrative(sections=[GovSection(id="technical_approach", content="Revised technical response.")])
+
+    monkeypatch.setattr(gov, "_generate_narrative", regen)
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="technical_approach"))
+    assert requests[0].hermes_profile is None and requests[0].llm_provider is None
+    assert next(s for s in parse_draft(json.loads(regenerated.output_json)).sections if s.id == "technical_approach").content == "Revised technical response."
+
+
 def test_cannot_edit_price_or_clear_objective_gaps(session):
     proposal = seed(session)
     _, draft = generate(session, proposal)

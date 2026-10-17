@@ -4712,6 +4712,21 @@ def test_live_acceptance_script_master_revision_needs_a_writer_config(tmp_path, 
     assert FakeTransport.calls == [] and not (tmp_path / "live-report/summary.json").exists()
 
 
+def test_live_acceptance_script_checks_the_writer_through_hermes(monkeypatch):
+    """--master-revision first checks the writer's Hermes binding; nothing is sent to a model."""
+    import importlib
+
+    from app.core.config import get_settings
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    live = importlib.import_module("validate_live_review_acme")
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    assert live.writer_unavailable(pws.ProposalWriterRequest()) is None
+    monkeypatch.delenv("HERMES_API_BASE")
+    get_settings.cache_clear()
+    assert "HERMES_API_BASE" in live.writer_unavailable(pws.ProposalWriterRequest())
+
+
 # ---------------------------------------------------------------- round 6 (K4-K6)
 # The first live Acme master revision (trimmed fixture): a good, in-offer revision that round 5
 # dropped entirely (the neighbour rule on the overview, and "New figure 21" from "P21 access").

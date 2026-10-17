@@ -434,7 +434,10 @@ def regenerate_gov_section(session, proposal_id, latest, request):
     draft = parse_draft(json.loads(latest.output_json))
     proposal = session.get(Proposal, proposal_id)
     payload = pws._without_review_markers(json.loads(latest.input_json))
-    writer_request = ProposalWriterRequest.model_validate({k: v for k, v in payload.items() if k in ProposalWriterRequest.model_fields})
+    # The profile is read as _writer_request_from_run reads it: a run stored before WS8 may name a direct provider,
+    # which the request refuses, so it regenerates through the configured default profile.
+    fields = {k: v for k, v in payload.items() if k in ProposalWriterRequest.model_fields and k not in ("llm_provider", "llm_model")}
+    writer_request = ProposalWriterRequest.model_validate({**fields, "hermes_profile": pws._stored_hermes_profile(payload)})
     price = next(s for s in draft.sections if s.id == "price_cost")
     if request.section_key == "price_cost":
         writer_request.billing_rate_override = proposal.billing_rate_override

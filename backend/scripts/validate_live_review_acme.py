@@ -36,7 +36,7 @@ def writer_unavailable(request):
     """None when the writer's LLM can be configured, else the reason (no inference is sent)."""
     try:
         config = pws._resolve_llm_config(request)
-        pws._configure_crewai_provider_env(config["provider"])
+        pws._prepare_hermes(config)
     except Exception as exc:  # noqa: BLE001 - reported to the operator verbatim
         return f"{type(exc).__name__}: {exc}"
     return None
