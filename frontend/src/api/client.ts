@@ -725,8 +725,13 @@ export const api = {
   proposalRuns: (id: string) => request<AgentRun[]>(`/proposals/${id}/agents/runs`),
   updateProposalDraft: (id: string, body: ProposalDraftUpdate | GovUpdate | MilestoneScopeUpdate) =>
     request<AgentRun>(`/proposals/${id}/agents/draft`, { method: "PATCH", body: JSON.stringify(body) }),
+  // A standard-path section regeneration reruns the whole writer crew, so it waits as long as a write.
   regenerateProposalSection: (id: string, body: { section_key: string; instruction?: string }) =>
-    request<AgentRun>(`/proposals/${id}/agents/draft/regenerate-section`, { method: "POST", body: JSON.stringify(body) }),
+    request<AgentRun>(
+      `/proposals/${id}/agents/draft/regenerate-section`,
+      { method: "POST", body: JSON.stringify(body) },
+      WRITE_TIMEOUT_MS,
+    ),
   tAndM: (id: string, sprint_blocks = 1, hourlyRate = 125) =>
     request<Record<string, unknown>>(`/proposals/${id}/pricing/t-and-m`, {
       method: "POST",
