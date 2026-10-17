@@ -16,7 +16,12 @@ from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
 from app.services.engine_pricing import ConflictError
-from app.services.proposal_writer_service import regenerate_proposal_section, run_proposal_writer, update_latest_proposal_draft
+from app.services.proposal_writer_service import (
+    WriterOutputError,
+    regenerate_proposal_section,
+    run_proposal_writer,
+    update_latest_proposal_draft,
+)
 from app.services.proposal_service import _cross_to_dict, _pain_to_dict
 
 router = APIRouter(prefix="/proposals/{proposal_id}/agents", tags=["agents"])
@@ -71,6 +76,9 @@ def write_proposal(
     except ValidationError as exc:
         # A pydantic ValidationError is a ValueError; it means the model's output did not fit the draft schema.
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {redact(str(exc))}") from exc
+    except WriterOutputError as exc:
+        # Also a ValueError: the model answered without JSON.
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
@@ -119,6 +127,9 @@ def write_proposal_from_input(
     except ValidationError as exc:
         LOGGER.warning("write_from_input.schema_mismatch proposal_id=%s error=%s", proposal_id, redact(str(exc)))
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {redact(str(exc))}") from exc
+    except WriterOutputError as exc:
+        LOGGER.warning("write_from_input.writer_output_error proposal_id=%s error=%s", proposal_id, redact(str(exc)))
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
     except ValueError as exc:
         LOGGER.warning("write_from_input.value_error proposal_id=%s error=%s", proposal_id, redact(str(exc)))
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -166,6 +177,8 @@ def regenerate_draft_section(
         return regenerate_proposal_section(session, proposal_id, payload)
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except WriterOutputError as exc:
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

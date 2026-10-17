@@ -300,11 +300,49 @@ def test_a_failed_write_from_input_returns_and_logs_its_error_without_credential
     assert "sk-live-secret" not in logged
 
 
-@pytest.mark.parametrize("writer, event", [(schema_mismatch, "write_from_input.schema_mismatch"), (value_error, "write_from_input.value_error")])
+def no_json(*args, **kwargs):
+    raise pws.WriterOutputError("Error code: 401 - Bearer sk-live-secret rejected")
+
+
+@pytest.mark.parametrize("writer, event", [
+    (schema_mismatch, "write_from_input.schema_mismatch"),
+    (value_error, "write_from_input.value_error"),
+    (no_json, "write_from_input.writer_output_error"),
+])
 def test_write_from_input_warnings_are_logged_without_credentials(session, monkeypatch, caplog, writer, event):
     _, logged = post_failed_write_from_input(session, monkeypatch, caplog, writer)
     assert event in logged
     assert "sk-live-secret" not in logged
+
+
+def test_a_writer_answer_without_json_raises_writer_output_error():
+    with pytest.raises(pws.WriterOutputError, match=r"^CrewAI proposal writer did not return JSON\.$"):
+        pws._extract_json("Sure, here is the proposal you asked for.")
+    assert issubclass(pws.WriterOutputError, ValueError)
+
+
+@pytest.mark.parametrize("route, writer, body", [
+    ("write-from-input", "run_proposal_writer", {"input_text": "Notes.", "force_llm": True}),
+    ("write-proposal", "run_proposal_writer", {"force_llm": True}),
+    ("draft/regenerate-section", "regenerate_proposal_section", {"section_key": "technical_approach"}),
+])
+def test_a_writer_answer_without_json_is_a_502_not_a_404(session, monkeypatch, route, writer, body):
+    import app.api.routes.agents as routes
+    from app.main import app
+    from app.api.deps import get_session
+
+    def answered_without_json(*args, **kwargs):
+        raise pws.WriterOutputError("the model did not return JSON")
+
+    monkeypatch.setattr(routes, writer, answered_without_json)
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        proposal = seed(session)
+        response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/{route}", json=body)
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Proposal writer failed: the model did not return JSON"
 
 
 def test_no_draft_no_gov_placeholder_export(session):
