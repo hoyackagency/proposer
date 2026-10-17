@@ -132,6 +132,7 @@ def test_crewai_receives_exactly_the_gateway_binding(no_agent_config) -> None:
         "base_url": "http://gateway.test:8643/p/ceo/v1",
         "api_key": "test-hermes-key",
         "timeout": 900.0,
+        "max_retries": 0,
     }
 
 

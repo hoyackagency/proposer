@@ -137,6 +137,7 @@ def test_kwargs_send_only_the_gateway_binding(hermes_env) -> None:
         "base_url": "http://gateway.test:8643/p/ceo/v1",
         "api_key": FAKE_KEY,
         "timeout": 900.0,
+        "max_retries": 0,
     }
 
 
@@ -232,13 +233,11 @@ def gateway(hermes_env):
 
 
 def _real_llm(request: ProposalWriterRequest):
+    """The CrewAI LLM exactly as the writer builds it (its binding sends max_retries=0)."""
     LLM = planning_writer._crewai()[0]
     cfg = pws._resolve_llm_config(request)
     pws._prepare_hermes(cfg)
-    llm = pws._build_crewai_llm(LLM, cfg)
-    if hasattr(llm, "max_retries"):
-        llm.max_retries = 0
-    return llm
+    return pws._build_crewai_llm(LLM, cfg)
 
 
 def test_crewai_llm_calls_the_profile_endpoint_with_the_key(gateway) -> None:
@@ -257,6 +256,15 @@ def test_gateway_401_surfaces_as_an_error(gateway) -> None:
     llm = _real_llm(profile("ceo"))
     with pytest.raises(Exception, match="(?i)401|auth|api key"):
         llm.call("ping")
+
+
+def test_a_gateway_5xx_is_not_retried(gateway) -> None:
+    """The gateway keeps running an abandoned request, so a client retry would start a second run."""
+    gateway.set(lambda path, body: (500, {"error": {"message": "upstream failed", "type": "server_error"}}))
+    llm = _real_llm(profile("ceo"))
+    with pytest.raises(Exception, match="(?i)500|upstream failed"):
+        llm.call("ping")
+    assert len(gateway.requests) == 1
 
 
 def test_prepare_hermes_preflights_the_profile(gateway) -> None:
@@ -333,6 +341,7 @@ def test_a_gateway_error_is_stored_without_credentials(gateway, hermes_env, capl
         session.commit()
         run = pws.run_proposal_writer(session, proposal.id, profile("ceo", engagement_kind="greenfield", force_llm=True))
     assert run.status == "failed" and run.error_message
+    assert len(gateway.requests) == 1  # one attempt: the sizer agent does not re-run its failed task
     assert "sk-live-secret" not in run.error_message
     # The generation log (error_message and traceback). Only the writer's own logger: CrewAI and OpenAI also log the raw 401
     # body on the root logger, which Proposer does not control.
@@ -355,6 +364,7 @@ def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:
     llm = _real_llm(profile("ceo"))
     with pytest.raises(Exception, match="(?i)time"):
         llm.call("ping")
+    assert len(gateway.requests) == 1  # a timed-out call is not sent again
 
 
 # --- GET /api/v1/llm/hermes/health ------------------------------------------------

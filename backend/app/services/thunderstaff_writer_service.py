@@ -191,6 +191,7 @@ def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, config
         llm=llm,
         verbose=False,
         allow_delegation=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
     task = Task(
         description=(

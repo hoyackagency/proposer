@@ -174,6 +174,7 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
         llm=llm,
         verbose=False,
         allow_delegation=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
     task = Task(
         description=(
@@ -219,6 +220,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
         llm=llm,
         verbose=False,
         allow_delegation=False,
+        max_retry_limit=0,
     )
     writer = Agent(
         role="Hoyack Planning Proposal Writer",
@@ -227,6 +229,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
         llm=llm,
         verbose=False,
         allow_delegation=False,
+        max_retry_limit=0,
     )
     memo = Task(
         description=(

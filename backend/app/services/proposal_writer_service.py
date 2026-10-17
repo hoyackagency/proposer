@@ -973,7 +973,8 @@ def _llm_model_used(llm_config: dict[str, object]) -> str:
 def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
     """CrewAI reaches the gateway as an OpenAI-compatible endpoint: bare alias, explicit provider, route, key, timeout.
 
-    Nothing else is sent: the profile owns reasoning, thinking and temperature.
+    Nothing else is sent: the profile owns reasoning, thinking and temperature. max_retries=0: the gateway keeps
+    running a request the client abandoned, so a retry would start a second run; a failed call fails the write.
     """
     return {
         "model": str(llm_config["model_string"]).partition("/")[2],
@@ -981,6 +982,7 @@ def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
         "base_url": llm_config["base_url"],
         "api_key": llm_config["api_key"],
         "timeout": llm_config["timeout"],
+        "max_retries": 0,
     }
 
 
@@ -1078,6 +1080,7 @@ def _run_crewai_writer(
         ),
         llm=llm,
         verbose=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
     proposal_writer = Agent(
         role="Hoyack Proposal Writer",
@@ -1087,6 +1090,7 @@ def _run_crewai_writer(
         ),
         llm=llm,
         verbose=False,
+        max_retry_limit=0,
     )
     pricing_model_expert = Agent(
         role="Pricing Model Expert",
@@ -1097,6 +1101,7 @@ def _run_crewai_writer(
         ),
         llm=llm,
         verbose=False,
+        max_retry_limit=0,
     )
 
     estimate_task = Task(
@@ -1257,6 +1262,7 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
         ),
         llm=llm,
         verbose=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
     pricing_task = Task(
         description=(

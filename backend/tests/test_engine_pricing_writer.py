@@ -220,6 +220,68 @@ def test_no_facts_crew_is_unchanged(fake_crew) -> None:
     assert _crew_fingerprint(crew) == NO_FACTS_CREW_SHA
 
 
+class _Stop(Exception):
+    """The stub crew's kickoff: every agent has been built and recorded, and nothing is sent."""
+
+
+@pytest.fixture
+def recorded_agents(monkeypatch):
+    from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS
+
+    agents: list[_Rec] = []
+
+    class Agent(_Rec):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            agents.append(self)
+
+    class Crew(_Rec):
+        def kickoff(self):
+            raise _Stop
+
+    module = types.ModuleType("crewai")
+    module.Agent, module.Task, module.Crew, module.LLM = Agent, _Rec, Crew, object
+    module.Process = SimpleNamespace(sequential="sequential")
+    monkeypatch.setitem(sys.modules, "crewai", module)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
+    monkeypatch.setattr(pws, "_build_crewai_llm", lambda _llm, _config: None)
+    from app.services import company_profile
+
+    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
+    return agents
+
+
+def test_every_writer_agent_makes_a_single_attempt(recorded_agents) -> None:
+    """CrewAI re-runs a failed task twice by default, and the gateway keeps running each abandoned request."""
+    from app.models import Client, Proposal
+    from app.services import planning_writer_service as planning, thunderstaff_writer_service as thunderstaff
+    from tests.test_exhibits_writer import writer_draft
+    from tests.test_golden_hoyack import CLIENT_ID, FIXED_TIME, PROPOSAL_ID
+
+    client = Client(id=CLIENT_ID, company_name="Golden Co", contact_name="Pat Golden", billing_rate=125, created_at=FIXED_TIME, updated_at=FIXED_TIME)
+    proposal = Proposal(id=PROPOSAL_ID, client_id=CLIENT_ID, title="Golden Proposal", created_at=FIXED_TIME, updated_at=FIXED_TIME)
+    request = ProposalWriterRequest(target_budget=5000)
+    crews = [
+        lambda: pws._run_crewai_writer(proposal, client, [], None, request),
+        lambda: pws._run_crewai_pricing_modeler(proposal, client, [], None, writer_draft(), request),
+        lambda: planning._size_scope_with_llm("Discovery.", request, "greenfield"),
+        lambda: planning._write_narrative_with_llm("Discovery.", request),
+        lambda: thunderstaff._stage_one("Discovery.", request, pws._resolve_llm_config, pws._prepare_hermes, pws._build_crewai_llm, pws._extract_json),
+    ]
+    for build in crews:
+        with pytest.raises(_Stop):
+            build()
+    assert [a.role for a in recorded_agents] == [
+        "Adversarial Proposal Estimator", "Hoyack Proposal Writer", "Pricing Model Expert",  # the writer crew
+        "Pricing Model Expert",  # pricing regeneration
+        "Planning Scope Sizer", "Adversarial Planning Estimator", "Hoyack Planning Proposal Writer",
+        "ThunderStaff Subscription Proposal Writer",
+    ]
+    assert [getattr(a, "max_retry_limit", "unset") for a in recorded_agents] == [0] * 8
+
+
 def test_facts_crew_skips_the_pricing_sizing_task(fake_crew) -> None:
     crew = fake_crew(engine_facts="FACTS LINE")
     assert "Pricing Model Expert" not in [a.role for a in crew.agents]
