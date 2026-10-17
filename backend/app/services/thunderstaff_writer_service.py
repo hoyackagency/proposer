@@ -228,6 +228,7 @@ def run_thunderstaff_writer(
     """Generate a subscription proposal. Fails loudly rather than falling back."""
     started = time.perf_counter()
     defaults = campaign_defaults(campaigns)
+    llm_config = None
     try:
         output = _stage_one(context, request, resolve_llm, configure_env, build_llm, extract_json)
         draft = build_draft(output, defaults, qa_records, payment_terms)
@@ -256,7 +257,8 @@ def run_thunderstaff_writer(
             "target_budget": request.target_budget,
             "adversarial_constraints": request.adversarial_constraints,
             "allow_research_plan": request.allow_research_plan,
-            "hermes_profile": request.hermes_profile,
+            # The profile that wrote the draft; a failed run keeps the request's value.
+            "hermes_profile": llm_config["hermes_profile"] if llm_config and status == "completed" else request.hermes_profile,
             "research_mode": request.research_mode,
             "pricing_method": request.pricing_method,
             "billing_rate_override": request.billing_rate_override,

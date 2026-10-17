@@ -204,6 +204,7 @@ def test_greenfield_run_prices_from_the_catalog_and_stores_the_table(session, fa
     stored_input = json.loads(run.input_json)
     assert stored_input["engagement_kind"] == "greenfield" and stored_input["pricing_method"] == "fixed_price"
     assert stored_input["pricing_model_id"] == str(record.id)
+    assert stored_input["hermes_profile"] == "test-profile"  # the resolved profile; the request named none
     assert pws._writer_request_from_run(run).engagement_kind == "greenfield"
 
 
@@ -223,6 +224,7 @@ def test_extra_dollar_figure_marks_the_run_needs_review(session, fake_llm) -> No
     assert run.error_message.startswith(f"{UNEXPECTED_PRICE_REASON}: solutions_that_define_success: $4,200")
     assert json.loads(run.output_json)["planning_table"]["fixed_fee"] == 15000
     assert json.loads(run.input_json)["review_reasons"] == ["solutions_that_define_success: $4,200"]
+    assert json.loads(run.input_json)["hermes_profile"] == "test-profile"  # the model wrote this draft
     assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).one().model_type == "planning_fixed"
 
 
@@ -234,6 +236,7 @@ def test_incoherent_sizing_fails_the_run_without_fallback(session, fake_llm) -> 
     assert "PlanningPricingError" in run.error_message and "prototype" in run.error_message
     assert run.model_used == "planning-failed"
     assert run.output_json == "{}"
+    assert json.loads(run.input_json)["hermes_profile"] is None  # a failed run keeps the request's value
     assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).first() is None
 
 

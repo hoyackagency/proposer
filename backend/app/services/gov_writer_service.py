@@ -395,7 +395,8 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
             if view:
                 draft.milestone_scope = engine_pricing.describe_milestones(view, request)
         draft = refresh_review(draft, proposal)
-        payload.update({"commercial_variant": variant, "pricing_source": source})
+        # The draft was written: record the profile that wrote it (the request may name none), as the standard path does.
+        payload.update({"commercial_variant": variant, "pricing_source": source, "hermes_profile": config["hermes_profile"]})
         run.output_json = draft.model_dump_json()
         run.status = "needs_review" if any(not r.resolved for r in draft.review_items) else "completed"
     except Exception as exc:

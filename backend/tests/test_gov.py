@@ -151,6 +151,8 @@ def test_a_gov_run_records_the_profile_in_place_of_the_old_model_keys(session):
     run, _ = generate(session, proposal)
     stored = json.loads(run.input_json)
     assert "hermes_profile" in stored and not OLD_MODEL_KEYS & stored.keys()
+    # The request named no profile; the record names the one that wrote the draft, as the standard path does.
+    assert run.status == "needs_review" and stored["hermes_profile"] == "test-profile"
 
 
 def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_through_the_default_profile(session, monkeypatch):
@@ -240,6 +242,7 @@ def test_a_failed_gov_run_stores_its_error_without_credentials(session, monkeypa
     run = session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).one()
     assert run.status == "failed"
     assert "[REDACTED]" in run.error_message and "sk-live-secret" not in run.error_message
+    assert json.loads(run.input_json)["hermes_profile"] is None  # a failed run keeps the request's value
 
 
 def test_a_failed_section_regeneration_returns_its_error_without_credentials(session, monkeypatch):

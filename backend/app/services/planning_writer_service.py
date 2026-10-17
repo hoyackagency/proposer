@@ -290,6 +290,7 @@ def run_planning_writer(
     scope: PlanningScopeInputs | None = None
     record: PricingModel | None = None
     review_reasons: list[str] = []
+    llm_config: dict[str, object] | None = None
     try:
         llm_config = pws._resolve_llm_config(request)
         model_used = pws._llm_model_used(llm_config)
@@ -349,7 +350,8 @@ def run_planning_writer(
             "proposal_title": proposal.title,
             "client_id": str(client.id) if client else None,
             "pricing_model_id": str(record.id) if record else None,
-            "hermes_profile": request.hermes_profile,
+            # The profile that wrote the draft (needs_review included); a failed run keeps the request's value.
+            "hermes_profile": llm_config["hermes_profile"] if llm_config and status != "failed" else request.hermes_profile,
             "research_mode": request.research_mode,
             "pricing_method": "fixed_price",
             "billing_rate_override": request.billing_rate_override,
