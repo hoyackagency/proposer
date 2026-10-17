@@ -1665,7 +1665,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     constraintNotes: false,
   });
   const [writerProfile, setWriterProfile] = useState("");
-  const hermesHealth = useQuery({ queryKey: ["hermes-health", "default"], queryFn: () => api.hermesHealth(), enabled: openGeneratorPanels.llm });
+  const hermesHealth = useQuery({ queryKey: ["hermes-health", "default"], queryFn: () => api.hermesHealth(), enabled: openGeneratorPanels.llm, staleTime: Infinity });
   const gatewayCheck = useMutation({ mutationFn: () => api.hermesHealth(writerProfile.trim() || undefined) });
   const [researchMode, setResearchMode] = useState("plan");
   const [includeExhibits, setIncludeExhibits] = useState(false);

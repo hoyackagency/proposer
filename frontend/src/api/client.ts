@@ -33,7 +33,7 @@ export async function request<T>(path: string, options: RequestInit = {}, timeou
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
       throw new Error(
-        `Request timed out after ${Math.round(timeoutMs / 60_000)} minutes. The run continues on the server; check Agent runs for the result.`,
+        `Request timed out after ${Math.round(timeoutMs / 60_000)} minutes. The server keeps working on it; refresh the page to see the result.`,
       );
     }
     throw error;
