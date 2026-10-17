@@ -17,10 +17,7 @@ def _writer_options(
     force_llm: bool,
     allow_research_plan: bool,
     research_mode: str | None,
-    llm_provider: str | None,
-    llm_model: str | None,
-    reasoning_effort: str | None,
-    thinking_mode: str | None,
+    hermes_profile: str | None,
     engagement_kind: str | None,
     planning_tier: str | None,
     planning_scope_override: dict | None,
@@ -34,10 +31,7 @@ def _writer_options(
         force_llm=force_llm,
         allow_research_plan=allow_research_plan,
         research_mode=research_mode,
-        llm_provider=llm_provider,
-        llm_model=llm_model,
-        reasoning_effort=reasoning_effort,
-        thinking_mode=thinking_mode,
+        hermes_profile=hermes_profile,
         engagement_kind=engagement_kind,
         planning_tier=planning_tier,
         planning_scope_override=planning_scope_override,
@@ -67,10 +61,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         force_llm: bool = False,
         allow_research_plan: bool = True,
         research_mode: str | None = None,
-        llm_provider: str | None = None,
-        llm_model: str | None = None,
-        reasoning_effort: str | None = None,
-        thinking_mode: str | None = None,
+        hermes_profile: str | None = None,
         engagement_kind: str | None = None,
         planning_tier: str | None = None,
         planning_scope_override: dict | None = None,
@@ -85,8 +76,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         engagement_kind=greenfield|brownfield|audit prices a fixed-price planning engagement from the planning
         catalog (pricing_method is forced to fixed_price; the draft contains no implementation price).
         planning_tier forces poc|sprint|program; planning_scope_override hands the counts in directly
-        (see quote_planning_scope). llm_provider=hermes routes through the Hermes gateway and llm_model is
-        then the Hermes profile name (e.g. ceo); Hermes picks the model.
+        (see quote_planning_scope).
+        hermes_profile names the Hermes gateway profile that writes the draft (default: the proposal_writer agent
+        config's profile, proposal-writer). Hermes owns the model and reasoning settings; Proposer has no direct model provider.
 
         The returned run is the pre-review draft. Every new draft gets one automatic adversarial review
         and one master revision by the writer: poll get_review_status until terminal is true, then call
@@ -103,10 +95,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
                 force_llm=force_llm,
                 allow_research_plan=allow_research_plan,
                 research_mode=research_mode,
-                llm_provider=llm_provider,
-                llm_model=llm_model,
-                reasoning_effort=reasoning_effort,
-                thinking_mode=thinking_mode,
+                hermes_profile=hermes_profile,
                 engagement_kind=engagement_kind,
                 planning_tier=planning_tier,
                 planning_scope_override=planning_scope_override,
@@ -125,10 +114,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         force_llm: bool = False,
         allow_research_plan: bool = True,
         research_mode: str | None = None,
-        llm_provider: str | None = None,
-        llm_model: str | None = None,
-        reasoning_effort: str | None = None,
-        thinking_mode: str | None = None,
+        hermes_profile: str | None = None,
         engagement_kind: str | None = None,
         planning_tier: str | None = None,
         planning_scope_override: dict | None = None,
@@ -137,7 +123,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Generate a proposal draft from the proposal's stored Q&A (the guided path).
 
         Use this after the interview is complete (and optionally cross-examination / pain-chain).
-        Returns the agent run with the structured draft. That run is the pre-review draft: every new
+        Returns the agent run with the structured draft.
+        hermes_profile names the Hermes gateway profile that writes the draft (default: the proposal_writer agent
+        config's profile, proposal-writer). Hermes owns the model and reasoning settings; Proposer has no direct model provider.
+        That run is the pre-review draft: every new
         draft gets one automatic adversarial review and one master revision by the writer. Poll
         get_review_status until terminal is true, then call get_latest_draft for the finalized draft.
         Do not edit the draft while the review is in progress.
@@ -151,10 +140,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             force_llm=force_llm,
             allow_research_plan=allow_research_plan,
             research_mode=research_mode,
-            llm_provider=llm_provider,
-            llm_model=llm_model,
-            reasoning_effort=reasoning_effort,
-            thinking_mode=thinking_mode,
+            hermes_profile=hermes_profile,
             engagement_kind=engagement_kind,
             planning_tier=planning_tier,
             planning_scope_override=planning_scope_override,

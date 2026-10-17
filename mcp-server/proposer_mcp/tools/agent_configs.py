@@ -1,7 +1,7 @@
 """Agent-config tools.
 
-Agent configs are reusable settings for the app's agents (e.g. the proposal writer): provider,
-model, default weekly hours, pricing-table columns, tone guidance, etc. The active config for an
+Agent configs are reusable settings for the app's agents (e.g. the proposal writer): the Hermes profile that writes,
+default weekly hours, pricing-table columns, tone guidance, etc. The active config for an
 agent_key feeds the writer. Settings are stored as a JSON object; these tools accept a native dict.
 """
 
@@ -17,7 +17,7 @@ from ._util import compact
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def list_agent_configs() -> list:
-        """List all agent configurations (e.g. the proposal writer's provider/model/pricing settings)."""
+        """List all agent configurations (e.g. the proposal writer's Hermes profile and pricing settings)."""
         return client.get("/agent-configs")
 
     @mcp.tool()
@@ -31,8 +31,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Create an agent config.
 
         agent_key identifies the agent (e.g. "proposal_writer"). settings is an object such as
-        {"llm_provider": "openai", "llm_model": "gpt-5.5", "default_weekly_hours": 15,
+        {"hermes_profile": "proposal-writer", "default_weekly_hours": 15,
          "executive_summary_tone": "grateful, confident, benefit-led"}.
+        Proposer has no direct model provider; hermes_profile names the gateway profile that writes.
         """
         body = compact(
             name=name,
