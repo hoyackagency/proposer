@@ -29,6 +29,8 @@ def hermes(tmp_path):
         "memory": {"memory_enabled": True, "user_profile_enabled": True},
         "fallback_model": "gpt-5.6-sol",
         "terminal": {"cwd": "/home/hoyack/adversarial-proposals"},
+        # The gateway's /toolsets never lists MCP servers, so the live preflight could not catch one.
+        "mcp_servers": {"proposer": {"command": "proposer-mcp", "timeout": 300}},
     }))
     (source / "SOUL.md").write_text("# Art director\n")
     (source / ".env").write_text("API_SERVER_KEY=synthetic\nUNRELATED_SECRET=never-copy\n")
@@ -50,6 +52,7 @@ def test_apply_creates_the_astra_max_profile(hermes) -> None:
     assert cfg["platform_toolsets"] == {"cli": [], "api_server": []}
     assert cfg["memory"] == {"memory_enabled": False, "user_profile_enabled": False}
     assert "fallback_model" not in cfg and cfg["terminal"] == {"cwd": "/home/hoyack/adversarial-proposals"}
+    assert "mcp_servers" not in cfg
     assert (dest / "SOUL.md").read_text() == SOUL.read_text()
     env = dest / ".env"
     assert env.read_text() == "API_SERVER_KEY=synthetic\n" and env.stat().st_mode & 0o777 == 0o600

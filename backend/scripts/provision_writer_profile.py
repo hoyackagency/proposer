@@ -2,7 +2,7 @@
 """Create a tool-less Hermes writer profile for Proposer (WS8) from an existing no-tools profile.
 
 The defaults make the proposal-writer profile: gpt-6-astra on openai-codex, reasoning max, max_turns 4, no API-server
-or CLI tools, memory off, X Search disabled, no fallback model, SOUL.md from the repo
+or CLI tools, no MCP servers, memory off, X Search disabled, no fallback model, SOUL.md from the repo
 (backend/app/services/proposal_writer_soul.md) and a 0600 .env holding only API_SERVER_KEY copied from the source
 profile. Another writer (an Ollama or Kimi model) is the same command with --name/--model/--provider/--base-url.
 An existing profile is never overwritten; --update-soul rewrites only its SOUL.md. Without --apply nothing is written.
@@ -64,6 +64,9 @@ def provision(
         disabled.append("x_search")
     agent["disabled_toolsets"] = disabled
     cfg["platform_toolsets"] = {**(cfg.get("platform_toolsets") or {}), "cli": [], "api_server": []}
+    # No MCP server, whatever the source carries: the gateway's /toolsets never lists one, so Proposer's preflight
+    # could not see it.
+    cfg.pop("mcp_servers", None)
     cfg["memory"] = {"memory_enabled": False, "user_profile_enabled": False}
     # No fallback: an upstream outage fails loudly instead of switching models silently.
     for key in FALLBACK_KEYS:

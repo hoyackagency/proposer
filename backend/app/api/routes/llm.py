@@ -12,6 +12,8 @@ import app.services.proposal_writer_service as pws
 
 router = APIRouter(prefix="/llm", tags=["llm"])
 
+NOT_A_WRITER = "This profile is not an allowed writer profile (HERMES_WRITER_PROFILES)."
+
 
 def _probe(url: str, api_key: str | None, timeout: float = 10.0) -> tuple[int | None, object, str | None]:
     """GET url; return (status, parsed json or None, error class name)."""
@@ -32,10 +34,12 @@ def _probe(url: str, api_key: str | None, timeout: float = 10.0) -> tuple[int | 
 
 @router.get("/hermes/health")
 def hermes_health(profile: str | None = None) -> dict:
-    """Is the Hermes gateway reachable, does the profile accept our key, and is it tool-less?
+    """Is the Hermes gateway reachable, does the profile accept our key, is it tool-less, and may Proposer write with it?
 
     It applies the predicates of hermes_client.preflight (a model is advertised, the toolsets are reported, and none is
-    enabled; a toolset entry that is not an object counts as enabled), so a green result means the writer accepts the profile.
+    enabled; a toolset entry that is not an object counts as enabled) and the resolver's writer allowlist
+    (HERMES_WRITER_PROFILES; /toolsets cannot show a profile's MCP servers), so a green result means the writer accepts
+    the profile.
     """
     settings = get_settings()
     default_profile = pws.default_hermes_profile()
@@ -43,6 +47,7 @@ def hermes_health(profile: str | None = None) -> dict:
     if not pws.HERMES_PROFILE_RE.match(profile):
         raise HTTPException(status_code=422, detail="Invalid Hermes profile name.")
     api_key = app_config.get_hermes_api_key()
+    writer_allowed = profile in app_config.writer_profiles()
     result: dict[str, object] = {
         "api_base": settings.hermes_api_base,
         "profile": profile,
@@ -54,10 +59,11 @@ def hermes_health(profile: str | None = None) -> dict:
         "models": [],
         "toolsets_status": None,
         "tools_enabled": None,
+        "writer_allowed": writer_allowed,
         "ok": False,
     }
     if not settings.hermes_api_base:
-        result["errors"] = ["HERMES_API_BASE is not set."]
+        result["errors"] = ["HERMES_API_BASE is not set."] + ([] if writer_allowed else [NOT_A_WRITER])
         return result
     profile_url = pws._hermes_base_url(settings.hermes_api_base, profile)
     root = profile_url[: -len("/v1")] if profile == "default" else profile_url.split("/p/")[0]
@@ -79,6 +85,7 @@ def hermes_health(profile: str | None = None) -> dict:
         and bool(result["models"])
         and result["toolsets_status"] == 200
         and result["tools_enabled"] == 0
+        and writer_allowed
     )
     errors = []
     if not api_key:
@@ -95,6 +102,8 @@ def hermes_health(profile: str | None = None) -> dict:
         errors.append("The profile did not report its toolsets.")
     if result["tools_enabled"]:
         errors.append("This profile has tools enabled; Proposer writes only through tool-less profiles.")
+    if not writer_allowed:
+        errors.append(NOT_A_WRITER)
     if errors:
         result["errors"] = errors
     return result

@@ -29,6 +29,7 @@ services:
       # on a plain Linux engine point this at a forwarder on the bridge (see the doc).
       HERMES_API_BASE: ${HERMES_API_BASE:-http://host.docker.internal:8642}
       HERMES_PROFILE: ${HERMES_PROFILE:-proposal-writer}
+      HERMES_WRITER_PROFILES: ${HERMES_WRITER_PROFILES:-proposal-writer}
       HERMES_API_KEY_FILE: /run/secrets/hermes.env
     extra_hosts:
       - "host.docker.internal:host-gateway"

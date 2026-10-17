@@ -923,12 +923,19 @@ def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:
     """The Hermes profile that answers this request and how CrewAI reaches it.
 
     Proposer chooses only the profile (request, then the active proposal_writer config, then HERMES_PROFILE);
-    Hermes owns the model, the reasoning level and the persona. There is no other provider.
+    Hermes owns the model, the reasoning level and the persona. There is no other provider. The profile must be on
+    the writer allowlist (HERMES_WRITER_PROFILES): the live preflight cannot see a profile's MCP servers.
     """
     settings = get_settings()
     profile = (request.hermes_profile or default_hermes_profile()).strip()
     if not HERMES_PROFILE_RE.match(profile):
         raise RuntimeError(invalid_profile_message(profile))
+    allowed = app_config.writer_profiles()
+    if profile not in allowed:
+        raise RuntimeError(
+            f"Hermes profile '{profile}' is not an allowed writer profile; allowed: {', '.join(sorted(allowed))}. "
+            "Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
+        )
     base_url = _hermes_base_url(settings.hermes_api_base, profile)
     api_key = app_config.get_hermes_api_key()
     if not api_key:

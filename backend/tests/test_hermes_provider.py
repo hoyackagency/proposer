@@ -432,6 +432,45 @@ def test_health_route_flags_a_profile_with_tools_enabled(hermes_env) -> None:
     assert any("has tools enabled" in e for e in body["errors"])
 
 
+NOT_A_WRITER = "This profile is not an allowed writer profile (HERMES_WRITER_PROFILES)."
+
+
+def test_health_route_reports_whether_the_profile_is_an_allowed_writer(hermes_env) -> None:
+    """The gateway's /toolsets never lists a profile's MCP servers, so only the allowlist keeps ceo from looking green."""
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+
+    hermes_env.setenv("HERMES_WRITER_PROFILES", "proposal-writer")
+    config.get_settings.cache_clear()
+    hermes_env.setattr(llm_routes, "_probe", _health_probe([]))
+    allowed = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert allowed["profile"] == "proposal-writer" and allowed["writer_allowed"] is True and allowed["ok"] is True
+    assert "errors" not in allowed
+    keys = list(allowed)
+    assert keys.index("writer_allowed") == keys.index("tools_enabled") + 1
+    refused = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
+    assert refused["tools_enabled"] == 0 and refused["models"] == ["ceo"]  # the live checks alone would pass it
+    assert refused["writer_allowed"] is False and refused["ok"] is False
+    assert refused["errors"] == [NOT_A_WRITER]
+
+
+def test_health_route_without_a_gateway_base_still_reports_the_allowlist(hermes_env) -> None:
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    hermes_env.setenv("HERMES_WRITER_PROFILES", "proposal-writer")
+    hermes_env.delenv("HERMES_API_BASE")
+    config.get_settings.cache_clear()
+    body = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
+    assert body["ok"] is False and body["writer_allowed"] is False
+    assert body["errors"] == ["HERMES_API_BASE is not set.", NOT_A_WRITER]
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["writer_allowed"] is True and body["errors"] == ["HERMES_API_BASE is not set."]
+
+
 @pytest.mark.parametrize(
     ("served", "models", "tools_enabled", "message"),
     [

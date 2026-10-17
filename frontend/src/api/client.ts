@@ -598,6 +598,7 @@ export type HermesHealth = {
   models: string[];
   toolsets_status: number | string | null;
   tools_enabled: number | null;
+  writer_allowed: boolean;
   ok: boolean;
   errors?: string[];
 };
