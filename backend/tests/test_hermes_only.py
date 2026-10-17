@@ -13,8 +13,9 @@ from pydantic import ValidationError
 
 import app.core.config as config
 import app.services.proposal_writer_service as pws
-from app.models import AgentRun
+from app.models import AgentRun, Client, Proposal, QARecord
 from app.schemas.proposal_writer import DIRECT_PROVIDERS_DISABLED, ProposalWriterRequest
+from app.services import company_profile
 
 
 @pytest.fixture
@@ -131,6 +132,30 @@ def test_crewai_receives_exactly_the_gateway_binding(no_agent_config) -> None:
 def test_prepare_hermes_exports_no_provider_key(no_agent_config) -> None:
     pws._prepare_hermes(pws._resolve_llm_config(ProposalWriterRequest()))
     assert "OPENAI_API_KEY" not in os.environ and "ANTHROPIC_API_KEY" not in os.environ
+
+
+# --- the prompt -------------------------------------------------------------------
+
+
+def test_the_prompt_carries_no_llm_routing_keys(monkeypatch) -> None:
+    settings = {"hermes_profile": "proposal-writer", "llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium", "default_weekly_hours": 15}
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: settings)
+    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
+    client = Client(company_name="Golden Co", contact_name="Pat Golden", billing_rate=125)
+    proposal = Proposal(client_id=client.id, title="Golden Proposal")
+    qa_records = [
+        QARecord(
+            proposal_id=proposal.id,
+            section="overview",
+            question_key="what_need_to_accomplish",
+            question="What do they need to accomplish?",
+            answer="Automate manual intake and reporting.",
+        )
+    ]
+    context = pws._proposal_context(proposal, client, qa_records, None, ProposalWriterRequest())
+    for key in ("hermes_profile", "llm_provider", "llm_model", "reasoning_effort", "gpt-5.6-sol", "proposal-writer"):
+        assert key not in context
+    assert "default_weekly_hours" in context
 
 
 # --- the config module and the writer module --------------------------------------

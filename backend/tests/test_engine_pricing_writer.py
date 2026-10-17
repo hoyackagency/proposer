@@ -204,8 +204,9 @@ def fake_crew(monkeypatch):
 
 
 # sha256 of the writer crew's agent roles and task descriptions without engine facts, taken before the
-# engine-path change: the no-offer crew must stay byte-identical.
-NO_FACTS_CREW_SHA = "f0c7c7f75c38bd87e1128ae1809f0aed1b4d5de3fbd09c1f0a8703fafd3deadf"
+# engine-path change and re-taken in WS8 (its only change: the agent settings in the prompt no longer show the
+# LLM-routing keys): the no-offer crew must stay byte-identical.
+NO_FACTS_CREW_SHA = "5fb7e7734834fd5a11192981ac76ad8e89faf1ecf8c838aa76881e9cbf7fabcf"
 
 
 def _crew_fingerprint(crew) -> str:

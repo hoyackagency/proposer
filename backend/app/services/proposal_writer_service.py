@@ -67,6 +67,9 @@ EXHIBITS_WRITER_RULE = (
     "Use an empty array when the input has no such facts. "
 )
 
+# Agent-config keys that route the model call (Hermes owns them); the prompt never shows them.
+PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens"})
+
 
 def _is_standard_writer_path(proposal: Proposal, request: ProposalWriterRequest) -> bool:
     """The Hoyack consultative path: not Gov, not a planning engagement, not the Thunderstaff variant."""
@@ -1320,6 +1323,7 @@ def _proposal_context(
     # proposal's campaign names another variant (Thunderstaff).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
     agent_settings = _active_agent_settings(variant.agent_key)
+    prompt_settings = {k: v for k, v in agent_settings.items() if k not in PROMPT_EXCLUDED_SETTINGS}
     writing_rules = variant.render_writing_rules(
         _payment_terms_for_request(request),
         EXECUTIVE_SIGNATURE_BLOCK,
@@ -1345,7 +1349,7 @@ Proposal: {proposal_text}
 Campaigns:
 {campaign_text}
 Active proposal writer agent settings:
-{json.dumps(agent_settings, indent=2)}
+{json.dumps(prompt_settings, indent=2)}
 Internal fallback pricing object: {pricing_text}
 Client blended billing rate: ${billing_rate:,.2f}/hour
 Selected pricing method: {pricing_method}{planning_suffix}

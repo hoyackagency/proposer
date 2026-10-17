@@ -5,9 +5,6 @@ Campaigns:
 No campaign selected for this proposal.
 Active proposal writer agent settings:
 {
-  "llm_provider": "openai",
-  "llm_model": "gpt-5.6-sol",
-  "reasoning_effort": "medium",
   "default_weekly_hours": 15,
   "pricing_table_columns": [
     "Milestone",

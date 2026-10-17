@@ -2,12 +2,12 @@
 
 One review round only. By default the review is review-only (master revision switched off, so
 revision_status is "skipped" and the draft is not revised). With --master-revision the writer then
-makes its one real master revision through its configured LLM (--writer-provider/--writer-model, or
-the writer defaults), and the script checks the finalized draft kept every protected key.
+makes its one real master revision through its configured Hermes profile (--writer-profile, or the
+proposal_writer agent config's default), and the script checks the finalized draft kept every
+protected key.
 
-Requires live Hermes settings, scoped gateway credential and fresh host manifest; --master-revision also
-requires a writer LLM key. This incurs inference usage. The deliberately unsupported guarantee must keep
-the informational round-1 verdict from passing.
+Requires live Hermes settings, scoped gateway credential and fresh host manifest. This incurs inference
+usage. The deliberately unsupported guarantee must keep the informational round-1 verdict from passing.
 """
 
 import argparse
@@ -33,7 +33,7 @@ from app.services.adversarial.worker import process_panel
 
 
 def writer_unavailable(request):
-    """None when the writer's LLM can be configured, else the reason (no inference is sent)."""
+    """None when the writer's Hermes profile passes _prepare_hermes, else the reason (no inference is sent)."""
     try:
         config = pws._resolve_llm_config(request)
         pws._prepare_hermes(config)
@@ -51,19 +51,15 @@ def main():
     parser.add_argument(
         "--master-revision",
         action="store_true",
-        help="After the review, run the writer's one real master revision (needs a writer LLM key).",
+        help="After the review, run the writer's one real master revision through its Hermes profile.",
     )
-    parser.add_argument("--writer-provider", help="Writer LLM provider for the revision")
-    parser.add_argument("--writer-model", help="Writer LLM model for the revision")
+    parser.add_argument(
+        "--writer-profile",
+        help="Hermes profile that writes the revision; blank uses the proposal_writer agent config's default",
+    )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    writer_request = {
-        k: v
-        for k, v in dict(
-            llm_provider=args.writer_provider, llm_model=args.writer_model
-        ).items()
-        if v
-    }
+    writer_request = {"hermes_profile": args.writer_profile} if args.writer_profile else {}
     with tempfile.TemporaryDirectory() as directory:
         engine = create_engine(
             f"sqlite:///{directory}/live.db",
@@ -79,11 +75,11 @@ def main():
         # Writer agent settings are read through the global engine: keep them on the temp database.
         with patch("app.core.db.engine", engine):
             if args.master_revision:
-                reason = writer_unavailable(ProposalWriterRequest(**writer_request))
+                reason = writer_unavailable(ProposalWriterRequest(hermes_profile=args.writer_profile))
                 if reason:
                     parser.exit(
                         2,
-                        f"--master-revision needs a writer LLM config; none is available ({reason}). "
+                        f"--master-revision needs the writer's Hermes profile; it is not available ({reason}). "
                         "No inference was sent.\n",
                     )
             with Session(engine) as s:

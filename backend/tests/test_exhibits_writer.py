@@ -9,10 +9,8 @@ from app.models import Client, Proposal, QARecord
 from app.schemas.proposal_writer import PricingCostModel, ProposalDraft, ProposalWriterRequest
 from app.services import exhibits as ex
 
-# A pre-WS8 agent config row: the resolver ignores its model keys, and they stay because the prompt renders this dict
-# verbatim and test_engine_pricing_writer pins that prompt's fingerprint.
-FIXED_SETTINGS = {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium", "default_weekly_hours": 15}
-FAKE_LLM ={"provider": "hermes", "hermes_profile": "test-profile", "model_name": "test-profile", "model_string": "openai/hermes-agent",
+FIXED_SETTINGS = {"hermes_profile": "proposal-writer", "default_weekly_hours": 15}
+FAKE_LLM = {"provider": "hermes", "hermes_profile": "test-profile", "model_name": "test-profile", "model_string": "openai/hermes-agent",
             "base_url": "http://gateway.test:8643/p/test-profile/v1", "api_key": "test-hermes-key", "timeout": 900.0, "model_used": "hermes/test-profile"}
 WRITER_TABLE = {"title": "Capacity options", "intro": "Two staffing options.", "columns": ["Team", "Finish"], "rows": [["6 people", "Mar 31, 2027"], ["4 people", "May 31, 2027"]]}
 
