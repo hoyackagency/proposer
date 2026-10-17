@@ -132,16 +132,33 @@ def test_edit_regenerate_and_template_switch_preserve_history(session, monkeypat
     assert "Technical Approach" in docs.render_preview_html(session, proposal.id)
 
 
-def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_through_the_default_profile(session, monkeypatch):
-    """WS8: a Gov run stored before the cut-over names llm_provider "openai"; regenerating a section must not trip the
-    new request validation, and the section is rewritten through the configured default profile, never the old model."""
+OLD_MODEL_KEYS = {"llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens"}
+
+
+def _stored_as_pre_ws8(session, run):
+    """Rewrite a Gov run's record the way a draft written through a direct provider before WS8 stored it."""
+    stored = json.loads(run.input_json)
+    stored.pop("hermes_profile", None)
+    stored.update(llm_provider="openai", llm_model="gpt-5.6-sol", reasoning_effort="medium", thinking_mode=None, thinking_budget_tokens=None)
+    run.input_json = json.dumps(stored)
+    run.model_used = "openai/gpt-5.6-sol"
+    session.add(run); session.commit()
+
+
+def test_a_gov_run_records_the_profile_in_place_of_the_old_model_keys(session):
     proposal = seed(session)
     run, _ = generate(session, proposal)
     stored = json.loads(run.input_json)
-    stored.pop("hermes_profile")
-    stored.update(llm_provider="openai", llm_model="gpt-5.6-sol", reasoning_effort="medium", thinking_mode=None, thinking_budget_tokens=None)
-    run.input_json = json.dumps(stored)
-    session.add(run); session.commit()
+    assert "hermes_profile" in stored and not OLD_MODEL_KEYS & stored.keys()
+
+
+def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_through_the_default_profile(session, monkeypatch):
+    """WS8: a Gov run stored before the cut-over names llm_provider "openai"; regenerating a section must not trip the
+    new request validation, and the section is rewritten through the configured default profile, never the old model.
+    The new run records that profile and its label, not the old model keys or the parent's label."""
+    proposal = seed(session)
+    run, _ = generate(session, proposal)
+    _stored_as_pre_ws8(session, run)
     requests = []
 
     def regen(*args):
@@ -151,7 +168,23 @@ def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_thro
     monkeypatch.setattr(gov, "_generate_narrative", regen)
     regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="technical_approach"))
     assert requests[0].hermes_profile is None and requests[0].llm_provider is None
+    record = json.loads(regenerated.input_json)
+    assert not OLD_MODEL_KEYS & record.keys() and record["hermes_profile"] is None
+    assert regenerated.model_used == "hermes/test-profile"
     assert next(s for s in parse_draft(json.loads(regenerated.output_json)).sections if s.id == "technical_approach").content == "Revised technical response."
+
+
+def test_an_edit_of_a_draft_written_through_a_direct_provider_records_the_profile_not_the_old_model_keys(session):
+    """The edit keeps the writer request with the profile in place of the old model keys, and keeps the parent's label:
+    an edit sends nothing to a model."""
+    proposal = seed(session)
+    run, draft = generate(session, proposal)
+    _stored_as_pre_ws8(session, run)
+    draft.sections[0].content = "Operator edited executive summary."
+    edited = pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
+    record = json.loads(edited.input_json)
+    assert not OLD_MODEL_KEYS & record.keys() and record["hermes_profile"] is None
+    assert record["edited_from_run_id"] == str(run.id) and edited.model_used == "openai/gpt-5.6-sol"
 
 
 def test_cannot_edit_price_or_clear_objective_gaps(session):

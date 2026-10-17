@@ -114,6 +114,12 @@ def test_an_agent_config_with_only_the_old_keys_falls_to_the_settings_default(mo
     assert pws.default_hermes_profile() == "proposal-writer"
 
 
+def test_a_blank_agent_config_profile_falls_to_the_settings_default(monkeypatch) -> None:
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {"hermes_profile": "  "})
+    assert pws.default_hermes_profile() == "proposal-writer"
+    assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "proposal-writer"
+
+
 def test_crewai_receives_exactly_the_gateway_binding(no_agent_config) -> None:
     class RecordingLLM:
         def __init__(self, **kwargs):
@@ -138,7 +144,10 @@ def test_prepare_hermes_exports_no_provider_key(no_agent_config) -> None:
 
 
 def test_the_prompt_carries_no_llm_routing_keys(monkeypatch) -> None:
-    settings = {"hermes_profile": "proposal-writer", "llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium", "default_weekly_hours": 15}
+    settings = {
+        "hermes_profile": "proposal-writer", "llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium",
+        "thinking_mode": "adaptive", "thinking_budget_tokens": 4096, "default_weekly_hours": 15,
+    }
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: settings)
     monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
     client = Client(company_name="Golden Co", contact_name="Pat Golden", billing_rate=125)
@@ -153,7 +162,7 @@ def test_the_prompt_carries_no_llm_routing_keys(monkeypatch) -> None:
         )
     ]
     context = pws._proposal_context(proposal, client, qa_records, None, ProposalWriterRequest())
-    for key in ("hermes_profile", "llm_provider", "llm_model", "reasoning_effort", "gpt-5.6-sol", "proposal-writer"):
+    for key in ("hermes_profile", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens", "gpt-5.6-sol", "proposal-writer"):
         assert key not in context
     assert "default_weekly_hours" in context
 

@@ -910,9 +910,12 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
 
 
 def default_hermes_profile() -> str:
-    """The profile a request without hermes_profile resolves to: the active proposal_writer config, then HERMES_PROFILE."""
-    agent_settings = _active_agent_settings("proposal_writer")
-    return str(agent_settings.get("hermes_profile") or get_settings().hermes_profile or "").strip()
+    """The profile a request without hermes_profile resolves to: the active proposal_writer config, then HERMES_PROFILE.
+
+    Each candidate is stripped before the next is tried, so a blank config value falls through to HERMES_PROFILE.
+    """
+    agent_profile = str(_active_agent_settings("proposal_writer").get("hermes_profile") or "").strip()
+    return agent_profile or str(get_settings().hermes_profile or "").strip()
 
 
 def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:

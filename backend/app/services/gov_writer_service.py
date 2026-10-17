@@ -327,10 +327,24 @@ def _save(session, proposal_id, draft, payload, model_used):
                                "needs_review" if any(not r.resolved for r in draft.review_items) else "completed", model_used)
 
 
+# Model keys a stored Gov payload may still carry from before WS8.
+OLD_MODEL_KEYS = ("llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens")
+
+
+def _recorded_request(payload):
+    """The writer request a new Gov run records: the Hermes profile in place of the old model keys (spec 3.2).
+
+    The profile is read as _writer_request_from_run reads it, so a run stored before WS8 through a direct provider
+    names none and its derived runs go through the configured default profile.
+    """
+    from app.services import proposal_writer_service as pws
+    return {**{k: v for k, v in payload.items() if k not in OLD_MODEL_KEYS}, "hermes_profile": pws._stored_hermes_profile(payload)}
+
+
 def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, run):
     from app.services import proposal_writer_service as pws
     evidence = _evidence(proposal, client, qa, campaigns, request)
-    payload = {**request.model_dump(), "template_key": "gov", "template_version": 1, "evidence": evidence}
+    payload = {**_recorded_request(request.model_dump()), "template_key": "gov", "template_version": 1, "evidence": evidence}
     run.input_json = json.dumps(payload)
     session.add(run)
     session.commit()
@@ -422,7 +436,7 @@ def update_gov_draft(session, proposal_id, latest, update):
     from app.services import proposal_writer_service as pws
     # Keep the writer request; drop the parent's review markers (the edit was not reviewed).
     payload = pws._without_review_markers(json.loads(latest.input_json))
-    return _save(session, proposal_id, draft, {**payload, "edited_from_run_id": str(latest.id)}, latest.model_used)
+    return _save(session, proposal_id, draft, {**_recorded_request(payload), "edited_from_run_id": str(latest.id)}, latest.model_used)
 
 
 def regenerate_gov_section(session, proposal_id, latest, request):
@@ -434,11 +448,12 @@ def regenerate_gov_section(session, proposal_id, latest, request):
     draft = parse_draft(json.loads(latest.output_json))
     proposal = session.get(Proposal, proposal_id)
     payload = pws._without_review_markers(json.loads(latest.input_json))
-    # The profile is read as _writer_request_from_run reads it: a run stored before WS8 may name a direct provider,
-    # which the request refuses, so it regenerates through the configured default profile.
-    fields = {k: v for k, v in payload.items() if k in ProposalWriterRequest.model_fields and k not in ("llm_provider", "llm_model")}
-    writer_request = ProposalWriterRequest.model_validate({**fields, "hermes_profile": pws._stored_hermes_profile(payload)})
+    # A run stored before WS8 may name a direct provider, which the request refuses; the recorded request names the
+    # profile instead, and the new run records the same request.
+    record = _recorded_request(payload)
+    writer_request = ProposalWriterRequest.model_validate({k: v for k, v in record.items() if k in ProposalWriterRequest.model_fields})
     price = next(s for s in draft.sections if s.id == "price_cost")
+    model_used = latest.model_used
     if request.section_key == "price_cost":
         writer_request.billing_rate_override = proposal.billing_rate_override
         if not pws._is_planning_request(writer_request):
@@ -458,6 +473,8 @@ def regenerate_gov_section(session, proposal_id, latest, request):
         if request.section_key in {"administrative", "appendices", "qualifications_past_performance"}:
             raise ValueError("Edit supplied administrative information or experience directly; it cannot be invented by regeneration")
         result = _generate_narrative(payload["evidence"], price, writer_request, request.section_key, request.instruction)
+        # The section was written through the writer's profile, so the new run carries that label.
+        model_used = pws._llm_model_used(pws._resolve_llm_config(writer_request))
         replacement = next((s for s in result.sections if s.id == request.section_key), None)
         if replacement is None:
             raise ValueError("The writer did not return the requested section")
@@ -470,4 +487,4 @@ def regenerate_gov_section(session, proposal_id, latest, request):
                 draft.review_items.append(item)
     draft.sections = [replacement if s.id == request.section_key else s for s in draft.sections]
     draft = refresh_review(draft, proposal)
-    return _save(session, proposal_id, draft, {**payload, "pricing_source": draft.pricing_source, "regenerated_from_run_id": str(latest.id), "section_key": request.section_key, "instruction": request.instruction}, latest.model_used)
+    return _save(session, proposal_id, draft, {**record, "pricing_source": draft.pricing_source, "regenerated_from_run_id": str(latest.id), "section_key": request.section_key, "instruction": request.instruction}, model_used)

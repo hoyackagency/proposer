@@ -2,8 +2,8 @@
 
 One review round only. By default the review is review-only (master revision switched off, so
 revision_status is "skipped" and the draft is not revised). With --master-revision the writer then
-makes its one real master revision through its configured Hermes profile (--writer-profile, or the
-proposal_writer agent config's default), and the script checks the finalized draft kept every
+makes its one real master revision through its configured Hermes profile (--writer-profile, or
+HERMES_PROFILE, default proposal-writer), and the script checks the finalized draft kept every
 protected key.
 
 Requires live Hermes settings, scoped gateway credential and fresh host manifest. This incurs inference
@@ -55,7 +55,7 @@ def main():
     )
     parser.add_argument(
         "--writer-profile",
-        help="Hermes profile that writes the revision; blank uses the proposal_writer agent config's default",
+        help="Hermes profile that writes the revision; blank uses HERMES_PROFILE (default proposal-writer)",
     )
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)

@@ -27,7 +27,7 @@ from test_gov import seed, acme_narrative
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true")
-    parser.add_argument("--profile", default=None, help="Hermes profile for a --live run; blank uses the configured proposal_writer profile")
+    parser.add_argument("--profile", default=None, help="Hermes profile for a --live run; blank uses HERMES_PROFILE (default proposal-writer)")
     args = parser.parse_args()
     directory = Path("generated_documents/gov-acme").resolve()
     directory.mkdir(parents=True, exist_ok=True)
