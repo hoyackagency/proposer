@@ -168,7 +168,7 @@ def regenerate_draft_section(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Section regeneration failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Section regeneration failed: {redact(str(exc))}") from exc
 
 
 @router.get("/runs/{agent_run_id}", response_model=AgentRunRead)

@@ -227,6 +227,36 @@ def test_saved_unknown_version_and_failed_run_do_not_export(session, monkeypatch
         docs.generate_docx(session, proposal.id)
 
 
+def unauthorized(*args, **kwargs):
+    raise RuntimeError("Error code: 401 - Bearer sk-live-secret rejected")
+
+
+def test_a_failed_gov_run_stores_its_error_without_credentials(session, monkeypatch):
+    proposal = seed(session)
+    monkeypatch.setattr(gov, "_generate_narrative", unauthorized)
+    with pytest.raises(RuntimeError, match="401"):  # the caller still gets the original exception
+        pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(force_llm=True))
+    run = session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).one()
+    assert run.status == "failed"
+    assert "[REDACTED]" in run.error_message and "sk-live-secret" not in run.error_message
+
+
+def test_a_failed_section_regeneration_returns_its_error_without_credentials(session, monkeypatch):
+    from app.main import app
+    from app.api.deps import get_session
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        proposal = seed(session)
+        generate(session, proposal)
+        monkeypatch.setattr(gov, "_generate_narrative", unauthorized)
+        response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/draft/regenerate-section", json={"section_key": "technical_approach"})
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail.startswith("Section regeneration failed:") and "[REDACTED]" in detail and "sk-live-secret" not in detail
+
+
 def test_no_draft_no_gov_placeholder_export(session):
     proposal = seed(session)
     for fn in (docs.generate_markdown, docs.generate_docx, docs.generate_pdf, docs.render_preview_html):

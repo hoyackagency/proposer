@@ -326,7 +326,7 @@ def run_planning_writer(
         pws._log_generation_event(
             "planning_writer.error", run=run, proposal=proposal, client=client, request=request,
             elapsed_ms=pws._elapsed_ms(started), error_type=type(exc).__name__, error_message=hermes_client.redact(str(exc)),
-            traceback=traceback.format_exc(limit=8),
+            traceback=hermes_client.redact(traceback.format_exc(limit=8)),
         )
         status = "failed"
         error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")

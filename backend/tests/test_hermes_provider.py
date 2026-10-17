@@ -5,6 +5,7 @@ OpenAI-compatible server bound to 127.0.0.1 inside the test process.
 """
 
 import json
+import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -315,7 +316,8 @@ def test_planning_run_through_hermes_completes_and_records_the_profile(gateway, 
     assert stored["hermes_profile"] == "ceo" and "llm_provider" not in stored
 
 
-def test_a_gateway_error_is_stored_without_credentials(gateway, hermes_env) -> None:
+def test_a_gateway_error_is_stored_without_credentials(gateway, hermes_env, caplog) -> None:
+    caplog.set_level(logging.INFO, logger=pws.LOGGER.name)
     gateway.set(lambda path, body: (401, {"error": {"message": "Bearer sk-live-secret rejected"}}))
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
@@ -331,6 +333,11 @@ def test_a_gateway_error_is_stored_without_credentials(gateway, hermes_env) -> N
         run = pws.run_proposal_writer(session, proposal.id, profile("ceo", engagement_kind="greenfield", force_llm=True))
     assert run.status == "failed" and run.error_message
     assert "sk-live-secret" not in run.error_message
+    # The generation log (error_message and traceback). Only the writer's own logger: CrewAI and OpenAI also log the raw 401
+    # body on the root logger, which Proposer does not control.
+    generation_log = "\n".join(r.getMessage() for r in caplog.records if r.name == pws.LOGGER.name)
+    assert "planning_writer.error" in generation_log
+    assert "sk-live-secret" not in generation_log
 
 
 def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:

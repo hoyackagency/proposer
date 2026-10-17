@@ -12,6 +12,7 @@ from app.schemas.gov import (
     BidContext, GovDraftUpdate, GovNarrative, GovProposalDraft, GovSection, GovTable, ReviewItem,
 )
 from app.schemas.proposal_writer import PricingCostModel, ProposalWriterRequest
+from app.services import hermes_client
 from app.services.document_profiles import GOV_BY_ID, GOV_RULES, GOV_SECTIONS, parse_draft
 
 
@@ -398,7 +399,7 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
         run.output_json = draft.model_dump_json()
         run.status = "needs_review" if any(not r.resolved for r in draft.review_items) else "completed"
     except Exception as exc:
-        run.status, run.error_message, run.output_json = "failed", f"{type(exc).__name__}: {exc}", "{}"
+        run.status, run.error_message, run.output_json = "failed", hermes_client.redact(f"{type(exc).__name__}: {exc}"), "{}"
         raise
     finally:
         run.input_json = json.dumps(payload)

@@ -64,7 +64,7 @@ def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTrans
     headers = {"Authorization": f"Bearer {key}"}
     with httpx.Client(timeout=timeout, transport=transport) as http:
         models = _get(http, base + "/models", headers, profile)
-        aliases = [m.get("id") for m in models.get("data", []) if isinstance(m, dict) and m.get("id")]
+        aliases = [m.get("id") for m in (models.get("data") or []) if isinstance(m, dict) and m.get("id")]
         if not aliases:
             raise HermesError(f"Hermes profile '{profile}' advertises no model.")
         toolsets = _get(http, base + "/toolsets", headers, profile)

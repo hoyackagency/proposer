@@ -339,7 +339,7 @@ def run_proposal_writer(
             elapsed_ms=_elapsed_ms(started),
             error_type=type(exc).__name__,
             error_message=hermes_client.redact(str(exc)),
-            traceback=traceback.format_exc(limit=8),
+            traceback=hermes_client.redact(traceback.format_exc(limit=8)),
         )
         if request.force_llm:
             run.status = "failed"

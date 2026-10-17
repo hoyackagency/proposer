@@ -126,6 +126,7 @@ def test_preflight_returns_the_alias_of_a_tool_less_profile(gateway) -> None:
     ([models("p"), toolsets(False, True)], "has tools enabled"),
     ([models("p"), {"unexpected": True}], "did not report its toolsets"),
     ([{"data": []}], "advertises no model"),
+    ([{"data": None}], "advertises no model"),
     ([httpx.ConnectError("down")], "unreachable"),
     ([httpx.ReadTimeout("slow")], "timeout"),
 ])
