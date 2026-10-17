@@ -998,7 +998,7 @@ def test_revision_failure_keeps_base_draft_final_and_exportable(env, failure):
 
     def reviser(prepared):
         if failure == "raise":
-            raise RuntimeError("writer unavailable: secret upstream text")
+            raise RuntimeError("writer unavailable: Bearer sk-live-secret")
         return {"edits": "not a list", "summary": ""}
 
     panel = launch(env)
@@ -1006,7 +1006,7 @@ def test_revision_failure_keeps_base_draft_final_and_exportable(env, failure):
     data = result(env, panel)
     assert data["status"] == "completed" and data["revision_status"] == "failed"
     assert "Master revision failed" in data["error"]
-    assert "secret upstream text" not in data["error"]
+    assert "sk-live-secret" not in data["error"]
     assert data["revision"]["status"] == "failed" and data["revision"]["error"]
     assert not data["selected_run_id"] and len(writer_runs(env)) == 1
     with Session(env[0]) as s:
@@ -1018,6 +1018,35 @@ def test_revision_failure_keeps_base_draft_final_and_exportable(env, failure):
         assert signal["finalized_run_id"] == signal["writer_run_id"]
         assert signal["finalized_is_current"]
         assert signal["authored_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("message", "kept"),
+    [
+        pytest.param(
+            "Hermes profile 'x' has tools enabled; Proposer writes only through tool-less profiles. Bearer sk-live-secret",
+            "(RuntimeError: Hermes profile 'x' has tools enabled; Proposer writes only through tool-less profiles. Bearer [REDACTED])",
+            id="preflight-refusal",
+        ),
+        pytest.param("x" * 1000, f"(RuntimeError: {'x' * 300})", id="cut-to-300-characters"),
+    ],
+)
+def test_a_failed_writer_call_keeps_its_redacted_message(env, message, kept):
+    """A preflight refusal must not read "the writer call failed (RuntimeError)": the reason is kept, credentials are not."""
+    FakeTransport.behavior = "negative"
+
+    def reviser(prepared):
+        raise RuntimeError(message)
+
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    assert data["revision_status"] == "failed"
+    with Session(env[0]) as s:
+        stored = s.exec(select(ReviewCorrection)).one().error
+    for text in (data["error"], stored):
+        assert f"the writer call failed {kept}" in text
+        assert "sk-live-secret" not in text and "x" * 301 not in text
 
 
 @pytest.mark.parametrize("interrupted", ["after_writer_answered", "during_writer_call"])
