@@ -24,11 +24,11 @@ services:
       GENERATED_DOCUMENTS_DIR: /app/generated_documents
       CLIENT_ASSETS_DIR: /app/client_assets
       CORS_ORIGIN_REGEX: http://.*:(5173|5174|5175)
-      # Hermes gateway (optional LLM provider, docs/hermes-llm-provider.md). On Docker
+      # Hermes gateway: the only LLM path (docs/superpowers/specs/2026-10-17-ws8-hermes-only-llm-design.md). On Docker
       # Desktop host.docker.internal reaches the host's loopback-only gateway directly;
       # on a plain Linux engine point this at a forwarder on the bridge (see the doc).
       HERMES_API_BASE: ${HERMES_API_BASE:-http://host.docker.internal:8642}
-      HERMES_PROFILE: ${HERMES_PROFILE:-ceo}
+      HERMES_PROFILE: ${HERMES_PROFILE:-proposal-writer}
       HERMES_API_KEY_FILE: /run/secrets/hermes.env
     extra_hosts:
       - "host.docker.internal:host-gateway"

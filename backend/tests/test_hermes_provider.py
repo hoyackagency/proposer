@@ -359,6 +359,18 @@ def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:
 # --- GET /api/v1/llm/hermes/health ------------------------------------------------
 
 
+def _health_probe(seen, models_status=200, toolsets=None):
+    def fake_probe(url, api_key, timeout=10.0):
+        seen.append((url, api_key))
+        if url.endswith("/health"):
+            return 200, {"status": "ok"}, None
+        if url.endswith("/toolsets"):
+            return 200, {"data": toolsets if toolsets is not None else [{"name": "terminal", "enabled": False}]}, None
+        return models_status, ({"data": [{"id": "ceo"}]} if models_status == 200 else None), None
+
+    return fake_probe
+
+
 def test_health_route_reports_reachability_without_the_key(hermes_env) -> None:
     from fastapi.testclient import TestClient
 
@@ -366,19 +378,28 @@ def test_health_route_reports_reachability_without_the_key(hermes_env) -> None:
     from app.main import app
 
     seen = []
-
-    def fake_probe(url, api_key, timeout=10.0):
-        seen.append((url, api_key))
-        if url.endswith("/health"):
-            return 200, {"status": "ok"}, None
-        return 200, {"data": [{"id": "hermes-agent"}]}, None
-
-    hermes_env.setattr(llm_routes, "_probe", fake_probe)
+    hermes_env.setattr(llm_routes, "_probe", _health_probe(seen))
     body = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
-    assert body["ok"] is True and body["models"] == ["hermes-agent"]
+    assert body["ok"] is True and body["models"] == ["ceo"] and body["tools_enabled"] == 0
+    assert body["default_profile"] == "proposal-writer" and body["profile"] == "ceo"
     assert body["profile_url"] == "http://gateway.test:8643/p/ceo/v1"
-    assert seen == [("http://gateway.test:8643/health", None), ("http://gateway.test:8643/p/ceo/v1/models", FAKE_KEY)]
+    assert seen == [
+        ("http://gateway.test:8643/health", None),
+        ("http://gateway.test:8643/p/ceo/v1/models", FAKE_KEY),
+        ("http://gateway.test:8643/p/ceo/v1/toolsets", FAKE_KEY),
+    ]
     assert FAKE_KEY not in json.dumps(body)
+
+
+def test_health_route_defaults_to_the_configured_profile(hermes_env) -> None:
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+
+    hermes_env.setattr(llm_routes, "_probe", _health_probe([]))
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["profile"] == "proposal-writer" and body["profile_url"] == "http://gateway.test:8643/p/proposal-writer/v1"
 
 
 def test_health_route_explains_an_unserved_profile(hermes_env) -> None:
@@ -387,8 +408,20 @@ def test_health_route_explains_an_unserved_profile(hermes_env) -> None:
     import app.api.routes.llm as llm_routes
     from app.main import app
 
-    hermes_env.setattr(llm_routes, "_probe", lambda url, key, timeout=10.0: (200, None, None) if url.endswith("/health") else (404, None, None))
+    hermes_env.setattr(llm_routes, "_probe", _health_probe([], models_status=404))
     body = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
     assert body["ok"] is False and body["models_status"] == 404
     assert any("does not serve this profile" in e for e in body["errors"])
     assert TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "../x"}).status_code == 422
+
+
+def test_health_route_flags_a_profile_with_tools_enabled(hermes_env) -> None:
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+
+    hermes_env.setattr(llm_routes, "_probe", _health_probe([], toolsets=[{"name": "terminal", "enabled": True}, {"name": "web", "enabled": False}]))
+    body = TestClient(app).get("/api/v1/llm/hermes/health", params={"profile": "ceo"}).json()
+    assert body["ok"] is False and body["tools_enabled"] == 1
+    assert any("has tools enabled" in e for e in body["errors"])

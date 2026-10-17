@@ -192,3 +192,23 @@ def test_writer_settings_carry_no_direct_model() -> None:
 ])
 def test_the_writer_module_has_no_direct_provider_code(name) -> None:
     assert not hasattr(pws, name)
+
+
+def test_seeded_writer_configs_name_a_hermes_profile_and_no_direct_model(monkeypatch) -> None:
+    from sqlalchemy.pool import StaticPool
+    from sqlmodel import Session, SQLModel, create_engine, select
+
+    import app.core.db as db
+    from app.models import AgentConfig
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    monkeypatch.setattr(db, "engine", engine)
+    db._ensure_default_agent_configs()
+    db._ensure_thunderstaff_seeds()
+    with Session(engine) as session:
+        for key in ("proposal_writer", "thunderstaff_writer"):
+            row = session.exec(select(AgentConfig).where(AgentConfig.agent_key == key)).one()
+            settings = json.loads(row.settings_json)
+            assert settings["hermes_profile"] == "proposal-writer"
+            assert not {"llm_provider", "llm_model", "reasoning_effort"} & set(settings)
