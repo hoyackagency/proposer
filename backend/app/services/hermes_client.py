@@ -54,8 +54,9 @@ def redact(text: str) -> str:
 def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTransport | None = None) -> str:
     """Confirm the profile is served and tool-less before the first model call; return its advertised model alias.
 
-    Two GETs on the profile route: /models must list a model, /toolsets must list no enabled toolset. Memory is a
-    profile setting the gateway does not expose; the provisioning script enforces it.
+    Two GETs on the profile route: /models must list a model, /toolsets must list no enabled toolset (an entry that
+    is not an object counts as enabled: the check fails closed). Memory is a profile setting the gateway does not
+    expose; the provisioning script enforces it.
     """
     key = get_hermes_api_key()
     if not key:
@@ -64,14 +65,15 @@ def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTrans
     headers = {"Authorization": f"Bearer {key}"}
     with httpx.Client(timeout=timeout, transport=transport) as http:
         models = _get(http, base + "/models", headers, profile)
-        aliases = [m.get("id") for m in (models.get("data") or []) if isinstance(m, dict) and m.get("id")]
+        advertised = models.get("data")
+        aliases = [m.get("id") for m in advertised if isinstance(m, dict) and m.get("id")] if isinstance(advertised, list) else []
         if not aliases:
             raise HermesError(f"Hermes profile '{profile}' advertises no model.")
         toolsets = _get(http, base + "/toolsets", headers, profile)
         listed = toolsets.get("data")
         if not isinstance(listed, list):
             raise HermesError(f"Hermes profile '{profile}' did not report its toolsets.")
-        if any(isinstance(t, dict) and t.get("enabled") for t in listed):
+        if any(not isinstance(t, dict) or t.get("enabled") for t in listed):
             raise HermesError(f"Hermes profile '{profile}' has tools enabled; Proposer writes only through tool-less profiles.")
     return str(aliases[0])
 

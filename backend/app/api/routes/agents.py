@@ -1,4 +1,5 @@
 import logging
+import traceback
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
@@ -116,13 +117,13 @@ def write_proposal_from_input(
         LOGGER.info("write_from_input.completed proposal_id=%s agent_run_id=%s status=%s", proposal_id, run.id, run.status)
         return run
     except ValidationError as exc:
-        LOGGER.warning("write_from_input.schema_mismatch proposal_id=%s error=%s", proposal_id, exc)
+        LOGGER.warning("write_from_input.schema_mismatch proposal_id=%s error=%s", proposal_id, redact(str(exc)))
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {redact(str(exc))}") from exc
     except ValueError as exc:
-        LOGGER.warning("write_from_input.value_error proposal_id=%s error=%s", proposal_id, exc)
+        LOGGER.warning("write_from_input.value_error proposal_id=%s error=%s", proposal_id, redact(str(exc)))
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
-        LOGGER.exception("write_from_input.failed proposal_id=%s", proposal_id)
+        LOGGER.error("write_from_input.failed proposal_id=%s\n%s", proposal_id, redact(traceback.format_exc()))
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
 
 

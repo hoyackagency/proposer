@@ -124,9 +124,11 @@ def test_preflight_returns_the_alias_of_a_tool_less_profile(gateway) -> None:
     ([httpx.Response(401, text="nope")], "rejected the credential"),
     ([httpx.Response(500, text="boom")], "HTTP 500"),
     ([models("p"), toolsets(False, True)], "has tools enabled"),
+    ([models("p"), {"data": ["terminal"]}], "has tools enabled"),
     ([models("p"), {"unexpected": True}], "did not report its toolsets"),
     ([{"data": []}], "advertises no model"),
     ([{"data": None}], "advertises no model"),
+    ([{"data": 5}], "advertises no model"),
     ([httpx.ConnectError("down")], "unreachable"),
     ([httpx.ReadTimeout("slow")], "timeout"),
 ])

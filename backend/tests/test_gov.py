@@ -1,5 +1,6 @@
 """Gov acceptance coverage using Acme's explicitly fictional RFP."""
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -255,6 +256,52 @@ def test_a_failed_section_regeneration_returns_its_error_without_credentials(ses
     assert response.status_code == 502
     detail = response.json()["detail"]
     assert detail.startswith("Section regeneration failed:") and "[REDACTED]" in detail and "sk-live-secret" not in detail
+
+
+def schema_mismatch(*args, **kwargs):
+    from pydantic import BaseModel
+
+    class Draft(BaseModel):
+        x: int
+
+    Draft(x="Bearer sk-live-secret")  # the ValidationError echoes the input value
+
+
+def value_error(*args, **kwargs):
+    raise ValueError("Error code: 401 - Bearer sk-live-secret rejected")
+
+
+def post_failed_write_from_input(session, monkeypatch, caplog, writer):
+    """POST write-from-input with the writer patched to fail; returns the response and what the route's logger emitted."""
+    import app.api.routes.agents as routes
+    from app.main import app
+    from app.api.deps import get_session
+    caplog.set_level(logging.WARNING, logger=routes.LOGGER.name)
+    monkeypatch.setattr(routes, "run_proposal_writer", writer)
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        proposal = seed(session)
+        response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/write-from-input", json={"input_text": "Notes.", "force_llm": True})
+    finally:
+        app.dependency_overrides.clear()
+    # Formatted as a handler would, so an attached traceback (exc_info) counts as logged text too.
+    return response, "\n".join(caplog.handler.format(r) for r in caplog.records if r.name == routes.LOGGER.name)
+
+
+def test_a_failed_write_from_input_returns_and_logs_its_error_without_credentials(session, monkeypatch, caplog):
+    response, logged = post_failed_write_from_input(session, monkeypatch, caplog, unauthorized)
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail.startswith("Proposal writer failed:") and "[REDACTED]" in detail and "sk-live-secret" not in detail
+    assert "write_from_input.failed" in logged  # the route logged the failure, so the next line is not vacuous
+    assert "sk-live-secret" not in logged
+
+
+@pytest.mark.parametrize("writer, event", [(schema_mismatch, "write_from_input.schema_mismatch"), (value_error, "write_from_input.value_error")])
+def test_write_from_input_warnings_are_logged_without_credentials(session, monkeypatch, caplog, writer, event):
+    _, logged = post_failed_write_from_input(session, monkeypatch, caplog, writer)
+    assert event in logged
+    assert "sk-live-secret" not in logged
 
 
 def test_no_draft_no_gov_placeholder_export(session):

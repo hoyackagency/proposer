@@ -984,8 +984,8 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
 def _prepare_hermes(llm_config: dict[str, object]) -> None:
     """Fail before the first model call when the gateway is not configured or the profile is not tool-less.
 
-    Nothing is exported to the environment: the key travels in crewai.LLM(api_key=...). One preflight per job,
-    not one per crew task.
+    Nothing is exported to the environment: the key travels in crewai.LLM(api_key=...). The preflight runs once per
+    LLM setup (the writer crew once, each planning stage once), never per crew task.
     """
     settings = get_settings()
     profile = str(llm_config["hermes_profile"])
