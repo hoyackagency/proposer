@@ -12,6 +12,7 @@ from app.schemas.gov import GovDraftUpdate
 from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
+from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
 from app.services.engine_pricing import ConflictError
 from app.services.proposal_writer_service import regenerate_proposal_section, run_proposal_writer, update_latest_proposal_draft
@@ -68,11 +69,11 @@ def write_proposal(
         return run_proposal_writer(session, proposal_id, payload)
     except ValidationError as exc:
         # A pydantic ValidationError is a ValueError; it means the model's output did not fit the draft schema.
-        raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {redact(str(exc))}") from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
 
 
 @router.post("/write-from-input", response_model=AgentRunRead)
@@ -116,13 +117,13 @@ def write_proposal_from_input(
         return run
     except ValidationError as exc:
         LOGGER.warning("write_from_input.schema_mismatch proposal_id=%s error=%s", proposal_id, exc)
-        raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {redact(str(exc))}") from exc
     except ValueError as exc:
         LOGGER.warning("write_from_input.value_error proposal_id=%s error=%s", proposal_id, exc)
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         LOGGER.exception("write_from_input.failed proposal_id=%s", proposal_id)
-        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {exc}") from exc
+        raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
 
 
 @router.get("/runs", response_model=list[AgentRunRead])

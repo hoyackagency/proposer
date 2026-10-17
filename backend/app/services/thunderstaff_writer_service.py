@@ -26,6 +26,7 @@ from app.schemas.thunderstaff import (
     ThunderstaffDraft,
     ThunderstaffRoi,
 )
+from app.services import hermes_client
 from app.services.pricing.roi import compute_roi
 from app.services.pricing.thunderstaff import TIER_PRICE, compute_pricing_from_mix
 from app.services.variants.thunderstaff import render_pricing_section, taxonomy_for_prompt
@@ -239,7 +240,7 @@ def run_thunderstaff_writer(
         # fallback is hours-based and would silently ship a consultative
         # proposal for a subscription deal.
         status = "failed"
-        error_message = f"{type(exc).__name__}: {exc}"
+        error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
         model_used = "thunderstaff-failed"
 
     run.input_json = json.dumps(

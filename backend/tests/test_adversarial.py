@@ -4717,10 +4717,12 @@ def test_live_acceptance_script_checks_the_writer_through_hermes(monkeypatch):
     import importlib
 
     from app.core.config import get_settings
+    from app.services import hermes_client
 
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
     live = importlib.import_module("validate_live_review_acme")
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
     assert live.writer_unavailable(pws.ProposalWriterRequest()) is None
     monkeypatch.delenv("HERMES_API_BASE")
     get_settings.cache_clear()

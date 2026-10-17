@@ -32,6 +32,7 @@ from app.schemas.proposal_writer import (
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
+from app.services import hermes_client
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -337,12 +338,12 @@ def run_proposal_writer(
             request=request,
             elapsed_ms=_elapsed_ms(started),
             error_type=type(exc).__name__,
-            error_message=str(exc),
+            error_message=hermes_client.redact(str(exc)),
             traceback=traceback.format_exc(limit=8),
         )
         if request.force_llm:
             run.status = "failed"
-            run.error_message = f"{type(exc).__name__}: {exc}"
+            run.error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
             run.completed_at = datetime.now(timezone.utc)
             session.add(run)
             session.commit()
@@ -361,7 +362,7 @@ def run_proposal_writer(
             elapsed_ms=_elapsed_ms(stage_started),
         )
         status = "fallback"
-        error_message = str(exc)
+        error_message = hermes_client.redact(str(exc))
         model_used = "deterministic-fallback"
 
     # Stamp the engine run whose offer priced this draft, so a later export without a usable offer blocks.
@@ -981,14 +982,20 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
 
 
 def _prepare_hermes(llm_config: dict[str, object]) -> None:
-    """Fail before the first model call when the gateway is not configured.
+    """Fail before the first model call when the gateway is not configured or the profile is not tool-less.
 
-    Nothing is exported to the environment: the key travels in crewai.LLM(api_key=...).
+    Nothing is exported to the environment: the key travels in crewai.LLM(api_key=...). One preflight per job,
+    not one per crew task.
     """
     settings = get_settings()
-    _hermes_base_url(settings.hermes_api_base, str(llm_config["hermes_profile"]))
+    profile = str(llm_config["hermes_profile"])
+    _hermes_base_url(settings.hermes_api_base, profile)
     if not app_config.get_hermes_api_key():
         raise RuntimeError("Hermes is not configured: HERMES_API_KEY / API_SERVER_KEY not found.")
+    try:
+        hermes_client.preflight(profile)
+    except hermes_client.HermesError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 ENGINE_PRICING_WRITER_RULE = (

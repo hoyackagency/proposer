@@ -28,6 +28,7 @@ import app.services.proposal_writer_service as pws
 from app.models import AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
+from app.services import hermes_client
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
     CATALOG,
@@ -324,11 +325,11 @@ def run_planning_writer(
     except Exception as exc:
         pws._log_generation_event(
             "planning_writer.error", run=run, proposal=proposal, client=client, request=request,
-            elapsed_ms=pws._elapsed_ms(started), error_type=type(exc).__name__, error_message=str(exc),
+            elapsed_ms=pws._elapsed_ms(started), error_type=type(exc).__name__, error_message=hermes_client.redact(str(exc)),
             traceback=traceback.format_exc(limit=8),
         )
         status = "failed"
-        error_message = f"{type(exc).__name__}: {exc}"
+        error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
         model_used = "planning-failed"
         run.output_json = "{}"
 

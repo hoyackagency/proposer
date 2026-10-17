@@ -16,6 +16,7 @@ import app.services.planning_writer_service as planning_writer
 import app.services.proposal_writer_service as pws
 from app.models import Client, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
+from app.services import hermes_client
 
 FAKE_KEY = "test-hermes-key"
 
@@ -140,6 +141,7 @@ def test_kwargs_send_only_the_gateway_binding(hermes_env) -> None:
 def test_prepare_hermes_exports_nothing_and_validates(hermes_env, monkeypatch) -> None:
     import os
 
+    monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
     cfg = pws._resolve_llm_config(profile("ceo"))
     pws._prepare_hermes(cfg)
     assert "OPENAI_API_KEY" not in os.environ
@@ -152,15 +154,37 @@ def test_prepare_hermes_exports_nothing_and_validates(hermes_env, monkeypatch) -
 # --- fake gateway -----------------------------------------------------------------
 
 
+def default_get(path: str):
+    """A served, tool-less profile: /models lists the profile name, /toolsets lists one disabled toolset."""
+    profile = path.split("/p/")[1].split("/")[0] if "/p/" in path else "default"
+    if path.endswith("/models"):
+        return 200, {"data": [{"id": profile}]}
+    if path.endswith("/toolsets"):
+        return 200, {"data": [{"name": "terminal", "enabled": False}]}
+    return 404, {"error": "no such route"}
+
+
 class FakeGateway:
     def __init__(self, responder):
         self.requests: list[dict] = []
+        self.gets: list[str] = []
         self.responder = responder
+        self.get_responder = default_get
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
+
+            def do_GET(self):
+                gateway.gets.append(self.path)
+                status, payload = gateway.get_responder(self.path)
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
@@ -200,6 +224,7 @@ def gateway(hermes_env):
     hermes_env.setenv("HERMES_API_BASE", fake.base)
     config.get_settings.cache_clear()
     fake.set = lambda fn: holder.__setitem__("responder", fn)
+    fake.set_get = lambda fn: setattr(fake, "get_responder", fn)
     yield fake
     fake.close()
 
@@ -230,6 +255,18 @@ def test_gateway_401_surfaces_as_an_error(gateway) -> None:
     llm = _real_llm(profile("ceo"))
     with pytest.raises(Exception, match="(?i)401|auth|api key"):
         llm.call("ping")
+
+
+def test_prepare_hermes_preflights_the_profile(gateway) -> None:
+    cfg = pws._resolve_llm_config(profile("ceo"))
+    pws._prepare_hermes(cfg)
+    assert gateway.gets == ["/p/ceo/v1/models", "/p/ceo/v1/toolsets"]
+    gateway.set_get(lambda path: (200, {"data": [{"name": "terminal", "enabled": True}]}) if path.endswith("/toolsets") else (200, {"data": [{"id": "ceo"}]}))
+    with pytest.raises(RuntimeError, match="has tools enabled"):
+        pws._prepare_hermes(cfg)
+    gateway.set_get(lambda path: (404, {"error": "unknown profile"}))
+    with pytest.raises(RuntimeError, match="not served by the gateway"):
+        pws._prepare_hermes(cfg)
 
 
 # --- full planning writer run through the fake gateway ---------------------------
@@ -273,8 +310,27 @@ def test_planning_run_through_hermes_completes_and_records_the_profile(gateway, 
     assert run.model_used == "hermes/ceo"
     assert json.loads(run.output_json)["planning_table"]["fixed_fee"] == 15000
     assert {r["path"] for r in gateway.requests} == {"/p/ceo/v1/chat/completions"}
+    assert gateway.gets.count("/p/ceo/v1/toolsets") == 2  # one preflight per planning stage, none per crew task
     stored = json.loads(run.input_json)
     assert stored["hermes_profile"] == "ceo" and "llm_provider" not in stored
+
+
+def test_a_gateway_error_is_stored_without_credentials(gateway, hermes_env) -> None:
+    gateway.set(lambda path, body: (401, {"error": {"message": "Bearer sk-live-secret rejected"}}))
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        client = Client(company_name="Golden Co", contact_name="Pat Golden", billing_rate=150)
+        session.add(client)
+        session.commit()
+        proposal = Proposal(client_id=client.id, title="Planning")
+        session.add(proposal)
+        session.commit()
+        session.add(QARecord(proposal_id=proposal.id, section="discovery", question_key="meeting_notes", question="Notes", answer="Build a portal."))
+        session.commit()
+        run = pws.run_proposal_writer(session, proposal.id, profile("ceo", engagement_kind="greenfield", force_llm=True))
+    assert run.status == "failed" and run.error_message
+    assert "sk-live-secret" not in run.error_message
 
 
 def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:

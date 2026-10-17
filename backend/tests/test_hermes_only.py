@@ -135,7 +135,10 @@ def test_crewai_receives_exactly_the_gateway_binding(no_agent_config) -> None:
     }
 
 
-def test_prepare_hermes_exports_no_provider_key(no_agent_config) -> None:
+def test_prepare_hermes_exports_no_provider_key(no_agent_config, monkeypatch) -> None:
+    from app.services import hermes_client
+
+    monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
     pws._prepare_hermes(pws._resolve_llm_config(ProposalWriterRequest()))
     assert "OPENAI_API_KEY" not in os.environ and "ANTHROPIC_API_KEY" not in os.environ
 
