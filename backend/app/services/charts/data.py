@@ -8,7 +8,7 @@ from app.estimation.engine.uncertainty import multiplier, normal_cdf, sigmas
 from app.estimation.registry import registry
 from app.services.engine_pricing_render import hours as fmt_hours
 from app.services.engine_pricing_render import money, team
-from app.services.engine_runs.calendar import end_date
+from app.services.engine_runs.calendar import end_date, working_weeks
 
 KINDS = ("heatmap", "timeline", "cone")
 WIDTH = 624
@@ -44,15 +44,6 @@ def effort_cdf(hours: Decimal, base: Decimal, state: str, reg) -> Decimal:
     up, down = sigmas(state, reg)
     x = (hours / base).ln()
     return normal_cdf(x / (up if x >= 0 else down))
-
-
-def _working_weeks(start: date, until: date, holidays: frozenset[date]) -> Decimal:
-    days, day = 0, start
-    while day <= until:
-        if day.weekday() < 5 and day not in holidays:
-            days += 1
-        day += timedelta(days=1)
-    return Decimal(days) / 5
 
 
 def _month_end(year: int, month: int) -> date:
@@ -120,7 +111,7 @@ def heatmap_spec(view, run) -> dict:
     start = date.fromisoformat(view.start_date)
     last = max(date.fromisoformat(r["end_date"]) for r in rows)
     ends = _months(start, last)
-    weeks = [_working_weeks(start, e, holidays) for e in ends]
+    weeks = [working_weeks(start, e, holidays) for e in ends]
     out_rows = []
     for r in rows:
         rate = _rate(r, p70)
@@ -155,7 +146,7 @@ def timeline_spec(view) -> dict:
         raise ChartOmitted("the offer has no milestone dates")
     bars, begin = [], view.start_date
     for m in view.milestones:
-        title = (m["titles"][0] if m["titles"] else "")[:40]
+        title = (m.get("label") or (m["titles"][0] if m["titles"] else ""))[:40]
         bars.append({"id": m["id"], "label": f"{m['id']} {title}".strip(), "begin": begin, "end": dates[m["id"]]})
         begin = dates[m["id"]]
     target = view.target_date

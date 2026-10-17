@@ -2,6 +2,7 @@
 """What a caller sends to an engine run. The judgment inputs (requirements, three identification runs,
 classifications, maturity) come from an agent over MCP in WS3a; the numbers come only from the engines."""
 
+import re
 from datetime import date
 from decimal import Decimal
 from typing import Literal
@@ -39,11 +40,92 @@ class Maturity(_Strict):
     sources: list[str] = []
 
 
+Activity = Literal["plan", "specify", "design", "build", "test", "implement"]
+# Labels and notes are plain words: money, percentages and hour figures come only from the engine (WS6 spec A1).
+FIGURES = re.compile(r"[$%]|\d[\s-]*(?:h|hrs?|hours?)\b", re.IGNORECASE)
+
+
+def _distinct(value, what: str):
+    if isinstance(value, list):
+        if not value:
+            raise ValueError(f"{what} must not be empty")
+        if len(set(value)) != len(value):
+            raise ValueError(f"{what} repeats an entry")
+    return value
+
+
+def _plain_text(value: str | None, limit: int, what: str) -> str | None:
+    if value is None:
+        return None
+    text = " ".join(value.split())
+    if not text:
+        raise ValueError(f"{what} must not be blank")
+    if len(text) > limit:
+        raise ValueError(f"{what} must be at most {limit} characters")
+    if FIGURES.search(text):
+        raise ValueError(f"{what} must not carry money, percentages or hours; the engine supplies every figure")
+    return text
+
+
+class PlanLineInput(_Strict):
+    """Named R-ids or "rest" x a list of activities or "all" (WS6 milestone plan)."""
+
+    r_ids: list[str] | Literal["rest"]
+    activities: list[Activity] | Literal["all"]
+
+    @field_validator("r_ids")
+    @classmethod
+    def named(cls, value):
+        return _distinct(value, "r_ids")
+
+    @field_validator("activities")
+    @classmethod
+    def distinct_activities(cls, value):
+        return _distinct(value, "activities")
+
+
+class PlanMilestoneInput(_Strict):
+    label: str | None = None
+    note: str | None = None
+    lines: list[PlanLineInput] = Field(min_length=1)
+
+    @field_validator("label")
+    @classmethod
+    def label_text(cls, value):
+        return _plain_text(value, 80, "label")
+
+    @field_validator("note")
+    @classmethod
+    def note_text(cls, value):
+        return _plain_text(value, 300, "note")
+
+
+class PlanRuleInput(_Strict):
+    rule: Literal[True]
+    activities: list[Activity] | Literal["all"]
+
+    @field_validator("activities")
+    @classmethod
+    def distinct_activities(cls, value):
+        return _distinct(value, "activities")
+
+
 class EstimateSettings(_Strict):
     development_type: Literal["new_development", "enhancement"] = "new_development"
     activities_excluded: list[str] = []
     include_optional: list[str] = []
     strike: list[str] = []
+    milestone_plan: list[PlanMilestoneInput | PlanRuleInput] | None = None
+
+    @field_validator("milestone_plan")
+    @classmethod
+    def one_rule(cls, value):
+        if value is not None:
+            if not value:
+                raise ValueError("milestone_plan needs at least one entry")
+            if sum(isinstance(entry, PlanRuleInput) for entry in value) > 1:
+                raise ValueError("milestone_plan allows at most one rule entry")
+        return value
 
 
 class CapacitySettings(_Strict):

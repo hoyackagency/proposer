@@ -72,8 +72,7 @@ def engine_offer_evidence(view) -> dict:
         "total_price": money(row["fee"]),
         "estimated_effort_hours": {"P50": hours(view.hours["P50"]), "P70 (priced)": hours(view.hours["P70"]),
                                    "P80": hours(view.hours["P80"])},
-        "milestones": [{"milestone": m["id"], "titles": list(m["titles"]), "hours": hours(m["hours"]),
-                        "amount": money(row["milestone_amounts"][m["id"]])} for m in view.milestones],
+        "milestones": [_milestone_evidence(m, row) for m in view.milestones],
         "payment_schedule": [{"milestone": i["milestone"], "advance_at_start": money(i["advance"]),
                               "balance_on_acceptance": money(i["balance"])} for i in row["invoices"]],
         "start_date": view.start_date,
@@ -87,7 +86,25 @@ def engine_offer_evidence(view) -> dict:
     if view.target_date:
         evidence["target_date"] = view.target_date
         evidence["target_date_met"] = bool(row.get("meets_target"))
+        if view.target:
+            evidence["target_verdict"] = view.target["verdict"]
+            evidence["dependency_chain_ends"] = view.target["chain_end"]
+        if row.get("done_by_target_pct") is not None:
+            evidence["done_by_target_percent"] = row["done_by_target_pct"]
     return evidence
+
+
+def _milestone_evidence(m: dict, row: dict) -> dict:
+    from app.services.engine_pricing_render import hours, money
+
+    entry = {"milestone": m["id"], "titles": list(m["titles"]), "hours": hours(m["hours"]),
+             "amount": money(row["milestone_amounts"][m["id"]])}
+    for key in ("label", "note"):
+        if m.get(key):
+            entry[key] = m[key]
+    if m.get("parts"):
+        entry["parts"] = [{"activities": part["activities"], "requirements": list(part["r_ids"])} for part in m["parts"]]
+    return entry
 
 
 def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: str):

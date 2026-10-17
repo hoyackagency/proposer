@@ -120,7 +120,8 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
           <Text fontWeight="600" fontSize="sm">Milestone descriptions</Text>
           {status.data.milestones.map((m) => (
             <Box key={m.id}>
-              <Text fontSize="xs" color="gray.600">{m.id}: {m.titles.join(", ")}</Text>
+              <Text fontSize="xs" color="gray.600">{m.id}{m.label ? ` — ${m.label}` : ""}: {m.titles.join(", ")}</Text>
+              {m.note && <Text fontSize="xs" color="gray.500">{m.note}</Text>}
               <Textarea size="sm" rows={2} value={scope[m.id] ?? ""} placeholder={m.titles.join("; ")}
                 onChange={(e) => setScope({ ...scope, [m.id]: e.target.value })} />
             </Box>

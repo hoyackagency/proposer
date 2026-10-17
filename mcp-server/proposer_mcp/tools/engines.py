@@ -22,14 +22,25 @@ def register(mcp: Any, client: ProposerClient) -> None:
           "adopt": "majority" | {"run": 1|2|3, "reason": "why the majority list is not used"},
           "maturity": {"state": "ic"|"apd"|"rc"|"rc_on_signature"|"uid", "evidence": "...", "sources": ["..."]},
           "estimate": {"development_type": "new_development"|"enhancement", "activities_excluded": [],
-                       "include_optional": [], "strike": []},
+                       "include_optional": [], "strike": [],
+                       "milestone_plan": null | [                     # optional owner milestones
+                         {"label": "...", "note": "...",
+                          "lines": [{"r_ids": ["R-015"] | "rest", "activities": "all" | ["plan", "specify", "design"]}]},
+                         {"rule": true, "activities": ["build", "test", "implement"]}]},
           "capacity": {"start_date": "YYYY-MM-DD", "paces": [30, 34], "resources_min": 1, "resources_max": 6,
                        "commitment": "term"|"none", "payment_terms": "standard", "holidays": [], "target_date": null}
         }
         Upwork-safe, the fee gross-up, the rate floor and the advance % are taken from the proposal and company
         profile, never from inputs. status is complete, gate_failed or needs_review (reason says why; fix the inputs
         and run again: runs are immutable). Then adopt_engine_run and set_engine_offer; documents read only the
-        client view. Never quote internal figures (utilization, engine unit, floor, gross-up) to a client."""
+        client view. Never quote internal figures (utilization, engine unit, floor, gross-up) to a client.
+        A milestone plan carves milestones by requirement and activity: named lines claim first, "rest" lines then take
+        what is left of their activities, and a rule entry (at most one rule entry per plan) groups the remainder with
+        the engine's size rule (it expands in place). Every priced (requirement, activity) pair must land exactly once,
+        or the run is needs_review.
+        A label (up to 80 characters) and a note (up to 300) are plain words: never put money, percentages or hours in
+        them. Both reach the client: the note is printed after the milestone's scope in the price table, so write it as
+        a condition for the client (for example "Purchased only after a go decision.")."""
         return client.post(f"/proposals/{proposal_id}/engine-runs", json=inputs)
 
     @mcp.tool()
@@ -71,7 +82,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def get_engine_offer_status(proposal_id: str) -> dict:
         """The proposal's engine offer, why it is stale (stale_reason, null when usable) and its milestones
-        (id, titles). Check before writing or exporting; a stale offer blocks export.
+        (id, titles; also the plan's label and note when the run has a milestone plan). Check before writing or
+        exporting; a stale offer blocks export.
         Also returns `applies` (whether the offer prices this proposal) and `draft_run_mismatch` (prose written for an
         earlier engine run)."""
         return client.get(f"/proposals/{proposal_id}/engine-offer")

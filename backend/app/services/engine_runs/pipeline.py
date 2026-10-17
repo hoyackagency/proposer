@@ -6,19 +6,20 @@ far it got. Engine errors become needs_review with their message; they never esc
 
 from dataclasses import dataclass, field, is_dataclass, replace
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import BaseModel
 
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import EstimateOptions, build_estimate
+from app.estimation.engine.milestones import PlanLineSpec, PlanMilestoneSpec, PlanRuleSpec
 from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.engine.sizing import sfp, validate_function_list
 from app.estimation.registry import Registry, registry
-from app.services.engine_runs.calendar import end_date
+from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.engine_runs.critical_path import DependencyError, longest_chain
-from app.services.engine_runs.schemas import AdoptRun, EngineRunInput
+from app.services.engine_runs.schemas import AdoptRun, EngineRunInput, PlanRuleInput
 from app.services.pricing.sliding_rate import (
     CapacityPlan, Plan, SlidingRateError, capacity_menu, compute_fee, load_plan, m_role, milestone_inputs, money, roundup, tier_unit,
 )
@@ -113,6 +114,35 @@ def _gate_and_classify(inputs: EngineRunInput, reg: Registry, out: dict) -> tupl
     return adopted, classes
 
 
+def _plan_specs(entries) -> tuple | None:
+    """The run input's milestone plan as the engine's frozen specs ("rest" and "all" become None)."""
+    if entries is None:
+        return None
+    specs = []
+    for entry in entries:
+        if isinstance(entry, PlanRuleInput):
+            specs.append(PlanRuleSpec(None if entry.activities == "all" else tuple(entry.activities)))
+            continue
+        lines = tuple(PlanLineSpec(None if line.r_ids == "rest" else tuple(line.r_ids),
+                                   None if line.activities == "all" else tuple(line.activities)) for line in entry.lines)
+        specs.append(PlanMilestoneSpec(lines=lines, label=entry.label, note=entry.note))
+    return tuple(specs)
+
+
+def _estimate_milestones(estimate) -> list[dict]:
+    """The estimate's milestones for the run outputs: today's {id, r_ids}, or the plan's labelled lines with P70 hours."""
+    if estimate.plan is None:
+        return [{"id": mid, "r_ids": list(group)} for mid, group in zip(estimate.milestone_ids, estimate.milestone_groups)]
+    shown = estimate.plan_displayed[PRICED]
+    return [
+        {"id": m.milestone_id, "label": m.label, "note": m.note,
+         "r_ids": list(dict.fromkeys(line.r_id for line in m.lines)), "hours": str(shown.milestones[m.milestone_id]),
+         "lines": [{"key": line.key, "r_id": line.r_id, "activities": list(line.activities),
+                    "hours": str(shown.requirements[line.key])} for line in m.lines]}
+        for m in estimate.plan
+    ]
+
+
 def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Registry, plan: Plan, out: dict):
     dependencies = {item.requirement.r_id: set(item.depends_on) for item in inputs.requirements if item.depends_on}
     options = EstimateOptions(
@@ -123,6 +153,7 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
         include_optional=tuple(inputs.estimate.include_optional),
         strike=tuple(inputs.estimate.strike),
         dependencies=dependencies or None,
+        milestone_plan=_plan_specs(inputs.estimate.milestone_plan),
     )
     estimate = build_estimate(requirements, adopted, classes, reg, options)
     role_mix = m_role(estimate.role_hours, plan)
@@ -134,7 +165,7 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
         "requirement_hours": {f"P{p}": {r: str(h) for r, h in estimate.displayed[p].requirements.items()} for p in PERCENTILES},
         "role_hours": jsonable(estimate.role_hours),
         "m_role": str(role_mix),
-        "milestones": [{"id": mid, "r_ids": list(group)} for mid, group in zip(estimate.milestone_ids, estimate.milestone_groups)],
+        "milestones": _estimate_milestones(estimate),
         "flags": list(estimate.flags),
     }
     return estimate, role_mix
@@ -174,7 +205,9 @@ def _row_id(resources: int, pace: Decimal) -> str:
 
 def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal, plan: Plan, out: dict) -> tuple[list[dict], list[dict]]:
     premium = frozenset(item.requirement.r_id for item in inputs.requirements if item.requirement.premium)
-    milestones = milestone_inputs(estimate.displayed_milestone_requirements(PRICED), premium)
+    groups = estimate.displayed_milestone_requirements(PRICED)
+    # A plan line is premium when its requirement is: line keys are "R-042" or "R-042 plan+specify+design".
+    milestones = milestone_inputs(groups, frozenset(key for _, lines in groups for key, _ in lines if key.partition(" ")[0] in premium))
     cap_in = inputs.capacity
     holidays = frozenset(cap_in.holidays)
     # The payment-terms surcharge applies to the fully loaded number (owner, 2026-10-13): the floor is loaded the same
@@ -234,7 +267,44 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
     return client_rows, internal_rows
 
 
-def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict) -> None:
+def _client_milestone(m: dict, titles: dict, priced_hours: dict) -> dict:
+    entry = {"id": m["id"], "r_ids": m["r_ids"], "titles": [titles.get(r, r) for r in m["r_ids"]]}
+    if "lines" not in m:  # no milestone plan: today's shape and hours
+        entry["hours"] = str(sum((Decimal(priced_hours[r]) for r in m["r_ids"] if r in priced_hours), Decimal(0)))
+        return entry
+    parts: dict[str, list[str]] = {}
+    for line in m["lines"]:
+        parts.setdefault(line["key"].partition(" ")[2] or "all", []).append(line["r_id"])
+    entry.update(hours=m["hours"], label=m["label"], note=m["note"],
+                 parts=[{"activities": activities, "r_ids": r_ids} for activities, r_ids in parts.items()])
+    return entry
+
+
+def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) -> dict | None:
+    """Target-date facts (WS6 spec A3): the verdict, where the longest dependency chain ends at the fastest pace, and
+    how much of each priced row's billed effort falls by the target (pro rata, the model the milestone dates use); a row
+    that misses the target shows at most 99%."""
+    cap = inputs.capacity
+    if cap.target_date is None:
+        return None
+    holidays = frozenset(cap.holidays)
+    chain_end = end_date(cap.start_date, cp_hours / max(cap.paces), holidays)
+    by_target = working_weeks(cap.start_date, cap.target_date, holidays)
+    for row in client_rows:
+        if row["priced"]:
+            weeks = Decimal(row["weeks"])
+            share = 100 if weeks <= 0 else int((by_target / weeks * 100).to_integral_value(rounding=ROUND_HALF_UP))
+            row["done_by_target_pct"] = min(100 if row.get("meets_target") else 99, share)
+    if any(row["priced"] and row["selectable"] and row["meets_target"] for row in client_rows):
+        verdict = "met"
+    elif chain_end > cap.target_date:
+        verdict = "not_achievable"
+    else:
+        verdict = "not_met_offered"
+    return {"date": cap.target_date.isoformat(), "verdict": verdict, "chain_end": chain_end.isoformat()}
+
+
+def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict, target: dict | None = None) -> None:
     titles = {item.requirement.r_id: item.title for item in inputs.requirements}
     est = out["estimate"]
     priced_hours = est["requirement_hours"][f"P{PRICED}"]
@@ -245,15 +315,13 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
         "target_date": inputs.capacity.target_date.isoformat() if inputs.capacity.target_date else None,
         "hours": est["hours"],
         "requirements": [{"r_id": r, "title": titles.get(r, r), "hours": h} for r, h in priced_hours.items()],
-        "milestones": [
-            {"id": m["id"], "r_ids": m["r_ids"], "titles": [titles.get(r, r) for r in m["r_ids"]],
-             "hours": str(sum((Decimal(priced_hours[r]) for r in m["r_ids"] if r in priced_hours), Decimal(0)))}
-            for m in est["milestones"]
-        ],
+        "milestones": [_client_milestone(m, titles, priced_hours) for m in est["milestones"]],
         "critical_path": {"r_ids": cp_chain, "titles": [titles.get(r, r) for r in cp_chain], "hours": out["critical_path"]["hours"]},
         "menu": client_rows,
         "recommended": next((r["row_id"] for r in client_rows if r.get("recommended")), None),
     }
+    if target is not None:
+        out["client"]["target"] = target
     out["internal"] = {"m_role": est["m_role"], "pdr": est["pdr"], "gate": out["gate"], "rows": internal_rows}
 
 
@@ -268,8 +336,9 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
         cp_hours = _critical_path(inputs, estimate, out)
         client_rows, internal_rows = _menu(inputs, estimate, role_mix, cp_hours, plan, out)
+        target = _target(inputs, cp_hours, client_rows)
         out["menu"] = {"rows": len(client_rows)}
-        _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out)
+        _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
     except _Stop as stop:
         return RunResult(stop.status, stop.reason, out)
     except (EstimationError, SlidingRateError, ValueError) as exc:

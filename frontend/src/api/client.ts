@@ -360,7 +360,7 @@ export type EngineOfferStatus = {
   // False when this proposal's variant ignores offers (Planning, Thunderstaff, Gov planning/thunderstaff).
   applies: boolean;
   draft_run_mismatch: boolean;
-  milestones: { id: string; titles: string[] }[];
+  milestones: { id: string; titles: string[]; label?: string; note?: string }[];
 };
 
 export type MSATemplate = {

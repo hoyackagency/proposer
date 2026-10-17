@@ -48,8 +48,10 @@ def scope_variant(
 
     An owner milestone grouping (9.1) covers the base's priced R-ids, so it cannot cover the
     variant's changed set: the variant is built with the rule's grouping (milestone_groups=None).
-    The delta is unaffected, because it uses only displayed[p].total, which is the exact total
-    rounded half-up before any milestone split (6.9) and so does not depend on the grouping."""
+    An owner milestone plan (WS6) is dropped for the same reason: it is resolved against the base's
+    priced R-ids (milestone_plan=None). The delta is unaffected, because it uses only
+    displayed[p].total, which is the exact total rounded half-up before any milestone split (6.9)
+    and so does not depend on the grouping or the plan."""
     require_percentile(percentile, options.percentiles)
     base = build_estimate(requirements, function_list, classifications, reg, options)
     variant_options = replace(
@@ -57,6 +59,7 @@ def scope_variant(
         include_optional=_extend(options.include_optional, include_optional),
         strike=_extend(options.strike, strike),
         milestone_groups=None,
+        milestone_plan=None,
     )
     variant = build_estimate(requirements, function_list, classifications, reg, variant_options, pdr_override=base.pdr)
     natural = select_pdr(variant.size, options.development_type, options.resources, reg, options.measured)
