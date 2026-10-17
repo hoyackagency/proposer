@@ -1,10 +1,12 @@
 import type { BidContext, GovUpdate } from "../GovProposal";
 const API_BASE = import.meta.env.VITE_API_BASE ?? "/api/v1";
 const REQUEST_TIMEOUT_MS = 600_000;
+// A write is up to three sequential Hermes calls at the writer profile's reasoning level.
+export const WRITE_TIMEOUT_MS = 1_200_000;
 
-export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${API_BASE}${path}`, {
       headers: {
@@ -30,7 +32,9 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
     return response.json() as Promise<T>;
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("Request timed out. The model provider did not return within 10 minutes.");
+      throw new Error(
+        `Request timed out after ${Math.round(timeoutMs / 60_000)} minutes. The run continues on the server; check Agent runs for the result.`,
+      );
     }
     throw error;
   } finally {
@@ -583,6 +587,21 @@ export type AgentConfig = {
   is_active: boolean;
 };
 
+export type HermesHealth = {
+  api_base: string | null;
+  profile: string;
+  default_profile: string;
+  key_configured: boolean;
+  profile_url: string | null;
+  gateway_health: number | string | null;
+  models_status: number | string | null;
+  models: string[];
+  toolsets_status: number | string | null;
+  tools_enabled: number | null;
+  ok: boolean;
+  errors?: string[];
+};
+
 export type DashboardBucket = {
   label: string;
   value: number;
@@ -687,11 +706,7 @@ export const api = {
       force_llm?: boolean;
       allow_research_plan?: boolean;
       include_exhibits?: boolean;
-      llm_provider?: string;
-      llm_model?: string;
-      reasoning_effort?: string;
-      thinking_mode?: string;
-      thinking_budget_tokens?: number | null;
+      hermes_profile?: string;
       research_mode?: string;
       pricing_method?: string;
       billing_rate_override?: number | null;
@@ -700,10 +715,11 @@ export const api = {
       planning_scope_override?: PlanningScopeInputs | null;
     },
   ) =>
-    request<AgentRun>(`/proposals/${id}/agents/write-from-input`, {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+    request<AgentRun>(
+      `/proposals/${id}/agents/write-from-input`,
+      { method: "POST", body: JSON.stringify(body) },
+      WRITE_TIMEOUT_MS,
+    ),
   latestProposalWriterRun: (id: string) => request<AgentRun>(`/proposals/${id}/agents/runs/latest/proposal-writer`),
   proposalRuns: (id: string) => request<AgentRun[]>(`/proposals/${id}/agents/runs`),
   updateProposalDraft: (id: string, body: ProposalDraftUpdate | GovUpdate | MilestoneScopeUpdate) =>
@@ -741,6 +757,8 @@ export const api = {
   reviewConfig: () => request<ReviewConfig>("/adversarial/config"),
   updateReviewConfig: (body: ReviewConfig) => request<ReviewConfig>("/adversarial/config", { method: "PUT", body: JSON.stringify(body) }),
   reviewPreflight: () => request<ReviewPreflight>("/adversarial/preflight", { method: "POST" }),
+  hermesHealth: (profile?: string) =>
+    request<HermesHealth>(`/llm/hermes/health${profile ? `?profile=${encodeURIComponent(profile)}` : ""}`),
   automaticReview: (proposalId: string, runId?: string) =>
     request<AutomaticReview>(`/proposals/${proposalId}/automatic-review${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
   reviewPanels: (proposalId: string) => request<ReviewPanel[]>(`/proposals/${proposalId}/adversarial-reviews`),

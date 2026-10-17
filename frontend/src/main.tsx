@@ -41,44 +41,9 @@ import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
 
 const queryClient = new QueryClient();
 
-const LLM_PRESETS = [
-  { label: "OpenAI GPT-5.6 Sol", provider: "openai", model: "gpt-5.6-sol" },
-  { label: "OpenAI GPT-5.6 Terra", provider: "openai", model: "gpt-5.6-terra" },
-  { label: "OpenAI GPT-5.6 Luna", provider: "openai", model: "gpt-5.6-luna" },
-  { label: "OpenAI GPT-5.5", provider: "openai", model: "gpt-5.5" },
-  { label: "OpenAI GPT-5.4", provider: "openai", model: "gpt-5.4" },
-  { label: "OpenAI GPT-5.4 Mini", provider: "openai", model: "gpt-5.4-mini" },
-  { label: "Anthropic Claude Opus 5", provider: "anthropic", model: "claude-opus-5" },
-  { label: "Anthropic Claude Fable 5", provider: "anthropic", model: "claude-fable-5" },
-  { label: "Anthropic Claude Opus 4.8", provider: "anthropic", model: "claude-opus-4-8" },
-  { label: "Anthropic Claude Opus 4.7", provider: "anthropic", model: "claude-opus-4-7" },
-  { label: "Anthropic Claude Sonnet 5", provider: "anthropic", model: "claude-sonnet-5" },
-  { label: "Anthropic Claude Sonnet 4.6", provider: "anthropic", model: "claude-sonnet-4-6" },
-  { label: "Anthropic Claude Haiku 4.5", provider: "anthropic", model: "claude-haiku-4-5" },
-  { label: "DeepSeek V4 Pro", provider: "deepseek", model: "deepseek-v4-pro" },
-  { label: "Grok 4.3", provider: "grok", model: "grok-4.3" },
-  { label: "Perplexity Sonar", provider: "perplexity", model: "sonar" },
-  { label: "Ollama Local", provider: "ollama", model: "llama3.1" },
-  // Hermes picks its own model; the "model" here is the Hermes profile name.
-  { label: "Hermes (profile model)", provider: "hermes", model: "ceo" },
-];
-
-const HERMES_DEFAULT_PROFILE = "ceo";
-
-// Anthropic models that only accept adaptive thinking; a manual budget_tokens
-// config is rejected with a 400 on these.
-const ANTHROPIC_ADAPTIVE_ONLY = /claude-(opus-4-[678]|opus-5|sonnet-4-6|sonnet-5|fable|mythos)/;
-
-const LLM_PROVIDERS = ["openai", "anthropic", "deepseek", "grok", "perplexity", "ollama", "hermes"];
 const LIST_PAGE_SIZE = 10;
 const CHART_COLORS = ["#3152d9", "#14b8a6", "#f59e0b", "#ef4444", "#64748b", "#8b5cf6"];
 const PROPOSAL_STATUSES = ["draft", "sent", "pending", "accepted", "declined"];
-
-function defaultThinkingMode(provider: string, model: string) {
-  if (provider !== "anthropic") return "off";
-  if (ANTHROPIC_ADAPTIVE_ONLY.test(model)) return "adaptive";
-  return "manual";
-}
 
 function usePagedItems<T>(items: T[], pageSize = LIST_PAGE_SIZE) {
   const [page, setPage] = useState(1);
@@ -1699,12 +1664,9 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     constraints: false,
     constraintNotes: false,
   });
-  const [llmPreset, setLlmPreset] = useState("OpenAI GPT-5.6 Sol");
-  const [llmProvider, setLlmProvider] = useState("openai");
-  const [llmModel, setLlmModel] = useState("gpt-5.6-sol");
-  const [reasoningEffort, setReasoningEffort] = useState("medium");
-  const [thinkingMode, setThinkingMode] = useState("off");
-  const [thinkingBudgetTokens, setThinkingBudgetTokens] = useState("2048");
+  const [writerProfile, setWriterProfile] = useState("");
+  const hermesHealth = useQuery({ queryKey: ["hermes-health", "default"], queryFn: () => api.hermesHealth(), enabled: openGeneratorPanels.llm });
+  const gatewayCheck = useMutation({ mutationFn: () => api.hermesHealth(writerProfile.trim() || undefined) });
   const [researchMode, setResearchMode] = useState("plan");
   const [includeExhibits, setIncludeExhibits] = useState(false);
   const [workspaceCampaignIds, setWorkspaceCampaignIds] = useState<string[]>([]);
@@ -1907,11 +1869,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         force_llm: true,
         allow_research_plan: researchMode !== "off",
         include_exhibits: includeExhibits,
-        llm_provider: llmProvider,
-        llm_model: llmModel,
-        reasoning_effort: reasoningEffort,
-        thinking_mode: thinkingMode,
-        thinking_budget_tokens: thinkingMode === "manual" ? Number(thinkingBudgetTokens) : null,
+        ...(writerProfile.trim() ? { hermes_profile: writerProfile.trim() } : {}),
         research_mode: researchMode,
         pricing_method: engagementKind ? "fixed_price" : pricingMethod,
         billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
@@ -2137,116 +2095,40 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             </Box>
           </CollapsibleSection>
           <CollapsibleSection
-            title="LLM Selection"
+            title="Writer profile"
             isOpen={openGeneratorPanels.llm}
             onToggle={() => toggleGeneratorPanel("llm")}
-            meta={
-              llmProvider === "hermes"
-                ? `hermes / profile ${llmModel || HERMES_DEFAULT_PROFILE} / ${researchMode}`
-                : `${llmProvider} / ${llmModel} / ${thinkingMode} / ${researchMode}`
-            }
+            meta={`profile ${writerProfile.trim() || hermesHealth.data?.default_profile || "default"} / ${researchMode}`}
           >
             <Grid templateColumns={{ base: "1fr", md: "1fr 1fr" }} gap={3}>
               <FormControl>
-                <FormLabel>Preset</FormLabel>
-                <select
-                  className="select"
-                  value={llmPreset}
-                  onChange={(event) => {
-                    const preset = LLM_PRESETS.find((item) => item.label === event.target.value);
-                    setLlmPreset(event.target.value);
-                    if (preset) {
-                      setLlmProvider(preset.provider);
-                      setLlmModel(preset.model);
-                      setThinkingMode(defaultThinkingMode(preset.provider, preset.model));
-                    }
-                  }}
-                >
-                  {LLM_PRESETS.map((preset) => (
-                    <option key={preset.label} value={preset.label}>
-                      {preset.label}
-                    </option>
-                  ))}
-                  <option value="Custom">Custom</option>
-                </select>
-              </FormControl>
-              <FormControl>
-                <FormLabel>Provider</FormLabel>
-                <select
-                  className="select"
-                  value={llmProvider}
-                  onChange={(event) => {
-                    const provider = event.target.value;
-                    let model = llmModel;
-                    if (provider === "hermes" && llmProvider !== "hermes") {
-                      model = HERMES_DEFAULT_PROFILE;
-                    } else if (provider !== "hermes" && llmProvider === "hermes") {
-                      model = LLM_PRESETS.find((item) => item.provider === provider)?.model ?? "";
-                    }
-                    setLlmProvider(provider);
-                    setLlmModel(model);
-                    setLlmPreset("Custom");
-                    setThinkingMode(defaultThinkingMode(provider, model));
-                  }}
-                >
-                  {LLM_PROVIDERS.map((provider) => (
-                    <option key={provider} value={provider}>
-                      {provider}
-                    </option>
-                  ))}
-                </select>
-              </FormControl>
-              <FormControl>
-                <FormLabel>{llmProvider === "hermes" ? "Hermes profile" : "Model"}</FormLabel>
+                <FormLabel>Hermes profile</FormLabel>
                 <Input
-                  value={llmModel}
-                  onChange={(event) => {
-                    const model = event.target.value;
-                    setLlmModel(model);
-                    setLlmPreset("Custom");
-                    setThinkingMode(defaultThinkingMode(llmProvider, model));
-                  }}
-                  placeholder={llmProvider === "hermes" ? HERMES_DEFAULT_PROFILE : "gpt-5.5"}
+                  value={writerProfile}
+                  onChange={(event) => setWriterProfile(event.target.value)}
+                  placeholder={hermesHealth.data?.default_profile ?? "proposal-writer"}
                 />
-                {llmProvider === "hermes" ? (
-                  <Text fontSize="xs" color="gray.500" mt={1}>
-                    Hermes uses this profile's configured model.
+                <Text fontSize="xs" color="gray.500" mt={1}>
+                  Hermes owns the model and reasoning settings for this profile. Blank uses the default profile.
+                </Text>
+              </FormControl>
+              <FormControl>
+                <FormLabel>Gateway</FormLabel>
+                <HStack>
+                  <Button size="sm" onClick={() => gatewayCheck.mutate()} isLoading={gatewayCheck.isPending}>
+                    Check gateway
+                  </Button>
+                  <Text fontSize="sm" color={gatewayCheck.data ? (gatewayCheck.data.ok ? "green.600" : "red.600") : "gray.600"}>
+                    {gatewayCheck.data
+                      ? gatewayCheck.data.ok
+                        ? `ok: ${gatewayCheck.data.profile}`
+                        : (gatewayCheck.data.errors ?? ["not ok"]).join(" ")
+                      : gatewayCheck.error
+                        ? errorDetail(gatewayCheck.error)
+                        : ""}
                   </Text>
-                ) : null}
+                </HStack>
               </FormControl>
-              {llmProvider === "hermes" ? null : (
-              <>
-              <FormControl>
-                <FormLabel>Reasoning Effort</FormLabel>
-                <select className="select" value={reasoningEffort} onChange={(event) => setReasoningEffort(event.target.value)}>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="xhigh">xhigh</option>
-                  <option value="max">max</option>
-                </select>
-              </FormControl>
-              <FormControl>
-                <FormLabel>Thinking Mode</FormLabel>
-                <select className="select" value={thinkingMode} onChange={(event) => setThinkingMode(event.target.value)}>
-                  <option value="off">off</option>
-                  <option value="adaptive">adaptive</option>
-                  <option value="manual">manual budget</option>
-                </select>
-              </FormControl>
-              <FormControl>
-                <FormLabel>Thinking Budget Tokens</FormLabel>
-                <Input
-                  type="number"
-                  min={1024}
-                  step={1024}
-                  value={thinkingBudgetTokens}
-                  onChange={(event) => setThinkingBudgetTokens(event.target.value)}
-                  isDisabled={thinkingMode !== "manual"}
-                />
-              </FormControl>
-              </>
-              )}
               <FormControl>
                 <FormLabel>Research Mode</FormLabel>
                 <select className="select" value={researchMode} onChange={(event) => setResearchMode(event.target.value)}>
