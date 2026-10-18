@@ -512,3 +512,20 @@ def test_health_route_is_never_greener_than_the_writer_preflight(hermes_env, ser
 
     with pytest.raises(hermes_client.HermesError):
         hermes_client.preflight("ceo", transport=httpx.MockTransport(gateway))
+
+
+def test_health_reports_the_message_cap(hermes_env) -> None:
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+
+    hermes_env.setattr(llm_routes, "_probe", _health_probe([]))
+    hermes_env.setattr(hermes_client, "message_cap", lambda: (1_048_576, "manifest"))
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["message_cap_chars"] == 1_048_576 and body["message_cap_source"] == "manifest"
+    # Reported even when the gateway base is unset: the cap is a backend fact, not a probe result.
+    hermes_env.delenv("HERMES_API_BASE")
+    config.get_settings.cache_clear()
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["message_cap_chars"] == 1_048_576 and body["message_cap_source"] == "manifest"

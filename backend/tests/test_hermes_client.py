@@ -1,6 +1,8 @@
 """The shared Hermes JSON client (WS5): profile route, bearer key, one validation retry, plain errors."""
 
 import json
+import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -8,7 +10,15 @@ from pydantic import BaseModel
 
 from app.core.config import get_settings
 from app.services import hermes_client
-from app.services.hermes_client import HermesError, chat_json
+from app.services.hermes_client import (
+    UPSTREAM_MESSAGE_CAP,
+    HermesError,
+    HermesMessageTooLarge,
+    chat_json,
+    check_message_sizes,
+    message_cap,
+    message_text_length,
+)
 
 
 class Reply(BaseModel):
@@ -154,3 +164,74 @@ def test_redact_removes_the_key_and_credential_shapes(gateway) -> None:
     out = hermes_client.redact(text)
     assert "secret-key" not in out and "sk-live-1" not in out and "abc" not in out
     assert out.count("[REDACTED]") >= 3
+
+
+# --- the gateway message cap (WS9) ------------------------------------------------
+
+
+def write_manifest(tmp_path: Path, monkeypatch, gateway: dict | None, age_seconds: float = 0) -> None:
+    manifest = {"schema_version": "1.1", "verified_at": time.time() - age_seconds, "profiles": {}}
+    if gateway is not None:
+        manifest["gateway"] = gateway
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    monkeypatch.setattr(get_settings(), "hermes_review_manifest_file", str(path))
+
+
+def test_message_text_length_mirrors_the_gateway_normaliser() -> None:
+    assert message_text_length("abc") == 3
+    assert message_text_length(None) == 0
+    parts = [{"type": "text", "text": "ab"}, {"type": "image_url", "image_url": {"url": "x" * 50}}, "cd"]
+    assert message_text_length(parts) == len("ab\ncd")
+
+
+def test_message_cap_uses_a_fresh_manifest(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "hermes_max_message_chars", None)
+    write_manifest(tmp_path, monkeypatch, {"api_server_max_normalized_text_length": 1_048_576})
+    assert message_cap() == (1_048_576, "manifest")
+
+
+def test_message_cap_ignores_a_stale_manifest(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "hermes_max_message_chars", None)
+    write_manifest(tmp_path, monkeypatch, {"api_server_max_normalized_text_length": 1_048_576}, age_seconds=90_000)
+    assert message_cap() == (UPSTREAM_MESSAGE_CAP, "default")
+
+
+def test_message_cap_defaults_when_the_manifest_has_no_gateway_value(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "hermes_max_message_chars", None)
+    write_manifest(tmp_path, monkeypatch, {"api_server_max_normalized_text_length": None})
+    assert message_cap() == (UPSTREAM_MESSAGE_CAP, "default")
+    monkeypatch.setattr(get_settings(), "hermes_review_manifest_file", str(tmp_path / "absent.json"))
+    assert message_cap() == (UPSTREAM_MESSAGE_CAP, "default")
+
+
+def test_override_can_only_lower_the_cap(tmp_path, monkeypatch) -> None:
+    write_manifest(tmp_path, monkeypatch, {"api_server_max_normalized_text_length": 1_048_576})
+    monkeypatch.setattr(get_settings(), "hermes_max_message_chars", 4_000_000)
+    assert message_cap() == (1_048_576, "manifest")
+    monkeypatch.setattr(get_settings(), "hermes_max_message_chars", 1_000)
+    assert message_cap() == (1_000, "override")
+
+
+def test_check_message_sizes_names_the_message_and_the_remedy() -> None:
+    check_message_sizes([{"role": "user", "content": "x" * 100}], cap=100)  # at the cap is fine
+    with pytest.raises(HermesMessageTooLarge) as excinfo:
+        check_message_sizes([{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 101}], cap=100)
+    text = str(excinfo.value)
+    assert "user message #2" in text and "101" in text and "100" in text
+    assert "MAX_NORMALIZED_TEXT_LENGTH" in text and "x" * 20 not in text
+
+
+def test_chat_json_refuses_an_oversized_message_before_posting(gateway, monkeypatch) -> None:
+    serve, calls = gateway
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (50, "override"))
+    with pytest.raises(HermesMessageTooLarge):
+        chat_json("art-director", "sys", "u" * 51, Reply, timeout=5, transport=serve([completion('{"answer": "x"}')]))
+    assert calls == []
+
+
+def test_empty_override_means_unset(monkeypatch) -> None:
+    from app.core.config import Settings
+
+    assert Settings(hermes_max_message_chars="").hermes_max_message_chars is None
+    assert Settings(hermes_max_message_chars="2048").hermes_max_message_chars == 2048
