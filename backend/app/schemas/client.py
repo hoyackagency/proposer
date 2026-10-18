@@ -1,7 +1,9 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, computed_field
+
+LEGAL_FIELDS = ("entity_type", "formation_jurisdiction", "address")
 
 
 class ClientCreate(BaseModel):
@@ -13,6 +15,8 @@ class ClientCreate(BaseModel):
     legal_name: str | None = None
     entity_type: str | None = None
     formation_jurisdiction: str | None = None
+    source: str | None = None
+    source_id: str | None = None
     industry: str | None = None
     website: str | None = None
     location: str | None = None
@@ -30,6 +34,8 @@ class ClientUpdate(BaseModel):
     legal_name: str | None = None
     entity_type: str | None = None
     formation_jurisdiction: str | None = None
+    source: str | None = None
+    source_id: str | None = None
     industry: str | None = None
     website: str | None = None
     location: str | None = None
@@ -44,3 +50,9 @@ class ClientRead(ClientCreate):
     id: UUID
     created_at: datetime
     updated_at: datetime
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def legal_fields_missing(self) -> list[str]:
+        """The MSA preamble fields that print generic words until the owner fills them."""
+        return [name for name in LEGAL_FIELDS if not (getattr(self, name) or "").strip()]

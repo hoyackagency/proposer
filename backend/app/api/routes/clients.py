@@ -1,8 +1,9 @@
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from sqlmodel import select
 
 from app.api.deps import SessionDep
@@ -23,8 +24,11 @@ def create_client(payload: ClientCreate, session: SessionDep) -> Client:
 
 
 @router.get("", response_model=list[ClientRead])
-def list_clients(session: SessionDep) -> list[Client]:
-    return list(session.exec(select(Client).order_by(Client.created_at.desc())).all())
+def list_clients(session: SessionDep, legal_fields: Literal["incomplete"] | None = Query(None)) -> list[Client]:
+    clients = list(session.exec(select(Client).order_by(Client.created_at.desc())).all())
+    if legal_fields == "incomplete":
+        clients = [c for c in clients if ClientRead.model_validate(c).legal_fields_missing]
+    return clients
 
 
 @router.get("/{client_id}", response_model=ClientRead)

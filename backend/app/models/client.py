@@ -15,6 +15,10 @@ class Client(SQLModel, table=True):
     legal_name: str | None = None
     entity_type: str | None = None
     formation_jurisdiction: str | None = None
+    # Where the deal came from (spec 2026-10-18-ws17): upwork, hubspot, campaign, referral, direct, other (free text),
+    # and the Upwork job number, HubSpot record id or campaign id.
+    source: str | None = None
+    source_id: str | None = None
     industry: str | None = None
     website: str | None = None
     location: str | None = None

@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
@@ -114,8 +114,11 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
 
 
 @router.get("", response_model=list[ProposalRead])
-def list_proposals(session: SessionDep) -> list[Proposal]:
-    return list(session.exec(select(Proposal).order_by(Proposal.created_at.desc())).all())
+def list_proposals(session: SessionDep, client_id: UUID | None = Query(None)) -> list[Proposal]:
+    statement = select(Proposal).order_by(Proposal.created_at.desc())
+    if client_id is not None:
+        statement = statement.where(Proposal.client_id == client_id)
+    return list(session.exec(statement).all())
 
 
 @router.get("/{proposal_id}")
