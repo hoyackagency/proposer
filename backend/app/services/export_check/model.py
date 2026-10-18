@@ -47,6 +47,7 @@ class ExportFacts:
     pricing_total: float | None = None
     payment_terms: PaymentTerms | None = None
     msa_missing: list[str] = field(default_factory=list)
+    msa_placeholders: list[str] = field(default_factory=list)
     client_address: str | None = None
     engine_stale: str | None = None
     engine_run_changed: bool = False

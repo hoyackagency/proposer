@@ -620,3 +620,59 @@ def test_explicit_amounts_raise_no_hours_times_rate_deterministic_issue(session,
     # The sum guard still applies to explicit amounts.
     raw["pricing_snapshot"]["cost_model"]["total_budget"] += 1
     assert "Milestone amounts do not sum to the quoted total." in deterministic_checks(raw)
+
+
+def _gov_with_msa(session, monkeypatch, tmp_path, attach):
+    from app.services import msa_template_service
+    msa = tmp_path / "msa.md"
+    msa.write_text("# Contract terms\n\nBetween Hoyack and {{client_legal_name}}, a {{client_entity_type}}.")
+    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _: msa)
+    proposal = seed(session); proposal.gov_attach_msa = attach; proposal.msa_template = "msa.md"
+    session.add(proposal); session.commit()
+    generate(session, proposal)
+    return proposal
+
+
+def test_gov_msa_with_missing_client_details_warns_and_never_blocks(session, monkeypatch, tmp_path):
+    proposal = _gov_with_msa(session, monkeypatch, tmp_path, True)
+    # The synthetic draft carries an unrelated '[Input needed: ...]' block, so export forced and check the MSA finding alone.
+    record = docs.generate_markdown(session, proposal.id, force=True)
+    report = json.loads(record.check_report_json)
+    findings = report["findings"]
+    assert "msa_placeholder" not in report["overridden"]
+    assert [f["severity"] for f in findings if f["id"] == "msa_placeholder"] == ["warn"]
+
+
+def test_gov_without_msa_attachment_has_no_msa_placeholder_finding(session, monkeypatch, tmp_path):
+    proposal = _gov_with_msa(session, monkeypatch, tmp_path, False)
+    record = docs.generate_markdown(session, proposal.id, force=True)
+    assert "msa_placeholder" not in {f["id"] for f in json.loads(record.check_report_json)["findings"]}
+
+
+def _msa_findings(record):
+    return [f for f in json.loads(record.check_report_json)["findings"] if f["id"] == "msa_placeholder"]
+
+
+def test_gov_msa_placeholders_stay_frozen_when_the_client_is_filled_later(session, monkeypatch, tmp_path):
+    proposal = _gov_with_msa(session, monkeypatch, tmp_path, True)
+    before = _msa_findings(docs.generate_markdown(session, proposal.id, force=True))
+    assert len(before) == 1
+    assert "entity" in json.dumps(before).lower() or "company" in json.dumps(before).lower()
+    client = session.get(Client, proposal.client_id)
+    client.entity_type = "limited liability company"; client.formation_jurisdiction = "Delaware"; client.address = "1 Main St, Springfield"
+    session.add(client); session.commit()
+    after = _msa_findings(docs.generate_markdown(session, proposal.id, force=True))
+    # The printed contract text is frozen, so the warning still lists what that text printed as generic words.
+    assert after == before
+
+
+def test_gov_draft_without_msa_placeholders_field_exports_without_the_finding(session, monkeypatch, tmp_path):
+    from app.services.proposal_writer_service import latest_proposal_draft
+    proposal = _gov_with_msa(session, monkeypatch, tmp_path, True)
+    run = session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id).order_by(AgentRun.created_at.desc())).first()
+    raw = json.loads(run.output_json)
+    assert raw["msa_placeholders"]
+    raw.pop("msa_placeholders")
+    run.output_json = json.dumps(raw); session.add(run); session.commit()
+    assert latest_proposal_draft(session, proposal.id).msa_placeholders == []
+    assert _msa_findings(docs.generate_markdown(session, proposal.id, force=True)) == []

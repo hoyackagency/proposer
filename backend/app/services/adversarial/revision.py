@@ -595,7 +595,7 @@ def call_writer(prepared: RevisionInput) -> MasterRevision:
 
 # Draft keys whose text is not the client-facing proposal (or not Hoyack's own words).
 UNLICENSED_KEYS = frozenset(
-    {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text"}
+    {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders"}
 )
 CHARACTERS_REASON = "Unsupported characters in revised text"
 COMMERCIAL_REASON = "Would author a commercial commitment"

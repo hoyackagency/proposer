@@ -388,9 +388,9 @@ def _ensure_company_profile() -> None:
 
 
 def _ensure_client_legal_columns() -> None:
-    """Client contract details (WS1); VARCHAR without defaults is valid on SQLite and Postgres."""
+    """Client contract details (WS1) and deal source (WS17); VARCHAR without defaults is valid on SQLite and Postgres."""
     with engine.begin() as connection:
         existing = {column["name"] for column in inspect(connection).get_columns("client")}
-        for name in ("legal_name", "entity_type", "formation_jurisdiction"):
+        for name in ("legal_name", "entity_type", "formation_jurisdiction", "source", "source_id"):
             if name not in existing:
                 connection.execute(text(f"ALTER TABLE client ADD COLUMN {name} VARCHAR"))

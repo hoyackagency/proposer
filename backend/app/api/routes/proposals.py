@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
@@ -114,8 +114,11 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
 
 
 @router.get("", response_model=list[ProposalRead])
-def list_proposals(session: SessionDep) -> list[Proposal]:
-    return list(session.exec(select(Proposal).order_by(Proposal.created_at.desc())).all())
+def list_proposals(session: SessionDep, client_id: UUID | None = Query(None)) -> list[Proposal]:
+    statement = select(Proposal).order_by(Proposal.created_at.desc())
+    if client_id is not None:
+        statement = statement.where(Proposal.client_id == client_id)
+    return list(session.exec(statement).all())
 
 
 @router.get("/{proposal_id}")
@@ -133,25 +136,26 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     from app.schemas.proposal_writer import ProposalDraft
     from app.services import document_service
     from app.services.engine_pricing import bind_standard
-    from app.services.msa_fields import PLACEHOLDER_RE, binds_schedules, fill_msa, msa_field_values
+    from app.services.msa_fields import binds_schedules, fill_msa, msa_values_and_gaps, used_keys
     from app.services.msa_template_service import read_msa_template
 
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     if document_service._msa_hidden(proposal):
-        return {"template": None, "binds_schedules": False, "values": {}, "missing": []}
+        return {"template": None, "binds_schedules": False, "values": {}, "missing": [], "placeholders": []}
     text = read_msa_template(proposal.msa_template)
     draft = document_service.latest_proposal_draft(session, proposal_id) if proposal.proposal_template != "gov" else None
     draft = bind_standard(session, proposal, draft)
-    values = msa_field_values(proposal, session.get(Client, proposal.client_id), draft if isinstance(draft, ProposalDraft) else None)
-    used = {match.group(1).replace("\\", "") for match in PLACEHOLDER_RE.finditer(text)}
+    values, gaps = msa_values_and_gaps(proposal, session.get(Client, proposal.client_id), draft if isinstance(draft, ProposalDraft) else None)
+    used = used_keys(text)
     _, missing = fill_msa(text, values)
     return {
         "template": proposal.msa_template,
         "binds_schedules": binds_schedules(text),
         "values": {key: value for key, value in values.items() if key in used},
         "missing": missing,
+        "placeholders": [key for key in gaps if key in used],
     }
 
 

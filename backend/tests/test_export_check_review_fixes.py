@@ -11,7 +11,7 @@ from app.services.export_check.extract import from_markdown
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText, Section
 from app.services.export_check.runner import run
 
-from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
+from tests.test_msa_2026 import TEMPLATE, add_unfillable_field, api, bound  # noqa: F401
 
 
 def blocks(text: ExportText, facts: ExportFacts) -> list[str]:
@@ -95,15 +95,13 @@ def out(bound, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("generate", [docs_module.generate_markdown, docs_module.generate_docx])
-def test_blocked_export_keeps_the_earlier_export_of_the_same_version(out, generate) -> None:
+def test_blocked_export_keeps_the_earlier_export_of_the_same_version(out, generate, tmp_path) -> None:
     from pathlib import Path
 
     s, proposal, client = out
     earlier = generate(s, proposal.id)
     before = Path(earlier.storage_key).read_bytes()
-    client.entity_type = None
-    s.add(client)
-    s.commit()
+    add_unfillable_field(tmp_path / "MSA-2026.md")
     with pytest.raises(ExportBlocked):
         generate(s, proposal.id)
     assert Path(earlier.storage_key).read_bytes() == before

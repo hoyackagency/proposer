@@ -135,6 +135,9 @@ export type Client = {
   legal_name?: string | null;
   entity_type?: string | null;
   formation_jurisdiction?: string | null;
+  source?: string | null;
+  source_id?: string | null;
+  legal_fields_missing?: string[];
 };
 
 export type Proposal = {

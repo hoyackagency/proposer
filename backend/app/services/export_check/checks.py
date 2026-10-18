@@ -43,6 +43,14 @@ def check_msa_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return [Hit("Master Services Agreement", f"MSA field '{key}' has no value", key) for key in facts.msa_missing]
 
 
+def check_msa_placeholder(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    from app.services.msa_fields import CLIENT_GENERICS
+
+    return [Hit("Master Services Agreement",
+                f"MSA field '{key}' is printed as the generic '{CLIENT_GENERICS.get(key, '')}'; fill it on the client record before signature.", key)
+            for key in facts.msa_placeholders]
+
+
 def check_upwork_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if not facts.upwork_safe:
         return []
@@ -274,6 +282,7 @@ def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
 REGISTRY: dict[str, Check] = {
     "placeholder": Check(check_placeholder, "block", "Unfilled placeholders: {{…}}, [[…]], TBD, TODO, XXX, <insert…>, [input needed: …]"),
     "msa_missing": Check(check_msa_missing, "block", "MSA fields with no value"),
+    "msa_placeholder": Check(check_msa_placeholder, "warn", "Client contract details printed as generic words (fill them on the client record)"),
     "upwork_leak": Check(check_upwork_leak, "block", "Hoyack or client address, email, phone, URL or Calendly link in an Upwork-safe export"),
     "raw_markdown": Check(check_raw_markdown, "block", "Unrendered markdown in the PDF or Word file", RENDERED_FORMATS),
     "total_mismatch": Check(check_total_mismatch, "block", "A stated total that differs from the priced total"),

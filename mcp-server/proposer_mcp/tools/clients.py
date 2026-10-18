@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from ..client import ProposerClient
 from ._util import compact
@@ -10,9 +10,13 @@ from ._util import compact
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def list_clients() -> list:
-        """List all clients (companies), newest first."""
-        return client.get("/clients")
+    def list_clients(legal_fields: Literal["incomplete"] | None = None) -> list:
+        """List all clients (companies), newest first.
+
+        legal_fields="incomplete" returns only clients whose MSA details (entity type, state of formation, notice
+        address) are still blank; their contracts print generic words until the owner fills them.
+        """
+        return client.get("/clients", params=compact(legal_fields=legal_fields) or None)
 
     @mcp.tool()
     def get_client(client_id: str) -> dict:
@@ -34,11 +38,15 @@ def register(mcp: Any, client: ProposerClient) -> None:
         legal_name: str | None = None,
         entity_type: str | None = None,
         formation_jurisdiction: str | None = None,
+        source: str | None = None,
+        source_id: str | None = None,
     ) -> dict:
         """Create a client. Only company_name is required.
 
         billing_rate is the client's blended hourly rate used in pricing (default 125).
         known_context is freeform background the proposal writer can use.
+        source is where the deal came from (upwork, hubspot, campaign, referral, direct, other); source_id is the
+        Upwork job number, HubSpot record id or campaign id.
         """
         body = compact(
             company_name=company_name,
@@ -54,6 +62,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
             legal_name=legal_name,
             entity_type=entity_type,
             formation_jurisdiction=formation_jurisdiction,
+            source=source,
+            source_id=source_id,
         )
         return client.post("/clients", json=body)
 
@@ -73,8 +83,14 @@ def register(mcp: Any, client: ProposerClient) -> None:
         legal_name: str | None = None,
         entity_type: str | None = None,
         formation_jurisdiction: str | None = None,
+        source: str | None = None,
+        source_id: str | None = None,
     ) -> dict:
-        """Update fields on an existing client. Only provided fields change."""
+        """Update fields on an existing client. Only provided fields change.
+
+        Do not edit a client (including source/source_id) while one of its proposals is under review: the edit
+        changes the review packet's digest and ends the panel with "changed during review".
+        """
         body = compact(
             company_name=company_name,
             contact_name=contact_name,
@@ -89,5 +105,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             legal_name=legal_name,
             entity_type=entity_type,
             formation_jurisdiction=formation_jurisdiction,
+            source=source,
+            source_id=source_id,
         )
         return client.patch(f"/clients/{client_id}", json=body)

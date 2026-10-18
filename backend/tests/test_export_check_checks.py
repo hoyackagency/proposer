@@ -18,17 +18,29 @@ def ids(report) -> list[str]:
 
 
 def test_registry_ids_and_defaults() -> None:
-    assert list(REGISTRY) == ["placeholder", "msa_missing", "upwork_leak", "raw_markdown", "total_mismatch",
+    assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch",
                               "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "engine_run_changed", "chart_missing",
                               "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
-    assert warn == {"warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
+    assert warn == {"msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
 
 
 @pytest.mark.parametrize("snippet", ["{{client_entity_type}}", "[[owner]]", "TBD", "TODO", "XXX", "<insert date>", "[input needed: CAGE code]"])
 def test_placeholder_blocks(snippet) -> None:
     report = run(doc(("Overview & Objectives", f"Start {snippet} end")), ExportFacts(format="pdf"))
     assert ids(report) == ["placeholder"] and report.findings[0].severity == "block"
+
+
+def test_msa_placeholder_warns_per_field_with_the_generic_word() -> None:
+    report = run(doc(("Overview & Objectives", "fine")), ExportFacts(format="pdf", msa_placeholders=["client_notice_address", "client_entity_type"]))
+    assert ids(report) == ["msa_placeholder", "msa_placeholder"]
+    assert report.findings[0].severity == "warn" and "'Unknown address'" in report.findings[0].message
+    assert not report.blocking
+
+
+def test_unknown_address_is_not_an_upwork_leak() -> None:
+    text = doc(("Master Services Agreement", "with offices located at Unknown address"))
+    assert ids(run(text, ExportFacts(format="pdf", upwork_safe=True, msa_placeholders=["client_notice_address"]))) == ["msa_placeholder"]
 
 
 def test_msa_missing_lists_each_field() -> None:

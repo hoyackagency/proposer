@@ -40,7 +40,7 @@ def test_defaults_client_and_project_values() -> None:
     assert values["client_signatory_name"] == values["client_project_manager"] == "Michael Yoder"
     assert values["project_name"] == "LMI Connected Operations"
     assert values["hoyack_project_manager"] == "Brandon Cross"
-    assert "client_notice_address" not in values and "client_signatory_title" not in values
+    assert values["client_notice_address"] == "Unknown address" and values["client_signatory_title"] == "Authorized representative"
 
 
 def test_fill_replaces_plain_and_escaped_keys_and_reports_missing() -> None:
@@ -125,3 +125,41 @@ def test_client_legal_details_fill_the_msa() -> None:
     assert values["client_legal_name"] == "Lighting Maintenance, Inc."
     assert values["client_entity_type"] == "corporation" and values["client_formation_jurisdiction"] == "Ohio"
     assert mf.msa_field_values(proposal(), client(), None)["client_legal_name"] == "Lighting Maintenance Inc."
+
+
+def test_generic_words_fill_missing_client_fields() -> None:
+    values, gaps = mf.msa_values_and_gaps(proposal(), client(address="   ", contact_title="CEO"), None)
+    assert values["client_formation_jurisdiction"] == "privately held"
+    assert values["client_entity_type"] == "company"
+    assert values["client_notice_address"] == "Unknown address"
+    assert values["client_legal_name"] == "Lighting Maintenance Inc."
+    assert gaps == ["client_entity_type", "client_formation_jurisdiction", "client_notice_address"]
+
+
+def test_generic_words_for_signatory_when_no_contact() -> None:
+    values, gaps = mf.msa_values_and_gaps(proposal(), client(contact_name=None, contact_title=None), None)
+    assert values["client_signatory_name"] == "Authorized signatory"
+    assert values["client_signatory_title"] == "Authorized representative"
+    assert values["client_project_manager"] == "Client's designated project manager"
+    assert set(gaps) >= {"client_signatory_name", "client_signatory_title", "client_project_manager"}
+
+
+def test_override_removes_the_gap() -> None:
+    values, gaps = mf.msa_values_and_gaps(proposal(msa_fields_json='{"client_entity_type": "corporation"}'), client(), None)
+    assert values["client_entity_type"] == "corporation" and "client_entity_type" not in gaps
+
+
+def test_no_client_at_all_prints_private_company() -> None:
+    values, gaps = mf.msa_values_and_gaps(proposal(), None, None)
+    assert values["client_legal_name"] == "Private company" and "client_legal_name" in gaps
+
+
+def test_fill_msa_reports_no_client_key_missing() -> None:
+    text = "{{client_legal_name}}, a {{client_formation_jurisdiction}} {{client_entity_type}} at {{client_notice_address}}"
+    filled, missing = mf.fill_msa(text, mf.msa_field_values(proposal(), client(), None))
+    assert missing == [] and filled == "Lighting Maintenance Inc., a privately held company at Unknown address"
+
+
+def test_whitespace_only_override_still_prints_the_generic_word() -> None:
+    values, gaps = mf.msa_values_and_gaps(proposal(msa_fields_json='{"client_entity_type": "   "}'), None, None)
+    assert values["client_entity_type"] == "company" and "client_entity_type" in gaps
