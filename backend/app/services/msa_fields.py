@@ -56,6 +56,17 @@ SOW_KEYS = {
 }
 CONTROL_KEYS = {"commitment_package", "sow_warranty_days"}
 
+# Generic words for client details the owner has not supplied yet (spec 2026-10-18-ws17). Order is report order.
+CLIENT_GENERICS: dict[str, str] = {
+    "client_legal_name": "Private company",
+    "client_entity_type": "company",
+    "client_formation_jurisdiction": "privately held",
+    "client_notice_address": "Unknown address",
+    "client_signatory_name": "Authorized signatory",
+    "client_signatory_title": "Authorized representative",
+    "client_project_manager": "Client's designated project manager",
+}
+
 
 def _key(raw: str) -> str:
     return raw.replace("\\", "")
@@ -146,8 +157,9 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
     return {SOW_KEYS[section]: _with_schedules(texts[section], schedules[section]) for section in SOW_ORDER}
 
 
-def msa_field_values(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> dict[str, str]:
-    """Every placeholder value, later sources winning: defaults, client, proposal, commitment, Upwork, SOW, overrides."""
+def msa_values_and_gaps(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> tuple[dict[str, str], list[str]]:
+    """Every placeholder value (later sources winning: defaults, client, proposal, commitment, Upwork, SOW, overrides),
+    plus the client keys that print a generic word because nothing supplied them."""
     overrides = proposal.msa_fields if proposal else {}
     values = dict(DEFAULTS)
     if client:
@@ -177,4 +189,11 @@ def msa_field_values(proposal: Proposal | None, client: Client | None, draft: Pr
     for key, value in overrides.items():
         if key not in CONTROL_KEYS and value is not None:
             values[key] = _scalar(value)
-    return values
+    gaps = [key for key in CLIENT_GENERICS if not values.get(key, "").strip()]
+    for key in gaps:
+        values[key] = CLIENT_GENERICS[key]
+    return values, gaps
+
+
+def msa_field_values(proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> dict[str, str]:
+    return msa_values_and_gaps(proposal, client, draft)[0]
