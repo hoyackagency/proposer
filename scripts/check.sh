@@ -7,11 +7,20 @@ set -u -o pipefail
 
 cd "$(dirname "$0")/.."
 PYTHON="${PYTHON:-python}"
-# The Gov PDF table-of-contents test needs a non-snap Chromium (snap's private /tmp hides the PDF from pytest).
+# The Gov PDF table-of-contents test fails under snap Chromium (its private /tmp hides the PDF from pytest), so it is
+# deselected only when `chromium` resolves under /snap/; with any other Chromium, or none (it skips itself), it runs.
 GOV_PDF_TOC_TEST="tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references"
 
 backend_tests() {
-  cd backend && "$PYTHON" -m pytest -q --deselect "$GOV_PDF_TOC_TEST"
+  cd backend || return 1
+  local -a deselect=()
+  case "$(command -v chromium || true)" in
+    /snap/*)
+      echo "chromium resolves under /snap: deselecting $GOV_PDF_TOC_TEST"
+      deselect=(--deselect "$GOV_PDF_TOC_TEST")
+      ;;
+  esac
+  "$PYTHON" -m pytest -q ${deselect[@]+"${deselect[@]}"}
 }
 
 mcp_tests() {
