@@ -11,9 +11,9 @@ from ._util import compact
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def list_proposals() -> list:
-        """List all proposals, newest first."""
-        return client.get("/proposals")
+    def list_proposals(client_id: str | None = None) -> list:
+        """List all proposals, newest first. client_id narrows the list to one client's proposals."""
+        return client.get("/proposals", params=compact(client_id=client_id) or None)
 
     @mcp.tool()
     def get_proposal(proposal_id: str) -> dict:

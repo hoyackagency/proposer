@@ -1,0 +1,29 @@
+"""Client tools carry the deal source and the legal-gap filter (spec 2026-10-18-ws17)."""
+from proposer_mcp.server import build_server
+
+from .test_planning_tools import FakeClient, call
+
+
+def test_create_client_sends_source_fields() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "create_client", {"company_name": "Acme", "source": "upwork", "source_id": "~0212"})
+    method, path, _params, body = fake.calls[-1]
+    assert (method, path) == ("POST", "/clients") and body["source"] == "upwork" and body["source_id"] == "~0212"
+
+
+def test_update_client_omits_unset_source() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "update_client", {"client_id": "c1", "source_id": "HS-42"})
+    _m, _p, _params, body = fake.calls[-1]
+    assert body == {"source_id": "HS-42"}
+
+
+def test_list_filters_pass_through() -> None:
+    fake = FakeClient()
+    server = build_server(fake)
+    call(server, "list_clients", {"legal_fields": "incomplete"})
+    assert fake.calls[-1][1:3] == ("/clients", {"legal_fields": "incomplete"})
+    call(server, "list_proposals", {"client_id": "11111111-1111-4111-8111-111111111111"})
+    assert fake.calls[-1][1:3] == ("/proposals", {"client_id": "11111111-1111-4111-8111-111111111111"})
+    call(server, "list_clients", {})
+    assert fake.calls[-1][2] in (None, {})
