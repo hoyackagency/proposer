@@ -1395,7 +1395,7 @@ def _proposal_context(
     )
     proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_visuals"}
     if excerpt_chars is None:
-        client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction"}) if client else "{}"
+        client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction", "source", "source_id"}) if client else "{}"
         proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
     else:
         client_text = (
