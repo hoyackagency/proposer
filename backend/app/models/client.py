@@ -4,6 +4,10 @@ from uuid import UUID, uuid4
 from sqlmodel import Field, SQLModel
 
 
+# Deal-source bookkeeping that never goes to an LLM: the writer prompt and the review packet leave these out.
+CLIENT_INTERNAL_FIELDS = frozenset({"source", "source_id"})
+
+
 class Client(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     company_name: str = Field(index=True)

@@ -343,3 +343,16 @@ def test_review_packet_without_an_offer_has_no_engine_calculator(offered) -> Non
     packet = build_packet(s, proposal, raw, "rev")
     assert not any(d["kind"] == "calculator" for d in packet["documents"])
     assert "An authoritative pricing/calculator snapshot is missing." in packet["source_policy"]["missing_evidence"]
+
+
+def test_review_packet_client_section_omits_deal_source(offered) -> None:
+    from app.models import Client
+    from app.services.adversarial.packet import build_packet
+
+    s, proposal, _run, _ = offered
+    client = s.get(Client, proposal.client_id)
+    client.source, client.source_id = "upwork", "~021234567890"
+    s.add(client); s.commit()
+    packet = build_packet(s, proposal, _raw(s, proposal), "rev")
+    text = next(d["text"] for d in packet["documents"] if d["document_id"] == "client")
+    assert "source" not in text and "~021234567890" not in text

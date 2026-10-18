@@ -508,3 +508,12 @@ def test_narrative_regeneration_keeps_the_previous_pricing_row_and_rejects_a_bad
     session.commit()
     with pytest.raises(ValueError, match="stored planning scope is invalid"):
         pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="issues_you_face"))
+
+
+def test_client_deal_source_stays_out_of_both_writer_context_paths(session) -> None:
+    proposal = seed(session)
+    client = session.get(Client, proposal.client_id)
+    client.source, client.source_id = "upwork", "~021234567890"
+    for excerpt_chars in (None, 500):
+        context = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest(), excerpt_chars=excerpt_chars)
+        assert "~021234567890" not in context and '"source"' not in context

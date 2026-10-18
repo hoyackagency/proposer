@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 
 from app.core import config as app_config
 from app.core.config import get_settings
+from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.payment_terms import PaymentTerms
@@ -1395,11 +1396,11 @@ def _proposal_context(
     )
     proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_visuals"}
     if excerpt_chars is None:
-        client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction", "source", "source_id"}) if client else "{}"
+        client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction"} | CLIENT_INTERNAL_FIELDS) if client else "{}"
         proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
     else:
         client_text = (
-            _excerpt_json(client, {"known_context"}, excerpt_chars) if client else "{}"
+            _excerpt_json(client, {"known_context"}, excerpt_chars, set(CLIENT_INTERNAL_FIELDS)) if client else "{}"
         )
         proposal_text = _excerpt_json(proposal, {"notes"}, excerpt_chars, proposal_exclude)
     pricing_text = pricing.model_dump_json() if pricing else "{}"

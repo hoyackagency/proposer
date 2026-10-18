@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from uuid import UUID
 from sqlmodel import Session, select
+from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import (
     AgentRun,
     Campaign,
@@ -200,7 +201,7 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
             )
     if client:
         documents.append(
-            document("client", "buyer", canonical(client.model_dump(mode="json")))
+            document("client", "buyer", canonical(client.model_dump(mode="json", exclude=CLIENT_INTERNAL_FIELDS)))
         )
     # Changes to rendering settings and evidence invalidate approval even if prose stays identical.
     binding = proposal_binding(proposal)
