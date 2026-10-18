@@ -281,7 +281,7 @@ set) and `npm install && npm run dev` in `frontend/`.
 `scripts/check.sh` runs all three in that order and stops at the first failure; `PYTHON` picks the
 interpreter for both pytest runs (`PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh`).
 
-The backend suite (2,187 tests as of 2026-10-18, about 3 minutes) uses SQLite fixtures and needs no
+The backend suite (2,201 tests as of 2026-10-18, about 3 minutes) uses SQLite fixtures and needs no
 Postgres; 9 of those tests skip on a checkout without the gitignored LMI mechanics files under `docs/`.
 That count is for the form the gate runs,
 `python -m pytest -q --deselect tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references`:
