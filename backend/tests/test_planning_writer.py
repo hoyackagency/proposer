@@ -18,7 +18,7 @@ from app.schemas.planning import PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalDraftUpdate, ProposalWriterRequest
 from app.services.pricing.planning import IMPLEMENTATION_PRICING_NOTE, PlanningRules, price_planning_scope
 
-FIXED_SETTINGS = {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium", "default_weekly_hours": 15}
+FIXED_SETTINGS = {"hermes_profile": "proposal-writer", "default_weekly_hours": 15}
 RULES = PlanningRules(5.0, 100, 16, 1000, (1000.0, 100000.0), "test-catalog")
 
 
@@ -162,13 +162,14 @@ from app.services.planning_writer_service import (
     render_planning_pricing_markdown, unexpected_amounts,
 )
 
-FAKE_LLM = {"provider": "openai", "model_name": "fake", "model_string": "openai/fake", "reasoning_effort": "medium", "anthropic_effort": "high", "supports_reasoning_effort": False, "thinking": None}
+FAKE_LLM = {"provider": "hermes", "hermes_profile": "test-profile", "model_name": "test-profile", "model_string": "openai/hermes-agent",
+            "base_url": "http://gateway.test:8643/p/test-profile/v1", "api_key": "test-hermes-key", "timeout": 900.0, "model_used": "hermes/test-profile"}
 
 
 @pytest.fixture
 def fake_llm(monkeypatch):
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
-    monkeypatch.setattr(pws, "_configure_crewai_provider_env", lambda _provider: None)
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     monkeypatch.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: saas_scope(engagement_kind=kind))
     monkeypatch.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative())
     yield monkeypatch
@@ -182,7 +183,7 @@ def test_greenfield_run_prices_from_the_catalog_and_stores_the_table(session, fa
     proposal = seed(session)
     run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", force_llm=True))
     assert run.status == "completed"
-    assert run.model_used == "openai/fake"
+    assert run.model_used == "hermes/test-profile"
     output = json.loads(run.output_json)
     table = output["planning_table"]
     assert table["fixed_fee"] == 15000 and table["billed_hours"] == 100 and table["tier"] == "sprint"
@@ -203,6 +204,7 @@ def test_greenfield_run_prices_from_the_catalog_and_stores_the_table(session, fa
     stored_input = json.loads(run.input_json)
     assert stored_input["engagement_kind"] == "greenfield" and stored_input["pricing_method"] == "fixed_price"
     assert stored_input["pricing_model_id"] == str(record.id)
+    assert stored_input["hermes_profile"] == "test-profile"  # the resolved profile; the request named none
     assert pws._writer_request_from_run(run).engagement_kind == "greenfield"
 
 
@@ -222,6 +224,7 @@ def test_extra_dollar_figure_marks_the_run_needs_review(session, fake_llm) -> No
     assert run.error_message.startswith(f"{UNEXPECTED_PRICE_REASON}: solutions_that_define_success: $4,200")
     assert json.loads(run.output_json)["planning_table"]["fixed_fee"] == 15000
     assert json.loads(run.input_json)["review_reasons"] == ["solutions_that_define_success: $4,200"]
+    assert json.loads(run.input_json)["hermes_profile"] == "test-profile"  # the model wrote this draft
     assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).one().model_type == "planning_fixed"
 
 
@@ -233,6 +236,7 @@ def test_incoherent_sizing_fails_the_run_without_fallback(session, fake_llm) -> 
     assert "PlanningPricingError" in run.error_message and "prototype" in run.error_message
     assert run.model_used == "planning-failed"
     assert run.output_json == "{}"
+    assert json.loads(run.input_json)["hermes_profile"] is None  # a failed run keeps the request's value
     assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).first() is None
 
 

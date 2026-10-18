@@ -1,6 +1,6 @@
 """Reproducible synthetic Acme acceptance run in an isolated SQLite database.
 
-Run from backend: python scripts/validate_gov_acme.py [--live --provider openai --model ...]
+Run from backend: python scripts/validate_gov_acme.py [--live --profile proposal-writer]
 Default uses a controlled narrative fixture; --live exercises the configured LLM.
 Artifacts are written under generated_documents/gov-acme; no production records are touched.
 """
@@ -27,8 +27,7 @@ from test_gov import seed, acme_narrative
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--live", action="store_true")
-    parser.add_argument("--provider", default="openai")
-    parser.add_argument("--model", default="gpt-5.4-mini")
+    parser.add_argument("--profile", default=None, help="Hermes profile for a --live run; blank uses HERMES_PROFILE (default proposal-writer)")
     args = parser.parse_args()
     directory = Path("generated_documents/gov-acme").resolve()
     directory.mkdir(parents=True, exist_ok=True)
@@ -36,13 +35,13 @@ def main():
     engine = create_engine("sqlite://")
     SQLModel.metadata.create_all(engine)
     report = {"synthetic": True, "mode": "live" if args.live else "controlled_fixture", "samples": []}
-    with Session(engine) as session, patch.object(pws, "_proposal_campaigns", return_value=[]), patch.object(pws, "_active_agent_settings", return_value={"llm_provider": args.provider, "llm_model": args.model}):
+    with Session(engine) as session, patch.object(pws, "_proposal_campaigns", return_value=[]), patch.object(pws, "_active_agent_settings", return_value={}):
         for full_context in [True, False]:
             proposal = seed(session, context=full_context)
             if not full_context:
                 proposal.title = "Synthetic Acme Private Proposal"
                 session.add(proposal); session.commit()
-            request = ProposalWriterRequest(llm_provider=args.provider, llm_model=args.model, force_llm=True, research_mode="off")
+            request = ProposalWriterRequest(hermes_profile=args.profile, force_llm=True, research_mode="off")
             if args.live:
                 run = pws.run_proposal_writer(session, proposal.id, request)
             else:

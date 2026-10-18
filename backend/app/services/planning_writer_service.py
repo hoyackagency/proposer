@@ -28,6 +28,7 @@ import app.services.proposal_writer_service as pws
 from app.models import AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
+from app.services import hermes_client
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
     CATALOG,
@@ -160,7 +161,7 @@ def _crewai():
 def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str) -> PlanningScopeInputs:
     """Stage 1: counts only. Replaced in tests."""
     llm_config = pws._resolve_llm_config(request)
-    pws._configure_crewai_provider_env(llm_config["provider"])
+    pws._prepare_hermes(llm_config)
     LLM, Agent, Crew, Process, Task = _crewai()
     llm = pws._build_crewai_llm(LLM, llm_config)
     sizer = Agent(
@@ -173,6 +174,7 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
         llm=llm,
         verbose=False,
         allow_delegation=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
     task = Task(
         description=(
@@ -205,7 +207,7 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
 def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> ProposalDraft:
     """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
     llm_config = pws._resolve_llm_config(request)
-    pws._configure_crewai_provider_env(llm_config["provider"])
+    pws._prepare_hermes(llm_config)
     LLM, Agent, Crew, Process, Task = _crewai()
     llm = pws._build_crewai_llm(LLM, llm_config)
     estimator = Agent(
@@ -218,6 +220,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
         llm=llm,
         verbose=False,
         allow_delegation=False,
+        max_retry_limit=0,
     )
     writer = Agent(
         role="Hoyack Planning Proposal Writer",
@@ -226,6 +229,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
         llm=llm,
         verbose=False,
         allow_delegation=False,
+        max_retry_limit=0,
     )
     memo = Task(
         description=(
@@ -286,6 +290,7 @@ def run_planning_writer(
     scope: PlanningScopeInputs | None = None
     record: PricingModel | None = None
     review_reasons: list[str] = []
+    llm_config: dict[str, object] | None = None
     try:
         llm_config = pws._resolve_llm_config(request)
         model_used = pws._llm_model_used(llm_config)
@@ -324,11 +329,11 @@ def run_planning_writer(
     except Exception as exc:
         pws._log_generation_event(
             "planning_writer.error", run=run, proposal=proposal, client=client, request=request,
-            elapsed_ms=pws._elapsed_ms(started), error_type=type(exc).__name__, error_message=str(exc),
-            traceback=traceback.format_exc(limit=8),
+            elapsed_ms=pws._elapsed_ms(started), error_type=type(exc).__name__, error_message=hermes_client.redact(str(exc)),
+            traceback=hermes_client.redact(traceback.format_exc(limit=8)),
         )
         status = "failed"
-        error_message = f"{type(exc).__name__}: {exc}"
+        error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
         model_used = "planning-failed"
         run.output_json = "{}"
 
@@ -345,11 +350,8 @@ def run_planning_writer(
             "proposal_title": proposal.title,
             "client_id": str(client.id) if client else None,
             "pricing_model_id": str(record.id) if record else None,
-            "llm_provider": request.llm_provider,
-            "llm_model": request.llm_model,
-            "reasoning_effort": request.reasoning_effort,
-            "thinking_mode": request.thinking_mode,
-            "thinking_budget_tokens": request.thinking_budget_tokens,
+            # The profile that wrote the draft (needs_review included); a failed run keeps the request's value.
+            "hermes_profile": llm_config["hermes_profile"] if llm_config and status != "failed" else request.hermes_profile,
             "research_mode": request.research_mode,
             "pricing_method": "fixed_price",
             "billing_rate_override": request.billing_rate_override,

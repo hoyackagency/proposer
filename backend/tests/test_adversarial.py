@@ -998,7 +998,7 @@ def test_revision_failure_keeps_base_draft_final_and_exportable(env, failure):
 
     def reviser(prepared):
         if failure == "raise":
-            raise RuntimeError("writer unavailable: secret upstream text")
+            raise RuntimeError("writer unavailable: Bearer sk-live-secret")
         return {"edits": "not a list", "summary": ""}
 
     panel = launch(env)
@@ -1006,7 +1006,7 @@ def test_revision_failure_keeps_base_draft_final_and_exportable(env, failure):
     data = result(env, panel)
     assert data["status"] == "completed" and data["revision_status"] == "failed"
     assert "Master revision failed" in data["error"]
-    assert "secret upstream text" not in data["error"]
+    assert "sk-live-secret" not in data["error"]
     assert data["revision"]["status"] == "failed" and data["revision"]["error"]
     assert not data["selected_run_id"] and len(writer_runs(env)) == 1
     with Session(env[0]) as s:
@@ -1018,6 +1018,35 @@ def test_revision_failure_keeps_base_draft_final_and_exportable(env, failure):
         assert signal["finalized_run_id"] == signal["writer_run_id"]
         assert signal["finalized_is_current"]
         assert signal["authored_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("message", "kept"),
+    [
+        pytest.param(
+            "Hermes profile 'x' has tools enabled; Proposer writes only through tool-less profiles. Bearer sk-live-secret",
+            "(RuntimeError: Hermes profile 'x' has tools enabled; Proposer writes only through tool-less profiles. Bearer [REDACTED])",
+            id="preflight-refusal",
+        ),
+        pytest.param("x" * 1000, f"(RuntimeError: {'x' * 300})", id="cut-to-300-characters"),
+    ],
+)
+def test_a_failed_writer_call_keeps_its_redacted_message(env, message, kept):
+    """A preflight refusal must not read "the writer call failed (RuntimeError)": the reason is kept, credentials are not."""
+    FakeTransport.behavior = "negative"
+
+    def reviser(prepared):
+        raise RuntimeError(message)
+
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, reviser)
+    data = result(env, panel)
+    assert data["revision_status"] == "failed"
+    with Session(env[0]) as s:
+        stored = s.exec(select(ReviewCorrection)).one().error
+    for text in (data["error"], stored):
+        assert f"the writer call failed {kept}" in text
+        assert "sk-live-secret" not in text and "x" * 301 not in text
 
 
 @pytest.mark.parametrize("interrupted", ["after_writer_answered", "during_writer_call"])
@@ -3797,8 +3826,7 @@ def test_thunderstaff_extras_survive_the_revision(env):
 
 def test_revision_uses_the_origin_writer_request_and_context(env):
     origin_input = dict(
-        llm_provider="openai",
-        llm_model="gpt-test-origin",
+        hermes_profile="origin-profile",
         adversarial_constraints="No deposit; invoice net 30.",
         target_budget=15000,
         pricing_method="t_and_m",
@@ -3821,18 +3849,18 @@ def test_revision_uses_the_origin_writer_request_and_context(env):
     prepared = reviser.calls[0]
     assert prepared.origin_run_id == str(origin_id)
     assert prepared.base_run_id == str(edited_id)
-    assert prepared.request.llm_model == "gpt-test-origin"
+    assert prepared.request.hermes_profile == "origin-profile"
     assert prepared.request.adversarial_constraints == "No deposit; invoice net 30."
     assert "No deposit; invoice net 30." in prepared.prompt
     assert "Target client budget: 15000" in prepared.prompt
     assert "Discovery record:" in prepared.prompt
-    assert prepared.model_used == "openai/gpt-test-origin"
+    assert prepared.model_used == "hermes/origin-profile"
     revised = writer_runs(env)[-1]
     meta = json.loads(revised.input_json)
-    assert meta["llm_model"] == "gpt-test-origin"
+    assert meta["hermes_profile"] == "origin-profile"
     assert meta["master_revision_of"] == str(edited_id)
     assert "edited_from_run_id" not in meta
-    assert revised.model_used == "openai/gpt-test-origin"
+    assert revised.model_used == "hermes/origin-profile"
     assert json.loads(revised.output_json)["issues_you_face"] == (
         "Manual entry delays purchasing approvals."
     )
@@ -4711,6 +4739,23 @@ def test_live_acceptance_script_master_revision_needs_a_writer_config(tmp_path, 
         live.main()
     assert stopped.value.code == 2
     assert FakeTransport.calls == [] and not (tmp_path / "live-report/summary.json").exists()
+
+
+def test_live_acceptance_script_checks_the_writer_through_hermes(monkeypatch):
+    """--master-revision first checks the writer's Hermes binding; nothing is sent to a model."""
+    import importlib
+
+    from app.core.config import get_settings
+    from app.services import hermes_client
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
+    live = importlib.import_module("validate_live_review_acme")
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
+    assert live.writer_unavailable(pws.ProposalWriterRequest()) is None
+    monkeypatch.delenv("HERMES_API_BASE")
+    get_settings.cache_clear()
+    assert "HERMES_API_BASE" in live.writer_unavailable(pws.ProposalWriterRequest())
 
 
 # ---------------------------------------------------------------- round 6 (K4-K6)

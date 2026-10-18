@@ -14,11 +14,12 @@ from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
 
 from app.core import config as app_config
-from app.core.config import configure_llm_provider_env, get_llm_api_key, get_openai_api_key, get_settings
+from app.core.config import get_settings
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import (
+    HERMES_PROFILE_RE,
     PLANNING_ENGAGEMENT_KINDS,
     PlanningDraft,
     PricingCostModel,
@@ -26,10 +27,12 @@ from app.schemas.proposal_writer import (
     ProposalDraftUpdate,
     ProposalSectionRegenerateRequest,
     ProposalWriterRequest,
+    invalid_profile_message,
 )
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
+from app.services import hermes_client
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -64,6 +67,9 @@ EXHIBITS_WRITER_RULE = (
     "the Pricing section only. Do not use the characters |, < or > in exhibits. Do not add a milestone task table; Hoyack adds that one. "
     "Use an empty array when the input has no such facts. "
 )
+
+# Agent-config keys that route the model call (Hermes owns them); the prompt never shows them.
+PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens"})
 
 
 def _is_standard_writer_path(proposal: Proposal, request: ProposalWriterRequest) -> bool:
@@ -195,30 +201,13 @@ def _inherited_request_fields(latest_run: AgentRun) -> dict:
         "target_budget": request.target_budget,
         "adversarial_constraints": request.adversarial_constraints,
         "allow_research_plan": request.allow_research_plan,
-        "llm_provider": request.llm_provider,
-        "llm_model": request.llm_model,
-        "reasoning_effort": request.reasoning_effort,
-        "thinking_mode": request.thinking_mode,
-        "thinking_budget_tokens": request.thinking_budget_tokens,
+        "hermes_profile": request.hermes_profile,
         "research_mode": request.research_mode,
     }
 
 
-DEFAULT_LLM_PROVIDER = "openai"
 GENERATION_LOG_PATH = Path("logs") / "proposal_writer.jsonl"
 LOGGER = logging.getLogger("app.proposal_writer")
-LITELLM_PROVIDER_PREFIX = {
-    "openai": "openai",
-    "anthropic": "anthropic",
-    "deepseek": "deepseek",
-    "grok": "xai",
-    "xai": "xai",
-    "perplexity": "perplexity",
-    "ollama": "ollama",
-    # Hermes gateway API server: OpenAI-compatible, see docs/hermes-llm-provider.md.
-    "hermes": "openai",
-}
-HERMES_PROFILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 def run_proposal_writer(
@@ -271,7 +260,7 @@ def run_proposal_writer(
             context=_proposal_context(proposal, client, list(qa_records), pricing, request),
             payment_terms=_payment_terms_for_request(request),
             resolve_llm=_resolve_llm_config,
-            configure_env=_configure_crewai_provider_env,
+            configure_env=_prepare_hermes,
             build_llm=_build_crewai_llm,
             extract_json=_extract_json,
         )
@@ -298,10 +287,8 @@ def run_proposal_writer(
             request=request,
             elapsed_ms=_elapsed_ms(stage_started),
             llm_provider=llm_config["provider"],
-            llm_model=llm_config["model_name"],
+            hermes_profile=llm_config["hermes_profile"],
             model_string=llm_config["model_string"],
-            reasoning_effort=llm_config["reasoning_effort"],
-            thinking=llm_config["thinking"],
         )
         stage_started = time.perf_counter()
         from app.services import engine_pricing, engine_pricing_render
@@ -351,12 +338,12 @@ def run_proposal_writer(
             request=request,
             elapsed_ms=_elapsed_ms(started),
             error_type=type(exc).__name__,
-            error_message=str(exc),
-            traceback=traceback.format_exc(limit=8),
+            error_message=hermes_client.redact(str(exc)),
+            traceback=hermes_client.redact(traceback.format_exc(limit=8)),
         )
         if request.force_llm:
             run.status = "failed"
-            run.error_message = f"{type(exc).__name__}: {exc}"
+            run.error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
             run.completed_at = datetime.now(timezone.utc)
             session.add(run)
             session.commit()
@@ -375,7 +362,7 @@ def run_proposal_writer(
             elapsed_ms=_elapsed_ms(stage_started),
         )
         status = "fallback"
-        error_message = str(exc)
+        error_message = hermes_client.redact(str(exc))
         model_used = "deterministic-fallback"
 
     # Stamp the engine run whose offer priced this draft, so a later export without a usable offer blocks.
@@ -435,11 +422,7 @@ def _create_running_writer_run(
         **({"include_exhibits": True} if request.include_exhibits else {}),
         **({"payment_terms": request.payment_terms.model_dump()} if request.payment_terms else {}),
         "force_llm": request.force_llm,
-        "llm_provider": request.llm_provider,
-        "llm_model": request.llm_model,
-        "reasoning_effort": request.reasoning_effort,
-        "thinking_mode": request.thinking_mode,
-        "thinking_budget_tokens": request.thinking_budget_tokens,
+        "hermes_profile": request.hermes_profile,
         "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
@@ -476,11 +459,7 @@ def _writer_run_input_payload(
         **({"payment_terms": request.payment_terms.model_dump()} if request.payment_terms else {}),
         "proposal_title": proposal.title,
         "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
-        "llm_provider": llm_config["provider"] if llm_config and status == "completed" else request.llm_provider,
-        "llm_model": llm_config["model_name"] if llm_config and status == "completed" else request.llm_model,
-        "reasoning_effort": llm_config["reasoning_effort"] if llm_config and status == "completed" else request.reasoning_effort,
-        "thinking_mode": request.thinking_mode,
-        "thinking_budget_tokens": request.thinking_budget_tokens,
+        "hermes_profile": llm_config["hermes_profile"] if llm_config and status == "completed" else request.hermes_profile,
         "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
@@ -534,11 +513,7 @@ def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:
             **({"include_exhibits": True} if request.include_exhibits else {}),
             **({"payment_terms": request.payment_terms.model_dump()} if request.payment_terms else {}),
             "force_llm": request.force_llm,
-            "llm_provider": request.llm_provider,
-            "llm_model": request.llm_model,
-            "reasoning_effort": request.reasoning_effort,
-            "thinking_mode": request.thinking_mode,
-            "thinking_budget_tokens": request.thinking_budget_tokens,
+            "hermes_profile": request.hermes_profile,
             "research_mode": request.research_mode,
             "pricing_method": request.pricing_method,
             "billing_rate_override": request.billing_rate_override,
@@ -736,7 +711,7 @@ def _without_review_markers(payload: dict) -> dict:
 def _origin_writer_run(session: Session, run: AgentRun, max_depth: int = 64) -> AgentRun:
     """Walk edit, section-regeneration and master-revision lineage back to the originating run.
 
-    Default-template edits and regenerations drop most of the writer request (provider, model,
+    Default-template edits and regenerations drop most of the writer request (profile,
     constraints, budget), so the run that carries the full request is the fresh writer run the
     chain started from. Stops at the first run without a usable lineage key.
     """
@@ -863,11 +838,7 @@ def _regenerate_pricing_section(
             "section_key": "pricing",
             "instruction": instruction,
             "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
-            "llm_provider": writer_request.llm_provider,
-            "llm_model": writer_request.llm_model,
-            "reasoning_effort": writer_request.reasoning_effort,
-            "thinking_mode": writer_request.thinking_mode,
-            "thinking_budget_tokens": writer_request.thinking_budget_tokens,
+            "hermes_profile": writer_request.hermes_profile,
             "research_mode": writer_request.research_mode,
         },
         status="section-regenerated",
@@ -900,6 +871,19 @@ def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: Pricing
     return record
 
 
+def _stored_hermes_profile(data: dict) -> str | None:
+    """The profile a stored run's request names, for runs written before or after WS8.
+
+    A run written through a direct provider (llm_provider "openai" and the like) names no profile, so a later
+    revision or regeneration resolves to the configured default instead of its old model.
+    """
+    profile = data.get("hermes_profile")
+    if not profile and str(data.get("llm_provider") or "").strip().lower() == "hermes":
+        profile = data.get("llm_model")
+    profile = str(profile).strip() if profile else ""
+    return profile if HERMES_PROFILE_RE.match(profile) else None
+
+
 def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
     try:
         data = json.loads(run.input_json)
@@ -916,11 +900,7 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
         include_exhibits=bool(data.get("include_exhibits", False)),
         payment_terms=data.get("payment_terms"),
         force_llm=True,
-        llm_provider=data.get("llm_provider"),
-        llm_model=data.get("llm_model"),
-        reasoning_effort=data.get("reasoning_effort"),
-        thinking_mode=data.get("thinking_mode"),
-        thinking_budget_tokens=data.get("thinking_budget_tokens"),
+        hermes_profile=_stored_hermes_profile(data),
         research_mode=data.get("research_mode"),
         pricing_method=data.get("pricing_method"),
         billing_rate_override=data.get("billing_rate_override"),
@@ -930,59 +910,45 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
     )
 
 
+def default_hermes_profile() -> str:
+    """The profile a request without hermes_profile resolves to: the active proposal_writer config, then HERMES_PROFILE.
+
+    Each candidate is stripped before the next is tried, so a blank config value falls through to HERMES_PROFILE.
+    """
+    agent_profile = str(_active_agent_settings("proposal_writer").get("hermes_profile") or "").strip()
+    return agent_profile or str(get_settings().hermes_profile or "").strip()
+
+
 def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:
+    """The Hermes profile that answers this request and how CrewAI reaches it.
+
+    Proposer chooses only the profile (request, then the active proposal_writer config, then HERMES_PROFILE);
+    Hermes owns the model, the reasoning level and the persona. There is no other provider. The profile must be on
+    the writer allowlist (HERMES_WRITER_PROFILES): the live preflight cannot see a profile's MCP servers.
+    """
     settings = get_settings()
-    agent_settings = _active_agent_settings("proposal_writer")
-    provider = (request.llm_provider or agent_settings.get("llm_provider") or DEFAULT_LLM_PROVIDER).lower().strip()
-    model_name = (request.llm_model or agent_settings.get("llm_model") or settings.proposal_writer_model).strip()
-    if provider not in LITELLM_PROVIDER_PREFIX:
-        raise RuntimeError(f"Unsupported LLM provider for CrewAI: {provider}")
-    if provider == "hermes":
-        return _resolve_hermes_config(request, agent_settings)
-
-    prefix = LITELLM_PROVIDER_PREFIX[provider]
-    model_string = model_name if "/" in model_name else f"{prefix}/{model_name}"
-    thinking = _anthropic_thinking_config(provider, model_name, request)
-    supports_reasoning_effort = provider == "openai" and model_name.startswith("gpt-5")
-    return {
-        "provider": provider,
-        "model_name": model_name,
-        "model_string": model_string,
-        "reasoning_effort": _normalized_reasoning_effort(request.reasoning_effort or agent_settings.get("reasoning_effort") or settings.proposal_writer_reasoning_effort, model_name),
-        "anthropic_effort": _normalized_anthropic_effort(request.reasoning_effort or agent_settings.get("reasoning_effort") or settings.proposal_writer_reasoning_effort),
-        "supports_reasoning_effort": supports_reasoning_effort,
-        "thinking": thinking,
-    }
-
-
-def _resolve_hermes_config(request: ProposalWriterRequest, agent_settings: dict) -> dict[str, object]:
-    """Hermes picks its own model and settings; Proposer only chooses the profile."""
-    settings = get_settings()
-    profile = (
-        (request.llm_model if request.llm_model else None)
-        or agent_settings.get("hermes_profile")
-        or settings.hermes_profile
-        or "default"
-    ).strip()
+    profile = (request.hermes_profile or default_hermes_profile()).strip()
     if not HERMES_PROFILE_RE.match(profile):
-        raise RuntimeError(f"Invalid Hermes profile name {profile!r}: use letters, digits, '-' or '_' (e.g. 'ceo').")
+        raise RuntimeError(invalid_profile_message(profile))
+    allowed = app_config.writer_profiles()
+    if profile not in allowed:
+        raise RuntimeError(
+            f"Hermes profile '{profile}' is not an allowed writer profile; allowed: {', '.join(sorted(allowed))}. "
+            "Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
+        )
     base_url = _hermes_base_url(settings.hermes_api_base, profile)
     api_key = app_config.get_hermes_api_key()
     if not api_key:
         raise RuntimeError(
-            "Hermes provider is not configured: HERMES_API_KEY is not set and no API_SERVER_KEY was found in "
+            "Hermes is not configured: HERMES_API_KEY is not set and no API_SERVER_KEY was found in "
             f"{settings.hermes_api_key_file}."
         )
     alias = (settings.hermes_model_alias or "hermes-agent").strip()
     return {
         "provider": "hermes",
+        "hermes_profile": profile,
         "model_name": profile,
         "model_string": f"openai/{alias}",
-        "reasoning_effort": None,
-        "anthropic_effort": None,
-        "supports_reasoning_effort": False,
-        "thinking": None,
-        "hermes_profile": profile,
         "base_url": base_url,
         "api_key": api_key,
         "timeout": settings.hermes_timeout_seconds,
@@ -993,158 +959,52 @@ def _resolve_hermes_config(request: ProposalWriterRequest, agent_settings: dict)
 def _hermes_base_url(api_base: str | None, profile: str) -> str:
     base = (api_base or "").strip().rstrip("/")
     if not base:
-        raise RuntimeError("Hermes provider is not configured: set HERMES_API_BASE (e.g. http://host.docker.internal:8643).")
+        raise RuntimeError("Hermes is not configured: set HERMES_API_BASE (e.g. http://host.docker.internal:8642).")
     if base.endswith("/v1"):
         base = base[: -len("/v1")]
     return f"{base}/v1" if profile == "default" else f"{base}/p/{profile}/v1"
 
 
 def _llm_model_used(llm_config: dict[str, object]) -> str:
-    """The label stored on AgentRun.model_used: hermes/<profile> for Hermes, else the model string."""
+    """The label stored on AgentRun.model_used: hermes/<profile>."""
     return str(llm_config.get("model_used") or llm_config["model_string"])
 
 
 def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
-    llm_kwargs: dict[str, object] = {"model": llm_config["model_string"]}
-    if llm_config["provider"] == "hermes":
-        # No reasoning_effort, thinking or temperature: the profile owns those.
-        # CrewAI only routes "openai/<name>" natively for model names it knows, so
-        # name the provider explicitly and send the bare alias as the model.
-        llm_kwargs["model"] = str(llm_config["model_string"]).partition("/")[2]
-        llm_kwargs["provider"] = "openai"
-        llm_kwargs["base_url"] = llm_config["base_url"]
-        llm_kwargs["api_key"] = llm_config["api_key"]
-        llm_kwargs["timeout"] = llm_config["timeout"]
-        return llm_kwargs
-    thinking = llm_config.get("thinking")
-    if thinking:
-        if isinstance(thinking, dict) and thinking.get("type") == "adaptive":
-            llm_kwargs["max_tokens"] = 16000
-            llm_kwargs["_post_init_thinking"] = thinking
-            llm_kwargs["_anthropic_output_config"] = {"effort": llm_config["anthropic_effort"]}
-            return llm_kwargs
-        llm_kwargs["thinking"] = thinking
-        if isinstance(thinking, dict) and thinking.get("type") == "enabled":
-            budget = int(thinking.get("budget_tokens") or 1024)
-            llm_kwargs["max_tokens"] = max(4096, budget + 4096)
-        return llm_kwargs
-    if llm_config.get("supports_reasoning_effort"):
-        llm_kwargs["reasoning_effort"] = llm_config["reasoning_effort"]
-    elif llm_config["provider"] == "anthropic" and ANTHROPIC_ADAPTIVE_ONLY_RE.search(str(llm_config["model_name"])):
-        # temperature/top_p/top_k are rejected with a 400 on these models;
-        # steer output depth with the effort parameter instead.
-        llm_kwargs["_anthropic_output_config"] = {"effort": llm_config["anthropic_effort"]}
-    else:
-        llm_kwargs["temperature"] = 0.2
-    return llm_kwargs
+    """CrewAI reaches the gateway as an OpenAI-compatible endpoint: bare alias, explicit provider, route, key, timeout.
+
+    Nothing else is sent: the profile owns reasoning, thinking and temperature. max_retries=0: the gateway keeps
+    running a request the client abandoned, so a retry would start a second run; a failed call fails the write.
+    """
+    return {
+        "model": str(llm_config["model_string"]).partition("/")[2],
+        "provider": "openai",
+        "base_url": llm_config["base_url"],
+        "api_key": llm_config["api_key"],
+        "timeout": llm_config["timeout"],
+        "max_retries": 0,
+    }
 
 
 def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
-    llm_kwargs = _crewai_llm_kwargs(llm_config)
-    post_init_thinking = llm_kwargs.pop("_post_init_thinking", None)
-    output_config = llm_kwargs.pop("_anthropic_output_config", None)
-    llm = llm_cls(**llm_kwargs)
-    if post_init_thinking:
-        # CrewAI's current Anthropic pydantic schema has not caught up to adaptive thinking.
-        # Assign after construction so the native Anthropic provider still sends the supported API payload.
-        setattr(llm, "thinking", post_init_thinking)
-    if output_config:
-        _attach_anthropic_output_config(llm, output_config)
-    return llm
+    return llm_cls(**_crewai_llm_kwargs(llm_config))
 
 
-def _attach_anthropic_output_config(llm: object, output_config: object) -> None:
-    prepare = getattr(llm, "_prepare_completion_params", None)
-    if not callable(prepare):
-        LOGGER.warning("CrewAI LLM has no _prepare_completion_params hook; output_config %s will not be sent to Anthropic", output_config)
-        return
+def _prepare_hermes(llm_config: dict[str, object]) -> None:
+    """Fail before the first model call when the gateway is not configured or the profile is not tool-less.
 
-    def prepare_with_output_config(*args: object, **kwargs: object) -> dict[str, object]:
-        params = prepare(*args, **kwargs)
-        if isinstance(params, dict):
-            extra_body = params.get("extra_body")
-            if not isinstance(extra_body, dict):
-                extra_body = {}
-            extra_body["output_config"] = output_config
-            params["extra_body"] = extra_body
-        return params
-
-    setattr(llm, "_prepare_completion_params", prepare_with_output_config)
-
-
-# GPT-5.6 (Sol/Terra/Luna) accepts the extended effort range none/low/medium/high/xhigh/max;
-# older GPT-5.x models reject xhigh/max, so clamp those to high.
-OPENAI_EXTENDED_EFFORT_RE = re.compile(r"gpt-5\.6")
-
-
-def _normalized_reasoning_effort(value: str | None, model_name: str = "") -> str:
-    effort = (value or "medium").lower().strip()
-    if effort in {"extra_high", "extra-high"}:
-        effort = "xhigh"
-    if effort in {"xhigh", "max"} and not OPENAI_EXTENDED_EFFORT_RE.search(model_name):
-        return "high"
-    return effort
-
-
-def _normalized_anthropic_effort(value: str | None) -> str:
-    effort = (value or "high").lower().strip()
-    if effort in {"low", "medium", "high", "xhigh", "max"}:
-        return effort
-    if effort in {"extra_high", "extra-high"}:
-        return "xhigh"
-    return "high"
-
-
-# Models where {"type": "enabled", "budget_tokens": N} is rejected with a 400;
-# adaptive thinking is the only supported thinking mode on these.
-ANTHROPIC_ADAPTIVE_ONLY_RE = re.compile(r"claude-(opus-4-[678]|opus-5|sonnet-4-6|sonnet-5|fable|mythos)")
-
-
-def _anthropic_thinking_config(provider: str, model_name: str, request: ProposalWriterRequest) -> dict | None:
-    if provider != "anthropic":
-        return None
-    mode = (request.thinking_mode or "off").lower().strip()
-    if mode in {"", "off", "disabled", "none"}:
-        return None
-    if mode == "adaptive" or ANTHROPIC_ADAPTIVE_ONLY_RE.search(model_name):
-        return {"type": "adaptive", "display": "omitted"}
-    budget = request.thinking_budget_tokens or _thinking_budget_from_effort(request.reasoning_effort)
-    return {"type": "enabled", "budget_tokens": max(1024, int(budget))}
-
-
-def _thinking_budget_from_effort(effort: str | None) -> int:
-    return {
-        "low": 1024,
-        "medium": 2048,
-        "high": 4096,
-        "xhigh": 8192,
-        "max": 16384,
-    }.get((effort or "medium").lower().strip(), 2048)
-
-
-def _configure_crewai_provider_env(provider: str) -> None:
-    if provider == "hermes":
-        # Nothing is exported; the key travels in crewai.LLM(api_key=...). Validate early.
-        settings = get_settings()
-        _hermes_base_url(settings.hermes_api_base, "default")
-        if not app_config.get_hermes_api_key():
-            raise RuntimeError("Hermes provider is not configured: HERMES_API_KEY / API_SERVER_KEY not found.")
-        return
-
-    if provider == "openai":
-        api_key = get_openai_api_key()
-        if not api_key:
-            raise RuntimeError("OpenAI API key not found. Expected OPENAI_API_KEY or openai-api-key.")
-        os.environ["OPENAI_API_KEY"] = api_key
-        return
-
-    if provider == "ollama":
-        configure_llm_provider_env(provider)
-        return
-
-    if not get_llm_api_key(provider):
-        raise RuntimeError(f"{provider} API key not found in .env.")
-    configure_llm_provider_env(provider)
+    Nothing is exported to the environment: the key travels in crewai.LLM(api_key=...). The preflight runs once per
+    LLM setup (the writer crew once, each planning stage once), never per crew task.
+    """
+    settings = get_settings()
+    profile = str(llm_config["hermes_profile"])
+    _hermes_base_url(settings.hermes_api_base, profile)
+    if not app_config.get_hermes_api_key():
+        raise RuntimeError("Hermes is not configured: HERMES_API_KEY / API_SERVER_KEY not found.")
+    try:
+        hermes_client.preflight(profile)
+    except hermes_client.HermesError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 ENGINE_PRICING_WRITER_RULE = (
@@ -1171,9 +1031,10 @@ def _run_crewai_writer(
         request=request,
         agent_run_id=str(run_id) if run_id else None,
         llm_provider=llm_config["provider"],
+        hermes_profile=llm_config["hermes_profile"],
         model_string=llm_config["model_string"],
     )
-    _configure_crewai_provider_env(llm_config["provider"])
+    _prepare_hermes(llm_config)
     _log_generation_event(
         "crewai_writer.configure_provider.completed",
         proposal=proposal,
@@ -1219,6 +1080,7 @@ def _run_crewai_writer(
         ),
         llm=llm,
         verbose=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
     proposal_writer = Agent(
         role="Hoyack Proposal Writer",
@@ -1228,6 +1090,7 @@ def _run_crewai_writer(
         ),
         llm=llm,
         verbose=False,
+        max_retry_limit=0,
     )
     pricing_model_expert = Agent(
         role="Pricing Model Expert",
@@ -1238,6 +1101,7 @@ def _run_crewai_writer(
         ),
         llm=llm,
         verbose=False,
+        max_retry_limit=0,
     )
 
     estimate_task = Task(
@@ -1371,7 +1235,7 @@ def _run_crewai_pricing_modeler(
     request: ProposalWriterRequest,
 ) -> PricingCostModel:
     llm_config = _resolve_llm_config(request)
-    _configure_crewai_provider_env(llm_config["provider"])
+    _prepare_hermes(llm_config)
     os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
     os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
 
@@ -1398,6 +1262,7 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
         ),
         llm=llm,
         verbose=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
     pricing_task = Task(
         description=(
@@ -1481,6 +1346,7 @@ def _proposal_context(
     # proposal's campaign names another variant (Thunderstaff).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
     agent_settings = _active_agent_settings(variant.agent_key)
+    prompt_settings = {k: v for k, v in agent_settings.items() if k not in PROMPT_EXCLUDED_SETTINGS}
     writing_rules = variant.render_writing_rules(
         _payment_terms_for_request(request),
         EXECUTIVE_SIGNATURE_BLOCK,
@@ -1506,7 +1372,7 @@ Proposal: {proposal_text}
 Campaigns:
 {campaign_text}
 Active proposal writer agent settings:
-{json.dumps(agent_settings, indent=2)}
+{json.dumps(prompt_settings, indent=2)}
 Internal fallback pricing object: {pricing_text}
 Client blended billing rate: ${billing_rate:,.2f}/hour
 Selected pricing method: {pricing_method}{planning_suffix}
@@ -2017,9 +1883,13 @@ def _answer(records: list[QARecord], key: str) -> str | None:
     return record.answer if record else None
 
 
+class WriterOutputError(ValueError):
+    """The writer model's answer held no JSON object: a failed model call (the write routes answer 502), not a missing record."""
+
+
 def _extract_json(raw: str) -> str:
     start = raw.find("{")
     end = raw.rfind("}")
     if start == -1 or end == -1 or end <= start:
-        raise ValueError("CrewAI proposal writer did not return JSON.")
+        raise WriterOutputError("CrewAI proposal writer did not return JSON.")
     return raw[start : end + 1]

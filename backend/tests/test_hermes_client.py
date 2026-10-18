@@ -98,3 +98,59 @@ def test_missing_key_and_bad_profile_fail_before_any_call(gateway, monkeypatch) 
     with pytest.raises(HermesError, match="credential"):
         chat_json("art-director", "s", "u", Reply, timeout=5, transport=serve([]))
     assert calls == []
+
+
+def models(*ids):
+    return {"data": [{"id": i} for i in ids]}
+
+
+def toolsets(*enabled):
+    return {"data": [{"name": f"tool{i}", "enabled": flag} for i, flag in enumerate(enabled)]}
+
+
+def test_preflight_returns_the_alias_of_a_tool_less_profile(gateway) -> None:
+    serve, calls = gateway
+    alias = hermes_client.preflight("art-director", transport=serve([models("art-director"), toolsets(False, False)]))
+    assert alias == "art-director"
+    assert [str(c.url) for c in calls] == [
+        "http://hermes.test:8642/p/art-director/v1/models",
+        "http://hermes.test:8642/p/art-director/v1/toolsets",
+    ]
+    assert calls[0].headers["authorization"] == "Bearer secret-key"
+
+
+@pytest.mark.parametrize("replies, message", [
+    ([httpx.Response(404, text="unknown profile")], "is not served by the gateway"),
+    ([httpx.Response(401, text="nope")], "rejected the credential"),
+    ([httpx.Response(500, text="boom")], "HTTP 500"),
+    ([models("p"), toolsets(False, True)], "has tools enabled"),
+    ([models("p"), {"data": ["terminal"]}], "has tools enabled"),
+    ([models("p"), {"unexpected": True}], "did not report its toolsets"),
+    ([{"data": []}], "advertises no model"),
+    ([{"data": None}], "advertises no model"),
+    ([{"data": 5}], "advertises no model"),
+    ([httpx.ConnectError("down")], "unreachable"),
+    ([httpx.ReadTimeout("slow")], "timeout"),
+])
+def test_preflight_failures_are_plain_and_keyless(gateway, replies, message) -> None:
+    serve, _ = gateway
+    with pytest.raises(HermesError, match=message) as info:
+        hermes_client.preflight("p", transport=serve(replies))
+    assert "secret-key" not in str(info.value)
+
+
+def test_preflight_needs_the_key_and_a_valid_profile(gateway, monkeypatch) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError, match="Invalid Hermes profile"):
+        hermes_client.preflight("../etc", transport=serve([]))
+    monkeypatch.setattr(hermes_client, "get_hermes_api_key", lambda: None)
+    with pytest.raises(HermesError, match="credential"):
+        hermes_client.preflight("p", transport=serve([]))
+    assert calls == []
+
+
+def test_redact_removes_the_key_and_credential_shapes(gateway) -> None:
+    text = "Error code: 401 - Bearer secret-key rejected; api_key=sk-live-1 token: abc; secret-key again"
+    out = hermes_client.redact(text)
+    assert "secret-key" not in out and "sk-live-1" not in out and "abc" not in out
+    assert out.count("[REDACTED]") >= 3

@@ -1,6 +1,6 @@
 """The writer's single master revision after the one-time adversarial review.
 
-After round 1 aggregates, the consolidated findings go back to the WRITER (the provider and model
+After round 1 aggregates, the consolidated findings go back to the WRITER (the Hermes profile
 of the originating writer run, with the writer's own context: campaign deliverables, exclusions,
 tools/workflow, voice, owner constraints, target budget, pricing and discovery). One structured
 call decides every finding once: apply, decline_outside_offer (citing the offer basis) or
@@ -474,11 +474,7 @@ def prepare(session, panel, round, report) -> RevisionInput:
     ).first()
     llm_config = pws._resolve_llm_config(request)
     model_used = pws._llm_model_used(llm_config)
-    transport_timeout = (
-        float(llm_config["timeout"])
-        if llm_config.get("provider") == "hermes" and llm_config.get("timeout")
-        else None
-    )
+    transport_timeout = float(llm_config["timeout"])
     allowed = allowed_sections(raw)
     compact = compact_findings(report.get("findings", []))
 
@@ -547,7 +543,7 @@ def packet_evidence(round) -> list[str]:
 
 
 def call_writer(prepared: RevisionInput) -> MasterRevision:
-    """One structured call through the writer's own provider and model (default reviser)."""
+    """One structured call through the writer's own Hermes profile (default reviser)."""
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
@@ -2340,7 +2336,7 @@ def audit_removed_ids(prompt: str) -> list[str]:
 
 
 def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAudit:
-    """One structured call through the writer's own provider and model (default auditor)."""
+    """One structured call through the writer's own Hermes profile (default auditor)."""
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.

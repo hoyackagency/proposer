@@ -26,6 +26,7 @@ from app.schemas.thunderstaff import (
     ThunderstaffDraft,
     ThunderstaffRoi,
 )
+from app.services import hermes_client
 from app.services.pricing.roi import compute_roi
 from app.services.pricing.thunderstaff import TIER_PRICE, compute_pricing_from_mix
 from app.services.variants.thunderstaff import render_pricing_section, taxonomy_for_prompt
@@ -169,7 +170,7 @@ def build_draft(
 def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, configure_env, build_llm, extract_json):
     """Single-agent crew: connectors plus narrative, no figures."""
     llm_config = resolve_llm(request)
-    configure_env(llm_config["provider"])
+    configure_env(llm_config)
     os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
     os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
 
@@ -190,6 +191,7 @@ def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, config
         llm=llm,
         verbose=False,
         allow_delegation=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
     task = Task(
         description=(
@@ -226,6 +228,7 @@ def run_thunderstaff_writer(
     """Generate a subscription proposal. Fails loudly rather than falling back."""
     started = time.perf_counter()
     defaults = campaign_defaults(campaigns)
+    llm_config = None
     try:
         output = _stage_one(context, request, resolve_llm, configure_env, build_llm, extract_json)
         draft = build_draft(output, defaults, qa_records, payment_terms)
@@ -239,7 +242,7 @@ def run_thunderstaff_writer(
         # fallback is hours-based and would silently ship a consultative
         # proposal for a subscription deal.
         status = "failed"
-        error_message = f"{type(exc).__name__}: {exc}"
+        error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
         model_used = "thunderstaff-failed"
 
     run.input_json = json.dumps(
@@ -250,16 +253,12 @@ def run_thunderstaff_writer(
             "defaults": defaults,
             "status": status,
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
-            # The writer request, so a later master revision or regeneration reuses this
-            # writer's provider, model and the owner's constraints.
+            # The writer request, so a later master revision or regeneration reuses this writer's profile and the owner's constraints.
             "target_budget": request.target_budget,
             "adversarial_constraints": request.adversarial_constraints,
             "allow_research_plan": request.allow_research_plan,
-            "llm_provider": request.llm_provider,
-            "llm_model": request.llm_model,
-            "reasoning_effort": request.reasoning_effort,
-            "thinking_mode": request.thinking_mode,
-            "thinking_budget_tokens": request.thinking_budget_tokens,
+            # The profile that wrote the draft; a failed run keeps the request's value.
+            "hermes_profile": llm_config["hermes_profile"] if llm_config and status == "completed" else request.hermes_profile,
             "research_mode": request.research_mode,
             "pricing_method": request.pricing_method,
             "billing_rate_override": request.billing_rate_override,

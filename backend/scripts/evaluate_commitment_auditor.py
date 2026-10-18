@@ -17,7 +17,7 @@ flagged), per corpus set, and optionally writes every answer to --out.
 
 Usage (inside the backend environment, with the writer's agent settings reachable):
     python scripts/evaluate_commitment_auditor.py [--batch 10] [--limit N] [--out results.json]
-        [--llm-provider openai --llm-model gpt-5.6-sol]
+        [--profile proposal-writer]
 """
 
 from __future__ import annotations
@@ -83,15 +83,14 @@ def main(argv=None) -> int:
     parser.add_argument("--batch", type=int, default=10)
     parser.add_argument("--limit", type=int, default=0, help="Sentences per kind (0: all).")
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--llm-provider")
-    parser.add_argument("--llm-model")
+    parser.add_argument("--profile", help="Hermes profile the auditor runs through; blank uses the configured proposal_writer profile")
     args = parser.parse_args(argv)
 
     corpus = json.loads((FIXTURES / "commitment_auditor_corpus.json").read_text())
     live = json.loads((FIXTURES / "live_acme_revision.json").read_text())
     raw = live["draft"]
     boundary = offer_boundary(live)
-    request = ProposalWriterRequest(llm_provider=args.llm_provider, llm_model=args.llm_model)
+    request = ProposalWriterRequest(hermes_profile=args.profile)
     prepared = SimpleNamespace(request=request)
 
     results = []

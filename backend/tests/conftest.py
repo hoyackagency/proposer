@@ -23,3 +23,30 @@ def no_background_workers_and_no_comfy_key():
     finally:
         for name, value in saved.items():
             setattr(settings, name, value)
+
+
+# Every writer profile name the suite resolves. The shipped allowlist is proposal-writer alone; the allowlist tests
+# set it back to that themselves.
+TEST_WRITER_PROFILES = "proposal-writer,ceo,origin-profile,test-profile,kimi-writer,default,envprofile,agentprofile"
+
+
+@pytest.fixture(autouse=True)
+def hermes_test_gateway(monkeypatch, tmp_path):
+    """Every test sees a configured (fake) Hermes gateway: the resolver needs a base URL and a key.
+
+    Tests that need the unconfigured state delete these variables themselves and clear the settings cache.
+    The worker flags are re-applied because clearing the cache builds a fresh Settings object.
+    """
+    monkeypatch.setenv("HERMES_API_BASE", "http://gateway.test:8643")
+    monkeypatch.setenv("HERMES_API_KEY", "test-hermes-key")
+    monkeypatch.setenv("HERMES_API_KEY_FILE", str(tmp_path / "missing-hermes.env"))
+    monkeypatch.setenv("HERMES_WRITER_PROFILES", TEST_WRITER_PROFILES)
+    for name in ("HERMES_PROFILE", "HERMES_MODEL_ALIAS", "HERMES_TIMEOUT_SECONDS", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    get_settings.cache_clear()
+    settings = get_settings()
+    settings.visuals_worker_enabled = False
+    settings.adversarial_worker_enabled = False
+    settings.comfy_cloud_api_key = None
+    yield
+    get_settings.cache_clear()

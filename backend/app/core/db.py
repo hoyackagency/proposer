@@ -221,12 +221,10 @@ def _ensure_default_agent_configs() -> None:
         config = AgentConfig(
             name="Default Proposal Writer",
             agent_key="proposal_writer",
-            description="Default CrewAI proposal writer and pricing modeler settings.",
+            description="Default proposal writer and pricing modeler settings (Hermes profile).",
             settings_json=json.dumps(
                 {
-                    "llm_provider": "openai",
-                    "llm_model": "gpt-5.6-sol",
-                    "reasoning_effort": "medium",
+                    "hermes_profile": "proposal-writer",
                     "default_weekly_hours": 15,
                     "pricing_table_columns": ["Milestone", "Scope", "Hours", "Estimate", "Notes"],
                     "executive_summary_tone": "grateful, confident, benefit-led, clear call to action",
@@ -273,9 +271,7 @@ def _ensure_thunderstaff_seeds() -> None:
                     description="Selects connectors and writes narrative; pricing is computed deterministically.",
                     settings_json=json.dumps(
                         {
-                            "llm_provider": "openai",
-                            "llm_model": "gpt-5.6-sol",
-                            "reasoning_effort": "medium",
+                            "hermes_profile": "proposal-writer",
                             "executive_summary_tone": "direct, operator-minded, benefit-led, clear call to action",
                             "pricing_guidance": "Never write figures. Pricing is rendered from the computed model.",
                         },

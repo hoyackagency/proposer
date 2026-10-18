@@ -28,6 +28,7 @@ from app.schemas.adversarial import (
     ReviewResult,
     VerifiedReviewResult,
 )
+from app.services import hermes_client
 from app.services.adversarial import store
 from app.services.adversarial.packet import (
     attempt_citations,
@@ -529,14 +530,16 @@ def _cancel_requested(engine, panel_id):
 
 def _call_waiting(engine, panel_id, call, timeout, lease_lost, name):
     """Run one network call (writer or auditor) on a daemon thread and wait for it in short
-    slices: (ok, value or exception name), or "timeout", "cancelled" or "lease_lost"."""
+    slices: (ok, value or "<exception class>: <redacted message, at most 300 characters>"), or
+    "timeout", "cancelled" or "lease_lost"."""
     outcome = queue.Queue(maxsize=1)
 
     def run():
         try:
             outcome.put((True, call()))
         except Exception as exc:
-            outcome.put((False, type(exc).__name__))
+            # The reason, not only the class: a preflight refusal must say why the writer refused.
+            outcome.put((False, f"{type(exc).__name__}: {hermes_client.redact(str(exc))[:300]}"))
 
     threading.Thread(target=run, daemon=True, name=name).start()
     return _await_writer(engine, panel_id, outcome, timeout, lease_lost)

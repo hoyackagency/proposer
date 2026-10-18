@@ -429,11 +429,14 @@ def main():
                 writer,
                 "_resolve_llm_config",
                 lambda request: dict(
-                    provider="openai",
+                    provider="hermes",
+                    hermes_profile="synthetic-writer",
                     model_name="synthetic-writer",
-                    model_string="synthetic-writer",
-                    reasoning_effort=None,
-                    thinking=None,
+                    model_string="openai/hermes-agent",
+                    base_url=f"{gateway_url}/p/synthetic-writer/v1",
+                    api_key="synthetic-gateway-key",
+                    timeout=settings.hermes_timeout_seconds,
+                    model_used="hermes/synthetic-writer",
                 ),
             )
         )

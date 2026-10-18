@@ -1,5 +1,6 @@
 """Gov acceptance coverage using Acme's explicitly fictional RFP."""
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,7 @@ def acme_narrative(*args, **kwargs):
 def session(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _: {"llm_provider": "openai", "llm_model": "test-model"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _: {"hermes_profile": "test-profile"})
     monkeypatch.setattr(pws, "_proposal_campaigns", lambda _: [])
     monkeypatch.setattr(gov, "_generate_narrative", acme_narrative)
     monkeypatch.setattr(docs.get_settings(), "generated_documents_dir", str(tmp_path / "exports"))
@@ -132,6 +133,63 @@ def test_edit_regenerate_and_template_switch_preserve_history(session, monkeypat
     assert "Technical Approach" in docs.render_preview_html(session, proposal.id)
 
 
+OLD_MODEL_KEYS = {"llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens"}
+
+
+def _stored_as_pre_ws8(session, run):
+    """Rewrite a Gov run's record the way a draft written through a direct provider before WS8 stored it."""
+    stored = json.loads(run.input_json)
+    stored.pop("hermes_profile", None)
+    stored.update(llm_provider="openai", llm_model="gpt-5.6-sol", reasoning_effort="medium", thinking_mode=None, thinking_budget_tokens=None)
+    run.input_json = json.dumps(stored)
+    run.model_used = "openai/gpt-5.6-sol"
+    session.add(run); session.commit()
+
+
+def test_a_gov_run_records_the_profile_in_place_of_the_old_model_keys(session):
+    proposal = seed(session)
+    run, _ = generate(session, proposal)
+    stored = json.loads(run.input_json)
+    assert "hermes_profile" in stored and not OLD_MODEL_KEYS & stored.keys()
+    # The request named no profile; the record names the one that wrote the draft, as the standard path does.
+    assert run.status == "needs_review" and stored["hermes_profile"] == "test-profile"
+
+
+def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_through_the_default_profile(session, monkeypatch):
+    """WS8: a Gov run stored before the cut-over names llm_provider "openai"; regenerating a section must not trip the
+    new request validation, and the section is rewritten through the configured default profile, never the old model.
+    The new run records that profile and its label, not the old model keys or the parent's label."""
+    proposal = seed(session)
+    run, _ = generate(session, proposal)
+    _stored_as_pre_ws8(session, run)
+    requests = []
+
+    def regen(*args):
+        requests.append(args[2])
+        return GovNarrative(sections=[GovSection(id="technical_approach", content="Revised technical response.")])
+
+    monkeypatch.setattr(gov, "_generate_narrative", regen)
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="technical_approach"))
+    assert requests[0].hermes_profile is None and requests[0].llm_provider is None
+    record = json.loads(regenerated.input_json)
+    assert not OLD_MODEL_KEYS & record.keys() and record["hermes_profile"] is None
+    assert regenerated.model_used == "hermes/test-profile"
+    assert next(s for s in parse_draft(json.loads(regenerated.output_json)).sections if s.id == "technical_approach").content == "Revised technical response."
+
+
+def test_an_edit_of_a_draft_written_through_a_direct_provider_records_the_profile_not_the_old_model_keys(session):
+    """The edit keeps the writer request with the profile in place of the old model keys, and keeps the parent's label:
+    an edit sends nothing to a model."""
+    proposal = seed(session)
+    run, draft = generate(session, proposal)
+    _stored_as_pre_ws8(session, run)
+    draft.sections[0].content = "Operator edited executive summary."
+    edited = pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
+    record = json.loads(edited.input_json)
+    assert not OLD_MODEL_KEYS & record.keys() and record["hermes_profile"] is None
+    assert record["edited_from_run_id"] == str(run.id) and edited.model_used == "openai/gpt-5.6-sol"
+
+
 def test_cannot_edit_price_or_clear_objective_gaps(session):
     proposal = seed(session)
     _, draft = generate(session, proposal)
@@ -170,6 +228,121 @@ def test_saved_unknown_version_and_failed_run_do_not_export(session, monkeypatch
         generate(session, proposal)
     with pytest.raises(ValueError, match="No completed"):
         docs.generate_docx(session, proposal.id)
+
+
+def unauthorized(*args, **kwargs):
+    raise RuntimeError("Error code: 401 - Bearer sk-live-secret rejected")
+
+
+def test_a_failed_gov_run_stores_its_error_without_credentials(session, monkeypatch):
+    proposal = seed(session)
+    monkeypatch.setattr(gov, "_generate_narrative", unauthorized)
+    with pytest.raises(RuntimeError, match="401"):  # the caller still gets the original exception
+        pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(force_llm=True))
+    run = session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).one()
+    assert run.status == "failed"
+    assert "[REDACTED]" in run.error_message and "sk-live-secret" not in run.error_message
+    assert json.loads(run.input_json)["hermes_profile"] is None  # a failed run keeps the request's value
+
+
+def test_a_failed_section_regeneration_returns_its_error_without_credentials(session, monkeypatch):
+    from app.main import app
+    from app.api.deps import get_session
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        proposal = seed(session)
+        generate(session, proposal)
+        monkeypatch.setattr(gov, "_generate_narrative", unauthorized)
+        response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/draft/regenerate-section", json={"section_key": "technical_approach"})
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail.startswith("Section regeneration failed:") and "[REDACTED]" in detail and "sk-live-secret" not in detail
+
+
+def schema_mismatch(*args, **kwargs):
+    from pydantic import BaseModel
+
+    class Draft(BaseModel):
+        x: int
+
+    Draft(x="Bearer sk-live-secret")  # the ValidationError echoes the input value
+
+
+def value_error(*args, **kwargs):
+    raise ValueError("Error code: 401 - Bearer sk-live-secret rejected")
+
+
+def post_failed_write_from_input(session, monkeypatch, caplog, writer):
+    """POST write-from-input with the writer patched to fail; returns the response and what the route's logger emitted."""
+    import app.api.routes.agents as routes
+    from app.main import app
+    from app.api.deps import get_session
+    caplog.set_level(logging.WARNING, logger=routes.LOGGER.name)
+    monkeypatch.setattr(routes, "run_proposal_writer", writer)
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        proposal = seed(session)
+        response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/write-from-input", json={"input_text": "Notes.", "force_llm": True})
+    finally:
+        app.dependency_overrides.clear()
+    # Formatted as a handler would, so an attached traceback (exc_info) counts as logged text too.
+    return response, "\n".join(caplog.handler.format(r) for r in caplog.records if r.name == routes.LOGGER.name)
+
+
+def test_a_failed_write_from_input_returns_and_logs_its_error_without_credentials(session, monkeypatch, caplog):
+    response, logged = post_failed_write_from_input(session, monkeypatch, caplog, unauthorized)
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail.startswith("Proposal writer failed:") and "[REDACTED]" in detail and "sk-live-secret" not in detail
+    assert "write_from_input.failed" in logged  # the route logged the failure, so the next line is not vacuous
+    assert "sk-live-secret" not in logged
+
+
+def no_json(*args, **kwargs):
+    raise pws.WriterOutputError("Error code: 401 - Bearer sk-live-secret rejected")
+
+
+@pytest.mark.parametrize("writer, event", [
+    (schema_mismatch, "write_from_input.schema_mismatch"),
+    (value_error, "write_from_input.value_error"),
+    (no_json, "write_from_input.writer_output_error"),
+])
+def test_write_from_input_warnings_are_logged_without_credentials(session, monkeypatch, caplog, writer, event):
+    _, logged = post_failed_write_from_input(session, monkeypatch, caplog, writer)
+    assert event in logged
+    assert "sk-live-secret" not in logged
+
+
+def test_a_writer_answer_without_json_raises_writer_output_error():
+    with pytest.raises(pws.WriterOutputError, match=r"^CrewAI proposal writer did not return JSON\.$"):
+        pws._extract_json("Sure, here is the proposal you asked for.")
+    assert issubclass(pws.WriterOutputError, ValueError)
+
+
+@pytest.mark.parametrize("route, writer, body", [
+    ("write-from-input", "run_proposal_writer", {"input_text": "Notes.", "force_llm": True}),
+    ("write-proposal", "run_proposal_writer", {"force_llm": True}),
+    ("draft/regenerate-section", "regenerate_proposal_section", {"section_key": "technical_approach"}),
+])
+def test_a_writer_answer_without_json_is_a_502_not_a_404(session, monkeypatch, route, writer, body):
+    import app.api.routes.agents as routes
+    from app.main import app
+    from app.api.deps import get_session
+
+    def answered_without_json(*args, **kwargs):
+        raise pws.WriterOutputError("the model did not return JSON")
+
+    monkeypatch.setattr(routes, writer, answered_without_json)
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        proposal = seed(session)
+        response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/{route}", json=body)
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Proposal writer failed: the model did not return JSON"
 
 
 def test_no_draft_no_gov_placeholder_export(session):

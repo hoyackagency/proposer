@@ -19,9 +19,7 @@ GOLDEN = Path(__file__).parent / "golden"
 # _active_agent_settings queries the module-level engine, which would make the
 # snapshot depend on database state. Pin it instead.
 FIXED_AGENT_SETTINGS = {
-    "llm_provider": "openai",
-    "llm_model": "gpt-5.6-sol",
-    "reasoning_effort": "medium",
+    "hermes_profile": "proposal-writer",
     "default_weekly_hours": 15,
     "pricing_table_columns": ["Milestone", "Scope", "Hours", "Estimate", "Notes"],
     "executive_summary_tone": "grateful, confident, benefit-led, clear call to action",

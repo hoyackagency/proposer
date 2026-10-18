@@ -9,6 +9,7 @@ from pathlib import Path
 from app.core.config import get_settings, get_hermes_api_key
 from app.schemas.adversarial import ReviewResult
 from app.services.adversarial.packet import canonical, digest, numbered_packet
+from app.services.hermes_client import redact
 from app.services.proposal_writer_service import _hermes_base_url
 
 PROMPT_VERSION = "adversarial-2.0"
@@ -34,17 +35,6 @@ LENSES = {
     "cfo": "Recompute rates × hours, totals, fees, discounts, payment milestones, ROI assumptions and exclusions.",
     "coo": "Scope feasibility, staffing, dependencies, dates, acceptance, handoff, support and security.",
 }
-
-
-def redact(text):
-    key = get_hermes_api_key()
-    if key:
-        text = text.replace(key, "[REDACTED]")
-    return re.sub(
-        r'(?i)(bearer\s+|(?:api[_-]?key|token|secret)\s*[=:]\s*)[^\s"\x27,}]+',
-        r"\1[REDACTED]",
-        text,
-    )
 
 
 class TransportError(RuntimeError):

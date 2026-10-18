@@ -18,8 +18,6 @@ class Settings(BaseSettings):
     cors_origin_regex: str = r"http://.*:(5173|5174|5175)"
     generated_documents_dir: str = "generated_documents"
     client_assets_dir: str = "client_assets"
-    proposal_writer_model: str = "gpt-5.6-sol"
-    proposal_writer_reasoning_effort: str = "medium"
     fireflies_api_key: str | None = None
     fireflies_graphql_url: str = "https://api.fireflies.ai/graphql"
 
@@ -33,14 +31,17 @@ class Settings(BaseSettings):
     planning_historical_fee_band_high: float = 100000
     planning_catalog_version: str = "2026-10-09.1"
 
-    # Hermes gateway as an OpenAI-compatible provider (docs/hermes-llm-provider.md).
-    # The key is HERMES_API_KEY (env or .env); failing that, API_SERVER_KEY is read
-    # from hermes_api_key_file (the Hermes env file mounted read-only in Docker).
+    # Hermes gateway: the only way Proposer reaches a language model (docs/superpowers/specs/2026-10-17-ws8-hermes-only-llm-design.md).
+    # The key is HERMES_API_KEY (env or .env); failing that, API_SERVER_KEY is read from hermes_api_key_file (the
+    # Hermes env file mounted read-only in Docker). hermes_profile is the default profile; agent configs may override it.
     hermes_api_base: str | None = None
     hermes_api_key_file: str = "/run/secrets/hermes.env"
-    hermes_profile: str = "default"
+    hermes_profile: str = "proposal-writer"
+    # The only profiles Proposer writes through (comma-separated; see writer_profiles()). The gateway's /toolsets lists
+    # built-in toolsets only, never a profile's MCP servers, so the live preflight cannot prove a profile tool-less.
+    hermes_writer_profiles: str = "proposal-writer"
     hermes_model_alias: str = "hermes-agent"
-    hermes_timeout_seconds: float = 600.0
+    hermes_timeout_seconds: float = 900.0
     hermes_review_manifest_file: str = "/run/hermes-review-profiles.json"
 
     # WS5 visuals: Comfy Cloud renders the images; the key comes from COMFY_CLOUD_API_KEY in the project .env.
@@ -53,40 +54,30 @@ class Settings(BaseSettings):
     adversarial_worker_enabled: bool = True
 
 
-LLM_PROVIDER_ENV_KEYS = {
-    "openai": ["OPENAI_API_KEY", "openai-api-key", "openai_api_key"],
-    "anthropic": ["ANTHROPIC_API_KEY", "anthropic-api-key", "anthropic_api_key"],
-    "deepseek": ["DEEPSEEK_API_KEY", "deepseek-api-key", "deepseek_api_key"],
-    "grok": ["XAI_API_KEY", "GROK_API_KEY", "grok-api-key", "xai-api-key", "grok_api_key"],
-    "perplexity": ["PERPLEXITY_API_KEY", "PERPLEXITYAI_API_KEY", "perplexity-api-key", "perplexity_api_key"],
-    "ollama": ["OLLAMA_API_KEY", "ollama-api-key", "ollama_api_key"],
-    "manus": ["MANUS_API_KEY", "manus-api-key", "manus_api_key"],
-    # Read only, never exported: Hermes gets its key through crewai.LLM(api_key=...).
-    "hermes": ["HERMES_API_KEY", "hermes-api-key", "hermes_api_key"],
-}
-
-LLM_PROVIDER_ENV_EXPORTS = {
-    "openai": ["OPENAI_API_KEY"],
-    "anthropic": ["ANTHROPIC_API_KEY"],
-    "deepseek": ["DEEPSEEK_API_KEY"],
-    "grok": ["XAI_API_KEY", "GROK_API_KEY"],
-    "perplexity": ["PERPLEXITY_API_KEY", "PERPLEXITYAI_API_KEY"],
-    "ollama": ["OLLAMA_API_KEY"],
-    "manus": ["MANUS_API_KEY"],
-}
-
-
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
 
 
-def get_llm_api_key(provider: str) -> str | None:
-    """Load a provider key from either conventional or existing repo env names."""
-    provider_key = provider.lower().strip()
-    key_names = LLM_PROVIDER_ENV_KEYS.get(provider_key, [])
-    for key_name in key_names:
-        value = os.environ.get(key_name)
+DEFAULT_WRITER_PROFILE = "proposal-writer"
+
+
+def writer_profiles() -> frozenset[str]:
+    """The allowlisted writer profiles: HERMES_WRITER_PROFILES split on commas, stripped, blanks dropped.
+
+    A blank setting allows proposal-writer alone, as an unset one does.
+    """
+    names = frozenset(name.strip() for name in (get_settings().hermes_writer_profiles or "").split(",") if name.strip())
+    return names or frozenset({DEFAULT_WRITER_PROFILE})
+
+
+HERMES_KEY_NAMES = ("HERMES_API_KEY", "hermes-api-key", "hermes_api_key")
+
+
+def _dotenv_value(names: tuple[str, ...]) -> str | None:
+    """The first of names set in the environment, else in the repo's .env files (the long-standing search path)."""
+    for name in names:
+        value = os.environ.get(name)
         if value:
             return value
     env_paths = [
@@ -99,36 +90,23 @@ def get_llm_api_key(provider: str) -> str | None:
     seen_paths: set[Path] = set()
     for env_path in env_paths:
         env_path = env_path.resolve()
-        if env_path in seen_paths:
+        if env_path in seen_paths or not env_path.exists():
             continue
         seen_paths.add(env_path)
-        if not env_path.exists():
-            continue
         values = dotenv_values(env_path)
-        for key_name in key_names:
-            value = values.get(key_name)
+        for name in names:
+            value = values.get(name)
             if value:
                 return value
     return None
 
 
-def configure_llm_provider_env(provider: str) -> bool:
-    """Expose repo-local provider keys under names LiteLLM/CrewAI commonly read."""
-    key = get_llm_api_key(provider)
-    if not key:
-        return False
-    for env_name in LLM_PROVIDER_ENV_EXPORTS.get(provider.lower().strip(), []):
-        os.environ[env_name] = key
-    return True
-
-
-def get_openai_api_key() -> str | None:
-    return get_llm_api_key("openai")
-
-
 def get_hermes_api_key() -> str | None:
-    """HERMES_API_KEY from the environment or .env, else API_SERVER_KEY from the mounted Hermes env file."""
-    key = get_llm_api_key("hermes")
+    """HERMES_API_KEY from the environment or .env, else API_SERVER_KEY from the mounted Hermes env file.
+
+    This is the only credential Proposer holds for a language model; every call goes through the gateway.
+    """
+    key = _dotenv_value(HERMES_KEY_NAMES)
     if key:
         return key
     key_file = Path(get_settings().hermes_api_key_file)

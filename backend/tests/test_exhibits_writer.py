@@ -9,8 +9,9 @@ from app.models import Client, Proposal, QARecord
 from app.schemas.proposal_writer import PricingCostModel, ProposalDraft, ProposalWriterRequest
 from app.services import exhibits as ex
 
-FIXED_SETTINGS = {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium", "default_weekly_hours": 15}
-FAKE_LLM = {"provider": "openai", "model_name": "fake", "model_string": "openai/fake", "reasoning_effort": "medium", "anthropic_effort": "high", "supports_reasoning_effort": False, "thinking": None}
+FIXED_SETTINGS = {"hermes_profile": "proposal-writer", "default_weekly_hours": 15}
+FAKE_LLM = {"provider": "hermes", "hermes_profile": "test-profile", "model_name": "test-profile", "model_string": "openai/hermes-agent",
+            "base_url": "http://gateway.test:8643/p/test-profile/v1", "api_key": "test-hermes-key", "timeout": 900.0, "model_used": "hermes/test-profile"}
 WRITER_TABLE = {"title": "Capacity options", "intro": "Two staffing options.", "columns": ["Team", "Finish"], "rows": [["6 people", "Mar 31, 2027"], ["4 people", "May 31, 2027"]]}
 
 
@@ -33,7 +34,7 @@ def writer_draft(exhibits=None) -> ProposalDraft:
 def session(monkeypatch):
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
-    monkeypatch.setattr(pws, "_configure_crewai_provider_env", lambda _provider: None)
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     with Session(engine) as db:
