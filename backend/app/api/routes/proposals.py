@@ -4,9 +4,10 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
+from app.core.config import get_settings
 from app.models import (
     EngineRun,
     AgentRun,
@@ -200,7 +201,7 @@ def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
         for record in session.exec(select(model).where(model.proposal_id == proposal_id)).all():
             session.delete(record)
     for document in documents:
-        _delete_generated_file(document.storage_key)
+        _delete_generated_file(session, document)
         session.delete(document)
     from app.services.visuals import service as visual_service, storage as visual_storage
     visual_service.delete_rows(session, proposal_id)
@@ -238,20 +239,56 @@ def _validate_msa_template(filename: str | None) -> None:
         raise HTTPException(status_code=400, detail="MSA template not found")
 
 
-def _delete_generated_file(storage_key: str) -> None:
-    path = Path(storage_key)
-    if not path.is_absolute():
-        path = Path.cwd() / path
+def _delete_generated_file(session: Session, document: GeneratedDocument) -> None:
+    """Remove a document's file, and the by-products its export left beside it, from the configured directory.
 
-    generated_root = (Path.cwd() / "generated_documents").resolve()
+    Nothing outside settings.generated_documents_dir is ever unlinked. A PDF's .print.html and the Markdown it was
+    rendered from (<slug>-<version>.md) go with it, unless another document row still names that Markdown file: a
+    Markdown export of the same version shares the path and owns it.
+    """
     try:
-        resolved = path.resolve()
+        root = Path(get_settings().generated_documents_dir).resolve()
+        resolved = _resolve_storage_key(document.storage_key, root)
     except OSError:
         return
-
-    if generated_root not in resolved.parents or not resolved.is_file():
+    if root not in resolved.parents or not resolved.is_file():
         return
 
     resolved.unlink(missing_ok=True)
-    if resolved.suffix == ".pdf":
-        resolved.with_suffix(".print.html").unlink(missing_ok=True)
+    if resolved.suffix != ".pdf":
+        return
+    resolved.with_suffix(".print.html").unlink(missing_ok=True)
+    markdown = resolved.with_suffix(".md")
+    if markdown.is_file() and not _other_rows_name(session, document, markdown, root):
+        markdown.unlink(missing_ok=True)
+
+
+def _resolve_storage_key(storage_key: str, root: Path) -> Path:
+    """The file a storage key names. export_check.gate.finish() stores str(directory / name): an absolute key stands
+    alone, and a relative one is relative to the working directory the export ran in, with the directory already in it
+    (generated_documents/<file> under the default setting). A key that names no such file is a file in the configured
+    directory, so a bare file name resolves there and not in the current directory."""
+    path = Path(storage_key)
+    if path.is_absolute():
+        return path.resolve()
+    in_root = (root / path).resolve()
+    if in_root.exists():
+        return in_root
+    return (Path.cwd() / path).resolve()
+
+
+def _other_rows_name(session: Session, document: GeneratedDocument, path: Path, root: Path) -> bool:
+    """Whether a document row other than this one names the file (rows this session is still deleting included)."""
+    with session.no_autoflush:
+        candidates = session.exec(
+            select(GeneratedDocument).where(
+                GeneratedDocument.id != document.id, GeneratedDocument.storage_key.like(f"%{path.name}")  # type: ignore[attr-defined]
+            )
+        ).all()
+    for other in candidates:
+        try:
+            if _resolve_storage_key(other.storage_key, root) == path:
+                return True
+        except OSError:
+            continue
+    return False
