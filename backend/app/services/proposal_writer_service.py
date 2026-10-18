@@ -1,8 +1,10 @@
 import json
 import logging
+import logging.handlers
 import math
 import os
 import re
+import threading
 import time
 import traceback
 from datetime import datetime, timezone
@@ -207,7 +209,18 @@ def _inherited_request_fields(latest_run: AgentRun) -> dict:
 
 
 GENERATION_LOG_PATH = Path("logs") / "proposal_writer.jsonl"
+# Size-based rotation: proposal_writer.jsonl rolls to .1 ... .5 at 20 MB, the oldest dropped (about 25 MB had
+# accumulated on the live host with no rotation at all).
+GENERATION_LOG_MAX_BYTES = 20 * 1024 * 1024
+GENERATION_LOG_BACKUP_COUNT = 5
 LOGGER = logging.getLogger("app.proposal_writer")
+# The JSONL event log has its own logger so its lines reach the rotating file only; LOGGER still mirrors every
+# event to the application log as before.
+EVENT_LOGGER = logging.getLogger("app.proposal_writer.events")
+EVENT_LOGGER.setLevel(logging.INFO)
+EVENT_LOGGER.propagate = False
+_generation_log_lock = threading.Lock()
+_generation_log_state: tuple[Path, logging.handlers.RotatingFileHandler] | None = None
 
 
 def run_proposal_writer(
@@ -474,13 +487,38 @@ def _elapsed_ms(started: float) -> int:
 
 def _log_generation_event(event: str, **payload: object) -> None:
     record = _json_safe_log_record(event, payload)
-    LOGGER.info("%s %s", event, json.dumps(record, sort_keys=True))
+    line = json.dumps(record, sort_keys=True)
+    LOGGER.info("%s %s", event, line)
     try:
-        GENERATION_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with GENERATION_LOG_PATH.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, sort_keys=True) + "\n")
+        _generation_log_handler()
+        EVENT_LOGGER.info("%s", line)  # the handler's formatter is the bare message, so the file line is exactly `line`
     except Exception:
         LOGGER.exception("failed to write proposal generation log")
+
+
+def _generation_log_handler() -> logging.handlers.RotatingFileHandler:
+    """The rotating handler on GENERATION_LOG_PATH, configured once and attached to EVENT_LOGGER.
+
+    Keyed by path: a test or script that points GENERATION_LOG_PATH elsewhere gets a handler on that file and the
+    previous one is closed and detached. The size and backup count are read when the handler is created.
+    """
+    global _generation_log_state
+    path = GENERATION_LOG_PATH
+    with _generation_log_lock:
+        if _generation_log_state is not None and _generation_log_state[0] == path:
+            return _generation_log_state[1]
+        if _generation_log_state is not None:
+            EVENT_LOGGER.removeHandler(_generation_log_state[1])
+            _generation_log_state[1].close()
+            _generation_log_state = None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            path, maxBytes=GENERATION_LOG_MAX_BYTES, backupCount=GENERATION_LOG_BACKUP_COUNT, encoding="utf-8"
+        )
+        handler.setFormatter(logging.Formatter("%(message)s"))
+        EVENT_LOGGER.addHandler(handler)
+        _generation_log_state = (path, handler)
+        return handler
 
 
 def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:

@@ -9,8 +9,20 @@ from app.core.config import get_settings
 from app.models import AgentConfig, Campaign
 
 settings = get_settings()
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
-engine = create_engine(settings.database_url, connect_args=connect_args)
+
+
+def build_engine(database_url: str):
+    """The application engine for a database URL.
+
+    pool_pre_ping=True: a pooled connection the server has closed (a Postgres restart, an idle timeout) is tested and
+    replaced before it is handed out, instead of failing the first request after the outage. SQLite ignores it; its
+    connect_args are unchanged.
+    """
+    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+    return create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
+
+
+engine = build_engine(settings.database_url)
 
 
 def init_db() -> None:
