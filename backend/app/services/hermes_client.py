@@ -6,7 +6,10 @@ shared client. The key never appears in messages, logs or exceptions.
 
 from __future__ import annotations
 
+import json
 import re
+import time
+from pathlib import Path
 from typing import TypeVar
 
 import httpx
@@ -16,9 +19,97 @@ from app.core.config import get_hermes_api_key, get_settings
 
 M = TypeVar("M", bound=BaseModel)
 
+UPSTREAM_MESSAGE_CAP = 65_536  # gateway/platforms/api_server.py MAX_NORMALIZED_TEXT_LENGTH on upstream Hermes
+MANIFEST_MAX_AGE_SECONDS = 86_400  # the host manifest's shelf life, for the cap here and the reviewer preflight
+# The one remedy sentence every cap refusal ends with (the shared client here and the panel's start-time check).
+MESSAGE_CAP_REMEDY = (
+    "Raise the gateway constant (api_server MAX_NORMALIZED_TEXT_LENGTH) and refresh the host manifest, "
+    "or shorten the input."
+)
+_TEXT_PART_TYPES = {"text", "input_text", "output_text"}
+
 
 class HermesError(RuntimeError):
     """A Hermes call failed. The message is safe to show to the owner."""
+
+
+class HermesMessageTooLarge(HermesError):
+    """A chat message longer than the gateway passes through whole. Raised before anything is sent."""
+
+
+def message_text_length(content) -> int:
+    """The text the gateway's normaliser keeps for one message: a string as is; a list of parts becomes the
+    text parts joined with newlines (non-text parts are dropped); anything else is its str()."""
+    if content is None:
+        return 0
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and str(item.get("type") or "").strip().lower() in _TEXT_PART_TYPES:
+                text = item.get("text")
+                if text:
+                    parts.append(str(text))
+        return len("\n".join(parts))
+    return len(str(content))
+
+
+def manifest_cap() -> tuple[int | None, str]:
+    """(attested characters or None, manifest state). The host manifest's gateway value and how far it can be
+    trusted: "fresh" (younger than MANIFEST_MAX_AGE_SECONDS with a positive integer value), "stale" (older),
+    "absent" (no file), "unreadable" (not a JSON object with a verified_at) or "missing" (fresh, but no positive
+    integer value: an older schema, a null attestation or a gateway section that is not an object)."""
+    try:
+        manifest = json.loads(Path(get_settings().hermes_review_manifest_file).read_text())
+        age = time.time() - float(manifest["verified_at"])
+    except FileNotFoundError:
+        return None, "absent"
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "unreadable"
+    gateway = manifest.get("gateway")
+    value = gateway.get("api_server_max_normalized_text_length") if isinstance(gateway, dict) else None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        value = None
+    if age > MANIFEST_MAX_AGE_SECONDS:
+        return value, "stale"
+    return value, "fresh" if value else "missing"
+
+
+def message_cap() -> tuple[int, str]:
+    """(characters, source). The host attestation's gateway value when the manifest is fresh, else the upstream
+    default; HERMES_MAX_MESSAGE_CHARS may only lower it. Sources: manifest, default, override."""
+    attested, state = manifest_cap()
+    cap, source = (attested, "manifest") if state == "fresh" else (UPSTREAM_MESSAGE_CAP, "default")
+    override = get_settings().hermes_max_message_chars
+    if override and override < cap:
+        cap, source = override, "override"
+    return cap, source
+
+
+def check_message_sizes(messages, cap: int | None = None, source: str | None = None) -> None:
+    """Raise HermesMessageTooLarge for the first message whose text exceeds the cap. Nothing is sent.
+
+    Without a cap the current message_cap() is used. The error names the cap's source when it is known: derived
+    here, or passed by a caller that read message_cap() itself (the guarded crewai LLM reads it once per build)."""
+    if cap is None:
+        cap, source = message_cap()
+    if isinstance(messages, str):
+        messages = [{"role": "user", "content": messages}]
+    for index, message in enumerate(messages or []):
+        if isinstance(message, dict):
+            role, content = message.get("role", "unknown"), message.get("content")
+        else:
+            role, content = getattr(message, "role", "unknown"), getattr(message, "content", None)
+        length = message_text_length(content)
+        if length > cap:
+            raise HermesMessageTooLarge(
+                f"The {role} message #{index + 1} is {length:,} characters; the Hermes gateway passes at most "
+                f"{cap:,} characters per message whole and silently truncates the rest. Nothing was sent. "
+                f"{MESSAGE_CAP_REMEDY}" + (f" (cap source: {source})" if source else "")
+            )
 
 
 def extract_json(raw: str) -> str:
@@ -124,6 +215,7 @@ def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeo
 
 
 def _complete(http: httpx.Client, url: str, key: str, messages: list[dict]) -> str:
+    check_message_sizes(messages)
     body = {"model": get_settings().hermes_model_alias, "messages": messages, "tools": [], "tool_choice": "none"}
     try:
         response = http.post(url, json=body, headers={"Authorization": f"Bearer {key}"})

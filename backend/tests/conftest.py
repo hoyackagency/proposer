@@ -1,8 +1,30 @@
 """Test-session setup shared by every test module."""
 
 import pytest
+from sqlalchemy.pool import StaticPool
+from sqlmodel import SQLModel, create_engine
 
 from app.core.config import get_settings
+
+
+@pytest.fixture(autouse=True)
+def isolated_global_engine(monkeypatch):
+    """app.core.db.engine is a fresh in-memory database with the schema init_db() gives every real process.
+
+    The agent-settings lookup (proposal_writer_service._active_agent_settings) and company_profile.load() open their
+    own sessions on the module engine instead of the caller's. Left alone, that engine is whatever
+    settings.database_url names relative to the current directory: backend/proposer.db, gitignored, populated with
+    stale rows on the owner's machine and created empty, without tables, on any other checkout. So the same test
+    passed there and failed elsewhere with "no such table: agentconfig". Tests that build their own engine keep it;
+    this one only answers code that reaches for the module engine, and a test may still swap in its own.
+    """
+    import app.core.db as db
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    monkeypatch.setattr(db, "engine", engine)
+    yield
+    engine.dispose()
 
 
 @pytest.fixture(scope="session", autouse=True)

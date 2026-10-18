@@ -29,6 +29,7 @@ from app.schemas.adversarial import (
     RevisionEdit,
     StartReview,
 )
+from app.services import hermes_client
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import revision as revision_module
 from app.services.adversarial import store
@@ -3586,6 +3587,8 @@ def test_long_notes_keep_the_offer_boundary_end_to_end(env, monkeypatch):
         c.settings_json = canonical(cfg)
         s.add(c)
         s.commit()
+    # ... and the gateway message cap, which the ~140 K-character packet also exceeds by default (WS9).
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (1_048_576, "manifest"))
     FakeTransport.behavior = "negative"
     reviser = writer([("executive_summary", "Proposed approach with buyer acceptance.")])
     panel = launch(env)
@@ -4455,6 +4458,263 @@ def test_transport_fresh_requests_profile_alias_and_server_identity(
     assert "test-bearer-do-not-store" not in t.redact(
         "Authorization: Bearer test-bearer-do-not-store"
     )
+
+
+def test_packet_at_the_cap_is_dispatched_and_one_over_is_not(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.services.adversarial import transport as t
+    from app.services.adversarial.packet import numbered_packet
+
+    cfg = PanelConfig()
+    reviewer = cfg.reviewers[0]
+    manifest = tmp_path / "profiles.json"
+    manifest.write_text(
+        canonical(
+            {
+                "verified_at": time.time(),
+                "profiles": {
+                    reviewer.profile: dict(
+                        model=reviewer.expected_model,
+                        context_tokens=32768,
+                        tools_enabled=False,
+                        memory_enabled=False,
+                        fallback_enabled=False,
+                        config_sha256="config-hash",
+                        persona_sha256="persona-hash",
+                    )
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(
+        t,
+        "get_settings",
+        lambda: SimpleNamespace(
+            hermes_api_base="http://gateway",
+            hermes_model_alias="hermes-agent",
+            hermes_review_manifest_file=str(manifest),
+        ),
+    )
+    monkeypatch.setattr(t, "get_hermes_api_key", lambda: "test-bearer-do-not-store")
+    transport = t.HermesTransport(cfg)
+    sent = []
+
+    def call(url, body=None, headers=None):
+        if url.endswith("/models"):
+            return {"data": [{"id": "hermes-agent"}]}, {}
+        if url.endswith("/toolsets"):
+            return {"data": []}, {}
+        sent.append(body)
+        return {
+            "choices": [{"finish_reason": "stop", "message": {"content": canonical(CLEAN)}}],
+            "runtime": {"model": reviewer.expected_model},
+            "usage": {"total_tokens": 150},
+        }, {}
+
+    monkeypatch.setattr(transport, "_request", call)
+    attestation = transport.preflight(reviewer)
+    # Enough text that the user message (the packet) is the longest message, as it is for a real proposal;
+    # the system message (policy and schema) is about 3,000 characters.
+    packet = {
+        "packet_sha256": "fixed",
+        "documents": [{"document_id": "proposal", "text": "\n".join(f"Acme package line {i}" for i in range(200))}],
+    }
+    attempt_id = str(uuid4())  # the worker passes a 36-character UUID
+    # The exact user message the transport sends, built by the one helper the service measures before dispatch.
+    user = t.user_message(attempt_id, packet)
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (len(user), "override"))
+    transport.review(reviewer, packet, attempt_id, attestation)  # at the cap: allowed
+    assert len(sent) == 1 and len(sent[0]["messages"][1]["content"]) == len(user)
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (len(user) - 1, "override"))
+    with pytest.raises(TransportError, match="user message #2 is .* passes at most"):
+        transport.review(reviewer, packet, attempt_id, attestation)  # one over: refused before sending
+    assert len(sent) == 1
+
+
+def test_transport_preflight_expires_the_manifest_after_the_shared_max_age(tmp_path, monkeypatch):
+    """F10: the transport and hermes_client.message_cap() age the manifest by the same constant."""
+    from types import SimpleNamespace
+    from app.services.adversarial import transport as t
+
+    cfg = PanelConfig()
+    reviewer = cfg.reviewers[0]
+    manifest = tmp_path / "profiles.json"
+
+    def write(age_seconds):
+        manifest.write_text(
+            canonical(
+                {
+                    "verified_at": time.time() - age_seconds,
+                    "profiles": {
+                        reviewer.profile: dict(
+                            model=reviewer.expected_model,
+                            context_tokens=cfg.context_window_tokens,
+                            tools_enabled=False,
+                            memory_enabled=False,
+                            fallback_enabled=False,
+                            config_sha256="config-hash",
+                            persona_sha256="persona-hash",
+                        )
+                    },
+                }
+            )
+        )
+
+    monkeypatch.setattr(
+        t,
+        "get_settings",
+        lambda: SimpleNamespace(
+            hermes_api_base="http://gateway",
+            hermes_model_alias="hermes-agent",
+            hermes_review_manifest_file=str(manifest),
+        ),
+    )
+    monkeypatch.setattr(t, "get_hermes_api_key", lambda: "test-bearer-do-not-store")
+    transport = t.HermesTransport(cfg)
+    monkeypatch.setattr(
+        transport,
+        "_request",
+        lambda url, body=None, headers=None: ({"data": [{"id": "hermes-agent"}] if url.endswith("/models") else []}, {}),
+    )
+    assert t.MANIFEST_MAX_AGE_SECONDS is hermes_client.MANIFEST_MAX_AGE_SECONDS
+    write(hermes_client.MANIFEST_MAX_AGE_SECONDS - 600)
+    assert transport.preflight(reviewer)["configured_model"] == reviewer.expected_model
+    write(hermes_client.MANIFEST_MAX_AGE_SECONDS + 600)
+    with pytest.raises(TransportError, match="absent, expired or mismatched"):
+        transport.preflight(reviewer)
+    # The transport reads the shared name, not a private copy of its value.
+    monkeypatch.setattr(t, "MANIFEST_MAX_AGE_SECONDS", 60)
+    write(120)
+    with pytest.raises(TransportError, match="absent, expired or mismatched"):
+        transport.preflight(reviewer)
+
+
+def test_a_transport_cap_refusal_fails_the_job_once_without_an_inference_request(env, tmp_path, monkeypatch):
+    """F7: the transport's defence-in-depth refusal (the cap shrank between start() and dispatch) is recorded on
+    the attempt with its counts, fails the job with that same text, is never retried, and posts nothing."""
+    from types import SimpleNamespace
+    from app.models.adversarial import ReviewAttempt
+    from app.services.adversarial import transport as t
+    from app.services.adversarial.service import first_round
+    from app.services.adversarial.worker import execute_job
+
+    engine, pid = env
+    panel_id = launch(env)
+    with Session(engine) as s:
+        cfg = PanelConfig.model_validate_json(s.get(ReviewPanel, panel_id).config_json)
+        reviewer = cfg.reviewers[0]
+        job_id = s.exec(select(ReviewJob).where(ReviewJob.profile == reviewer.profile)).first().id
+    manifest = tmp_path / "profiles.json"
+    manifest.write_text(
+        canonical(
+            {
+                "verified_at": time.time(),
+                "profiles": {
+                    reviewer.profile: dict(
+                        model=reviewer.expected_model,
+                        context_tokens=cfg.context_window_tokens,
+                        tools_enabled=False,
+                        memory_enabled=False,
+                        fallback_enabled=False,
+                        config_sha256="config-hash",
+                        persona_sha256="persona-hash",
+                    )
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(
+        t,
+        "get_settings",
+        lambda: SimpleNamespace(
+            hermes_api_base="http://gateway",
+            hermes_model_alias="hermes-agent",
+            hermes_review_manifest_file=str(manifest),
+        ),
+    )
+    monkeypatch.setattr(t, "get_hermes_api_key", lambda: "test-bearer-do-not-store")
+    transport = t.HermesTransport(cfg)
+    posted = []
+
+    def call(url, body=None, headers=None):
+        if url.endswith("/models"):
+            return {"data": [{"id": "hermes-agent"}]}, {}
+        if url.endswith("/toolsets"):
+            return {"data": []}, {}
+        posted.append(body)
+        raise AssertionError("no inference request may be made")
+
+    monkeypatch.setattr(transport, "_request", call)
+    attestation = transport.preflight(reviewer)
+    with Session(engine) as s:
+        stored = json.loads(first_round(s, panel_id).packet_json)
+    user_len = len(t.user_message("0" * 36, stored))
+    assert user_len > 4_000  # the packet, not the ~3,100-character system message, is the longest message
+    # The cap shrank by one character after start() measured the packet (a manifest refresh mid-panel).
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (user_len - 1, "override"))
+    execute_job(engine, job_id, cfg, transport, attestation)
+    assert posted == []
+    with Session(engine) as s:
+        job = s.get(ReviewJob, job_id)
+        attempts = list(s.exec(select(ReviewAttempt).where(ReviewAttempt.job_id == job_id)).all())
+    assert job.status == "failed" and len(attempts) == 1  # no retry: the packet will not shrink by itself
+    attempt = attempts[0]
+    assert attempt.status == "failed" and attempt.error == job.error
+    assert f"user message #2 is {user_len:,} characters" in attempt.error
+    assert f"passes at most {user_len - 1:,} characters" in attempt.error
+    assert attempt.error.endswith("(cap source: override)")
+    assert json.loads(attempt.metadata_json)["failure_stage"] == "message cap"
+    assert attempt.raw_response is None and "Acme" not in attempt.error  # counts only, never packet text
+
+
+def test_cap_refusals_are_not_retried_across_the_panel(env):
+    """F7 at panel level: every job fails on its first attempt with the refusal text; nothing is retried."""
+    from app.services.adversarial.transport import MessageTooLarge
+
+    class Refusing(FakeTransport):
+        def review(self, r, packet, attempt_id, attestation):
+            FakeTransport.calls.append((r, packet, attempt_id))
+            raise MessageTooLarge(
+                "The user message #2 is 70,000 characters; the Hermes gateway passes at most 65,536 characters"
+            )
+
+    panel = launch(env)
+    process_panel(env[0], panel, Refusing, writer())
+    data = result(env, panel)
+    assert len(FakeTransport.calls) == 16  # one attempt per job, never a second
+    assert data["status"] == "failed" and data["verdict"] == "BLOCKED" and data["revision_status"] is None
+    jobs = data["rounds"][0]["jobs"]
+    assert all(j["status"] == "failed" and len(j["attempts"]) == 1 for j in jobs)
+    assert all("passes at most 65,536 characters" in j["error"] for j in jobs)
+    with Session(env[0]) as s:
+        assert delivery_guard(s, env[1]) is None  # a failed review never blocks export
+
+
+def test_start_measures_exactly_the_round_message_the_worker_sends(env, monkeypatch):
+    """F1: the start-time estimate is the stored round packet (panel_run_id and round added) behind the review
+    prefix. A packet whose real message is exactly the cap is dispatched; one character over is refused at start()."""
+    from app.services.adversarial.service import first_round, round_packet
+    from app.services.adversarial.transport import user_message
+
+    engine, pid = env
+    with Session(engine) as s:
+        proposal = s.get(Proposal, pid)
+        latest = _latest_writer_run(s, pid)
+        packet = build_packet(s, proposal, json.loads(latest.output_json), str(latest.id))
+    estimate = len(user_message("0" * 36, round_packet(packet, "0" * 36, 1)))
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (estimate - 1, "override"))
+    with Session(engine) as s:
+        with pytest.raises(ValueError, match="^Evidence packet is"):
+            start(s, pid, StartReview())
+        assert s.exec(select(ReviewPanel)).all() == []  # nothing was created
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (estimate, "override"))
+    with Session(engine) as s:
+        panel = start(s, pid, StartReview())
+        stored = json.loads(first_round(s, panel.id).packet_json)
+    # What the worker sends is the stored round packet behind the prefix and a 36-character attempt id.
+    assert len(user_message("0" * 36, stored)) == estimate
+    assert len(user_message(str(uuid4()), stored)) == estimate
+    assert stored["round"] == 1 and len(stored["panel_run_id"]) == 36
 
 
 def test_gov_packet_includes_every_section_and_contract(env):

@@ -41,8 +41,8 @@ From `backend`, with development dependencies and Chromium installed:
 ```bash
 python -m pytest -q
 python scripts/validate_gov_acme.py
-# Use a configured provider for actual model generation:
-python scripts/validate_gov_acme.py --live --provider openai --model gpt-5.4-mini
+# --live makes real model calls through a Hermes profile (blank --profile uses HERMES_PROFILE, default proposal-writer):
+python scripts/validate_gov_acme.py --live --profile proposal-writer
 ```
 
 The default validation script uses a controlled narrative fixture. `--live` makes actual model calls. Both write artifacts to `backend/generated_documents/gov-acme/` and emit `validation-report.json`; the latter identifies the mode and source model. The script creates its own in-memory database.

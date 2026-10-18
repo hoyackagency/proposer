@@ -8,8 +8,9 @@ import urllib.request
 from pathlib import Path
 from app.core.config import get_settings, get_hermes_api_key
 from app.schemas.adversarial import ReviewResult
+from app.services import hermes_client
 from app.services.adversarial.packet import canonical, digest, numbered_packet
-from app.services.hermes_client import redact
+from app.services.hermes_client import MANIFEST_MAX_AGE_SECONDS, redact
 from app.services.proposal_writer_service import _hermes_base_url
 
 PROMPT_VERSION = "adversarial-2.0"
@@ -37,12 +38,27 @@ LENSES = {
 }
 
 
+REVIEW_PREFIX = "Fresh independent review "
+
+
+def user_message(attempt_id, packet) -> str:
+    """The one user message a reviewer receives: the prefix, the attempt id (a 36-character UUID), a newline and
+    the numbered packet in canonical JSON. service.start() measures this same text against the gateway message
+    cap before dispatch, so this is the only place that builds it."""
+    return REVIEW_PREFIX + str(attempt_id) + "\n" + canonical(numbered_packet(packet))
+
+
 class TransportError(RuntimeError):
     pass
 
 
 class UncertainExecution(TransportError):
     """The gateway may still be executing the request; do not overlap another call."""
+
+
+class MessageTooLarge(TransportError):
+    """A message over the gateway cap, refused before anything was sent. The text names roles and counts only.
+    Never retried: the packet does not shrink and the cap does not grow between attempts."""
 
 
 class HermesTransport:
@@ -113,7 +129,7 @@ class HermesTransport:
                 Path(self.settings.hermes_review_manifest_file).read_text()
             )
             info = manifest["profiles"][reviewer.profile]
-            if time.time() - manifest["verified_at"] > 86400:
+            if time.time() - manifest["verified_at"] > MANIFEST_MAX_AGE_SECONDS:
                 raise ValueError("expired")
             if (
                 info["model"] != reviewer.expected_model
@@ -159,15 +175,13 @@ class HermesTransport:
                     + "\nSchema:\n"
                     + canonical(ReviewResult.model_json_schema()),
                 },
-                {
-                    "role": "user",
-                    "content": "Fresh independent review "
-                    + str(attempt_id)
-                    + "\n"
-                    + canonical(numbered_packet(packet)),
-                },
+                {"role": "user", "content": user_message(attempt_id, packet)},
             ],
         }
+        try:
+            hermes_client.check_message_sizes(body["messages"])
+        except hermes_client.HermesMessageTooLarge as exc:
+            raise MessageTooLarge(str(exc)) from None
         if (
             len(canonical(body).encode()) + self.config.max_output_tokens
             > self.config.context_window_tokens

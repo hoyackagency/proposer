@@ -17,6 +17,7 @@ from app.models.adversarial import (
     ReviewDispatch,
 )
 from app.schemas.adversarial import PanelConfig
+from app.services import hermes_client
 from app.services.adversarial import store
 from app.services.adversarial.packet import (
     attempt_citations,
@@ -24,6 +25,7 @@ from app.services.adversarial.packet import (
     canonical,
     digest,
 )
+from app.services.adversarial.transport import user_message
 from app.services.proposal_writer_service import _latest_writer_run, _loads_dict
 
 # "redrafting" is a legacy status; the worker settles such a panel on its next pass.
@@ -121,6 +123,16 @@ def start(session, proposal_id, request, expected_run_id=None):
         packet = build_packet(
             session, proposal, json.loads(latest.output_json), str(latest.id)
         )
+        cap, source = hermes_client.message_cap()
+        # The exact user message the worker will send: the round packet (the panel run id and the attempt id
+        # are both 36-character UUIDs) behind the review prefix.
+        user_chars = len(user_message("0" * 36, round_packet(packet, "0" * 36, 1)))
+        if user_chars > cap:
+            raise ValueError(
+                f"Evidence packet is {user_chars:,} characters; the Hermes gateway passes at most {cap:,} "
+                "characters per message whole and silently truncates the rest. Nothing was dispatched. "
+                f"{hermes_client.MESSAGE_CAP_REMEDY} (cap source: {source})"
+            )
         if len(canonical(packet).encode()) > cfg.max_packet_bytes:
             raise ValueError(
                 "Evidence packet exceeds the configured capacity; nothing was truncated or dispatched"
@@ -164,10 +176,17 @@ def unreviewed(session, panel):
     ).first()
 
 
-def create_round(session, panel, raw, packet, number, cfg):
-    packet = dict(packet, panel_run_id=str(panel.id), round=number)
+def round_packet(packet, panel_run_id, number):
+    """The packet as the round stores it and the worker sends it: the panel run id and the round number added,
+    and the packet digest recomputed over the result."""
+    packet = dict(packet, panel_run_id=str(panel_run_id), round=number)
     packet.pop("packet_sha256", None)
     packet["packet_sha256"] = digest(packet)
+    return packet
+
+
+def create_round(session, panel, raw, packet, number, cfg):
+    packet = round_packet(packet, panel.id, number)
     round = ReviewRound(
         panel_id=panel.id,
         number=number,

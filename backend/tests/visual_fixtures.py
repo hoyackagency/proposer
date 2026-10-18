@@ -10,6 +10,7 @@ from PIL import Image
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
+import app.services.document_service as document_service
 from app.core.config import get_settings
 from app.core.db import get_session
 from app.main import app
@@ -55,6 +56,12 @@ def seed_standard(session: Session, *, draft: ProposalDraft | None = DRAFT) -> P
 def visual_db(tmp_path, monkeypatch):
     monkeypatch.setattr(get_settings(), "client_assets_dir", str(tmp_path / "assets"))
     monkeypatch.setattr(get_settings(), "generated_documents_dir", str(tmp_path / "out"))
+    # The cover's Hoyack logo is the owner's brand file at <repo>/assets/logo-light.png (gitignored; Docker mounts it
+    # read-only at /assets). A checkout without it exports a cover with no logo picture, so the cover-sizing test has
+    # no inline shape to measure. A stand-in PNG keeps the export shaped as in production.
+    logo = tmp_path / "logo-light.png"
+    logo.write_bytes(gradient_png(520, 160))
+    monkeypatch.setattr(document_service, "LOGO_PATH", logo)
     engine = make_engine()
     with Session(engine) as session:
         proposal = seed_standard(session)

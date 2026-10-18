@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 
 from app.core import config as app_config
 from app.core.config import get_settings
+from app.services import hermes_client
 import app.services.proposal_writer_service as pws
 
 router = APIRouter(prefix="/llm", tags=["llm"])
@@ -62,6 +63,12 @@ def hermes_health(profile: str | None = None) -> dict:
         "writer_allowed": writer_allowed,
         "ok": False,
     }
+    cap, source = hermes_client.message_cap()
+    result["message_cap_chars"] = cap
+    result["message_cap_source"] = source
+    # fresh | stale | absent | unreadable | missing: a "default" cap with a stale or absent manifest is a lost
+    # attestation (refresh the host manifest), not an unpatched gateway.
+    result["message_cap_manifest"] = hermes_client.manifest_cap()[1]
     if not settings.hermes_api_base:
         result["errors"] = ["HERMES_API_BASE is not set."] + ([] if writer_allowed else [NOT_A_WRITER])
         return result

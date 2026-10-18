@@ -43,6 +43,7 @@ from app.services.adversarial.report import consolidate
 from app.services.adversarial.service import ACTIVE, first_round, review_options
 from app.services.adversarial.transport import (
     HermesTransport,
+    MessageTooLarge,
     TransportError,
     UncertainExecution,
     POLICY,
@@ -197,6 +198,7 @@ def execute_job(engine, job_id, cfg, transport, attestation):
             metadata = {}
             result = None
             error = None
+            final = False  # a failure no retry can change: record it and stop
             stage = "transport"
             try:
                 raw, effective, usage, metadata = transport.review(
@@ -221,6 +223,13 @@ def execute_job(engine, job_id, cfg, transport, attestation):
             except UncertainExecution:
                 uncertain = True
                 error = "Reviewer request outcome is unknown; profile quarantined pending operator recovery."
+            except MessageTooLarge as exc:
+                # Refused before anything was sent (the cap shrank after start() measured the packet). The text
+                # names roles, counts and the remedy only, never packet text, so it is kept as is. A retry cannot
+                # help: the packet does not shrink and the cap does not grow between attempts.
+                error = str(exc)
+                metadata["failure_stage"] = "message cap"
+                final = True
             except (TransportError, ValueError, KeyError, TypeError):
                 # Validation errors can contain source or model text; never put those in logs/UI.
                 error = f"Review failed {stage} validation. Inspect the retained attempt audit."
@@ -256,8 +265,8 @@ def execute_job(engine, job_id, cfg, transport, attestation):
                         )
                     )
                 s.commit()
-            if not error or uncertain:
-                return  # Negative verdicts are valid completions, never retried.
+            if not error or uncertain or final:
+                return  # Negative verdicts are valid completions, never retried; nor is a cap refusal.
     finally:
         if uncertain:
             store.quarantine(engine, key, owner)

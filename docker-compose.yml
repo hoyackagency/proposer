@@ -31,6 +31,7 @@ services:
       HERMES_PROFILE: ${HERMES_PROFILE:-proposal-writer}
       HERMES_WRITER_PROFILES: ${HERMES_WRITER_PROFILES:-proposal-writer}
       HERMES_API_KEY_FILE: /run/secrets/hermes.env
+      HERMES_MAX_MESSAGE_CHARS: ${HERMES_MAX_MESSAGE_CHARS:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

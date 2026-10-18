@@ -15,12 +15,28 @@ import app.core.config as config
 import app.services.proposal_writer_service as pws
 from app.models import AgentRun, Client, Proposal, QARecord
 from app.schemas.proposal_writer import DIRECT_PROVIDERS_DISABLED, ProposalWriterRequest
-from app.services import company_profile
+from app.services import company_profile, hermes_client
 
 
 @pytest.fixture
 def no_agent_config(monkeypatch):
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+
+
+class RecordingLLM:
+    """A stand-in for crewai.LLM: records its binding and every call it is asked to make; nothing is sent."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.calls = []
+
+    def call(self, messages, *args, **kwargs):
+        self.calls.append(messages)
+        return "ok"
+
+    async def acall(self, messages, *args, **kwargs):
+        self.calls.append(messages)
+        return "ok"
 
 
 # --- the request ------------------------------------------------------------------
@@ -121,10 +137,6 @@ def test_a_blank_agent_config_profile_falls_to_the_settings_default(monkeypatch)
 
 
 def test_crewai_receives_exactly_the_gateway_binding(no_agent_config) -> None:
-    class RecordingLLM:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
     llm = pws._build_crewai_llm(RecordingLLM, pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo")))
     assert llm.kwargs == {
         "model": "hermes-agent",
@@ -134,6 +146,30 @@ def test_crewai_receives_exactly_the_gateway_binding(no_agent_config) -> None:
         "timeout": 900.0,
         "max_retries": 0,
     }
+
+
+def test_the_crew_llm_refuses_a_message_over_the_cap(no_agent_config, monkeypatch) -> None:
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (100, "override"))
+    llm = pws._build_crewai_llm(RecordingLLM, pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo")))
+    assert isinstance(llm, RecordingLLM) and type(llm).__name__ == "GuardedRecordingLLM"  # a guard, not a disguise
+    llm.call([{"role": "user", "content": "x" * 100}])
+    with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #2 is 101") as excinfo:
+        llm.call([{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 101}])
+    assert str(excinfo.value).endswith("(cap source: override)")  # the source read with the cap at build time
+    with pytest.raises(hermes_client.HermesMessageTooLarge):
+        llm.call("y" * 101)  # crewai also passes a bare string
+    assert llm.calls == [[{"role": "user", "content": "x" * 100}]]  # only the call at the cap went through
+
+
+def test_the_crew_llm_guards_its_async_call_too(no_agent_config, monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (100, "override"))
+    llm = pws._build_crewai_llm(RecordingLLM, pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo")))
+    assert asyncio.run(llm.acall("y" * 100)) == "ok"
+    with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
+        asyncio.run(llm.acall("y" * 101))
+    assert llm.calls == ["y" * 100]  # the oversized call never reached the provider
 
 
 def test_prepare_hermes_exports_no_provider_key(no_agent_config, monkeypatch) -> None:

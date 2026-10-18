@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 from app.models import AgentRun, AgentConfig
 from app.models.adversarial import ReviewDispatch, ReviewPanel, ReviewRound, now
 from app.models.review_outbox import intermediate_draft
+from app.services import hermes_client
 from app.services import proposal_writer_service as pws
 from app.services.adversarial.dispatch import dispatch_pending, automatic_result
 from app.services.adversarial.packet import canonical
@@ -485,6 +486,26 @@ def test_capacity_failure_is_visible_and_recoverable_by_manual_start(env):
         config.settings_json = json.dumps(cfg)
         s.add(config)
         s.commit()
+        start(s, pid, StartReview())
+        assert automatic_result(s, pid)["status"] == "queued"
+
+
+def test_oversized_packet_for_the_gateway_is_visible_and_recoverable_by_manual_start(env, monkeypatch):
+    # Same shape as the capacity test above, but the limit is the gateway message cap.
+    engine, pid = env
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (500, "override"))
+    dispatch_pending(engine)
+    with Session(engine) as s:
+        data = automatic_result(s, pid)
+        assert data["status"] == "blocked" and data["terminal"]
+        assert data["error"].startswith("Evidence packet is")
+        assert "passes at most 500 characters" in data["error"]
+        assert data["error"].endswith("(cap source: override)")  # (F8) the operator sees where the cap came from
+        assert hermes_client.MESSAGE_CAP_REMEDY in data["error"]  # the same remedy sentence as the client's refusal
+        assert data["finalized_run_id"] == data["writer_run_id"]
+        assert delivery_guard(s, pid) is None  # Blocked review never holds export.
+        assert s.exec(select(ReviewPanel)).all() == [] and FakeTransport.calls == []  # nothing was dispatched
+        monkeypatch.setattr(hermes_client, "message_cap", lambda: (10_000_000, "manifest"))
         start(s, pid, StartReview())
         assert automatic_result(s, pid)["status"] == "queued"
 

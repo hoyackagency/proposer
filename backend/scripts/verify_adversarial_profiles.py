@@ -3,12 +3,17 @@
 
 Run with Hermes' Python (PyYAML required), then mount only the output file read-only
 as HERMES_REVIEW_MANIFEST_FILE. Gateway runtime model identity is verified separately.
+The manifest's `gateway` section records the running gateway's per-message text cap
+(MAX_NORMALIZED_TEXT_LENGTH in its api_server.py), which Proposer refuses to exceed.
 """
 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import time
 import yaml
 
@@ -62,7 +67,109 @@ def verify(root, context_tokens):
                 "reasoning_effort": cfg.get("agent", {}).get("reasoning_effort"),
                 "max_turns": cfg.get("agent", {}).get("max_turns"),
             }
-    return {"schema_version": "1.0", "verified_at": time.time(), "profiles": profiles}
+    return {"schema_version": "1.1", "verified_at": time.time(), "profiles": profiles}
+
+
+# The source root the gateway's launcher puts first on sys.path; the service's command line reads
+# `python3 -I -c "... sys.path.insert(0, '<root>') ..." gateway run`. The environments under installs/ only supply
+# the venv (the .so files /proc/<pid>/maps names), not the source, so the maps would attest the wrong file.
+_LAUNCHER_ROOT = re.compile(r"""sys\.path\.insert\(0,\s*['"]([^'"]+)['"]\)""")
+# One whole-line integer assignment (a trailing comment allowed). An expression such as _env_int(...) or 64 * 1024
+# cannot be read from the source, and two assignments do not say which one the process runs: both are None.
+_CAP_LINE = re.compile(r"^MAX_NORMALIZED_TEXT_LENGTH\s*=\s*([0-9][0-9_]*)\s*(?:#.*)?$", re.MULTILINE)
+
+
+def _gateway_main_pid() -> int | None:
+    """The hermes-gateway user service's main process, or None when it is not running."""
+    try:
+        out = subprocess.run(
+            ["systemctl", "--user", "show", "hermes-gateway.service", "-p", "MainPID", "--value"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        ).stdout.strip()
+        return int(out) or None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _process_cmdline(pid: int) -> str:
+    """The process's command line with its NUL separators replaced by spaces, or "" when it cannot be read."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return ""
+    return " ".join(part for part in raw.decode("utf-8", "replace").split("\0") if part)
+
+
+def _process_started_at(pid: int) -> float | None:
+    """When the process started, in seconds since the epoch: the boot time (btime in /proc/stat) plus its start
+    time in clock ticks (field 22 of /proc/<pid>/stat). None when it cannot be determined, for any reason."""
+    try:
+        btime = next(
+            int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime ")
+        )
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        # Field 2 (comm) is parenthesised and may contain spaces; count from the field after its closing paren.
+        after_comm = stat[stat.rindex(")") + 1 :].split()
+        ticks = int(after_comm[22 - 3])
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return None
+
+
+def gateway_source(hermes_root: Path, explicit: Path | None = None, main_pid: int | None = None) -> Path | None:
+    """The api_server.py the running gateway loads, or None when it cannot be named with confidence.
+
+    An explicit path wins (None when it is not a file, so a wrong override is not papered over). With a running
+    gateway (main_pid) only the root its launcher put first on sys.path counts: the last sys.path.insert(0, ...)
+    in its command line (each insert goes in front of the earlier ones). A command line naming no root, or a root
+    without gateway/platforms/api_server.py, is None rather than a guess. Only without a gateway process is
+    hermes_root/hermes-agent (the git checkout the launcher normally names) used."""
+    if explicit is not None:
+        return explicit if explicit.is_file() else None
+    if main_pid:
+        roots = _LAUNCHER_ROOT.findall(_process_cmdline(main_pid))
+        if not roots:
+            return None
+        root = Path(roots[-1])
+    else:
+        root = hermes_root / "hermes-agent"
+    candidate = root / "gateway" / "platforms" / "api_server.py"
+    return candidate if candidate.is_file() else None
+
+
+def api_server_text_cap(path: Path) -> int | None:
+    """MAX_NORMALIZED_TEXT_LENGTH as the file states it: exactly one whole-line integer assignment, else None."""
+    try:
+        matches = _CAP_LINE.findall(path.read_text())
+    except OSError:
+        return None
+    return int(matches[0].replace("_", "")) if len(matches) == 1 else None
+
+
+def attest_gateway(hermes_root: Path, explicit: Path | None = None) -> dict:
+    """Nonsecret facts about the running gateway that Proposer must respect: the per-message text cap.
+
+    The value is null whenever it cannot be vouched for: no source can be named, or the gateway is running and the
+    file is newer than the process (or the process start time is unknown), since the process may still run the
+    old constant until it restarts. Nothing here may abort the manifest the reviewer profiles need: any failure
+    records null for both fields."""
+    unknown = {"api_server_max_normalized_text_length": None, "api_server_source": None}
+    try:
+        pid = _gateway_main_pid()
+        source = gateway_source(hermes_root, explicit, pid)
+        if source is None:
+            return unknown
+        value = api_server_text_cap(source)
+        if pid:
+            started = _process_started_at(pid)
+            if started is None or source.stat().st_mtime > started:
+                value = None
+        return {"api_server_max_normalized_text_length": value, "api_server_source": str(source)}
+    except Exception:
+        return unknown
 
 
 if __name__ == "__main__":
@@ -75,11 +182,19 @@ if __name__ == "__main__":
         required=True,
         help="Smallest independently verified context window among the four deployed models",
     )
+    parser.add_argument(
+        "--gateway-source",
+        type=Path,
+        default=None,
+        help="api_server.py of the running gateway; found through the service's process by default",
+    )
     args = parser.parse_args()
     if args.context_tokens < 4096:
         parser.error("Verify a context window of at least 4096 tokens")
     manifest = verify(args.hermes_root, args.context_tokens)
+    manifest["gateway"] = attest_gateway(args.hermes_root, args.gateway_source)
     args.output.write_text(json.dumps(manifest, indent=2) + "\n")
     print(
         f"Validated {len(manifest['profiles'])} profiles; nonsecret manifest saved to {args.output}. HTTP route acceptance remains required."
+        f" Gateway message cap: {manifest['gateway']['api_server_max_normalized_text_length']}."
     )

@@ -21,6 +21,20 @@ def db():
             app.dependency_overrides.clear()
 
 
+@pytest.fixture
+def default_msa(tmp_path, monkeypatch) -> None:
+    """A stand-in MSA-2026.md in a temporary template directory, so creating a proposal passes its template check.
+
+    POST /proposals validates the proposal's template (the default, MSA-2026.md) against the directory
+    msa_template_service resolves from the repo root: the owner's gitignored docs/ (mounted read-only at /docs in
+    Docker). On a checkout without it the route answers 400 "MSA template not found" before any proposal exists.
+    """
+    import app.services.msa_template_service as service
+
+    monkeypatch.setattr(service, "DOCS_DIR", tmp_path)
+    (tmp_path / service.DEFAULT_MSA_FILENAME).write_text("# **Master Services Agreement**\n", encoding="utf-8")
+
+
 def test_default_profile_has_the_owner_entries_and_policies() -> None:
     profile = cp.DEFAULT_PROFILE
     assert [e.id for e in profile.past_performance] == ["fintech-platform", "pharma-dea-automation", "sage-expertise", "local-service-automation"]
@@ -53,7 +67,7 @@ def test_load_falls_back_to_default_when_the_database_is_unavailable(monkeypatch
     assert cp.load() == cp.DEFAULT_PROFILE
 
 
-def test_new_proposals_take_the_company_default_support_percent(db) -> None:
+def test_new_proposals_take_the_company_default_support_percent(db, default_msa) -> None:
     from app.models import Client
 
     s, http = db

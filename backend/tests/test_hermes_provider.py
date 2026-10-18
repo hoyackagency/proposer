@@ -251,6 +251,35 @@ def test_crewai_llm_calls_the_profile_endpoint_with_the_key(gateway) -> None:
         assert banned not in sent["body"]
 
 
+def test_the_real_crewai_llm_refuses_a_message_over_the_cap_before_sending(gateway, hermes_env) -> None:
+    """crewai.LLM(...) is a factory that hands back a native provider instance, so the guard must sit on what it built."""
+    hermes_env.setattr(hermes_client, "message_cap", lambda: (100, "override"))
+    llm = _real_llm(profile("ceo"))
+    concrete = type(llm).__mro__[1]  # the native provider class (OpenAICompletion), not crewai.LLM
+    assert type(llm).__name__ == f"Guarded{concrete.__name__}" and concrete.__name__ != "LLM"
+    with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
+        llm.call("x" * 101)
+    assert gateway.requests == []  # nothing left the backend
+    assert llm.call("x" * 100) == "pong" and len(gateway.requests) == 1  # at the cap is sent whole
+
+
+def test_the_real_crewai_llm_guards_its_async_call_too(gateway, hermes_env) -> None:
+    """crewai's async paths (kickoff_async, async flows) reach the provider through acall, which must apply the
+    same cap check before anything is sent."""
+    import asyncio
+
+    hermes_env.setattr(hermes_client, "message_cap", lambda: (100, "override"))
+    llm = _real_llm(profile("ceo"))
+
+    async def scenario():
+        with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
+            await llm.acall("x" * 101)
+        assert gateway.requests == []  # nothing left the backend
+        return await llm.acall("x" * 100)  # at the cap is sent whole
+
+    assert asyncio.run(scenario()) == "pong" and len(gateway.requests) == 1
+
+
 def test_gateway_401_surfaces_as_an_error(gateway) -> None:
     gateway.set(lambda path, body: (401, {"error": {"message": "Invalid API key", "type": "invalid_request_error"}}))
     llm = _real_llm(profile("ceo"))
@@ -512,3 +541,28 @@ def test_health_route_is_never_greener_than_the_writer_preflight(hermes_env, ser
 
     with pytest.raises(hermes_client.HermesError):
         hermes_client.preflight("ceo", transport=httpx.MockTransport(gateway))
+
+
+def test_health_reports_the_message_cap(hermes_env) -> None:
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+
+    hermes_env.setattr(llm_routes, "_probe", _health_probe([]))
+    hermes_env.setattr(hermes_client, "message_cap", lambda: (1_048_576, "manifest"))
+    hermes_env.setattr(hermes_client, "manifest_cap", lambda: (1_048_576, "fresh"))
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["message_cap_chars"] == 1_048_576 and body["message_cap_source"] == "manifest"
+    assert body["message_cap_manifest"] == "fresh"
+    # (F8) A default cap says why: the manifest state tells a lost attestation from an unpatched gateway.
+    hermes_env.setattr(hermes_client, "message_cap", lambda: (65_536, "default"))
+    hermes_env.setattr(hermes_client, "manifest_cap", lambda: (1_048_576, "stale"))
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["message_cap_source"] == "default" and body["message_cap_manifest"] == "stale"
+    # Reported even when the gateway base is unset: the cap is a backend fact, not a probe result.
+    hermes_env.delenv("HERMES_API_BASE")
+    config.get_settings.cache_clear()
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["message_cap_chars"] == 65_536 and body["message_cap_source"] == "default"
+    assert body["message_cap_manifest"] == "stale"
