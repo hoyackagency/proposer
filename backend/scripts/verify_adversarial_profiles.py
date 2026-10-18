@@ -69,6 +69,15 @@ def _record(cfg, config_bytes, persona, context_tokens):
 
 
 def verify(root, context_tokens):
+    """The manifest alone; attest() also says which writer profiles could not be attested."""
+    return attest(root, context_tokens)[0]
+
+
+def attest(root, context_tokens):
+    """(manifest, problems). The manifest covers the 16 reviewer profiles, which must all pass, plus every writer
+    profile that could be attested. A writer profile never stops the manifest: one that cannot be attested is left out
+    with a warning on stderr, and problems lists (name, reason) for each left out for a reason other than not being
+    provisioned, so the command can still exit non-zero after the manifest is written."""
     root_config = yaml.safe_load((root / "config.yaml").read_text()) or {}
     profiles = {}
     for family, model in REVIEWER_MODELS:
@@ -84,20 +93,45 @@ def verify(root, context_tokens):
                 )
             profiles[name] = _record(cfg, config_bytes, persona, context_tokens)
     verified_models = {model for _, model in REVIEWER_MODELS}
+    problems = []
     for name in WRITER_PROFILES:
         directory = root / "profiles" / name
         if not directory.is_dir():
-            print(f"warning: {name} is not provisioned under {directory.parent}; not attested", file=sys.stderr)
+            print(f"warning: {name}: not provisioned under {directory.parent}; not attested", file=sys.stderr)
             continue
-        config_bytes = (directory / "config.yaml").read_bytes()
-        persona = (directory / "SOUL.md").read_bytes()
-        cfg = yaml.safe_load(config_bytes) or {}
-        actual = cfg.get("model", {}).get("default")
-        if not actual or not _isolation_accepted(cfg, root_config):
-            raise ValueError(f"{name}: tool, memory or fallback isolation is not accepted")
-        # --context-tokens was verified for the four reviewer models only; a writer on another model records none.
-        profiles[name] = _record(cfg, config_bytes, persona, context_tokens if actual in verified_models else None)
-    return {"schema_version": "1.1", "verified_at": time.time(), "profiles": profiles}
+        try:
+            profiles[name] = _writer_record(directory, root_config, context_tokens, verified_models)
+        except Exception as exc:
+            reason = _writer_problem(exc)
+            print(f"warning: {name}: {reason}; not attested", file=sys.stderr)
+            problems.append((name, reason))
+    return {"schema_version": "1.1", "verified_at": time.time(), "profiles": profiles}, problems
+
+
+def _writer_record(directory, root_config, context_tokens, verified_models):
+    """A writer-side profile's record, or an error saying why it cannot be attested."""
+    config_bytes = (directory / "config.yaml").read_bytes()
+    persona = (directory / "SOUL.md").read_bytes()
+    cfg = yaml.safe_load(config_bytes) or {}
+    if not isinstance(cfg, dict):
+        raise ValueError("config.yaml is not a mapping")
+    model = cfg.get("model")
+    actual = model.get("default") if isinstance(model, dict) else None
+    if not isinstance(actual, str) or not actual.strip():
+        raise ValueError("config.yaml names no model default")
+    if not _isolation_accepted(cfg, root_config):
+        raise ValueError("tool, memory or fallback isolation is not accepted")
+    # --context-tokens was verified for the four reviewer models only; a writer on another model records none.
+    return _record(cfg, config_bytes, persona, context_tokens if actual in verified_models else None)
+
+
+def _writer_problem(exc):
+    """One line saying why a writer profile was not attested."""
+    if isinstance(exc, FileNotFoundError):
+        return f"{Path(exc.filename).name} is missing" if exc.filename else "a profile file is missing"
+    if isinstance(exc, yaml.YAMLError):
+        return "config.yaml is not valid YAML"
+    return str(exc) or type(exc).__name__
 
 
 # The source root the gateway's launcher puts first on sys.path; the service's command line reads
@@ -202,7 +236,8 @@ def attest_gateway(hermes_root: Path, explicit: Path | None = None) -> dict:
         return unknown
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    """Write the manifest; 0 unless a provisioned writer profile could not be attested (the manifest is written first)."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-root", type=Path, default=Path.home() / ".hermes")
     parser.add_argument("--output", type=Path, required=True)
@@ -218,13 +253,24 @@ if __name__ == "__main__":
         default=None,
         help="api_server.py of the running gateway; found through the service's process by default",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.context_tokens < 4096:
         parser.error("Verify a context window of at least 4096 tokens")
-    manifest = verify(args.hermes_root, args.context_tokens)
+    manifest, problems = attest(args.hermes_root, args.context_tokens)
     manifest["gateway"] = attest_gateway(args.hermes_root, args.gateway_source)
     args.output.write_text(json.dumps(manifest, indent=2) + "\n")
     print(
         f"Validated {len(manifest['profiles'])} profiles; nonsecret manifest saved to {args.output}. HTTP route acceptance remains required."
         f" Gateway message cap: {manifest['gateway']['api_server_max_normalized_text_length']}."
     )
+    if problems:
+        print(
+            "error: writer profiles not attested: " + ", ".join(f"{name} ({reason})" for name, reason in problems),
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
