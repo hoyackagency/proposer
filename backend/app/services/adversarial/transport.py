@@ -136,7 +136,7 @@ class HermesTransport:
                 or info["tools_enabled"]
                 or info["memory_enabled"]
                 or info["fallback_enabled"]
-                or info.get("context_tokens", 0) < self.config.context_window_tokens
+                or (info.get("context_tokens") or 0) < self.config.context_window_tokens  # null never raises
             ):
                 raise ValueError("unsafe profile")
             if not info["config_sha256"] or not info["persona_sha256"]:
