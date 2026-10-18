@@ -404,6 +404,8 @@ function ClientManager() {
     legal_name: "",
     entity_type: "",
     formation_jurisdiction: "",
+    source: "",
+    source_id: "",
   });
 
   useEffect(() => {
@@ -420,6 +422,8 @@ function ClientManager() {
       legal_name: selectedClient.legal_name ?? "",
       entity_type: selectedClient.entity_type ?? "",
       formation_jurisdiction: selectedClient.formation_jurisdiction ?? "",
+      source: selectedClient.source ?? "",
+      source_id: selectedClient.source_id ?? "",
     });
   }, [selectedClient]);
 
@@ -519,7 +523,15 @@ function ClientManager() {
               value={form.billing_rate}
               onChange={(event) => setForm((current) => ({ ...current, billing_rate: event.target.value }))}
             />
+            <Text fontWeight="600" mt={2}>Deal source</Text>
+            <Input placeholder="Source (upwork, hubspot, campaign, referral, direct)" value={form.source} onChange={(event) => setForm((current) => ({ ...current, source: event.target.value }))} />
+            <Input placeholder="Source id (Upwork job number, HubSpot record, campaign id)" value={form.source_id} onChange={(event) => setForm((current) => ({ ...current, source_id: event.target.value }))} />
             <Text fontWeight="600" mt={2}>Contract details (fill the MSA)</Text>
+            {selectedClient?.legal_fields_missing?.length ? (
+              <Text fontSize="sm" color="orange.600">
+                The MSA prints generic words for: {selectedClient.legal_fields_missing.map((f) => ({ entity_type: "entity type", formation_jurisdiction: "state of formation", address: "notice address" })[f] ?? f).join(", ")}. Fill them before signature.
+              </Text>
+            ) : null}
             <Input placeholder="Signatory title (e.g. President and CEO)" value={form.contact_title} onChange={(event) => setForm((current) => ({ ...current, contact_title: event.target.value }))} />
             <Input placeholder="Legal name (if different from company name)" value={form.legal_name} onChange={(event) => setForm((current) => ({ ...current, legal_name: event.target.value }))} />
             <Input placeholder="Entity type (e.g. corporation, limited liability company)" value={form.entity_type} onChange={(event) => setForm((current) => ({ ...current, entity_type: event.target.value }))} />
