@@ -27,6 +27,19 @@ def isolated_global_engine(monkeypatch):
     engine.dispose()
 
 
+@pytest.fixture(autouse=True)
+def writer_event_log_in_tmp(monkeypatch, tmp_path):
+    """The writer's JSONL event log goes under tmp_path, never backend/logs/proposal_writer.jsonl.
+
+    That file had grown to 25 MB of test events on the owner's machine. GENERATION_LOG_PATH is repointed before any
+    event; the rotating handler follows the path (proposal_writer_service._generation_log_handler), so nothing a test
+    logs reaches the real file. A test that wants to read the log repoints it again to a path of its own.
+    """
+    from app.services import proposal_writer_service as writer
+
+    monkeypatch.setattr(writer, "GENERATION_LOG_PATH", tmp_path / "logs" / "proposal_writer.jsonl")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def no_background_workers_and_no_comfy_key():
     """A test that starts the app (`with TestClient(app)`) must never start a real worker or hold the .env Comfy key.
