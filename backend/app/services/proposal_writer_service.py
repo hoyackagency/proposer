@@ -987,7 +987,28 @@ def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
 
 
 def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
-    return llm_cls(**_crewai_llm_kwargs(llm_config))
+    """A crewai LLM bound to the gateway whose every call is checked against the gateway's message cap first.
+
+    crewai assembles the prompts itself (task description, context, earlier task outputs), so the check sits on
+    the call: a message over the cap raises hermes_client.HermesMessageTooLarge before anything is sent, instead
+    of the gateway truncating it silently. The cap is read once per LLM build.
+
+    crewai.LLM(...) is a factory: with provider="openai" it hands back a native OpenAICompletion, not an instance
+    of LLM, so a subclass of llm_cls would be built and thrown away. The guard therefore subclasses the class of
+    the instance the factory actually returned, and that instance adopts it.
+    """
+    cap, _ = hermes_client.message_cap()
+    llm = llm_cls(**_crewai_llm_kwargs(llm_config))
+    concrete = type(llm)
+
+    class GuardedLLM(concrete):  # type: ignore[misc,valid-type]
+        def call(self, messages, *args, **kwargs):
+            hermes_client.check_message_sizes(messages, cap)
+            return super().call(messages, *args, **kwargs)
+
+    GuardedLLM.__name__ = GuardedLLM.__qualname__ = concrete.__name__
+    llm.__class__ = GuardedLLM
+    return llm
 
 
 def _prepare_hermes(llm_config: dict[str, object]) -> None:

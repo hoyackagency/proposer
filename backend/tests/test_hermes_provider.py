@@ -251,6 +251,16 @@ def test_crewai_llm_calls_the_profile_endpoint_with_the_key(gateway) -> None:
         assert banned not in sent["body"]
 
 
+def test_the_real_crewai_llm_refuses_a_message_over_the_cap_before_sending(gateway, hermes_env) -> None:
+    """crewai.LLM(...) is a factory that hands back a native provider instance, so the guard must sit on what it built."""
+    hermes_env.setattr(hermes_client, "message_cap", lambda: (100, "override"))
+    llm = _real_llm(profile("ceo"))
+    with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
+        llm.call("x" * 101)
+    assert gateway.requests == []  # nothing left the backend
+    assert llm.call("x" * 100) == "pong" and len(gateway.requests) == 1  # at the cap is sent whole
+
+
 def test_gateway_401_surfaces_as_an_error(gateway) -> None:
     gateway.set(lambda path, body: (401, {"error": {"message": "Invalid API key", "type": "invalid_request_error"}}))
     llm = _real_llm(profile("ceo"))
