@@ -153,8 +153,9 @@ def test_the_crew_llm_refuses_a_message_over_the_cap(no_agent_config, monkeypatc
     llm = pws._build_crewai_llm(RecordingLLM, pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo")))
     assert isinstance(llm, RecordingLLM)
     llm.call([{"role": "user", "content": "x" * 100}])
-    with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #2 is 101"):
+    with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #2 is 101") as excinfo:
         llm.call([{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 101}])
+    assert str(excinfo.value).endswith("(cap source: override)")  # the source read with the cap at build time
     with pytest.raises(hermes_client.HermesMessageTooLarge):
         llm.call("y" * 101)  # crewai also passes a bare string
     assert llm.calls == [[{"role": "user", "content": "x" * 100}]]  # only the call at the cap went through

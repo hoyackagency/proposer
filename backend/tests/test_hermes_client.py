@@ -16,6 +16,7 @@ from app.services.hermes_client import (
     HermesMessageTooLarge,
     chat_json,
     check_message_sizes,
+    manifest_cap,
     message_cap,
     message_text_length,
 )
@@ -220,6 +221,51 @@ def test_check_message_sizes_names_the_message_and_the_remedy() -> None:
     text = str(excinfo.value)
     assert "user message #2" in text and "101" in text and "100" in text
     assert "MAX_NORMALIZED_TEXT_LENGTH" in text and "x" * 20 not in text
+    assert "cap source" not in text  # a bare cap has no known source
+
+
+def test_check_message_sizes_names_the_cap_source_when_known(monkeypatch) -> None:
+    # (F8) A caller that read message_cap() passes the source along ...
+    with pytest.raises(HermesMessageTooLarge) as excinfo:
+        check_message_sizes([{"role": "user", "content": "x" * 101}], cap=100, source="manifest")
+    assert str(excinfo.value).endswith(" (cap source: manifest)")
+    # ... and a check that derives the cap itself reports where it came from.
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (50, "override"))
+    with pytest.raises(HermesMessageTooLarge, match=r"passes at most 50 characters.*\(cap source: override\)$"):
+        check_message_sizes("u" * 51)
+
+
+def test_manifest_cap_reports_the_manifest_state(tmp_path, monkeypatch) -> None:
+    # (F8) The health route shows this state beside the cap, so a default cap can be told apart from a lost one.
+    write_manifest(tmp_path, monkeypatch, {"api_server_max_normalized_text_length": 1_048_576})
+    assert manifest_cap() == (1_048_576, "fresh")
+    write_manifest(tmp_path, monkeypatch, {"api_server_max_normalized_text_length": 1_048_576}, age_seconds=90_000)
+    assert manifest_cap() == (1_048_576, "stale")
+    write_manifest(tmp_path, monkeypatch, {"api_server_max_normalized_text_length": None})
+    assert manifest_cap() == (None, "missing")
+    write_manifest(tmp_path, monkeypatch, None)  # schema 1.0: no gateway section at all
+    assert manifest_cap() == (None, "missing")
+    monkeypatch.setattr(get_settings(), "hermes_review_manifest_file", str(tmp_path / "absent.json"))
+    assert manifest_cap() == (None, "absent")
+    garbage = tmp_path / "garbage.json"
+    garbage.write_text("{not json")
+    monkeypatch.setattr(get_settings(), "hermes_review_manifest_file", str(garbage))
+    assert manifest_cap() == (None, "unreadable")
+    garbage.write_text(json.dumps({"profiles": {}}))  # no verified_at
+    assert manifest_cap() == (None, "unreadable")
+    garbage.write_text(json.dumps([1, 2, 3]))  # not an object
+    assert manifest_cap() == (None, "unreadable")
+
+
+def test_a_gateway_section_that_is_not_an_object_is_no_value(tmp_path, monkeypatch) -> None:
+    # (F5) A corrupted or hand-edited manifest never crashes the cap derivation; it is simply no attestation.
+    monkeypatch.setattr(get_settings(), "hermes_max_message_chars", None)
+    for gateway in ("1048576", ["api_server_max_normalized_text_length", 1_048_576], 1_048_576, True):
+        write_manifest(tmp_path, monkeypatch, gateway)
+        assert manifest_cap() == (None, "missing")
+        assert message_cap() == (UPSTREAM_MESSAGE_CAP, "default")
+    write_manifest(tmp_path, monkeypatch, {"api_server_max_normalized_text_length": "1048576"})  # a string
+    assert message_cap() == (UPSTREAM_MESSAGE_CAP, "default")
 
 
 def test_chat_json_refuses_an_oversized_message_before_posting(gateway, monkeypatch) -> None:
@@ -235,3 +281,14 @@ def test_empty_override_means_unset(monkeypatch) -> None:
 
     assert Settings(hermes_max_message_chars="").hermes_max_message_chars is None
     assert Settings(hermes_max_message_chars="2048").hermes_max_message_chars == 2048
+
+
+@pytest.mark.parametrize("value", [-5, 0, "-5", "0"])
+def test_override_must_be_a_positive_integer(value) -> None:
+    # (F6) A zero or negative knob would refuse every message; it is a configuration error, not a cap.
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    with pytest.raises(ValidationError, match="hermes_max_message_chars"):
+        Settings(hermes_max_message_chars=value)

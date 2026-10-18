@@ -52,30 +52,45 @@ def message_text_length(content) -> int:
     return len(str(content))
 
 
+def manifest_cap() -> tuple[int | None, str]:
+    """(attested characters or None, manifest state). The host manifest's gateway value and how far it can be
+    trusted: "fresh" (younger than MANIFEST_MAX_AGE_SECONDS with a positive integer value), "stale" (older),
+    "absent" (no file), "unreadable" (not a JSON object with a verified_at) or "missing" (fresh, but no positive
+    integer value: an older schema, a null attestation or a gateway section that is not an object)."""
+    try:
+        manifest = json.loads(Path(get_settings().hermes_review_manifest_file).read_text())
+        age = time.time() - float(manifest["verified_at"])
+    except FileNotFoundError:
+        return None, "absent"
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, "unreadable"
+    gateway = manifest.get("gateway")
+    value = gateway.get("api_server_max_normalized_text_length") if isinstance(gateway, dict) else None
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        value = None
+    if age > MANIFEST_MAX_AGE_SECONDS:
+        return value, "stale"
+    return value, "fresh" if value else "missing"
+
+
 def message_cap() -> tuple[int, str]:
     """(characters, source). The host attestation's gateway value when the manifest is fresh, else the upstream
     default; HERMES_MAX_MESSAGE_CHARS may only lower it. Sources: manifest, default, override."""
-    settings = get_settings()
-    attested = None
-    try:
-        manifest = json.loads(Path(settings.hermes_review_manifest_file).read_text())
-        if time.time() - float(manifest["verified_at"]) <= MANIFEST_MAX_AGE_SECONDS:
-            value = (manifest.get("gateway") or {}).get("api_server_max_normalized_text_length")
-            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-                attested = value
-    except (OSError, ValueError, KeyError, TypeError):
-        attested = None
-    cap, source = (attested, "manifest") if attested else (UPSTREAM_MESSAGE_CAP, "default")
-    override = settings.hermes_max_message_chars
+    attested, state = manifest_cap()
+    cap, source = (attested, "manifest") if state == "fresh" else (UPSTREAM_MESSAGE_CAP, "default")
+    override = get_settings().hermes_max_message_chars
     if override and override < cap:
         cap, source = override, "override"
     return cap, source
 
 
-def check_message_sizes(messages, cap: int | None = None) -> None:
-    """Raise HermesMessageTooLarge for the first message whose text exceeds the cap. Nothing is sent."""
+def check_message_sizes(messages, cap: int | None = None, source: str | None = None) -> None:
+    """Raise HermesMessageTooLarge for the first message whose text exceeds the cap. Nothing is sent.
+
+    Without a cap the current message_cap() is used. The error names the cap's source when it is known: derived
+    here, or passed by a caller that read message_cap() itself (the guarded crewai LLM reads it once per build)."""
     if cap is None:
-        cap, _ = message_cap()
+        cap, source = message_cap()
     if isinstance(messages, str):
         messages = [{"role": "user", "content": messages}]
     for index, message in enumerate(messages or []):
@@ -89,7 +104,7 @@ def check_message_sizes(messages, cap: int | None = None) -> None:
                 f"The {role} message #{index + 1} is {length:,} characters; the Hermes gateway passes at most "
                 f"{cap:,} characters per message whole and silently truncates the rest (api_server "
                 "MAX_NORMALIZED_TEXT_LENGTH). Nothing was sent. Shorten the input, or raise the gateway constant "
-                "and refresh the host manifest."
+                "and refresh the host manifest." + (f" (cap source: {source})" if source else "")
             )
 
 

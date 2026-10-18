@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 from dotenv import dotenv_values
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -45,8 +45,9 @@ class Settings(BaseSettings):
     hermes_timeout_seconds: float = 900.0
     hermes_review_manifest_file: str = "/run/hermes-review-profiles.json"
     # The longest message text the gateway passes through whole. Normally derived from the host attestation
-    # (gateway.api_server_max_normalized_text_length in the review manifest); this knob can only lower it.
-    hermes_max_message_chars: int | None = None
+    # (gateway.api_server_max_normalized_text_length in the review manifest); this knob can only lower it. Zero or
+    # negative would refuse every message, so it is rejected as a configuration error; empty means unset.
+    hermes_max_message_chars: int | None = Field(default=None, gt=0)
 
     @field_validator("hermes_max_message_chars", mode="before")
     @classmethod

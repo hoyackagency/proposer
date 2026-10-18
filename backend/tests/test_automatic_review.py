@@ -500,6 +500,7 @@ def test_oversized_packet_for_the_gateway_is_visible_and_recoverable_by_manual_s
         assert data["status"] == "blocked" and data["terminal"]
         assert data["error"].startswith("Evidence packet is")
         assert "passes at most 500 characters" in data["error"]
+        assert data["error"].endswith("(cap source: override)")  # (F8) the operator sees where the cap came from
         assert data["finalized_run_id"] == data["writer_run_id"]
         assert delivery_guard(s, pid) is None  # Blocked review never holds export.
         assert s.exec(select(ReviewPanel)).all() == [] and FakeTransport.calls == []  # nothing was dispatched

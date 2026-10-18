@@ -549,10 +549,18 @@ def test_health_reports_the_message_cap(hermes_env) -> None:
 
     hermes_env.setattr(llm_routes, "_probe", _health_probe([]))
     hermes_env.setattr(hermes_client, "message_cap", lambda: (1_048_576, "manifest"))
+    hermes_env.setattr(hermes_client, "manifest_cap", lambda: (1_048_576, "fresh"))
     body = TestClient(app).get("/api/v1/llm/hermes/health").json()
     assert body["message_cap_chars"] == 1_048_576 and body["message_cap_source"] == "manifest"
+    assert body["message_cap_manifest"] == "fresh"
+    # (F8) A default cap says why: the manifest state tells a lost attestation from an unpatched gateway.
+    hermes_env.setattr(hermes_client, "message_cap", lambda: (65_536, "default"))
+    hermes_env.setattr(hermes_client, "manifest_cap", lambda: (1_048_576, "stale"))
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["message_cap_source"] == "default" and body["message_cap_manifest"] == "stale"
     # Reported even when the gateway base is unset: the cap is a backend fact, not a probe result.
     hermes_env.delenv("HERMES_API_BASE")
     config.get_settings.cache_clear()
     body = TestClient(app).get("/api/v1/llm/hermes/health").json()
-    assert body["message_cap_chars"] == 1_048_576 and body["message_cap_source"] == "manifest"
+    assert body["message_cap_chars"] == 65_536 and body["message_cap_source"] == "default"
+    assert body["message_cap_manifest"] == "stale"

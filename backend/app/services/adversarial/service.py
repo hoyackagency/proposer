@@ -123,7 +123,7 @@ def start(session, proposal_id, request, expected_run_id=None):
         packet = build_packet(
             session, proposal, json.loads(latest.output_json), str(latest.id)
         )
-        cap, _ = hermes_client.message_cap()
+        cap, source = hermes_client.message_cap()
         # The exact user message the worker will send: the round packet (the panel run id and the attempt id
         # are both 36-character UUIDs) behind the review prefix.
         user_chars = len(user_message("0" * 36, round_packet(packet, "0" * 36, 1)))
@@ -131,7 +131,7 @@ def start(session, proposal_id, request, expected_run_id=None):
             raise ValueError(
                 f"Evidence packet is {user_chars:,} characters; the Hermes gateway passes at most {cap:,} "
                 "characters per message whole and truncates the rest silently. Nothing was dispatched. Raise "
-                "the gateway constant and refresh the host manifest, or shorten the proposal."
+                f"the gateway constant and refresh the host manifest, or shorten the proposal. (cap source: {source})"
             )
         if len(canonical(packet).encode()) > cfg.max_packet_bytes:
             raise ValueError(

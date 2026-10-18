@@ -997,18 +997,18 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
     of LLM, so a subclass of llm_cls would be built and thrown away. The guard therefore subclasses the class of
     the instance the factory actually returned, and that instance adopts it.
     """
-    cap, _ = hermes_client.message_cap()
+    cap, source = hermes_client.message_cap()
     llm = llm_cls(**_crewai_llm_kwargs(llm_config))
     concrete = type(llm)
 
     class GuardedLLM(concrete):  # type: ignore[misc,valid-type]
         def call(self, messages, *args, **kwargs):
-            hermes_client.check_message_sizes(messages, cap)
+            hermes_client.check_message_sizes(messages, cap, source)
             return super().call(messages, *args, **kwargs)
 
         async def acall(self, messages, *args, **kwargs):
             # crewai's async paths (kickoff_async, async flows) bypass call(); the same check sits here.
-            hermes_client.check_message_sizes(messages, cap)
+            hermes_client.check_message_sizes(messages, cap, source)
             return await super().acall(messages, *args, **kwargs)
 
     GuardedLLM.__name__ = GuardedLLM.__qualname__ = concrete.__name__
