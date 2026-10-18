@@ -56,6 +56,7 @@ SOW_KEYS = {
 }
 CONTROL_KEYS = {"commitment_package", "sow_warranty_days"}
 
+
 def used_keys(template_text: str) -> set[str]:
     """Placeholder keys the template text actually uses."""
     return {match.group(1).replace("\\", "") for match in PLACEHOLDER_RE.finditer(template_text)}

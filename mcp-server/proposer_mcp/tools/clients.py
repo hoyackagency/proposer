@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from ..client import ProposerClient
 from ._util import compact
@@ -10,7 +10,7 @@ from ._util import compact
 
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
-    def list_clients(legal_fields: str | None = None) -> list:
+    def list_clients(legal_fields: Literal["incomplete"] | None = None) -> list:
         """List all clients (companies), newest first.
 
         legal_fields="incomplete" returns only clients whose MSA details (entity type, state of formation, notice
@@ -86,7 +86,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
         source: str | None = None,
         source_id: str | None = None,
     ) -> dict:
-        """Update fields on an existing client. Only provided fields change."""
+        """Update fields on an existing client. Only provided fields change.
+
+        Do not edit a client (including source/source_id) while one of its proposals is under review: the edit
+        changes the review packet's digest and ends the panel with "changed during review".
+        """
         body = compact(
             company_name=company_name,
             contact_name=contact_name,

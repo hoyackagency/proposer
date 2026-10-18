@@ -136,8 +136,12 @@ def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def get_msa_fields(proposal_id: str) -> dict:
         """Show how the proposal's MSA will be filled: template, whether exhibit tables bind into the
-        Statement of Work as schedules, every placeholder value, and the placeholders still missing
-        (they print as blank lines to complete by hand or via update_proposal msa_fields)."""
+        Statement of Work as schedules, and every placeholder value.
+
+        Client details (legal name, entity type, state of formation, notice address, signatory) that are blank
+        print as generic words and are listed under `placeholders`; that is an export warning and never blocks.
+        `missing` lists only the non-client fields that still print as blank lines and block the export;
+        complete them by hand or via update_proposal msa_fields."""
         return client.get(f"/proposals/{proposal_id}/msa-fields")
 
     @mcp.tool()

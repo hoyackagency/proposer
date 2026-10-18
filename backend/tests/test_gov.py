@@ -647,3 +647,32 @@ def test_gov_without_msa_attachment_has_no_msa_placeholder_finding(session, monk
     proposal = _gov_with_msa(session, monkeypatch, tmp_path, False)
     record = docs.generate_markdown(session, proposal.id, force=True)
     assert "msa_placeholder" not in {f["id"] for f in json.loads(record.check_report_json)["findings"]}
+
+
+def _msa_findings(record):
+    return [f for f in json.loads(record.check_report_json)["findings"] if f["id"] == "msa_placeholder"]
+
+
+def test_gov_msa_placeholders_stay_frozen_when_the_client_is_filled_later(session, monkeypatch, tmp_path):
+    proposal = _gov_with_msa(session, monkeypatch, tmp_path, True)
+    before = _msa_findings(docs.generate_markdown(session, proposal.id, force=True))
+    assert len(before) == 1
+    assert "entity" in json.dumps(before).lower() or "company" in json.dumps(before).lower()
+    client = session.get(Client, proposal.client_id)
+    client.entity_type = "limited liability company"; client.formation_jurisdiction = "Delaware"; client.address = "1 Main St, Springfield"
+    session.add(client); session.commit()
+    after = _msa_findings(docs.generate_markdown(session, proposal.id, force=True))
+    # The printed contract text is frozen, so the warning still lists what that text printed as generic words.
+    assert after == before
+
+
+def test_gov_draft_without_msa_placeholders_field_exports_without_the_finding(session, monkeypatch, tmp_path):
+    from app.services.proposal_writer_service import latest_proposal_draft
+    proposal = _gov_with_msa(session, monkeypatch, tmp_path, True)
+    run = session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id).order_by(AgentRun.created_at.desc())).first()
+    raw = json.loads(run.output_json)
+    assert raw["msa_placeholders"]
+    raw.pop("msa_placeholders")
+    run.output_json = json.dumps(raw); session.add(run); session.commit()
+    assert latest_proposal_draft(session, proposal.id).msa_placeholders == []
+    assert _msa_findings(docs.generate_markdown(session, proposal.id, force=True)) == []

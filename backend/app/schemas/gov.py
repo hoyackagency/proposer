@@ -135,6 +135,8 @@ class GovProposalDraft(GovNarrative):
     attach_msa: bool = False
     msa_template: str = "none"
     msa_text: str = ""
+    # Client keys the attached MSA printed as generic words when msa_text was frozen; drafts that predate it default to [].
+    msa_placeholders: list[str] = Field(default_factory=list)
     milestone_scope: dict[str, str] = Field(default_factory=dict)
 
 
