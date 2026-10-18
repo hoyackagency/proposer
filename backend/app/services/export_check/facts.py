@@ -30,7 +30,7 @@ def pricing_total(pricing, draft) -> float | None:
 def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
     """(keys with no value at all, client keys printed as generic words) for the attached MSA; both empty when hidden."""
     from app.services.document_service import _msa_hidden
-    from app.services.msa_fields import PLACEHOLDER_RE, fill_msa, msa_values_and_gaps
+    from app.services.msa_fields import fill_msa, msa_values_and_gaps, used_keys
     from app.services.msa_template_service import read_msa_template, resolve_msa_path
 
     if _msa_hidden(proposal) or not resolve_msa_path(proposal.msa_template).exists():
@@ -39,7 +39,7 @@ def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
     if "{{" not in template:
         return [], []
     values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None)
-    used = {match.group(1).replace("\\", "") for match in PLACEHOLDER_RE.finditer(template)}
+    used = used_keys(template)
     return fill_msa(template, values)[1], [key for key in gaps if key in used]
 
 
@@ -62,7 +62,9 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
 
 
 def gov_facts(proposal, client, fmt: str, pricing_total: float | None = None, engine_stale: str | None = None,
-              payment_terms: PaymentTerms | None = None, engine_run_changed: bool = False, chart_omissions=()) -> ExportFacts:
+              payment_terms: PaymentTerms | None = None, engine_run_changed: bool = False, chart_omissions=(),
+              msa_placeholders=()) -> ExportFacts:
     return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True, pricing_total=pricing_total,
                        payment_terms=payment_terms, advance_wording_wide=payment_terms is not None, client_address=client.address if client else None,
-                       engine_stale=engine_stale, engine_run_changed=engine_run_changed, chart_omissions=list(chart_omissions))
+                       engine_stale=engine_stale, engine_run_changed=engine_run_changed, chart_omissions=list(chart_omissions),
+                       msa_placeholders=list(msa_placeholders))

@@ -56,6 +56,11 @@ SOW_KEYS = {
 }
 CONTROL_KEYS = {"commitment_package", "sow_warranty_days"}
 
+def used_keys(template_text: str) -> set[str]:
+    """Placeholder keys the template text actually uses."""
+    return {match.group(1).replace("\\", "") for match in PLACEHOLDER_RE.finditer(template_text)}
+
+
 # Generic words for client details the owner has not supplied yet (spec 2026-10-18-ws17). Order is report order.
 CLIENT_GENERICS: dict[str, str] = {
     "client_legal_name": "Private company",

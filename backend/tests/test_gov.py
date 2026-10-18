@@ -620,3 +620,30 @@ def test_explicit_amounts_raise_no_hours_times_rate_deterministic_issue(session,
     # The sum guard still applies to explicit amounts.
     raw["pricing_snapshot"]["cost_model"]["total_budget"] += 1
     assert "Milestone amounts do not sum to the quoted total." in deterministic_checks(raw)
+
+
+def _gov_with_msa(session, monkeypatch, tmp_path, attach):
+    from app.services import msa_template_service
+    msa = tmp_path / "msa.md"
+    msa.write_text("# Contract terms\n\nBetween Hoyack and {{client_legal_name}}, a {{client_entity_type}}.")
+    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _: msa)
+    proposal = seed(session); proposal.gov_attach_msa = attach; proposal.msa_template = "msa.md"
+    session.add(proposal); session.commit()
+    generate(session, proposal)
+    return proposal
+
+
+def test_gov_msa_with_missing_client_details_warns_and_never_blocks(session, monkeypatch, tmp_path):
+    proposal = _gov_with_msa(session, monkeypatch, tmp_path, True)
+    # The synthetic draft carries an unrelated '[Input needed: ...]' block, so export forced and check the MSA finding alone.
+    record = docs.generate_markdown(session, proposal.id, force=True)
+    report = json.loads(record.check_report_json)
+    findings = report["findings"]
+    assert "msa_placeholder" not in report["overridden"]
+    assert [f["severity"] for f in findings if f["id"] == "msa_placeholder"] == ["warn"]
+
+
+def test_gov_without_msa_attachment_has_no_msa_placeholder_finding(session, monkeypatch, tmp_path):
+    proposal = _gov_with_msa(session, monkeypatch, tmp_path, False)
+    record = docs.generate_markdown(session, proposal.id, force=True)
+    assert "msa_placeholder" not in {f["id"] for f in json.loads(record.check_report_json)["findings"]}

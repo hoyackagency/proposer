@@ -158,3 +158,8 @@ def test_fill_msa_reports_no_client_key_missing() -> None:
     text = "{{client_legal_name}}, a {{client_formation_jurisdiction}} {{client_entity_type}} at {{client_notice_address}}"
     filled, missing = mf.fill_msa(text, mf.msa_field_values(proposal(), client(), None))
     assert missing == [] and filled == "Lighting Maintenance Inc., a privately held company at Unknown address"
+
+
+def test_whitespace_only_override_still_prints_the_generic_word() -> None:
+    values, gaps = mf.msa_values_and_gaps(proposal(msa_fields_json='{"client_entity_type": "   "}'), None, None)
+    assert values["client_entity_type"] == "company" and "client_entity_type" in gaps

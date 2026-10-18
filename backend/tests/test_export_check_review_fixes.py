@@ -95,13 +95,13 @@ def out(bound, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("generate", [docs_module.generate_markdown, docs_module.generate_docx])
-def test_blocked_export_keeps_the_earlier_export_of_the_same_version(out, generate) -> None:
+def test_blocked_export_keeps_the_earlier_export_of_the_same_version(out, generate, tmp_path) -> None:
     from pathlib import Path
 
     s, proposal, client = out
     earlier = generate(s, proposal.id)
     before = Path(earlier.storage_key).read_bytes()
-    add_unfillable_field()
+    add_unfillable_field(tmp_path / "MSA-2026.md")
     with pytest.raises(ExportBlocked):
         generate(s, proposal.id)
     assert Path(earlier.storage_key).read_bytes() == before

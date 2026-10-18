@@ -46,18 +46,18 @@ def complete(s, proposal) -> None:
 
 
 @pytest.mark.parametrize("generate", [docs_module.generate_markdown, docs_module.generate_docx])
-def test_blocked_export_saves_nothing(out, generate) -> None:
+def test_blocked_export_saves_nothing(out, generate, tmp_path) -> None:
     s, proposal, draft, directory = out
-    add_unfillable_field()
+    add_unfillable_field(tmp_path / "MSA-2026.md")
     with pytest.raises(ExportBlocked) as caught:
         generate(s, proposal.id)
     assert "msa_missing" in {f.id for f in caught.value.report.blocking}
     assert rows(s) == [] and not any(directory.glob("*.*"))
 
 
-def test_forced_export_records_the_override(out) -> None:
+def test_forced_export_records_the_override(out, tmp_path) -> None:
     s, proposal, draft, directory = out
-    add_unfillable_field()
+    add_unfillable_field(tmp_path / "MSA-2026.md")
     record = docs_module.generate_docx(s, proposal.id, force=True)
     report = json.loads(record.check_report_json)
     assert report["forced"] is True and "msa_missing" in report["overridden"]
@@ -76,14 +76,14 @@ def test_clean_export_has_only_warnings(out) -> None:
 
 def test_dry_run_persists_nothing(out, tmp_path) -> None:
     s, proposal, draft, directory = out
-    add_unfillable_field()
+    add_unfillable_field(tmp_path / "MSA-2026.md")
     record = docs_module.generate_docx(s, proposal.id, persist=False, output_dir=tmp_path / "dry")
     assert rows(s) == [] and "msa_missing" in record.check_report_json
 
 
-def test_blocked_pdf_leaves_no_files_or_rows(pdf_out) -> None:
+def test_blocked_pdf_leaves_no_files_or_rows(pdf_out, tmp_path) -> None:
     s, proposal, draft, directory = pdf_out
-    add_unfillable_field()
+    add_unfillable_field(tmp_path / "MSA-2026.md")
     with pytest.raises(ExportBlocked):
         docs_module.generate_pdf(s, proposal.id)
     assert rows(s) == []
