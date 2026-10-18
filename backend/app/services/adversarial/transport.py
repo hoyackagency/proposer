@@ -56,6 +56,11 @@ class UncertainExecution(TransportError):
     """The gateway may still be executing the request; do not overlap another call."""
 
 
+class MessageTooLarge(TransportError):
+    """A message over the gateway cap, refused before anything was sent. The text names roles and counts only.
+    Never retried: the packet does not shrink and the cap does not grow between attempts."""
+
+
 class HermesTransport:
     def __init__(self, config):
         self.config = config
@@ -176,7 +181,7 @@ class HermesTransport:
         try:
             hermes_client.check_message_sizes(body["messages"])
         except hermes_client.HermesMessageTooLarge as exc:
-            raise TransportError(str(exc)) from None
+            raise MessageTooLarge(str(exc)) from None
         if (
             len(canonical(body).encode()) + self.config.max_output_tokens
             > self.config.context_window_tokens
