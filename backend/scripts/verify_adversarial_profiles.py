@@ -5,6 +5,9 @@ Run with Hermes' Python (PyYAML required), then mount only the output file read-
 as HERMES_REVIEW_MANIFEST_FILE. Gateway runtime model identity is verified separately.
 The manifest's `gateway` section records the running gateway's per-message text cap
 (MAX_NORMALIZED_TEXT_LENGTH in its api_server.py), which Proposer refuses to exceed.
+The 16 reviewer profiles must match their expected models; the writer-side profiles
+(proposal-writer, art-director) are attested with the same isolation checks when they
+exist, recording the model their config.yaml names, and skipped with a warning when not.
 """
 
 import argparse
@@ -14,59 +17,86 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 import yaml
+
+REVIEWER_MODELS = [
+    ("sol", "gpt-5.6-sol"),
+    ("astra", "gpt-6-astra"),
+    ("deepseek", "deepseek-v4.1-flash"),
+    ("grok", "grok-4.6"),
+]
+# The writer-side profiles (WS8 proposal-writer, WS5 art-director): the same isolation as a reviewer, but Hermes owns
+# their model, so the manifest records whatever config.yaml says instead of asserting one. A profile that is not
+# provisioned is a warning, never a failure: the reviewer attestation must still be written.
+WRITER_PROFILES = ["proposal-writer", "art-director"]
+
+
+def _isolation_accepted(cfg, root_config):
+    """No API-server tools, X Search disabled, memory and user profile off, no fallback model or provider."""
+    memory = cfg.get("memory", {})
+    fallback = any(
+        cfg.get(k, root_config.get(k))
+        for k in [
+            "fallback_model",
+            "fallback_models",
+            "fallback_provider",
+            "fallback_providers",
+        ]
+    )
+    return (
+        cfg.get("platform_toolsets", {}).get("api_server") == []
+        and "x_search" in cfg.get("agent", {}).get("disabled_toolsets", [])
+        and memory.get("memory_enabled") is False
+        and memory.get("user_profile_enabled") is False
+        and not fallback
+    )
+
+
+def _record(cfg, config_bytes, persona, context_tokens):
+    return {
+        "model": cfg.get("model", {}).get("default"),
+        "context_tokens": context_tokens,
+        "tools_enabled": False,
+        "memory_enabled": False,
+        "fallback_enabled": False,
+        "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
+        "persona_sha256": hashlib.sha256(persona).hexdigest(),
+        "reasoning_effort": cfg.get("agent", {}).get("reasoning_effort"),
+        "max_turns": cfg.get("agent", {}).get("max_turns"),
+    }
 
 
 def verify(root, context_tokens):
     root_config = yaml.safe_load((root / "config.yaml").read_text()) or {}
     profiles = {}
-    for family, model in [
-        ("sol", "gpt-5.6-sol"),
-        ("astra", "gpt-6-astra"),
-        ("deepseek", "deepseek-v4.1-flash"),
-        ("grok", "grok-4.6"),
-    ]:
+    for family, model in REVIEWER_MODELS:
         for role in ["ceo", "cfo", "coo", "cto"]:
             name = f"adversary-{role}-{family}"
             directory = root / "profiles" / name
             config_bytes = (directory / "config.yaml").read_bytes()
             persona = (directory / "SOUL.md").read_bytes()
             cfg = yaml.safe_load(config_bytes) or {}
-            actual = cfg.get("model", {}).get("default")
-            tools = cfg.get("platform_toolsets", {}).get("api_server")
-            memory = cfg.get("memory", {})
-            fallback = any(
-                cfg.get(k, root_config.get(k))
-                for k in [
-                    "fallback_model",
-                    "fallback_models",
-                    "fallback_provider",
-                    "fallback_providers",
-                ]
-            )
-            if (
-                actual != model
-                or tools != []
-                or "x_search" not in cfg.get("agent", {}).get("disabled_toolsets", [])
-                or memory.get("memory_enabled") is not False
-                or memory.get("user_profile_enabled") is not False
-                or fallback
-            ):
+            if cfg.get("model", {}).get("default") != model or not _isolation_accepted(cfg, root_config):
                 raise ValueError(
                     f"{name}: model, tool, memory or fallback isolation is not accepted"
                 )
-            profiles[name] = {
-                "model": actual,
-                "context_tokens": context_tokens,
-                "tools_enabled": False,
-                "memory_enabled": False,
-                "fallback_enabled": False,
-                "config_sha256": hashlib.sha256(config_bytes).hexdigest(),
-                "persona_sha256": hashlib.sha256(persona).hexdigest(),
-                "reasoning_effort": cfg.get("agent", {}).get("reasoning_effort"),
-                "max_turns": cfg.get("agent", {}).get("max_turns"),
-            }
+            profiles[name] = _record(cfg, config_bytes, persona, context_tokens)
+    verified_models = {model for _, model in REVIEWER_MODELS}
+    for name in WRITER_PROFILES:
+        directory = root / "profiles" / name
+        if not directory.is_dir():
+            print(f"warning: {name} is not provisioned under {directory.parent}; not attested", file=sys.stderr)
+            continue
+        config_bytes = (directory / "config.yaml").read_bytes()
+        persona = (directory / "SOUL.md").read_bytes()
+        cfg = yaml.safe_load(config_bytes) or {}
+        actual = cfg.get("model", {}).get("default")
+        if not actual or not _isolation_accepted(cfg, root_config):
+            raise ValueError(f"{name}: tool, memory or fallback isolation is not accepted")
+        # --context-tokens was verified for the four reviewer models only; a writer on another model records none.
+        profiles[name] = _record(cfg, config_bytes, persona, context_tokens if actual in verified_models else None)
     return {"schema_version": "1.1", "verified_at": time.time(), "profiles": profiles}
 
 
