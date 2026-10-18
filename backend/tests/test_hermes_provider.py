@@ -261,6 +261,23 @@ def test_the_real_crewai_llm_refuses_a_message_over_the_cap_before_sending(gatew
     assert llm.call("x" * 100) == "pong" and len(gateway.requests) == 1  # at the cap is sent whole
 
 
+def test_the_real_crewai_llm_guards_its_async_call_too(gateway, hermes_env) -> None:
+    """crewai's async paths (kickoff_async, async flows) reach the provider through acall, which must apply the
+    same cap check before anything is sent."""
+    import asyncio
+
+    hermes_env.setattr(hermes_client, "message_cap", lambda: (100, "override"))
+    llm = _real_llm(profile("ceo"))
+
+    async def scenario():
+        with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
+            await llm.acall("x" * 101)
+        assert gateway.requests == []  # nothing left the backend
+        return await llm.acall("x" * 100)  # at the cap is sent whole
+
+    assert asyncio.run(scenario()) == "pong" and len(gateway.requests) == 1
+
+
 def test_gateway_401_surfaces_as_an_error(gateway) -> None:
     gateway.set(lambda path, body: (401, {"error": {"message": "Invalid API key", "type": "invalid_request_error"}}))
     llm = _real_llm(profile("ceo"))

@@ -1006,6 +1006,11 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
             hermes_client.check_message_sizes(messages, cap)
             return super().call(messages, *args, **kwargs)
 
+        async def acall(self, messages, *args, **kwargs):
+            # crewai's async paths (kickoff_async, async flows) bypass call(); the same check sits here.
+            hermes_client.check_message_sizes(messages, cap)
+            return await super().acall(messages, *args, **kwargs)
+
     GuardedLLM.__name__ = GuardedLLM.__qualname__ = concrete.__name__
     llm.__class__ = GuardedLLM
     return llm

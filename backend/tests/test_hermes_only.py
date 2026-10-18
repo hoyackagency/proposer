@@ -34,6 +34,10 @@ class RecordingLLM:
         self.calls.append(messages)
         return "ok"
 
+    async def acall(self, messages, *args, **kwargs):
+        self.calls.append(messages)
+        return "ok"
+
 
 # --- the request ------------------------------------------------------------------
 
@@ -154,6 +158,17 @@ def test_the_crew_llm_refuses_a_message_over_the_cap(no_agent_config, monkeypatc
     with pytest.raises(hermes_client.HermesMessageTooLarge):
         llm.call("y" * 101)  # crewai also passes a bare string
     assert llm.calls == [[{"role": "user", "content": "x" * 100}]]  # only the call at the cap went through
+
+
+def test_the_crew_llm_guards_its_async_call_too(no_agent_config, monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (100, "override"))
+    llm = pws._build_crewai_llm(RecordingLLM, pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo")))
+    assert asyncio.run(llm.acall("y" * 100)) == "ok"
+    with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
+        asyncio.run(llm.acall("y" * 101))
+    assert llm.calls == ["y" * 100]  # the oversized call never reached the provider
 
 
 def test_prepare_hermes_exports_no_provider_key(no_agent_config, monkeypatch) -> None:
