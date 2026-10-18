@@ -17,12 +17,14 @@ from app.models.adversarial import (
     ReviewDispatch,
 )
 from app.schemas.adversarial import PanelConfig
+from app.services import hermes_client
 from app.services.adversarial import store
 from app.services.adversarial.packet import (
     attempt_citations,
     build_packet,
     canonical,
     digest,
+    numbered_packet,
 )
 from app.services.proposal_writer_service import _latest_writer_run, _loads_dict
 
@@ -121,6 +123,15 @@ def start(session, proposal_id, request, expected_run_id=None):
         packet = build_packet(
             session, proposal, json.loads(latest.output_json), str(latest.id)
         )
+        cap, _ = hermes_client.message_cap()
+        # The exact user message the transport sends (the attempt id is a 36-character UUID).
+        user_chars = len("Fresh independent review " + "0" * 36 + "\n" + canonical(numbered_packet(packet)))
+        if user_chars > cap:
+            raise ValueError(
+                f"Evidence packet is {user_chars:,} characters; the Hermes gateway passes at most {cap:,} "
+                "characters per message whole and truncates the rest silently. Nothing was dispatched. Raise "
+                "the gateway constant and refresh the host manifest, or shorten the proposal."
+            )
         if len(canonical(packet).encode()) > cfg.max_packet_bytes:
             raise ValueError(
                 "Evidence packet exceeds the configured capacity; nothing was truncated or dispatched"

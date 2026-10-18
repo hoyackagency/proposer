@@ -29,6 +29,7 @@ from app.schemas.adversarial import (
     RevisionEdit,
     StartReview,
 )
+from app.services import hermes_client
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import revision as revision_module
 from app.services.adversarial import store
@@ -3586,6 +3587,8 @@ def test_long_notes_keep_the_offer_boundary_end_to_end(env, monkeypatch):
         c.settings_json = canonical(cfg)
         s.add(c)
         s.commit()
+    # ... and the gateway message cap, which the ~140 K-character packet also exceeds by default (WS9).
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (1_048_576, "manifest"))
     FakeTransport.behavior = "negative"
     reviser = writer([("executive_summary", "Proposed approach with buyer acceptance.")])
     panel = launch(env)
@@ -4455,6 +4458,77 @@ def test_transport_fresh_requests_profile_alias_and_server_identity(
     assert "test-bearer-do-not-store" not in t.redact(
         "Authorization: Bearer test-bearer-do-not-store"
     )
+
+
+def test_packet_at_the_cap_is_dispatched_and_one_over_is_not(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.services.adversarial import transport as t
+    from app.services.adversarial.packet import numbered_packet
+
+    cfg = PanelConfig()
+    reviewer = cfg.reviewers[0]
+    manifest = tmp_path / "profiles.json"
+    manifest.write_text(
+        canonical(
+            {
+                "verified_at": time.time(),
+                "profiles": {
+                    reviewer.profile: dict(
+                        model=reviewer.expected_model,
+                        context_tokens=32768,
+                        tools_enabled=False,
+                        memory_enabled=False,
+                        fallback_enabled=False,
+                        config_sha256="config-hash",
+                        persona_sha256="persona-hash",
+                    )
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(
+        t,
+        "get_settings",
+        lambda: SimpleNamespace(
+            hermes_api_base="http://gateway",
+            hermes_model_alias="hermes-agent",
+            hermes_review_manifest_file=str(manifest),
+        ),
+    )
+    monkeypatch.setattr(t, "get_hermes_api_key", lambda: "test-bearer-do-not-store")
+    transport = t.HermesTransport(cfg)
+    sent = []
+
+    def call(url, body=None, headers=None):
+        if url.endswith("/models"):
+            return {"data": [{"id": "hermes-agent"}]}, {}
+        if url.endswith("/toolsets"):
+            return {"data": []}, {}
+        sent.append(body)
+        return {
+            "choices": [{"finish_reason": "stop", "message": {"content": canonical(CLEAN)}}],
+            "runtime": {"model": reviewer.expected_model},
+            "usage": {"total_tokens": 150},
+        }, {}
+
+    monkeypatch.setattr(transport, "_request", call)
+    attestation = transport.preflight(reviewer)
+    # Enough text that the user message (the packet) is the longest message, as it is for a real proposal;
+    # the system message (policy and schema) is about 3,000 characters.
+    packet = {
+        "packet_sha256": "fixed",
+        "documents": [{"document_id": "proposal", "text": "\n".join(f"Acme package line {i}" for i in range(200))}],
+    }
+    attempt_id = str(uuid4())  # the worker passes a 36-character UUID
+    # The exact user message the transport sends, as the service computes it before dispatch.
+    user = "Fresh independent review " + "0" * 36 + "\n" + canonical(numbered_packet(packet))
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (len(user), "override"))
+    transport.review(reviewer, packet, attempt_id, attestation)  # at the cap: allowed
+    assert len(sent) == 1 and len(sent[0]["messages"][1]["content"]) == len(user)
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (len(user) - 1, "override"))
+    with pytest.raises(TransportError, match="user message #2 is .* passes at most"):
+        transport.review(reviewer, packet, attempt_id, attestation)  # one over: refused before sending
+    assert len(sent) == 1
 
 
 def test_gov_packet_includes_every_section_and_contract(env):
