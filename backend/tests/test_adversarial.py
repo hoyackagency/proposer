@@ -4531,6 +4531,64 @@ def test_packet_at_the_cap_is_dispatched_and_one_over_is_not(tmp_path, monkeypat
     assert len(sent) == 1
 
 
+def test_transport_preflight_expires_the_manifest_after_the_shared_max_age(tmp_path, monkeypatch):
+    """F10: the transport and hermes_client.message_cap() age the manifest by the same constant."""
+    from types import SimpleNamespace
+    from app.services.adversarial import transport as t
+
+    cfg = PanelConfig()
+    reviewer = cfg.reviewers[0]
+    manifest = tmp_path / "profiles.json"
+
+    def write(age_seconds):
+        manifest.write_text(
+            canonical(
+                {
+                    "verified_at": time.time() - age_seconds,
+                    "profiles": {
+                        reviewer.profile: dict(
+                            model=reviewer.expected_model,
+                            context_tokens=cfg.context_window_tokens,
+                            tools_enabled=False,
+                            memory_enabled=False,
+                            fallback_enabled=False,
+                            config_sha256="config-hash",
+                            persona_sha256="persona-hash",
+                        )
+                    },
+                }
+            )
+        )
+
+    monkeypatch.setattr(
+        t,
+        "get_settings",
+        lambda: SimpleNamespace(
+            hermes_api_base="http://gateway",
+            hermes_model_alias="hermes-agent",
+            hermes_review_manifest_file=str(manifest),
+        ),
+    )
+    monkeypatch.setattr(t, "get_hermes_api_key", lambda: "test-bearer-do-not-store")
+    transport = t.HermesTransport(cfg)
+    monkeypatch.setattr(
+        transport,
+        "_request",
+        lambda url, body=None, headers=None: ({"data": [{"id": "hermes-agent"}] if url.endswith("/models") else []}, {}),
+    )
+    assert t.MANIFEST_MAX_AGE_SECONDS is hermes_client.MANIFEST_MAX_AGE_SECONDS
+    write(hermes_client.MANIFEST_MAX_AGE_SECONDS - 600)
+    assert transport.preflight(reviewer)["configured_model"] == reviewer.expected_model
+    write(hermes_client.MANIFEST_MAX_AGE_SECONDS + 600)
+    with pytest.raises(TransportError, match="absent, expired or mismatched"):
+        transport.preflight(reviewer)
+    # The transport reads the shared name, not a private copy of its value.
+    monkeypatch.setattr(t, "MANIFEST_MAX_AGE_SECONDS", 60)
+    write(120)
+    with pytest.raises(TransportError, match="absent, expired or mismatched"):
+        transport.preflight(reviewer)
+
+
 def test_a_transport_cap_refusal_fails_the_job_once_without_an_inference_request(env, tmp_path, monkeypatch):
     """F7: the transport's defence-in-depth refusal (the cap shrank between start() and dispatch) is recorded on
     the attempt with its counts, fails the job with that same text, is never retried, and posts nothing."""

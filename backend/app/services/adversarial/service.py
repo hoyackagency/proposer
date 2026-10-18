@@ -130,8 +130,8 @@ def start(session, proposal_id, request, expected_run_id=None):
         if user_chars > cap:
             raise ValueError(
                 f"Evidence packet is {user_chars:,} characters; the Hermes gateway passes at most {cap:,} "
-                "characters per message whole and truncates the rest silently. Nothing was dispatched. Raise "
-                f"the gateway constant and refresh the host manifest, or shorten the proposal. (cap source: {source})"
+                "characters per message whole and silently truncates the rest. Nothing was dispatched. "
+                f"{hermes_client.MESSAGE_CAP_REMEDY} (cap source: {source})"
             )
         if len(canonical(packet).encode()) > cfg.max_packet_bytes:
             raise ValueError(

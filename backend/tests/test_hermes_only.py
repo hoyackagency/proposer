@@ -151,7 +151,7 @@ def test_crewai_receives_exactly_the_gateway_binding(no_agent_config) -> None:
 def test_the_crew_llm_refuses_a_message_over_the_cap(no_agent_config, monkeypatch) -> None:
     monkeypatch.setattr(hermes_client, "message_cap", lambda: (100, "override"))
     llm = pws._build_crewai_llm(RecordingLLM, pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo")))
-    assert isinstance(llm, RecordingLLM)
+    assert isinstance(llm, RecordingLLM) and type(llm).__name__ == "GuardedRecordingLLM"  # a guard, not a disguise
     llm.call([{"role": "user", "content": "x" * 100}])
     with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #2 is 101") as excinfo:
         llm.call([{"role": "system", "content": "s"}, {"role": "user", "content": "x" * 101}])

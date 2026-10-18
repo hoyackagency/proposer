@@ -991,17 +991,18 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
 
     crewai assembles the prompts itself (task description, context, earlier task outputs), so the check sits on
     the call: a message over the cap raises hermes_client.HermesMessageTooLarge before anything is sent, instead
-    of the gateway truncating it silently. The cap is read once per LLM build.
+    of the gateway truncating it silently. The cap and its source are read once per LLM build.
 
-    crewai.LLM(...) is a factory: with provider="openai" it hands back a native OpenAICompletion, not an instance
-    of LLM, so a subclass of llm_cls would be built and thrown away. The guard therefore subclasses the class of
-    the instance the factory actually returned, and that instance adopts it.
+    The guard subclasses the class of the instance crewai returned, not llm_cls: crewai.LLM(...) is a factory
+    that, given provider="openai", returns a native OpenAICompletion (not an instance of LLM, let alone of a
+    subclass of it), so overriding call() on a subclass of LLM would never run. The returned instance adopts the
+    guard class, which adds nothing but the two overrides.
     """
     cap, source = hermes_client.message_cap()
     llm = llm_cls(**_crewai_llm_kwargs(llm_config))
-    concrete = type(llm)
+    concrete = type(llm)  # the provider class the factory chose (OpenAICompletion for the gateway)
 
-    class GuardedLLM(concrete):  # type: ignore[misc,valid-type]
+    class Guarded(concrete):  # type: ignore[misc,valid-type]
         def call(self, messages, *args, **kwargs):
             hermes_client.check_message_sizes(messages, cap, source)
             return super().call(messages, *args, **kwargs)
@@ -1011,8 +1012,8 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
             hermes_client.check_message_sizes(messages, cap, source)
             return await super().acall(messages, *args, **kwargs)
 
-    GuardedLLM.__name__ = GuardedLLM.__qualname__ = concrete.__name__
-    llm.__class__ = GuardedLLM
+    Guarded.__name__ = Guarded.__qualname__ = f"Guarded{concrete.__name__}"  # a guard in tracebacks, not a disguise
+    llm.__class__ = Guarded
     return llm
 
 

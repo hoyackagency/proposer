@@ -10,7 +10,7 @@ from app.core.config import get_settings, get_hermes_api_key
 from app.schemas.adversarial import ReviewResult
 from app.services import hermes_client
 from app.services.adversarial.packet import canonical, digest, numbered_packet
-from app.services.hermes_client import redact
+from app.services.hermes_client import MANIFEST_MAX_AGE_SECONDS, redact
 from app.services.proposal_writer_service import _hermes_base_url
 
 PROMPT_VERSION = "adversarial-2.0"
@@ -129,7 +129,7 @@ class HermesTransport:
                 Path(self.settings.hermes_review_manifest_file).read_text()
             )
             info = manifest["profiles"][reviewer.profile]
-            if time.time() - manifest["verified_at"] > 86400:
+            if time.time() - manifest["verified_at"] > MANIFEST_MAX_AGE_SECONDS:
                 raise ValueError("expired")
             if (
                 info["model"] != reviewer.expected_model

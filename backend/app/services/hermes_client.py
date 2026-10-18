@@ -20,7 +20,12 @@ from app.core.config import get_hermes_api_key, get_settings
 M = TypeVar("M", bound=BaseModel)
 
 UPSTREAM_MESSAGE_CAP = 65_536  # gateway/platforms/api_server.py MAX_NORMALIZED_TEXT_LENGTH on upstream Hermes
-MANIFEST_MAX_AGE_SECONDS = 86_400
+MANIFEST_MAX_AGE_SECONDS = 86_400  # the host manifest's shelf life, for the cap here and the reviewer preflight
+# The one remedy sentence every cap refusal ends with (the shared client here and the panel's start-time check).
+MESSAGE_CAP_REMEDY = (
+    "Raise the gateway constant (api_server MAX_NORMALIZED_TEXT_LENGTH) and refresh the host manifest, "
+    "or shorten the input."
+)
 _TEXT_PART_TYPES = {"text", "input_text", "output_text"}
 
 
@@ -102,9 +107,8 @@ def check_message_sizes(messages, cap: int | None = None, source: str | None = N
         if length > cap:
             raise HermesMessageTooLarge(
                 f"The {role} message #{index + 1} is {length:,} characters; the Hermes gateway passes at most "
-                f"{cap:,} characters per message whole and silently truncates the rest (api_server "
-                "MAX_NORMALIZED_TEXT_LENGTH). Nothing was sent. Shorten the input, or raise the gateway constant "
-                "and refresh the host manifest." + (f" (cap source: {source})" if source else "")
+                f"{cap:,} characters per message whole and silently truncates the rest. Nothing was sent. "
+                f"{MESSAGE_CAP_REMEDY}" + (f" (cap source: {source})" if source else "")
             )
 
 

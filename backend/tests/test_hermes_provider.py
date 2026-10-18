@@ -255,6 +255,8 @@ def test_the_real_crewai_llm_refuses_a_message_over_the_cap_before_sending(gatew
     """crewai.LLM(...) is a factory that hands back a native provider instance, so the guard must sit on what it built."""
     hermes_env.setattr(hermes_client, "message_cap", lambda: (100, "override"))
     llm = _real_llm(profile("ceo"))
+    concrete = type(llm).__mro__[1]  # the native provider class (OpenAICompletion), not crewai.LLM
+    assert type(llm).__name__ == f"Guarded{concrete.__name__}" and concrete.__name__ != "LLM"
     with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
         llm.call("x" * 101)
     assert gateway.requests == []  # nothing left the backend

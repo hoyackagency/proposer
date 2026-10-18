@@ -221,6 +221,7 @@ def test_check_message_sizes_names_the_message_and_the_remedy() -> None:
     text = str(excinfo.value)
     assert "user message #2" in text and "101" in text and "100" in text
     assert "MAX_NORMALIZED_TEXT_LENGTH" in text and "x" * 20 not in text
+    assert hermes_client.MESSAGE_CAP_REMEDY in text  # the one remedy sentence every cap refusal ends with
     assert "cap source" not in text  # a bare cap has no known source
 
 
