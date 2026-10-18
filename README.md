@@ -278,10 +278,16 @@ set) and `npm install && npm run dev` in `frontend/`.
 (cd mcp-server && .venv/bin/python -m pytest -q)                                      # needs .venv/bin/pip install -e ".[dev]"
 ```
 
-The backend suite (about 1,240 tests, around 2 minutes) uses SQLite fixtures and needs no Postgres. On a
-host where `chromium` resolves to the snap build, the Gov PDF table-of-contents test fails: snap
-Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With `/snap/bin` off
-`PATH` (so a non-snap Chrome is used), the test passes.
+`scripts/check.sh` runs all three in that order and stops at the first failure; `PYTHON` picks the
+interpreter for both pytest runs (`PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh`).
+
+The backend suite (2,187 tests as of 2026-10-18, about 3 minutes) uses SQLite fixtures and needs no
+Postgres; 9 of those tests skip on a checkout without the gitignored LMI mechanics files under `docs/`.
+That count is for the form the gate runs,
+`python -m pytest -q --deselect tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references`:
+on a host where `chromium` resolves to the snap build, the deselected Gov PDF table-of-contents test
+fails because snap Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With
+`/snap/bin` off `PATH` (so a non-snap Chrome is used), the test passes.
 
 `backend/scripts/test.sh` runs pytest via `docker compose run` of the backend service. It runs **as
 root**, with `backend/` bind-mounted **writable** at `/src`, so root-owned cache files can land in your
