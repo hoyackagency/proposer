@@ -242,53 +242,62 @@ def _validate_msa_template(filename: str | None) -> None:
 def _delete_generated_file(session: Session, document: GeneratedDocument) -> None:
     """Remove a document's file, and the by-products its export left beside it, from the configured directory.
 
-    Nothing outside settings.generated_documents_dir is ever unlinked. A PDF's .print.html and the Markdown it was
-    rendered from (<slug>-<version>.md) go with it, unless another document row still names that Markdown file: a
-    Markdown export of the same version shares the path and owns it.
+    Nothing outside settings.generated_documents_dir is ever unlinked, and nothing a document row of another proposal
+    still names: two proposals with the same title and version export to the same paths, so a shared file stays until
+    the last of them goes. A PDF's by-products go with it: the standard export's .print.html and the Markdown it was
+    rendered from (<slug>-<version>.md), and the Gov export's <slug>-gov-<hex>.html.
     """
     try:
         root = Path(get_settings().generated_documents_dir).resolve()
         resolved = _resolve_storage_key(document.storage_key, root)
-    except OSError:
+    except (OSError, RuntimeError):  # unreadable path, or a symlink loop (RuntimeError on Python 3.12)
         return
     if root not in resolved.parents or not resolved.is_file():
+        return
+    if _named_by_another_proposal(session, document, resolved, root):
         return
 
     resolved.unlink(missing_ok=True)
     if resolved.suffix != ".pdf":
         return
-    resolved.with_suffix(".print.html").unlink(missing_ok=True)
-    markdown = resolved.with_suffix(".md")
-    if markdown.is_file() and not _other_rows_name(session, document, markdown, root):
-        markdown.unlink(missing_ok=True)
+    for by_product in (resolved.with_suffix(".print.html"), resolved.with_suffix(".html"), resolved.with_suffix(".md")):
+        if by_product.is_file() and not _named_by_another_proposal(session, document, by_product, root):
+            by_product.unlink(missing_ok=True)
 
 
 def _resolve_storage_key(storage_key: str, root: Path) -> Path:
     """The file a storage key names. export_check.gate.finish() stores str(directory / name): an absolute key stands
     alone, and a relative one is relative to the working directory the export ran in, with the directory already in it
-    (generated_documents/<file> under the default setting). A key that names no such file is a file in the configured
-    directory, so a bare file name resolves there and not in the current directory."""
+    (generated_documents/<file> under the default setting). That reading wins whenever it lands inside the root, so a
+    nested generated_documents/generated_documents/<file> can never shadow the real file; any other relative key (a
+    bare file name) is a file in the configured directory, not one in the current directory."""
     path = Path(storage_key)
     if path.is_absolute():
         return path.resolve()
-    in_root = (root / path).resolve()
-    if in_root.exists():
-        return in_root
-    return (Path.cwd() / path).resolve()
+    from_cwd = (Path.cwd() / path).resolve()
+    if root in from_cwd.parents:
+        return from_cwd
+    return (root / path).resolve()
 
 
-def _other_rows_name(session: Session, document: GeneratedDocument, path: Path, root: Path) -> bool:
-    """Whether a document row other than this one names the file (rows this session is still deleting included)."""
+def _named_by_another_proposal(session: Session, document: GeneratedDocument, path: Path, root: Path) -> bool:
+    """Whether a document row of another proposal names the file.
+
+    Rows of this proposal never protect each other: a re-export of one version writes the same path again and adds a
+    row, and all of them go with the proposal. The query does not flush, so the route's pending deletes stay pending
+    until its own flush.
+    """
     with session.no_autoflush:
         candidates = session.exec(
             select(GeneratedDocument).where(
-                GeneratedDocument.id != document.id, GeneratedDocument.storage_key.like(f"%{path.name}")  # type: ignore[attr-defined]
+                GeneratedDocument.proposal_id != document.proposal_id,
+                GeneratedDocument.storage_key.endswith(path.name, autoescape=True),  # type: ignore[attr-defined]
             )
         ).all()
     for other in candidates:
         try:
             if _resolve_storage_key(other.storage_key, root) == path:
                 return True
-        except OSError:
+        except (OSError, RuntimeError):
             continue
     return False
