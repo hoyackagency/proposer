@@ -103,6 +103,14 @@ Project: {{project_name}}
 """
 
 
+def add_unfillable_field() -> None:
+    """Append a placeholder no source can fill, so the MSA still reports a truly missing field (client details never block)."""
+    import app.services.msa_template_service as service
+
+    path = service.DOCS_DIR / "MSA-2026.md"
+    path.write_text(path.read_text(encoding="utf-8") + "\n\n{{owner_must_supply}}\n", encoding="utf-8")
+
+
 @pytest.fixture
 def bound(api, tmp_path, monkeypatch):
     import app.services.document_service as docs_module
@@ -170,6 +178,8 @@ def test_msa_fields_route_reports_values_and_missing(bound) -> None:
     assert body["template"] == "MSA-2026.md" and body["binds_schedules"] is True
     assert body["values"]["client_legal_name"] == "Lighting Maintenance Inc."
     assert body["missing"] == []
+    assert body["placeholders"] == ["client_entity_type"]  # the stand-in template only uses this client field
+    assert body["values"]["client_entity_type"] == "company"
 
 
 @pytest.mark.parametrize("fields", [{"commitment_package": "false"}, {"effective_date": {"a": 1}}, {"x": [1]}])

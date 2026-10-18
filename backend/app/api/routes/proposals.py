@@ -133,18 +133,18 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     from app.schemas.proposal_writer import ProposalDraft
     from app.services import document_service
     from app.services.engine_pricing import bind_standard
-    from app.services.msa_fields import PLACEHOLDER_RE, binds_schedules, fill_msa, msa_field_values
+    from app.services.msa_fields import PLACEHOLDER_RE, binds_schedules, fill_msa, msa_values_and_gaps
     from app.services.msa_template_service import read_msa_template
 
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     if document_service._msa_hidden(proposal):
-        return {"template": None, "binds_schedules": False, "values": {}, "missing": []}
+        return {"template": None, "binds_schedules": False, "values": {}, "missing": [], "placeholders": []}
     text = read_msa_template(proposal.msa_template)
     draft = document_service.latest_proposal_draft(session, proposal_id) if proposal.proposal_template != "gov" else None
     draft = bind_standard(session, proposal, draft)
-    values = msa_field_values(proposal, session.get(Client, proposal.client_id), draft if isinstance(draft, ProposalDraft) else None)
+    values, gaps = msa_values_and_gaps(proposal, session.get(Client, proposal.client_id), draft if isinstance(draft, ProposalDraft) else None)
     used = {match.group(1).replace("\\", "") for match in PLACEHOLDER_RE.finditer(text)}
     _, missing = fill_msa(text, values)
     return {
@@ -152,6 +152,7 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
         "binds_schedules": binds_schedules(text),
         "values": {key: value for key, value in values.items() if key in used},
         "missing": missing,
+        "placeholders": [key for key in gaps if key in used],
     }
 
 

@@ -7,7 +7,7 @@ from sqlmodel import select
 import app.services.document_service as docs_module
 from app.models import GeneratedDocument
 
-from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
+from tests.test_msa_2026 import TEMPLATE, add_unfillable_field, api, bound  # noqa: F401
 
 
 @pytest.fixture
@@ -19,6 +19,7 @@ def setup(bound, tmp_path, monkeypatch):
 
 def test_blocked_export_is_422_with_the_report(setup) -> None:
     http, s, proposal = setup
+    add_unfillable_field()
     response = http.post(f"/api/v1/proposals/{proposal.id}/documents/docx")
     assert response.status_code == 422
     body = response.json()
@@ -27,14 +28,25 @@ def test_blocked_export_is_422_with_the_report(setup) -> None:
     assert s.exec(select(GeneratedDocument)).all() == []
 
 
+def test_missing_client_details_warn_and_never_block(setup) -> None:
+    http, s, proposal = setup
+    response = http.post(f"/api/v1/proposals/{proposal.id}/documents/docx")
+    assert response.status_code == 200
+    findings = response.json()["check_report"]["findings"]
+    assert [f["severity"] for f in findings if f["id"] == "msa_placeholder"] == ["warn"]
+    assert "msa_missing" not in {f["id"] for f in findings}
+
+
 def test_force_exports_and_returns_the_report(setup) -> None:
     http, s, proposal = setup
+    add_unfillable_field()
     body = http.post(f"/api/v1/proposals/{proposal.id}/documents/markdown?force=true").json()
     assert body["format"] == "md" and body["check_report"]["forced"] is True
 
 
 def test_dry_run_returns_report_and_saves_nothing(setup) -> None:
     http, s, proposal = setup
+    add_unfillable_field()
     response = http.post(f"/api/v1/proposals/{proposal.id}/documents/check?format=markdown")
     assert response.status_code == 200
     assert "msa_missing" in {f["id"] for f in response.json()["findings"]}
