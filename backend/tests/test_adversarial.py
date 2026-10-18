@@ -4520,8 +4520,8 @@ def test_packet_at_the_cap_is_dispatched_and_one_over_is_not(tmp_path, monkeypat
         "documents": [{"document_id": "proposal", "text": "\n".join(f"Acme package line {i}" for i in range(200))}],
     }
     attempt_id = str(uuid4())  # the worker passes a 36-character UUID
-    # The exact user message the transport sends, as the service computes it before dispatch.
-    user = "Fresh independent review " + "0" * 36 + "\n" + canonical(numbered_packet(packet))
+    # The exact user message the transport sends, built by the one helper the service measures before dispatch.
+    user = t.user_message(attempt_id, packet)
     monkeypatch.setattr(hermes_client, "message_cap", lambda: (len(user), "override"))
     transport.review(reviewer, packet, attempt_id, attestation)  # at the cap: allowed
     assert len(sent) == 1 and len(sent[0]["messages"][1]["content"]) == len(user)
@@ -4529,6 +4529,33 @@ def test_packet_at_the_cap_is_dispatched_and_one_over_is_not(tmp_path, monkeypat
     with pytest.raises(TransportError, match="user message #2 is .* passes at most"):
         transport.review(reviewer, packet, attempt_id, attestation)  # one over: refused before sending
     assert len(sent) == 1
+
+
+def test_start_measures_exactly_the_round_message_the_worker_sends(env, monkeypatch):
+    """F1: the start-time estimate is the stored round packet (panel_run_id and round added) behind the review
+    prefix. A packet whose real message is exactly the cap is dispatched; one character over is refused at start()."""
+    from app.services.adversarial.service import first_round, round_packet
+    from app.services.adversarial.transport import user_message
+
+    engine, pid = env
+    with Session(engine) as s:
+        proposal = s.get(Proposal, pid)
+        latest = _latest_writer_run(s, pid)
+        packet = build_packet(s, proposal, json.loads(latest.output_json), str(latest.id))
+    estimate = len(user_message("0" * 36, round_packet(packet, "0" * 36, 1)))
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (estimate - 1, "override"))
+    with Session(engine) as s:
+        with pytest.raises(ValueError, match="^Evidence packet is"):
+            start(s, pid, StartReview())
+        assert s.exec(select(ReviewPanel)).all() == []  # nothing was created
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (estimate, "override"))
+    with Session(engine) as s:
+        panel = start(s, pid, StartReview())
+        stored = json.loads(first_round(s, panel.id).packet_json)
+    # What the worker sends is the stored round packet behind the prefix and a 36-character attempt id.
+    assert len(user_message("0" * 36, stored)) == estimate
+    assert len(user_message(str(uuid4()), stored)) == estimate
+    assert stored["round"] == 1 and len(stored["panel_run_id"]) == 36
 
 
 def test_gov_packet_includes_every_section_and_contract(env):

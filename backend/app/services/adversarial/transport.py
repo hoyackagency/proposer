@@ -38,6 +38,16 @@ LENSES = {
 }
 
 
+REVIEW_PREFIX = "Fresh independent review "
+
+
+def user_message(attempt_id, packet) -> str:
+    """The one user message a reviewer receives: the prefix, the attempt id (a 36-character UUID), a newline and
+    the numbered packet in canonical JSON. service.start() measures this same text against the gateway message
+    cap before dispatch, so this is the only place that builds it."""
+    return REVIEW_PREFIX + str(attempt_id) + "\n" + canonical(numbered_packet(packet))
+
+
 class TransportError(RuntimeError):
     pass
 
@@ -160,13 +170,7 @@ class HermesTransport:
                     + "\nSchema:\n"
                     + canonical(ReviewResult.model_json_schema()),
                 },
-                {
-                    "role": "user",
-                    "content": "Fresh independent review "
-                    + str(attempt_id)
-                    + "\n"
-                    + canonical(numbered_packet(packet)),
-                },
+                {"role": "user", "content": user_message(attempt_id, packet)},
             ],
         }
         try:
