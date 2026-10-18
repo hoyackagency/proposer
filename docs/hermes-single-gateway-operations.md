@@ -109,3 +109,50 @@ The running Proposer image (built 2026-10-11 from `3737bdb`, the Gov feature) ha
 8. **Smoke test.** Write one synthetic Acme proposal (write-from-input) and poll `GET $API/proposals/{id}/automatic-review` until `terminal` is true (usually 5–10 minutes once the worker starts the panel, not counting time queued behind other panels; the `max_duration_seconds` budget also counts from that start). Then confirm: exactly one panel and one dispatch for the proposal; `revision_status` and `finalized_run_id` are set; the finalized draft's pricing matches the original; DOCX/PDF/Markdown export returns 200; and an edit to the finalized draft starts no new review.
 
 Failure behavior to expect in operation: an expired manifest or an unavailable gateway makes preflight fail, so the panel ends `failed`, the base draft stays final and export is not blocked. A draft whose panel ended with zero valid reviews was never reviewed, so its review can be started again manually once the cause is fixed. Export is blocked only while a review is queued, running or revising.
+
+## Gateway message cap — 2026-10-18
+
+The gateway's OpenAI-compatible API server flattens every inbound chat message and slices its text to
+`MAX_NORMALIZED_TEXT_LENGTH` (`gateway/platforms/api_server.py`, `_cap_text` in `_normalize_chat_content`).
+Upstream Hermes sets it to `65_536` and offers no configuration key. Anything longer reaches the model cut off
+mid-sentence with no error: on 2026-10-18 every reviewer and the master revision of the WS8 smoke received exactly
+65,536 characters of an 87,005-character packet, and the revision writer never saw its output schema (appended at
+the end of the prompt). Details: `docs/superpowers/specs/2026-10-18-ws9-gateway-message-cap-design.md`.
+
+**Local patch (this host).** The constant is raised to `1_048_576` (1 MiB; about the 262,144-token reviewer
+context at four characters per token; the server's request-body limit `MAX_REQUEST_BYTES` is 10 MB) in the
+source tree the running gateway imports. That tree is the git checkout the launcher puts first on `sys.path`
+(`~/.hermes/hermes-agent`, seen in the gateway process's command line as `sys.path.insert(0, '…/hermes-agent')`).
+The copies under `~/.hermes/installs/<hash>/environments/<env>/workspace/` are **not** imported — the process maps
+name one of those environments only because its `venv` supplies the site-packages — and patching one of them
+changes nothing (verified 2026-10-18: a probe still came back cut at 65,536 characters).
+
+```bash
+PID=$(systemctl --user show hermes-gateway.service -p MainPID --value)
+ROOT=$(tr '\0' ' ' < /proc/$PID/cmdline | grep -o "sys.path.insert(0, '[^']*')" | head -1 | sed "s/.*'\(.*\)'.*/\1/")
+F=$ROOT/gateway/platforms/api_server.py          # 2026-10-18: /home/hoyack/.hermes/hermes-agent/gateway/platforms/api_server.py
+cp -n "$F" "$F.pre-cap-$(date +%Y%m%d).bak"
+sed -i 's/^MAX_NORMALIZED_TEXT_LENGTH = 65_536 .*/MAX_NORMALIZED_TEXT_LENGTH = 1_048_576  # Proposer local patch: was 65_536/' "$F"
+~/.hermes/tools/python-3.14.*/bin/python3 -m py_compile "$F" && systemctl --user restart hermes-gateway.service
+```
+
+The backup is `api_server.py.pre-cap-20261018.bak` beside the file; the checkout was clean at upstream commit
+`899f93b9b8` when patched. `hermes update` pulls that checkout and reverts the patch silently: repeat the steps above
+after every update, then refresh the manifest (below).
+
+**Attestation.** `backend/scripts/verify_adversarial_profiles.py` (the 6-hourly `proposer-review-manifest.timer`,
+also run by hand with `systemctl --user start proposer-review-manifest.service`) records the value written in the
+file the gateway process imports as `gateway.api_server_max_normalized_text_length` (with
+`gateway.api_server_source`) in the nonsecret manifest mounted into the backend. It records `null` instead when it
+cannot be sure the process runs that value: no readable constant, a file newer than the process (patched but not
+yet restarted), a running process whose launcher names no usable root, or any error (the manifest is still written
+for the reviewer profiles). Proposer's effective cap (`hermes_client.message_cap()`) is the attested value when the
+manifest is younger than 24 hours, else 65,536; `HERMES_MAX_MESSAGE_CHARS` can only lower it. The writer health
+route reports `message_cap_chars`, `message_cap_source` and `message_cap_manifest` (fresh, stale, absent,
+unreadable or missing). Order after a patch: restart the gateway first, then refresh the manifest.
+
+**Loud failure.** Every send path checks each message against the cap before sending: the shared JSON client,
+the crewai LLM behind the writers and the master revision, and the adversarial service (an oversized packet fails
+the panel at start with a plain `error`; the draft keeps its one-time review for a manual start once the cap is
+raised). After a reverted patch, the next manifest refresh (at most 6 hours) drops the cap back to 65,536 and
+large reviews fail loudly instead of being truncated.
