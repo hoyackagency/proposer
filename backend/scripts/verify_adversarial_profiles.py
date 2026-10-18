@@ -10,6 +10,7 @@ The manifest's `gateway` section records the running gateway's per-message text 
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -73,7 +74,9 @@ def verify(root, context_tokens):
 # `python3 -I -c "... sys.path.insert(0, '<root>') ..." gateway run`. The environments under installs/ only supply
 # the venv (the .so files /proc/<pid>/maps names), not the source, so the maps would attest the wrong file.
 _LAUNCHER_ROOT = re.compile(r"""sys\.path\.insert\(0,\s*['"]([^'"]+)['"]\)""")
-_CAP_LINE = re.compile(r"^MAX_NORMALIZED_TEXT_LENGTH\s*=\s*([0-9_]+)", re.MULTILINE)
+# One whole-line integer assignment (a trailing comment allowed). An expression such as _env_int(...) or 64 * 1024
+# cannot be read from the source, and two assignments do not say which one the process runs: both are None.
+_CAP_LINE = re.compile(r"^MAX_NORMALIZED_TEXT_LENGTH\s*=\s*([0-9][0-9_]*)\s*(?:#.*)?$", re.MULTILINE)
 
 
 def _gateway_main_pid() -> int | None:
@@ -100,43 +103,73 @@ def _process_cmdline(pid: int) -> str:
     return " ".join(part for part in raw.decode("utf-8", "replace").split("\0") if part)
 
 
+def _process_started_at(pid: int) -> float | None:
+    """When the process started, in seconds since the epoch: the boot time (btime in /proc/stat) plus its start
+    time in clock ticks (field 22 of /proc/<pid>/stat). None when it cannot be determined, for any reason."""
+    try:
+        btime = next(
+            int(line.split()[1]) for line in Path("/proc/stat").read_text().splitlines() if line.startswith("btime ")
+        )
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        # Field 2 (comm) is parenthesised and may contain spaces; count from the field after its closing paren.
+        after_comm = stat[stat.rindex(")") + 1 :].split()
+        ticks = int(after_comm[22 - 3])
+        return btime + ticks / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return None
+
+
 def gateway_source(hermes_root: Path, explicit: Path | None = None, main_pid: int | None = None) -> Path | None:
-    """The api_server.py the running gateway loads. An explicit path wins (None when it is not a file, so a wrong
-    override is not papered over). Otherwise the source root the gateway process's launcher put first on sys.path,
-    then hermes_root/hermes-agent (the git checkout the launcher normally names): the first of those roots holding
-    gateway/platforms/api_server.py, else None."""
+    """The api_server.py the running gateway loads, or None when it cannot be named with confidence.
+
+    An explicit path wins (None when it is not a file, so a wrong override is not papered over). With a running
+    gateway (main_pid) only the root its launcher put first on sys.path counts: the last sys.path.insert(0, ...)
+    in its command line (each insert goes in front of the earlier ones). A command line naming no root, or a root
+    without gateway/platforms/api_server.py, is None rather than a guess. Only without a gateway process is
+    hermes_root/hermes-agent (the git checkout the launcher normally names) used."""
     if explicit is not None:
         return explicit if explicit.is_file() else None
-    roots = []
-    pid = main_pid if main_pid is not None else _gateway_main_pid()
-    if pid:
-        match = _LAUNCHER_ROOT.search(_process_cmdline(pid))
-        if match:
-            roots.append(Path(match.group(1)))
-    roots.append(hermes_root / "hermes-agent")
-    for root in roots:
-        candidate = root / "gateway" / "platforms" / "api_server.py"
-        if candidate.is_file():
-            return candidate
-    return None
+    if main_pid:
+        roots = _LAUNCHER_ROOT.findall(_process_cmdline(main_pid))
+        if not roots:
+            return None
+        root = Path(roots[-1])
+    else:
+        root = hermes_root / "hermes-agent"
+    candidate = root / "gateway" / "platforms" / "api_server.py"
+    return candidate if candidate.is_file() else None
 
 
 def api_server_text_cap(path: Path) -> int | None:
-    """MAX_NORMALIZED_TEXT_LENGTH as written in the file, or None when absent or unreadable."""
+    """MAX_NORMALIZED_TEXT_LENGTH as the file states it: exactly one whole-line integer assignment, else None."""
     try:
-        match = _CAP_LINE.search(path.read_text())
+        matches = _CAP_LINE.findall(path.read_text())
     except OSError:
         return None
-    return int(match.group(1).replace("_", "")) if match else None
+    return int(matches[0].replace("_", "")) if len(matches) == 1 else None
 
 
 def attest_gateway(hermes_root: Path, explicit: Path | None = None) -> dict:
-    """Nonsecret facts about the running gateway that Proposer must respect: the per-message text cap."""
-    source = gateway_source(hermes_root, explicit)
-    return {
-        "api_server_max_normalized_text_length": api_server_text_cap(source) if source else None,
-        "api_server_source": str(source) if source else None,
-    }
+    """Nonsecret facts about the running gateway that Proposer must respect: the per-message text cap.
+
+    The value is null whenever it cannot be vouched for: no source can be named, or the gateway is running and the
+    file is newer than the process (or the process start time is unknown), since the process may still run the
+    old constant until it restarts. Nothing here may abort the manifest the reviewer profiles need: any failure
+    records null for both fields."""
+    unknown = {"api_server_max_normalized_text_length": None, "api_server_source": None}
+    try:
+        pid = _gateway_main_pid()
+        source = gateway_source(hermes_root, explicit, pid)
+        if source is None:
+            return unknown
+        value = api_server_text_cap(source)
+        if pid:
+            started = _process_started_at(pid)
+            if started is None or source.stat().st_mtime > started:
+                value = None
+        return {"api_server_max_normalized_text_length": value, "api_server_source": str(source)}
+    except Exception:
+        return unknown
 
 
 if __name__ == "__main__":
