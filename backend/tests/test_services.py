@@ -23,7 +23,34 @@ def _no_gateway(_config):
     raise RuntimeError("no gateway in tests")
 
 
-def test_proposal_service_flow(monkeypatch) -> None:
+@pytest.fixture
+def msa_docs(tmp_path, monkeypatch) -> Path:
+    """Stand-ins for the three MSA templates these document tests select, in a temporary template directory.
+
+    The real templates are the owner's contracts in the repo's gitignored docs/ (the directory msa_template_service
+    resolves from the repo root; Docker mounts it read-only at /docs), so a checkout without them resolves nothing and
+    every export prints "MSA template not found." Each stand-in keeps the line or table the test looks for: the
+    default's closing clause, the owned-project clause that only that template carries, and MSA-2024's signature
+    table, whose header cell "Hoyack LLC" is what marks it as the signature table in the Word export.
+    """
+    monkeypatch.setattr(msa_template_service, "DOCS_DIR", tmp_path)
+    parties = "This Master Services Agreement is by and between Hoyack LLC and Customer.\n\n"
+    closing = "IN WITNESS WHEREOF, the parties have executed this Agreement as of the Effective Date.\n"
+    (tmp_path / "MSA-2026.md").write_text("# **Master Services Agreement**\n\n" + parties + closing, encoding="utf-8")
+    (tmp_path / "MSA - Owned Project.md").write_text(
+        "# **Master Services Agreement**\n\n" + parties
+        + "All work product shall remain the exclusive property of Hoyack until the final invoice is paid.\n\n" + closing,
+        encoding="utf-8",
+    )
+    (tmp_path / "MSA-2024.md").write_text(
+        "# **Master Services Agreement**\n\n" + parties + closing + "\n"
+        "| Customer | Hoyack LLC |\n| --- | --- |\n| Signature: | Signature: |\n| Name: | Name: Brandon Cross |\n",
+        encoding="utf-8",
+    )
+    return tmp_path
+
+
+def test_proposal_service_flow(monkeypatch, msa_docs) -> None:
     monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
@@ -76,7 +103,7 @@ def test_proposal_service_flow(monkeypatch) -> None:
         assert "IN WITNESS WHEREOF" in text
 
 
-def test_markdown_uses_selected_msa_template(monkeypatch) -> None:
+def test_markdown_uses_selected_msa_template(monkeypatch, msa_docs) -> None:
     monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
@@ -101,7 +128,7 @@ def test_markdown_uses_selected_msa_template(monkeypatch) -> None:
         assert "shall remain the exclusive property of Hoyack" in text
 
 
-def test_docx_cover_and_footer_follow_document_rules(monkeypatch) -> None:
+def test_docx_cover_and_footer_follow_document_rules(monkeypatch, msa_docs) -> None:
     monkeypatch.setattr(proposal_writer_service, "_prepare_hermes", _no_gateway)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
