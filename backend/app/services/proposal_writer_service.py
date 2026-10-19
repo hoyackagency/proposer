@@ -9,10 +9,8 @@ import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from contextlib import contextmanager
 from uuid import UUID
 
-import httpx
 from pydantic import ValidationError
 from sqlalchemy.orm import object_session
 from sqlmodel import Session, select
@@ -38,7 +36,6 @@ from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
 from app.services import hermes_client
-from app.services import llm_ledger
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -1028,109 +1025,8 @@ def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
     }
 
 
-def _request_chars(messages) -> int:
-    """The normalised text length of everything a call sends (the WS9 measure, summed over the messages)."""
-    if isinstance(messages, str):
-        return len(messages)
-    return sum(
-        hermes_client.message_text_length(m.get("content") if isinstance(m, dict) else getattr(m, "content", None))
-        for m in messages or []
-    )
-
-
-def _note_gateway_response(response: httpx.Response) -> None:
-    """Copy the gateway facts of one chat response onto the calling thread's open ledger handle."""
-    handle = llm_ledger.current_handle()
-    if handle is None:
-        return
-    handle.http_status = response.status_code
-    handle.session_id = response.headers.get("X-Hermes-Session-Id") or handle.session_id
-    try:
-        body = response.json()
-    except ValueError:
-        return
-    if not isinstance(body, dict):
-        return
-    usage = body.get("usage") if isinstance(body.get("usage"), dict) else None
-    if usage is not None:
-        handle.usage = usage
-    runtime = body.get("runtime") if isinstance(body.get("runtime"), dict) else None
-    if runtime is None and usage is not None and isinstance(usage.get("runtime"), dict):
-        runtime = usage["runtime"]
-    if runtime is not None and isinstance(runtime.get("model"), str):
-        handle.effective_model = runtime["model"]
-    choices = body.get("choices")
-    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-        message = choices[0].get("message")
-        if isinstance(message, dict):
-            handle.response_chars = hermes_client.message_text_length(message.get("content"))
-
-
-def _ledger_response_hook(response: httpx.Response) -> None:
-    """httpx response hook of the writer LLM's sync client. Runs in the calling thread; never raises."""
-    try:
-        response.read()
-        _note_gateway_response(response)
-    except Exception as exc:  # the ledger must never disturb a model call
-        LOGGER.warning("llm ledger response hook failed: %s", hermes_client.redact(f"{type(exc).__name__}: {exc}"))
-
-
-async def _ledger_async_response_hook(response: httpx.Response) -> None:
-    """The async twin of _ledger_response_hook, for the client acall() uses."""
-    try:
-        await response.aread()
-        _note_gateway_response(response)
-    except Exception as exc:  # the ledger must never disturb a model call
-        LOGGER.warning("llm ledger response hook failed: %s", hermes_client.redact(f"{type(exc).__name__}: {exc}"))
-
-
-def _is_timeout(exc: BaseException) -> bool:
-    seen: set[int] = set()
-    while exc is not None and id(exc) not in seen:
-        seen.add(id(exc))
-        if isinstance(exc, (TimeoutError, httpx.TimeoutException)) or type(exc).__name__ == "APITimeoutError":
-            return True
-        exc = exc.__cause__ or exc.__context__
-    return False
-
-
-_USAGE_KEYS = ("prompt_tokens", "completion_tokens", "total_tokens")
-
-
-def _crewai_usage(llm: object) -> dict[str, int]:
-    usage = getattr(llm, "_token_usage", None)
-    return {k: int(usage.get(k) or 0) for k in _USAGE_KEYS} if isinstance(usage, dict) else {}
-
-
-@contextmanager
-def _ledgered_call(llm: object, messages, profile: str, requested_model: str):
-    """One ledger row for one crewai model call, written on every exit (ok, refused, error, timeout).
-
-    The gateway facts come from the response hook. When the hook saw no body on a call that succeeded (a client
-    that bypassed the hook), crewai's own token counter delta across the call stands in, and only when positive."""
-    handle = llm_ledger.open_call(profile=profile, requested_model=requested_model,
-                                  request_chars=_request_chars(messages))
-    before = _crewai_usage(llm)
-    outcome, error = "ok", None
-    try:
-        yield
-    except hermes_client.HermesMessageTooLarge as exc:
-        outcome, error = "refused", str(exc)
-        raise
-    except BaseException as exc:
-        outcome, error = ("timeout" if _is_timeout(exc) else "error"), (str(exc) or type(exc).__name__)
-        raise
-    finally:
-        if outcome == "ok" and handle.http_status is None and handle.usage is None and before:
-            delta = {k: v - before.get(k, 0) for k, v in _crewai_usage(llm).items()}
-            if delta.get("total_tokens", 0) > 0:
-                handle.usage = delta
-        llm_ledger.close_call(handle, outcome=outcome, error=error)
-
-
 def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
-    """A crewai LLM bound to the gateway whose every call is checked against the gateway's message cap first and
-    recorded in the WS14 ledger.
+    """A crewai LLM bound to the gateway whose every call is checked against the gateway's message cap first.
 
     crewai assembles the prompts itself (task description, context, earlier task outputs), so the check sits on
     the call: a message over the cap raises hermes_client.HermesMessageTooLarge before anything is sent, instead
@@ -1139,49 +1035,24 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
     The guard subclasses the class of the instance crewai returned, not llm_cls: crewai.LLM(...) is a factory
     that, given provider="openai", returns a native OpenAICompletion (not an instance of LLM, let alone of a
     subclass of it), so overriding call() on a subclass of LLM would never run. The returned instance adopts the
-    guard class.
-
-    Ledger: call()/acall() open a ledger handle and close it on every exit. The gateway facts (status, usage,
-    runtime.model, X-Hermes-Session-Id) are read by an httpx response hook on the OpenAI clients, which runs in the
-    calling thread (or task) before call() returns. crewai 1.14.4 hands one client_params dict to both OpenAI(...)
-    and AsyncOpenAI(...), and each rejects the other's httpx client type, so the hooked clients cannot travel in
-    client_params: the guard overrides the two client builders instead and the clients are rebuilt after the swap.
+    guard class, which adds nothing but the two overrides.
     """
     cap, source = hermes_client.message_cap()
-    profile = str(llm_config["hermes_profile"])
-    requested_model = get_settings().hermes_model_alias
     llm = llm_cls(**_crewai_llm_kwargs(llm_config))
     concrete = type(llm)  # the provider class the factory chose (OpenAICompletion for the gateway)
 
     class Guarded(concrete):  # type: ignore[misc,valid-type]
         def call(self, messages, *args, **kwargs):
-            with _ledgered_call(self, messages, profile, requested_model):
-                hermes_client.check_message_sizes(messages, cap, source)
-                return super().call(messages, *args, **kwargs)
+            hermes_client.check_message_sizes(messages, cap, source)
+            return super().call(messages, *args, **kwargs)
 
         async def acall(self, messages, *args, **kwargs):
             # crewai's async paths (kickoff_async, async flows) bypass call(); the same check sits here.
-            with _ledgered_call(self, messages, profile, requested_model):
-                hermes_client.check_message_sizes(messages, cap, source)
-                return await super().acall(messages, *args, **kwargs)
-
-        def _build_sync_client(self):
-            from openai import OpenAI
-
-            hooked = httpx.Client(timeout=self.timeout, event_hooks={"response": [_ledger_response_hook]})
-            return OpenAI(**{**self._get_client_params(), "http_client": hooked})
-
-        def _build_async_client(self):
-            from openai import AsyncOpenAI
-
-            hooked = httpx.AsyncClient(timeout=self.timeout, event_hooks={"response": [_ledger_async_response_hook]})
-            return AsyncOpenAI(**{**self._get_client_params(), "http_client": hooked})
+            hermes_client.check_message_sizes(messages, cap, source)
+            return await super().acall(messages, *args, **kwargs)
 
     Guarded.__name__ = Guarded.__qualname__ = f"Guarded{concrete.__name__}"  # a guard in tracebacks, not a disguise
     llm.__class__ = Guarded
-    if hasattr(concrete, "_build_sync_client"):  # the native provider: swap in the hooked clients
-        llm._client = llm._build_sync_client()
-        llm._async_client = llm._build_async_client()
     return llm
 
 
