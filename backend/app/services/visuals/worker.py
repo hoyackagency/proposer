@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -162,6 +163,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
     if error is not None:
         _finish_request(engine, request_id, error, deps.now())
         return
+    scenes_started = time.perf_counter()
     try:
         with llm_ledger.attribution("visuals.scenes", proposal_id=proposal_id, visual_request_id=request_id):
             scenes = deps.write_scenes(client_view, draft, requested, approved, cfg,
@@ -173,6 +175,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
         LOG.exception("art direction failed for visual request %s", request_id)
         _finish_request(engine, request_id, "The art director call failed unexpectedly", deps.now())
         return
+    LOG.info("visuals.scenes request=%s ms=%d", request_id, int((time.perf_counter() - scenes_started) * 1000))
     _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, deps.now())
 
 
@@ -343,3 +346,7 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
         return
     if not _update(engine, candidate_id, status="ready", completed_at=now, width=processed.width, height=processed.height, **names):
         storage.delete_candidate_files(proposal_id, candidate_id)
+        return
+    # One image collected: request is the Comfy prompt id, ms runs from submission to the stored image.
+    LOG.info("visuals.images request=%s count=1 ms=%d", prompt_id,
+             int((now - submitted_at).total_seconds() * 1000) if submitted_at else 0)

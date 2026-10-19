@@ -1,5 +1,7 @@
+import logging
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -14,7 +16,10 @@ from app.schemas.document import GeneratedDocumentRead
 from app.services.document_service import generate_docx, generate_markdown, generate_pdf, render_preview_html
 
 from app.services.adversarial.service import delivery_guard
+from app.services.export_check import gate
 from app.services.export_check.model import ExportBlocked
+
+LOGGER = logging.getLogger(__name__)
 
 
 def review_settled(session, proposal_id):
@@ -34,6 +39,8 @@ GENERATORS = {"markdown": generate_markdown, "docx": generate_docx, "pdf": gener
 def _export(proposal_id: UUID, session, kind: str, force: bool):
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    started, timing = time.perf_counter(), []
+    token = gate.check_timing.set(timing)
     try:
         review_settled(session, proposal_id)
         return GENERATORS[kind](session, proposal_id, force=force)
@@ -43,6 +50,12 @@ def _export(proposal_id: UUID, session, kind: str, force: bool):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        gate.check_timing.reset(token)
+        check_ms, findings = timing or (0, 0)
+        total_ms = round((time.perf_counter() - started) * 1000)
+        LOGGER.info("documents.export format=%s proposal=%s check_ms=%d render_ms=%d findings=%d",
+                    kind, proposal_id, check_ms, max(total_ms - check_ms, 0), findings)
 
 
 @router.post("/docx", response_model=GeneratedDocumentRead)

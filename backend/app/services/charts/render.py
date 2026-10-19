@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +16,7 @@ from pathlib import Path
 from app.core.config import get_settings
 from app.services.charts.data import ChartOmitted
 
+LOGGER = logging.getLogger(__name__)
 STATIC = Path(__file__).resolve().parents[2] / "charts_static"
 STATIC_VERSION = (STATIC / "VERSION").read_text(encoding="utf-8").split()[2]
 SCRIPTS = ("d3.min.js", "common.js")
@@ -88,9 +91,11 @@ def render_chart(spec: dict, cache_dir: Path | None = None) -> ChartImage:
 def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
     # Absolute paths throughout: snap Chromium cannot read /tmp and resolves a relative --screenshot against its own cwd.
     root = (cache_dir if cache_dir is not None else _default_dir()).absolute()
+    started = time.perf_counter()
     key = _key(spec)
     svg_path, png_path = root / f"{key}.svg", root / f"{key}.png"
-    if not (svg_path.exists() and png_path.exists()):
+    hit = svg_path.exists() and png_path.exists()
+    if not hit:
         stem = f"{key}.{os.getpid()}.{uuid.uuid4().hex}"  # unique per render: concurrent same-key renders never collide
         page, shot = root / "work" / f"{stem}.html", root / "work" / f"{stem}.png"
         _write_atomic(page, _page(spec).encode("utf-8"))
@@ -109,5 +114,7 @@ def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
         finally:
             shot.unlink(missing_ok=True)
             page.unlink(missing_ok=True)
-    return ChartImage(kind=spec["kind"], svg=svg_path.read_text(encoding="utf-8"), png_path=png_path, title=spec["title"],
-                      caption=spec["caption"], alt=spec["alt"])
+    image = ChartImage(kind=spec["kind"], svg=svg_path.read_text(encoding="utf-8"), png_path=png_path, title=spec["title"],
+                       caption=spec["caption"], alt=spec["alt"])
+    LOGGER.info("charts.render kind=%s cache=%s ms=%d", spec["kind"], "hit" if hit else "miss", round((time.perf_counter() - started) * 1000))
+    return image

@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import api_router
 from app.core.config import get_settings
 from app.core.db import init_db
+from app.core.logging import configure as configure_logging
 from app import models  # noqa: F401
 
 LOGGER = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ def _log_llm_status() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
     init_db()
     threading.Thread(target=_log_llm_status, daemon=True, name="llm-status-log").start()
     from app.core.db import engine
@@ -39,8 +41,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if settings.visuals_worker_enabled:
         visuals = threading.Thread(target=run_visuals_worker, args=(engine, stop), daemon=True, name="visuals-worker")
         visuals.start()
-        # The app has no logging config, so INFO from its own loggers is dropped. uvicorn gives uvicorn.error a handler
-        # at INFO, so this line shows in `docker compose logs backend` (the spec's ops check that the worker started).
+        # uvicorn.error keeps its own handler, so this line also shows under uvicorn's formatting in
+        # `docker compose logs backend` (the spec's ops check that the worker started).
         logging.getLogger("uvicorn.error").info("%s thread started", visuals.name)
     try:
         yield

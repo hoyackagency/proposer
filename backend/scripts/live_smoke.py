@@ -61,6 +61,10 @@ def _append_row(log: Path, row: str) -> None:
 
 
 def main(argv=None) -> int:
+    sys.path.insert(0, str(REPO / "backend"))
+    from app.core.logging import configure
+
+    configure()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-url", default="http://localhost:8000")
     parser.add_argument("--client", default=CLIENT)

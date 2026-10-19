@@ -57,6 +57,25 @@ from app.services.proposal_writer_service import (
 )
 
 
+LOG = logging.getLogger(__name__)
+
+
+def _log_panel_timing(engine, panel_id, started: float) -> None:
+    """The review.panel timing line; a failure to read the counts must never affect the panel."""
+    try:
+        with Session(engine) as s:
+            panel = s.get(ReviewPanel, panel_id)
+            attempts = len(s.exec(
+                select(ReviewAttempt.id).join(ReviewJob, ReviewAttempt.job_id == ReviewJob.id)
+                .join(ReviewRound, ReviewJob.round_id == ReviewRound.id).where(ReviewRound.panel_id == panel_id)
+            ).all())
+            revision = panel.revision_status if panel else None
+        LOG.info("review.panel panel=%s ms=%d attempts=%d revision=%s", panel_id,
+                 int((time.perf_counter() - started) * 1000), attempts, revision or "none")
+    except Exception:
+        LOG.warning("review.panel timing line unavailable", exc_info=True)
+
+
 def elapsed(panel):
     """Seconds since a worker first started the panel; 0 while it is still queued."""
     if panel.started_at is None:
@@ -201,6 +220,7 @@ def execute_job(engine, job_id, cfg, transport, attestation):
             error = None
             final = False  # a failure no retry can change: record it and stop
             stage = "transport"
+            attempt_started = time.perf_counter()
             try:
                 with llm_ledger.attribution(
                     "review.attempt", proposal_id=panel.proposal_id, panel_id=panel.id, attempt_id=attempt_id
@@ -271,6 +291,8 @@ def execute_job(engine, job_id, cfg, transport, attestation):
                         )
                     )
                 s.commit()
+            LOG.info("review.attempt panel=%s profile=%s ms=%d tokens=%s", panel.id, reviewer.profile,
+                     int((time.perf_counter() - attempt_started) * 1000), usage if usage is not None else "unknown")
             if not error or uncertain or final:
                 return  # Negative verdicts are valid completions, never retried; nor is a cap refusal.
     finally:
@@ -760,6 +782,7 @@ def process_panel(
     There is no loop and no second round, ever."""
     owner = str(uuid4())
     key = "panel:" + str(panel_id)
+    panel_started = time.perf_counter()
     with Session(engine, expire_on_commit=False) as s:
         panel = s.get(ReviewPanel, panel_id)
         if not panel or panel.status not in ACTIVE:
@@ -874,6 +897,7 @@ def process_panel(
                 )
         if not lease_lost.is_set():
             finish(engine, panel_id, finish_error)
+            _log_panel_timing(engine, panel_id, panel_started)
     except Exception:
         if not lease_lost.is_set():
             finish(
