@@ -13,6 +13,5 @@ run_suite() {
 }
 run_suite "backend tests" python -m pytest -q -m "not smoke"
 run_suite "mcp-server tests" bash -c 'cd /app/mcp-server && python -m pytest -q'
-# Exit 5 ("no tests ran") is accepted for the smoke suite only, until the smoke tests land.
-run_suite "playwright smoke" bash -c 'python -m pytest -q tests/smoke -m smoke || [ $? -eq 5 ]'
+run_suite "playwright smoke" python -m pytest -q tests/smoke -m smoke
 echo "All suites passed."
