@@ -111,6 +111,8 @@ The running Proposer image (built 2026-10-11 from `3737bdb`, the Gov feature) ha
 
 Failure behavior to expect in operation: an expired manifest or an unavailable gateway makes preflight fail, so the panel ends `failed`, the base draft stays final and export is not blocked. A draft whose panel ended with zero valid reviews was never reviewed, so its review can be started again manually once the cause is fixed. Export is blocked only while a review is queued, running or revising.
 
+**Live smoke before LLM-path deploys (WS10, 2026-10-19).** Before a deploy that changes the writer, the review, the Hermes client, prompts or profiles, run `python backend/scripts/live_smoke.py` against the running stack (one real write, one review panel, one PDF export; about 10 minutes) and keep its line in `docs/ops/live-smoke-log.md`. Exit codes: 0 ok, 1 refused/failed call or write, 2 stack unhealthy, 3 review timeout, 4 export error, 5 panel did not complete. Deploys that do not touch the LLM path rely on the fake-gateway pipeline test in `scripts/check.sh`.
+
 ## Gateway message cap — 2026-10-18
 
 The gateway's OpenAI-compatible API server flattens every inbound chat message and slices its text to
