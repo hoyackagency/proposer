@@ -14,7 +14,6 @@ import pytest
 from sqlmodel import Session, SQLModel, create_engine
 
 import app.core.config as config
-import app.services.planning_writer_service as planning_writer
 import app.services.proposal_writer_service as pws
 from app.models import Client, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
@@ -129,18 +128,6 @@ def test_env_key_beats_the_mounted_file(hermes_env, tmp_path) -> None:
     assert pws._resolve_llm_config(ProposalWriterRequest())["api_key"] == FAKE_KEY
 
 
-def test_kwargs_send_only_the_gateway_binding(hermes_env) -> None:
-    kwargs = pws._crewai_llm_kwargs(pws._resolve_llm_config(profile("ceo")))
-    assert kwargs == {
-        "model": "hermes-agent",
-        "provider": "openai",
-        "base_url": "http://gateway.test:8643/p/ceo/v1",
-        "api_key": FAKE_KEY,
-        "timeout": 900.0,
-        "max_retries": 0,
-    }
-
-
 def test_prepare_hermes_exports_nothing_and_validates(hermes_env, monkeypatch) -> None:
     import os
 
@@ -232,17 +219,13 @@ def gateway(hermes_env):
     fake.close()
 
 
-def _real_llm(request: ProposalWriterRequest):
-    """The CrewAI LLM exactly as the writer builds it (its binding sends max_retries=0)."""
-    LLM = planning_writer._crewai()[0]
-    cfg = pws._resolve_llm_config(request)
-    pws._prepare_hermes(cfg)
-    return pws._build_crewai_llm(LLM, cfg)
+def _chat(text: str = "ping") -> str:
+    """One call to the ceo profile exactly as the writer sends it (hermes_client.chat_text)."""
+    return hermes_client.chat_text("ceo", [{"role": "user", "content": text}], timeout=config.get_settings().hermes_timeout_seconds)
 
 
-def test_crewai_llm_calls_the_profile_endpoint_with_the_key(gateway) -> None:
-    llm = _real_llm(profile("ceo"))
-    assert llm.call("ping") == "pong"
+def test_chat_text_calls_the_profile_endpoint_with_the_key(gateway) -> None:
+    assert _chat() == "pong"
     sent = gateway.requests[-1]
     assert sent["path"] == "/p/ceo/v1/chat/completions"
     assert sent["auth"] == f"Bearer {FAKE_KEY}"
@@ -251,48 +234,17 @@ def test_crewai_llm_calls_the_profile_endpoint_with_the_key(gateway) -> None:
         assert banned not in sent["body"]
 
 
-def test_the_real_crewai_llm_refuses_a_message_over_the_cap_before_sending(gateway, hermes_env) -> None:
-    """crewai.LLM(...) is a factory that hands back a native provider instance, so the guard must sit on what it built."""
-    hermes_env.setattr(hermes_client, "message_cap", lambda: (100, "override"))
-    llm = _real_llm(profile("ceo"))
-    concrete = type(llm).__mro__[1]  # the native provider class (OpenAICompletion), not crewai.LLM
-    assert type(llm).__name__ == f"Guarded{concrete.__name__}" and concrete.__name__ != "LLM"
-    with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
-        llm.call("x" * 101)
-    assert gateway.requests == []  # nothing left the backend
-    assert llm.call("x" * 100) == "pong" and len(gateway.requests) == 1  # at the cap is sent whole
-
-
-def test_the_real_crewai_llm_guards_its_async_call_too(gateway, hermes_env) -> None:
-    """crewai's async paths (kickoff_async, async flows) reach the provider through acall, which must apply the
-    same cap check before anything is sent."""
-    import asyncio
-
-    hermes_env.setattr(hermes_client, "message_cap", lambda: (100, "override"))
-    llm = _real_llm(profile("ceo"))
-
-    async def scenario():
-        with pytest.raises(hermes_client.HermesMessageTooLarge, match="user message #1 is 101"):
-            await llm.acall("x" * 101)
-        assert gateway.requests == []  # nothing left the backend
-        return await llm.acall("x" * 100)  # at the cap is sent whole
-
-    assert asyncio.run(scenario()) == "pong" and len(gateway.requests) == 1
-
-
 def test_gateway_401_surfaces_as_an_error(gateway) -> None:
     gateway.set(lambda path, body: (401, {"error": {"message": "Invalid API key", "type": "invalid_request_error"}}))
-    llm = _real_llm(profile("ceo"))
     with pytest.raises(Exception, match="(?i)401|auth|api key"):
-        llm.call("ping")
+        _chat()
 
 
 def test_a_gateway_5xx_is_not_retried(gateway) -> None:
     """The gateway keeps running an abandoned request, so a client retry would start a second run."""
     gateway.set(lambda path, body: (500, {"error": {"message": "upstream failed", "type": "server_error"}}))
-    llm = _real_llm(profile("ceo"))
     with pytest.raises(Exception, match="(?i)500|upstream failed"):
-        llm.call("ping")
+        _chat()
     assert len(gateway.requests) == 1
 
 
@@ -354,6 +306,51 @@ def test_planning_run_through_hermes_completes_and_records_the_profile(gateway, 
     assert stored["hermes_profile"] == "ceo" and "llm_provider" not in stored
 
 
+def test_standard_write_through_hermes_completes_with_one_call_per_task(gateway, hermes_env) -> None:
+    """The standard writer goes straight to hermes_client (WS14): estimate, pricing, writer, one POST each."""
+    from tests.test_exhibits_writer import cost_model, writer_draft
+
+    def respond(path, body):
+        system = body["messages"][0]["content"]
+        if system.startswith("You are Pricing Model Expert."):
+            return 200, completion(cost_model().model_dump_json())
+        if system.startswith("You are Hoyack Proposal Writer."):
+            return 200, completion("Sure. " + writer_draft().model_dump_json())
+        return 200, completion("Estimate memo.")
+
+    gateway.set(respond)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        client = Client(company_name="Golden Co", contact_name="Pat Golden", billing_rate=150)
+        session.add(client)
+        session.commit()
+        proposal = Proposal(client_id=client.id, title="Pilot")
+        session.add(proposal)
+        session.commit()
+        session.add(QARecord(proposal_id=proposal.id, section="discovery", question_key="meeting_notes", question="Notes", answer="Intake pilot."))
+        session.commit()
+        run = pws.run_proposal_writer(session, proposal.id, profile("ceo", force_llm=True))
+    assert run.status == "completed", run.error_message
+    assert run.model_used == "hermes/ceo"
+    assert [r["path"] for r in gateway.requests] == ["/p/ceo/v1/chat/completions"] * 3
+    assert [r["body"]["messages"][0]["content"].split(".")[0] for r in gateway.requests] == [
+        "You are Adversarial Proposal Estimator", "You are Pricing Model Expert", "You are Hoyack Proposal Writer",
+    ]
+    for sent in gateway.requests:
+        assert sent["auth"] == f"Bearer {FAKE_KEY}" and sent["body"]["tools"] == [] and sent["body"]["tool_choice"] == "none"
+        for banned in ("reasoning_effort", "thinking", "temperature"):
+            assert banned not in sent["body"]
+    assert gateway.gets.count("/p/ceo/v1/toolsets") == 1  # one preflight per write, none per task
+
+
+def test_a_standard_write_gateway_5xx_is_not_retried(gateway, hermes_env) -> None:
+    gateway.set(lambda path, body: (500, {"error": {"message": "upstream failed"}}))
+    with pytest.raises(hermes_client.HermesError, match="HTTP 500"):
+        pws._run_writer_tasks(Proposal(title="Pilot"), None, [], None, profile("ceo"))
+    assert len(gateway.requests) == 1
+
+
 def test_a_gateway_error_is_stored_without_credentials(gateway, hermes_env, caplog) -> None:
     caplog.set_level(logging.INFO, logger=pws.LOGGER.name)
     gateway.set(lambda path, body: (401, {"error": {"message": "Bearer sk-live-secret rejected"}}))
@@ -390,9 +387,8 @@ def test_gateway_timeout_surfaces_as_an_error(gateway, hermes_env) -> None:
         return 200, completion("too late")
 
     gateway.set(slow)
-    llm = _real_llm(profile("ceo"))
     with pytest.raises(Exception, match="(?i)time"):
-        llm.call("ping")
+        _chat()
     assert len(gateway.requests) == 1  # a timed-out call is not sent again
 
 

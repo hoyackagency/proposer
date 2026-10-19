@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
@@ -78,6 +79,19 @@ def manifest_cap() -> tuple[int | None, str]:
     return value, "fresh" if value else "missing"
 
 
+def manifest_profile(profile: str) -> dict | None:
+    """The fresh host manifest's record for a profile, or None (absent, unreadable, stale or no such profile).
+    Same freshness rule as manifest_cap()."""
+    try:
+        manifest = json.loads(Path(get_settings().hermes_review_manifest_file).read_text())
+        if time.time() - float(manifest["verified_at"]) > MANIFEST_MAX_AGE_SECONDS:
+            return None
+        record = manifest["profiles"][profile]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def message_cap() -> tuple[int, str]:
     """(characters, source). The host attestation's gateway value when the manifest is fresh, else the upstream
     default; HERMES_MAX_MESSAGE_CHARS may only lower it. Sources: manifest, default, override."""
@@ -93,7 +107,7 @@ def check_message_sizes(messages, cap: int | None = None, source: str | None = N
     """Raise HermesMessageTooLarge for the first message whose text exceeds the cap. Nothing is sent.
 
     Without a cap the current message_cap() is used. The error names the cap's source when it is known: derived
-    here, or passed by a caller that read message_cap() itself (the guarded crewai LLM reads it once per build)."""
+    here, or passed by a caller that read message_cap() itself."""
     if cap is None:
         cap, source = message_cap()
     if isinstance(messages, str):
@@ -131,7 +145,34 @@ def profile_url(profile: str) -> str:
         raise HermesError(str(exc)) from exc
 
 
-REDACTION = re.compile(r'(?i)(bearer\s+|(?:api[_-]?key|token|secret)\s*[=:]\s*)[^\s"\x27,}]+')
+# Value: a closed quoted string (through its closing quote), an opening quote that never closes (text cut
+# mid-value), or a bare run up to a delimiter.
+_VALUE = r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|["\'][^\s"\',}]*|[^\s"\',}]+'
+# Credential names start at an identifier boundary (the lookbehind keeps the scan linear), then any prefix,
+# then a keyword: api_key / apikey, token, secret, password, passwd, or any *_key / *-key name (STRIPE_KEY,
+# API_SERVER_KEY). The keyword must end the word, so max_tokens, token_count, tokens and secretary do not
+# match, and camel case (accessToken, clientSecret, apiKey, userPassword) does. Benign identifiers that
+# merely end in _key are left alone through BENIGN_KEY_NAMES.
+BENIGN_KEY_NAMES = frozenset({
+    "section_key", "template_key", "storage_key", "agent_key", "question_key", "stable_key", "sort_key",
+    "cache_key", "primary_key", "foreign_key",
+})
+REDACTION = re.compile(
+    r"(?i)((?:\bbearer\s+|\bauthorization[\"']?\s*[=:]\s*[\"']?basic\s+)"
+    r"|(?<![A-Za-z0-9_-])(?P<name>[A-Za-z0-9_-]*?(?:api[_-]?key|token|secret|password|passwd|[_-]key))(?![A-Za-z0-9])"
+    r"[\"']?\s*[=:]\s*)"
+    r"(?P<value>" + _VALUE + r")"
+)
+
+
+def _redact_value(match: re.Match) -> str:
+    name = match.group("name")
+    if name and name.lower() in BENIGN_KEY_NAMES:
+        return match.group(0)
+    value = match.group("value")
+    quote = value[0] if value[0] in "\"'" else ""
+    closed = len(value) > 1 and value[-1] == quote
+    return match.group(1) + quote + "[REDACTED]" + (quote if closed else "")
 
 
 def redact(text: str) -> str:
@@ -139,7 +180,26 @@ def redact(text: str) -> str:
     key = get_hermes_api_key()
     if key:
         text = text.replace(key, "[REDACTED]")
-    return REDACTION.sub(r"\1[REDACTED]", text)
+    return REDACTION.sub(_redact_value, text)
+
+
+def advertised_models(body: object) -> list[str]:
+    """Model ids from a gateway /models body ({"data": [{"id": ...}]}); [] on any other shape."""
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):
+        return []
+    return [str(m["id"]) for m in data if isinstance(m, dict) and m.get("id")]
+
+
+def enabled_toolsets(body: object) -> list[str]:
+    """Names of the enabled entries of a gateway /toolsets body. A non-list `data` or an entry that is not an object
+    yields ["<malformed>"], so every caller fails closed on a body it cannot read."""
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):
+        return ["<malformed>"]
+    if any(not isinstance(t, dict) for t in data):
+        return ["<malformed>"]
+    return [str(t.get("name") or "<unnamed>") for t in data if t.get("enabled")]
 
 
 def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTransport | None = None) -> str:
@@ -149,22 +209,19 @@ def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTrans
     is not an object counts as enabled: the check fails closed). Memory is a profile setting the gateway does not
     expose; the provisioning script enforces it.
     """
-    key = get_hermes_api_key()
-    if not key:
-        raise HermesError("The Hermes gateway credential is not configured (HERMES_API_KEY or the mounted Hermes env file).")
+    key = _gateway_key()
     base = profile_url(profile)[: -len("/chat/completions")]
     headers = {"Authorization": f"Bearer {key}"}
     with httpx.Client(timeout=timeout, transport=transport) as http:
         models = _get(http, base + "/models", headers, profile)
-        advertised = models.get("data")
-        aliases = [m.get("id") for m in advertised if isinstance(m, dict) and m.get("id")] if isinstance(advertised, list) else []
+        aliases = advertised_models(models)
         if not aliases:
             raise HermesError(f"Hermes profile '{profile}' advertises no model.")
         toolsets = _get(http, base + "/toolsets", headers, profile)
         listed = toolsets.get("data")
         if not isinstance(listed, list):
             raise HermesError(f"Hermes profile '{profile}' did not report its toolsets.")
-        if any(not isinstance(t, dict) or t.get("enabled") for t in listed):
+        if enabled_toolsets(toolsets):
             raise HermesError(f"Hermes profile '{profile}' has tools enabled; Proposer writes only through tool-less profiles.")
     return str(aliases[0])
 
@@ -189,52 +246,119 @@ def _get(http: httpx.Client, url: str, headers: dict[str, str], profile: str) ->
     return body if isinstance(body, dict) else {}
 
 
-def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
-              transport: httpx.BaseTransport | None = None) -> M:
-    """Ask a Hermes profile for one JSON object that validates as model_cls.
-
-    One retry sends the validation problem back; a second invalid reply raises HermesError.
-    """
+def _gateway_key() -> str:
     key = get_hermes_api_key()
     if not key:
         raise HermesError("The Hermes gateway credential is not configured (HERMES_API_KEY or the mounted Hermes env file).")
+    return key
+
+
+def chat_text(profile: str, messages: list[dict], *, timeout: float,
+              transport: httpx.BaseTransport | None = None) -> str:
+    """One chat call to a Hermes profile; the reply's text. No retry: the gateway keeps running an abandoned request."""
+    key = _gateway_key()
+    url = profile_url(profile)
+    with httpx.Client(timeout=timeout, transport=transport) as http:
+        return _complete(http, url, key, messages, profile).content
+
+
+def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
+              transport: httpx.BaseTransport | None = None, retries: int = 1) -> M:
+    """Ask a Hermes profile for one JSON object that validates as model_cls.
+
+    By default one retry sends the validation problem back; a second invalid reply raises HermesError.
+    retries=0 makes a single attempt: the first invalid reply raises (the review path must not resend a prompt).
+    """
+    key = _gateway_key()
     url = profile_url(profile)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     with httpx.Client(timeout=timeout, transport=transport) as http:
-        for attempt in (1, 2):
-            raw = _complete(http, url, key, messages)
+        attempts = 1 + max(0, retries)
+        for attempt in range(1, attempts + 1):
+            raw = _complete(http, url, key, messages, profile).content
             try:
                 return model_cls.model_validate_json(extract_json(raw))
             except (ValueError, ValidationError) as exc:
                 problem = _brief(exc)
-                if attempt == 2:
-                    raise HermesError(f"Hermes profile {profile} returned invalid JSON twice: {problem}") from exc
+                if attempt == attempts:
+                    times = "twice" if attempts == 2 else "once" if attempts == 1 else f"{attempts} times"
+                    raise HermesError(f"Hermes profile {profile} returned invalid JSON {times}: {problem}") from exc
                 messages = [*messages, {"role": "assistant", "content": raw},
                             {"role": "user", "content": f"That reply was not valid: {problem}. Reply again with only the corrected JSON object."}]
     raise AssertionError("unreachable")
 
 
-def _complete(http: httpx.Client, url: str, key: str, messages: list[dict]) -> str:
-    check_message_sizes(messages)
-    body = {"model": get_settings().hermes_model_alias, "messages": messages, "tools": [], "tool_choice": "none"}
+@dataclass(frozen=True)
+class Completion:
+    content: str
+    usage: dict | None
+    effective_model: str | None
+    session_id: str | None
+    status: int
+
+
+def _runtime_model(body: dict) -> str | None:
+    usage = body.get("usage")
+    runtime = body.get("runtime") or (usage.get("runtime") if isinstance(usage, dict) else None)
+    model = runtime.get("model") if isinstance(runtime, dict) else None
+    return model if isinstance(model, str) and model else None
+
+
+def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], profile: str) -> Completion:
+    """One POST, recorded as one llm_call row (WS14). The handle is always closed, whatever the outcome."""
+    from app.services import llm_ledger  # llm_ledger imports this module
+
+    requested = get_settings().hermes_model_alias
+    handle = llm_ledger.open_call(
+        profile=profile, requested_model=requested,
+        request_chars=sum(message_text_length(m.get("content")) for m in messages if isinstance(m, dict)),
+    )
+    outcome, error = "error", None
     try:
-        response = http.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
-    except httpx.TimeoutException as exc:
-        raise HermesError("Hermes did not answer before the timeout.") from exc
-    except httpx.HTTPError as exc:
-        raise HermesError(f"Hermes is unreachable ({type(exc).__name__}).") from exc
-    if response.status_code != 200:
-        raise HermesError(f"Hermes returned HTTP {response.status_code}; check the profile and the gateway credential.")
-    try:
-        choice = response.json()["choices"][0]
-        content = choice["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise HermesError("Hermes returned an unexpected response shape.") from exc
-    if choice.get("finish_reason") != "stop":
-        raise HermesError(f"Hermes stopped early (finish_reason={choice.get('finish_reason')!r}).")
-    if not isinstance(content, str) or not content.strip():
-        raise HermesError("Hermes returned an empty reply.")
-    return content
+        try:
+            check_message_sizes(messages)
+        except HermesMessageTooLarge as exc:
+            outcome, error = "refused", str(exc)
+            raise
+        body = {"model": requested, "messages": messages, "tools": [], "tool_choice": "none"}
+        try:
+            response = http.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
+        except httpx.TimeoutException as exc:
+            outcome, error = "timeout", "Hermes did not answer before the timeout."
+            raise HermesError(error) from exc
+        except httpx.HTTPError as exc:
+            error = f"Hermes is unreachable ({type(exc).__name__})."
+            raise HermesError(error) from exc
+        handle.http_status = response.status_code
+        if response.status_code != 200:
+            error = f"Hermes returned HTTP {response.status_code}; check the profile and the gateway credential."
+            raise HermesError(error)
+        try:
+            data = response.json()
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            error = "Hermes returned an unexpected response shape."
+            raise HermesError(error) from exc
+        usage = data.get("usage") if isinstance(data, dict) else None
+        handle.usage = usage if isinstance(usage, dict) else None
+        handle.effective_model = _runtime_model(data)
+        handle.session_id = response.headers.get("X-Hermes-Session-Id")
+        handle.response_chars = len(content) if isinstance(content, str) else 0
+        if choice.get("finish_reason") != "stop":
+            error = f"Hermes stopped early (finish_reason={choice.get('finish_reason')!r})."
+            raise HermesError(error)
+        if not isinstance(content, str) or not content.strip():
+            error = "Hermes returned an empty reply."
+            raise HermesError(error)
+        outcome = "ok"
+        return Completion(content, handle.usage, handle.effective_model, handle.session_id, response.status_code)
+    except BaseException as exc:
+        if error is None:
+            error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        llm_ledger.close_call(handle, outcome=outcome, error=error)
 
 
 def _brief(exc: Exception) -> str:

@@ -261,6 +261,7 @@ def describe_line(m: dict) -> str:
 
 def describe_milestones(view: OfferView, request) -> dict[str, str]:
     """One or two plain sentences per engine milestone, written by the writer model; {} when the call fails."""
+    from app.services import llm_ledger
     from app.services.gov_writer_service import _call_json
 
     lines = [describe_line(m) for m in view.milestones]
@@ -270,7 +271,8 @@ def describe_milestones(view: OfferView, request) -> dict[str, str]:
         intro += " Each milestone's condition is printed after your sentences; keep your text consistent with it but do not repeat it."
     prompt = intro + "\n" + "\n".join(lines)
     try:
-        result = _call_json(prompt, MilestoneScopes, request)
+        with llm_ledger.scope(caller="engine.milestones"):  # the proposal and run ids come from the writer run
+            result = _call_json(prompt, MilestoneScopes, request)
     except Exception:
         logging.getLogger("app.engine_pricing").warning("milestone descriptions failed; requirement titles will be used", exc_info=True)
         return {}

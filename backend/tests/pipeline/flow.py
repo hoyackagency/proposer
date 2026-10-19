@@ -10,6 +10,8 @@ from typing import Callable
 
 from fastapi.testclient import TestClient
 
+from app.core import db
+
 API = "/api/v1"
 FORMATS = {"pdf": "pdf", "docx": "docx", "markdown": "md"}
 
@@ -118,3 +120,59 @@ def warn_names(check: dict) -> list[str]:
 
 def block_names(check: dict) -> list[str]:
     return sorted(h["id"] for h in check.get("findings", []) if h.get("severity") == "block")
+
+
+# Scripted gateway call kind -> the ledger caller that must carry it.
+KIND_CALLERS = {
+    "review": "review.attempt",
+    "master_revision": "review.revision",
+    "commitment_audit": "review.audit",
+    "scenes": "visuals.scenes",
+    "gov_narrative": "gov.narrative",
+    "pricing_cost_model": "gov.cost",
+    "milestone_scopes": "engine.milestones",
+}
+
+
+def ledger_rows() -> list:
+    """Every llm_call row in the pipeline database (the ledger writes its own session on app.core.db.engine)."""
+    from sqlmodel import Session, select
+
+    from app.models.llm_call import LlmCall
+
+    with Session(db.engine) as session:
+        rows = list(session.exec(select(LlmCall)).all())
+        session.expunge_all()
+    return rows
+
+
+def assert_ledger_parity(p: Pipeline, *, expected_callers: set[str]) -> None:
+    """The ledger holds one row per scripted-gateway POST (GET probes are never recorded or ledgered), none unattributed,
+    each gateway call kind under its caller, and every caller the scenario exercises present. The writer crew is stubbed in
+    the pipeline fixture, so no writer.crew row is expected here."""
+    rows = ledger_rows()
+    by_caller: dict[str, int] = {}
+    for row in rows:
+        by_caller[row.caller] = by_caller.get(row.caller, 0) + 1
+    assert "unattributed" not in by_caller, by_caller
+    kinds: dict[str, int] = {}
+    for call in p.gateway.calls:
+        kinds[call.kind] = kinds.get(call.kind, 0) + 1
+    # SQLite only: the Gov pricing call runs inside the request's open write transaction, so the ledger's own session
+    # waits out the busy timeout and logs one WARNING instead of writing (by design; Postgres has no such lock, and
+    # the Docker gate runs these scenarios on Postgres, where parity is exact).
+    sqlite_locked = {"gov.cost"} if db.engine.dialect.name == "sqlite" else set()
+    missing = 0
+    for kind, count in kinds.items():
+        caller = KIND_CALLERS[kind]
+        if caller in sqlite_locked:
+            assert count - 1 <= by_caller.get(caller, 0) <= count, (kind, count, by_caller)
+            missing += count - by_caller.get(caller, 0)
+        else:
+            assert by_caller.get(caller, 0) == count, (kind, count, by_caller)
+    assert len(rows) == len(p.gateway.calls) - missing, (len(rows), len(p.gateway.calls), by_caller)
+    assert expected_callers - sqlite_locked <= set(by_caller), (expected_callers, by_caller)
+    review = [r for r in rows if r.caller == "review.attempt"]
+    assert len(review) == 16 and all(r.usage_source == "gateway" and r.outcome == "ok" for r in review), by_caller
+    assert by_caller.get("review.revision") == 1, by_caller
+    assert all(r.usage_source == "gateway" for r in rows), [(r.caller, r.usage_source) for r in rows if r.usage_source != "gateway"]

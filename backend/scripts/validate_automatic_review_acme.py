@@ -349,7 +349,7 @@ def main():
             "usage": {"total_tokens": 100},
         }
 
-    def writer_call(prompt, schema, request):
+    def writer_call(prompt, schema, request, **_options):
         from app.schemas.adversarial import CommitmentAudit
 
         if schema is CommitmentAudit:
@@ -443,7 +443,7 @@ def main():
         stack.enter_context(
             patch.object(
                 writer,
-                "_run_crewai_writer",
+                "_run_writer_tasks",
                 lambda *a, **kw: ProposalDraft.model_validate(DRAFT),
             )
         )

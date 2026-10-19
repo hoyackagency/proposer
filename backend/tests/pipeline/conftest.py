@@ -114,7 +114,7 @@ def pipeline(pipeline_tmp, monkeypatch):
     def fake_writer(proposal, client, qa_records, pricing, request, run_id=None, engine_facts=None):
         assert holder["draft"] is not None, "scenario set no draft"
         return ProposalDraft.model_validate(holder["draft"])
-    monkeypatch.setattr(pws, "_run_crewai_writer", fake_writer)
+    monkeypatch.setattr(pws, "_run_writer_tasks", fake_writer)
 
     try:
         with TestClient(app) as http:

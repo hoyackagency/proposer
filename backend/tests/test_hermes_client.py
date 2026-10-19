@@ -293,3 +293,103 @@ def test_override_must_be_a_positive_integer(value) -> None:
 
     with pytest.raises(ValidationError, match="hermes_max_message_chars"):
         Settings(hermes_max_message_chars=value)
+
+
+def test_chat_json_retries_zero_is_a_single_attempt(gateway) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError, match="invalid JSON once"):
+        chat_json("p", "s", "u", Reply, timeout=5, retries=0, transport=serve([completion("nope")]))
+    assert len(calls) == 1
+
+
+def test_chat_json_default_retries_once_then_fails(gateway) -> None:
+    serve, calls = gateway
+    bad = completion("not json")
+    with pytest.raises(HermesError, match="invalid JSON twice"):
+        chat_json("p", "s", "u", Reply, timeout=5, transport=serve([bad, bad]))
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("secret", [
+    "API_SERVER_KEY=srv-secret-1", "password=hunter2", "passwd: hunter2", "HERMES_API_KEY: abc123xyz",
+    "apikey=abc123xyz", "client_secret=abc123xyz", "access-token: abc123xyz",
+    "Authorization: Basic dXNlcjpwYXNzd29yZA==", "Authorization: Bearer abc123xyz",
+    '{"password": "hunter2"}', '{"API_SERVER_KEY": "srv-secret-1"}',
+])
+def test_redact_widened_shapes(secret) -> None:
+    out = hermes_client.redact(secret)
+    assert "[REDACTED]" in out
+    for token in ("srv-secret-1", "hunter2", "abc123xyz", "dXNlcjpwYXNzd29yZA"):
+        assert token not in out
+
+
+def test_redact_quoted_secret_with_spaces_goes_through_the_closing_quote() -> None:
+    out = hermes_client.redact('{"password": "correct horse battery staple", "model": "m"}')
+    assert "horse" not in out and "staple" not in out and '"model": "m"' in out
+    out = hermes_client.redact("secret='two words here' after")
+    assert "words" not in out and "here" not in out and out.endswith(" after")
+    assert "tail" not in hermes_client.redact('api_key="a \\"quoted\\" tail"')
+
+
+@pytest.mark.parametrize("prose", [
+    "the token is expired", "max_tokens: 4096", "token_count=17", "tokens: 5", "Basic authentication is off",
+    "a monkey: here", "keyboard: us", "press the key: enter", "secretary: Pat",
+])
+def test_redact_leaves_ordinary_prose_alone(prose) -> None:
+    assert hermes_client.redact(prose) == prose
+
+
+@pytest.mark.parametrize("text, leaked", [
+    ('token="abc', "abc"), ('password="hunter2', "hunter2"), ('{"api_key": "sk-trunc', "sk-trunc"),
+    ("secret='sec-trunc", "sec-trunc"),
+])
+def test_redact_unterminated_quoted_value(text, leaked) -> None:
+    out = hermes_client.redact(text)
+    assert leaked not in out and "[REDACTED]" in out
+
+
+def test_redact_keeps_the_quotes_of_json_values() -> None:
+    out = hermes_client.redact('{"token": "tok-1", "password": "a b c", "n": "x"}')
+    assert out == '{"token": "[REDACTED]", "password": "[REDACTED]", "n": "x"}'
+    assert hermes_client.redact("secret='two words' z") == "secret='[REDACTED]' z"
+
+
+@pytest.mark.parametrize("secret", [
+    "OPENAI_API_KEY=k-1", "HERMES_API_KEY: k-1", "API_SERVER_KEY=k-1", "SERVER_KEY=k-1", "access_key=k-1",
+    "AWS_SECRET_KEY=k-1", "private-key: k-1", "AUTH_KEY=k-1", "CLIENT_KEY=k-1", "api-key=k-1", "apikey=k-1",
+    "access-token: k-1", "client_secret=k-1", "x_token=k-1", "passwd=k-1",
+])
+def test_redact_credential_names(secret) -> None:
+    out = hermes_client.redact(secret)
+    assert "k-1" not in out and "[REDACTED]" in out
+
+
+@pytest.mark.parametrize("prose", [
+    "section_key: intro", "template_key=gov", "storage_key: s3/abc", "agent_key=writer", "question_key: q1",
+    "stable_key=x", "max_tokens: 4096", "token_count=17", "tokens: 5", "the token is expired", "secretary: Pat",
+    "keyboard: us",
+])
+def test_redact_leaves_ordinary_identifiers_alone(prose) -> None:
+    assert hermes_client.redact(prose) == prose
+
+
+def test_redact_is_linear_on_long_runs() -> None:
+    for text in ("a" * 32000, "see " + "Ab3_-" * 3200 + " end", "x" + "a-" * 8000 + "token"):
+        started = time.monotonic()
+        hermes_client.redact(text)
+        assert time.monotonic() - started < 0.5
+
+
+@pytest.mark.parametrize("secret", [
+    "accessToken=k-1", "clientSecret: k-1", "apiKey=k-1", "mytoken=k-1", "userPassword=k-1", "STRIPE_KEY=k-1",
+    "SIGNING_KEY: k-1", 'config {"accessToken": "k-1"}',
+])
+def test_redact_camel_case_and_suffix_names(secret) -> None:
+    out = hermes_client.redact(secret)
+    assert "k-1" not in out and "[REDACTED]" in out
+
+
+@pytest.mark.parametrize("name", sorted(hermes_client.BENIGN_KEY_NAMES) + ["SECTION_KEY", "Cache_Key"])
+def test_redact_leaves_benign_key_names(name) -> None:
+    text = f"{name}=value-1"
+    assert hermes_client.redact(text) == text
