@@ -19,3 +19,14 @@ backend/pipeline-tmp-*
 *.log
 .env
 *.egg-info
+**/.venv
+**/*.egg-info
+**/.env
+**/.env.*
+!**/.env.example
+**/*.tsbuildinfo
+**/.codex
+inputs
+outputs
+temp
+**/*.pyc
