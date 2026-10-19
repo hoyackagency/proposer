@@ -1,6 +1,4 @@
-import json
 import logging
-import threading
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
@@ -10,28 +8,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import api_router
 from app.core.config import get_settings
 from app.core.db import init_db
-from app.core.logging import configure as configure_logging
 from app import models  # noqa: F401
 
-LOGGER = logging.getLogger(__name__)
 settings = get_settings()
-
-
-def _log_llm_status() -> None:
-    """Log the status object once; off the event loop because it makes a network GET."""
-    from app.services import llm_status
-
-    try:
-        LOGGER.info("llm.status %s", json.dumps(llm_status.status(), default=str))
-    except Exception:  # a status read must never affect the app
-        LOGGER.warning("llm.status unavailable", exc_info=True)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    configure_logging()
     init_db()
-    threading.Thread(target=_log_llm_status, daemon=True, name="llm-status-log").start()
+    import threading
     from app.core.db import engine
     from app.services.adversarial.worker import run_worker
     stop = threading.Event()
@@ -41,8 +26,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     if settings.visuals_worker_enabled:
         visuals = threading.Thread(target=run_visuals_worker, args=(engine, stop), daemon=True, name="visuals-worker")
         visuals.start()
-        # uvicorn.error keeps its own handler, so this line also shows under uvicorn's formatting in
-        # `docker compose logs backend` (the spec's ops check that the worker started).
+        # The app has no logging config, so INFO from its own loggers is dropped. uvicorn gives uvicorn.error a handler
+        # at INFO, so this line shows in `docker compose logs backend` (the spec's ops check that the worker started).
         logging.getLogger("uvicorn.error").info("%s thread started", visuals.name)
     try:
         yield

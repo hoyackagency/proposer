@@ -10,7 +10,7 @@ agents, including the Hermes `ceo` profile.
 
 | Piece | What it is |
 |---|---|
-| `backend/` | FastAPI + SQLModel on Python 3.12. The writer calls Hermes profiles directly (`hermes_client`, `llm_tasks`). PDF export shells out to headless Chromium. |
+| `backend/` | FastAPI + SQLModel on Python 3.12. The writer runs on CrewAI (`crewai[anthropic,openai]`). PDF export shells out to headless Chromium. |
 | `frontend/` | React 18 + TypeScript + Chakra UI + TanStack Query, served by the Vite dev server on port 5175, which proxies `/api` to the backend. |
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Review worker | A daemon thread started in the FastAPI lifespan (`ADVERSARIAL_WORKER_ENABLED`, default on). It drains the review outbox and runs panels. |
@@ -76,7 +76,7 @@ names a non-default variant picks the variant.
 - **Per-proposal calculators** (`/proposals/{id}/pricing/...`): time and materials, labor value,
   planning, and value pricing (lost opportunity, revenue enablement, risk reduction, strategic data
   value). Pricing methods: `auto`, `t_and_m`, `fixed_price`, `value_pricing`, `subscription`, `license`.
-- **Default drafts:** a pricing model call produces a cost model (hours, billing rate, budget,
+- **Default drafts:** a CrewAI pricing agent produces a cost model (hours, billing rate, budget,
   milestones, weekly burn), which is saved as a `PricingModel` with a 20% deposit.
 - **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
   price a scope without a proposal. The `PLANNING_*` settings tune the catalog.

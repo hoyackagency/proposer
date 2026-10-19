@@ -52,4 +52,3 @@ def test_gov_proposal_with_msa_runs_end_to_end(pipeline) -> None:
     assert "Master Services Agreement" in text  # the attached contract's own heading, in the body
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert "Acme Manufacturing Inc., a Delaware corporation" in art.msa_preamble(result.markdown)
-    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "gov.narrative", "gov.cost"})

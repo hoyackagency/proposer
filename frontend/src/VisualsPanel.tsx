@@ -40,7 +40,6 @@ export function VisualsPanel({ proposalId, onChanged }: { proposalId: string; on
   const state = query.data;
   const apply = (next: VisualState) => {
     queryClient.setQueryData(["visuals", proposalId], next);
-    queryClient.invalidateQueries({ queryKey: ["llm-calls", proposalId] });
     onChanged?.();
   };
   const onError: OnError = (title) => (error) => toast({ status: "error", title, description: errorDetail(error) });
@@ -49,7 +48,6 @@ export function VisualsPanel({ proposalId, onChanged }: { proposalId: string; on
     mutationFn: (value: boolean) => api.updateProposal(proposalId, { include_visuals: value }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["visuals", proposalId] });
-      queryClient.invalidateQueries({ queryKey: ["llm-calls", proposalId] });
       onChanged?.();
     },
     onError: onError("Could not save the visuals setting"),

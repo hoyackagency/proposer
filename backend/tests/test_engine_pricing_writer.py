@@ -120,7 +120,7 @@ def writer_stubs(monkeypatch):
         seen["facts"] = engine_facts
         return writer_draft()
 
-    monkeypatch.setattr(pws, "_run_writer_tasks", fake_writer)
+    monkeypatch.setattr(pws, "_run_crewai_writer", fake_writer)
     return seen
 
 
@@ -170,20 +170,23 @@ class _Rec:
 
 @pytest.fixture
 def fake_crew(monkeypatch):
-    """The writer's task sequence as it would be sent: the tasks handed to llm_tasks.run_sequence (nothing is sent)."""
-    from app.services import llm_tasks
     from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, writer_draft
 
     captured: dict = {}
 
-    def run_sequence(profile, tasks, *, timeout):
-        captured["crew"] = SimpleNamespace(agents=[t.persona for t in tasks], tasks=list(tasks))
-        return {t.name: writer_draft().model_dump_json() for t in tasks}
+    class Crew(_Rec):
+        def kickoff(self):
+            captured["crew"] = self
+            return SimpleNamespace(raw=writer_draft().model_dump_json())
 
-    monkeypatch.setattr(llm_tasks, "run_sequence", run_sequence)
+    module = types.ModuleType("crewai")
+    module.Agent, module.Task, module.Crew, module.LLM = _Rec, _Rec, Crew, object
+    module.Process = SimpleNamespace(sequential="sequential")
+    monkeypatch.setitem(sys.modules, "crewai", module)
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
     monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
+    monkeypatch.setattr(pws, "_build_crewai_llm", lambda _llm, _config: None)
     from app.services import company_profile
 
     monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
@@ -194,7 +197,7 @@ def fake_crew(monkeypatch):
     proposal = Proposal(id=PROPOSAL_ID, client_id=CLIENT_ID, title="Golden Proposal", created_at=FIXED_TIME, updated_at=FIXED_TIME)
 
     def crew(**kwargs):
-        pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), **kwargs)
+        pws._run_crewai_writer(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), **kwargs)
         return captured["crew"]
 
     return crew
@@ -202,13 +205,12 @@ def fake_crew(monkeypatch):
 
 # sha256 of the writer crew's agent roles and task descriptions without engine facts, taken before the
 # engine-path change and re-taken in WS8 (its only change: the agent settings in the prompt no longer show the
-# LLM-routing keys): the no-offer crew must stay byte-identical. WS14 (CrewAI retired) keeps the same digest: the
-# personas and task texts moved verbatim, and the context counts are those of the tasks that read earlier output.
+# LLM-routing keys): the no-offer crew must stay byte-identical.
 NO_FACTS_CREW_SHA = "5fb7e7734834fd5a11192981ac76ad8e89faf1ecf8c838aa76881e9cbf7fabcf"
 
 
 def _crew_fingerprint(crew) -> str:
-    parts = [a.role for a in crew.agents] + [t.description for t in crew.tasks] + [str(len(t.context)) for t in crew.tasks if t.context]
+    parts = [a.role for a in crew.agents] + [t.description for t in crew.tasks] + [str(len(t.context or [])) for t in crew.tasks if hasattr(t, "context")]
     return hashlib.sha256("\x00".join(parts).encode()).hexdigest()
 
 
@@ -218,6 +220,68 @@ def test_no_facts_crew_is_unchanged(fake_crew) -> None:
     assert _crew_fingerprint(crew) == NO_FACTS_CREW_SHA
 
 
+class _Stop(Exception):
+    """The stub crew's kickoff: every agent has been built and recorded, and nothing is sent."""
+
+
+@pytest.fixture
+def recorded_agents(monkeypatch):
+    from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS
+
+    agents: list[_Rec] = []
+
+    class Agent(_Rec):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            agents.append(self)
+
+    class Crew(_Rec):
+        def kickoff(self):
+            raise _Stop
+
+    module = types.ModuleType("crewai")
+    module.Agent, module.Task, module.Crew, module.LLM = Agent, _Rec, Crew, object
+    module.Process = SimpleNamespace(sequential="sequential")
+    monkeypatch.setitem(sys.modules, "crewai", module)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
+    monkeypatch.setattr(pws, "_build_crewai_llm", lambda _llm, _config: None)
+    from app.services import company_profile
+
+    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
+    return agents
+
+
+def test_every_writer_agent_makes_a_single_attempt(recorded_agents) -> None:
+    """CrewAI re-runs a failed task twice by default, and the gateway keeps running each abandoned request."""
+    from app.models import Client, Proposal
+    from app.services import planning_writer_service as planning, thunderstaff_writer_service as thunderstaff
+    from tests.test_exhibits_writer import writer_draft
+    from tests.test_golden_hoyack import CLIENT_ID, FIXED_TIME, PROPOSAL_ID
+
+    client = Client(id=CLIENT_ID, company_name="Golden Co", contact_name="Pat Golden", billing_rate=125, created_at=FIXED_TIME, updated_at=FIXED_TIME)
+    proposal = Proposal(id=PROPOSAL_ID, client_id=CLIENT_ID, title="Golden Proposal", created_at=FIXED_TIME, updated_at=FIXED_TIME)
+    request = ProposalWriterRequest(target_budget=5000)
+    crews = [
+        lambda: pws._run_crewai_writer(proposal, client, [], None, request),
+        lambda: pws._run_crewai_pricing_modeler(proposal, client, [], None, writer_draft(), request),
+        lambda: planning._size_scope_with_llm("Discovery.", request, "greenfield"),
+        lambda: planning._write_narrative_with_llm("Discovery.", request),
+        lambda: thunderstaff._stage_one("Discovery.", request, pws._resolve_llm_config, pws._prepare_hermes, pws._build_crewai_llm, pws._extract_json),
+    ]
+    for build in crews:
+        with pytest.raises(_Stop):
+            build()
+    assert [a.role for a in recorded_agents] == [
+        "Adversarial Proposal Estimator", "Hoyack Proposal Writer", "Pricing Model Expert",  # the writer crew
+        "Pricing Model Expert",  # pricing regeneration
+        "Planning Scope Sizer", "Adversarial Planning Estimator", "Hoyack Planning Proposal Writer",
+        "ThunderStaff Subscription Proposal Writer",
+    ]
+    assert [getattr(a, "max_retry_limit", "unset") for a in recorded_agents] == [0] * 8
+
+
 def test_facts_crew_skips_the_pricing_sizing_task(fake_crew) -> None:
     crew = fake_crew(engine_facts="FACTS LINE")
     assert "Pricing Model Expert" not in [a.role for a in crew.agents]
@@ -225,7 +289,7 @@ def test_facts_crew_skips_the_pricing_sizing_task(fake_crew) -> None:
     writer = crew.tasks[-1].description
     assert "FACTS LINE" in writer
     assert "produced by the Pricing Model Expert" not in writer and "scope must fit it" not in writer
-    assert "pricing_model must be null" in writer and crew.tasks[-1].context == ("estimate",)
+    assert "pricing_model must be null" in writer and not crew.tasks[-1].context[1:]
 
 
 def test_review_packet_renders_the_engine_pricing(offered) -> None:

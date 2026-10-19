@@ -11,8 +11,10 @@ recorded as failed runs instead.
 """
 
 import json
+import os
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from pydantic import BaseModel
 from sqlmodel import Session
@@ -24,8 +26,7 @@ from app.schemas.thunderstaff import (
     ThunderstaffDraft,
     ThunderstaffRoi,
 )
-from app.core.config import get_settings
-from app.services import hermes_client, llm_ledger, llm_tasks
+from app.services import hermes_client
 from app.services.pricing.roi import compute_roi
 from app.services.pricing.thunderstaff import TIER_PRICE, compute_pricing_from_mix
 from app.services.variants.thunderstaff import render_pricing_section, taxonomy_for_prompt
@@ -166,11 +167,17 @@ def build_draft(
     )
 
 
-def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, configure_env, extract_json):
-    """One model call: connectors plus narrative, no figures."""
+def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, configure_env, build_llm, extract_json):
+    """Single-agent crew: connectors plus narrative, no figures."""
     llm_config = resolve_llm(request)
     configure_env(llm_config)
-    writer = llm_tasks.Persona(
+    os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
+    os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
+
+    from crewai import Agent, Crew, Process, Task, LLM
+
+    llm = build_llm(LLM, llm_config)
+    writer = Agent(
         role="ThunderStaff Subscription Proposal Writer",
         goal=(
             "Select the connectors this engagement requires and write the client-facing "
@@ -181,10 +188,12 @@ def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, config
             "computed by a separate deterministic engine, so any figure you write would "
             "contradict the real numbers."
         ),
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
-    task = llm_tasks.TaskSpec(
-        name="stage_one",
-        persona=writer,
+    task = Task(
         description=(
             f"{context}\n\nConnector taxonomy (use these exact ids):\n{taxonomy_for_prompt()}\n\n"
             "Return a single JSON object with keys: connectors (array of "
@@ -193,12 +202,12 @@ def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, config
             "executive_summary."
         ),
         expected_output="A single JSON object matching the described shape. No prose outside the JSON.",
+        agent=writer,
     )
-    with llm_ledger.scope(caller="thunderstaff.stage_one"):
-        outputs = llm_tasks.run_sequence(
-            str(llm_config["hermes_profile"]), [task], timeout=get_settings().hermes_timeout_seconds
-        )
-    return ThunderstaffWriterOutput.model_validate_json(extract_json(outputs[task.name]))
+    crew = Crew(agents=[writer], tasks=[task], process=Process.sequential, verbose=False)
+    result = crew.kickoff()
+    raw = getattr(result, "raw", None) or str(result)
+    return ThunderstaffWriterOutput.model_validate_json(extract_json(raw))
 
 
 def run_thunderstaff_writer(
@@ -213,6 +222,7 @@ def run_thunderstaff_writer(
     payment_terms: str,
     resolve_llm,
     configure_env,
+    build_llm,
     extract_json,
 ) -> AgentRun:
     """Generate a subscription proposal. Fails loudly rather than falling back."""
@@ -220,7 +230,7 @@ def run_thunderstaff_writer(
     defaults = campaign_defaults(campaigns)
     llm_config = None
     try:
-        output = _stage_one(context, request, resolve_llm, configure_env, extract_json)
+        output = _stage_one(context, request, resolve_llm, configure_env, build_llm, extract_json)
         draft = build_draft(output, defaults, qa_records, payment_terms)
         status = "completed"
         error_message = None
@@ -258,8 +268,6 @@ def run_thunderstaff_writer(
     run.status = status
     run.error_message = error_message
     run.completed_at = datetime.now(timezone.utc)
-    # The measured partial sum when some rows have no usage (see proposal_writer_service._record_run_tokens).
-    run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
     session.add(run)
     session.commit()
     session.refresh(run)

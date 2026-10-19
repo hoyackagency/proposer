@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -24,7 +23,6 @@ from sqlmodel import Session, func, select
 from app.core.config import get_settings
 from app.models import Client, Proposal
 from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
-from app.services import llm_ledger
 from app.services.hermes_client import HermesError
 from app.services.visuals import art_direction, images, service, slots, storage
 from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed
@@ -79,39 +77,7 @@ def recover(engine) -> None:
         session.commit()
 
 
-# Candidate ids queued by each visual request, kept in memory so the request's one visuals.images line can be logged
-# when its batch settles. A restart loses the batches: those requests simply get no timing line.
-_BATCHES: dict = {}
-_BATCHES_LOCK = threading.Lock()
-
-
-def _log_settled_batches(engine) -> None:
-    """One visuals.images line per visual request whose candidates have all settled (ready or failed)."""
-    with _BATCHES_LOCK:
-        batches = dict(_BATCHES)
-    for request_id, ids in batches.items():
-        try:
-            with Session(engine) as session:
-                rows = session.exec(select(Candidate).where(Candidate.id.in_(ids))).all()
-                if any(c.status in service.IN_FLIGHT for c in rows):
-                    continue
-                stored = [c for c in rows if c.status == "ready"]
-                starts = [utc(c.submitted_at) for c in rows if c.submitted_at]
-                ends = [utc(c.completed_at) for c in stored if c.completed_at]
-            ms = int((max(ends) - min(starts)).total_seconds() * 1000) if starts and ends else 0
-            LOG.info("visuals.images request=%s count=%d ms=%d", request_id, len(stored), ms)
-        except Exception:
-            LOG.warning("visuals.images timing line unavailable for request %s", request_id, exc_info=True)
-        with _BATCHES_LOCK:
-            _BATCHES.pop(request_id, None)
-
-
 def tick(engine, deps: Deps) -> None:
-    _tick(engine, deps)
-    _log_settled_batches(engine)
-
-
-def _tick(engine, deps: Deps) -> None:
     _process_request(engine, deps)
     with Session(engine) as session:
         busy = session.exec(select(Candidate.id).where(Candidate.status.in_(service.IN_FLIGHT)).limit(1)).first()
@@ -195,11 +161,9 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
     if error is not None:
         _finish_request(engine, request_id, error, deps.now())
         return
-    scenes_started = time.perf_counter()
     try:
-        with llm_ledger.attribution("visuals.scenes", proposal_id=proposal_id, visual_request_id=request_id):
-            scenes = deps.write_scenes(client_view, draft, requested, approved, cfg,
-                                       timeout=get_settings().visuals_art_direction_timeout_seconds)
+        scenes = deps.write_scenes(client_view, draft, requested, approved, cfg,
+                                   timeout=get_settings().visuals_art_direction_timeout_seconds)
     except (HermesError, art_direction.ArtDirectionError) as exc:
         _finish_request(engine, request_id, str(exc), deps.now())
         return
@@ -207,7 +171,6 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
         LOG.exception("art direction failed for visual request %s", request_id)
         _finish_request(engine, request_id, "The art director call failed unexpectedly", deps.now())
         return
-    LOG.info("visuals.scenes request=%s ms=%d", request_id, int((time.perf_counter() - scenes_started) * 1000))
     _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, deps.now())
 
 
@@ -216,7 +179,6 @@ def _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, now: 
         request = session.get(Request, request_id)
         if request is None or request.status != "writing":
             return  # the proposal was deleted, or the request was settled elsewhere
-        queued = []
         for key in requested:
             scene, caption = scenes[key]
             row = service.slot_row(session, proposal_id, key)
@@ -224,13 +186,10 @@ def _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, now: 
             if slots.get(key).kind == "concept":
                 row.caption = caption
             row.updated_at = now
-            queued.extend(c.id for c in service.queue_candidates(session, proposal_id, key, scene, cfg))
+            service.queue_candidates(session, proposal_id, key, scene, cfg)
         request.status, request.error, request.finished_at = "done", None, now
         session.add(request)
         session.commit()
-    if queued:
-        with _BATCHES_LOCK:
-            _BATCHES[request_id] = queued
 
 
 # --- Comfy submission and polling ------------------------------------------------------------------------------

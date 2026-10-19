@@ -329,7 +329,7 @@ def test_no_engagement_kind_never_enters_the_planning_path(session, fake_llm, mo
     def explode(*args, **kwargs):
         raise AssertionError("planning path must not run without a planning engagement_kind")
     monkeypatch.setattr(planning_writer, "run_planning_writer", explode)
-    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *args, **kwargs: narrative(pricing_model=None))
+    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *args, **kwargs: narrative(pricing_model=None))
     proposal = seed(session)
     for request in (ProposalWriterRequest(), ProposalWriterRequest(engagement_kind="implementation", pricing_method="t_and_m")):
         run = pws.run_proposal_writer(session, proposal.id, request)

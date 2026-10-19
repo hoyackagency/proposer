@@ -15,7 +15,7 @@ The system helps generate high-quality client proposals by combining:
 - Value-based pricing analysis
 - Time-and-materials sprint pricing
 - Transcript analysis
-- Direct Hermes model calls (hermes_client chat_text / chat_json) and fixed persona+task sequences (app/services/llm_tasks.py)
+- CrewAI-based agent workflows
 - FastAPI full-stack project architecture
 - DOCX/PDF proposal generation
 - Hoyack-style executive summaries and MSA-ready outputs
@@ -47,7 +47,7 @@ Core stack:
 
 AI and proposal-specific stack:
 
-- hermes_client (chat_text / chat_json; CrewAI was removed and must not be reintroduced)
+- CrewAI
 - LiteLLM
 - Redis
 - Dramatiq or Celery
@@ -199,7 +199,7 @@ Founder, Hoyack LLC
 
 ## Agent Architecture
 
-Model calls go straight through `hermes_client` (`chat_text` / `chat_json`); `app/services/llm_tasks.py` runs fixed persona+task sequences. CrewAI has been removed and must not be reintroduced. Each agent should have a specific job. Avoid building one giant agent that does everything.
+The system uses CrewAI agents. Each agent should have a specific job. Avoid building one giant agent that does everything.
 
 ### Interrogator Agent
 
@@ -914,7 +914,7 @@ Use this pattern:
 1. User triggers an action in the frontend.
 2. FastAPI creates an `agent_run` record.
 3. FastAPI queues a background job.
-4. Worker runs the task through `hermes_client` (or an `llm_tasks` sequence).
+4. Worker runs CrewAI task.
 5. Agent output is stored in PostgreSQL.
 6. Frontend polls for job status or uses real-time updates.
 7. User reviews and approves the result.

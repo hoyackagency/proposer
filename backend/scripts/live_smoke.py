@@ -2,11 +2,6 @@
 
 Required before a deploy that touches the LLM path (writer, review, Hermes client, prompts, profiles). Appends one line
 to docs/ops/live-smoke-log.md. Never deletes anything; refuses to run when /health does not answer.
-
-Exit codes: 0 ok; 1 an API call failed or the write did not complete; 2 /health unreachable; 3 the review did not reach a
-terminal state before the timeout; 4 the export check or PDF export failed; 5 the review did not complete with every valid
-review; 6 no writer.crew ledger row with usage_source gateway for the smoke proposal (the ledger did not capture the
-writer's gateway usage; a review or export failure, 3 to 5, takes precedence). The proposal's ledger rows are printed to stdout.
 """
 
 from __future__ import annotations
@@ -51,24 +46,6 @@ def find_or_create_client(http, name: str) -> dict:
     return _ok(http.post("/clients", json={"company_name": name, "billing_rate": 150}), "create client")
 
 
-def ledger_summary(rows: list[dict]) -> str:
-    """One line per caller: row count, outcomes and gateway tokens, for the smoke output."""
-    by_caller: dict[str, list[dict]] = {}
-    for row in rows:
-        by_caller.setdefault(row.get("caller") or "unattributed", []).append(row)
-    lines = []
-    for caller in sorted(by_caller):
-        group = by_caller[caller]
-        outcomes = sorted({str(r.get("outcome")) for r in group})
-        tokens = sum(r.get("total_tokens") or 0 for r in group if r.get("usage_source") == "gateway")
-        lines.append(f"  ledger {caller}: {len(group)} call(s), outcomes {','.join(outcomes)}, {tokens} gateway tokens")
-    return "\n".join(lines) or "  ledger: no rows"
-
-
-def has_writer_gateway_usage(rows: list[dict]) -> bool:
-    return any(r.get("caller") == "writer.crew" and r.get("usage_source") == "gateway" for r in rows)
-
-
 def summary_row(f: dict) -> str:
     return (f"| {f['when']} | {f['proposal']} | {f['write_s']:.0f} s | {f['model']} | {f['valid_reviews']}/16 | {f['verdict']} | "
             f"{f['authored']} | {f['export_warns']} warn / {f['export_blocks']} block |")
@@ -84,10 +61,6 @@ def _append_row(log: Path, row: str) -> None:
 
 
 def main(argv=None) -> int:
-    sys.path.insert(0, str(REPO / "backend"))
-    from app.core.logging import configure
-
-    configure()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base-url", default="http://localhost:8000")
     parser.add_argument("--client", default=CLIENT)
@@ -137,11 +110,6 @@ def main(argv=None) -> int:
             figures.update(verdict="WRITE_FAILED")
             rc = 1
         else:
-            ledger = _ok(http.get("/llm/usage/calls", params={"proposal_id": pid, "limit": 1000}), "llm usage calls")
-            print(ledger_summary(ledger))
-            if not has_writer_gateway_usage(ledger):
-                print("no writer.crew ledger row with usage_source gateway for this proposal", file=sys.stderr)
-                rc = 6
             review_ok = True
             if not args.skip_review:
                 deadline = time.monotonic() + args.timeout

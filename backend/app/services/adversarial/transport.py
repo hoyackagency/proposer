@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 from app.core.config import get_settings, get_hermes_api_key
 from app.schemas.adversarial import ReviewResult
-from app.services import hermes_client, llm_ledger
+from app.services import hermes_client
 from app.services.adversarial.packet import canonical, digest, numbered_packet
 from app.services.hermes_client import MANIFEST_MAX_AGE_SECONDS, redact
 from app.services.proposal_writer_service import _hermes_base_url
@@ -49,11 +49,7 @@ def user_message(attempt_id, packet) -> str:
 
 
 class TransportError(RuntimeError):
-    """status is the gateway's HTTP status when the gateway answered with an error, else None."""
-
-    def __init__(self, message="", status: int | None = None):
-        super().__init__(message)
-        self.status = status
+    pass
 
 
 class UncertainExecution(TransportError):
@@ -96,8 +92,7 @@ class HermesTransport:
                 return json.loads(data), dict(response.headers)
         except urllib.error.HTTPError as exc:
             raise TransportError(
-                f"Hermes reviewer route returned HTTP {exc.code}; check profile routing and gateway authentication.",
-                status=exc.code,
+                f"Hermes reviewer route returned HTTP {exc.code}; check profile routing and gateway authentication."
             ) from None
         except (TimeoutError, urllib.error.URLError):
             if body is not None:
@@ -116,9 +111,11 @@ class HermesTransport:
         base = _hermes_base_url(self.settings.hermes_api_base, reviewer.profile)
         models, _ = self._request(base + "/models")
         tools, _ = self._request(base + "/toolsets")
-        if hermes_client.enabled_toolsets(tools):
+        if not isinstance(tools.get("data"), list) or any(
+            t.get("enabled") for t in tools["data"]
+        ):
             raise TransportError("Reviewer tools must be disabled and verifiable.")
-        aliases = hermes_client.advertised_models(models)
+        aliases = [m["id"] for m in models.get("data", [])]
         alias = self.settings.hermes_model_alias
         if alias not in aliases and reviewer.profile in aliases:
             alias = reviewer.profile
@@ -181,15 +178,9 @@ class HermesTransport:
                 {"role": "user", "content": user_message(attempt_id, packet)},
             ],
         }
-        request_chars = sum(hermes_client.message_text_length(m["content"]) for m in body["messages"])
         try:
             hermes_client.check_message_sizes(body["messages"])
         except hermes_client.HermesMessageTooLarge as exc:
-            # Refused before anything was sent: one row, outcome refused, no HTTP status.
-            refused = llm_ledger.open_call(
-                profile=reviewer.profile, requested_model=body["model"], request_chars=request_chars
-            )
-            llm_ledger.close_call(refused, outcome="refused", error=str(exc), idempotency_key=str(attempt_id))
             raise MessageTooLarge(str(exc)) from None
         if (
             len(canonical(body).encode()) + self.config.max_output_tokens
@@ -199,76 +190,56 @@ class HermesTransport:
                 "Complete evidence packet exceeds the verified reviewer context; no content was truncated."
             )
         base = _hermes_base_url(self.settings.hermes_api_base, reviewer.profile)
-        handle = llm_ledger.open_call(
-            profile=reviewer.profile, requested_model=body["model"], request_chars=request_chars
+        response, headers = self._request(
+            base + "/chat/completions", body, {"Idempotency-Key": str(attempt_id)}
         )
-        outcome, error = "error", None
-        try:
-            response, headers = self._request(
-                base + "/chat/completions", body, {"Idempotency-Key": str(attempt_id)}
+        choice = response.get("choices", [{}])[0]
+        if choice.get("finish_reason") != "stop" or response.get("hermes", {}).get(
+            "partial"
+        ):
+            raise TransportError("Reviewer output is incomplete.")
+        raw = choice.get("message", {}).get("content")
+        if not isinstance(raw, str):
+            raise TransportError("Reviewer returned no textual JSON result.")
+        # Alias/model-authored claims are never identity evidence. Require server runtime metadata.
+        runtime = (
+            response.get("runtime") or response.get("usage", {}).get("runtime") or {}
+        )
+        effective = runtime.get("model")
+        identity_source = "runtime" if effective else None
+        session_id = headers.get("X-Hermes-Session-Id") or headers.get(
+            "x-hermes-session-id"
+        )
+        if not effective and session_id and re.fullmatch(r"[\w-]+", session_id):
+            session, _ = self._request(
+                base.removesuffix("/v1") + "/api/sessions/" + session_id
             )
-            handle.http_status = 200
-            usage = response.get("usage")
-            usage = usage if isinstance(usage, dict) else None
-            handle.usage = usage
-            handle.session_id = headers.get("X-Hermes-Session-Id") or headers.get("x-hermes-session-id")
-            choice = response.get("choices", [{}])[0]
-            if choice.get("finish_reason") != "stop" or response.get("hermes", {}).get(
-                "partial"
-            ):
-                raise TransportError("Reviewer output is incomplete.")
-            raw = choice.get("message", {}).get("content")
-            if not isinstance(raw, str):
-                raise TransportError("Reviewer returned no textual JSON result.")
-            handle.response_chars = len(raw)
-            # Alias/model-authored claims are never identity evidence. Require server runtime metadata.
             runtime = (
-                response.get("runtime") or response.get("usage", {}).get("runtime") or {}
+                session.get("runtime")
+                or session.get("session", {}).get("runtime")
+                or {}
             )
             effective = runtime.get("model")
-            identity_source = "runtime" if effective else None
-            session_id = headers.get("X-Hermes-Session-Id") or headers.get(
-                "x-hermes-session-id"
-            )
-            if not effective and session_id and re.fullmatch(r"[\w-]+", session_id):
-                session, _ = self._request(
-                    base.removesuffix("/v1") + "/api/sessions/" + session_id
-                )
-                runtime = (
-                    session.get("runtime")
-                    or session.get("session", {}).get("runtime")
-                    or {}
-                )
-                effective = runtime.get("model")
-                if effective:
-                    identity_source = "session_runtime"
-                else:
-                    # Older Hermes gateways expose agent.model only on their persisted
-                    # session row. The authenticated, profile-scoped endpoint is server
-                    # evidence, unlike completion.model (an alias) or generated text.
-                    # Preflight already requires fallback disabled and unchanged config.
-                    record = session.get("session", {})
-                    if (
-                        record.get("id") == session_id
-                        and record.get("source") == "api_server"
-                        and record.get("api_call_count", 0) > 0
-                        and record.get("tool_call_count") == 0
-                        and isinstance(record.get("model"), str)
-                    ):
-                        effective = record["model"]
-                        identity_source = "hermes_session_record"
-            outcome = "ok"
-            handle.effective_model = effective
-        except UncertainExecution as exc:
-            outcome, error = "uncertain", str(exc)
-            raise
-        except BaseException as exc:
-            error = f"{type(exc).__name__}: {exc}"
-            if isinstance(exc, TransportError) and exc.status is not None and handle.http_status is None:
-                handle.http_status = exc.status  # the POST itself failed with this status
-            raise
-        finally:
-            llm_ledger.close_call(handle, outcome=outcome, error=error, idempotency_key=str(attempt_id))
+            if effective:
+                identity_source = "session_runtime"
+            else:
+                # Older Hermes gateways expose agent.model only on their persisted
+                # session row. The authenticated, profile-scoped endpoint is server
+                # evidence, unlike completion.model (an alias) or generated text.
+                # Preflight already requires fallback disabled and unchanged config.
+                record = session.get("session", {})
+                if (
+                    record.get("id") == session_id
+                    and record.get("source") == "api_server"
+                    and record.get("api_call_count", 0) > 0
+                    and record.get("tool_call_count") == 0
+                    and isinstance(record.get("model"), str)
+                ):
+                    effective = record["model"]
+                    identity_source = "hermes_session_record"
+        usage = response.get("usage", {}).get("total_tokens")
+        if not isinstance(usage, int) or usage <= 0:
+            usage = None
         metadata = dict(
             attestation,
             prompt_version=PROMPT_VERSION,

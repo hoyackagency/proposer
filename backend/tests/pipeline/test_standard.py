@@ -52,4 +52,3 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert scripts.GUARANTEE not in result.markdown and scripts.FIXED_SUMMARY in result.markdown and scripts.NEW_LIMITATION in result.markdown
     preamble = art.msa_preamble(result.markdown)
     assert "Acme Intake (synthetic), a privately held company with offices located at Unknown address" in preamble, preamble
-    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "visuals.scenes"})

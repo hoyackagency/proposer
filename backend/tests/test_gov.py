@@ -316,7 +316,7 @@ def test_write_from_input_warnings_are_logged_without_credentials(session, monke
 
 
 def test_a_writer_answer_without_json_raises_writer_output_error():
-    with pytest.raises(pws.WriterOutputError, match=r"^The proposal writer did not return JSON\.$"):
+    with pytest.raises(pws.WriterOutputError, match=r"^CrewAI proposal writer did not return JSON\.$"):
         pws._extract_json("Sure, here is the proposal you asked for.")
     assert issubclass(pws.WriterOutputError, ValueError)
 

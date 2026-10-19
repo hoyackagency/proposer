@@ -241,13 +241,10 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
   // A panel status change (a manual review included) can change the current draft's review result.
   const latestStatus = latest ? `${latest.id}:${latest.status}` : "";
   useEffect(() => {
-    if (latestStatus) {
-      void query.invalidateQueries({ queryKey: ["automatic-review", proposalId] });
-      void query.invalidateQueries({ queryKey: ["llm-calls", proposalId] });
-    }
+    if (latestStatus) void query.invalidateQueries({ queryKey: ["automatic-review", proposalId] });
   }, [latestStatus, proposalId, query]);
 
-  const refresh = () => Promise.all([query.invalidateQueries({ queryKey: ["adversarial", proposalId] }), query.invalidateQueries({ queryKey: ["automatic-review", proposalId] }), query.invalidateQueries({ queryKey: ["llm-calls", proposalId] })]);
+  const refresh = () => Promise.all([query.invalidateQueries({ queryKey: ["adversarial", proposalId] }), query.invalidateQueries({ queryKey: ["automatic-review", proposalId] })]);
   const failure = (e: Error) => toast({ status: "error", title: "Review action failed", description: errorDetail(e) });
   const start = useMutation({ mutationFn: () => api.startReview(proposalId, { shots_per_role_model: shots, master_revision: revise }), onSuccess: p => { setShownId(p.id); refresh(); }, onError: failure });
   const cancel = useMutation({ mutationFn: (panelId: string) => api.cancelReview(proposalId, panelId), onSuccess: refresh, onError: failure });

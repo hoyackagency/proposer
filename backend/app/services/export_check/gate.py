@@ -1,9 +1,7 @@
 # backend/app/services/export_check/gate.py
 """The one place an export becomes a saved GeneratedDocument: check, then block, force or save."""
 
-import time
 from contextlib import contextmanager
-from contextvars import ContextVar
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,18 +11,12 @@ from app.models import GeneratedDocument
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText
 from app.services.export_check.runner import run
 
-# The export route sets a list here and reads the check's duration and finding count back for its timing line.
-check_timing: ContextVar[list | None] = ContextVar("check_timing", default=None)
-
 
 def finish(session: Session, *, proposal_id, fmt: str, path: Path, filename: str, version: str, text: ExportText,
            facts: ExportFacts, force: bool, persist: bool, cleanup: tuple[Path, ...] = ()) -> GeneratedDocument:
     from app.services.company_profile import get_profile
 
-    check_started = time.perf_counter()
     report = run(text, facts, get_profile(session).check_severities)
-    if (sink := check_timing.get()) is not None:
-        sink[:] = [round((time.perf_counter() - check_started) * 1000), len(report.findings)]
     fields = dict(proposal_id=proposal_id, format=fmt, storage_key=str(path), filename=filename, version=version)
     if not persist:
         return GeneratedDocument(**fields, check_report_json=report.model_dump_json())

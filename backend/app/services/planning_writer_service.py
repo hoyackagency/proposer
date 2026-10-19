@@ -14,20 +14,21 @@ LLM failure is recorded as a failed run.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import traceback
 from datetime import datetime, timezone
 from decimal import Decimal
+from pathlib import Path
 
 from sqlmodel import Session
 
 import app.services.proposal_writer_service as pws
-from app.core.config import get_settings
 from app.models import AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
-from app.services import hermes_client, llm_ledger, llm_tasks
+from app.services import hermes_client
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
     CATALOG,
@@ -149,21 +150,33 @@ def planning_pricing_block(table: PlanningPricingTable, pricing_markdown: str) -
     )
 
 
+def _crewai():
+    os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
+    os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
+    from crewai import LLM, Agent, Crew, Process, Task
+
+    return LLM, Agent, Crew, Process, Task
+
+
 def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str) -> PlanningScopeInputs:
     """Stage 1: counts only. Replaced in tests."""
     llm_config = pws._resolve_llm_config(request)
     pws._prepare_hermes(llm_config)
-    sizer = llm_tasks.Persona(
+    LLM, Agent, Crew, Process, Task = _crewai()
+    llm = pws._build_crewai_llm(LLM, llm_config)
+    sizer = Agent(
         role="Planning Scope Sizer",
         goal="Turn the discovery record into evidence-backed counts of what a planning engagement must cover.",
         backstory=(
             "You size planning work by counting feature areas, views, integrations, research items and existing "
             "systems. You never price anything; a deterministic calculator prices your counts."
         ),
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
-    task = llm_tasks.TaskSpec(
-        name="sizing",
-        persona=sizer,
+    task = Task(
         description=(
             f"{context}\n\n"
             "Return a single JSON object and nothing else, with exactly these keys: engagement_kind, tier, "
@@ -182,12 +195,11 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
             "figure, hour total, phase duration or implementation price."
         ),
         expected_output="A single JSON object matching the described shape. No prose outside the JSON.",
+        agent=sizer,
     )
-    with llm_ledger.scope(caller="planning.sizing"):
-        outputs = llm_tasks.run_sequence(
-            str(llm_config["hermes_profile"]), [task], timeout=get_settings().hermes_timeout_seconds
-        )
-    raw = outputs[task.name]
+    crew = Crew(agents=[sizer], tasks=[task], process=Process.sequential, verbose=False)
+    result = crew.kickoff()
+    raw = getattr(result, "raw", None) or str(result)
     scope = PlanningScopeInputs.model_validate_json(pws._extract_json(raw))
     return scope.model_copy(update={"engagement_kind": kind})
 
@@ -196,22 +208,30 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
     """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
     llm_config = pws._resolve_llm_config(request)
     pws._prepare_hermes(llm_config)
-    estimator = llm_tasks.Persona(
+    LLM, Agent, Crew, Process, Task = _crewai()
+    llm = pws._build_crewai_llm(LLM, llm_config)
+    estimator = Agent(
         role="Adversarial Planning Estimator",
         goal="Challenge scope and assumptions so the planning engagement is honest about what it covers and what comes after.",
         backstory=(
             "You are a pragmatic senior delivery lead. You protect both Hoyack and the client by keeping the planning "
             "scope bounded and by refusing to imply that planning includes or prices implementation."
         ),
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+        max_retry_limit=0,
     )
-    writer = llm_tasks.Persona(
+    writer = Agent(
         role="Hoyack Planning Proposal Writer",
         goal="Write a concise, founder-led proposal for a fixed-price planning engagement whose only price is the computed planning fee.",
         backstory="You write in Brandon Cross's direct style: practical, specific, business-outcome driven, and honest about uncertainty.",
+        llm=llm,
+        verbose=False,
+        allow_delegation=False,
+        max_retry_limit=0,
     )
-    memo = llm_tasks.TaskSpec(
-        name="memo",
-        persona=estimator,
+    memo = Task(
         description=(
             "Review the proposal context adversarially. Apply any adversarial constraints exactly as given. "
             "Identify what the planning engagement must cover, what it must exclude, and how to answer a client who "
@@ -220,10 +240,9 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
             f"{context}"
         ),
         expected_output="A concise internal memo on planning scope, exclusions, and risks.",
+        agent=estimator,
     )
-    write = llm_tasks.TaskSpec(
-        name="write",
-        persona=writer,
+    write = Task(
         description=(
             "Using the memo and proposal context, write the proposal as JSON only. No markdown fences. The JSON must have "
             "exactly these keys: overview_objectives, issues_you_face, solutions_that_define_success, scope_limitations, "
@@ -242,13 +261,12 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
             f"{context}"
         ),
         expected_output="Valid JSON matching the requested keys.",
-        context=("memo",),
+        agent=writer,
+        context=[memo],
     )
-    with llm_ledger.scope(caller="planning.narrative"):
-        outputs = llm_tasks.run_sequence(
-            str(llm_config["hermes_profile"]), [memo, write], timeout=get_settings().hermes_timeout_seconds
-        )
-    raw = outputs[write.name]
+    crew = Crew(agents=[estimator, writer], tasks=[memo, write], process=Process.sequential, verbose=False)
+    result = crew.kickoff()
+    raw = getattr(result, "raw", None) or str(result)
     return ProposalDraft.model_validate_json(pws._extract_json(raw))
 
 
@@ -347,7 +365,6 @@ def run_planning_writer(
     run.status = status
     run.error_message = error_message
     run.completed_at = datetime.now(timezone.utc)
-    pws._record_run_tokens(run)
     session.add(run)
     session.commit()
     session.refresh(run)

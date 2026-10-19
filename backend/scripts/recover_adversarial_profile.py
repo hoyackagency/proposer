@@ -10,13 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import delete
 from sqlmodel import Session, select
 from app.core.db import engine
-from app.core.logging import configure
 from app.models.adversarial import ReviewAttempt, ReviewJob, ReviewLease, now
 from app.services.adversarial.transport import redact
 
 
 def main():
-    configure()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--reason", required=True)

@@ -604,73 +604,6 @@ export type HermesHealth = {
   writer_allowed: boolean;
   ok: boolean;
   errors?: string[];
-  message_cap_chars?: number;
-  message_cap_source?: string;
-  message_cap_manifest?: string;
-};
-
-export type LlmUsageGroup = {
-  caller?: string;
-  profile?: string;
-  model?: string;
-  calls: number;
-  total_tokens: number;
-  latency_ms_p50: number;
-  errors: number;
-};
-
-export type LlmUsage = {
-  window: { since: string; until: string | null; proposal_id: string | null };
-  totals: {
-    calls: number;
-    prompt_tokens: number;
-    completion_tokens: number;
-    reasoning_tokens: number;
-    total_tokens: number;
-    errors: number;
-    latency_ms: { p50: number; p95: number };
-  };
-  by_caller: LlmUsageGroup[];
-  by_profile: LlmUsageGroup[];
-  by_model: LlmUsageGroup[];
-  truncated: boolean;
-};
-
-export type LlmCall = {
-  id: string;
-  started_at: string;
-  completed_at: string | null;
-  latency_ms: number;
-  caller: string;
-  profile: string;
-  requested_model: string;
-  effective_model: string | null;
-  reasoning_effort: string | null;
-  prompt_tokens: number | null;
-  completion_tokens: number | null;
-  reasoning_tokens: number | null;
-  total_tokens: number | null;
-  usage_source: string;
-  outcome: string;
-  http_status: number | null;
-  error: string | null;
-  proposal_id: string | null;
-  agent_run_id: string | null;
-  panel_id: string | null;
-};
-
-export type LlmProfileStatus = { name: string; attested: boolean; model: string | null; reasoning_effort: string | null };
-
-export type LlmStatus = {
-  gateway: { ok: boolean; health_status: number | string | null };
-  manifest: { present: boolean; age_seconds: number | null; fresh: boolean; verified_at: string | null };
-  message_cap: { chars: number | null; source: string | null };
-  profiles: {
-    writer: LlmProfileStatus;
-    art_director: LlmProfileStatus;
-    reviewers: { attested: number; expected: number; missing: string[] };
-  };
-  checked_at: string;
 };
 
 export type DashboardBucket = {
@@ -835,15 +768,6 @@ export const api = {
   reviewPreflight: () => request<ReviewPreflight>("/adversarial/preflight", { method: "POST" }),
   hermesHealth: (profile?: string) =>
     request<HermesHealth>(`/llm/hermes/health${profile ? `?profile=${encodeURIComponent(profile)}` : ""}`),
-  llmUsage: (params: { since?: string; until?: string; proposal_id?: string } = {}) => {
-    const query = new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][]).toString();
-    return request<LlmUsage>(`/llm/usage${query ? `?${query}` : ""}`);
-  },
-  llmUsageCalls: (params: { proposal_id?: string; panel_id?: string; agent_run_id?: string; limit?: number } = {}) => {
-    const query = new URLSearchParams(Object.entries(params).filter(([, v]) => v).map(([k, v]) => [k, String(v)])).toString();
-    return request<LlmCall[]>(`/llm/usage/calls${query ? `?${query}` : ""}`);
-  },
-  llmStatus: () => request<LlmStatus>("/llm/status"),
   automaticReview: (proposalId: string, runId?: string) =>
     request<AutomaticReview>(`/proposals/${proposalId}/automatic-review${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
   reviewPanels: (proposalId: string) => request<ReviewPanel[]>(`/proposals/${proposalId}/adversarial-reviews`),
