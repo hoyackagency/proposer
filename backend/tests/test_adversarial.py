@@ -250,7 +250,7 @@ def reset(monkeypatch):
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
     from app.services import gov_writer_service
 
-    def offline_call_json(prompt, schema, request):
+    def offline_call_json(prompt, schema, request, **_options):
         if schema is CommitmentAudit:
             AUDITOR_CALLS.append(prompt)
             # Round 6 (K4), round 7 (A1): the scripted auditor answers "no commitment" for every
@@ -3914,7 +3914,7 @@ def test_revision_never_reprices_or_runs_the_writer_crew(env, monkeypatch):
     ):
         monkeypatch.setattr(pws, name, forbidden)
 
-    def writer_call(prompt, schema, request):
+    def writer_call(prompt, schema, request, **_options):
         if schema is CommitmentAudit:
             AUDITOR_CALLS.append(prompt)
             return no_commitments(prompt)
@@ -4996,7 +4996,7 @@ def test_live_acceptance_script_master_revision_uses_the_writer_call(tmp_path, m
     scripted = importlib.import_module("validate_automatic_review_acme")
     calls = []
 
-    def writer_call(prompt, schema, request):
+    def writer_call(prompt, schema, request, **_options):
         if schema is CommitmentAudit:
             return scripted.scripted_commitment_audit(prompt=prompt)
         calls.append(request)

@@ -293,3 +293,47 @@ def test_override_must_be_a_positive_integer(value) -> None:
 
     with pytest.raises(ValidationError, match="hermes_max_message_chars"):
         Settings(hermes_max_message_chars=value)
+
+
+def test_chat_json_retries_zero_is_a_single_attempt(gateway) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError, match="invalid JSON once"):
+        chat_json("p", "s", "u", Reply, timeout=5, retries=0, transport=serve([completion("nope")]))
+    assert len(calls) == 1
+
+
+def test_chat_json_default_retries_once_then_fails(gateway) -> None:
+    serve, calls = gateway
+    bad = completion("not json")
+    with pytest.raises(HermesError, match="invalid JSON twice"):
+        chat_json("p", "s", "u", Reply, timeout=5, transport=serve([bad, bad]))
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("secret", [
+    "API_SERVER_KEY=srv-secret-1", "password=hunter2", "passwd: hunter2", "HERMES_API_KEY: abc123xyz",
+    "apikey=abc123xyz", "client_secret=abc123xyz", "access-token: abc123xyz",
+    "Authorization: Basic dXNlcjpwYXNzd29yZA==", "Authorization: Bearer abc123xyz",
+    '{"password": "hunter2"}', '{"API_SERVER_KEY": "srv-secret-1"}',
+])
+def test_redact_widened_shapes(secret) -> None:
+    out = hermes_client.redact(secret)
+    assert "[REDACTED]" in out
+    for token in ("srv-secret-1", "hunter2", "abc123xyz", "dXNlcjpwYXNzd29yZA"):
+        assert token not in out
+
+
+def test_redact_quoted_secret_with_spaces_goes_through_the_closing_quote() -> None:
+    out = hermes_client.redact('{"password": "correct horse battery staple", "model": "m"}')
+    assert "horse" not in out and "staple" not in out and '"model": "m"' in out
+    out = hermes_client.redact("secret='two words here' after")
+    assert "words" not in out and "here" not in out and out.endswith(" after")
+    assert "tail" not in hermes_client.redact('api_key="a \\"quoted\\" tail"')
+
+
+@pytest.mark.parametrize("prose", [
+    "the token is expired", "max_tokens: 4096", "token_count=17", "tokens: 5", "Basic authentication is off",
+    "a monkey: here", "keyboard: us", "press the key: enter", "secretary: Pat",
+])
+def test_redact_leaves_ordinary_prose_alone(prose) -> None:
+    assert hermes_client.redact(prose) == prose

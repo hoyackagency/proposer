@@ -547,7 +547,7 @@ def call_writer(prepared: RevisionInput) -> MasterRevision:
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
-    return gov_writer_service._call_json(prepared.prompt, MasterRevision, prepared.request)
+    return gov_writer_service._call_json(prepared.prompt, MasterRevision, prepared.request, retries=0)
 
 
 # ---------------------------------------------------------------- figure guard
@@ -2340,7 +2340,7 @@ def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAu
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
-    return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request)
+    return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request, retries=0)
 
 
 def _match_flags(request: AuditRequest, audit) -> tuple[list, list]:

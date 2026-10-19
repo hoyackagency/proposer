@@ -1904,6 +1904,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     queryClient.invalidateQueries({ queryKey: ["engine-runs", proposalId] });
     // Whether a draft exists and whether the automatic review is running gate Generate and Regenerate in the Visuals panel.
     queryClient.invalidateQueries({ queryKey: ["visuals", proposalId] });
+    // A write, review or visuals run adds llm_call rows; keep the per-proposal Model calls table current.
+    queryClient.invalidateQueries({ queryKey: ["llm-calls", proposalId] });
   };
   const answerMutation = useMutation({
     mutationFn: () => api.answerInterview(proposalId, answer),

@@ -4,6 +4,7 @@ No model is called. The result is cached in-process for CACHE_SECONDS; tests cal
 """
 
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -17,6 +18,7 @@ from app.services import hermes_client
 from app.services.proposal_writer_service import default_hermes_profile
 from app.services.visuals.config import DEFAULT_SETTINGS as _VISUAL_DEFAULTS
 
+logger = logging.getLogger(__name__)
 CACHE_SECONDS = 60.0
 _lock = threading.Lock()
 _cache: tuple[float, dict] | None = None
@@ -68,19 +70,37 @@ def _manifest() -> dict:
     }
 
 
+def _safely(fn, fallback):
+    """A failure in one piece of the status (database, manifest, gateway) must not fail the route."""
+    try:
+        return fn()
+    except Exception as exc:
+        logger.warning("llm status piece failed: %s", type(exc).__name__)
+        return fallback
+
+
+def _writer_profile_name(settings) -> str | None:
+    return default_hermes_profile() or settings.hermes_profile
+
+
 def _build() -> dict:
     settings = get_settings()
-    health = _gateway_health(settings.hermes_api_base)
-    cap, source = hermes_client.message_cap()
+    health = _safely(lambda: _gateway_health(settings.hermes_api_base), None)
+    cap, source = _safely(hermes_client.message_cap, (None, None))
     expected = [reviewer.profile for reviewer in default_reviewers()]
-    missing = [name for name in expected if hermes_client.manifest_profile(name) is None]
+    missing = _safely(lambda: [name for name in expected if hermes_client.manifest_profile(name) is None], list(expected))
+    writer_name = _safely(lambda: _writer_profile_name(settings), None)
+    art_director = _safely(lambda: _profile(_VISUAL_DEFAULTS["hermes_profile"]),
+                           {"name": _VISUAL_DEFAULTS["hermes_profile"], "attested": False, "model": None, "reasoning_effort": None})
+    writer = (_safely(lambda: _profile(writer_name), {"name": writer_name, "attested": False, "model": None, "reasoning_effort": None})
+              if writer_name else {"name": None, "attested": False, "model": None, "reasoning_effort": None})
     return {
         "gateway": {"ok": health == 200, "health_status": health},
-        "manifest": _manifest(),
+        "manifest": _safely(_manifest, {"present": False, "age_seconds": None, "fresh": False, "verified_at": None}),
         "message_cap": {"chars": cap, "source": source},
         "profiles": {
-            "writer": _profile(default_hermes_profile() or settings.hermes_profile),
-            "art_director": _profile(_VISUAL_DEFAULTS["hermes_profile"]),
+            "writer": writer,
+            "art_director": art_director,
             "reviewers": {"attested": len(expected) - len(missing), "expected": len(expected), "missing": missing},
         },
         "checked_at": datetime.now(timezone.utc).isoformat(),

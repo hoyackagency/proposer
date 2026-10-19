@@ -349,7 +349,7 @@ def main():
             "usage": {"total_tokens": 100},
         }
 
-    def writer_call(prompt, schema, request):
+    def writer_call(prompt, schema, request, **_options):
         from app.schemas.adversarial import CommitmentAudit
 
         if schema is CommitmentAudit:

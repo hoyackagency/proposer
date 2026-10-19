@@ -145,7 +145,15 @@ def profile_url(profile: str) -> str:
         raise HermesError(str(exc)) from exc
 
 
-REDACTION = re.compile(r'(?i)(bearer\s+|(?:api[_-]?key|token|secret)["\x27]?\s*[=:]\s*["\x27]?)[^\s"\x27,}]+')
+_VALUE = r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\',}]+'
+# A credential name is any identifier ending in key (api_key, API_SERVER_KEY, apikey), token, secret,
+# password or passwd; plain prose ("the token is expired", max_tokens, token_count, "tokens: 5") has no
+# [=:] right after the name and is left alone. A quoted value is redacted through its closing quote.
+REDACTION = re.compile(
+    r"(?i)((?:\bbearer\s+|\bauthorization[\"']?\s*[=:]\s*[\"']?basic\s+)"
+    r"|[A-Za-z0-9_-]*(?:[_-]key|apikey|token|secret|password|passwd)[\"']?\s*[=:]\s*)"
+    r"(?:" + _VALUE + r")"
+)
 
 
 def redact(text: str) -> str:
@@ -236,23 +244,26 @@ def chat_text(profile: str, messages: list[dict], *, timeout: float,
 
 
 def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
-              transport: httpx.BaseTransport | None = None) -> M:
+              transport: httpx.BaseTransport | None = None, retries: int = 1) -> M:
     """Ask a Hermes profile for one JSON object that validates as model_cls.
 
-    One retry sends the validation problem back; a second invalid reply raises HermesError.
+    By default one retry sends the validation problem back; a second invalid reply raises HermesError.
+    retries=0 makes a single attempt: the first invalid reply raises (the review path must not resend a prompt).
     """
     key = _gateway_key()
     url = profile_url(profile)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     with httpx.Client(timeout=timeout, transport=transport) as http:
-        for attempt in (1, 2):
+        attempts = 1 + max(0, retries)
+        for attempt in range(1, attempts + 1):
             raw = _complete(http, url, key, messages, profile).content
             try:
                 return model_cls.model_validate_json(extract_json(raw))
             except (ValueError, ValidationError) as exc:
                 problem = _brief(exc)
-                if attempt == 2:
-                    raise HermesError(f"Hermes profile {profile} returned invalid JSON twice: {problem}") from exc
+                if attempt == attempts:
+                    times = "twice" if attempts == 2 else "once" if attempts == 1 else f"{attempts} times"
+                    raise HermesError(f"Hermes profile {profile} returned invalid JSON {times}: {problem}") from exc
                 messages = [*messages, {"role": "assistant", "content": raw},
                             {"role": "user", "content": f"That reply was not valid: {problem}. Reply again with only the corrected JSON object."}]
     raise AssertionError("unreachable")

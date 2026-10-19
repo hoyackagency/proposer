@@ -175,3 +175,19 @@ def test_lifespan_does_not_wait_for_the_status_log(monkeypatch) -> None:
     monkeypatch.setattr(llm_status, "status", lambda: time.sleep(3) or {})
     with TestClient(app):
         assert time.monotonic() - started < 2
+
+
+def test_status_survives_a_database_failure_in_the_writer_profile(client, tmp_path, monkeypatch) -> None:
+    write_manifest(tmp_path, monkeypatch)
+    monkeypatch.setattr(llm_status, "_gateway_health", lambda base: 200)
+
+    def broken():
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(llm_status, "default_hermes_profile", broken)
+    response = client.get("/api/v1/llm/status")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["profiles"]["writer"] == {"name": None, "attested": False, "model": None, "reasoning_effort": None}
+    assert body["gateway"] == {"ok": True, "health_status": 200}
+    assert body["manifest"]["present"] is True and body["profiles"]["reviewers"]["attested"] == 16

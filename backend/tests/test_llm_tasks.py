@@ -314,3 +314,43 @@ def test_no_crewai_anywhere() -> None:
         cwd=backend, capture_output=True, text=True,
     )
     assert probe.returncode == 0, probe.stderr
+
+
+# --- the review path makes a single attempt (WS14 final fix 1) -------------------------------------------------
+
+
+def _bad_reply(writer_env) -> None:
+    writer_env.set(lambda path, body: (200, completion("this is not json")))
+
+
+def test_gov_call_json_keeps_the_retry_by_default(writer_env) -> None:
+    from app.services import gov_writer_service
+
+    _bad_reply(writer_env)
+    with pytest.raises(hermes_client.HermesError, match="invalid JSON twice"):
+        gov_writer_service._call_json("p", Answer, ProposalWriterRequest())
+    assert len(writer_env.requests) == 2
+
+
+def test_invalid_revision_reply_is_one_gateway_call(writer_env) -> None:
+    from types import SimpleNamespace
+
+    from app.services.adversarial.revision import call_writer
+
+    _bad_reply(writer_env)
+    prepared = SimpleNamespace(prompt="Revise.", request=ProposalWriterRequest())
+    with pytest.raises(hermes_client.HermesError, match="invalid JSON once"):
+        call_writer(prepared)
+    assert len(writer_env.requests) == 1
+
+
+def test_invalid_auditor_reply_is_one_gateway_call(writer_env) -> None:
+    from types import SimpleNamespace
+
+    from app.services.adversarial.revision import call_auditor
+
+    _bad_reply(writer_env)
+    prepared = SimpleNamespace(prompt="Revise.", request=ProposalWriterRequest())
+    with pytest.raises(hermes_client.HermesError, match="invalid JSON once"):
+        call_auditor(prepared, SimpleNamespace(prompt="Audit."))
+    assert len(writer_env.requests) == 1
