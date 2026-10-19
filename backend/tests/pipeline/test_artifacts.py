@@ -6,6 +6,7 @@ from pathlib import Path
 
 from docx import Document
 from docx.shared import Inches
+from PIL import Image
 import pytest
 
 from tests.pipeline import artifacts as art
@@ -37,15 +38,30 @@ def test_toc_ignores_headings_found_only_in_the_body() -> None:
     assert art.pdf_toc_matches_headings(text, ["Pricing", "Exhibit A"]) == ["Exhibit A"]
 
 
+def test_toc_lines_with_page_numbers_and_dot_leaders() -> None:
+    text = ("- page 2 of 9 -\nTable of Contents\nDocument Version History 2\nOverview & Objectives 3\nPricing ........ 6\n"
+            "Master Services Agreement 8\nDocument Version History\nDate Version\nOverview & Objectives\nExhibit A\n")
+    assert art.pdf_toc_matches_headings(text, ["Overview & Objectives", "Pricing", "Master Services Agreement"]) == []
+    assert art.pdf_toc_matches_headings(text, ["Pricing", "Exhibit A"]) == ["Exhibit A"]
+
+
+def jpeg(width: int, height: int) -> BytesIO:
+    out = BytesIO()
+    Image.open(png(width, height)).convert("RGB").save(out, format="JPEG")
+    out.seek(0)
+    return out
+
+
 def test_docx_image_classification(tmp_path) -> None:
     doc = Document()
     doc.add_picture(png(1620, 456), width=Inches(5))   # logo
     doc.add_picture(png(1248, 520), width=Inches(5))   # chart
-    doc.add_picture(png(1680, 720), width=Inches(5))   # visual
+    doc.add_picture(jpeg(1680, 720), width=Inches(5))  # visual (a .print.jpg)
+    doc.add_picture(jpeg(1680, 720), width=Inches(5))  # the same image in a second slot: one media file, two pictures
     path = tmp_path / "a.docx"
     doc.save(path)
-    assert sorted(art.docx_images(path)) == [(1248, 520), (1620, 456), (1680, 720)]
-    assert art.docx_chart_count(path) == 1 and art.docx_visual_count(path) == 1
+    assert sorted(art.docx_images(path)) == [(1248, 520), (1620, 456)]
+    assert art.docx_chart_count(path) == 1 and art.docx_visual_count(path) == 2
 
 
 def test_markdown_figures_and_placeholders(tmp_path) -> None:

@@ -31,6 +31,10 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+  "pipeline: full write→review→visuals→export scenarios (slow, ~40 s each)",
+  "smoke: Playwright browser smoke (needs the frontend dist and the playwright package)",
+]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
