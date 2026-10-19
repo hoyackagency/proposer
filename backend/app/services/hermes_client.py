@@ -78,6 +78,19 @@ def manifest_cap() -> tuple[int | None, str]:
     return value, "fresh" if value else "missing"
 
 
+def manifest_profile(profile: str) -> dict | None:
+    """The fresh host manifest's record for a profile, or None (absent, unreadable, stale or no such profile).
+    Same freshness rule as manifest_cap()."""
+    try:
+        manifest = json.loads(Path(get_settings().hermes_review_manifest_file).read_text())
+        if time.time() - float(manifest["verified_at"]) > MANIFEST_MAX_AGE_SECONDS:
+            return None
+        record = manifest["profiles"][profile]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def message_cap() -> tuple[int, str]:
     """(characters, source). The host attestation's gateway value when the manifest is fresh, else the upstream
     default; HERMES_MAX_MESSAGE_CHARS may only lower it. Sources: manifest, default, override."""
