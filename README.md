@@ -287,7 +287,7 @@ when playwright and `frontend/dist` are present, and skips otherwise. For the qu
 `pytest -m "not pipeline and not smoke"` in `backend/`. `scripts/install-hooks.sh` installs a pre-push hook
 that runs the gate (`git push --no-verify` skips it), and CI runs the same Docker gate. `python backend/scripts/live_smoke.py` is a budgeted
 real-Hermes smoke of the running stack (exit 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
-timeout, 4 export error) and appends a line to `docs/ops/live-smoke-log.md`; run it before any deploy that
+timeout, 4 export error, 5 review ended without a completed 16-reviewer panel) and appends a line to `docs/ops/live-smoke-log.md`; run it before any deploy that
 changes the writer, the review, the Hermes client, prompts or profiles.
 
 The backend suite (about 2,240 tests as of 2026-10-19, about 3 minutes) uses SQLite fixtures and needs no

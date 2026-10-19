@@ -112,3 +112,16 @@ def test_client_error_status_exits_1(monkeypatch, tmp_path) -> None:
     with pytest.raises(SystemExit) as exc:
         live_smoke.main(["--log", str(tmp_path / "log.md")])
     assert exc.value.code == 1
+
+
+def test_failed_review_returns_5_and_skips_export(monkeypatch, tmp_path) -> None:
+    def handler(r):
+        if r.url.path.endswith("/automatic-review"):
+            return httpx.Response(200, json={"terminal": True, "status": "failed", "valid_reviews": 0, "expected_reviews": 16,
+                                             "verdict": None, "authored_count": 0})
+        return _api(r)
+    seen = _install(monkeypatch, handler)
+    log = tmp_path / "log.md"
+    assert live_smoke.main(["--log", str(log)]) == 5
+    assert "FAILED" in log.read_text(encoding="utf-8").splitlines()[-1]
+    assert not any(r.url.path.endswith("/documents/pdf") for r in seen)

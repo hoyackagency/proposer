@@ -124,6 +124,13 @@ def main(argv=None) -> int:
                     print("review did not reach a terminal state before the timeout; export skipped", file=sys.stderr)
                     review_ok = False
                     rc = 3
+                else:
+                    expected = status.get("expected_reviews") or 16
+                    if status.get("status") != "completed" or status.get("valid_reviews") != expected:
+                        figures.update(verdict=str(status.get("status") or "UNKNOWN").upper())
+                        print(f"review did not complete with {expected} valid reviews: {status}; export skipped", file=sys.stderr)
+                        review_ok = False
+                        rc = 5
             if review_ok:
                 resp = http.post(f"/proposals/{pid}/documents/check", params={"format": "pdf"})
                 if not 200 <= resp.status_code < 300:
