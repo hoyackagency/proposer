@@ -148,21 +148,28 @@ def profile_url(profile: str) -> str:
 # Value: a closed quoted string (through its closing quote), an opening quote that never closes (text cut
 # mid-value), or a bare run up to a delimiter.
 _VALUE = r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|["\'][^\s"\',}]*|[^\s"\',}]+'
-# Credential names: api_key / api-key / apikey, secret-bearing key words (SERVER_KEY, ACCESS_KEY, SECRET_KEY,
-# PRIVATE_KEY, AUTH_KEY, CLIENT_KEY), password / passwd / token / secret, each with an optional prefix such as
-# OPENAI_ or access-. The lookbehind anchors the name at an identifier start, so the scan stays linear. Ordinary
-# identifiers (section_key, template_key, max_tokens, token_count) and prose ("the token is expired") are left alone.
+# Credential names start at an identifier boundary (the lookbehind keeps the scan linear), then any prefix,
+# then a keyword: api_key / apikey, token, secret, password, passwd, or any *_key / *-key name (STRIPE_KEY,
+# API_SERVER_KEY). The keyword must end the word, so max_tokens, token_count, tokens and secretary do not
+# match, and camel case (accessToken, clientSecret, apiKey, userPassword) does. Benign identifiers that
+# merely end in _key are left alone through BENIGN_KEY_NAMES.
+BENIGN_KEY_NAMES = frozenset({
+    "section_key", "template_key", "storage_key", "agent_key", "question_key", "stable_key", "sort_key",
+    "cache_key", "primary_key", "foreign_key",
+})
 REDACTION = re.compile(
     r"(?i)((?:\bbearer\s+|\bauthorization[\"']?\s*[=:]\s*[\"']?basic\s+)"
-    r"|(?<![A-Za-z0-9_-])(?:[A-Za-z0-9]+[_-])*"
-    r"(?:api[_-]?key|(?:server|access|secret|private|auth|client)[_-]key|password|passwd|token|secret)"
+    r"|(?<![A-Za-z0-9_-])(?P<name>[A-Za-z0-9_-]*?(?:api[_-]?key|token|secret|password|passwd|[_-]key))(?![A-Za-z0-9])"
     r"[\"']?\s*[=:]\s*)"
-    r"(" + _VALUE + r")"
+    r"(?P<value>" + _VALUE + r")"
 )
 
 
 def _redact_value(match: re.Match) -> str:
-    value = match.group(2)
+    name = match.group("name")
+    if name and name.lower() in BENIGN_KEY_NAMES:
+        return match.group(0)
+    value = match.group("value")
     quote = value[0] if value[0] in "\"'" else ""
     closed = len(value) > 1 and value[-1] == quote
     return match.group(1) + quote + "[REDACTED]" + (quote if closed else "")

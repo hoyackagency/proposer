@@ -378,3 +378,18 @@ def test_redact_is_linear_on_long_runs() -> None:
         started = time.monotonic()
         hermes_client.redact(text)
         assert time.monotonic() - started < 0.5
+
+
+@pytest.mark.parametrize("secret", [
+    "accessToken=k-1", "clientSecret: k-1", "apiKey=k-1", "mytoken=k-1", "userPassword=k-1", "STRIPE_KEY=k-1",
+    "SIGNING_KEY: k-1", 'config {"accessToken": "k-1"}',
+])
+def test_redact_camel_case_and_suffix_names(secret) -> None:
+    out = hermes_client.redact(secret)
+    assert "k-1" not in out and "[REDACTED]" in out
+
+
+@pytest.mark.parametrize("name", sorted(hermes_client.BENIGN_KEY_NAMES) + ["SECTION_KEY", "Cache_Key"])
+def test_redact_leaves_benign_key_names(name) -> None:
+    text = f"{name}=value-1"
+    assert hermes_client.redact(text) == text
