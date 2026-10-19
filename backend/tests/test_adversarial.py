@@ -14,6 +14,7 @@ from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, select
 from app.models import AgentConfig, AgentRun, Client, Proposal, QARecord
 from app.models.adversarial import (
+    ReviewAttempt,
     ReviewCorrection,
     ReviewDispatch,
     ReviewJob,
@@ -198,9 +199,9 @@ class FakeTransport:
                 invented = dict(concern(packet), proposal_quote="Acme guarantees 99.99% uptime.")
                 result = dict(CLEAN, verdict="REVISE", findings=[concern(packet), invented])
             if self.behavior == "invalid":
-                return "{invalid", r.expected_model, 100, {}
+                return "{invalid", r.expected_model, {"total_tokens": 100}, {}
             if self.behavior == "wrong":
-                return canonical(result), "wrong-model", 100, {}
+                return canonical(result), "wrong-model", {"total_tokens": 100}, {}
             if self.behavior == "missing":
                 result = dict(
                     CLEAN,
@@ -210,7 +211,7 @@ class FakeTransport:
             return (
                 canonical(result),
                 r.expected_model,
-                100,
+                {"total_tokens": 100},
                 {"packet_sha256": packet["packet_sha256"]},
             )
         finally:
@@ -249,7 +250,7 @@ def reset(monkeypatch):
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
     from app.services import gov_writer_service
 
-    def offline_call_json(prompt, schema, request):
+    def offline_call_json(prompt, schema, request, **_options):
         if schema is CommitmentAudit:
             AUDITOR_CALLS.append(prompt)
             # Round 6 (K4), round 7 (A1): the scripted auditor answers "no commitment" for every
@@ -3905,15 +3906,15 @@ def test_revision_never_reprices_or_runs_the_writer_crew(env, monkeypatch):
 
     for name in (
         "run_proposal_writer",
-        "_run_crewai_writer",
-        "_run_crewai_pricing_modeler",
+        "_run_writer_tasks",
+        "_run_pricing_modeler",
         "_regenerate_pricing_section",
         "_finalize_client_facing_draft",
         "_save_ai_cost_model",
     ):
         monkeypatch.setattr(pws, name, forbidden)
 
-    def writer_call(prompt, schema, request):
+    def writer_call(prompt, schema, request, **_options):
         if schema is CommitmentAudit:
             AUDITOR_CALLS.append(prompt)
             return no_commitments(prompt)
@@ -4345,6 +4346,32 @@ def test_unknown_usage_is_not_measured_zero(env):
     )
 
 
+def test_worker_reads_total_from_dict(env):
+    class Measured(FakeTransport):
+        def review(self, *args):
+            raw, model, usage, meta = super().review(*args)
+            return raw, model, {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}, meta
+
+    panel = launch(env)
+    process_panel(env[0], panel, Measured)
+    with Session(env[0]) as s:
+        used = {a.tokens_used for a in s.exec(select(ReviewAttempt)).all() if a.status == "completed"}
+    assert used == {150}
+
+
+def test_worker_none_usage(env):
+    class Unmeasured(FakeTransport):
+        def review(self, *args):
+            raw, model, usage, meta = super().review(*args)
+            return raw, model, None, meta
+
+    panel = launch(env)
+    process_panel(env[0], panel, Unmeasured)
+    with Session(env[0]) as s:
+        used = {a.tokens_used for a in s.exec(select(ReviewAttempt)).all() if a.status == "completed"}
+    assert used == {None}
+
+
 def test_uncertain_gateway_timeout_quarantines_profile_without_retry(env):
     from app.services.adversarial.transport import UncertainExecution
 
@@ -4444,7 +4471,7 @@ def test_transport_fresh_requests_profile_alias_and_server_identity(
     b = transport.review(reviewer, packet, "second-attempt", attestation)
     calls = [r for r in requests if r[1] is not None]
     expected = reviewer.expected_model if identity in {"runtime", "session"} else None
-    assert a[1] == expected and b[1] == expected and b[2] == 150
+    assert a[1] == expected and b[1] == expected and b[2] == {"total_tokens": 150}
     if identity == "session":
         assert a[3]["identity_source"] == "hermes_session_record"
         assert any(
@@ -4969,7 +4996,7 @@ def test_live_acceptance_script_master_revision_uses_the_writer_call(tmp_path, m
     scripted = importlib.import_module("validate_automatic_review_acme")
     calls = []
 
-    def writer_call(prompt, schema, request):
+    def writer_call(prompt, schema, request, **_options):
         if schema is CommitmentAudit:
             return scripted.scripted_commitment_audit(prompt=prompt)
         calls.append(request)
@@ -5718,9 +5745,9 @@ def test_r7_a4_the_audit_wait_never_exceeds_the_panels_remaining_time(env, monke
     def elapsed(panel):
         return 3600 - left if written.is_set() else real_elapsed(panel)
 
-    def call_waiting(engine, panel_id, call, timeout, lease_lost, name):
+    def call_waiting(engine, panel_id, call, timeout, lease_lost, name, attribute=None):
         waits.append((name, timeout))
-        return real_wait(engine, panel_id, call, timeout, lease_lost, name)
+        return real_wait(engine, panel_id, call, timeout, lease_lost, name, attribute)
 
     def revise(prepared):
         out = writer(_r7_worker_edits)(prepared)

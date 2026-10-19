@@ -85,3 +85,28 @@ def hermes_test_gateway(monkeypatch, tmp_path):
     settings.comfy_cloud_api_key = None
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def app_log_in_tmp(monkeypatch, tmp_path):
+    """configure() writes logs/app.log under tmp_path, and the root logger comes back as it was.
+
+    Starting the app (`with TestClient(app)`) calls app.core.logging.configure(), which would otherwise write into
+    backend/logs/app.log and leave stderr/file handlers and an INFO level on the root logger for every later test.
+    """
+    import logging
+
+    from app.core import logging as app_logging
+
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    monkeypatch.setattr(app_logging, "APP_LOG_PATH", tmp_path / "logs" / "app.log")
+    yield
+    for handler in list(root.handlers):
+        if handler not in handlers:
+            root.removeHandler(handler)
+            handler.close()
+    for handler in handlers:
+        if handler not in root.handlers:
+            root.addHandler(handler)
+    root.setLevel(level)

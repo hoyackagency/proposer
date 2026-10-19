@@ -547,7 +547,7 @@ def call_writer(prepared: RevisionInput) -> MasterRevision:
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
-    return gov_writer_service._call_json(prepared.prompt, MasterRevision, prepared.request)
+    return gov_writer_service._call_json(prepared.prompt, MasterRevision, prepared.request, retries=0)
 
 
 # ---------------------------------------------------------------- figure guard
@@ -2340,7 +2340,7 @@ def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAu
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
-    return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request)
+    return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request, retries=0)
 
 
 def _match_flags(request: AuditRequest, audit) -> tuple[list, list]:
@@ -2498,7 +2498,7 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
         # The mandatory findings and the trimmed context did not fit under the cap.
         "prompt_over_cap": prepared.prompt_bytes > PROMPT_CAP_BYTES,
         "context_truncated": prepared.context_truncated,
-        # The provider's usage is not exposed by the one-shot call; this is an estimate.
+        # An estimate; the worker replaces it with the ledger's gateway usage when every call was measured (WS14).
         "usage": {"tokens": tokens, "estimated": True, "method": "utf8_bytes_div_4"},
         "writer_output": revision.model_dump(mode="json"),
     }

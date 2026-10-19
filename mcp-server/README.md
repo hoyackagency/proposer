@@ -77,7 +77,7 @@ there is no second review. `get_review_status(proposal_id, run_id=None)` proxies
 `get_review_report(proposal_id, panel_id)` returns the panel's Markdown report, including the
 master revision (applied, declined as outside the offer, owner-needed, edited sections).
 
-Reference: `dashboard_summary`, `list_msa_templates`, `get_msa_template`, `preview_msa_template`
+Reference: `dashboard_summary`, `get_llm_status`, `get_llm_usage`, `list_msa_templates`, `get_msa_template`, `preview_msa_template`
 
 Planning pricing (fixed-price greenfield / brownfield / audit engagements): `get_planning_catalog`,
 `quote_planning_scope` price a scope without a proposal. Pass `engagement_kind`
