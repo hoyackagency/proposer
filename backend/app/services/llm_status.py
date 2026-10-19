@@ -1,0 +1,97 @@
+"""WS14: one object saying whether the model path is healthy. Reads the host manifest and makes one /health GET.
+
+No model is called. The result is cached in-process for CACHE_SECONDS; tests call cache_clear().
+"""
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+
+from app.core.config import get_settings
+from app.schemas.adversarial import default_reviewers
+from app.services import hermes_client
+from app.services.proposal_writer_service import default_hermes_profile
+from app.services.visuals.config import DEFAULT_SETTINGS as _VISUAL_DEFAULTS
+
+CACHE_SECONDS = 60.0
+_lock = threading.Lock()
+_cache: tuple[float, dict] | None = None
+
+
+def cache_clear() -> None:
+    global _cache
+    with _lock:
+        _cache = None
+
+
+def _gateway_health(api_base: str | None) -> int | str | None:
+    """HTTP status of GET <gateway root>/health, an exception class name, or None when no gateway is configured."""
+    base = (api_base or "").strip().rstrip("/")
+    if not base:
+        return None
+    if base.endswith("/v1"):
+        base = base[: -len("/v1")]
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{base}/health"), timeout=5.0) as response:
+            return response.status
+    except urllib.error.HTTPError as exc:
+        return exc.code
+    except Exception as exc:  # unreachable host, timeout, refused
+        return type(exc).__name__
+
+
+def _profile(name: str) -> dict:
+    record = hermes_client.manifest_profile(name)
+    return {
+        "name": name,
+        "attested": record is not None,
+        "model": record.get("model") if record else None,
+        "reasoning_effort": record.get("reasoning_effort") if record else None,
+    }
+
+
+def _manifest() -> dict:
+    try:
+        verified_at = float(json.loads(open(get_settings().hermes_review_manifest_file).read())["verified_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"present": False, "age_seconds": None, "fresh": False, "verified_at": None}
+    age = max(0.0, time.time() - verified_at)
+    return {
+        "present": True,
+        "age_seconds": int(age),
+        "fresh": age <= hermes_client.MANIFEST_MAX_AGE_SECONDS,
+        "verified_at": datetime.fromtimestamp(verified_at, timezone.utc).isoformat(),
+    }
+
+
+def _build() -> dict:
+    settings = get_settings()
+    health = _gateway_health(settings.hermes_api_base)
+    cap, source = hermes_client.message_cap()
+    expected = [reviewer.profile for reviewer in default_reviewers()]
+    missing = [name for name in expected if hermes_client.manifest_profile(name) is None]
+    return {
+        "gateway": {"ok": health == 200, "health_status": health},
+        "manifest": _manifest(),
+        "message_cap": {"chars": cap, "source": source},
+        "profiles": {
+            "writer": _profile(default_hermes_profile() or settings.hermes_profile),
+            "art_director": _profile(_VISUAL_DEFAULTS["hermes_profile"]),
+            "reviewers": {"attested": len(expected) - len(missing), "expected": len(expected), "missing": missing},
+        },
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def status() -> dict:
+    global _cache
+    with _lock:
+        if _cache and time.monotonic() - _cache[0] < CACHE_SECONDS:
+            return _cache[1]
+    result = _build()
+    with _lock:
+        _cache = (time.monotonic(), result)
+    return result

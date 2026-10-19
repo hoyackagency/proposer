@@ -32,6 +32,23 @@ def register(mcp: Any, client: ProposerClient) -> None:
         return client.get("/dashboard/summary")
 
     @mcp.tool()
+    def get_llm_status() -> dict:
+        """Is the model path healthy: gateway reachable, host manifest age, message cap and its source, and which
+        writer, art-director and the 16 reviewer profiles are attested (reviewers.missing lists the absent ones).
+        No model is called; the answer is cached for 60 seconds."""
+        return client.get("/llm/status")
+
+    @mcp.tool()
+    def get_llm_usage(since: str = "7d", proposal_id: str | None = None) -> dict:
+        """Measured model usage from the ledger: calls, prompt/completion/reasoning/total tokens, errors and p50/p95
+        latency, grouped by caller, profile and model. since is ISO-8601 or <n>d / <n>h (default 7d); pass a
+        proposal_id for what one proposal cost in tokens. Cost in dollars is not tracked."""
+        params = {"since": since}
+        if proposal_id:
+            params["proposal_id"] = proposal_id
+        return client.get("/llm/usage", params=params)
+
+    @mcp.tool()
     def list_msa_templates() -> list:
         """List available contract (MSA) templates with filename, label, and which is the default."""
         return client.get("/msa-templates")

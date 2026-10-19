@@ -1,3 +1,4 @@
+import json
 import logging
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
@@ -10,12 +11,18 @@ from app.core.config import get_settings
 from app.core.db import init_db
 from app import models  # noqa: F401
 
+LOGGER = logging.getLogger(__name__)
 settings = get_settings()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     init_db()
+    from app.services import llm_status
+    try:
+        LOGGER.info("llm.status %s", json.dumps(llm_status.status(), default=str))
+    except Exception:  # a status read must never stop the app from starting
+        LOGGER.warning("llm.status unavailable", exc_info=True)
     import threading
     from app.core.db import engine
     from app.services.adversarial.worker import run_worker
