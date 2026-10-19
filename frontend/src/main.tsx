@@ -2183,7 +2183,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   <Button size="sm" onClick={() => gatewayCheck.mutate()} isLoading={gatewayCheck.isPending}>
                     Check gateway
                   </Button>
-                  <LlmStatusChip status={llmStatus.data} />
+                  <LlmStatusChip status={llmStatus.data} error={llmStatus.isError ? errorDetail(llmStatus.error) : undefined} />
                   <Text fontSize="sm" color={gatewayCheck.data ? (gatewayCheck.data.ok ? "green.600" : "red.600") : "gray.600"}>
                     {gatewayCheck.data
                       ? gatewayCheck.data.ok
@@ -2813,7 +2813,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           </CollapsibleSection>
         </Stack>
       </Panel>
-      <Panel title="Model calls">
+      <Box>
         <CollapsibleSection
           title="Model calls"
           isOpen={openGeneratorPanels.modelCalls ?? false}
@@ -2857,7 +2857,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             <Text color="gray.500">No model calls recorded for this proposal.</Text>
           )}
         </CollapsibleSection>
-      </Panel>
+      </Box>
       <Panel title="Proposal Record">
         <CollapsibleSection title="Raw Proposal JSON" isOpen={openGeneratorPanels.proposalRecord ?? false} onToggle={() => toggleGeneratorPanel("proposalRecord")} meta="debug">
           <pre className="json">{JSON.stringify(proposal.data, null, 2)}</pre>
@@ -3165,7 +3165,8 @@ function formatAge(seconds: number | null): string {
   return `${Math.round(seconds / 86400)} d`;
 }
 
-function LlmStatusChip({ status }: { status?: LlmStatus }) {
+function LlmStatusChip({ status, error }: { status?: LlmStatus; error?: string }) {
+  if (error) return <Badge colorScheme="red" title={error} textTransform="none" data-testid="llm-status-chip">Gateway status unavailable</Badge>;
   if (!status) return <Badge colorScheme="gray">Gateway checking...</Badge>;
   const bad = !status.gateway.ok || !status.manifest.fresh;
   const text = `Gateway ${status.gateway.ok ? "ok" : "down"} · manifest ${formatAge(status.manifest.age_seconds)} · cap ${formatCap(status.message_cap.chars)} (${status.message_cap.source ?? "unknown"})`;
