@@ -145,15 +145,27 @@ def profile_url(profile: str) -> str:
         raise HermesError(str(exc)) from exc
 
 
-_VALUE = r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\',}]+'
-# A credential name is any identifier ending in key (api_key, API_SERVER_KEY, apikey), token, secret,
-# password or passwd; plain prose ("the token is expired", max_tokens, token_count, "tokens: 5") has no
-# [=:] right after the name and is left alone. A quoted value is redacted through its closing quote.
+# Value: a closed quoted string (through its closing quote), an opening quote that never closes (text cut
+# mid-value), or a bare run up to a delimiter.
+_VALUE = r'"(?:[^"\\]|\\.)*"|\'[^\']*\'|["\'][^\s"\',}]*|[^\s"\',}]+'
+# Credential names: api_key / api-key / apikey, secret-bearing key words (SERVER_KEY, ACCESS_KEY, SECRET_KEY,
+# PRIVATE_KEY, AUTH_KEY, CLIENT_KEY), password / passwd / token / secret, each with an optional prefix such as
+# OPENAI_ or access-. The lookbehind anchors the name at an identifier start, so the scan stays linear. Ordinary
+# identifiers (section_key, template_key, max_tokens, token_count) and prose ("the token is expired") are left alone.
 REDACTION = re.compile(
     r"(?i)((?:\bbearer\s+|\bauthorization[\"']?\s*[=:]\s*[\"']?basic\s+)"
-    r"|[A-Za-z0-9_-]*(?:[_-]key|apikey|token|secret|password|passwd)[\"']?\s*[=:]\s*)"
-    r"(?:" + _VALUE + r")"
+    r"|(?<![A-Za-z0-9_-])(?:[A-Za-z0-9]+[_-])*"
+    r"(?:api[_-]?key|(?:server|access|secret|private|auth|client)[_-]key|password|passwd|token|secret)"
+    r"[\"']?\s*[=:]\s*)"
+    r"(" + _VALUE + r")"
 )
+
+
+def _redact_value(match: re.Match) -> str:
+    value = match.group(2)
+    quote = value[0] if value[0] in "\"'" else ""
+    closed = len(value) > 1 and value[-1] == quote
+    return match.group(1) + quote + "[REDACTED]" + (quote if closed else "")
 
 
 def redact(text: str) -> str:
@@ -161,7 +173,7 @@ def redact(text: str) -> str:
     key = get_hermes_api_key()
     if key:
         text = text.replace(key, "[REDACTED]")
-    return REDACTION.sub(r"\1[REDACTED]", text)
+    return REDACTION.sub(_redact_value, text)
 
 
 def advertised_models(body: object) -> list[str]:
