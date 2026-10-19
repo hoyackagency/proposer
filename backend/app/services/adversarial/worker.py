@@ -201,9 +201,11 @@ def execute_job(engine, job_id, cfg, transport, attestation):
             final = False  # a failure no retry can change: record it and stop
             stage = "transport"
             try:
-                raw, effective, usage, metadata = transport.review(
+                raw, effective, gateway_usage, metadata = transport.review(
                     reviewer, packet, attempt_id, attestation
                 )
+                total = gateway_usage.get("total_tokens") if isinstance(gateway_usage, dict) else None
+                usage = total if isinstance(total, int) and not isinstance(total, bool) and total > 0 else None
                 stage = "effective model identity"
                 if effective != reviewer.expected_model:
                     raise ValueError(

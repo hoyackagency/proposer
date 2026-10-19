@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
 
@@ -231,7 +232,7 @@ def chat_text(profile: str, messages: list[dict], *, timeout: float,
     key = _gateway_key()
     url = profile_url(profile)
     with httpx.Client(timeout=timeout, transport=transport) as http:
-        return _complete(http, url, key, messages)
+        return _complete(http, url, key, messages, profile).content
 
 
 def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
@@ -245,7 +246,7 @@ def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeo
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     with httpx.Client(timeout=timeout, transport=transport) as http:
         for attempt in (1, 2):
-            raw = _complete(http, url, key, messages)
+            raw = _complete(http, url, key, messages, profile).content
             try:
                 return model_cls.model_validate_json(extract_json(raw))
             except (ValueError, ValidationError) as exc:
@@ -257,27 +258,77 @@ def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeo
     raise AssertionError("unreachable")
 
 
-def _complete(http: httpx.Client, url: str, key: str, messages: list[dict]) -> str:
-    check_message_sizes(messages)
-    body = {"model": get_settings().hermes_model_alias, "messages": messages, "tools": [], "tool_choice": "none"}
+@dataclass(frozen=True)
+class Completion:
+    content: str
+    usage: dict | None
+    effective_model: str | None
+    session_id: str | None
+    status: int
+
+
+def _runtime_model(body: dict) -> str | None:
+    usage = body.get("usage")
+    runtime = body.get("runtime") or (usage.get("runtime") if isinstance(usage, dict) else None)
+    model = runtime.get("model") if isinstance(runtime, dict) else None
+    return model if isinstance(model, str) and model else None
+
+
+def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], profile: str) -> Completion:
+    """One POST, recorded as one llm_call row (WS14). The handle is always closed, whatever the outcome."""
+    from app.services import llm_ledger  # llm_ledger imports this module
+
+    requested = get_settings().hermes_model_alias
+    handle = llm_ledger.open_call(
+        profile=profile, requested_model=requested,
+        request_chars=sum(message_text_length(m.get("content")) for m in messages if isinstance(m, dict)),
+    )
+    outcome, error = "error", None
     try:
-        response = http.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
-    except httpx.TimeoutException as exc:
-        raise HermesError("Hermes did not answer before the timeout.") from exc
-    except httpx.HTTPError as exc:
-        raise HermesError(f"Hermes is unreachable ({type(exc).__name__}).") from exc
-    if response.status_code != 200:
-        raise HermesError(f"Hermes returned HTTP {response.status_code}; check the profile and the gateway credential.")
-    try:
-        choice = response.json()["choices"][0]
-        content = choice["message"]["content"]
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise HermesError("Hermes returned an unexpected response shape.") from exc
-    if choice.get("finish_reason") != "stop":
-        raise HermesError(f"Hermes stopped early (finish_reason={choice.get('finish_reason')!r}).")
-    if not isinstance(content, str) or not content.strip():
-        raise HermesError("Hermes returned an empty reply.")
-    return content
+        try:
+            check_message_sizes(messages)
+        except HermesMessageTooLarge as exc:
+            outcome, error = "refused", str(exc)
+            raise
+        body = {"model": requested, "messages": messages, "tools": [], "tool_choice": "none"}
+        try:
+            response = http.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
+        except httpx.TimeoutException as exc:
+            outcome, error = "timeout", "Hermes did not answer before the timeout."
+            raise HermesError(error) from exc
+        except httpx.HTTPError as exc:
+            error = f"Hermes is unreachable ({type(exc).__name__})."
+            raise HermesError(error) from exc
+        handle.http_status = response.status_code
+        if response.status_code != 200:
+            error = f"Hermes returned HTTP {response.status_code}; check the profile and the gateway credential."
+            raise HermesError(error)
+        try:
+            data = response.json()
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            error = "Hermes returned an unexpected response shape."
+            raise HermesError(error) from exc
+        usage = data.get("usage") if isinstance(data, dict) else None
+        handle.usage = usage if isinstance(usage, dict) else None
+        handle.effective_model = _runtime_model(data)
+        handle.session_id = response.headers.get("X-Hermes-Session-Id")
+        handle.response_chars = len(content) if isinstance(content, str) else 0
+        if choice.get("finish_reason") != "stop":
+            error = f"Hermes stopped early (finish_reason={choice.get('finish_reason')!r})."
+            raise HermesError(error)
+        if not isinstance(content, str) or not content.strip():
+            error = "Hermes returned an empty reply."
+            raise HermesError(error)
+        outcome = "ok"
+        return Completion(content, handle.usage, handle.effective_model, handle.session_id, response.status_code)
+    except BaseException as exc:
+        if error is None:
+            error = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        llm_ledger.close_call(handle, outcome=outcome, error=error)
 
 
 def _brief(exc: Exception) -> str:

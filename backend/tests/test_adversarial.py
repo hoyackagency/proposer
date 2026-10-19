@@ -14,6 +14,7 @@ from sqlalchemy import event
 from sqlmodel import Session, SQLModel, create_engine, select
 from app.models import AgentConfig, AgentRun, Client, Proposal, QARecord
 from app.models.adversarial import (
+    ReviewAttempt,
     ReviewCorrection,
     ReviewDispatch,
     ReviewJob,
@@ -198,9 +199,9 @@ class FakeTransport:
                 invented = dict(concern(packet), proposal_quote="Acme guarantees 99.99% uptime.")
                 result = dict(CLEAN, verdict="REVISE", findings=[concern(packet), invented])
             if self.behavior == "invalid":
-                return "{invalid", r.expected_model, 100, {}
+                return "{invalid", r.expected_model, {"total_tokens": 100}, {}
             if self.behavior == "wrong":
-                return canonical(result), "wrong-model", 100, {}
+                return canonical(result), "wrong-model", {"total_tokens": 100}, {}
             if self.behavior == "missing":
                 result = dict(
                     CLEAN,
@@ -210,7 +211,7 @@ class FakeTransport:
             return (
                 canonical(result),
                 r.expected_model,
-                100,
+                {"total_tokens": 100},
                 {"packet_sha256": packet["packet_sha256"]},
             )
         finally:
@@ -4345,6 +4346,32 @@ def test_unknown_usage_is_not_measured_zero(env):
     )
 
 
+def test_worker_reads_total_from_dict(env):
+    class Measured(FakeTransport):
+        def review(self, *args):
+            raw, model, usage, meta = super().review(*args)
+            return raw, model, {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}, meta
+
+    panel = launch(env)
+    process_panel(env[0], panel, Measured)
+    with Session(env[0]) as s:
+        used = {a.tokens_used for a in s.exec(select(ReviewAttempt)).all() if a.status == "completed"}
+    assert used == {150}
+
+
+def test_worker_none_usage(env):
+    class Unmeasured(FakeTransport):
+        def review(self, *args):
+            raw, model, usage, meta = super().review(*args)
+            return raw, model, None, meta
+
+    panel = launch(env)
+    process_panel(env[0], panel, Unmeasured)
+    with Session(env[0]) as s:
+        used = {a.tokens_used for a in s.exec(select(ReviewAttempt)).all() if a.status == "completed"}
+    assert used == {None}
+
+
 def test_uncertain_gateway_timeout_quarantines_profile_without_retry(env):
     from app.services.adversarial.transport import UncertainExecution
 
@@ -4444,7 +4471,7 @@ def test_transport_fresh_requests_profile_alias_and_server_identity(
     b = transport.review(reviewer, packet, "second-attempt", attestation)
     calls = [r for r in requests if r[1] is not None]
     expected = reviewer.expected_model if identity in {"runtime", "session"} else None
-    assert a[1] == expected and b[1] == expected and b[2] == 150
+    assert a[1] == expected and b[1] == expected and b[2] == {"total_tokens": 150}
     if identity == "session":
         assert a[3]["identity_source"] == "hermes_session_record"
         assert any(

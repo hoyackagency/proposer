@@ -222,7 +222,7 @@ def test_writer_invalid_json_still_502(writer_env) -> None:
         finally:
             app.dependency_overrides.clear()
     assert response.status_code == 502
-    assert response.json()["detail"] == "Proposal writer failed: CrewAI proposal writer did not return JSON."
+    assert response.json()["detail"] == "Proposal writer failed: The proposal writer did not return JSON."
 
 
 class Answer(BaseModel):

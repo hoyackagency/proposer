@@ -1881,5 +1881,5 @@ def _extract_json(raw: str) -> str:
     start = raw.find("{")
     end = raw.rfind("}")
     if start == -1 or end == -1 or end <= start:
-        raise WriterOutputError("CrewAI proposal writer did not return JSON.")
+        raise WriterOutputError("The proposal writer did not return JSON.")
     return raw[start : end + 1]
