@@ -136,8 +136,14 @@ def _parse_moment(value: str, name: str) -> datetime:
     match = _RELATIVE.match(text)
     if match:
         amount = int(match.group(1))
-        delta = timedelta(days=amount) if match.group(2) == "d" else timedelta(hours=amount)
-        return (datetime.now(timezone.utc) - delta).replace(tzinfo=None)
+        try:
+            delta = timedelta(days=amount) if match.group(2) == "d" else timedelta(hours=amount)
+        except OverflowError:
+            raise HTTPException(status_code=422, detail=f"{name} is out of range.") from None
+        try:
+            return (datetime.now(timezone.utc) - delta).replace(tzinfo=None)
+        except OverflowError:
+            raise HTTPException(status_code=422, detail=f"{name} is out of range.") from None
     try:
         moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:

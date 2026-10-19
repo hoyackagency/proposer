@@ -81,7 +81,7 @@ def test_empty_window_is_zeros(client) -> None:
     assert body["by_caller"] == [] and body["truncated"] is False
 
 
-@pytest.mark.parametrize("bad", ["yesterday", "7w", "", "-1d"])
+@pytest.mark.parametrize("bad", ["yesterday", "7w", "", "-1d", "99999999d", "999999999999h"])
 def test_bad_since_is_422(client, bad) -> None:
     assert client.get("/api/v1/llm/usage", params={"since": bad}).status_code == 422
     assert client.get("/api/v1/llm/usage", params={"until": bad or "x"}).status_code == 422
@@ -168,3 +168,10 @@ def test_status_is_cached_for_a_minute(client, tmp_path, monkeypatch) -> None:
     llm_status.cache_clear()
     client.get("/api/v1/llm/status")
     assert len(calls) == 2
+
+
+def test_lifespan_does_not_wait_for_the_status_log(monkeypatch) -> None:
+    started = time.monotonic()
+    monkeypatch.setattr(llm_status, "status", lambda: time.sleep(3) or {})
+    with TestClient(app):
+        assert time.monotonic() - started < 2

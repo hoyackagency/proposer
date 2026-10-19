@@ -1,5 +1,6 @@
 import json
 import logging
+import threading
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 
@@ -15,15 +16,20 @@ LOGGER = logging.getLogger(__name__)
 settings = get_settings()
 
 
+def _log_llm_status() -> None:
+    """Log the status object once; off the event loop because it makes a network GET."""
+    from app.services import llm_status
+
+    try:
+        LOGGER.info("llm.status %s", json.dumps(llm_status.status(), default=str))
+    except Exception:  # a status read must never affect the app
+        LOGGER.warning("llm.status unavailable", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     init_db()
-    from app.services import llm_status
-    try:
-        LOGGER.info("llm.status %s", json.dumps(llm_status.status(), default=str))
-    except Exception:  # a status read must never stop the app from starting
-        LOGGER.warning("llm.status unavailable", exc_info=True)
-    import threading
+    threading.Thread(target=_log_llm_status, daemon=True, name="llm-status-log").start()
     from app.core.db import engine
     from app.services.adversarial.worker import run_worker
     stop = threading.Event()
