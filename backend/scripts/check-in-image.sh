@@ -13,5 +13,7 @@ run_suite() {
 }
 run_suite "backend tests" python -m pytest -q -m "not smoke"
 run_suite "mcp-server tests" bash -c 'cd /app/mcp-server && python -m pytest -q'
+# In the image the browser smoke must run: a missing playwright, dist or Chromium fails instead of skipping.
+export REQUIRE_SMOKE=1
 run_suite "playwright smoke" python -m pytest -q tests/smoke -m smoke
 echo "All suites passed."

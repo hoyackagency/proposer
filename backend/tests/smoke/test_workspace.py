@@ -5,6 +5,7 @@ import shutil
 import pytest
 
 from tests.pipeline import flow
+from tests.smoke.support import skip_or_fail
 
 pytestmark = pytest.mark.smoke
 DRAFT_PATH = Path(__file__).parents[1] / "pipeline" / "fixtures" / "standard-draft.json"
@@ -19,7 +20,7 @@ def _launch(pw):
             return pw.chromium.launch(executable_path=path, args=["--no-sandbox"])
         except Exception as exc:  # noqa: BLE001
             reasons.append(f"{path}: {str(exc).splitlines()[0]}")
-    pytest.skip("no launchable chromium: " + ("; ".join(reasons) or "none found"))
+    skip_or_fail("no launchable chromium: " + ("; ".join(reasons) or "none found"))
 
 
 def test_workspace_write_review_and_pdf(served) -> None:

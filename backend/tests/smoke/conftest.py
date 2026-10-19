@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 import pytest
 
 from app.main import app
+from tests.smoke.support import skip_or_fail
 from tests.pipeline.conftest import pipeline, pipeline_tmp  # noqa: F401  (re-exported fixtures)
 
 REPO = Path(__file__).resolve().parents[3]
@@ -22,9 +23,12 @@ DIST = Path(os.environ.get("FRONTEND_DIST") or REPO / "frontend" / "dist")
 
 @pytest.fixture
 def served(pipeline):  # noqa: F811
-    pytest.importorskip("playwright.sync_api", reason="playwright is not installed")
+    try:
+        import playwright.sync_api  # noqa: F401
+    except ImportError:
+        skip_or_fail("playwright is not installed")
     if not (DIST / "index.html").exists():
-        pytest.skip(f"no frontend dist at {DIST}")
+        skip_or_fail(f"no frontend dist at {DIST}")
     import uvicorn
     shell = FastAPI()
     shell.router.routes.extend(app.router.routes)  # the real API routes (already under /api/v1) on the same origin as the SPA
@@ -43,8 +47,8 @@ def served(pipeline):  # noqa: F811
     deadline = time.monotonic() + 10
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert server.started
     try:
+        assert server.started
         yield f"http://127.0.0.1:{port}", pipeline
     finally:
         server.should_exit = True
