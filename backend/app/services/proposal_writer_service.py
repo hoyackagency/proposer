@@ -34,7 +34,7 @@ from app.schemas.proposal_writer import (
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
-from app.services import hermes_client, llm_tasks
+from app.services import hermes_client, llm_ledger, llm_tasks
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -236,11 +236,24 @@ def run_proposal_writer(
     client = session.get(Client, proposal.client_id)
     qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
-    llm_config: dict[str, object] | None = None
     if _is_standard_writer_path(proposal, request):
         request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal)})
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
+    # Every model call below is ledgered against this proposal and run (WS14); each call site names its caller.
+    with llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
+        return _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started)
 
+
+def _record_run_tokens(run: AgentRun) -> None:
+    """run.tokens_used from the ledger: the sum of the run's measured (gateway usage) rows.
+
+    The field is an int, so a run with some unmeasured rows keeps the measured partial sum; it is 0 only when no
+    row is measured."""
+    run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
+
+
+def _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started) -> AgentRun:
+    llm_config: dict[str, object] | None = None
     campaigns = _proposal_campaigns(proposal)
     if proposal.proposal_template == "gov":
         from app.services.gov_writer_service import run_gov_writer
@@ -357,6 +370,7 @@ def run_proposal_writer(
             run.status = "failed"
             run.error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
             run.completed_at = datetime.now(timezone.utc)
+            _record_run_tokens(run)
             session.add(run)
             session.commit()
             session.refresh(run)
@@ -397,6 +411,7 @@ def run_proposal_writer(
     run.status = status
     run.error_message = error_message
     run.completed_at = datetime.now(timezone.utc)
+    _record_run_tokens(run)
     session.add(run)
     session.commit()
     session.refresh(run)
@@ -653,7 +668,8 @@ def regenerate_proposal_section(
     latest = _latest_writer_run(session, proposal_id)
     if latest and json.loads(latest.output_json).get("template_key") == "gov":
         from app.services.gov_writer_service import regenerate_gov_section
-        return regenerate_gov_section(session, proposal_id, latest, request)
+        with llm_ledger.scope(proposal_id=proposal_id):
+            return regenerate_gov_section(session, proposal_id, latest, request)
     section_key = request.section_key
     if section_key not in EDITABLE_DRAFT_FIELDS:
         raise ValueError("Invalid proposal section.")
@@ -684,7 +700,7 @@ def regenerate_proposal_section(
                 raise ValueError("stored planning scope is invalid; regenerate the pricing section") from exc
     from app.models.review_outbox import intermediate_draft
 
-    with intermediate_draft(session):
+    with intermediate_draft(session), llm_ledger.scope(caller="writer.section"):
         regenerated_run = run_proposal_writer(session, proposal_id, writer_request)
     if planning and regenerated_run.status == "failed":
         raise ValueError(f"Planning regeneration failed: {regenerated_run.error_message}")
@@ -1204,9 +1220,12 @@ def _run_writer_tasks(
         elapsed_ms=_elapsed_ms(started),
     )
     stage_started = time.perf_counter()
-    outputs = llm_tasks.run_sequence(
-        str(llm_config["hermes_profile"]), tasks, timeout=get_settings().hermes_timeout_seconds
-    )
+    # A section regeneration runs the same tasks; its rows keep the writer.section caller it set.
+    caller = "writer.section" if llm_ledger.current().caller == "writer.section" else "writer.crew"
+    with llm_ledger.scope(caller=caller):
+        outputs = llm_tasks.run_sequence(
+            str(llm_config["hermes_profile"]), tasks, timeout=get_settings().hermes_timeout_seconds
+        )
     _log_generation_event(
         "crewai_writer.kickoff.completed",
         proposal=proposal,
@@ -1278,9 +1297,11 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
     )
-    outputs = llm_tasks.run_sequence(
-        str(llm_config["hermes_profile"]), [pricing_task], timeout=get_settings().hermes_timeout_seconds
-    )
+    # The regenerated pricing run is saved after this call, so its rows carry the proposal only.
+    with llm_ledger.scope(caller="writer.pricing", proposal_id=proposal.id):
+        outputs = llm_tasks.run_sequence(
+            str(llm_config["hermes_profile"]), [pricing_task], timeout=get_settings().hermes_timeout_seconds
+        )
     raw = outputs[pricing_task.name]
     return PricingCostModel.model_validate_json(_extract_json(raw))
 

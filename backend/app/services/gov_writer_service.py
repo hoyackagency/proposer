@@ -12,7 +12,7 @@ from app.schemas.gov import (
     BidContext, GovDraftUpdate, GovNarrative, GovProposalDraft, GovSection, GovTable, ReviewItem,
 )
 from app.schemas.proposal_writer import PricingCostModel, ProposalWriterRequest
-from app.services import hermes_client
+from app.services import hermes_client, llm_ledger
 from app.services.document_profiles import GOV_BY_ID, GOV_RULES, GOV_SECTIONS, parse_draft
 
 
@@ -49,12 +49,13 @@ def _evidence(proposal, client, qa, campaigns, request):
 def _generate_narrative(evidence, pricing_section, request, section_id=None, instruction=None):
     definitions = [dict(id=s.id, title=s.title, guidance=s.guidance, columns=s.columns) for s in GOV_SECTIONS]
     target = f"Return only section {section_id}. Preserve the supplied scope and pricing. Operator instruction: {instruction or ''}" if section_id else "Return all core sections and applicable optional sections."
-    return _call_json(
-        GOV_RULES + "\n" + target + "\nSection definitions:\n" + json.dumps(definitions)
-        + "\nEvidence:\n" + json.dumps(evidence, default=str)
-        + "\nAuthoritative price section (do not repeat amounts elsewhere):\n" + pricing_section.model_dump_json(),
-        GovNarrative, request,
-    )
+    with llm_ledger.scope(caller="gov.narrative"):
+        return _call_json(
+            GOV_RULES + "\n" + target + "\nSection definitions:\n" + json.dumps(definitions)
+            + "\nEvidence:\n" + json.dumps(evidence, default=str)
+            + "\nAuthoritative price section (do not repeat amounts elsewhere):\n" + pricing_section.model_dump_json(),
+            GovNarrative, request,
+        )
 
 
 def _table(section_id, rows, content=""):
@@ -166,7 +167,8 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
     elif variant == "thunderstaff_subscription":
         class Selection(BaseModel):
             connectors: list[ThunderstaffConnector]
-        selected = _call_json("Select only connectors supported by this evidence.\n" + json.dumps(evidence) + "\n" + taxonomy_for_prompt(), Selection, request)
+        with llm_ledger.scope(caller="gov.connectors"):
+            selected = _call_json("Select only connectors supported by this evidence.\n" + json.dumps(evidence) + "\n" + taxonomy_for_prompt(), Selection, request)
         output = thunder.ThunderstaffWriterOutput(connectors=selected.connectors, overview_objectives="", issues_you_face="", solutions_that_define_success="", scope_limitations=[], executive_summary="")
         result = thunder.build_draft(output, thunder.campaign_defaults(campaigns), qa, "")
         price = result.subscription_pricing
@@ -201,12 +203,13 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         if method not in {"auto", "t_and_m", "fixed_price"}:
             raise ValueError("Calculate and save pricing for this pricing method before generating Gov")
         rate = request.billing_rate_override or proposal.billing_rate_override or (client.billing_rate if client else 125)
-        cost = _call_json(
-            "Estimate the supplied scope using the existing hours-based pricing model. Do not defer required scope. "
-            "Use 2-5 milestones with task hours and evidence-based assumptions. "
-            f"Pricing method: {method}. Billing rate: {rate}. Preserve the buyer's requirements.\n" + json.dumps(evidence),
-            PricingCostModel, request,
-        )
+        with llm_ledger.scope(caller="gov.cost"):
+            cost = _call_json(
+                "Estimate the supplied scope using the existing hours-based pricing model. Do not defer required scope. "
+                "Use 2-5 milestones with task hours and evidence-based assumptions. "
+                f"Pricing method: {method}. Billing rate: {rate}. Preserve the buyer's requirements.\n" + json.dumps(evidence),
+                PricingCostModel, request,
+            )
         cost.billing_rate = rate
         cost = pws._normalize_pricing_model(cost, rate)
         if not cost or cost.total_hours <= 0 or any(m.hours < 0 for m in cost.milestones):
@@ -415,6 +418,7 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
     finally:
         run.input_json = json.dumps(payload)
         run.completed_at = datetime.now(timezone.utc)
+        pws._record_run_tokens(run)
         session.add(run)
         session.commit()
         session.refresh(run)

@@ -7,6 +7,7 @@ import logging
 import queue
 import threading
 import time
+from contextlib import nullcontext
 from datetime import timezone
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
@@ -28,7 +29,7 @@ from app.schemas.adversarial import (
     ReviewResult,
     VerifiedReviewResult,
 )
-from app.services import hermes_client
+from app.services import hermes_client, llm_ledger
 from app.services.adversarial import store
 from app.services.adversarial.packet import (
     attempt_citations,
@@ -201,9 +202,12 @@ def execute_job(engine, job_id, cfg, transport, attestation):
             final = False  # a failure no retry can change: record it and stop
             stage = "transport"
             try:
-                raw, effective, gateway_usage, metadata = transport.review(
-                    reviewer, packet, attempt_id, attestation
-                )
+                with llm_ledger.attribution(
+                    "review.attempt", proposal_id=panel.proposal_id, panel_id=panel.id, attempt_id=attempt_id
+                ):
+                    raw, effective, gateway_usage, metadata = transport.review(
+                        reviewer, packet, attempt_id, attestation
+                    )
                 total = gateway_usage.get("total_tokens") if isinstance(gateway_usage, dict) else None
                 usage = total if isinstance(total, int) and not isinstance(total, bool) and total > 0 else None
                 stage = "effective model identity"
@@ -539,15 +543,20 @@ def _cancel_requested(engine, panel_id):
         return bool(panel is None or panel.cancel_requested)
 
 
-def _call_waiting(engine, panel_id, call, timeout, lease_lost, name):
+def _call_waiting(engine, panel_id, call, timeout, lease_lost, name, attribute: dict | None = None):
     """Run one network call (writer or auditor) on a daemon thread and wait for it in short
     slices: (ok, value or "<exception class>: <redacted message, at most 300 characters>"), or
-    "timeout", "cancelled" or "lease_lost"."""
+    "timeout", "cancelled" or "lease_lost".
+
+    attribute (caller plus ids) is the ledger attribution of the call. It is set inside the thread:
+    a ContextVar set around this function would not reach it."""
     outcome = queue.Queue(maxsize=1)
 
     def run():
         try:
-            outcome.put((True, call()))
+            with llm_ledger.attribution(**attribute) if attribute else nullcontext():
+                value = call()
+            outcome.put((True, value))
         except Exception as exc:
             # The reason, not only the class: a preflight refusal must say why the writer refused.
             outcome.put((False, f"{type(exc).__name__}: {hermes_client.redact(str(exc))[:300]}"))
@@ -572,6 +581,20 @@ def _await_writer(engine, panel_id, outcome, timeout, lease_lost):
                 return "lease_lost"
             if _cancel_requested(engine, panel_id):
                 return "cancelled"
+
+
+def _measure_revision_usage(panel_id, result, audited):
+    """Replace the revision's estimated usage with the gateway's (WS14), only when every review.revision row (and,
+    when the auditor was called, every review.audit row) of this panel has gateway usage. Otherwise the estimate
+    stays, marked estimated. ReviewPanel.reserved_tokens is never reconciled from it (WS14 is observational)."""
+    revision_tokens, revision_measured = llm_ledger.total_tokens(panel_id=panel_id, callers=("review.revision",))
+    audit_tokens, audit_measured = (
+        llm_ledger.total_tokens(panel_id=panel_id, callers=("review.audit",)) if audited else (0, True)
+    )
+    if revision_measured and audit_measured:
+        tokens = revision_tokens + audit_tokens
+        result.record["usage"] = {"tokens": tokens, "estimated": False, "method": "gateway_usage"}
+        result.tokens_used = tokens
 
 
 def master_revision(
@@ -648,8 +671,10 @@ def master_revision(
     timeout = revision_timeout(cfg, panel, prepared)
     failure = None
     result = None
+    ids = {"proposal_id": panel.proposal_id, "panel_id": panel_id}
     waited = _call_waiting(
-        engine, panel_id, lambda: reviser(prepared), timeout, lease_lost, "review-master-revision"
+        engine, panel_id, lambda: reviser(prepared), timeout, lease_lost, "review-master-revision",
+        attribute={"caller": "review.revision", **ids},
     )
     if waited == "lease_lost" or lease_lost.is_set():
         return None
@@ -685,6 +710,7 @@ def master_revision(
                     wait,
                     lease_lost,
                     "review-commitment-audit",
+                    attribute={"caller": "review.audit", **ids},
                 )
                 if audited == "lease_lost" or lease_lost.is_set():
                     return None
@@ -695,6 +721,7 @@ def master_revision(
                     raise revision_module.AuditUnavailable(str(audited))
                 audit = audited[1]
             result = revision_module.conclude(prepared, screened, request, audit)
+            _measure_revision_usage(panel_id, result, audited=request is not None)
     except queue.Empty:
         seconds = f"{timeout:.1f}".removesuffix(".0")
         failure = f"the writer did not answer within {seconds} seconds"

@@ -25,7 +25,7 @@ from app.schemas.thunderstaff import (
     ThunderstaffRoi,
 )
 from app.core.config import get_settings
-from app.services import hermes_client, llm_tasks
+from app.services import hermes_client, llm_ledger, llm_tasks
 from app.services.pricing.roi import compute_roi
 from app.services.pricing.thunderstaff import TIER_PRICE, compute_pricing_from_mix
 from app.services.variants.thunderstaff import render_pricing_section, taxonomy_for_prompt
@@ -194,9 +194,10 @@ def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, config
         ),
         expected_output="A single JSON object matching the described shape. No prose outside the JSON.",
     )
-    outputs = llm_tasks.run_sequence(
-        str(llm_config["hermes_profile"]), [task], timeout=get_settings().hermes_timeout_seconds
-    )
+    with llm_ledger.scope(caller="thunderstaff.stage_one"):
+        outputs = llm_tasks.run_sequence(
+            str(llm_config["hermes_profile"]), [task], timeout=get_settings().hermes_timeout_seconds
+        )
     return ThunderstaffWriterOutput.model_validate_json(extract_json(outputs[task.name]))
 
 
@@ -257,6 +258,8 @@ def run_thunderstaff_writer(
     run.status = status
     run.error_message = error_message
     run.completed_at = datetime.now(timezone.utc)
+    # The measured partial sum when some rows have no usage (see proposal_writer_service._record_run_tokens).
+    run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
     session.add(run)
     session.commit()
     session.refresh(run)

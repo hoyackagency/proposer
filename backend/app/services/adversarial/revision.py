@@ -2498,7 +2498,7 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
         # The mandatory findings and the trimmed context did not fit under the cap.
         "prompt_over_cap": prepared.prompt_bytes > PROMPT_CAP_BYTES,
         "context_truncated": prepared.context_truncated,
-        # The provider's usage is not exposed by the one-shot call; this is an estimate.
+        # An estimate; the worker replaces it with the ledger's gateway usage when every call was measured (WS14).
         "usage": {"tokens": tokens, "estimated": True, "method": "utf8_bytes_div_4"},
         "writer_output": revision.model_dump(mode="json"),
     }

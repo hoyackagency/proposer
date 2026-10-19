@@ -8,11 +8,11 @@ import logging
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app.core import db
 from app.models.llm_call import LlmCall
@@ -62,6 +62,26 @@ def attribution(caller: str, **ids):
     if caller not in CALLERS:
         raise ValueError(f"unknown ledger caller {caller!r}")
     token = _attribution.set(Attribution(caller=caller, **ids))
+    try:
+        yield
+    finally:
+        _attribution.reset(token)
+
+
+@contextmanager
+def scope(caller: str | None = None, **ids):
+    """Narrow the current attribution: set the caller and/or ids, keeping the rest.
+
+    A run owner sets its ids (``scope(proposal_id=..., agent_run_id=...)``) and each call site below it names its
+    caller (``scope(caller="gov.cost")``) without having to know those ids."""
+    if caller is not None and caller not in CALLERS:
+        raise ValueError(f"unknown ledger caller {caller!r}")
+    known = {f.name for f in fields(Attribution)} - {"caller"}
+    unknown = set(ids) - known
+    if unknown:
+        raise TypeError(f"unknown attribution ids {sorted(unknown)!r}")
+    base = _attribution.get()
+    token = _attribution.set(replace(base, **ids, **({"caller": caller} if caller is not None else {})))
     try:
         yield
     finally:
@@ -139,3 +159,26 @@ def close_call(handle: CallHandle, *, outcome: str, error: str | None = None,
     except Exception as exc:  # the ledger must never disturb a model call
         logger.warning("llm ledger write failed: %s", hermes_client.redact(f"{type(exc).__name__}: {exc}"))
         return None
+
+
+def total_tokens(*, agent_run_id: UUID | None = None, panel_id: UUID | None = None,
+                 callers: tuple[str, ...] = ()) -> tuple[int, bool]:
+    """(sum of total_tokens over the matching rows with gateway usage, every matching row measured).
+
+    The flag is False when no row matches: "no rows" is not "measured". Never raises; a failed read logs one WARNING
+    and returns (0, False)."""
+    try:
+        query = select(LlmCall.total_tokens, LlmCall.usage_source)
+        if agent_run_id is not None:
+            query = query.where(LlmCall.agent_run_id == agent_run_id)
+        if panel_id is not None:
+            query = query.where(LlmCall.panel_id == panel_id)
+        if callers:
+            query = query.where(LlmCall.caller.in_(callers))
+        with Session(db.engine) as session:
+            rows = session.exec(query).all()
+    except Exception as exc:  # a roll-up read must never fail the run it describes
+        logger.warning("llm ledger read failed: %s", hermes_client.redact(f"{type(exc).__name__}: {exc}"))
+        return 0, False
+    measured = [tokens for tokens, source in rows if source == "gateway" and isinstance(tokens, int)]
+    return sum(measured), bool(rows) and len(measured) == len(rows)

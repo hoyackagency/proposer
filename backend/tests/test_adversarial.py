@@ -5745,9 +5745,9 @@ def test_r7_a4_the_audit_wait_never_exceeds_the_panels_remaining_time(env, monke
     def elapsed(panel):
         return 3600 - left if written.is_set() else real_elapsed(panel)
 
-    def call_waiting(engine, panel_id, call, timeout, lease_lost, name):
+    def call_waiting(engine, panel_id, call, timeout, lease_lost, name, attribute=None):
         waits.append((name, timeout))
-        return real_wait(engine, panel_id, call, timeout, lease_lost, name)
+        return real_wait(engine, panel_id, call, timeout, lease_lost, name, attribute)
 
     def revise(prepared):
         out = writer(_r7_worker_edits)(prepared)

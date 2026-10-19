@@ -23,6 +23,7 @@ from sqlmodel import Session, func, select
 from app.core.config import get_settings
 from app.models import Client, Proposal
 from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
+from app.services import llm_ledger
 from app.services.hermes_client import HermesError
 from app.services.visuals import art_direction, images, service, slots, storage
 from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed
@@ -162,8 +163,9 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
         _finish_request(engine, request_id, error, deps.now())
         return
     try:
-        scenes = deps.write_scenes(client_view, draft, requested, approved, cfg,
-                                   timeout=get_settings().visuals_art_direction_timeout_seconds)
+        with llm_ledger.attribution("visuals.scenes", proposal_id=proposal_id, visual_request_id=request_id):
+            scenes = deps.write_scenes(client_view, draft, requested, approved, cfg,
+                                       timeout=get_settings().visuals_art_direction_timeout_seconds)
     except (HermesError, art_direction.ArtDirectionError) as exc:
         _finish_request(engine, request_id, str(exc), deps.now())
         return

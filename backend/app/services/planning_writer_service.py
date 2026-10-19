@@ -27,7 +27,7 @@ from app.core.config import get_settings
 from app.models import AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
 from app.schemas.proposal_writer import PlanningDraft, ProposalDraft, ProposalWriterRequest
-from app.services import hermes_client, llm_tasks
+from app.services import hermes_client, llm_ledger, llm_tasks
 from app.services.pricing.money import money, round_half_up
 from app.services.pricing.planning import (
     CATALOG,
@@ -183,9 +183,10 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
         ),
         expected_output="A single JSON object matching the described shape. No prose outside the JSON.",
     )
-    outputs = llm_tasks.run_sequence(
-        str(llm_config["hermes_profile"]), [task], timeout=get_settings().hermes_timeout_seconds
-    )
+    with llm_ledger.scope(caller="planning.sizing"):
+        outputs = llm_tasks.run_sequence(
+            str(llm_config["hermes_profile"]), [task], timeout=get_settings().hermes_timeout_seconds
+        )
     raw = outputs[task.name]
     scope = PlanningScopeInputs.model_validate_json(pws._extract_json(raw))
     return scope.model_copy(update={"engagement_kind": kind})
@@ -243,9 +244,10 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
         expected_output="Valid JSON matching the requested keys.",
         context=("memo",),
     )
-    outputs = llm_tasks.run_sequence(
-        str(llm_config["hermes_profile"]), [memo, write], timeout=get_settings().hermes_timeout_seconds
-    )
+    with llm_ledger.scope(caller="planning.narrative"):
+        outputs = llm_tasks.run_sequence(
+            str(llm_config["hermes_profile"]), [memo, write], timeout=get_settings().hermes_timeout_seconds
+        )
     raw = outputs[write.name]
     return ProposalDraft.model_validate_json(pws._extract_json(raw))
 
@@ -345,6 +347,7 @@ def run_planning_writer(
     run.status = status
     run.error_message = error_message
     run.completed_at = datetime.now(timezone.utc)
+    pws._record_run_tokens(run)
     session.add(run)
     session.commit()
     session.refresh(run)

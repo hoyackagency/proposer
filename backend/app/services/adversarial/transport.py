@@ -49,7 +49,11 @@ def user_message(attempt_id, packet) -> str:
 
 
 class TransportError(RuntimeError):
-    pass
+    """status is the gateway's HTTP status when the gateway answered with an error, else None."""
+
+    def __init__(self, message="", status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class UncertainExecution(TransportError):
@@ -92,7 +96,8 @@ class HermesTransport:
                 return json.loads(data), dict(response.headers)
         except urllib.error.HTTPError as exc:
             raise TransportError(
-                f"Hermes reviewer route returned HTTP {exc.code}; check profile routing and gateway authentication."
+                f"Hermes reviewer route returned HTTP {exc.code}; check profile routing and gateway authentication.",
+                status=exc.code,
             ) from None
         except (TimeoutError, urllib.error.URLError):
             if body is not None:
@@ -176,9 +181,15 @@ class HermesTransport:
                 {"role": "user", "content": user_message(attempt_id, packet)},
             ],
         }
+        request_chars = sum(hermes_client.message_text_length(m["content"]) for m in body["messages"])
         try:
             hermes_client.check_message_sizes(body["messages"])
         except hermes_client.HermesMessageTooLarge as exc:
+            # Refused before anything was sent: one row, outcome refused, no HTTP status.
+            refused = llm_ledger.open_call(
+                profile=reviewer.profile, requested_model=body["model"], request_chars=request_chars
+            )
+            llm_ledger.close_call(refused, outcome="refused", error=str(exc), idempotency_key=str(attempt_id))
             raise MessageTooLarge(str(exc)) from None
         if (
             len(canonical(body).encode()) + self.config.max_output_tokens
@@ -189,8 +200,7 @@ class HermesTransport:
             )
         base = _hermes_base_url(self.settings.hermes_api_base, reviewer.profile)
         handle = llm_ledger.open_call(
-            profile=reviewer.profile, requested_model=body["model"],
-            request_chars=sum(hermes_client.message_text_length(m["content"]) for m in body["messages"]),
+            profile=reviewer.profile, requested_model=body["model"], request_chars=request_chars
         )
         outcome, error = "error", None
         try:
@@ -254,6 +264,8 @@ class HermesTransport:
             raise
         except BaseException as exc:
             error = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, TransportError) and exc.status is not None and handle.http_status is None:
+                handle.http_status = exc.status  # the POST itself failed with this status
             raise
         finally:
             llm_ledger.close_call(handle, outcome=outcome, error=error, idempotency_key=str(attempt_id))
