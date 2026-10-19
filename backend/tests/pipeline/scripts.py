@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 
 from app.schemas.adversarial import CommitmentAudit, FindingDecision, MasterRevision, RevisionEdit
 from app.services.adversarial import revision
 from app.services.adversarial.packet import canonical
-from app.services.engine_pricing import MilestoneScopes
+from app.services.engine_pricing import MilestoneScope, MilestoneScopes
 from app.services.visuals.slots import SLOT_KEYS
 from tests.pipeline.gateway import Call, completion
 
@@ -99,7 +100,9 @@ def scenes(call: Call) -> str:
 
 
 def milestone_scopes(call: Call) -> str:
-    return MilestoneScopes(items=[]).model_dump_json()
+    """One plain scope sentence per milestone id the prompt lists ("- M1 (label): ...")."""
+    ids = re.findall(r"^- (M\d+)\b", call.user_text, flags=re.M)
+    return MilestoneScopes(items=[MilestoneScope(id=i, scope=f"Delivers the agreed work for stage {i} of the Acme program.") for i in ids]).model_dump_json()
 
 
 def standard_script(models: dict[str, str]) -> dict:
