@@ -25,11 +25,16 @@ def pdf_text(path: Path) -> str:
 
 
 def pdf_toc_matches_headings(text: str, headings: list[str]) -> list[str]:
-    """Headings that do not appear in the Table of Contents block of the PDF text."""
+    """Headings missing from the TOC region: from 'Table of Contents' to the first later line that repeats a TOC line."""
     start = text.find("Table of Contents")
     if start < 0:
         return list(headings)
-    toc = text[start:start + 4000]
+    lines = [line.strip() for line in text[start:].splitlines()][1:]
+    toc: list[str] = []
+    for line in lines:
+        if line and line in toc:
+            break
+        toc.append(line)
     return [h for h in headings if h not in toc]
 
 

@@ -32,6 +32,11 @@ def test_toc_lists_every_later_heading() -> None:
     assert art.pdf_toc_matches_headings(TOC_TEXT, ["Overview & Objectives", "Exhibit A"]) == ["Exhibit A"]
 
 
+def test_toc_ignores_headings_found_only_in_the_body() -> None:
+    text = TOC_TEXT + "Exhibit A\nappendix body\n"
+    assert art.pdf_toc_matches_headings(text, ["Pricing", "Exhibit A"]) == ["Exhibit A"]
+
+
 def test_docx_image_classification(tmp_path) -> None:
     doc = Document()
     doc.add_picture(png(1620, 456), width=Inches(5))   # logo
