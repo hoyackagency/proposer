@@ -131,7 +131,7 @@ _RELATIVE = re.compile(r"^(\d+)([dh])$")
 
 
 def _parse_moment(value: str, name: str) -> datetime:
-    """ISO-8601 or <n>d / <n>h (that long ago) as naive UTC, the form the ledger stores; anything else is a 422."""
+    """ISO-8601 or <n>d / <n>h (that long ago) as an aware UTC moment (a naive ISO value is read as UTC); anything else is a 422."""
     text = value.strip()
     match = _RELATIVE.match(text)
     if match:
@@ -141,16 +141,14 @@ def _parse_moment(value: str, name: str) -> datetime:
         except OverflowError:
             raise HTTPException(status_code=422, detail=f"{name} is out of range.") from None
         try:
-            return (datetime.now(timezone.utc) - delta).replace(tzinfo=None)
+            return datetime.now(timezone.utc) - delta
         except OverflowError:
             raise HTTPException(status_code=422, detail=f"{name} is out of range.") from None
     try:
         moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
         raise HTTPException(status_code=422, detail=f"{name} must be ISO-8601 or <n>d / <n>h.") from None
-    if moment.tzinfo is not None:
-        moment = moment.astimezone(timezone.utc).replace(tzinfo=None)
-    return moment
+    return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment.astimezone(timezone.utc)
 
 
 def _percentile(values: list[int], fraction: float) -> int:
@@ -196,8 +194,8 @@ def llm_usage(
     ok_latencies = [r.latency_ms for r in rows if r.outcome == "ok"]
     return {
         "window": {
-            "since": start.replace(tzinfo=timezone.utc).isoformat(),
-            "until": end.replace(tzinfo=timezone.utc).isoformat() if end else None,
+            "since": start.isoformat(),
+            "until": end.isoformat() if end else None,
             "proposal_id": str(proposal_id) if proposal_id else None,
         },
         "totals": {

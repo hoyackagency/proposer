@@ -20,7 +20,7 @@ PROPOSAL, PANEL, RUN = uuid4(), uuid4(), uuid4()
 
 
 def now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    return datetime.now(timezone.utc)
 
 
 def row(caller, profile, tokens, latency, outcome="ok", age_hours=1, model="m1", **ids) -> LlmCall:
