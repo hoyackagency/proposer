@@ -44,12 +44,23 @@ def user_message(task: TaskSpec, outputs: dict[str, str]) -> str:
     return text
 
 
-def run_sequence(profile: str, tasks: list[TaskSpec], *, timeout: float) -> dict[str, str]:
+def _messages(task: TaskSpec, outputs: dict[str, str]) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": system_message(task.persona)},
+        {"role": "user", "content": user_message(task, outputs)},
+    ]
+
+
+def run_sequence(
+    profile: str, tasks: list[TaskSpec], *, timeout: float, prior: dict[str, str] | None = None
+) -> dict[str, str]:
     """Run the tasks in order, one hermes_client.chat_text call each; every task's raw reply by name.
 
-    The first failed call raises (hermes_client.HermesError) and nothing after it is sent.
+    `prior` holds replies of tasks already run (a sequence split around a check); a task may read them as context,
+    and they are not returned. The first failed call raises (hermes_client.HermesError) and nothing after it is sent.
     """
-    seen: set[str] = set()
+    prior = dict(prior or {})
+    seen: set[str] = set(prior)
     for task in tasks:
         missing = [name for name in task.context if name not in seen]
         if missing:
@@ -57,9 +68,17 @@ def run_sequence(profile: str, tasks: list[TaskSpec], *, timeout: float) -> dict
         seen.add(task.name)
     outputs: dict[str, str] = {}
     for task in tasks:
-        messages = [
-            {"role": "system", "content": system_message(task.persona)},
-            {"role": "user", "content": user_message(task, outputs)},
-        ]
-        outputs[task.name] = hermes_client.chat_text(profile, messages, timeout=timeout)
+        outputs[task.name] = hermes_client.chat_text(profile, _messages(task, prior | outputs), timeout=timeout)
     return outputs
+
+
+def follow_up(profile: str, task: TaskSpec, outputs: dict[str, str], reply: str, message: str, *, timeout: float) -> str:
+    """One more turn of a task already run: its system and user messages, its reply, then `message`; the new reply.
+
+    `outputs` are the replies its context reads, as they were when the task ran.
+    """
+    messages = _messages(task, outputs) + [
+        {"role": "assistant", "content": reply},
+        {"role": "user", "content": message},
+    ]
+    return hermes_client.chat_text(profile, messages, timeout=timeout)

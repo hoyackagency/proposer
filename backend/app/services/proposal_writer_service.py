@@ -1225,10 +1225,15 @@ def _run_writer_tasks(
     stage_started = time.perf_counter()
     # A section regeneration runs the same tasks; its rows keep the writer.section caller it set.
     caller = "writer.section" if llm_ledger.current().caller == "writer.section" else "writer.crew"
+    profile, timeout = str(llm_config["hermes_profile"]), get_settings().hermes_timeout_seconds
     with llm_ledger.scope(caller=caller):
-        outputs = llm_tasks.run_sequence(
-            str(llm_config["hermes_profile"]), tasks, timeout=get_settings().hermes_timeout_seconds
-        )
+        if engine_facts:
+            outputs = llm_tasks.run_sequence(profile, tasks, timeout=timeout)
+        else:
+            # The pricing reply is checked before the writer copies it: the writer reads the checked JSON.
+            outputs = llm_tasks.run_sequence(profile, [estimate_task, pricing_task], timeout=timeout)
+            cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout)
+            outputs |= llm_tasks.run_sequence(profile, [writer_task], timeout=timeout, prior=outputs)
     _log_generation_event(
         "crewai_writer.kickoff.completed",
         proposal=proposal,
@@ -1247,7 +1252,9 @@ def _run_writer_tasks(
         agent_run_id=str(run_id) if run_id else None,
         raw_chars=len(raw),
     )
-    return ProposalDraft.model_validate_json(_extract_json(raw))
+    draft = ProposalDraft.model_validate_json(_extract_json(raw))
+    # The writer is told to copy the expert's model exactly; the checked model is what the draft carries.
+    return draft if engine_facts else draft.model_copy(update={"pricing_model": cost_model})
 
 
 def _run_pricing_modeler(
@@ -1301,12 +1308,99 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
         expected_output="Valid JSON matching the structured pricing cost model schema.",
     )
     # The regenerated pricing run is saved after this call, so its rows carry the proposal only.
+    profile, timeout = str(llm_config["hermes_profile"]), get_settings().hermes_timeout_seconds
     with llm_ledger.scope(caller="writer.pricing", proposal_id=proposal.id):
-        outputs = llm_tasks.run_sequence(
-            str(llm_config["hermes_profile"]), [pricing_task], timeout=get_settings().hermes_timeout_seconds
-        )
-    raw = outputs[pricing_task.name]
-    return PricingCostModel.model_validate_json(_extract_json(raw))
+        outputs = llm_tasks.run_sequence(profile, [pricing_task], timeout=timeout)
+        cost_model, _text = _validated_pricing(profile, pricing_task, outputs, timeout=timeout)
+    return cost_model
+
+
+PRICING_CORRECTION = (
+    "That pricing model is not usable: {problems}. Return the complete pricing cost model JSON again with every hours, "
+    "estimate and total filled with your best planning estimate from the supported scope. Record uncertainty and "
+    "validation needs in notes and constraint_rationale; do not leave figures null."
+)
+
+
+def _validated_pricing(
+    profile: str, task: llm_tasks.TaskSpec, outputs: dict[str, str], *, timeout: float
+) -> tuple[PricingCostModel, str]:
+    """The pricing task's reply (outputs[task.name]) as a priced cost model and its JSON text.
+
+    An unusable reply gets exactly one corrective follow-up in the same conversation; a second unusable reply fails
+    the step with WriterOutputError (the write routes answer 502).
+    """
+    reply = outputs[task.name]
+    cost_model, text, problems = _priced_cost_model(reply)
+    if cost_model is not None:
+        return cost_model, text
+    LOGGER.warning("writer.pricing_unusable task=%s problems=%s", task.name, "; ".join(problems))
+    message = PRICING_CORRECTION.format(problems="; ".join(problems))
+    retry = llm_tasks.follow_up(profile, task, outputs, reply, message, timeout=timeout)
+    cost_model, text, problems = _priced_cost_model(retry)
+    if cost_model is not None:
+        return cost_model, text
+    raise WriterOutputError(
+        f"The pricing step did not return a usable pricing model after one correction: {'; '.join(problems)}."
+    )
+
+
+def _priced_cost_model(raw: str) -> tuple[PricingCostModel | None, str, list[str]]:
+    """(model, JSON text, []) for a reply that holds a priced cost model, else (None, JSON text or "", problems)."""
+    try:
+        text = _extract_json(raw)
+        data = json.loads(text)
+    except (WriterOutputError, json.JSONDecodeError):
+        return None, "", ["the reply is not a JSON object"]
+    if not isinstance(data, dict):
+        return None, text, ["the reply is not a JSON object"]
+    problems = _unpriced_figures(data)
+    if problems:
+        return None, text, problems
+    try:
+        return PricingCostModel.model_validate(data), text, []
+    except ValidationError as exc:
+        return None, text, [f"{'.'.join(str(part) for part in error['loc'])} {error['msg'].lower()}" for error in exc.errors()]
+
+
+def _unpriced_figures(data: dict) -> list[str]:
+    """Every figure a priced model needs that is absent, null, not a number or out of range."""
+
+    def figure(label: str, container: dict, key: str) -> float | None:
+        value = container.get(key)
+        if value is None:
+            problems.append(f"{label} is {'null' if key in container else 'missing'}")
+        elif isinstance(value, bool) or not isinstance(value, (int, float)):
+            problems.append(f"{label} is not a number")
+        else:
+            return value
+        return None
+
+    problems: list[str] = []
+    weeks = figure("timeline_weeks", data, "timeline_weeks")
+    if weeks is not None and weeks < 1:
+        problems.append(f"timeline_weeks is {weeks}, below 1")
+    for key in ("total_hours", "total_budget"):
+        value = figure(key, data, key)
+        if value is not None and value <= 0:
+            problems.append(f"{key} is {value}, not above 0")
+    milestones = data.get("milestones")
+    if not isinstance(milestones, list) or not milestones:
+        problems.append("milestones is empty")
+        return problems
+    for number, milestone in enumerate(milestones, 1):
+        if not isinstance(milestone, dict):
+            problems.append(f"milestone {number} is not an object")
+            continue
+        figure(f"milestone {number} hours", milestone, "hours")
+        figure(f"milestone {number} estimate", milestone, "estimate")
+        tasks = milestone.get("tasks") or []
+        for task_number, task in enumerate(tasks if isinstance(tasks, list) else [], 1):
+            if isinstance(task, dict):
+                figure(f"milestone {number} task {task_number} hours", task, "hours")
+            else:
+                problems.append(f"milestone {number} task {task_number} is not an object")
+    return problems
 
 
 def context_excerpt(value, limit: int | None):
