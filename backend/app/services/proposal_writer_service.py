@@ -2,7 +2,6 @@ import json
 import logging
 import logging.handlers
 import math
-import os
 import re
 import threading
 import time
@@ -35,7 +34,7 @@ from app.schemas.proposal_writer import (
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
-from app.services import hermes_client
+from app.services import hermes_client, llm_tasks
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -309,7 +308,7 @@ def run_proposal_writer(
 
         view = engine_pricing.engine_offer_view(session, proposal) if _is_standard_writer_path(proposal, request) else None
         facts = engine_pricing_render.facts_block(view, engine_pricing.payment_terms_text(session, proposal)) if view else None
-        raw_draft = _run_crewai_writer(proposal, client, qa_records, pricing, request, run_id=run.id, **({"engine_facts": facts} if facts else {}))
+        raw_draft = _run_writer_tasks(proposal, client, qa_records, pricing, request, run_id=run.id, **({"engine_facts": facts} if facts else {}))
         if view:
             # The engine prices this draft: the writer's own sizing is never rendered or stored.
             raw_draft = raw_draft.model_copy(update={"pricing_model": None})
@@ -855,7 +854,7 @@ def _regenerate_pricing_section(
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
     model_used = "deterministic-pricing-fallback"
     try:
-        cost_model = _run_crewai_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request)
+        cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request)
         llm_config = _resolve_llm_config(writer_request)
         model_used = _llm_model_used(llm_config)
     except Exception:
@@ -1059,8 +1058,9 @@ def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
 def _prepare_hermes(llm_config: dict[str, object]) -> None:
     """Fail before the first model call when the gateway is not configured or the profile is not tool-less.
 
-    Nothing is exported to the environment: the key travels in crewai.LLM(api_key=...). The preflight runs once per
-    LLM setup (the writer crew once, each planning stage once), never per crew task.
+    Nothing is exported to the environment: the key travels with each request (hermes_client, or crewai.LLM(api_key=...)
+    on the planning and Thunderstaff paths). The preflight runs once per LLM setup (the writer's task sequence once,
+    each planning stage once), never per task.
     """
     settings = get_settings()
     profile = str(llm_config["hermes_profile"])
@@ -1079,7 +1079,7 @@ ENGINE_PRICING_WRITER_RULE = (
 )
 
 
-def _run_crewai_writer(
+def _run_writer_tasks(
     proposal: Proposal,
     client: Client | None,
     qa_records: list[QARecord],
@@ -1109,11 +1109,8 @@ def _run_crewai_writer(
         agent_run_id=str(run_id) if run_id else None,
         elapsed_ms=_elapsed_ms(started),
     )
-    os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
-    os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
 
     stage_started = time.perf_counter()
-    from crewai import Agent, Crew, LLM, Process, Task
     _log_generation_event(
         "crewai_writer.imported",
         proposal=proposal,
@@ -1124,7 +1121,6 @@ def _run_crewai_writer(
     )
 
     stage_started = time.perf_counter()
-    llm = _build_crewai_llm(LLM, llm_config)
     context = _proposal_context(proposal, client, qa_records, pricing, request, engine_facts=engine_facts)
     _log_generation_event(
         "crewai_writer.context_built",
@@ -1137,40 +1133,33 @@ def _run_crewai_writer(
         qa_count=len(qa_records),
     )
 
-    adversarial_estimator = Agent(
+    adversarial_estimator = llm_tasks.Persona(
         role="Adversarial Proposal Estimator",
         goal="Challenge scope, price, and assumptions so the proposal fits the client's real budget.",
         backstory=(
             "You are a pragmatic senior delivery lead. You protect both Hoyack and the client by shrinking scope, "
             "calling out integration risk, and refusing to imply that a small budget can buy a large automation platform."
         ),
-        llm=llm,
-        verbose=False,
-        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
-    proposal_writer = Agent(
+    proposal_writer = llm_tasks.Persona(
         role="Hoyack Proposal Writer",
         goal="Write a concise, founder-led Hoyack proposal using the approved scope and pricing constraint.",
         backstory=(
             "You write in Brandon Cross's direct style: practical, specific, business-outcome driven, and honest about uncertainty."
         ),
-        llm=llm,
-        verbose=False,
-        max_retry_limit=0,
     )
-    pricing_model_expert = Agent(
+    pricing_model_expert = llm_tasks.Persona(
         role="Pricing Model Expert",
         goal="Turn project scope, constraints, and client billing settings into a structured milestone cost model.",
         backstory=(
             "You are a delivery pricing expert. You break projects into milestones, estimate high-level internal tasks, "
             "apply the blended billing rate, and keep pricing aligned with client constraints without hiding scope tradeoffs."
         ),
-        llm=llm,
-        verbose=False,
-        max_retry_limit=0,
     )
 
-    estimate_task = Task(
+    estimate_task = llm_tasks.TaskSpec(
+        name="estimate",
+        persona=adversarial_estimator,
         description=(
             "Review the proposal context adversarially. Apply any adversarial constraints exactly as given. "
             "If the constraints include price, rate, time, cash-flow, scope, sequencing, or client expectation signals, "
@@ -1183,9 +1172,10 @@ def _run_crewai_writer(
             f"{context}"
         ),
         expected_output="A concise adversarial scope and estimate memo with exclusions, delivery risks, and budget-fit logic.",
-        agent=adversarial_estimator,
     )
-    pricing_task = Task(
+    pricing_task = llm_tasks.TaskSpec(
+        name="pricing",
+        persona=pricing_model_expert,
         description=(
             "Using the adversarial memo and proposal context, create a structured pricing cost model as JSON only. "
             "No markdown fences. The JSON must have exactly these keys: billing_rate, recommended_weekly_hours, "
@@ -1210,10 +1200,11 @@ def _run_crewai_writer(
             f"{context}"
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
-        agent=pricing_model_expert,
-        context=[estimate_task],
+        context=("estimate",),
     )
-    writer_task = Task(
+    writer_task = llm_tasks.TaskSpec(
+        name="writer",
+        persona=proposal_writer,
         description=(
             "Using the adversarial memo and proposal context, write the proposal as JSON only. "
             "No markdown fences. The JSON must have exactly these keys: "
@@ -1247,18 +1238,10 @@ def _run_crewai_writer(
             f"{context}"
         ),
         expected_output="Valid JSON matching the requested keys.",
-        agent=proposal_writer,
         # With engine facts the engine prices the work, so the pricing sizing task never runs (WS3c).
-        context=[estimate_task] if engine_facts else [estimate_task, pricing_task],
+        context=("estimate",) if engine_facts else ("estimate", "pricing"),
     )
-    agents = [adversarial_estimator, proposal_writer] if engine_facts else [adversarial_estimator, pricing_model_expert, proposal_writer]
     tasks = [estimate_task, writer_task] if engine_facts else [estimate_task, pricing_task, writer_task]
-    crew = Crew(
-        agents=agents,
-        tasks=tasks,
-        process=Process.sequential,
-        verbose=False,
-    )
     _log_generation_event(
         "crewai_writer.kickoff.start",
         proposal=proposal,
@@ -1266,11 +1249,13 @@ def _run_crewai_writer(
         request=request,
         agent_run_id=str(run_id) if run_id else None,
         task_count=len(tasks),
-        agent_count=len(agents),
+        agent_count=len(tasks),  # one persona per task
         elapsed_ms=_elapsed_ms(started),
     )
     stage_started = time.perf_counter()
-    result = crew.kickoff()
+    outputs = llm_tasks.run_sequence(
+        str(llm_config["hermes_profile"]), tasks, timeout=get_settings().hermes_timeout_seconds
+    )
     _log_generation_event(
         "crewai_writer.kickoff.completed",
         proposal=proposal,
@@ -1280,7 +1265,7 @@ def _run_crewai_writer(
         elapsed_ms=_elapsed_ms(stage_started),
         total_elapsed_ms=_elapsed_ms(started),
     )
-    raw = getattr(result, "raw", None) or str(result)
+    raw = outputs[writer_task.name]
     _log_generation_event(
         "crewai_writer.parse.start",
         proposal=proposal,
@@ -1292,7 +1277,7 @@ def _run_crewai_writer(
     return ProposalDraft.model_validate_json(_extract_json(raw))
 
 
-def _run_crewai_pricing_modeler(
+def _run_pricing_modeler(
     proposal: Proposal,
     client: Client | None,
     qa_records: list[QARecord],
@@ -1302,12 +1287,6 @@ def _run_crewai_pricing_modeler(
 ) -> PricingCostModel:
     llm_config = _resolve_llm_config(request)
     _prepare_hermes(llm_config)
-    os.environ.setdefault("XDG_DATA_HOME", str((Path.cwd() / ".crewai-data").resolve()))
-    os.environ.setdefault("CREWAI_STORAGE_DIR", "proposer")
-
-    from crewai import Agent, Crew, LLM, Process, Task
-
-    llm = _build_crewai_llm(LLM, llm_config)
     context = _proposal_context(proposal, client, qa_records, pricing, request)
     current_context = f"""
 Current proposal draft:
@@ -1319,18 +1298,17 @@ Existing pricing text: {current.pricing}
 Existing structured pricing model: {current.pricing_model.model_dump_json() if current.pricing_model else "{}"}
 """
 
-    pricing_model_expert = Agent(
+    pricing_model_expert = llm_tasks.Persona(
         role="Pricing Model Expert",
         goal="Regenerate only the proposal pricing model quickly and defensibly.",
         backstory=(
             "You are a delivery pricing expert. You convert proposal scope into client-facing milestones, "
             "internal task estimates, weekly burn, and budget-fit rationale."
         ),
-        llm=llm,
-        verbose=False,
-        max_retry_limit=0,  # one attempt per task: a re-run would start another gateway run
     )
-    pricing_task = Task(
+    pricing_task = llm_tasks.TaskSpec(
+        name="pricing",
+        persona=pricing_model_expert,
         description=(
             "Create a structured pricing cost model as JSON only. No markdown fences. "
             "The JSON must have exactly these keys: billing_rate, recommended_weekly_hours, weekly_burn, "
@@ -1348,16 +1326,11 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
             f"{context}\n\n{current_context}"
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
-        agent=pricing_model_expert,
     )
-    crew = Crew(
-        agents=[pricing_model_expert],
-        tasks=[pricing_task],
-        process=Process.sequential,
-        verbose=False,
+    outputs = llm_tasks.run_sequence(
+        str(llm_config["hermes_profile"]), [pricing_task], timeout=get_settings().hermes_timeout_seconds
     )
-    result = crew.kickoff()
-    raw = getattr(result, "raw", None) or str(result)
+    raw = outputs[pricing_task.name]
     return PricingCostModel.model_validate_json(_extract_json(raw))
 
 

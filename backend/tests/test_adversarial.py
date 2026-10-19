@@ -3905,8 +3905,8 @@ def test_revision_never_reprices_or_runs_the_writer_crew(env, monkeypatch):
 
     for name in (
         "run_proposal_writer",
-        "_run_crewai_writer",
-        "_run_crewai_pricing_modeler",
+        "_run_writer_tasks",
+        "_run_pricing_modeler",
         "_regenerate_pricing_section",
         "_finalize_client_facing_draft",
         "_save_ai_cost_model",

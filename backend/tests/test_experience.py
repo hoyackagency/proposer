@@ -92,7 +92,7 @@ def seed(s, **kw) -> Proposal:
 
 
 def test_writer_run_renders_selected_and_pinned_experience(session, monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *a, **k: draft(["sage-expertise", "made-up"]))
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *a, **k: draft(["sage-expertise", "made-up"]))
     p = seed(session, experience_json='{"pinned": ["fintech-platform"]}')
     output = json.loads(pws.run_proposal_writer(session, p.id, ProposalWriterRequest(force_llm=True)).output_json)
     assert [e["id"] for e in output["relevant_experience"]] == ["fintech-platform", "sage-expertise"]
@@ -144,7 +144,7 @@ def test_docx_renders_experience_bullets(session, tmp_path, monkeypatch) -> None
 def test_update_draft_edits_relevant_experience(session, monkeypatch) -> None:
     from app.schemas.proposal_writer import ProposalDraftUpdate, RelevantExperience
 
-    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *a, **k: draft(["sage-expertise"]))
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *a, **k: draft(["sage-expertise"]))
     p = seed(session)
     pws.run_proposal_writer(session, p.id, ProposalWriterRequest(force_llm=True))
     pws.update_latest_proposal_draft(session, p.id, ProposalDraftUpdate(relevant_experience=[RelevantExperience(id="custom", title="Custom", text="Edited.")]))
@@ -156,8 +156,8 @@ def test_regenerating_pricing_keeps_structured_payment_terms(session, monkeypatc
     from app.schemas.proposal_writer import PricingCostModel, ProposalDraftUpdate, ProposalSectionRegenerateRequest
 
     model = PricingCostModel(billing_rate=150, total_hours=10, total_budget=1500, milestones=[dict(milestone="M1", scope="s", hours=10, estimate=1500, tasks=[dict(task="t", hours=10)])])
-    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *a, **k: draft([]).model_copy(update={"pricing_model": model}))
-    monkeypatch.setattr(pws, "_run_crewai_pricing_modeler", lambda *a, **k: model)
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *a, **k: draft([]).model_copy(update={"pricing_model": model}))
+    monkeypatch.setattr(pws, "_run_pricing_modeler", lambda *a, **k: model)
     p = seed(session, payment_terms_json='{"type": "upwork_escrow", "advance_percent": 20, "review_days": 5}', upwork_safe=True)
     pws.run_proposal_writer(session, p.id, ProposalWriterRequest(force_llm=True))
     pws.update_latest_proposal_draft(session, p.id, ProposalDraftUpdate(issues_you_face="Edited."))

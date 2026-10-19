@@ -181,9 +181,7 @@ def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTrans
     is not an object counts as enabled: the check fails closed). Memory is a profile setting the gateway does not
     expose; the provisioning script enforces it.
     """
-    key = get_hermes_api_key()
-    if not key:
-        raise HermesError("The Hermes gateway credential is not configured (HERMES_API_KEY or the mounted Hermes env file).")
+    key = _gateway_key()
     base = profile_url(profile)[: -len("/chat/completions")]
     headers = {"Authorization": f"Bearer {key}"}
     with httpx.Client(timeout=timeout, transport=transport) as http:
@@ -220,15 +218,29 @@ def _get(http: httpx.Client, url: str, headers: dict[str, str], profile: str) ->
     return body if isinstance(body, dict) else {}
 
 
+def _gateway_key() -> str:
+    key = get_hermes_api_key()
+    if not key:
+        raise HermesError("The Hermes gateway credential is not configured (HERMES_API_KEY or the mounted Hermes env file).")
+    return key
+
+
+def chat_text(profile: str, messages: list[dict], *, timeout: float,
+              transport: httpx.BaseTransport | None = None) -> str:
+    """One chat call to a Hermes profile; the reply's text. No retry: the gateway keeps running an abandoned request."""
+    key = _gateway_key()
+    url = profile_url(profile)
+    with httpx.Client(timeout=timeout, transport=transport) as http:
+        return _complete(http, url, key, messages)
+
+
 def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
               transport: httpx.BaseTransport | None = None) -> M:
     """Ask a Hermes profile for one JSON object that validates as model_cls.
 
     One retry sends the validation problem back; a second invalid reply raises HermesError.
     """
-    key = get_hermes_api_key()
-    if not key:
-        raise HermesError("The Hermes gateway credential is not configured (HERMES_API_KEY or the mounted Hermes env file).")
+    key = _gateway_key()
     url = profile_url(profile)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     with httpx.Client(timeout=timeout, transport=transport) as http:

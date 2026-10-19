@@ -443,7 +443,7 @@ def main():
         stack.enter_context(
             patch.object(
                 writer,
-                "_run_crewai_writer",
+                "_run_writer_tasks",
                 lambda *a, **kw: ProposalDraft.model_validate(DRAFT),
             )
         )

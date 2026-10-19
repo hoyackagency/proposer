@@ -60,7 +60,7 @@ def run(session, monkeypatch, request: ProposalWriterRequest, exhibits=None) -> 
         seen["request"] = req
         return writer_draft(exhibits)
 
-    monkeypatch.setattr(pws, "_run_crewai_writer", fake_writer)
+    monkeypatch.setattr(pws, "_run_writer_tasks", fake_writer)
     result = pws.run_proposal_writer(session, seed(session).id, request)
     assert result.status == "completed"
     return json.loads(result.output_json)
@@ -96,7 +96,7 @@ def test_writer_cannot_claim_a_computed_source_and_extra_tables_are_capped(sessi
 
 def test_malformed_writer_exhibits_never_force_the_fallback(session, monkeypatch) -> None:
     raw = {**writer_draft().model_dump(), "exhibits": ["junk", {"title": "No columns"}, WRITER_TABLE]}
-    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *a, **k: ProposalDraft.model_validate(raw))
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *a, **k: ProposalDraft.model_validate(raw))
     result = pws.run_proposal_writer(session, seed(session).id, ProposalWriterRequest(force_llm=True, include_exhibits=True))
     output = json.loads(result.output_json)
     assert result.status == "completed"
@@ -117,7 +117,7 @@ def test_regenerating_pricing_rebuilds_the_computed_exhibit_and_keeps_writer_tab
         billing_rate=150, recommended_weekly_hours=20, total_hours=30, total_budget=4500,
         milestones=[dict(milestone="M1", scope="Pilot", hours=30, estimate=4500, tasks=[dict(task="Redesign intake", hours=30)])],
     )
-    monkeypatch.setattr(pws, "_run_crewai_pricing_modeler", lambda *a, **k: new_model)
+    monkeypatch.setattr(pws, "_run_pricing_modeler", lambda *a, **k: new_model)
     from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
 
     pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="pricing"))
@@ -187,7 +187,7 @@ def test_writer_intro_whitespace_is_collapsed_not_dropped(session, monkeypatch) 
 
 def test_non_object_writer_exhibits_are_noted(session, monkeypatch) -> None:
     raw = {**writer_draft().model_dump(), "exhibits": ["a string table", None, WRITER_TABLE]}
-    monkeypatch.setattr(pws, "_run_crewai_writer", lambda *a, **k: ProposalDraft.model_validate(raw))
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *a, **k: ProposalDraft.model_validate(raw))
     result = pws.run_proposal_writer(session, seed(session).id, ProposalWriterRequest(force_llm=True, include_exhibits=True))
     output = json.loads(result.output_json)
     assert [e["title"] for e in output["exhibits"]] == ["Milestone task breakdown", "Capacity options"]

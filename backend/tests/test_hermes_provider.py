@@ -354,6 +354,51 @@ def test_planning_run_through_hermes_completes_and_records_the_profile(gateway, 
     assert stored["hermes_profile"] == "ceo" and "llm_provider" not in stored
 
 
+def test_standard_write_through_hermes_completes_with_one_call_per_task(gateway, hermes_env) -> None:
+    """The standard writer goes straight to hermes_client (WS14): estimate, pricing, writer, one POST each."""
+    from tests.test_exhibits_writer import cost_model, writer_draft
+
+    def respond(path, body):
+        system = body["messages"][0]["content"]
+        if system.startswith("You are Pricing Model Expert."):
+            return 200, completion(cost_model().model_dump_json())
+        if system.startswith("You are Hoyack Proposal Writer."):
+            return 200, completion("Sure. " + writer_draft().model_dump_json())
+        return 200, completion("Estimate memo.")
+
+    gateway.set(respond)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
+    SQLModel.metadata.create_all(engine)
+    with Session(engine) as session:
+        client = Client(company_name="Golden Co", contact_name="Pat Golden", billing_rate=150)
+        session.add(client)
+        session.commit()
+        proposal = Proposal(client_id=client.id, title="Pilot")
+        session.add(proposal)
+        session.commit()
+        session.add(QARecord(proposal_id=proposal.id, section="discovery", question_key="meeting_notes", question="Notes", answer="Intake pilot."))
+        session.commit()
+        run = pws.run_proposal_writer(session, proposal.id, profile("ceo", force_llm=True))
+    assert run.status == "completed", run.error_message
+    assert run.model_used == "hermes/ceo"
+    assert [r["path"] for r in gateway.requests] == ["/p/ceo/v1/chat/completions"] * 3
+    assert [r["body"]["messages"][0]["content"].split(".")[0] for r in gateway.requests] == [
+        "You are Adversarial Proposal Estimator", "You are Pricing Model Expert", "You are Hoyack Proposal Writer",
+    ]
+    for sent in gateway.requests:
+        assert sent["auth"] == f"Bearer {FAKE_KEY}" and sent["body"]["tools"] == [] and sent["body"]["tool_choice"] == "none"
+        for banned in ("reasoning_effort", "thinking", "temperature"):
+            assert banned not in sent["body"]
+    assert gateway.gets.count("/p/ceo/v1/toolsets") == 1  # one preflight per write, none per task
+
+
+def test_a_standard_write_gateway_5xx_is_not_retried(gateway, hermes_env) -> None:
+    gateway.set(lambda path, body: (500, {"error": {"message": "upstream failed"}}))
+    with pytest.raises(hermes_client.HermesError, match="HTTP 500"):
+        pws._run_writer_tasks(Proposal(title="Pilot"), None, [], None, profile("ceo"))
+    assert len(gateway.requests) == 1
+
+
 def test_a_gateway_error_is_stored_without_credentials(gateway, hermes_env, caplog) -> None:
     caplog.set_level(logging.INFO, logger=pws.LOGGER.name)
     gateway.set(lambda path, body: (401, {"error": {"message": "Bearer sk-live-secret rejected"}}))
