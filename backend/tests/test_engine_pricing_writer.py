@@ -172,13 +172,16 @@ class _Rec:
 def fake_crew(monkeypatch):
     """The writer's task sequence as it would be sent: the tasks handed to llm_tasks.run_sequence (nothing is sent)."""
     from app.services import llm_tasks
-    from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, writer_draft
+    from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, cost_model, writer_draft
 
     captured: dict = {}
 
-    def run_sequence(profile, tasks, *, timeout):
-        captured["crew"] = SimpleNamespace(agents=[t.persona for t in tasks], tasks=list(tasks))
-        return {t.name: writer_draft().model_dump_json() for t in tasks}
+    def run_sequence(profile, tasks, *, timeout, prior=None):
+        # The pricing check splits the sequence around the pricing reply; the crew is every task sent, in order.
+        crew = captured.setdefault("crew", SimpleNamespace(agents=[], tasks=[]))
+        crew.agents.extend(t.persona for t in tasks)
+        crew.tasks.extend(tasks)
+        return {t.name: (cost_model() if t.name == "pricing" else writer_draft()).model_dump_json() for t in tasks}
 
     monkeypatch.setattr(llm_tasks, "run_sequence", run_sequence)
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
@@ -194,6 +197,7 @@ def fake_crew(monkeypatch):
     proposal = Proposal(id=PROPOSAL_ID, client_id=CLIENT_ID, title="Golden Proposal", created_at=FIXED_TIME, updated_at=FIXED_TIME)
 
     def crew(**kwargs):
+        captured.pop("crew", None)
         pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), **kwargs)
         return captured["crew"]
 

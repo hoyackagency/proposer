@@ -99,6 +99,16 @@ def test_run_sequence_feeds_earlier_outputs(fake_gateway) -> None:
     assert second.endswith("This is the context you're working with:\nreply one")
 
 
+def test_run_sequence_reads_prior_replies_without_returning_them(fake_gateway) -> None:
+    fake_gateway.replies.append("reply three")
+    tasks = _three_tasks()
+    outputs = run_sequence("ceo", [tasks[2]], timeout=5, prior={"one": "P1", "two": "P2"})
+    assert outputs == {"three": "reply three"}
+    assert _messages(fake_gateway.requests[0])[1]["content"].endswith("This is the context you're working with:\nP1\n\nP2")
+    with pytest.raises(llm_tasks.TaskGraphError):
+        run_sequence("ceo", [tasks[2]], timeout=5, prior={"one": "P1"})
+
+
 def test_run_sequence_stops_on_error(fake_gateway) -> None:
     calls = []
 
@@ -170,7 +180,8 @@ def test_writer_three_tasks_without_engine_facts(writer_env) -> None:
     assert {r["path"] for r in writer_env.requests} == {"/p/proposal-writer/v1/chat/completions"}
     writer_user = _messages(writer_env.requests[2])[1]["content"]
     assert writer_user.endswith(
-        "This is the context you're working with:\nESTIMATE MEMO\n\nHere: " + cost_model().model_dump_json()
+        # the checked pricing JSON, without the reply's lead-in
+        "This is the context you're working with:\nESTIMATE MEMO\n\n" + cost_model().model_dump_json()
     )
     assert "This is the expected criteria for your final answer: Valid JSON matching the requested keys." in writer_user
 
@@ -202,6 +213,8 @@ def test_writer_invalid_json_still_502(writer_env) -> None:
         system = body["messages"][0]["content"]
         if system.startswith("You are Hoyack Proposal Writer."):
             return 200, completion("Sure, here is the proposal you asked for.")
+        if system.startswith("You are Pricing Model Expert."):
+            return 200, completion(cost_model().model_dump_json())
         return 200, completion("MEMO")
 
     writer_env.set(respond)
@@ -354,3 +367,159 @@ def test_invalid_auditor_reply_is_one_gateway_call(writer_env) -> None:
     with pytest.raises(hermes_client.HermesError, match="invalid JSON once"):
         call_auditor(prepared, SimpleNamespace(prompt="Audit."))
     assert len(writer_env.requests) == 1
+
+
+# --- the pricing step is validated before the writer runs (WS14 live-smoke fix) --------------------------------
+
+
+def _expert_model():
+    """The Pricing Model Expert's priced model, normalised so the stored draft carries it unchanged."""
+    return pws._normalize_pricing_model(cost_model(), 150)
+
+
+def _unpriced_json() -> str:
+    data = json.loads(_expert_model().model_dump_json())
+    data.update(timeline_weeks=None, total_hours=None, total_budget=None)
+    for milestone in data["milestones"]:
+        milestone.update(hours=None, estimate=None)
+        for task in milestone["tasks"]:
+            task["hours"] = None
+    return json.dumps(data)
+
+
+def _pricing_responder(gateway, pricing_replies: list[str], writer_model=None):
+    """estimate memo; the pricing replies in order (first try, then the follow-up); the writer's draft."""
+    replies = list(pricing_replies)
+
+    def respond(path, body):
+        system = body["messages"][0]["content"]
+        if system.startswith("You are Adversarial Proposal Estimator."):
+            return 200, completion("ESTIMATE MEMO")
+        if system.startswith("You are Pricing Model Expert."):
+            return 200, completion(replies.pop(0))
+        if system.startswith("You are Hoyack Proposal Writer."):
+            draft = writer_draft()
+            if writer_model is not None:
+                draft = draft.model_copy(update={"pricing_model": writer_model})
+            return 200, completion(draft.model_dump_json())
+        return 200, completion("MEMO")
+
+    gateway.set(respond)
+
+
+def _post_write():
+    from app.api.deps import get_session
+    from app.main import app
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    session = Session(engine, expire_on_commit=False)
+    client = Client(company_name="Golden Co", contact_name="Pat Golden", billing_rate=150)
+    session.add(client)
+    session.commit()
+    proposal = Proposal(client_id=client.id, title="Pilot")
+    session.add(proposal)
+    session.commit()
+    session.add(QARecord(proposal_id=proposal.id, section="discovery", question_key="meeting_notes", question="Notes", answer="Intake pilot."))
+    session.commit()
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal", json={"force_llm": True})
+    finally:
+        app.dependency_overrides.clear()
+    return response, session, proposal
+
+
+def test_unpriced_pricing_reply_gets_one_corrective_call(writer_env) -> None:
+    from app.core import db
+    from app.models.llm_call import LlmCall
+    from sqlmodel import select
+
+    corrected = _expert_model().model_dump_json()
+    _pricing_responder(writer_env, ["Here: " + _unpriced_json(), "Fixed: " + corrected])
+    response, session, proposal = _post_write()
+    assert response.status_code == 200, response.text
+    assert _systems(writer_env) == [
+        "You are Adversarial Proposal Estimator", "You are Pricing Model Expert", "You are Pricing Model Expert",
+        "You are Hoyack Proposal Writer",
+    ]
+    first, follow_up = _messages(writer_env.requests[1]), _messages(writer_env.requests[2])
+    assert [m["role"] for m in follow_up] == ["system", "user", "assistant", "user"]
+    assert follow_up[:2] == first and follow_up[2]["content"] == "Here: " + _unpriced_json()
+    ask = follow_up[3]["content"]
+    assert ask.startswith("That pricing model is not usable: ")
+    for problem in ("timeline_weeks is null", "total_hours is null", "total_budget is null", "milestone 1 hours is null",
+                    "milestone 1 estimate is null", "milestone 1 task 1 hours is null"):
+        assert problem in ask
+    assert ask.endswith(
+        "Return the complete pricing cost model JSON again with every hours, estimate and total filled with your best "
+        "planning estimate from the supported scope. Record uncertainty and validation needs in notes and "
+        "constraint_rationale; do not leave figures null."
+    )
+    writer_user = _messages(writer_env.requests[3])[1]["content"]
+    assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + corrected)
+    stored = pws.latest_proposal_draft(session, proposal.id)
+    assert stored.pricing_model == _expert_model()
+    with Session(db.engine) as s:
+        assert [r.caller for r in s.exec(select(LlmCall)).all()] == ["writer.crew"] * 4
+
+
+def test_unpriced_twice_fails_the_write_naming_the_pricing_step(writer_env) -> None:
+    _pricing_responder(writer_env, [_unpriced_json(), _unpriced_json()])
+    response, _session, _proposal = _post_write()
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail.startswith("Proposal writer failed: The pricing step did not return a usable pricing model")
+    assert "total_hours is null" in detail
+    assert "You are Hoyack Proposal Writer" not in _systems(writer_env)  # the writer task is never sent
+    assert len(writer_env.requests) == 3
+
+
+def test_a_priced_first_reply_sends_no_corrective_call(writer_env) -> None:
+    _pricing_responder(writer_env, [_expert_model().model_dump_json()])
+    response, _session, _proposal = _post_write()
+    assert response.status_code == 200, response.text
+    assert len(writer_env.requests) == 3
+
+
+def test_the_stored_pricing_model_is_the_experts_not_the_writers_copy(writer_env) -> None:
+    writer_copy = _expert_model().model_copy(update={"constraint_rationale": "WRITER CHANGED THIS", "total_hours": 999})
+    _pricing_responder(writer_env, [_expert_model().model_dump_json()], writer_model=writer_copy)
+    response, session, proposal = _post_write()
+    assert response.status_code == 200, response.text
+    assert pws.latest_proposal_draft(session, proposal.id).pricing_model == _expert_model()
+
+
+def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+
+    _pricing_responder(writer_env, [_expert_model().model_dump_json()])
+    response, session, proposal = _post_write()
+    assert response.status_code == 200, response.text
+    sent_before = len(writer_env.requests)
+    regenerated = _expert_model().model_copy(update={"constraint_rationale": "Regenerated rationale."})
+    regenerated.milestones[0].milestone = "Regenerated pilot"
+    _pricing_responder(writer_env, [_unpriced_json(), regenerated.model_dump_json()])
+    run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    sent = writer_env.requests[sent_before:]
+    assert len(sent) == 2 and [m["role"] for m in _messages(sent[1])] == ["system", "user", "assistant", "user"]
+    assert _messages(sent[1])[3]["content"].startswith("That pricing model is not usable: ")
+    draft = json.loads(run.output_json)
+    assert draft["pricing_model"] == json.loads(regenerated.model_dump_json())
+    assert "Regenerated pilot" in draft["pricing"]
+    assert run.model_used != "deterministic-pricing-fallback"
+
+
+def test_pricing_modeler_unpriced_twice_raises_naming_the_pricing_step(writer_env) -> None:
+    _pricing_responder(writer_env, [_unpriced_json(), "not json at all"])
+    client, proposal = _client_and_proposal()
+    with pytest.raises(pws.WriterOutputError, match="pricing step"):
+        pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest())
+    assert len(writer_env.requests) == 2
+
+
+def test_engine_facts_path_has_no_pricing_validation_call(writer_env) -> None:
+    _pricing_responder(writer_env, [_unpriced_json(), _unpriced_json()])  # never asked
+    client, proposal = _client_and_proposal()
+    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), engine_facts="FACTS LINE")
+    assert _systems(writer_env) == ["You are Adversarial Proposal Estimator", "You are Hoyack Proposal Writer"]
