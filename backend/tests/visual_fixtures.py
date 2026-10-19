@@ -16,6 +16,7 @@ from app.core.db import get_session
 from app.main import app
 from app.models import AgentRun, Client, Proposal
 from app.schemas.proposal_writer import ProposalDraft
+from app.services.visuals.comfy import ComfyError, map_status
 
 DRAFT = ProposalDraft(
     overview_objectives="LMI runs five service locations and wants routine follow-up off the CEO's desk.",
@@ -125,3 +126,30 @@ def place_all(session, proposal) -> None:
         service.pick(session, proposal, key, add_candidate(session, proposal.id, key).id)
         if key in slots.CONCEPT_KEYS:
             service.update_slot(session, proposal, key, caption=f"Caption for {key}")
+
+
+class FakeComfy:
+    def __init__(self) -> None:
+        self.submitted: list[str] = []
+        self.default = "success"
+        self.fail_submit = 0
+        self.image = gradient_png(320, 136)
+        self.on_fetch = None
+
+    def submit(self, prompt, *, model, seed, aspect_ratio, resolution):
+        if self.fail_submit:
+            self.fail_submit -= 1
+            raise ComfyError("network down")
+        self.submitted.append(prompt)
+        return f"job-{len(self.submitted)}"
+
+    def status(self, prompt_id):
+        return map_status(self.default), self.default
+
+    def fetch_image(self, prompt_id):
+        if self.on_fetch:
+            self.on_fetch()
+        return self.image
+
+    def close(self) -> None:
+        pass

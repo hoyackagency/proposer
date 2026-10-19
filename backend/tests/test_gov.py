@@ -372,6 +372,23 @@ def test_markdown_docx_and_html_share_sections_prices_and_no_internal_notes(sess
     assert second.storage_key != md.storage_key and Path(md.storage_key).exists()
 
 
+def test_gov_docx_renders_attached_msa_headings_as_word_headings(session, monkeypatch, tmp_path):
+    from app.services import msa_template_service
+    msa = tmp_path / "msa.md"
+    msa.write_text("# **Master Services Agreement**\n\n## **1  Definitions**\n\n### 1.1 Terms\n\nBetween Hoyack and {{client_legal_name}}.")
+    monkeypatch.setattr(msa_template_service, "resolve_msa_path", lambda _: msa)
+    proposal = seed(session); proposal.gov_attach_msa = True; proposal.msa_template = "msa.md"
+    session.add(proposal); session.commit()
+    generate(session, proposal)
+    record = docs.generate_docx(session, proposal.id, force=True)
+    styles = {p.text: p.style.name for p in Document(record.storage_key).paragraphs}
+    assert styles["Master Services Agreement"] == "Heading 1"
+    assert styles["1  Definitions"] == "Heading 2"
+    assert styles["1.1 Terms"] == "Heading 3"
+    assert not [t for t in styles if t.lstrip().startswith("#")]
+    assert "raw_markdown" not in {f["id"] for f in json.loads(record.check_report_json)["findings"]}
+
+
 def test_pdf_toc_tracks_headings_not_matrix_cross_references(session):
     import shutil
     from pypdf import PdfReader

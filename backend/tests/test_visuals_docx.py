@@ -55,3 +55,18 @@ def test_docx_sections_count_the_visual_markers(visual_db) -> None:
     assert sections["Overview & Objectives"].startswith(placement.marker("banner_overview"))
     assert sections["Solutions That Define Success"].endswith(placement.marker("concept_2"))
     assert dict(docs._docx_export_sections(p, [], None, draft)) != sections
+
+
+def test_standard_section_body_markdown_headings_become_word_headings(visual_db) -> None:
+    import json
+
+    from tests.visual_fixtures import DRAFT, seed_standard
+
+    s = visual_db.session
+    draft = DRAFT.model_copy(update={"overview_objectives": "LMI wants follow-up off the CEO's desk.\n\n## Sub point\n\nDetail text."})
+    proposal = seed_standard(s, draft=draft)
+    record = docs.generate_docx(s, proposal.id, force=True, output_dir=visual_db.tmp_path / "md")
+    styles = {p.text: p.style.name for p in DocxDocument(record.storage_key).paragraphs}
+    assert styles["Sub point"] == "Heading 2"
+    assert not [t for t in styles if t.lstrip().startswith("#")]
+    assert "raw_markdown" not in {f["id"] for f in json.loads(record.check_report_json)["findings"]}

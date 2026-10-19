@@ -126,7 +126,8 @@ def test_pricing_edit_route_returns_409(stored) -> None:
     app.dependency_overrides[get_session] = lambda: s
     try:
         http = TestClient(app)
-        paths = [r.path for r in app.routes if r.path.endswith("/draft")]
+        # openapi() lists every path across FastAPI versions (newer releases nest routers in app.routes).
+        paths = [p for p in app.openapi()["paths"] if p.endswith("/draft")]
         path = next(p for p in paths if "{proposal_id}" in p).replace("{proposal_id}", str(proposal.id))
         response = http.patch(path, json={"pricing": "x"})
         assert response.status_code == 409 and response.json()["detail"] == FROM_OFFER

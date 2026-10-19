@@ -13,36 +13,10 @@ from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisu
 from app.services.hermes_client import HermesError
 from app.services.visuals import service, slots, storage, worker
 from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed, map_status
-from tests.visual_fixtures import gradient_png, visual_db  # noqa: F401
+from tests.visual_fixtures import FakeComfy, gradient_png, visual_db  # noqa: F401
 
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
 
-
-class FakeComfy:
-    def __init__(self) -> None:
-        self.submitted: list[str] = []
-        self.default = "success"
-        self.fail_submit = 0
-        self.image = gradient_png(320, 136)
-        self.on_fetch = None
-
-    def submit(self, prompt, *, model, seed, aspect_ratio, resolution):
-        if self.fail_submit:
-            self.fail_submit -= 1
-            raise ComfyError("network down")
-        self.submitted.append(prompt)
-        return f"job-{len(self.submitted)}"
-
-    def status(self, prompt_id):
-        return map_status(self.default), self.default
-
-    def fetch_image(self, prompt_id):
-        if self.on_fetch:
-            self.on_fetch()
-        return self.image
-
-    def close(self) -> None:
-        pass
 
 
 class Clock:

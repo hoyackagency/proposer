@@ -1914,8 +1914,11 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None) ->
             continue
         bullet = re.match(r"^[-*]\s+(.*)$", stripped)
         numbered = re.match(r"^\d+\.\s+(.*)$", stripped)
-        if stripped.startswith("### "):
-            _add_section_heading(doc, _clean_markdown(stripped[4:]), level=3)
+        # Markdown # / ## / ### lines become Word headings in every body this renders (standard section bodies and the
+        # Gov MSA attachment alike), so authored sub-headings are not exported as raw markdown.
+        heading = re.match(r"^(#{1,3})\s+(.*)$", stripped)
+        if heading:
+            _add_section_heading(doc, _clean_markdown(heading.group(2)), level=len(heading.group(1)))
         elif bullet:
             doc.add_paragraph(_clean_markdown(bullet.group(1)), style="List Bullet")
         elif numbered:

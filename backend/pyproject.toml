@@ -24,13 +24,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = [
-  "pytest>=8.3.0",
-]
+dev = ["pytest>=8.3.0", "playwright>=1.47,<2", "httpx>=0.27.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+  "pipeline: full write→review→visuals→export scenarios (slow, ~40 s each)",
+  "smoke: Playwright browser smoke (needs the frontend dist and the playwright package)",
+]
 
 [tool.setuptools.packages.find]
 include = ["app*"]

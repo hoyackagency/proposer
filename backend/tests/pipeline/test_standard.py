@@ -1,0 +1,54 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from tests.pipeline import artifacts as art, flow, scripts
+
+pytestmark = pytest.mark.pipeline
+DRAFT = json.loads((Path(__file__).parent / "fixtures" / "standard-draft.json").read_text(encoding="utf-8"))
+HEADINGS = ["Overview & Objectives", "Issues You Face", "Solutions That Define Success", "Pricing", "Executive Summary", "Master Services Agreement"]
+
+
+def test_standard_proposal_runs_end_to_end(pipeline) -> None:
+    """Write → one review (16 reviewers over HTTP) → one master revision → six visuals → check → PDF, DOCX, Markdown.
+
+    Visuals: after the six picks every slot is "approved" (counts only tally choose/generating/failed, so all are 0).
+    The DOCX shows six visual pictures: the cover (embedded as a picture after the logo, not a word/media PNG but the
+    slot's .print.jpg), three section banners and two concepts. FakeComfy returns one image, so Word stores only three
+    JPEG media files (one per aspect ratio); docx_visual_count counts picture references, hence six.
+    The three warns are the client details the record leaves blank (entity type, formation jurisdiction, address),
+    printed as generic words.
+    """
+    scenario = flow.Scenario(
+        name="standard",
+        client={"company_name": "Acme Intake (synthetic)", "contact_name": "Jordan Lee", "contact_title": "Operations Lead", "billing_rate": 150},
+        proposal={"title": "Acme intake pilot", "project_name": "Acme intake pilot", "pricing_method": "t_and_m", "msa_template": "MSA-2026.md"},
+        draft=DRAFT, visuals=True, expected_warns=["msa_placeholder", "msa_placeholder", "msa_placeholder"])
+    result = flow.run_pipeline(pipeline, scenario)
+
+    review = result.review
+    assert (review["status"], review["valid_reviews"], review["expected_reviews"]) == ("completed", 16, 16), review
+    assert review["revision_status"] == "applied" and review["decisions"]["applied"] == 1 and review["authored_count"] == 2, review
+    assert len(pipeline.gateway.calls_of("review")) == 16 and len(pipeline.gateway.calls_of("master_revision")) == 1
+    assert all(c.headers.get("authorization") == "Bearer test-hermes-key" for c in pipeline.gateway.calls)
+    assert pipeline.gateway.calls_of("unknown") == [], [c.user_text[:200] for c in pipeline.gateway.calls_of("unknown")]
+
+    assert result.visuals["counts"] == {"choose": 0, "generating": 0, "failed": 0}, result.visuals["counts"]
+    assert [s["status"] for s in result.visuals["slots"]] == ["approved"] * 6 and all(s["approved_candidate_id"] for s in result.visuals["slots"])
+    assert len(pipeline.gateway.calls_of("scenes")) >= 1 and len(pipeline.comfy.submitted) == 12
+
+    for fmt, check in result.checks.items():
+        assert flow.block_names(check) == [], (fmt, check)
+        assert flow.warn_names(check) == scenario.expected_warns, (fmt, check)
+
+    pdf, docx, md = result.exports["pdf"], result.exports["docx"], result.exports["markdown"]
+    assert 14 <= art.pdf_pages(pdf) <= 24, art.pdf_pages(pdf)
+    text = art.pdf_text(pdf)
+    assert art.pdf_toc_matches_headings(text, HEADINGS) == []
+    assert art.print_html_chart_count(pdf) == 0 and art.docx_chart_count(docx) == 0 and art.markdown_figures(md) == []
+    assert art.docx_visual_count(docx) == 6
+    assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
+    assert scripts.GUARANTEE not in result.markdown and scripts.FIXED_SUMMARY in result.markdown and scripts.NEW_LIMITATION in result.markdown
+    preamble = art.msa_preamble(result.markdown)
+    assert "Acme Intake (synthetic), a privately held company with offices located at Unknown address" in preamble, preamble

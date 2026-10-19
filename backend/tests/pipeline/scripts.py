@@ -1,0 +1,131 @@
+"""Scripted model answers for the pipeline scenarios. Shapes match the real structured calls exactly."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from app.schemas.adversarial import CommitmentAudit, FindingDecision, MasterRevision, RevisionEdit
+from app.services.adversarial import revision
+from app.services.adversarial.packet import canonical
+from app.services.engine_pricing import MilestoneScope, MilestoneScopes
+from app.services.visuals.slots import SLOT_KEYS
+from tests.pipeline.gateway import Call, completion
+
+GUARANTEE = "We guarantee flawless delivery."
+OUTSIDE_QUOTE = "Human approval precedes every ERP posting."
+FIXED_SUMMARY = "Proposed intake pilot with buyer acceptance."
+NEW_LIMITATION = "Delivery dates are proposed and become firm only after Acme acceptance testing."
+OFFER_BASIS = ("Outside the offer: the Acme RFP supplies no uptime guarantee and the engagement is the controlled intake "
+               "pilot only; a round-the-clock managed support desk is not a Hoyack deliverable in this proposal.")
+MILESTONE_SCOPE = "Delivers the agreed work for stage {id} of the Acme program."
+SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
+FINDING_PROFILE = "adversary-cfo-astra"
+CLEAN = dict(verdict="PASS", summary="Package matches the supplied synthetic evidence.", findings=[],
+             verified_checks=["Compared scope, arithmetic and claims to the synthetic input."], missing_evidence=[])
+
+
+def packet_of(call: Call) -> dict:
+    return json.loads(call.body["messages"][1]["content"].split("\n", 1)[1])
+
+
+def concern(packet: dict, quote: str, category: str, explanation: str, fix: str) -> dict:
+    text = next(d["text"] for d in packet["documents"] if d["document_id"] == "proposal")
+    line = next(i for i, t in enumerate(text.splitlines(), 1) if quote in t)
+    return dict(severity="medium", category=category, proposal_quote=quote, proposal_location=f"proposal:line {line}",
+                source_quote=None, source_location=None, explanation=explanation,
+                client_impact="Creates a promise or expectation the offer does not support.", required_fix=fix,
+                verification_step="Compare the revised proposal to the input and the offer.")
+
+
+def review(models: dict[str, str], with_findings: bool = True):
+    def answer(call: Call) -> dict:
+        packet = packet_of(call)
+        result = dict(CLEAN)
+        if with_findings and call.profile == FINDING_PROFILE:
+            text = next(d["text"] for d in packet["documents"] if d["document_id"] == "proposal")
+            findings = []
+            if GUARANTEE in text:
+                findings.append(concern(packet, GUARANTEE, "unsupported_claim", "The delivery guarantee lacks supporting evidence.",
+                                        "Use a qualified approach with buyer acceptance."))
+            if OUTSIDE_QUOTE in text:
+                findings.append(concern(packet, OUTSIDE_QUOTE, "scope_gap", "Nothing covers round-the-clock support after go-live.",
+                                        "Add a round-the-clock managed support desk with an uptime guarantee."))
+            if findings:
+                result = dict(CLEAN, verdict="REVISE", summary="One unsupported promise; one request outside the offer.", findings=findings)
+        return completion(canonical(result), models[call.profile])
+    return answer
+
+
+def revision_prompt_parts(prompt: str) -> tuple[dict, list]:
+    """(current draft, sent findings) from the master-revision prompt the backend composes."""
+    draft_marker, findings_marker = "\n\nCURRENT DRAFT (JSON):\n", "\n\nFINDINGS ("
+    end = prompt.rindex(findings_marker)
+    start = prompt.rindex(draft_marker, 0, end) + len(draft_marker)
+    findings = prompt[prompt.index("\n", end + len(findings_marker)) + 1:]
+    return json.loads(prompt[start:end]), json.loads(findings)
+
+
+def master_revision(call: Call) -> str:
+    draft, findings = revision_prompt_parts(call.user_text.rsplit("\nJSON schema:\n", 1)[0])
+    decisions, fix_keys = [], []
+    for finding in findings:
+        key = finding["stable_key"]
+        if finding.get("owner_evidence_required"):
+            decisions.append(FindingDecision(stable_key=key, decision="owner_needed", rationale="Evidence only the owner can supply."))
+        elif finding["proposal_quote"] == GUARANTEE:
+            fix_keys.append(key)
+            decisions.append(FindingDecision(stable_key=key, decision="apply", rationale="A qualified approach with buyer acceptance fits the pilot."))
+        elif finding["proposal_quote"] == OUTSIDE_QUOTE:
+            decisions.append(FindingDecision(stable_key=key, decision="decline_outside_offer",
+                                             rationale="The fix would add a support service Hoyack does not offer here.", offer_basis=OFFER_BASIS))
+        else:
+            decisions.append(FindingDecision(stable_key=key, decision="owner_needed", rationale="Scripted writer: left to the owner."))
+    edits = []
+    if fix_keys and isinstance(draft.get("executive_summary"), str):
+        edits = [RevisionEdit(section="executive_summary", content=draft["executive_summary"].replace(GUARANTEE, FIXED_SUMMARY), finding_keys=fix_keys),
+                 RevisionEdit(section="scope_limitations", content=list(draft.get("scope_limitations") or []) + [NEW_LIMITATION], finding_keys=fix_keys)]
+    return MasterRevision(decisions=decisions, edits=edits, summary="Removed the unsupported guarantee; declined managed support.").model_dump_json()
+
+
+def commitment_audit(call: Call) -> str:
+    ids, removed = revision.audit_ids(call.user_text), revision.audit_removed_ids(call.user_text)
+    return CommitmentAudit(verdicts=[{"id": i, "commitment": False, "reason": "scripted"} for i in ids]
+                           + [{"id": i, "removes_protection": False, "reason": "scripted"} for i in removed]).model_dump_json()
+
+
+def scenes(call: Call) -> str:
+    requested = [key for key in SLOT_KEYS if key in call.user_text] or list(SLOT_KEYS)
+    return json.dumps({"slots": [{"slot": key, "scene": SCENE, "caption": ("One record for every job" if key.startswith("concept") else None)}
+                                 for key in requested]})
+
+
+def milestone_scopes(call: Call) -> str:
+    """One plain scope sentence per milestone id the prompt lists ("- M1 (label): ...")."""
+    ids = re.findall(r"^- (M\d+)\b", call.user_text, flags=re.M)
+    return MilestoneScopes(items=[MilestoneScope(id=i, scope=MILESTONE_SCOPE.format(id=i)) for i in ids]).model_dump_json()
+
+
+def standard_script(models: dict[str, str]) -> dict:
+    return {"review": review(models), "master_revision": master_revision, "commitment_audit": commitment_audit,
+            "scenes": scenes, "milestone_scopes": milestone_scopes}
+
+
+def gov_narrative(call: Call) -> str:
+    from tests.test_gov import acme_narrative
+    section_id = None
+    if "Return only section " in call.user_text:
+        section_id = call.user_text.split("Return only section ", 1)[1].split(".", 1)[0].strip()
+    narrative = acme_narrative(section_id=section_id)
+    for section in narrative.sections:  # the shared fixture leaves one "[Input needed: ...]" gap, which blocks every export
+        section.content = section.content.replace(" [Input needed: committed personnel]", "")
+    return narrative.model_dump_json()
+
+
+def pricing_cost_model(call: Call) -> str:
+    return (Path(__file__).parent / "fixtures" / "gov-cost.json").read_text(encoding="utf-8")
+
+
+def gov_script(models: dict[str, str]) -> dict:
+    return {**standard_script(models), "gov_narrative": gov_narrative, "pricing_cost_model": pricing_cost_model}

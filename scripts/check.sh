@@ -1,11 +1,34 @@
 #!/usr/bin/env bash
-# Local merge gate: the backend suite, the MCP suite and the frontend build, in that order, stopping at the first
-# failure. Run from anywhere; it works from the repository root. PYTHON picks the interpreter for both pytest runs
-# (default: the python on PATH), for example:
-#   PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh
+# Local merge gate. Run from anywhere; it works from the repository root.
+#   scripts/check.sh [--docker]  (default) build the backend image's test stage (frontend typecheck + build happen in
+#                                the build) and run every suite inside it against a throwaway Postgres. It always runs
+#                                in its own compose project (proposer-gate unless COMPOSE_PROJECT_NAME is set), so
+#                                its `down` can never touch the live proposer stack.
+#   scripts/check.sh --host      the backend suite, the MCP suite and the frontend build on this machine, in that
+#                                order, stopping at the first failure. PYTHON picks the interpreter for both pytest
+#                                runs (default: the python on PATH), for example:
+#   PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh --host
 set -u -o pipefail
 
 cd "$(dirname "$0")/.."
+MODE="docker"
+case "${1:-}" in
+  --host) MODE="host" ;;
+  --docker|"") ;;
+  *) echo "usage: scripts/check.sh [--docker|--host]" >&2; exit 2 ;;
+esac
+if [ "$MODE" = "docker" ]; then
+  # The gate: build the image's test stage (frontend typecheck + build happen here) and run every suite inside it
+  # against a throwaway Postgres. --host keeps the old interpreter-on-PATH loop for quick iteration.
+  # Compose names the project after the directory; from the main checkout that is `proposer`, the LIVE project, and
+  # `down --remove-orphans` below would stop the live db, backend and frontend. Pin a separate project for the gate.
+  export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-proposer-gate}"
+  docker compose --profile test build tests || exit $?
+  docker compose --profile test run --rm tests
+  status=$?
+  docker compose --profile test down --remove-orphans >/dev/null 2>&1 || true
+  exit "$status"
+fi
 PYTHON="${PYTHON:-python}"
 # The Gov PDF table-of-contents test fails under snap Chromium (its private /tmp hides the PDF from pytest), so it is
 # deselected only when `chromium` resolves under /snap/; with any other Chromium, or none (it skips itself), it runs.

@@ -1,0 +1,5 @@
+{"billing_rate": 150, "total_hours": 120, "total_budget": 18000, "timeline_weeks": 8, "recommended_weekly_hours": 15,
+ "milestones": [
+  {"milestone": "Intake pilot", "scope": "Mailbox intake, extraction and review queue", "hours": 80, "estimate": 12000, "tasks": [{"task": "Build", "hours": 80}], "notes": "Base scope"},
+  {"milestone": "Handover", "scope": "Guide and training", "hours": 40, "estimate": 6000, "tasks": [{"task": "Document and train", "hours": 40}], "notes": ""}
+ ]}
