@@ -111,11 +111,9 @@ class HermesTransport:
         base = _hermes_base_url(self.settings.hermes_api_base, reviewer.profile)
         models, _ = self._request(base + "/models")
         tools, _ = self._request(base + "/toolsets")
-        if not isinstance(tools.get("data"), list) or any(
-            t.get("enabled") for t in tools["data"]
-        ):
+        if hermes_client.enabled_toolsets(tools):
             raise TransportError("Reviewer tools must be disabled and verifiable.")
-        aliases = [m["id"] for m in models.get("data", [])]
+        aliases = hermes_client.advertised_models(models)
         alias = self.settings.hermes_model_alias
         if alias not in aliases and reviewer.profile in aliases:
             alias = reviewer.profile

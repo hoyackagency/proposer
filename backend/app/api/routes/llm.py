@@ -79,13 +79,11 @@ def hermes_health(profile: str | None = None) -> dict:
     result["gateway_health"] = status if status is not None else error
     status, body, error = _probe(f"{profile_url}/models", api_key)
     result["models_status"] = status if status is not None else error
-    advertised = body.get("data") if isinstance(body, dict) else None
-    if isinstance(advertised, list):
-        result["models"] = [m["id"] for m in advertised if isinstance(m, dict) and m.get("id")]
+    result["models"] = hermes_client.advertised_models(body)
     tools_status, tools_body, tools_error = _probe(f"{profile_url}/toolsets", api_key)
     result["toolsets_status"] = tools_status if tools_status is not None else tools_error
     if isinstance(tools_body, dict) and isinstance(tools_body.get("data"), list):
-        result["tools_enabled"] = sum(1 for t in tools_body["data"] if not isinstance(t, dict) or t.get("enabled"))
+        result["tools_enabled"] = len(hermes_client.enabled_toolsets(tools_body))
     result["ok"] = (
         result["gateway_health"] == 200
         and result["models_status"] == 200
@@ -103,6 +101,10 @@ def hermes_health(profile: str | None = None) -> dict:
         errors.append("The gateway does not serve this profile (multiplexing off, or the profile is not loaded).")
     elif status == 401 and api_key:
         errors.append("The gateway rejected the key for this profile (named profiles need their own API_SERVER_KEY).")
+    if status is None:
+        errors.append(f"The models route could not be reached ({error}).")
+    elif status not in (200, 401, 404):
+        errors.append(f"The models route answered HTTP {status}.")
     if status == 200 and not result["models"]:
         errors.append("The profile advertises no model.")
     if status == 200 and result["tools_enabled"] is None:

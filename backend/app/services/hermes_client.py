@@ -155,6 +155,25 @@ def redact(text: str) -> str:
     return REDACTION.sub(r"\1[REDACTED]", text)
 
 
+def advertised_models(body: object) -> list[str]:
+    """Model ids from a gateway /models body ({"data": [{"id": ...}]}); [] on any other shape."""
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):
+        return []
+    return [str(m["id"]) for m in data if isinstance(m, dict) and m.get("id")]
+
+
+def enabled_toolsets(body: object) -> list[str]:
+    """Names of the enabled entries of a gateway /toolsets body. A non-list `data` or an entry that is not an object
+    yields ["<malformed>"], so every caller fails closed on a body it cannot read."""
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, list):
+        return ["<malformed>"]
+    if any(not isinstance(t, dict) for t in data):
+        return ["<malformed>"]
+    return [str(t.get("name") or "<unnamed>") for t in data if t.get("enabled")]
+
+
 def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTransport | None = None) -> str:
     """Confirm the profile is served and tool-less before the first model call; return its advertised model alias.
 
@@ -169,15 +188,14 @@ def preflight(profile: str, *, timeout: float = 10.0, transport: httpx.BaseTrans
     headers = {"Authorization": f"Bearer {key}"}
     with httpx.Client(timeout=timeout, transport=transport) as http:
         models = _get(http, base + "/models", headers, profile)
-        advertised = models.get("data")
-        aliases = [m.get("id") for m in advertised if isinstance(m, dict) and m.get("id")] if isinstance(advertised, list) else []
+        aliases = advertised_models(models)
         if not aliases:
             raise HermesError(f"Hermes profile '{profile}' advertises no model.")
         toolsets = _get(http, base + "/toolsets", headers, profile)
         listed = toolsets.get("data")
         if not isinstance(listed, list):
             raise HermesError(f"Hermes profile '{profile}' did not report its toolsets.")
-        if any(not isinstance(t, dict) or t.get("enabled") for t in listed):
+        if enabled_toolsets(toolsets):
             raise HermesError(f"Hermes profile '{profile}' has tools enabled; Proposer writes only through tool-less profiles.")
     return str(aliases[0])
 
