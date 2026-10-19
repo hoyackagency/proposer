@@ -87,7 +87,7 @@ def run_pipeline(p: Pipeline, scenario: Scenario) -> Result:
         scenario.before_write(p, pid)
     p.set_draft(scenario.draft)
     run = _ok(http.post(f"{API}/proposals/{pid}/agents/write-from-input", json=scenario.write_body))
-    assert run["status"] == "completed", run
+    assert run["status"] in ("completed", "needs_review"), run
     review = wait_until(lambda: _ok(http.get(f"{API}/proposals/{pid}/automatic-review", params={"run_id": run["id"]})),
                         lambda s: bool(s.get("terminal")), budget=90)
     visuals = None

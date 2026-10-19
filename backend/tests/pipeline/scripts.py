@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 from app.schemas.adversarial import CommitmentAudit, FindingDecision, MasterRevision, RevisionEdit
 from app.services.adversarial import revision
@@ -109,3 +110,22 @@ def milestone_scopes(call: Call) -> str:
 def standard_script(models: dict[str, str]) -> dict:
     return {"review": review(models), "master_revision": master_revision, "commitment_audit": commitment_audit,
             "scenes": scenes, "milestone_scopes": milestone_scopes}
+
+
+def gov_narrative(call: Call) -> str:
+    from tests.test_gov import acme_narrative
+    section_id = None
+    if "Return only section " in call.user_text:
+        section_id = call.user_text.split("Return only section ", 1)[1].split(".", 1)[0].strip()
+    narrative = acme_narrative(section_id=section_id)
+    for section in narrative.sections:  # the shared fixture leaves one "[Input needed: ...]" gap, which blocks every export
+        section.content = section.content.replace(" [Input needed: committed personnel]", "")
+    return narrative.model_dump_json()
+
+
+def pricing_cost_model(call: Call) -> str:
+    return (Path(__file__).parent / "fixtures" / "gov-cost.json").read_text(encoding="utf-8")
+
+
+def gov_script(models: dict[str, str]) -> dict:
+    return {**standard_script(models), "gov_narrative": gov_narrative, "pricing_cost_model": pricing_cost_model}
