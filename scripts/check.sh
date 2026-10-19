@@ -38,8 +38,7 @@ backend_tests() {
       deselect=(--deselect "$GOV_PDF_TOC_TEST")
       ;;
   esac
-  # smoke runs a real uvicorn server in-process, which reconfigures logging for later tests; the docker gate runs it as its own step
-  "$PYTHON" -m pytest -q -m "not smoke" ${deselect[@]+"${deselect[@]}"}
+  "$PYTHON" -m pytest -q ${deselect[@]+"${deselect[@]}"}
 }
 
 mcp_tests() {

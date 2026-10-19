@@ -281,10 +281,11 @@ set) and `npm install && npm run dev` in `frontend/`.
 **Running the checks.** `scripts/check.sh` is the merge gate: it builds the `test` stage of the backend
 image and runs every suite (backend including the `pipeline` end-to-end scenarios, MCP, frontend build,
 and the Playwright `smoke` test) in Docker against a throwaway Postgres, so a clean checkout needs only
-Docker. `scripts/check.sh --host` is the fast loop on the host conda env (`PYTHON` picks the interpreter,
-e.g. `PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh --host`). For the quickest backend
-loop use `pytest -m "not pipeline"` in `backend/`. `scripts/install-hooks.sh` installs a pre-push hook
-that runs the gate, and CI runs the same Docker gate. `python backend/scripts/live_smoke.py` is a budgeted
+Docker. `scripts/check.sh --host` runs the same suites on the host conda env (`PYTHON` picks the interpreter,
+e.g. `PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh --host`); the smoke runs there only
+when playwright and `frontend/dist` are present, and skips otherwise. For the quickest backend loop use
+`pytest -m "not pipeline and not smoke"` in `backend/`. `scripts/install-hooks.sh` installs a pre-push hook
+that runs the gate (`git push --no-verify` skips it), and CI runs the same Docker gate. `python backend/scripts/live_smoke.py` is a budgeted
 real-Hermes smoke of the running stack (exit 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
 timeout, 4 export error) and appends a line to `docs/ops/live-smoke-log.md`; run it before any deploy that
 changes the writer, the review, the Hermes client, prompts or profiles.

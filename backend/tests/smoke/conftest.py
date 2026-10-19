@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import logging
 import socket
 import threading
 import time
@@ -41,7 +42,10 @@ def served(pipeline):  # noqa: F811
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(shell, log_level="error", lifespan="off"))
+    # log_config=None keeps uvicorn from dictConfig-ing the process; the logger state is also restored below so tests that
+    # run later in the same process (caplog on uvicorn.error) see what they saw before the server started.
+    saved = {n: (lg.propagate, lg.level, list(lg.handlers)) for n in ("uvicorn.error", "uvicorn.access") for lg in [logging.getLogger(n)]}
+    server = uvicorn.Server(uvicorn.Config(shell, log_level="error", lifespan="off", log_config=None))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
     thread.start()
     deadline = time.monotonic() + 10
@@ -53,3 +57,6 @@ def served(pipeline):  # noqa: F811
     finally:
         server.should_exit = True
         thread.join(10)
+        for n, (propagate, level, handlers) in saved.items():
+            lg = logging.getLogger(n)
+            lg.propagate, lg.level, lg.handlers[:] = propagate, level, handlers
