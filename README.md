@@ -278,10 +278,18 @@ set) and `npm install && npm run dev` in `frontend/`.
 (cd mcp-server && .venv/bin/python -m pytest -q)                                      # needs .venv/bin/pip install -e ".[dev]"
 ```
 
-`scripts/check.sh` runs all three in that order and stops at the first failure; `PYTHON` picks the
-interpreter for both pytest runs (`PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh`).
+**Running the checks.** `scripts/check.sh` is the merge gate: it builds the `test` stage of the backend
+image and runs every suite (backend including the `pipeline` end-to-end scenarios, MCP, frontend build,
+and the Playwright `smoke` test) in Docker against a throwaway Postgres, so a clean checkout needs only
+Docker. `scripts/check.sh --host` is the fast loop on the host conda env (`PYTHON` picks the interpreter,
+e.g. `PYTHON=~/anaconda3/envs/proposer/bin/python scripts/check.sh --host`). For the quickest backend
+loop use `pytest -m "not pipeline"` in `backend/`. `scripts/install-hooks.sh` installs a pre-push hook
+that runs the gate, and CI runs the same Docker gate. `python backend/scripts/live_smoke.py` is a budgeted
+real-Hermes smoke of the running stack (exit 0 ok, 1 refused or failed call, 2 stack unhealthy, 3 review
+timeout, 4 export error) and appends a line to `docs/ops/live-smoke-log.md`; run it before any deploy that
+changes the writer, the review, the Hermes client, prompts or profiles.
 
-The backend suite (2,218 tests as of 2026-10-18, about 3 minutes) uses SQLite fixtures and needs no
+The backend suite (about 2,240 tests as of 2026-10-19, about 3 minutes) uses SQLite fixtures and needs no
 Postgres; 9 of those tests skip on a checkout without the gitignored LMI mechanics files under `docs/`.
 That count is for the form the gate runs,
 `python -m pytest -q --deselect tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references`:

@@ -5,30 +5,13 @@ on:
   pull_request:
 
 jobs:
-  backend:
+  gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install backend
-        working-directory: backend
-        run: pip install -e ".[dev]"
-      - name: Import app
-        working-directory: backend
-        run: python -c "from app.main import app; print(app.title)"
-
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Install frontend
-        working-directory: frontend
-        run: npm install
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the test stage
+        run: docker compose --profile test build tests
+      - name: Run every suite inside the image
+        run: docker compose --profile test run --rm tests
