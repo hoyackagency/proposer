@@ -274,7 +274,6 @@ def run_proposal_writer(
             payment_terms=_payment_terms_for_request(request),
             resolve_llm=_resolve_llm_config,
             configure_env=_prepare_hermes,
-            build_llm=_build_crewai_llm,
             extract_json=_extract_json,
         )
 
@@ -958,7 +957,7 @@ def default_hermes_profile() -> str:
 
 
 def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:
-    """The Hermes profile that answers this request and how CrewAI reaches it.
+    """The Hermes profile that answers this request and how the gateway is reached.
 
     Proposer chooses only the profile (request, then the active proposal_writer config, then HERMES_PROFILE);
     Hermes owns the model, the reasoning level and the persona. There is no other provider. The profile must be on
@@ -1008,58 +1007,10 @@ def _llm_model_used(llm_config: dict[str, object]) -> str:
     return str(llm_config.get("model_used") or llm_config["model_string"])
 
 
-def _crewai_llm_kwargs(llm_config: dict[str, object]) -> dict[str, object]:
-    """CrewAI reaches the gateway as an OpenAI-compatible endpoint: bare alias, explicit provider, route, key, timeout.
-
-    Nothing else is sent: the profile owns reasoning, thinking and temperature. max_retries=0: the gateway keeps
-    running a request the client abandoned, so a retry would start a second run; a failed call fails the write.
-    """
-    return {
-        "model": str(llm_config["model_string"]).partition("/")[2],
-        "provider": "openai",
-        "base_url": llm_config["base_url"],
-        "api_key": llm_config["api_key"],
-        "timeout": llm_config["timeout"],
-        "max_retries": 0,
-    }
-
-
-def _build_crewai_llm(llm_cls: type, llm_config: dict[str, object]) -> object:
-    """A crewai LLM bound to the gateway whose every call is checked against the gateway's message cap first.
-
-    crewai assembles the prompts itself (task description, context, earlier task outputs), so the check sits on
-    the call: a message over the cap raises hermes_client.HermesMessageTooLarge before anything is sent, instead
-    of the gateway truncating it silently. The cap and its source are read once per LLM build.
-
-    The guard subclasses the class of the instance crewai returned, not llm_cls: crewai.LLM(...) is a factory
-    that, given provider="openai", returns a native OpenAICompletion (not an instance of LLM, let alone of a
-    subclass of it), so overriding call() on a subclass of LLM would never run. The returned instance adopts the
-    guard class, which adds nothing but the two overrides.
-    """
-    cap, source = hermes_client.message_cap()
-    llm = llm_cls(**_crewai_llm_kwargs(llm_config))
-    concrete = type(llm)  # the provider class the factory chose (OpenAICompletion for the gateway)
-
-    class Guarded(concrete):  # type: ignore[misc,valid-type]
-        def call(self, messages, *args, **kwargs):
-            hermes_client.check_message_sizes(messages, cap, source)
-            return super().call(messages, *args, **kwargs)
-
-        async def acall(self, messages, *args, **kwargs):
-            # crewai's async paths (kickoff_async, async flows) bypass call(); the same check sits here.
-            hermes_client.check_message_sizes(messages, cap, source)
-            return await super().acall(messages, *args, **kwargs)
-
-    Guarded.__name__ = Guarded.__qualname__ = f"Guarded{concrete.__name__}"  # a guard in tracebacks, not a disguise
-    llm.__class__ = Guarded
-    return llm
-
-
 def _prepare_hermes(llm_config: dict[str, object]) -> None:
     """Fail before the first model call when the gateway is not configured or the profile is not tool-less.
 
-    Nothing is exported to the environment: the key travels with each request (hermes_client, or crewai.LLM(api_key=...)
-    on the planning and Thunderstaff paths). The preflight runs once per LLM setup (the writer's task sequence once,
+    Nothing is exported to the environment: the key travels with each request (hermes_client). The preflight runs once per LLM setup (the writer's task sequence once,
     each planning stage once), never per task.
     """
     settings = get_settings()

@@ -17,7 +17,7 @@ import app.core.config as config
 import app.services.proposal_writer_service as pws
 from app.models import Client, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalWriterRequest
-from app.services import hermes_client
+from app.services import hermes_client, llm_tasks
 from app.services.llm_tasks import Persona, TaskSpec, run_sequence, system_message, user_message
 from tests.test_exhibits_writer import cost_model, writer_draft
 from tests.test_hermes_provider import FakeGateway, completion
@@ -44,7 +44,7 @@ def test_user_message_with_context_in_named_order() -> None:
 
 
 def test_a_context_naming_a_task_not_run_before_is_refused() -> None:
-    with pytest.raises(ValueError, match="later"):
+    with pytest.raises(llm_tasks.TaskGraphError, match="later"):
         run_sequence("ceo", [TaskSpec("a", P, "x", "y", context=("b",)), TaskSpec("b", P, "x", "y")], timeout=5)
 
 
@@ -241,11 +241,76 @@ def test_gov_call_json_uses_schema_marker(writer_env) -> None:
     assert request["body"]["tools"] == [] and request["body"]["tool_choice"] == "none"
 
 
-def test_no_crewai_import_on_these_paths(writer_env, monkeypatch) -> None:
-    from app.services import gov_writer_service
+def test_planning_sizing_one_call(writer_env) -> None:
+    from app.services import planning_writer_service as planning
 
-    monkeypatch.setitem(sys.modules, "crewai", None)  # any `import crewai` now raises ImportError
+    scope = {"engagement_kind": "greenfield", "functional_areas": 3, "rationale": "Three areas."}
+    writer_env.set(lambda path, body: (200, completion("Sized: " + json.dumps(scope))))
+    result = planning._size_scope_with_llm("CONTEXT BLOCK", ProposalWriterRequest(), "greenfield")
+    assert result.functional_areas == 3 and result.engagement_kind == "greenfield"
+    (request,) = writer_env.requests
+    system, user = _messages(request)
+    assert system["content"].startswith("You are Planning Scope Sizer. ")
+    assert user["content"].startswith("CONTEXT BLOCK\n\nReturn a single JSON object and nothing else")
+    assert user["content"].endswith("This is the expected criteria for your final answer: A single JSON object matching the described shape. No prose outside the JSON.")
+
+
+def test_planning_narrative_memo_then_write(writer_env) -> None:
+    from app.services import planning_writer_service as planning
+
+    def respond(path, body):
+        if body["messages"][0]["content"].startswith("You are Adversarial Planning Estimator."):
+            return 200, completion("PLANNING MEMO")
+        return 200, completion(writer_draft().model_dump_json())
+
+    writer_env.set(respond)
+    draft = planning._write_narrative_with_llm("CONTEXT BLOCK", ProposalWriterRequest())
+    assert draft.overview_objectives == writer_draft().overview_objectives
+    assert _systems(writer_env) == ["You are Adversarial Planning Estimator", "You are Hoyack Planning Proposal Writer"]
+    memo_user = _messages(writer_env.requests[0])[1]["content"]
+    assert memo_user.startswith("Review the proposal context adversarially.") and "CONTEXT BLOCK" in memo_user
+    write_user = _messages(writer_env.requests[1])[1]["content"]
+    assert write_user.endswith("This is the context you're working with:\nPLANNING MEMO")
+
+
+def test_thunderstaff_one_call(writer_env) -> None:
+    from app.services import thunderstaff_writer_service as thunder
+
+    output = {
+        "connectors": [{"label": "Slack", "category": "messaging", "complexity": "low"}],
+        "overview_objectives": "o", "issues_you_face": "i", "solutions_that_define_success": "s",
+        "scope_limitations": ["x"], "executive_summary": "e",
+    }
+    writer_env.set(lambda path, body: (200, completion(json.dumps(output))))
+    result = thunder._stage_one("CONTEXT BLOCK", ProposalWriterRequest(), pws._resolve_llm_config, pws._prepare_hermes, pws._extract_json)
+    assert result.overview_objectives == "o"
+    (request,) = writer_env.requests
+    system, user = _messages(request)
+    assert system["content"].startswith("You are ThunderStaff Subscription Proposal Writer. ")
+    assert user["content"].startswith("CONTEXT BLOCK\n\nConnector taxonomy (use these exact ids):")
+
+
+def test_a_message_over_the_cap_is_refused_before_anything_is_sent(writer_env, monkeypatch) -> None:
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (200, "override"))
     client, proposal = _client_and_proposal()
-    assert pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000))
-    assert pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest())
-    assert gov_writer_service._call_json("Do it.", Answer, ProposalWriterRequest()) == Answer(answer="gov")
+    with pytest.raises(hermes_client.HermesMessageTooLarge):
+        pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest())
+    assert writer_env.requests == []
+
+
+def test_no_crewai_anywhere() -> None:
+    import subprocess
+    from pathlib import Path
+
+    backend = Path(__file__).resolve().parents[1]
+    # The JSONL event names (crewai_writer.*) stay so existing log readers keep working; nothing else may name it.
+    found = subprocess.run(
+        ["grep", "-rnE", r"crewai|CREWAI", "app", "scripts", "pyproject.toml", "--include=*.py", "--include=*.toml"],
+        cwd=backend, capture_output=True, text=True,
+    ).stdout.splitlines()
+    assert [line for line in found if "crewai_writer." not in line and "proposal_writer.crewai_completed" not in line] == []
+    probe = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.modules['crewai'] = None; import app.main"],  # an `import crewai` now raises
+        cwd=backend, capture_output=True, text=True,
+    )
+    assert probe.returncode == 0, probe.stderr

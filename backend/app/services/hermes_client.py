@@ -106,7 +106,7 @@ def check_message_sizes(messages, cap: int | None = None, source: str | None = N
     """Raise HermesMessageTooLarge for the first message whose text exceeds the cap. Nothing is sent.
 
     Without a cap the current message_cap() is used. The error names the cap's source when it is known: derived
-    here, or passed by a caller that read message_cap() itself (the guarded crewai LLM reads it once per build)."""
+    here, or passed by a caller that read message_cap() itself."""
     if cap is None:
         cap, source = message_cap()
     if isinstance(messages, str):

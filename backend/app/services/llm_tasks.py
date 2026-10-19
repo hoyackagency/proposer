@@ -12,6 +12,11 @@ from dataclasses import dataclass
 from app.services import hermes_client
 
 
+class TaskGraphError(RuntimeError):
+    """A task reads an output that is produced later or never. A RuntimeError, not a ValueError: the write routes
+    map ValueError to 404, and a malformed task list is a server fault."""
+
+
 @dataclass(frozen=True)
 class Persona:
     role: str
@@ -48,7 +53,7 @@ def run_sequence(profile: str, tasks: list[TaskSpec], *, timeout: float) -> dict
     for task in tasks:
         missing = [name for name in task.context if name not in seen]
         if missing:
-            raise ValueError(f"Task {task.name!r} reads {missing} which run later or not at all.")
+            raise TaskGraphError(f"Task {task.name!r} reads {missing} which run later or not at all.")
         seen.add(task.name)
     outputs: dict[str, str] = {}
     for task in tasks:
