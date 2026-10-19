@@ -34,7 +34,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
-import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, GeneratedDocument, MSATemplate, PaymentTerms, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, MSATemplate, PaymentTerms, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
 import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
@@ -114,6 +114,7 @@ function AppShell() {
 function DashboardView() {
   const navigate = useNavigate();
   const dashboard = useQuery({ queryKey: ["dashboard"], queryFn: api.dashboard });
+  const usage = useQuery({ queryKey: ["llm-usage", "7d"], queryFn: () => api.llmUsage({ since: "7d" }) });
   const data = dashboard.data;
   const totals = data?.totals;
   return (
@@ -202,6 +203,51 @@ function DashboardView() {
           )}
         </Panel>
       </Grid>
+      <Panel title="Model usage, last 7 days">
+        {usage.isLoading ? (
+          <Text color="gray.600">Loading model usage...</Text>
+        ) : usage.isError ? (
+          <Text color="red.600">{errorDetail(usage.error)}</Text>
+        ) : usage.data ? (
+          <Stack spacing={4}>
+            <Grid templateColumns={{ base: "1fr 1fr", md: "repeat(4, 1fr)" }} gap={3}>
+              <MetricCard label="Calls" value={usage.data.totals.calls.toLocaleString()} compact />
+              <MetricCard label="Total tokens" value={usage.data.totals.total_tokens.toLocaleString()} compact />
+              <MetricCard label="Latency p50" value={`${(usage.data.totals.latency_ms.p50 / 1000).toFixed(1)} s`} subValue={`p95 ${(usage.data.totals.latency_ms.p95 / 1000).toFixed(1)} s`} compact />
+              <MetricCard label="Errors" value={usage.data.totals.errors.toLocaleString()} compact />
+            </Grid>
+            {usage.data.truncated && <Text fontSize="sm" color="orange.600">Window truncated to the newest 50,000 calls.</Text>}
+            {usage.data.by_caller.length ? (
+              <Box overflowX="auto">
+                <Table size="sm">
+                  <Thead>
+                    <Tr>
+                      <Th>Caller</Th>
+                      <Th isNumeric>Calls</Th>
+                      <Th isNumeric>Tokens</Th>
+                      <Th isNumeric>p50</Th>
+                      <Th isNumeric>Errors</Th>
+                    </Tr>
+                  </Thead>
+                  <Tbody>
+                    {usage.data.by_caller.map((row) => (
+                      <Tr key={row.caller}>
+                        <Td fontWeight="700">{row.caller}</Td>
+                        <Td isNumeric>{row.calls.toLocaleString()}</Td>
+                        <Td isNumeric>{row.total_tokens.toLocaleString()}</Td>
+                        <Td isNumeric>{(row.latency_ms_p50 / 1000).toFixed(1)} s</Td>
+                        <Td isNumeric>{row.errors}</Td>
+                      </Tr>
+                    ))}
+                  </Tbody>
+                </Table>
+              </Box>
+            ) : (
+              <Text color="gray.500">No model calls recorded yet.</Text>
+            )}
+          </Stack>
+        ) : null}
+      </Panel>
     </Stack>
   );
 }
@@ -1671,6 +1717,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     discovery: false,
     smartform: false,
     llm: false,
+    modelCalls: false,
     transcript: false,
     general: false,
     constraints: false,
@@ -1678,6 +1725,12 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   });
   const [writerProfile, setWriterProfile] = useState("");
   const hermesHealth = useQuery({ queryKey: ["hermes-health", "default"], queryFn: () => api.hermesHealth(), enabled: openGeneratorPanels.llm, staleTime: Infinity });
+  const llmStatus = useQuery({ queryKey: ["llm-status"], queryFn: api.llmStatus, refetchInterval: 300_000 });
+  const modelCalls = useQuery({
+    queryKey: ["llm-calls", proposalId],
+    queryFn: () => api.llmUsageCalls({ proposal_id: proposalId, limit: 200 }),
+    enabled: openGeneratorPanels.modelCalls,
+  });
   const gatewayCheck = useMutation({ mutationFn: () => api.hermesHealth(writerProfile.trim() || undefined) });
   const [researchMode, setResearchMode] = useState("plan");
   const [includeExhibits, setIncludeExhibits] = useState(false);
@@ -2130,6 +2183,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
                   <Button size="sm" onClick={() => gatewayCheck.mutate()} isLoading={gatewayCheck.isPending}>
                     Check gateway
                   </Button>
+                  <LlmStatusChip status={llmStatus.data} />
                   <Text fontSize="sm" color={gatewayCheck.data ? (gatewayCheck.data.ok ? "green.600" : "red.600") : "gray.600"}>
                     {gatewayCheck.data
                       ? gatewayCheck.data.ok
@@ -2759,6 +2813,51 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           </CollapsibleSection>
         </Stack>
       </Panel>
+      <Panel title="Model calls">
+        <CollapsibleSection
+          title="Model calls"
+          isOpen={openGeneratorPanels.modelCalls ?? false}
+          onToggle={() => toggleGeneratorPanel("modelCalls")}
+          meta={modelCalls.data ? `${modelCalls.data.length} calls` : undefined}
+        >
+          {modelCalls.isLoading ? (
+            <Text color="gray.600">Loading model calls...</Text>
+          ) : modelCalls.isError ? (
+            <Text color="red.600">{errorDetail(modelCalls.error)}</Text>
+          ) : modelCalls.data?.length ? (
+            <Box overflowX="auto">
+              <Table size="sm">
+                <Thead>
+                  <Tr>
+                    <Th>Caller</Th>
+                    <Th>Profile</Th>
+                    <Th>Model</Th>
+                    <Th isNumeric>Tokens</Th>
+                    <Th isNumeric>Latency</Th>
+                    <Th>Outcome</Th>
+                    <Th>Time</Th>
+                  </Tr>
+                </Thead>
+                <Tbody>
+                  {modelCalls.data.map((call) => (
+                    <Tr key={call.id}>
+                      <Td>{call.caller}</Td>
+                      <Td>{call.profile}</Td>
+                      <Td>{call.effective_model ?? call.requested_model}</Td>
+                      <Td isNumeric>{call.total_tokens != null ? call.total_tokens.toLocaleString() : "unknown"}</Td>
+                      <Td isNumeric>{(call.latency_ms / 1000).toFixed(1)} s</Td>
+                      <Td title={call.error ?? undefined}><Badge colorScheme={call.outcome === "ok" ? "green" : "red"}>{call.outcome}</Badge></Td>
+                      <Td>{new Date(call.started_at.endsWith("Z") || /[+-]\d\d:\d\d$/.test(call.started_at) ? call.started_at : `${call.started_at}Z`).toLocaleString()}</Td>
+                    </Tr>
+                  ))}
+                </Tbody>
+              </Table>
+            </Box>
+          ) : (
+            <Text color="gray.500">No model calls recorded for this proposal.</Text>
+          )}
+        </CollapsibleSection>
+      </Panel>
       <Panel title="Proposal Record">
         <CollapsibleSection title="Raw Proposal JSON" isOpen={openGeneratorPanels.proposalRecord ?? false} onToggle={() => toggleGeneratorPanel("proposalRecord")} meta="debug">
           <pre className="json">{JSON.stringify(proposal.data, null, 2)}</pre>
@@ -3051,6 +3150,33 @@ function PlanningTableView({ table }: { table: PlanningPricingTable }) {
       </Text>
       <Text mt={2} fontSize="sm" color="gray.700">{table.implementation_pricing_note}</Text>
     </Box>
+  );
+}
+
+function formatCap(chars: number | null): string {
+  if (chars == null) return "unknown";
+  return chars >= 1048576 && chars % 1048576 === 0 ? `${chars / 1048576} MiB` : chars >= 1024 && chars % 1024 === 0 ? `${chars / 1024} KiB` : `${chars} chars`;
+}
+
+function formatAge(seconds: number | null): string {
+  if (seconds == null) return "absent";
+  if (seconds < 3600) return `${Math.max(1, Math.round(seconds / 60))} min`;
+  if (seconds < 172800) return `${Math.round(seconds / 3600)} h`;
+  return `${Math.round(seconds / 86400)} d`;
+}
+
+function LlmStatusChip({ status }: { status?: LlmStatus }) {
+  if (!status) return <Badge colorScheme="gray">Gateway checking...</Badge>;
+  const bad = !status.gateway.ok || !status.manifest.fresh;
+  const text = `Gateway ${status.gateway.ok ? "ok" : "down"} · manifest ${formatAge(status.manifest.age_seconds)} · cap ${formatCap(status.message_cap.chars)} (${status.message_cap.source ?? "unknown"})`;
+  const missing = status.profiles.reviewers.missing;
+  const tip = missing.length
+    ? `Reviewers attested ${status.profiles.reviewers.attested}/${status.profiles.reviewers.expected}. Missing: ${missing.join(", ")}`
+    : `Reviewers attested ${status.profiles.reviewers.attested}/${status.profiles.reviewers.expected}`;
+  return (
+    <Badge colorScheme={bad ? "red" : "green"} title={tip} textTransform="none" whiteSpace="normal" data-testid="llm-status-chip">
+      {text}
+    </Badge>
   );
 }
 

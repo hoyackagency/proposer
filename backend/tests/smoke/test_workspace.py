@@ -39,6 +39,10 @@ def test_workspace_write_review_and_pdf(served) -> None:
             page = browser.new_page(viewport={"width": 1440, "height": 1050})
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(f"{url}/proposals/{pid}")
+            page.get_by_role("button", name="Writer profile").click()  # WS14: the gateway status chip sits in this section
+            chip = page.get_by_test_id("llm-status-chip")
+            chip.wait_for(timeout=15_000)
+            assert chip.inner_text().startswith("Gateway"), chip.inner_text()
             page.get_by_role("button", name="General Input").click()  # the section starts collapsed
             page.get_by_placeholder("Upload documents or paste meeting notes").fill("Synthetic discovery notes typed in the browser.")
             page.get_by_role("button", name="Generate Proposal").click()
