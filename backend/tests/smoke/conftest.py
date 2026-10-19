@@ -59,4 +59,5 @@ def served(pipeline):  # noqa: F811
         thread.join(10)
         for n, (propagate, level, handlers) in saved.items():
             lg = logging.getLogger(n)
-            lg.propagate, lg.level, lg.handlers[:] = propagate, level, handlers
+            lg.propagate, lg.handlers[:] = propagate, handlers
+            lg.setLevel(level)
