@@ -23,16 +23,41 @@ CLIENT = "ACME Smoke (synthetic)"
 REPO = Path(__file__).resolve().parents[2]
 
 
+API = "/api/v1"
+HEADER = "# Live smoke log\n\n| when | proposal | write | model | reviews | verdict | authored | export |\n|---|---|---|---|---|---|---|---|\n"
+
+
+def _client(base_url: str, timeout: float) -> httpx.Client:
+    return httpx.Client(base_url=base_url, timeout=timeout)
+
+
+def _ok(response, what: str):
+    """Return the JSON body of a 2xx response; otherwise print the status and body to stderr and exit 1."""
+    if not 200 <= response.status_code < 300:
+        print(f"{what}: HTTP {response.status_code}\n{response.text[:500]}", file=sys.stderr)
+        raise SystemExit(1)
+    return response.json()
+
+
 def find_or_create_client(http, name: str) -> dict:
-    for client in http.get("/clients").json():
+    for client in _ok(http.get("/clients"), "list clients"):
         if client.get("company_name") == name:
             return client
-    return http.post("/clients", json={"company_name": name, "billing_rate": 150}).json()
+    return _ok(http.post("/clients", json={"company_name": name, "billing_rate": 150}), "create client")
 
 
 def summary_row(f: dict) -> str:
     return (f"| {f['when']} | {f['proposal']} | {f['write_s']:.0f} s | {f['model']} | {f['valid_reviews']}/16 | {f['verdict']} | "
             f"{f['authored']} | {f['export_warns']} warn / {f['export_blocks']} block |")
+
+
+def _append_row(log: Path, row: str) -> None:
+    log.parent.mkdir(parents=True, exist_ok=True)
+    needs_header = not log.exists() or log.stat().st_size == 0
+    with log.open("a", encoding="utf-8") as fh:
+        if needs_header:
+            fh.write(HEADER)
+        fh.write(row + "\n")
 
 
 def main(argv=None) -> int:
@@ -41,49 +66,84 @@ def main(argv=None) -> int:
     parser.add_argument("--client", default=CLIENT)
     parser.add_argument("--skip-review", action="store_true")
     parser.add_argument("--timeout", type=float, default=1800)
-    parser.add_argument("--log", type=Path, default=REPO / "docs" / "ops" / "live-smoke-log.md")
+    parser.add_argument("--log", type=Path, default=None)
     args = parser.parse_args(argv)
-    with httpx.Client(base_url=args.base_url + "/api/v1", timeout=args.timeout) as http:
-        health = httpx.get(args.base_url + "/health", timeout=10)
-        if health.status_code != 200:
-            print(f"refusing: {args.base_url}/health -> {health.status_code}", file=sys.stderr)
-            return 2
-        writer = http.get("/llm/hermes/health").json()
-        assert writer.get("ok") and writer.get("writer_allowed"), writer
-        preflight = http.post("/adversarial/preflight").json()
-        assert preflight.get("ready"), preflight
+    log = args.log
+    if log is None:
+        if (REPO / "docs").is_dir():
+            log = REPO / "docs" / "ops" / "live-smoke-log.md"
+        else:
+            log = Path.cwd() / "live-smoke-log.md"
+            print(f"{REPO / 'docs'} not found; writing the ledger to {log}", file=sys.stderr)
+    try:
+        with _client(args.base_url, 10) as probe:
+            health = probe.get("/health")
+    except httpx.HTTPError as exc:
+        print(f"refusing: {args.base_url}/health unreachable ({exc.__class__.__name__})", file=sys.stderr)
+        return 2
+    if health.status_code != 200:
+        print(f"refusing: {args.base_url}/health -> {health.status_code}", file=sys.stderr)
+        return 2
+    rc = 0
+    with _client(args.base_url + API, max(args.timeout, 60)) as http:
+        writer = _ok(http.get("/llm/hermes/health"), "hermes health")
+        if not (writer.get("ok") and writer.get("writer_allowed")):
+            print(f"refusing: gateway not ready for writing: {writer}", file=sys.stderr)
+            return 1
+        preflight = _ok(http.post("/adversarial/preflight"), "adversarial preflight")
+        if not preflight.get("ready"):
+            print(f"refusing: adversarial preflight not ready: {preflight}", file=sys.stderr)
+            return 1
         client = find_or_create_client(http, args.client)
-        proposal = http.post("/proposals", json={"client_id": client["id"], "title": f"Live smoke {datetime.now(timezone.utc):%Y-%m-%d %H:%M}Z",
-                                                 "project_name": "Live smoke", "pricing_method": "t_and_m", "msa_template": "none"}).json()
+        proposal = _ok(http.post("/proposals", json={"client_id": client["id"], "title": f"Live smoke {datetime.now(timezone.utc):%Y-%m-%d %H:%M}Z",
+                                                     "project_name": "Live smoke", "pricing_method": "t_and_m", "msa_template": "none"}), "create proposal")
         pid = proposal["id"]
         started = time.monotonic()
-        run = http.post(f"/proposals/{pid}/agents/write-from-input",
-                        json={"input_text": NOTES, "force_llm": True, "pricing_method": "t_and_m", "allow_research_plan": True, "research_mode": "plan"}).json()
+        run = _ok(http.post(f"/proposals/{pid}/agents/write-from-input",
+                            json={"input_text": NOTES, "force_llm": True, "pricing_method": "t_and_m", "allow_research_plan": True, "research_mode": "plan"}),
+                  "write-from-input")
         write_s = time.monotonic() - started
-        assert run.get("status") == "completed", run
         figures = dict(when=f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%MZ}", proposal=pid, write_s=write_s, model=run.get("model_used"),
                        valid_reviews="-", verdict="-", authored="-", export_warns="-", export_blocks="-")
-        if not args.skip_review:
-            deadline = time.monotonic() + args.timeout
-            while True:
-                status = http.get(f"/proposals/{pid}/automatic-review", params={"run_id": run["id"]}).json()
-                if status.get("terminal") or time.monotonic() > deadline:
-                    break
-                time.sleep(30)
-            figures.update(valid_reviews=status.get("valid_reviews"), verdict=status.get("verdict"), authored=status.get("authored_count"))
-        check = http.post(f"/proposals/{pid}/documents/check", params={"format": "pdf"}).json()
-        findings = check.get("findings", [])
-        figures.update(export_warns=sum(1 for h in findings if h.get("severity") == "warn"),
-                       export_blocks=sum(1 for h in findings if h.get("severity") == "block"))
-        if figures["export_blocks"] == 0:
-            http.post(f"/proposals/{pid}/documents/pdf")
+        if run.get("status") != "completed":
+            print(f"write did not complete: {run}", file=sys.stderr)
+            figures.update(verdict="WRITE_FAILED")
+            rc = 1
+        else:
+            review_ok = True
+            if not args.skip_review:
+                deadline = time.monotonic() + args.timeout
+                while True:
+                    status = _ok(http.get(f"/proposals/{pid}/automatic-review", params={"run_id": run["id"]}), "automatic review")
+                    if status.get("terminal") or time.monotonic() > deadline:
+                        break
+                    time.sleep(30)
+                figures.update(valid_reviews=status.get("valid_reviews"), verdict=status.get("verdict"), authored=status.get("authored_count"))
+                if not status.get("terminal"):
+                    figures.update(verdict="TIMEOUT")
+                    print("review did not reach a terminal state before the timeout; export skipped", file=sys.stderr)
+                    review_ok = False
+                    rc = 3
+            if review_ok:
+                resp = http.post(f"/proposals/{pid}/documents/check", params={"format": "pdf"})
+                if not 200 <= resp.status_code < 300:
+                    print(f"export check: HTTP {resp.status_code}\n{resp.text[:500]}", file=sys.stderr)
+                    figures.update(export_warns="ERR", export_blocks="ERR")
+                    rc = 4
+                else:
+                    findings = resp.json().get("findings", [])
+                    figures.update(export_warns=sum(1 for h in findings if h.get("severity") == "warn"),
+                                   export_blocks=sum(1 for h in findings if h.get("severity") == "block"))
+                    if figures["export_blocks"] == 0:
+                        pdf = http.post(f"/proposals/{pid}/documents/pdf")
+                        if not 200 <= pdf.status_code < 300:
+                            print(f"export pdf: HTTP {pdf.status_code}\n{pdf.text[:500]}", file=sys.stderr)
+                            figures.update(export_warns="ERR", export_blocks="ERR")
+                            rc = 4
     row = summary_row(figures)
-    args.log.parent.mkdir(parents=True, exist_ok=True)
-    if not args.log.exists():
-        args.log.write_text("# Live smoke log\n\n| when | proposal | write | model | reviews | verdict | authored | export |\n|---|---|---|---|---|---|---|---|\n", encoding="utf-8")
-    args.log.write_text(args.log.read_text(encoding="utf-8") + row + "\n", encoding="utf-8")
+    _append_row(log, row)
     print(row)
-    return 0
+    return rc
 
 
 if __name__ == "__main__":
