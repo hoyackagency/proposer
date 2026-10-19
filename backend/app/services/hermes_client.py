@@ -145,7 +145,7 @@ def profile_url(profile: str) -> str:
         raise HermesError(str(exc)) from exc
 
 
-REDACTION = re.compile(r'(?i)(bearer\s+|(?:api[_-]?key|token|secret)\s*[=:]\s*)[^\s"\x27,}]+')
+REDACTION = re.compile(r'(?i)(bearer\s+|(?:api[_-]?key|token|secret)["\x27]?\s*[=:]\s*["\x27]?)[^\s"\x27,}]+')
 
 
 def redact(text: str) -> str:

@@ -29,7 +29,7 @@ class RedactingFilter(logging.Filter):
             try:
                 original = record.getMessage()
             except Exception:  # a non-string msg, or args that do not fit the format
-                original = f"{record.msg!s} {record.args!r}"
+                original = f"{record.msg!s} {record.args!r}" if record.args else str(record.msg)
                 record.args = None
                 record.msg = original
             cleaned = redact(original)

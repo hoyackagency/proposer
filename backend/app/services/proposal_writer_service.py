@@ -425,7 +425,9 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         status=status,
         model_used=model_used,
     )
-    LOGGER.info("writer.run run=%s caller=writer.crew ms=%d tokens=%s", run.id, _elapsed_ms(started), run.tokens_used)
+    caller = llm_ledger.current().caller  # writer.section for a regeneration; a regular write has none set yet
+    LOGGER.info("writer.run run=%s caller=%s ms=%d tokens=%s", run.id, "writer.crew" if caller == llm_ledger.UNATTRIBUTED else caller,
+                _elapsed_ms(started), run.tokens_used)
     return run
 
 

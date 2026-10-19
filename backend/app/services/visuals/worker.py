@@ -79,7 +79,39 @@ def recover(engine) -> None:
         session.commit()
 
 
+# Candidate ids queued by each visual request, kept in memory so the request's one visuals.images line can be logged
+# when its batch settles. A restart loses the batches: those requests simply get no timing line.
+_BATCHES: dict = {}
+_BATCHES_LOCK = threading.Lock()
+
+
+def _log_settled_batches(engine) -> None:
+    """One visuals.images line per visual request whose candidates have all settled (ready or failed)."""
+    with _BATCHES_LOCK:
+        batches = dict(_BATCHES)
+    for request_id, ids in batches.items():
+        try:
+            with Session(engine) as session:
+                rows = session.exec(select(Candidate).where(Candidate.id.in_(ids))).all()
+                if any(c.status in service.IN_FLIGHT for c in rows):
+                    continue
+                stored = [c for c in rows if c.status == "ready"]
+                starts = [utc(c.submitted_at) for c in rows if c.submitted_at]
+                ends = [utc(c.completed_at) for c in stored if c.completed_at]
+            ms = int((max(ends) - min(starts)).total_seconds() * 1000) if starts and ends else 0
+            LOG.info("visuals.images request=%s count=%d ms=%d", request_id, len(stored), ms)
+        except Exception:
+            LOG.warning("visuals.images timing line unavailable for request %s", request_id, exc_info=True)
+        with _BATCHES_LOCK:
+            _BATCHES.pop(request_id, None)
+
+
 def tick(engine, deps: Deps) -> None:
+    _tick(engine, deps)
+    _log_settled_batches(engine)
+
+
+def _tick(engine, deps: Deps) -> None:
     _process_request(engine, deps)
     with Session(engine) as session:
         busy = session.exec(select(Candidate.id).where(Candidate.status.in_(service.IN_FLIGHT)).limit(1)).first()
@@ -184,6 +216,7 @@ def _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, now: 
         request = session.get(Request, request_id)
         if request is None or request.status != "writing":
             return  # the proposal was deleted, or the request was settled elsewhere
+        queued = []
         for key in requested:
             scene, caption = scenes[key]
             row = service.slot_row(session, proposal_id, key)
@@ -191,10 +224,13 @@ def _apply_scenes(engine, request_id, proposal_id, requested, scenes, cfg, now: 
             if slots.get(key).kind == "concept":
                 row.caption = caption
             row.updated_at = now
-            service.queue_candidates(session, proposal_id, key, scene, cfg)
+            queued.extend(c.id for c in service.queue_candidates(session, proposal_id, key, scene, cfg))
         request.status, request.error, request.finished_at = "done", None, now
         session.add(request)
         session.commit()
+    if queued:
+        with _BATCHES_LOCK:
+            _BATCHES[request_id] = queued
 
 
 # --- Comfy submission and polling ------------------------------------------------------------------------------
@@ -346,7 +382,3 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
         return
     if not _update(engine, candidate_id, status="ready", completed_at=now, width=processed.width, height=processed.height, **names):
         storage.delete_candidate_files(proposal_id, candidate_id)
-        return
-    # One image collected: request is the Comfy prompt id, ms runs from submission to the stored image.
-    LOG.info("visuals.images request=%s count=1 ms=%d", prompt_id,
-             int((now - submitted_at).total_seconds() * 1000) if submitted_at else 0)

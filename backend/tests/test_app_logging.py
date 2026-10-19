@@ -2,6 +2,7 @@
 
 import logging
 import re
+import json
 import subprocess
 from types import SimpleNamespace
 
@@ -13,6 +14,10 @@ from app.services.charts import render
 from app.services.charts.data import timeline_spec
 from tests.test_charts_data import build
 from tests.test_msa_2026 import api, bound  # noqa: F401
+from tests.test_adversarial import env, writer  # noqa: F401
+from tests.test_ledger_attribution import LedgeredTransport, gateway, panel_env, seed, standard_reply  # noqa: F401
+from tests.test_visuals_worker import world  # noqa: F401
+from tests.visual_fixtures import visual_db  # noqa: F401
 
 SECRET = "sk-live-123"
 
@@ -131,3 +136,94 @@ def test_chart_timing_line_miss_then_hit(tmp_path, monkeypatch, caplog) -> None:
         render.render_chart(spec, cache_dir=tmp_path / "cache")
     lines = [m for m in caplog.messages if m.startswith("charts.render kind=")]
     assert [re.fullmatch(rf"charts\.render kind={spec['kind']} cache=(hit|miss) ms=\d+", m).group(1) for m in lines] == ["miss", "hit"]
+
+
+# --- JSON-quoted credentials and odd records -----------------------------------------------------------------------
+
+JSON_BODY = 'body {"api_key": "sk-json-1", "token": "tok-json-2", "secret": "sec-json-3", "model": "m"}'
+JSON_SECRETS = ("sk-json-1", "tok-json-2", "sec-json-3")
+
+
+def test_redact_json_quoted_credentials() -> None:
+    from app.services.hermes_client import redact
+
+    out = redact(JSON_BODY)
+    assert not any(s in out for s in JSON_SECRETS) and '"model": "m"' in out
+    assert "token=abc123" not in redact("token=abc123") and "Bearer abc" not in redact("Bearer abc")
+
+
+def test_json_body_redacted_in_file_and_stderr(capsys) -> None:
+    app_logging.configure()
+    logging.getLogger("openai.client").info(JSON_BODY)
+    flush()
+    file_text, stderr = app_logging.APP_LOG_PATH.read_text(), capsys.readouterr().err
+    for text in (file_text, stderr):
+        assert "openai.client" in text and not any(s in text for s in JSON_SECRETS)
+
+
+def test_non_string_msg_gets_no_trailing_none() -> None:
+    rec = record({"a": 1})
+    app_logging.RedactingFilter().filter(rec)
+    assert rec.getMessage() == "{'a': 1}"
+
+
+# --- timing line formats (binding in the spec) -----------------------------------------------------------------------
+
+def lines(caplog, prefix):
+    return [m for m in caplog.messages if m.startswith(prefix)]
+
+
+def test_writer_run_line_regular_and_section(gateway, caplog) -> None:
+    from sqlmodel import Session
+
+    from app.core import db
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest, ProposalWriterRequest
+    from app.services import proposal_writer_service as pws
+
+    gateway["respond"] = standard_reply
+    with caplog.at_level(logging.INFO, logger="app.proposal_writer"):
+        with Session(db.engine, expire_on_commit=False) as session:
+            proposal = seed(session)
+            run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(force_llm=True))
+            pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
+    found = lines(caplog, "writer.run ")
+    assert len(found) == 2
+    assert re.fullmatch(rf"writer\.run run={run.id} caller=writer\.crew ms=\d+ tokens=6", found[0])
+    assert re.fullmatch(r"writer\.run run=[0-9a-f-]{36} caller=writer\.section ms=\d+ tokens=\d+", found[1])
+
+
+def test_review_attempt_and_panel_lines(panel_env, caplog) -> None:
+    from tests.test_adversarial import launch
+    from app.services.adversarial.worker import process_panel
+
+    panel = launch(panel_env)
+    with caplog.at_level(logging.INFO, logger="app.services.adversarial.worker"):
+        process_panel(panel_env[0], panel, LedgeredTransport)
+    attempts = lines(caplog, "review.attempt ")
+    assert len(attempts) == 16
+    assert all(re.fullmatch(rf"review\.attempt panel={panel} profile=\S+ ms=\d+ tokens=(\d+|unknown)", m) for m in attempts)
+    done = lines(caplog, "review.panel ")
+    assert len(done) == 1 and re.fullmatch(rf"review\.panel panel={panel} ms=\d+ attempts=16 revision=\S+", done[0])
+
+
+def test_visuals_scenes_and_images_lines(world, caplog) -> None:
+    from sqlmodel import select, Session
+
+    from app.models.visual import ProposalVisualRequest
+    from app.services.visuals import service, worker
+
+    worker._BATCHES.clear()
+    db, comfy, clock, deps = world
+    with caplog.at_level(logging.INFO, logger="app.services.visuals.worker"):
+        service.start_generation(db.session, db.proposal)
+        worker.tick(db.engine, deps)
+        assert lines(caplog, "visuals.images ") == []  # candidates are still in flight
+        clock.advance(seconds=11)
+        worker.tick(db.engine, deps)
+    with Session(db.engine) as s:
+        request = s.exec(select(ProposalVisualRequest)).one()
+    scenes = lines(caplog, "visuals.scenes ")
+    assert len(scenes) == 1 and re.fullmatch(rf"visuals\.scenes request={request.id} ms=\d+", scenes[0])
+    images = lines(caplog, "visuals.images ")
+    assert len(images) == 1
+    assert re.fullmatch(rf"visuals\.images request={request.id} count=12 ms=11000", images[0])
