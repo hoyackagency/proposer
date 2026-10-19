@@ -18,6 +18,7 @@ FIXED_SUMMARY = "Proposed intake pilot with buyer acceptance."
 NEW_LIMITATION = "Delivery dates are proposed and become firm only after Acme acceptance testing."
 OFFER_BASIS = ("Outside the offer: the Acme RFP supplies no uptime guarantee and the engagement is the controlled intake "
                "pilot only; a round-the-clock managed support desk is not a Hoyack deliverable in this proposal.")
+MILESTONE_SCOPE = "Delivers the agreed work for stage {id} of the Acme program."
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
 FINDING_PROFILE = "adversary-cfo-astra"
 CLEAN = dict(verdict="PASS", summary="Package matches the supplied synthetic evidence.", findings=[],
@@ -102,7 +103,7 @@ def scenes(call: Call) -> str:
 def milestone_scopes(call: Call) -> str:
     """One plain scope sentence per milestone id the prompt lists ("- M1 (label): ...")."""
     ids = re.findall(r"^- (M\d+)\b", call.user_text, flags=re.M)
-    return MilestoneScopes(items=[MilestoneScope(id=i, scope=f"Delivers the agreed work for stage {i} of the Acme program.") for i in ids]).model_dump_json()
+    return MilestoneScopes(items=[MilestoneScope(id=i, scope=MILESTONE_SCOPE.format(id=i)) for i in ids]).model_dump_json()
 
 
 def standard_script(models: dict[str, str]) -> dict:

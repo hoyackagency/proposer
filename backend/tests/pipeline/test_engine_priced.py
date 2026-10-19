@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from tests.engine_run_fixtures import SYNTHETIC_PLAN, synthetic_input
-from tests.pipeline import artifacts as art, flow
+from tests.pipeline import artifacts as art, flow, scripts
 
 pytestmark = pytest.mark.pipeline
 DRAFT = {**json.loads((Path(__file__).parent / "fixtures" / "standard-draft.json").read_text(encoding="utf-8")), "pricing_model": None, "pricing": ""}
@@ -50,4 +50,6 @@ def test_engine_priced_proposal_carries_the_charts(pipeline) -> None:
     assert art.docx_visual_count(docx) == 6
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert "Acme Build LLC, a Texas limited liability company with offices located at 1 Main St, Austin, TX 78701" in art.msa_preamble(result.markdown)
-    assert "{{" not in result.markdown and "M1" in result.markdown
+    assert "{{" not in result.markdown
+    assert len(pipeline.gateway.calls_of("milestone_scopes")) >= 1
+    assert scripts.MILESTONE_SCOPE.format(id="M1") in result.markdown
