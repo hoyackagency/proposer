@@ -1,0 +1,78 @@
+"""Render-time binding of the engagement schedule and its charts on a standard draft (WS12).
+
+Called after `engine_pricing.bind_standard`. The engine path (a usable offer) builds the schedule from the offer view
+and adds the `investment` chart to the engine charts; the model path builds it from the writer's pricing model, puts
+the `phases` and `hours` markers after the milestone table in Pricing and renders the schedule charts. The stored
+draft is never changed: markers, images and the schedule exist only on the returned copy.
+"""
+
+import logging
+
+from app.services.engine_pricing_render import chart_marker
+
+log = logging.getLogger("app.engagement")
+PRICING_KINDS = ("phases", "hours")  # the schedule charts that sit in Pricing; investment sits on the glance page
+
+
+def _is_table_row(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.startswith("|") and stripped.endswith("|")
+
+
+def insert_markers(pricing: str, kinds: tuple[str, ...]) -> str:
+    """The pricing text with one marker per kind at the first blank line after its first markdown table, else at the end."""
+    if not kinds:
+        return pricing
+    block = "\n\n".join(chart_marker(kind) for kind in kinds)
+    lines = pricing.split("\n")
+    start = next((i for i, line in enumerate(lines) if _is_table_row(line)), None)
+    if start is not None:
+        end = start
+        while end < len(lines) and _is_table_row(lines[end]):
+            end += 1
+        if end < len(lines) and not lines[end].strip():
+            return "\n".join(lines[:end] + ["", block] + lines[end:])
+    return pricing.rstrip("\n") + "\n\n" + block
+
+
+def bind(session, proposal, draft, *, charts: bool):
+    """The draft with its engagement schedule (and, with charts=True, the schedule charts); Gov, Planning and
+    Thunderstaff drafts, and drafts whose schedule is degenerate, come back as the same object."""
+    from app.schemas.proposal_writer import ProposalDraft
+    from app.services import charts as chart_service
+    from app.services import engagement
+    from app.services.company_profile import get_profile
+    from app.services.engine_pricing import engine_offer_view, payment_terms_text, standard_template
+    from app.services.proposal_writer_service import _structured_payment_terms
+
+    if not isinstance(draft, ProposalDraft) or not standard_template(session, proposal, draft):
+        return draft
+    terms, pricing_caption = engagement.resolve_schedule_terms_and_caption(proposal, get_profile(session), draft)
+    view = engine_offer_view(session, proposal)
+    if view is not None:
+        basis, schedule = "engine", engagement.from_offer_view(view, terms)
+    elif draft.pricing_model is not None:
+        basis, schedule = "model", engagement.from_pricing_model(draft.pricing_model, terms)
+    else:
+        basis, schedule = "model", None
+    if schedule is None:
+        log.info("engagement schedule is degenerate for proposal %s; no glance page or schedule charts", proposal.id)
+        return draft
+    # The glance page's terms caption uses the words Pricing prints: the engine Pricing's terms on the engine basis; on
+    # the model basis Pricing's own paragraph when the terms were read from it, else the resolved terms (None there
+    # means no payment table).
+    if basis == "engine":
+        terms_text = payment_terms_text(session, proposal)
+    else:
+        terms_text = pricing_caption or (_structured_payment_terms(terms) if terms else None)
+    update: dict = {"engagement": {"schedule": schedule, "terms_text": terms_text}}
+    if charts and chart_service.wanted(session, proposal, draft):
+        kinds = tuple(k for k in chart_service.kinds_for(basis, schedule) if k in chart_service.data.SCHEDULE_KINDS
+                      and (k != "investment" or getattr(proposal, "include_glance", True)))  # investment prints only on the glance page
+        resolved = chart_service.resolve(schedule=schedule, kinds=kinds)
+        base = draft.engine_charts or {"images": {}, "omitted": []}
+        update["engine_charts"] = {"images": {**base["images"], **resolved["images"]},
+                                   "omitted": [*base["omitted"], *resolved["omitted"]]}
+        if basis == "model":
+            update["pricing"] = insert_markers(draft.pricing, tuple(k for k in PRICING_KINDS if k in resolved["images"]))
+    return draft.model_copy(update=update)

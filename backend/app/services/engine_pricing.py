@@ -183,7 +183,7 @@ def _resolve_charts(session, proposal, draft, view):
 
     if not chart_service.wanted(session, proposal, draft):
         return None
-    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)))
+    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)), kinds=chart_service.data.ENGINE_KINDS)
 
 
 def bind_standard(session, proposal, draft, *, charts: bool = False):

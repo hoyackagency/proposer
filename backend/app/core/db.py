@@ -87,6 +87,7 @@ def _ensure_proposal_columns() -> None:
             "ALTER TABLE proposal ADD COLUMN hide_scope_limitations BOOLEAN DEFAULT FALSE NOT NULL"
         ),
         "include_charts": "ALTER TABLE proposal ADD COLUMN include_charts BOOLEAN DEFAULT TRUE NOT NULL",
+        "include_glance": "ALTER TABLE proposal ADD COLUMN include_glance BOOLEAN DEFAULT TRUE NOT NULL",
         "include_visuals": "ALTER TABLE proposal ADD COLUMN include_visuals BOOLEAN DEFAULT TRUE NOT NULL",
     }
     with engine.begin() as connection:

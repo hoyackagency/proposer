@@ -140,6 +140,15 @@ def _support_text(proposal: Proposal, draft: ProposalDraft) -> str:
     terms = support_terms(proposal, draft)
     return sow_sentence(terms) if terms else "Support and maintenance are not included and are quoted on request under Section 2.3."
 
+
+CHART_MARKER_LINE_RE = re.compile(r"^<!-- chart:[a-z_]+ -->\n*", re.M)
+
+
+def _without_chart_markers(text: str) -> str:
+    """Pricing without the render-time chart markers (WS12 puts them in the model path's Pricing): no chart in the SOW."""
+    return CHART_MARKER_LINE_RE.sub("", text)
+
+
 def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
     schedules = sow_schedules(draft.exhibits)
     scope = (
@@ -151,7 +160,7 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         "out in Section 2.4 and in the incorporated proposal."
     )
     contract = getattr(draft, "engine_contract", None) or {}
-    fees = (contract.get("fees") or draft.pricing).strip()
+    fees = _without_chart_markers(contract.get("fees") or draft.pricing).strip()
     if contract.get("schedule"):
         schedule = f"{schedule}\n\n{contract['schedule']}"
     if proposal.upwork_safe:

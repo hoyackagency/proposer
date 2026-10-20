@@ -7,7 +7,7 @@ from tests.pipeline import artifacts as art, flow, scripts
 
 pytestmark = pytest.mark.pipeline
 DRAFT = json.loads((Path(__file__).parent / "fixtures" / "standard-draft.json").read_text(encoding="utf-8"))
-HEADINGS = ["Overview & Objectives", "Issues You Face", "Solutions That Define Success", "Pricing", "Executive Summary", "Master Services Agreement"]
+HEADINGS = ["Engagement at a Glance", "Overview & Objectives", "Issues You Face", "Solutions That Define Success", "Pricing", "Executive Summary", "Master Services Agreement"]
 
 
 def test_standard_proposal_runs_end_to_end(pipeline) -> None:
@@ -23,7 +23,8 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     scenario = flow.Scenario(
         name="standard",
         client={"company_name": "Acme Intake (synthetic)", "contact_name": "Jordan Lee", "contact_title": "Operations Lead", "billing_rate": 150},
-        proposal={"title": "Acme intake pilot", "project_name": "Acme intake pilot", "pricing_method": "t_and_m", "msa_template": "MSA-2026.md"},
+        proposal={"title": "Acme intake pilot", "project_name": "Acme intake pilot", "pricing_method": "t_and_m", "msa_template": "MSA-2026.md",
+                  "payment_terms": {"type": "deposit_monthly", "advance_percent": 20}},
         draft=DRAFT, visuals=True, expected_warns=["msa_placeholder", "msa_placeholder", "msa_placeholder"])
     result = flow.run_pipeline(pipeline, scenario)
 
@@ -43,10 +44,11 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
         assert flow.warn_names(check) == scenario.expected_warns, (fmt, check)
 
     pdf, docx, md = result.exports["pdf"], result.exports["docx"], result.exports["markdown"]
-    assert 14 <= art.pdf_pages(pdf) <= 24, art.pdf_pages(pdf)
+    assert 16 <= art.pdf_pages(pdf) <= 22, art.pdf_pages(pdf)
     text = art.pdf_text(pdf)
     assert art.pdf_toc_matches_headings(text, HEADINGS) == []
-    assert art.print_html_chart_count(pdf) == 0 and art.docx_chart_count(docx) == 0 and art.markdown_figures(md) == []
+    assert art.print_html_chart_count(pdf) == 3 and art.docx_chart_count(docx) == 3 and len(art.markdown_figures(md)) == 3
+    assert "Engagement at a Glance" in result.markdown
     assert art.docx_visual_count(docx) == 6
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert scripts.GUARANTEE not in result.markdown and scripts.FIXED_SUMMARY in result.markdown and scripts.NEW_LIMITATION in result.markdown

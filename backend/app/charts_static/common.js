@@ -20,3 +20,9 @@ window.hoyackChart = function (s) {
   svg.append("text").attr("class", "title").attr("x", 0).attr("y", 14).text(s.title);
   return svg;
 };
+// Shorten a label with an ellipsis until its measured width fits (labels are never cut by character count).
+window.hoyackFit = function (sel, max) {
+  const node = sel.node();
+  let text = sel.text();
+  while (text.length > 1 && node.getComputedTextLength() > max) { text = text.slice(0, -2).trimEnd() + "…"; sel.text(text); }
+};

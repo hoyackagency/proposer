@@ -81,6 +81,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         billing_rate_override: float | None = None,
         upwork_safe: bool | None = None,
         include_charts: bool | None = None,
+        include_glance: bool | None = None,
         include_visuals: bool | None = None,
         hide_scope_limitations: bool | None = None,
         proposal_template: str | None = None,
@@ -95,7 +96,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         status must be one of: draft, sent, pending, accepted, declined.
         campaign_ids replaces the attached campaign set.
-        include_charts: draw the cone, heatmap and timeline charts on engine-priced proposals (default true).
+        include_charts: draw up to four charts on standard proposals (default true).
+        include_glance: print the one-page Engagement at a Glance summary on standard proposals (default true).
         include_visuals: place approved visuals (cover band, banners, concepts) in standard documents (default true).
         msa_fields replaces the MSA placeholder overrides: any MSA-2026 placeholder key (e.g. client_entity_type,
         client_formation_jurisdiction, client_notice_address, governing_law_state), plus commitment_package
@@ -121,6 +123,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
             billing_rate_override=billing_rate_override,
             upwork_safe=upwork_safe,
             include_charts=include_charts,
+            include_glance=include_glance,
             include_visuals=include_visuals,
             hide_scope_limitations=hide_scope_limitations,
             proposal_template=proposal_template,

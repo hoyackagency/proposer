@@ -143,3 +143,105 @@ def test_missing_milestone_date_omits() -> None:
     view, run = build()
     with pytest.raises(data.ChartOmitted):
         data.timeline_spec(view.model_copy(update={"milestone_dates": view.milestone_dates[:-1]}))
+
+
+# --- WS12 schedule charts ---------------------------------------------------------------------------------------
+
+from app.schemas.payment_terms import PaymentTerms  # noqa: E402
+from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate  # noqa: E402
+from app.services import charts  # noqa: E402
+from app.services.engagement import from_pricing_model  # noqa: E402
+from app.services.engine_pricing_render import MARKER_RE  # noqa: E402
+
+
+def _schedule(kind="deposit_monthly", milestones=3, advance=20, weeks=12):
+    ms = [PricingMilestoneEstimate(milestone=f"M{i + 1}", scope="s", hours=80, estimate=12000) for i in range(milestones)]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=weeks,
+                             total_hours=80 * milestones, total_budget=12000 * milestones, milestones=ms)
+    return from_pricing_model(model, PaymentTerms(type=kind, advance_percent=advance))
+
+
+def test_phases_spec_bars() -> None:
+    spec = data.phases_spec(_schedule())
+    assert spec["kind"] == "phases" and len(spec["bars"]) == 3 and spec["height"] == 70 + 30 * 3 and spec["axis"] == "weeks"
+    assert spec["bars"][0]["begin"] == 0 and spec["bars"][-1]["end"] == 12 and spec["width"] == 624
+
+
+def test_hours_spec_bars() -> None:
+    spec = data.hours_spec(_schedule())
+    assert [b["hours"] for b in spec["bars"]] == [80, 80, 80] and spec["height"] == 60 + 26 * 3
+
+
+def test_investment_spec_points() -> None:
+    spec = data.investment_spec(_schedule())
+    assert spec["points"][-1]["cumulative"] == 36000 and spec["total"] == 36000 and spec["height"] == 300
+    assert spec["axis"] == "weeks"
+
+
+def test_investment_needs_two_invoices() -> None:
+    with pytest.raises(data.ChartOmitted):
+        data.investment_spec(_schedule("substantial_completion", advance=0))
+
+
+def test_trivial_schedule_omits_phases_and_hours() -> None:
+    one = _schedule(milestones=1)
+    for make in (data.phases_spec, data.hours_spec):
+        with pytest.raises(data.ChartOmitted):
+            make(one)
+
+
+def test_schedule_specs_client_safe() -> None:
+    s = _schedule()
+    blob = json.dumps([data.phases_spec(s), data.hours_spec(s), data.investment_spec(s)]).lower()
+    assert not [w for w in UNSAFE if w in blob]
+
+
+def test_alt_sentences() -> None:
+    s = _schedule()
+    assert "3 milestones over 12 weeks" in data.phases_spec(s)["alt"]
+    assert "$36,000" in data.investment_spec(s)["alt"]
+
+
+def test_kinds_and_max_charts() -> None:
+    s = _schedule()
+    assert data.KINDS == ("heatmap", "timeline", "cone", "phases", "hours", "investment")
+    assert charts.MAX_CHARTS == 4
+    assert charts.kinds_for("model", s) == ("phases", "hours", "investment")
+    assert len(charts.kinds_for("engine", s)) == charts.MAX_CHARTS == 4
+
+
+def test_trivial_schedule_kinds() -> None:
+    assert charts.kinds_for("model", _schedule(milestones=1)) == ("investment",)
+
+
+def test_marker_re_generic() -> None:
+    assert MARKER_RE.match("<!-- chart:investment -->") and MARKER_RE.match("<!-- chart:phases -->")
+    assert not MARKER_RE.match("<!-- chart:Bad1 -->")
+
+
+def test_schedule_chart_hour_labels_match_pricing() -> None:
+    import dataclasses
+
+    from tests.engine_run_fixtures import offer_view
+    from app.services.engagement import from_offer_view
+    from app.services.engine_pricing_render import hours as fmt_hours
+
+    ms = [PricingMilestoneEstimate(milestone=f"M{i + 1}", scope="s", hours=h, estimate=1000) for i, h in enumerate((12.5, 30))]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=10, weekly_burn=1500, timeline_weeks=5,
+                             total_hours=42.5, total_budget=2000, milestones=ms)
+    s = from_pricing_model(model, None)
+    for make in (data.phases_spec, data.hours_spec):
+        assert [b["hours_label"] for b in make(s)["bars"]] == ["12.5", "30"]  # Pricing's {hours:g}, never "13"
+    engine = from_offer_view(offer_view(), None)
+    assert [b["hours_label"] for b in data.hours_spec(engine)["bars"]] == [fmt_hours(p.hours) for p in engine.phases]
+    # The alt total is the schedule's total, which Pricing prints, not a re-sum of the bars.
+    assert "totalling 50 hours" in data.hours_spec(dataclasses.replace(s, total_hours=50.0))["alt"]
+
+
+def test_chart_scripts_print_the_hours_label() -> None:
+    from pathlib import Path
+
+    static = Path(data.__file__).resolve().parents[2] / "charts_static"
+    for name in ("hours.js", "phases.js"):
+        script = (static / name).read_text()
+        assert 'b.hours_label + " h"' in script and 'num(b.hours) + " h"' not in script
