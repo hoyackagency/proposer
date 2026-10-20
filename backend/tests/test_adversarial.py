@@ -390,7 +390,7 @@ def test_review_only_switch_skips_master_revision(env, switch):
     reviser = writer([("executive_summary", "Proposed approach.")])
     process_panel(env[0], panel, FakeTransport, reviser)
     data = result(env, panel)
-    assert data["verdict"] == "BLOCKED" and data["status"] == "completed"
+    assert data["verdict"] == "CONCERNS" and data["status"] == "completed"
     assert data["revision_status"] == "skipped" and not reviser.calls
     assert data["options"]["master_revision"] is False
     assert len(FakeTransport.calls) == 16
@@ -411,7 +411,7 @@ def test_master_revision_applies_once_and_becomes_final_draft(env):
     assert prepared.findings[0]["required_fix"] and prepared.findings[0]["stable_key"]
     assert prepared.findings[0]["owner_evidence_required"] is False
     # Round-1 verdict is informational; the panel completes and the revision is final.
-    assert data["status"] == "completed" and data["verdict"] == "BLOCKED"
+    assert data["status"] == "completed" and data["verdict"] == "CONCERNS"
     assert data["revision_status"] == "applied"
     assert data["selected_run_id"] == data["revision"]["run_id"]
     key = prepared.findings[0]["stable_key"]
@@ -542,7 +542,7 @@ def test_missing_evidence_becomes_material_items(env):
     panel = launch(env, master_revision=False)
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
-    assert data["verdict"] == "BLOCKED"
+    assert data["verdict"] == "CONCERNS"
     f = data["rounds"][0]["findings"][0]
     assert f["normalized_severity"] == "material" and len(f["provenance"]) == 16
 
@@ -896,7 +896,7 @@ def test_concurrent_user_edit_never_overwritten(env):
     panel = launch(env)
     process_panel(env[0], panel, Editing, reviser)
     data = result(env, panel)
-    assert not data["selected_run_id"] and data["verdict"] == "BLOCKED"
+    assert not data["selected_run_id"] and data["verdict"] == "CONCERNS"
     assert "changed" in data["error"] and not reviser.calls
     with Session(env[0]) as s:
         assert (
@@ -3798,7 +3798,7 @@ def test_gov_pass_reviews_with_application_issues_are_valid_and_revised(env):
     report = data["rounds"][0]["report"]
     assert len(FakeTransport.calls) == 16
     assert report["valid_reviews"] == 16 and report["coverage_complete"] is True
-    assert data["verdict"] == "BLOCKED" and data["status"] == "completed"
+    assert data["verdict"] == "CONCERNS" and data["status"] == "completed"
     assert {f["category"] for f in report["findings"]} == {"deterministic_guard"}
     assert len(reviser.calls) == 1
     assert all(f["owner_evidence_required"] for f in reviser.calls[0].findings)
@@ -4091,7 +4091,9 @@ def test_low_suggestion_passes_and_score_does_not_vote(env):
     low = ReviewResult.model_validate(
         dict(CLEAN, findings=[concern(packet, severity="low", category="clarity")])
     )
-    report = consolidate([(str(i), low) for i in range(16)], 16, packet)
+    # One reviewer's low suggestion is a minor claim; two or more reviewers make it material.
+    reports = [(str(i), ReviewResult.model_validate(CLEAN)) for i in range(1, 16)]
+    report = consolidate([("0", low)] + reports, 16, packet)
     assert (
         report["verdict"] == "PASS"
         and report["score"] == 99
@@ -4122,7 +4124,7 @@ def test_arithmetic_and_capacity_block(env):
     panel = launch(env)
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
-    assert data["verdict"] == "BLOCKED"
+    assert data["verdict"] == "CONCERNS"
     assert any(
         "sum" in f["claim"] or "hours" in f["claim"]
         for f in data["rounds"][0]["findings"]
@@ -4200,7 +4202,7 @@ def test_http_start_export_gate_report_and_deletion(env):
         report = client.get(f"{base}/adversarial-reviews/{panel}/report")
         assert report.status_code == 200
         text = report.text
-        assert "Round-1 verdict (informational): BLOCKED" in text
+        assert "Round-1 verdict (informational): CONCERNS" in text
         assert "## Master revision" in text and "Status: applied" in text
         assert "### Applied" in text and "### Edited sections" in text
         assert "- executive_summary" in text
@@ -4983,7 +4985,7 @@ def test_live_acceptance_script_is_one_review_only_round_by_default(tmp_path, mo
     summary = json.loads((tmp_path / "live-report/summary.json").read_text())
     assert summary["completed"] == 16 and summary["errors"] == []
     assert summary["rounds"] == 1 and summary["status"] == "completed"
-    assert summary["verdict"] == "BLOCKED" and summary["revision_status"] == "skipped"
+    assert summary["verdict"] == "CONCERNS" and summary["revision_status"] == "skipped"
     assert summary["writer_runs"] == 1 and summary["edits_applied"] == []
     assert len(FakeTransport.calls) == 16 and WRITER_CALLS == []
 

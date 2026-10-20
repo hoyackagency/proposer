@@ -211,3 +211,60 @@ def test_reversed_range_is_normalised():
         plain_packet(),
     )
     assert len(out) == 1
+
+
+# --- rubric 2.0 (consolidate) ---
+
+from app.schemas.adversarial import VerifiedFinding, VerifiedReviewResult
+from app.services.adversarial import report as report_mod
+
+
+def _review(verdict="REVISE", severity="high", quote="line 3", loc="proposal:line 3"):
+    findings = [
+        VerifiedFinding(
+            severity=severity, category="unsupported_claim", proposal_quote=quote,
+            proposal_location=loc, source_quote=None, source_location=None,
+            explanation="No support.", client_impact="Risk.", required_fix="Cut it.",
+            verification_step="Check.",
+        )
+        for _ in range(1 if severity else 0)
+    ]
+    if not findings:
+        return VerifiedReviewResult(verdict="PASS", summary="ok", findings=[], verified_checks=["c"], missing_evidence=[])
+    return VerifiedReviewResult(verdict=verdict, summary="s", findings=findings, verified_checks=["c"], missing_evidence=[])
+
+
+def _packet():
+    packet = plain_packet()
+    packet["source_policy"] = {"missing_evidence": []}
+    packet["deterministic_issues"] = []
+    return packet
+
+
+def test_rubric_two_scores_clusters_not_findings():
+    reviews = [(f"j{i}", _review()) for i in range(16)]
+    r = report_mod.consolidate(reviews, 16, _packet())
+    assert r["schema_version"] == "2.0" and r["rubric_version"] == "2.0"
+    assert r["cluster_count"] == 1 and r["material_clusters"] == 1 and r["material_count"] == 1
+    assert r["finding_count"] == 1 and r["material_findings"] == 1
+    assert r["score"] == 88 and r["verdict"] == "CONCERNS"
+    assert r["findings"][0]["cluster_key"] == r["clusters"][0]["cluster_key"]
+    assert "1 findings in 1 claims: 1 material, 0 minor" in r["summary"]
+
+
+def test_clean_draft_passes_even_if_a_reviewer_said_revise():
+    reviews = [("j0", _review("REVISE", "low", "line 3", "proposal:line 3")),
+               ("j1", _review("REVISE", "low", "line 15", "proposal:line 15"))]
+    r = report_mod.consolidate(reviews, 2, _packet())
+    assert r["material_clusters"] == 0 and r["cluster_count"] == 2
+    assert r["verdict"] == "PASS" and r["score"] == 98
+
+
+def test_critical_cluster_blocks():
+    r = report_mod.consolidate([("j0", _review("REVISE", "critical"))], 1, _packet())
+    assert r["verdict"] == "BLOCKED" and r["score"] == 75
+
+
+def test_incomplete_coverage_blocks_and_caps_at_40():
+    r = report_mod.consolidate([("j0", _review("PASS", None))], 16, _packet())
+    assert r["verdict"] == "BLOCKED" and r["score"] == 40 and not r["coverage_complete"]

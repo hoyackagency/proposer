@@ -403,7 +403,7 @@ def test_background_worker_applies_one_master_revision_and_never_re_reviews(env)
     try:
         data = _wait_terminal(engine, pid)
         assert data["status"] == "completed" and data["revision_status"] == "applied"
-        assert data["verdict"] == "BLOCKED"  # Round-1 verdict, informational only.
+        assert data["verdict"] == "CONCERNS"  # Round-1 verdict, informational only.
         assert data["revision_run_id"] and data["selected_run_id"] == data["revision_run_id"]
         assert data["finalized_run_id"] == data["revision_run_id"]
         assert data["finalized_is_current"]
