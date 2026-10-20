@@ -15,6 +15,9 @@ from app.services.adversarial.packet import digest
 QUOTE_SIMILARITY = 0.3
 GAP_SIMILARITY = 0.15
 LINE_QUOTE_OVERLAP = 0.5
+# A quote at least this long (normalised) that a non-editable page repeats from an editable
+# section belongs to that section (Ruling G: the glance page repeats scope limitations verbatim).
+RELOCATE_MIN_CHARS = 20
 EVIDENCE_SECTION = "Evidence and inputs"
 CHECKS_SECTION = "Application checks"
 OTHER_SECTION = "Other"
@@ -34,6 +37,7 @@ _HEADING = re.compile(r"^#{1,2}\s+(.*)$")
 _LOCATION = re.compile(r"^proposal:\s*lines?\s+(\d+)(?:\s*-\s*(\d+))?$")
 _GOV_HEADING = re.compile(r"^\d+\.\s+(.*)$")
 _TOKEN = re.compile(r"[a-z0-9]{3,}")
+_BULLET = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
 _STOPWORDS = frozenset(
     "the and for are but not you all any can had her was one our out has his how its may new now "
     "see two who did get let put say she too use with that this from have will would their there "
@@ -62,6 +66,47 @@ def sections(packet):
             current = heading
         out.append(current)
     return out
+
+
+def normalised(text):
+    """Casefolded, emphasis-free, bullet-free text with runs of whitespace collapsed."""
+    lines = [_BULLET.sub("", line) for line in (text or "").splitlines()]
+    return " ".join(" ".join(lines).replace("*", "").replace("_", "").casefold().split())
+
+
+def _proposal_lines(packet):
+    text = next(
+        (d.get("text", "") for d in packet.get("documents", []) if d.get("document_id") == "proposal"),
+        "",
+    )
+    return text.splitlines()
+
+
+def _editable_sections(packet, heads, template):
+    """[(section, normalised text, [(line number, normalised line)])] of every editable section,
+    in document order."""
+    out, by_name = [], {}
+    for number, (line, section) in enumerate(zip(_proposal_lines(packet), heads), 1):
+        if _heading_text(line) or editable_field(section, template) is None:
+            continue
+        if section not in by_name:
+            by_name[section] = (section, [])
+            out.append(by_name[section])
+        by_name[section][1].append((number, normalised(line)))
+    return [(name, " ".join(t for _, t in lines if t), lines) for name, lines in out]
+
+
+def _relocation(quote, editable):
+    """(section, line span) of the first editable section whose text contains the quote."""
+    q = normalised(quote)
+    if len(q) < RELOCATE_MIN_CHARS:
+        return None
+    for name, text, lines in editable:
+        if q in text:
+            hit = [n for n, t in lines if q in t]
+            span = (hit[0], hit[0]) if hit else (lines[0][0], lines[-1][0])
+            return name, span
+    return None
 
 
 def _span(location):
@@ -187,14 +232,23 @@ def cluster(findings, packet):
     template = _template(packet)
     from app.services.adversarial import revision
 
+    editable = None
     items = []
     for f in findings:
         section = section_of(f.get("proposal_location"), heads)
+        span, moved_from = _span(f.get("proposal_location")), None
+        if span is not None and editable_field(section, template) is None:
+            if editable is None:
+                editable = _editable_sections(packet, heads, template)
+            moved = _relocation(f.get("proposal_quote"), editable)
+            if moved:
+                moved_from, (section, span) = section, moved
         items.append(
             dict(
                 f,
                 _section=section,
-                _span=_span(f.get("proposal_location")),
+                _span=span,
+                _moved_from=moved_from,
                 _quote=stems(f.get("proposal_quote")),
                 _gap=stems(f.get("explanation") or f.get("proposal_quote")),
             )
@@ -247,6 +301,8 @@ def cluster(findings, packet):
                 f.get("category") in revision.OWNER_EVIDENCE_CATEGORIES for f in group
             ),
             categories=list(dict.fromkeys(f.get("category") for f in group)),
+            # Sections a relocated member was quoted from (a page repeating this section's text).
+            quoted_in=list(dict.fromkeys(f["_moved_from"] for f in group if f["_moved_from"])),
         )
         c["material"] = is_material(c)
         out.append(c)

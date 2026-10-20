@@ -37,6 +37,13 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     by_quote = {c["quote"]: c for c in claims}
     assert (by_quote[scripts.GUARANTEE]["reviewers"], by_quote[scripts.GUARANTEE]["material"]) == (2, True), claims
     assert (by_quote[scripts.OUTSIDE_QUOTE]["reviewers"], by_quote[scripts.OUTSIDE_QUOTE]["material"]) == (1, False), claims
+    # Every member finding of the two-reviewer claim maps to that claim's decision.
+    panel = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/adversarial-reviews/{review['panel_id']}").json()
+    revision, findings = panel["revision"], panel["rounds"][0]["findings"]
+    (decision,) = [d for d in revision["decisions"] if d["cluster_key"] == by_quote[scripts.GUARANTEE]["cluster_key"]]
+    members = [f["stable_key"] for f in findings if f["proposal_quote"] == scripts.GUARANTEE]
+    assert len(members) == 2 and sorted(decision["members"]) == sorted(members), (decision, members)
+    assert decision["decision"] == "apply" and all(revision["decisions_by_finding"][k] == decision for k in members), revision
     assert all(c.headers.get("authorization") == "Bearer test-hermes-key" for c in pipeline.gateway.calls)
     assert pipeline.gateway.calls_of("unknown") == [], [c.user_text[:200] for c in pipeline.gateway.calls_of("unknown")]
 

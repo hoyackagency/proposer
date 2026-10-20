@@ -273,3 +273,57 @@ def test_single_medium_from_one_reviewer_is_minor_and_passes():
     r = report_mod.consolidate(reviews, 16, _packet())
     assert r["verdict"] == "PASS" and r["score"] == 99 and r["material_count"] == 0
     assert r["cluster_count"] == 1 and r["finding_count"] == 1
+
+
+# Ruling G: the glance page repeats scope limitations verbatim; a quote of it is a claim about
+# the editable section it repeats.
+EXCLUSION = "Production SLA, 24/7 monitoring and managed support are excluded."
+GLANCE_LINES = [
+    "# Engagement at a Glance",
+    "**Out of scope**",
+    "",
+    f"- {EXCLUSION}",
+    "- Pricing is fixed at the quoted amount for the pilot.",
+    "# Overview & Objectives",
+    "Acme needs a controlled intake pilot.",
+    "# Scope Limitations (Phase 1)",
+    f"- *{EXCLUSION}*",
+    "- Short item.",
+    "# Pricing",
+    "Pricing is fixed at the quoted amount for the pilot.",
+]
+
+
+def test_glance_quote_relocates_to_its_editable_section_and_merges():
+    packet = packet_with(GLANCE_LINES)
+    findings = [
+        finding("a", "proposal:line 4", EXCLUSION, prov=("j1",)),
+        finding("b", "proposal:line 9", EXCLUSION.upper(), prov=("j2",)),
+    ]
+    (out,) = cl.cluster(findings, packet)
+    assert out["section"] == "Scope Limitations (Phase 1)"
+    assert out["editable"] is True and out["field"] == "scope_limitations"
+    assert sorted(out["members"]) == ["a", "b"] and out["reviewers"] == 2
+    assert out["quoted_in"] == ["Engagement at a Glance"]
+    (direct,) = cl.cluster([findings[1]], packet)
+    assert direct["quoted_in"] == []
+
+
+def test_pricing_only_quote_stays_non_editable():
+    packet = packet_with(GLANCE_LINES)
+    quote = "Pricing is fixed at the quoted amount for the pilot."
+    for line, section in ((5, "Engagement at a Glance"), (12, "Pricing")):
+        (out,) = cl.cluster([finding("p", f"proposal:line {line}", quote)], packet)
+        assert out["section"] == section and out["editable"] is False and out["field"] is None
+        assert out["quoted_in"] == []
+
+
+def test_short_quote_is_not_relocated():
+    lines = GLANCE_LINES[:4] + ["- Short item."] + GLANCE_LINES[5:]
+    (out,) = cl.cluster([finding("s", "proposal:line 5", "Short item.")], packet_with(lines))
+    assert len(cl.normalised("Short item.")) < cl.RELOCATE_MIN_CHARS
+    assert out["section"] == "Engagement at a Glance" and out["editable"] is False
+
+
+def test_normalised_text():
+    assert cl.normalised("  - **Managed**\n  _support_  desk ") == "managed support desk"

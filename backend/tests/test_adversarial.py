@@ -3329,12 +3329,7 @@ def test_apply_without_an_edit_for_that_finding_is_owner_needed(env):
     assert data["revision_status"] == "applied"
     assert revision["counts"]["applied"] == 1 and revision["counts"]["owner_needed"] == 3
     unedited = [d for d in revision["decisions"] if d["severity"] != "low"]
-    # The mailbox quote is cited first on the glance page, which the revision may not edit.
-    assert {d["section"]: d["source"] for d in unedited} == {
-        "Executive Summary": "no_edit",
-        "Engagement at a Glance": "not_editable",
-        "Overview & Objectives": "no_edit",
-    }
+    assert {d["source"] for d in unedited} == {"no_edit"}
     assert any(d["severity"] == "high" for d in unedited)
 
 
