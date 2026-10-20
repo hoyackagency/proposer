@@ -39,7 +39,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         (counts of applied, declined_outside_offer, owner_needed, not_sent findings), owner_needed
         (findings that need an owner decision or evidence), panel_id (for get_review_report), error.
         authored_count is the number of sentences the writer wrote itself in the finalized draft
-        (not word for word from the reviewed draft). The revision's edit guard is a backstop, not a
+        (not word for word from the reviewed draft), by the master revision and by every completed
+        owner-answer pass. The revision's edit guard is a backstop, not a
         proof, so authored_count > 0 means the owner should read the new wording before sending:
         get_review_report lists it under "New wording to check before sending". The proposal stays
         a draft until the owner sends it.
@@ -59,8 +60,12 @@ def register(mcp: Any, client: ProposerClient) -> None:
         answer_status is unanswered, pending (answered, not yet applied), applied or still_needed (the
         answer pass applied it and the claim still needs the owner). Record an answer with
         answer_review_cluster(cluster_key) and apply them with apply_review_answers.
-        answers is {answered, pending, owner_needed, can_apply, last_pass}; last_pass is null or
-        {id, status (queued, running, completed, no_changes, failed), run_id, counts, error}. After
+        answers is {answered, pending, owner_needed, owner_needed_answered, can_apply, last_pass}:
+        answered counts every answered claim of the review, owner_needed_answered the owner_needed
+        claims that carry an answer ("N of M answered" is owner_needed_answered of owner_needed).
+        last_pass is null or {id, status (queued, running, completed, no_changes, failed), run_id,
+        counts, error, authored_sentences, authored_count}; authored_sentences is the new wording a
+        completed pass saved (each {section, sentence}), for the owner to read before sending. After
         apply_review_answers, poll until answers.last_pass.status is completed, no_changes or failed;
         finalized_run_id follows the latest completed pass. While a pass is queued or running, exports
         and draft edits return 409. The answer pass is one bounded writer pass plus the commitment
@@ -78,7 +83,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         (informational), and the master revision: findings applied, findings declined as outside
         Hoyack's offer (with the offer basis), findings that need the owner, the edited sections,
         and "New wording to check before sending" (the sentences the writer wrote itself, for the
-        owner to read before the proposal is sent).
+        owner to read before the proposal is sent). Each owner-answer pass gets its own section
+        ("Owner-answer pass N": status, decisions per claim, edits, new wording, commitment audit,
+        error); "Finalized draft" names the latest completed pass's draft when there is one.
         """
         return client.get(f"/proposals/{proposal_id}/adversarial-reviews/{panel_id}/report")
 
@@ -108,8 +115,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         latest completed pass, and each claim's answer_status becomes applied or still_needed (see
         owner_needed, keyed by cluster_key). While the pass is queued or running, exports and draft
         edits return 409. 409 is also returned when: the review is still running; there are no new
-        owner answers to apply; a pass is already running; or the draft changed after the review (an
-        edit or a new draft), because owner answers apply only to the reviewed draft: start a new
-        review in the Proposer UI, or revert the edit.
+        owner answers to apply; a pass is already running; automatic review processing is off (no
+        worker runs passes); or the draft changed after the review (an edit or a new draft), because
+        owner answers apply only to the reviewed draft: start a new review in the Proposer UI, or
+        revert the edit.
         """
         return client.post(f"/proposals/{proposal_id}/adversarial-reviews/{panel_id}/answers/apply")
