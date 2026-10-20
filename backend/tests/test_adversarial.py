@@ -6388,3 +6388,47 @@ def test_v1_record_still_loads_and_maps_decisions(env):
     assert revision["decisions_by_finding"] == {key: decision}
     text = "\n".join(master_revision_markdown(revision))
     assert "Legacy rationale." in text and key in text
+
+
+def test_report_groups_material_claims_by_section(env):
+    from app.api.routes.adversarial import download_report
+
+    FakeTransport.behavior = "correctable"
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, writer([("executive_summary", "Proposed approach.")]))
+    data = result(env, panel)
+    with Session(env[0]) as s:
+        text = download_report(env[1], panel, s).body.decode()
+    assert text.split("\n\n")[1] == "Round-1 verdict (informational): CONCERNS"
+    claims = data["rounds"][0]["report"]["clusters"]
+    assert any(c["material"] for c in claims)
+    assert text.index("### Material claims") < text.index("#### ") < text.index("## Master revision")
+    for c in claims:
+        if c["material"]:
+            assert f"#### {c['section']}" in text
+    for f in data["rounds"][0]["findings"]:
+        assert f["category"] in text
+    # The flat per-finding list is gone.
+    assert "Client impact:" not in text and "Reviewer jobs:" not in text
+    assert "Decisions: 1 applied" in text
+
+
+def test_old_panel_report_renders_with_derived_claims(env):
+    """A round written before WS11 has no stored clusters: the report derives them."""
+    from app.api.routes.adversarial import download_report
+
+    FakeTransport.behavior = "negative"
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, writer())
+    with Session(env[0]) as s:
+        round_ = s.exec(select(ReviewRound)).one()
+        report = json.loads(round_.report_json)
+        for key in ("clusters", "cluster_count", "material_clusters", "material_count"):
+            report.pop(key)
+        round_.report_json = canonical(report)
+        s.add(round_)
+        s.commit()
+        text = download_report(env[1], panel, s).body.decode()
+        category = report["findings"][0]["category"]
+    assert "### Material claims" in text and "#### " in text
+    assert category in text

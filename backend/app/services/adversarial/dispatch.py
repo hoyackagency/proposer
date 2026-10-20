@@ -7,7 +7,7 @@ import json
 import logging
 from sqlmodel import Session, select
 from app.models import AgentRun, Proposal
-from app.models.adversarial import ReviewDispatch, ReviewPanel
+from app.models.adversarial import ReviewDispatch, ReviewFinding, ReviewPanel
 from app.schemas.adversarial import StartReview
 from app.services.adversarial import service, store
 from app.services.proposal_writer_service import _latest_writer_run
@@ -112,7 +112,74 @@ TERMINAL_STATUSES = {
     "draft_failed",
     "needs_review",  # legacy
 }
-OWNER_NEEDED_LIMIT = 20
+
+
+def _round_claims(round):
+    """The round's claims: stored on its report, or derived for a round written before WS11."""
+    from app.services.adversarial import clusters
+
+    try:
+        report = json.loads(round.report_json or "{}")
+        packet = json.loads(round.packet_json or "{}")
+        return clusters.derive(report, packet) if isinstance(report, dict) and report else []
+    except (TypeError, ValueError, AttributeError, KeyError):
+        return []
+
+
+def _shared_answer(session, round, members):
+    """The owner's answer to a claim: the latest of its member findings' answers, or None."""
+    if not round or not members:
+        return None
+    rows = session.exec(
+        select(ReviewFinding).where(
+            ReviewFinding.round_id == round.id,
+            ReviewFinding.stable_key.in_(list(members)),
+            ReviewFinding.answer != None,  # noqa: E711
+        )
+    ).all()
+    rows = [r for r in rows if r.answer]
+    if not rows:
+        return None
+    return max(rows, key=lambda r: r.answered_at.timestamp() if r.answered_at else 0).answer
+
+
+def _owner_needed(session, round, revision):
+    """Every claim the master revision left for the owner, none dropped. A master_revision/2
+    decision is a claim; a /1 decision is a finding, so decided findings are folded into the
+    claim that holds them (highest severity, first rationale)."""
+    from app.services.adversarial.clusters import SEVERITY_RANK
+
+    pending = [
+        d for d in (revision["decisions"] if revision else []) if d.get("decision") == "owner_needed"
+    ]
+    claims = {c["cluster_key"]: c for c in _round_claims(round)} if round else {}
+    items = {}
+    for n, d in enumerate(pending):
+        key = d.get("cluster_key")
+        legacy = "stable_key" in d
+        slot = key or ("decision", n)
+        c = claims.get(key) or {}
+        if slot in items:
+            item = items[slot]
+            if SEVERITY_RANK.get(d.get("severity"), 0) > SEVERITY_RANK.get(item["severity"], 0):
+                item["severity"] = d.get("severity")
+            continue
+        members = list(c.get("members") or d.get("members") or [])
+        items[slot] = {
+            "cluster_key": key,
+            **({"stable_key": d["stable_key"]} if legacy and not c else {}),
+            "severity": d.get("severity"),
+            "section": d.get("section") or c.get("section"),
+            "summary": d.get("summary"),
+            "rationale": d.get("rationale"),
+            "reviewers": c.get("reviewers"),
+            "members": members,
+        }
+    out = []
+    for item in items.values():
+        answer = _shared_answer(session, round, item["members"])
+        out.append(dict(item, answer=answer, answer_status="unanswered" if answer is None else "pending"))
+    return out
 
 
 def automatic_result(session, proposal_id, run_id=None):
@@ -157,18 +224,7 @@ def automatic_result(session, proposal_id, run_id=None):
     else:
         finalized = None
     current = _latest_writer_run(session, proposal_id)
-    # Decisions are per claim (cluster_key); a master_revision/1 decision also keeps its stable_key.
-    owner_needed = [
-        {
-            "cluster_key": d.get("cluster_key"),
-            **({"stable_key": d["stable_key"]} if "stable_key" in d else {}),
-            "severity": d.get("severity"),
-            "summary": d.get("summary"),
-            "rationale": d.get("rationale"),
-        }
-        for d in (revision["decisions"] if revision else [])
-        if d.get("decision") == "owner_needed"
-    ][:OWNER_NEEDED_LIMIT]
+    owner_needed = _owner_needed(session, round, revision)
     return dict(
         automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,

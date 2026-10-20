@@ -222,24 +222,7 @@ def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
             lines.append(
                 f"- {job['role'].upper()} / {job['expected_model']} / shot {job['shot']}: {job['status']}. {job['error'] or ''}"
             )
-        for f in r["findings"]:
-            lines += [
-                f"\n### {f['severity'].upper()}: {f['category']}",
-                f"Location: {f['location']}",
-                f"Claim: {f['claim']}",
-                (
-                    "Evidence: unverified — the reviewer's source citation did not resolve in "
-                    "the evidence packet and was removed."
-                )
-                if f.get("source_unverified")
-                else f"Evidence: {f['source_location'] or 'not supplied'} — {f['source_quote'] or ''}",
-                f"Concern: {f['explanation']}",
-                f"Client impact: {f['client_impact']}",
-                f"Fix: {f['required_fix']}",
-                f"Recheck: {f['verification_step']}",
-                f"Reviewer jobs: {', '.join(f['provenance'])}",
-                f"Owner response: {f['answer'] or 'none'}",
-            ]
+        lines += claim_markdown(session, r, data["revision"])
     lines += master_revision_markdown(data["revision"])
     return PlainTextResponse(
         "\n\n".join(lines),
@@ -247,9 +230,55 @@ def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
     )
 
 
+def _clip(text, n=200):
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def claim_markdown(session, r, revision):
+    """A round's claims: material ones grouped by section with their fixes, member findings and
+    owner answers, then the minor ones, one line each. Claims come from the stored report or, for a
+    round written before WS11, are derived from its findings."""
+    from app.services.adversarial.dispatch import _round_claims
+
+    claims = _round_claims(session.get(ReviewRound, UUID(str(r["id"]))))
+    findings = {f["stable_key"]: f for f in r["findings"]}
+    decided = revision["decisions_by_finding"] if r["number"] == 1 else {}
+
+    def head(c):
+        verdicts = list(dict.fromkeys(decided[m]["decision"] for m in c["members"] if m in decided))
+        return (
+            f"- [{(c['severity'] or '').upper()}] {_clip(c.get('quote') or c.get('explanation')) or '(no quote)'}"
+            f" — {c['reviewers']} reviewers, {len(c['members'])} findings"
+            f" — {' / '.join(verdicts) or 'no decision'}"
+        )
+
+    lines = []
+    material = [c for c in claims if c["material"]]
+    if material:
+        lines.append("\n### Material claims")
+        for section in dict.fromkeys(c["section"] for c in material):
+            lines.append(f"\n#### {section}")
+            for c in (c for c in material if c["section"] == section):
+                lines.append(head(c))
+                lines += [f"  - Fix: {fix}" for fix in c["fixes"]]
+                for m in c["members"]:
+                    f = findings.get(m)
+                    if f:
+                        lines.append(
+                            f"  - {f['category']} ({', '.join(f['provenance'])})"
+                            + (f" — Owner response: {f['answer']}" if f.get("answer") else "")
+                        )
+    minor = [c for c in claims if not c["material"]]
+    if minor:
+        lines.append("\n### Minor claims")
+        lines += [head(c) for c in minor]
+    return lines
+
+
 def master_revision_markdown(revision):
     """The "Master revision" report section: applied, declined (with offer basis),
-    owner-needed and not-sent findings, and the edited sections."""
+    owner-needed and not-sent findings, and the edited sections. Decisions are per claim."""
     counts = revision["counts"]
     lines = [
         "\n## Master revision",
@@ -275,7 +304,13 @@ def master_revision_markdown(revision):
             continue
         lines.append(f"\n### {title}")
         for d in items:
-            text = f"- [{(d.get('severity') or '').upper()}] {d.get('summary') or d.get('cluster_key') or d.get('stable_key')} — {d.get('rationale') or ''}"
+            text = (
+                f"- [{(d.get('severity') or '').upper()}] "
+                + (f"{d['section']}: " if d.get("section") else "")
+                + f"{d.get('summary') or d.get('cluster_key') or d.get('stable_key')}"
+                + (f" ({len(d['members'])} findings)" if len(d.get("members") or []) > 1 else "")
+                + f" — {d.get('rationale') or ''}"
+            )
             if d.get("offer_basis"):
                 text += f" Offer basis: {d['offer_basis']}"
             lines.append(text)
