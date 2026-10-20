@@ -3,6 +3,7 @@
 
     python hermes/bootstrap.py [--check|--apply] [--hermes-root PATH] [--api-key-file PATH] [--secrets-file PATH]
                                [--only NAME ...] [--no-systemd] [--no-gateway-check] [--gateway-url URL]
+                               [--gateway-source PATH] [--manifest PATH]
 
 Steps, each planned first and applied only when nothing is blocked:
   1. Profiles. --check (the default) writes nothing and prints, per profile, what --apply would do and a diff of
@@ -12,20 +13,23 @@ Steps, each planned first and applied only when nothing is blocked:
      so an interrupted update can be recovered by hand.
   2. Root config: the declared keys (gateway.multiplex_profiles) merged into <root>/config.yaml, other keys kept.
      The gateway enables its API server from API_SERVER_KEY in the root .env; a missing name blocks (only names are
-     read from that file).
+     read from that file). With --no-systemd (a container) the profiles' key is also written into the root .env, the
+     only place a multiplexing gateway reads its own key from, and it may come from the process environment.
   3. The message-cap patch: MAX_NORMALIZED_TEXT_LENGTH in the api_server.py the gateway imports, 65_536 -> 1 MiB.
-     Idempotent; a changed upstream line blocks.
+     Idempotent; a changed upstream line blocks. --gateway-source names that file when it is not found under the
+     root (a container image's install tree).
   4. systemd user units (hermes/systemd/): the gateway, and the manifest service and timer. Skipped with
      --no-systemd. The gateway restarts only when a profile, the root config, the patch or a unit changed; with
      --no-systemd the bootstrap says to restart it instead.
   5. The manifest: verify_adversarial_profiles.py attests every declared profile (after the restart).
   6. The gateway check: GET /p/<profile>/v1/models for each profile, when nothing is pending.
 
-Each profile's .env (mode 0600) holds API_SERVER_KEY from --api-key-file plus the profile's declared extra keys,
-each taken from the profile's existing .env, else from --secrets-file. A missing key blocks its profile; nothing is
-invented. A changed value or a mode other than 0600 is drift too. Values are never printed: diffs show env lines
-as KEY=<set> or KEY=<changed>, and secret-looking values in config.yaml (api keys, tokens, headers, env maps) as
-<set>. auth.json is only checked for existence.
+Each profile's .env (mode 0600) holds API_SERVER_KEY from --api-key-file (else, with --no-systemd, from the process
+environment: a container's secret) plus the profile's declared extra keys, each taken from the profile's existing
+.env, else from --secrets-file. A missing key blocks its profile; nothing is invented. A changed value or a mode
+other than 0600 is drift too. Values are never printed: diffs show env lines as KEY=<set> or KEY=<changed>, and
+secret-looking values in config.yaml (api keys, tokens, headers, env maps) as <set>. auth.json is only checked
+for existence.
 
 Exit codes: 0 nothing to do or the apply succeeded; 1 changes pending (--check); 2 blocked (missing keys, a
 placeholder soul, a missing soul file, an unreadable key file, a config.yaml that does not parse, an unknown --only
@@ -247,24 +251,35 @@ def _plan_one(root: Path, spec: harness.ProfileSpec, api_key: str | None, secret
     return Change(spec.name, kind, diff, missing, reasons, config, soul, env, config_drift, soul_drift, env_drift)
 
 
-def plan_profiles(root: Path, spec: harness.HarnessSpec, api_key_file: Path, secrets_file: Path) -> list[Change]:
-    """One Change per declared profile. Reads the profiles' existing files; writes nothing."""
-    api_key = _read_env(Path(api_key_file)).get(API_KEY)
+def api_server_key(api_key_file: Path, environ=None) -> str | None:
+    """API_SERVER_KEY from the key file, else (a container, which passes its process environment) from `environ`."""
+    return _read_env(Path(api_key_file)).get(API_KEY) or (environ or {}).get(API_KEY) or None
+
+
+def plan_profiles(root: Path, spec: harness.HarnessSpec, api_key_file: Path, secrets_file: Path,
+                  environ=None) -> list[Change]:
+    """One Change per declared profile. Reads the profiles' existing files; writes nothing. `environ` (containers
+    only) supplies API_SERVER_KEY when the key file does not."""
+    api_key = api_server_key(api_key_file, environ)
     secrets = _read_env(Path(secrets_file))
     return [_plan_one(Path(root), profile, api_key, secrets) for profile in spec.profiles.values()]
 
 
-def _write_env(path: Path, values: dict[str, str]) -> None:
-    """Write a 0600 .env atomically: the temp file is created 0600, so the values are never world-readable."""
+def _write_private(path: Path, text: str) -> None:
+    """Write a 0600 file atomically: the temp file is created 0600, so the values are never world-readable."""
     fd, tmp = tempfile.mkstemp(prefix=".env-", dir=path.parent)
     try:
         os.fchmod(fd, ENV_MODE)
         with os.fdopen(fd, "w") as handle:
-            handle.write("".join(f"{key}={value}\n" for key, value in values.items()))
+            handle.write(text)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def _write_env(path: Path, values: dict[str, str]) -> None:
+    _write_private(path, "".join(f"{key}={value}\n" for key, value in values.items()))
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -362,23 +377,54 @@ def _merge(base: dict, overlay: dict) -> dict:
     return merged
 
 
-def ensure_root(root: Path, spec: harness.HarnessSpec) -> Change:
+def ensure_root(root: Path, spec: harness.HarnessSpec, environ=None) -> Change:
     """The root config.yaml with the declared keys merged in (other keys kept), and the root .env check: the gateway
     enables its API server platform from env names (API_SERVER_KEY) in the root .env, so a missing name blocks.
-    Only names are read from that file."""
+    Only names are read from that file. A container passes its process environment as `environ`: a non-empty name
+    there counts too, because plan_root_key writes it into the root .env in the same run."""
     root = Path(root)
     path = root / "config.yaml"
     existing = _load_yaml(path) if path.is_file() else None
     config = _merge(existing or {}, spec.root.config)
-    names = _env_names(root / ".env")
+    names = _env_names(root / ".env") | {name for name, value in (environ or {}).items() if value}
     missing = [name for name in spec.root.api_server_env if name not in names]
-    reasons = [f"root .env does not set {', '.join(missing)} (the gateway's API server needs it)"] if missing else []
+    nor = "" if environ is None else "; nor does the environment"
+    reasons = [f"root .env does not set {', '.join(missing)}{nor} (the gateway's API server needs it)"
+               ] if missing else []
     drift = existing != config
     diff = (_diff("config.yaml", _config_lines(existing), _config_lines(config)) or
             "--- config.yaml: masked values differ\n") if drift else ""
     kind = "blocked" if missing else "create" if existing is None else "update" if drift else "ok"
     files = {path: yaml.safe_dump(config, sort_keys=False)} if drift else {}
     return Change("root config", kind, diff, missing, reasons, files=files)
+
+
+def plan_root_key(root: Path, key: str | None) -> Change:
+    """A container's API_SERVER_KEY (the one its profiles get) into the root .env. A multiplexing gateway reads its own
+    key only from that file (its secret scope never falls back to the process environment), and upstream's image
+    writes a random one there on first boot. Every other line is kept as written; the value is never printed."""
+    path = Path(root) / ".env"
+    if not key:
+        return Change("root .env", "ok")
+    text = path.read_text() if path.is_file() else ""
+    current = _read_env(path).get(API_KEY)
+    if current == key:
+        return Change("root .env", "ok")
+    kept = [line for line in _lines(text) if
+            line.strip().removeprefix("export ").split("=", 1)[0].strip() != API_KEY or line.lstrip().startswith("#")]
+    if kept and not kept[-1].endswith("\n"):
+        kept[-1] += "\n"
+    before = _env_lines({API_KEY: current}) if current else []
+    diff = _diff(".env", before, _env_lines({API_KEY: key}, frozenset({API_KEY}) if current else frozenset()))
+    return Change("root .env", "update" if path.is_file() else "create", diff,
+                  files={path: "".join(kept) + f"{API_KEY}={key}\n"})
+
+
+def apply_root_key(changes: list[Change]) -> None:
+    """Write the root .env 0600 and atomically, with no backup: no extra copies of secrets."""
+    for change in changes:
+        for path, text in change.files.items():
+            _write_private(Path(path), text)
 
 
 UPSTREAM_CAP = 65_536
@@ -549,11 +595,13 @@ def plan_manifest(root: Path, spec: harness.HarnessSpec, output: Path) -> Change
     return Change("manifest", "update" if reasons else "ok", reasons=reasons)
 
 
-def write_manifest(root: Path, spec_path: Path, python: str, output: Path) -> subprocess.CompletedProcess:
+def write_manifest(root: Path, spec_path: Path, python: str, output: Path,
+                   gateway_source: Path | None = None) -> subprocess.CompletedProcess:
     """Run verify_adversarial_profiles.py, as the manifest unit does, to attest every declared profile."""
     Path(output).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    source = ["--gateway-source", str(gateway_source)] if gateway_source is not None else []
     return run_command([str(python), str(VERIFY_SCRIPT), "--hermes-root", str(root), "--context-tokens",
-                        str(CONTEXT_TOKENS), "--output", str(output), "--spec", str(spec_path)])
+                        str(CONTEXT_TOKENS), "--output", str(output), "--spec", str(spec_path), *source])
 
 
 def check_gateway(base: str, key: str | None, profiles, wait: float = 0, timeout: float = 10) -> list[Change]:
@@ -617,6 +665,9 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--unit-dir", type=Path, default=Path.home() / ".config" / "systemd" / "user")
     parser.add_argument("--python", default=sys.executable, help="the Python (with PyYAML) the manifest unit runs")
     parser.add_argument("--manifest", type=Path, help="default <hermes-root>/secrets/proposer-review-profiles.json")
+    parser.add_argument("--gateway-source", type=Path,
+                        help="the api_server.py the gateway imports (default: found from the running gateway or under "
+                             "<hermes-root>/hermes-agent)")
     parser.add_argument("--gateway-wait", type=float, default=90, help=argparse.SUPPRESS)
     parser.add_argument("--spec", type=Path, default=harness.DEFAULT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -642,17 +693,23 @@ def main(argv: list[str] | None = None) -> int:
     version = _hermes_version(args.hermes_root)
     print(f"hermes   {version or 'version unknown'} (declared {full.hermes_version})")
     pid = None if args.no_systemd else _gateway_pid()
-    source = gateway_source(args.hermes_root, pid)
+    source = (args.gateway_source if args.gateway_source.is_file() else None) if args.gateway_source else \
+        gateway_source(args.hermes_root, pid)
+    where_source = f"at {args.gateway_source}" if args.gateway_source else f"under {args.hermes_root}"
+    # A container (no systemd) gets API_SERVER_KEY as a secret in its environment, not only in files.
+    environ = dict(os.environ) if args.no_systemd else None
 
     # Each step plans its changes, then applies them. The gateway loads what the first four write, so a change in any
     # of them restarts it; the manifest is written after the restart (it attests the cap the running gateway has).
     steps = [
-        ("profiles", lambda: plan_profiles(args.hermes_root, spec, args.api_key_file, args.secrets_file),
+        ("profiles", lambda: plan_profiles(args.hermes_root, spec, args.api_key_file, args.secrets_file, environ),
          lambda changes: apply_profiles(changes, args.hermes_root)),
-        ("root", lambda: [ensure_root(args.hermes_root, full)], apply_files),
+        ("root", lambda: [ensure_root(args.hermes_root, full, environ)], apply_files),
+        *([("root key", lambda: [plan_root_key(args.hermes_root, api_server_key(args.api_key_file, environ))],
+            apply_root_key)] if environ is not None else []),
         ("cap", lambda: [patch_cap(source, full.root.message_cap, args.hermes_root / "backups") if source else Change(
-            "message cap", "blocked", reasons=[f"no gateway source found under {args.hermes_root}; is Hermes "
-                                               "installed?"])], apply_files),
+            "message cap", "blocked", reasons=[f"no gateway source found {where_source}; is Hermes installed?"])],
+         apply_files),
     ]
     if not args.no_systemd:
         steps.append(("units", lambda: [install_units(args.hermes_root, args.unit_dir, args.python)], apply_units))
@@ -692,7 +749,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"blocked  {error}")
             return 2
         if pending:
-            result = write_manifest(args.hermes_root, args.spec, args.python, args.manifest)
+            result = write_manifest(args.hermes_root, args.spec, args.python, args.manifest, args.gateway_source)
             print("".join(f"    {line}\n" for line in f"{result.stdout}{result.stderr}".strip().splitlines()), end="")
             if units_changed:
                 try:
@@ -713,7 +770,7 @@ def main(argv: list[str] | None = None) -> int:
         return code
     if args.apply and changed and args.no_systemd:
         return code  # the gateway has not loaded the changes yet
-    api_key = _read_env(Path(args.api_key_file)).get(API_KEY)
+    api_key = api_server_key(args.api_key_file, environ)
     wait = args.gateway_wait if args.apply and changed else 0
     gateway = check_gateway(args.gateway_url, api_key, spec.profiles, wait=wait)
     _report(gateway, show_diff=False)

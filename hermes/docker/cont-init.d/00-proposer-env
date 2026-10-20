@@ -1,0 +1,18 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Proposer: put the operator's gateway key into the s6 container environment before upstream's 01-hermes-setup.
+#
+# 01-hermes-setup generates a random API_SERVER_KEY into $HERMES_HOME/.env unless the container environment already
+# carries one. So the key from the hermes_api_key secret (one line API_SERVER_KEY=<key>) is written to
+# /run/s6/container_environment (tmpfs, root-only) first: 01 then leaves the .env alone, 03-proposer-bootstrap gets the
+# key in its environment (and writes it to that .env) and the healthcheck reads it from there. A key already in the
+# environment (an env file) is kept. The value is never printed.
+set -eu
+
+key_secret="${PROPOSER_HERMES_API_KEY_SECRET:-/run/secrets/hermes_api_key}"
+if [ -z "${API_SERVER_KEY:-}" ] && [ -f "$key_secret" ]; then
+    key="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}API_SERVER_KEY=//p' "$key_secret" | tail -n 1)"
+    if [ -n "$key" ]; then
+        (umask 077 && printf '%s' "$key" > /run/s6/container_environment/API_SERVER_KEY)
+    fi
+fi

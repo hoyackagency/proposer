@@ -789,9 +789,9 @@ def test_the_bootstrap_relays_a_failed_verify_without_secrets(env, runner, capsy
     assert run(env, "--apply") == 0
     real = bootstrap.write_manifest
 
-    def break_then_verify(root, spec_path, python, output):
+    def break_then_verify(root, spec_path, python, output, gateway_source=None):
         (Path(root) / "profiles" / "beta" / "config.yaml").write_text("api_key: synthetic-relay-secret: [x\n")
-        return real(root, spec_path, python, output)
+        return real(root, spec_path, python, output, gateway_source)
 
     monkeypatch.setattr(bootstrap, "write_manifest", break_then_verify)
     (env["root"] / "profiles" / "alpha" / "SOUL.md").write_text("drifted\n")
@@ -820,3 +820,243 @@ def test_the_manifest_is_replaced_atomically(env, monkeypatch):
     assert len(replaced) == 1 and replaced[0][1] == output and replaced[0][0].parent == output.parent
     assert json.loads(output.read_text())["schema_version"] == "1.2"
     assert sorted(p.name for p in output.parent.iterdir()) == [output.name]  # no temp file left
+
+
+# --- The container path (hermes/docker/, docker-compose.hermes.yml) ---
+
+
+@pytest.fixture(autouse=True)
+def no_api_server_key_in_env(monkeypatch):
+    """The container path reads API_SERVER_KEY from the process environment; never let the host's leak into a test."""
+    monkeypatch.delenv("API_SERVER_KEY", raising=False)
+
+
+def test_a_container_takes_the_api_key_from_its_environment(env, monkeypatch, capsys):
+    env["key"].write_text("# the key comes from the container's secret\n")
+    (env["root"] / ".env").write_text("OTHER_KEY=synthetic-other-value\n")
+    assert run(env, "--apply", systemd=True) == 2  # a host install still needs both files
+    out = capsys.readouterr().out
+    assert "missing keys: API_SERVER_KEY" in out and "root .env does not set API_SERVER_KEY" in out
+    monkeypatch.setenv("API_SERVER_KEY", "synthetic-env-key-0003")
+    assert run(env, "--check") == 1  # --no-systemd: the environment counts for the profiles and the root
+    out = capsys.readouterr().out
+    assert "update   root .env" in out and "+API_SERVER_KEY=<set>" in out
+    assert run(env, "--apply") == 0
+    assert read_env(env["root"] / "profiles" / "alpha" / ".env") == {"API_SERVER_KEY": "synthetic-env-key-0003"}
+    # A multiplexing gateway reads its own key only from the root .env: the bootstrap writes it there, 0600.
+    root_env = env["root"] / ".env"
+    assert root_env.read_text() == "OTHER_KEY=synthetic-other-value\nAPI_SERVER_KEY=synthetic-env-key-0003\n"
+    assert stat_mode(root_env) == 0o600 and not list(env["root"].glob(".env.bak-*"))
+    assert "synthetic-env-key-0003" not in capsys.readouterr().out
+    assert bootstrap.ensure_root(env["root"], harness.load(env["spec"]), {"API_SERVER_KEY": ""}).kind == "ok"
+    root_env.write_text("OTHER_KEY=synthetic-other-value\n")
+    assert bootstrap.ensure_root(env["root"], harness.load(env["spec"]), {"API_SERVER_KEY": ""}).kind == "blocked"
+
+
+def test_a_container_key_replaces_the_one_upstream_generated(env, monkeypatch, capsys):
+    env["key"].write_text("")  # the key comes only from the container's environment
+    root_env = env["root"] / ".env"
+    root_env.write_text(f"# seeded\nTERMINAL_TIMEOUT=60\nAPI_SERVER_KEY={ROOT_KEY}\n# API_SERVER_KEY=commented\n")
+    monkeypatch.setenv("API_SERVER_KEY", "synthetic-env-key-0003")
+    assert run(env, "--check") == 1
+    out = capsys.readouterr().out
+    assert "-API_SERVER_KEY=<set>" in out and "+API_SERVER_KEY=<changed>" in out and ROOT_KEY not in out
+    assert run(env, "--apply") == 0
+    assert root_env.read_text() == ("# seeded\nTERMINAL_TIMEOUT=60\n# API_SERVER_KEY=commented\n"
+                                    "API_SERVER_KEY=synthetic-env-key-0003\n")
+    assert bootstrap.plan_root_key(env["root"], "synthetic-env-key-0003").kind == "ok"
+    assert bootstrap.plan_root_key(env["root"], None).kind == "ok"  # no key at all: the file is left alone
+
+
+def test_the_key_file_wins_over_the_environment(env, monkeypatch):
+    monkeypatch.setenv("API_SERVER_KEY", "synthetic-env-key-0003")
+    assert run(env, "--apply") == 0
+    assert read_env(env["root"] / "profiles" / "alpha" / ".env")["API_SERVER_KEY"] == API_KEY
+    assert read_env(env["root"] / ".env")["API_SERVER_KEY"] == API_KEY  # the root and the profiles share one key
+
+
+def test_a_host_install_never_writes_the_root_env(env, monkeypatch):
+    monkeypatch.setenv("API_SERVER_KEY", "synthetic-env-key-0003")
+    assert run(env, "--apply", systemd=True) == 0
+    assert (env["root"] / ".env").read_text() == f"API_SERVER_KEY={ROOT_KEY}\n"
+
+
+def test_gateway_source_names_the_install_tree(env, runner, capsys):
+    import shutil
+
+    shutil.rmtree(env["root"] / "hermes-agent")  # an image: the gateway's source is not under HERMES_HOME
+    source = write_api_server(env["root"].parent / "opt-hermes", PATCHED)
+    assert run(env, "--apply", "--gateway-source", str(source)) == 0
+    verify = next(call for call in runner.calls if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)])
+    assert verify[-2:] == ["--gateway-source", str(source)]
+    missing = env["root"].parent / "nowhere" / "api_server.py"
+    assert run(env, "--check", "--gateway-source", str(missing)) == 2
+    assert f"no gateway source found at {missing}" in capsys.readouterr().out
+
+
+DOCKER = REPO / "hermes" / "docker"
+OVERLAY = REPO / "docker-compose.hermes.yml"
+
+
+class _ComposeLoader(yaml.SafeLoader):
+    """Compose YAML: !override and !reset are merge directives on an ordinary node."""
+
+
+for _tag in ("!override", "!reset"):
+    _ComposeLoader.add_constructor(_tag, lambda loader, node: (
+        loader.construct_sequence(node, deep=True) if isinstance(node, yaml.SequenceNode)
+        else loader.construct_mapping(node, deep=True) if isinstance(node, yaml.MappingNode)
+        else loader.construct_scalar(node)))
+
+
+def _compose(path: Path) -> dict:
+    if not path.is_file():
+        pytest.skip(f"{path.name} is not in this checkout")
+    return yaml.load(path.read_text(), Loader=_ComposeLoader)
+
+
+def _script_argv(path: Path, program: str) -> list[str]:
+    """The arguments a shell script passes to `program` (continuation lines joined, quotes dropped)."""
+    import shlex
+
+    text = path.read_text().replace("\\\n", " ")
+    line = next(line for line in text.splitlines() if program in line and not line.lstrip().startswith("#"))
+    words = shlex.split(line.split(program, 1)[1].split("||")[0])
+    return words
+
+
+def test_the_overlay_adds_a_hermes_service_on_loopback_with_its_volumes_and_healthcheck():
+    overlay = _compose(OVERLAY)
+    hermes = overlay["services"]["hermes"]
+    assert hermes["build"]["dockerfile"] == "hermes/docker/Dockerfile"
+    assert hermes["build"]["args"]["HERMES_UPSTREAM_IMAGE"] == overlay["services"]["hermes-upstream"]["image"]
+    assert hermes["volumes"] == ["hermes_home:/opt/data", "hermes_manifest:/opt/manifest"]
+    assert {"hermes_home", "hermes_manifest"} <= set(overlay["volumes"])
+    [port] = hermes["ports"]
+    assert port.startswith("127.0.0.1:") and port.endswith(":8642")
+    test = " ".join(hermes["healthcheck"]["test"])
+    assert "/v1/models" in test and "Authorization: Bearer" in test and "container_environment/API_SERVER_KEY" in test
+    assert hermes["environment"]["API_SERVER_HOST"] == "0.0.0.0"  # inside the container; the port is loopback-only
+    assert overlay["services"]["hermes-upstream"]["profiles"] == ["hermes-build"]  # build-only, never up
+
+
+def test_the_overlay_pins_the_declared_hermes_version():
+    overlay = _compose(OVERLAY)
+    ref = f"v{harness.load().hermes_version}"
+    upstream = overlay["services"]["hermes-upstream"]
+    assert upstream["build"]["context"] == f"https://github.com/NousResearch/hermes-agent.git#${{HERMES_REF:-{ref}}}"
+    assert overlay["services"]["hermes"]["build"]["args"]["HERMES_REF"] == f"${{HERMES_REF:-{ref}}}"
+    dockerfile = (DOCKER / "Dockerfile").read_text()
+    assert f"ARG HERMES_REF={ref}" in dockerfile
+    assert f"ARG HERMES_UPSTREAM_IMAGE=proposer-hermes-upstream:{ref}" in dockerfile
+    assert upstream["image"] == f"proposer-hermes-upstream:${{HERMES_REF:-{ref}}}"
+
+
+def test_the_overlay_reads_secrets_from_operator_files_and_inlines_none():
+    import re
+
+    overlay = _compose(OVERLAY)
+    assert overlay["secrets"] == {
+        "hermes_api_key": {"file": "${HERMES_ENV_FILE:-${HOME}/.hermes/secrets/proposer-ceo-api.env}"},
+        "hermes_profile_secrets": {"file": "${HERMES_PROFILE_SECRETS_FILE:-${HOME}/.hermes/secrets/hermes-profiles.env}"},
+    }
+    assert overlay["services"]["hermes"]["secrets"] == ["hermes_api_key", "hermes_profile_secrets"]
+    assert overlay["services"]["backend"]["secrets"] == ["hermes_api_key"]
+    for service in overlay["services"].values():
+        for name, value in (service.get("environment") or {}).items():
+            assert not bootstrap._secret_key(name) or str(value).startswith("/run/"), name
+    text = OVERLAY.read_text()
+    assert not re.search(r"(?m)^[^#\n]*\b[A-Z_]*(KEY|TOKEN|SECRET|PASSWORD)[A-Z_]*[ \t]*(=|:[ \t])[ \t]*[^\s$/#{]", text)
+
+
+def test_the_overlay_points_the_backend_at_the_hermes_service():
+    base, overlay = _compose(REPO / "docker-compose.yml"), _compose(OVERLAY)
+    backend = overlay["services"]["backend"]
+    assert backend["environment"]["HERMES_API_BASE"] == "http://hermes:8642"
+    assert backend["environment"]["HERMES_API_KEY_FILE"] == "/run/secrets/hermes_api_key"
+    manifest = backend["environment"]["HERMES_REVIEW_MANIFEST_FILE"]
+    assert "hermes_manifest:/run/hermes-manifest:ro" in backend["volumes"]
+    assert manifest == "/run/hermes-manifest/proposer-review-profiles.json"
+    assert backend["depends_on"] == {"hermes": {"condition": "service_healthy"}}
+    # !override replaces the backend's volumes: the base list without its two host-side Hermes binds, in step with it.
+    host_binds = [v for v in base["services"]["backend"]["volumes"]
+                  if v.endswith(":/run/secrets/hermes.env:ro") or v.endswith(":/run/hermes-review-profiles.json:ro")]
+    assert len(host_binds) == 2
+    kept = [v for v in base["services"]["backend"]["volumes"] if v not in host_binds]
+    assert [v for v in backend["volumes"] if not v.startswith("hermes_manifest:")] == kept
+    assert "volumes: !override" in OVERLAY.read_text()
+
+
+def test_the_image_keeps_upstreams_init_and_ships_the_bootstrap_with_the_verify_script():
+    dockerfile = (DOCKER / "Dockerfile").read_text()
+    lines = [line for line in dockerfile.splitlines() if line and not line.startswith("#")]
+    assert lines[:2] == ["ARG HERMES_UPSTREAM_IMAGE=proposer-hermes-upstream:v0.21.6", "FROM ${HERMES_UPSTREAM_IMAGE}"]
+    assert not any(line.startswith("ENTRYPOINT") for line in lines)  # upstream's dispatcher execs s6's /init
+    assert "COPY hermes /opt/proposer/hermes" in lines
+    assert ("COPY backend/scripts/verify_adversarial_profiles.py "
+            "/opt/proposer/backend/scripts/verify_adversarial_profiles.py") in lines
+    assert "bootstrap.patch_cap(" in dockerfile and "change.kind == 'blocked' and sys.exit(2)" in dockerfile
+    for script in ("00-proposer-env", "03-proposer-bootstrap"):
+        assert f"COPY --chmod=0755 hermes/docker/cont-init.d/{script} /etc/cont-init.d/{script}" in lines
+    assert "COPY hermes/docker/s6-rc.d/ /etc/s6-overlay/s6-rc.d/" in lines
+    assert "ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2" in lines and lines[-1] == 'CMD [ "gateway", "run" ]'
+    # The paths the image copies to are the ones bootstrap.py and the verify script resolve from.
+    assert bootstrap.VERIFY_SCRIPT.relative_to(bootstrap.REPO) == Path("backend/scripts/verify_adversarial_profiles.py")
+
+
+def test_the_container_bootstrap_runs_apply_without_systemd_into_the_volume():
+    script = DOCKER / "cont-init.d" / "03-proposer-bootstrap"
+    assert os.access(script, os.X_OK) and script.read_text().startswith("#!/command/with-contenv sh\n")
+    argv = _script_argv(script, "/opt/proposer/hermes/bootstrap.py")
+    assert argv[:4] == ["--apply", "--no-systemd", "--no-gateway-check", "--hermes-root"]
+    args = bootstrap._parse([word.replace("$HERMES_HOME", "/opt/data") for word in argv])
+    assert args.apply and args.no_systemd and args.no_gateway_check and args.hermes_root == Path("/opt/data")
+    assert args.gateway_source == Path("/opt/hermes/gateway/platforms/api_server.py")
+    assert str(args.manifest) == "$manifest" and str(args.api_key_file) == "$private/api.env"
+    assert 'manifest="${PROPOSER_MANIFEST:-/opt/manifest/proposer-review-profiles.json}"' in script.read_text()
+    assert "s6-setuidgid hermes" in script.read_text()  # the gateway's user owns what the bootstrap writes
+
+
+def test_the_manifest_refresh_is_a_supervised_service_every_six_hours_at_most():
+    service = DOCKER / "s6-rc.d" / "proposer-manifest"
+    assert (service / "type").read_text().strip() == "longrun"
+    assert (DOCKER / "s6-rc.d" / "user" / "contents.d" / "proposer-manifest").is_file()
+    assert (service / "dependencies.d" / "base").is_file()
+    run_script = service / "run"
+    text = run_script.read_text()
+    assert os.access(run_script, os.X_OK) and text.startswith("#!/command/with-contenv sh\n")
+    assert 'interval="${PROPOSER_MANIFEST_INTERVAL_SECONDS:-21600}"' in text
+    assert '[ "$interval" -gt 21600 ] && interval=21600' in text and 6 * 3600 == 21600
+    argv = _script_argv(run_script, "verify_adversarial_profiles.py")
+    assert argv[argv.index("--context-tokens") + 1] == str(bootstrap.CONTEXT_TOKENS)
+    assert argv[argv.index("--output") + 1] == "$manifest"
+    assert argv[argv.index("--gateway-source") + 1] == "/opt/hermes/gateway/platforms/api_server.py"
+    assert 'manifest="${PROPOSER_MANIFEST:-/opt/manifest/proposer-review-profiles.json}"' in text
+
+
+def test_the_gateway_key_reaches_the_environment_before_upstream_generates_one():
+    # Upstream's 01-hermes-setup writes a random API_SERVER_KEY into the root .env (which wins at runtime) unless the
+    # container environment has one: 00-proposer-env sorts before it and puts the secret's key there.
+    env_script = DOCKER / "cont-init.d" / "00-proposer-env"
+    assert "00-proposer-env" < "01-hermes-setup" and "02-reconcile-profiles" < "03-proposer-bootstrap"  # run order
+    text = env_script.read_text()
+    assert os.access(env_script, os.X_OK) and text.startswith("#!/command/with-contenv sh\n")
+    assert "/run/s6/container_environment/API_SERVER_KEY" in text and "umask 077" in text
+    assert 'if [ -z "${API_SERVER_KEY:-}" ]' in text  # a key already in the environment is kept
+    assert "echo" not in text.split("set -eu", 1)[1]  # nothing is printed, least of all the key
+
+
+def test_the_key_line_parsers_match_the_bootstraps_env_reader(tmp_path):
+    """00-proposer-env reads the key secret with sed; it must read the line bootstrap._read_env reads."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("sed"):
+        pytest.skip("no sed")
+    text = (DOCKER / "cont-init.d" / "00-proposer-env").read_text()
+    expression = text.split("sed -n '", 1)[1].split("'", 1)[0]
+    for line in ("API_SERVER_KEY=synthetic-a", "export API_SERVER_KEY=synthetic-b", "# API_SERVER_KEY=nope\nAPI_SERVER_KEY=c"):
+        path = tmp_path / "api.env"
+        path.write_text(line + "\n")
+        out = subprocess.run(["sed", "-n", expression, str(path)], capture_output=True, text=True, check=True).stdout
+        assert out.splitlines()[-1] == bootstrap._read_env(path)["API_SERVER_KEY"]
