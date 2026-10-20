@@ -626,6 +626,9 @@ def update_latest_proposal_draft(
         raise ValueError("Proposal not found")
     # Read the latest draft under the per-proposal draft lock (released when the edit commits).
     lock_proposal_drafts(session, proposal_id)
+    from app.services.adversarial.answers import refuse_edit_while_pass_runs
+
+    refuse_edit_while_pass_runs(session, proposal_id)
     latest_run = _latest_writer_run(session, proposal_id)
     if latest_run is None:
         raise ValueError("Proposal writer run not found")
@@ -677,6 +680,9 @@ def regenerate_proposal_section(
     proposal_id: UUID,
     request: ProposalSectionRegenerateRequest,
 ) -> AgentRun:
+    from app.services.adversarial.answers import refuse_edit_while_pass_runs
+
+    refuse_edit_while_pass_runs(session, proposal_id)
     latest = _latest_writer_run(session, proposal_id)
     if latest and json.loads(latest.output_json).get("template_key") == "gov":
         from app.services.gov_writer_service import regenerate_gov_section

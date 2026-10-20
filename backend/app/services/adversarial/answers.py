@@ -20,6 +20,8 @@ DRAFT_CHANGED = (
     "The draft changed after the review (an edit or a new draft). Owner answers apply only to "
     "the reviewed draft: start a new review, or revert the edit."
 )
+NOT_FINISHED = "Answers can be recorded once the review is finished."
+PASS_RUNNING_EDIT = "An owner-answer pass is running; edit the draft once it finishes."
 
 ACTIVE_PASS = ("queued", "running")
 # A pass that finished: its answers were sent and decided, whether or not a draft was saved.
@@ -30,15 +32,17 @@ def answer_sha(text):
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def _claims(round):
+def _claims(round, report=None):
     from app.services.adversarial.dispatch import round_claims
 
-    return round_claims(round)
+    return round_claims(round, report)
 
 
 def answer_cluster(session, panel, cluster_key, text):
     """Set (or, for empty text, clear) the owner's answer on every member finding of a claim.
-    The caller commits."""
+    Only a finished review takes answers (ValueError otherwise). The caller commits."""
+    if panel.status not in service.TERMINAL:
+        raise ValueError(NOT_FINISHED)
     round = service.first_round(session, panel.id)
     claim = next((c for c in _claims(round) if c.get("cluster_key") == cluster_key), None)
     if not claim:
@@ -59,7 +63,7 @@ def answer_cluster(session, panel, cluster_key, text):
     return {"cluster_key": cluster_key, "members": len(found), "answer": text}
 
 
-def cluster_answers(session, round):
+def cluster_answers(session, round, claims=None):
     """The shared answer per answered claim. If members disagree, the latest answer wins."""
     if not round:
         return {}
@@ -74,7 +78,7 @@ def cluster_answers(session, round):
         if r.answer
     }
     out = {}
-    for claim in _claims(round):
+    for claim in _claims(round) if claims is None else claims:
         rows = [answered[m] for m in claim.get("members") or [] if m in answered]
         if rows:
             latest = max(rows, key=lambda r: r.answered_at.timestamp() if r.answered_at else 0)
@@ -97,22 +101,25 @@ def _loads(text):
     return value if isinstance(value, dict) else {}
 
 
-def answer_statuses(session, panel):
-    """unanswered | pending | applied | still_needed for every claim of the panel's round.
+def state(session, panel, report=None):
+    """One read of the panel's answers, shared by every helper in one call (a status poll reads
+    the claims once): the round, its claims, the answer and the status per claim. `report` is the
+    round's parsed report when the caller already has it.
 
     An answer's status comes from the latest finished pass that sent that claim: the same text
     (sha) gives that pass's decision (apply: applied, anything else: still_needed); different
     text is pending. Failed, queued and running passes do not count."""
     round = service.first_round(session, panel.id)
-    current = cluster_answers(session, round)
+    claims = _claims(round, report)
+    current = cluster_answers(session, round, claims)
     finished = _passes(session, panel, FINISHED_PASS)
-    out = {}
-    for claim in _claims(round):
+    statuses = {}
+    for claim in claims:
         key = claim["cluster_key"]
         if key not in current:
-            out[key] = "unanswered"
+            statuses[key] = "unanswered"
             continue
-        out[key] = "pending"
+        statuses[key] = "pending"
         for item in finished:
             sent = _loads(item.answers_json).get(key)
             if sent is None:
@@ -126,16 +133,20 @@ def answer_statuses(session, panel):
                     ),
                     None,
                 )
-                out[key] = "applied" if decision == "apply" else "still_needed"
+                statuses[key] = "applied" if decision == "apply" else "still_needed"
             break
-    return out
+    return {"round": round, "claims": claims, "answers": current, "statuses": statuses}
 
 
-def pending(session, panel):
+def answer_statuses(session, panel):
+    """unanswered | pending | applied | still_needed for every claim of the panel's round."""
+    return state(session, panel)["statuses"]
+
+
+def pending(session, panel, read=None):
     """{cluster_key: answer text} for each answer no finished pass has sent as it now reads."""
-    statuses = answer_statuses(session, panel)
-    answers = cluster_answers(session, service.first_round(session, panel.id))
-    return {k: v for k, v in answers.items() if statuses.get(k) == "pending"}
+    read = read or state(session, panel)
+    return {k: v for k, v in read["answers"].items() if read["statuses"].get(k) == "pending"}
 
 
 def latest_pass(session, panel):
@@ -163,11 +174,11 @@ def _active_pass(session, proposal_id):
     ).first()
 
 
-def blocker(session, panel):
+def blocker(session, panel, read=None):
     """Why an answer pass cannot start for this panel now, or None."""
     if panel.status not in service.TERMINAL:
         return PANEL_NOT_TERMINAL
-    if not pending(session, panel):
+    if not pending(session, panel, read):
         return NO_PENDING
     if _active_pass(session, panel.proposal_id):
         return PASS_ACTIVE
@@ -187,13 +198,14 @@ def start_pass(session, proposal_id, panel_id):
         raise ValueError("Another review is starting for this proposal")
     try:
         session.expire_all()
-        reason = blocker(session, panel)
+        read = state(session, panel)
+        reason = blocker(session, panel, read)
         if reason:
             raise ValueError(reason)
-        sent = pending(session, panel)
+        sent = pending(session, panel, read)
         item = ReviewAnswerPass(
             panel_id=panel.id,
-            round_id=service.first_round(session, panel.id).id,
+            round_id=read["round"].id,
             proposal_id=proposal_id,
             base_run_id=finalized_run_id(session, panel),
             answers_json=canonical(
@@ -208,16 +220,26 @@ def start_pass(session, proposal_id, panel_id):
         store.release(session.get_bind(), key, owner)
 
 
-def summary(session, panel, owner_needed, statuses=None):
+def refuse_edit_while_pass_runs(session, proposal_id):
+    """Draft edits wait while an owner-answer pass is queued or running (its draft would be
+    built on a stale base). Edits during a normal review stay allowed."""
+    from app.services.engine_pricing import ConflictError
+
+    if _active_pass(session, proposal_id):
+        raise ConflictError(PASS_RUNNING_EDIT)
+
+
+def summary(session, panel, owner_needed, read=None):
     """The status API's answers block."""
-    statuses = answer_statuses(session, panel) if statuses is None else statuses
+    read = read or state(session, panel)
+    statuses = read["statuses"]
     last = latest_pass(session, panel)
     record = _loads(last.record_json) if last else {}
     return {
         "answered": sum(1 for s in statuses.values() if s != "unanswered"),
         "pending": sum(1 for s in statuses.values() if s == "pending"),
         "owner_needed": len(owner_needed),
-        "can_apply": blocker(session, panel) is None,
+        "can_apply": blocker(session, panel, read) is None,
         "last_pass": {
             "id": str(last.id),
             "status": last.status,

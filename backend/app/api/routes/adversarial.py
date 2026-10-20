@@ -181,6 +181,8 @@ def answer_cluster(
         result = answers.answer_cluster(session, panel, cluster_key, payload.answer)
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     session.commit()
     return {
         "recorded": True,

@@ -4,6 +4,7 @@ pass rows a worker would write are built by hand in the master_revision/2 record
 # ruff: noqa: F811 — pytest injects imported fixtures into test arguments
 
 import json
+import re
 from contextlib import contextmanager
 from uuid import uuid4
 import pytest
@@ -236,7 +237,7 @@ def test_apply_refuses_when_the_owner_edited_after_review(env):
         pws.update_latest_proposal_draft(
             s, pid, pws.ProposalDraftUpdate(executive_summary="Owner edit.")
         )
-        with pytest.raises(ValueError, match="^" + answers.DRAFT_CHANGED.replace("(", r"\(").replace(")", r"\)") + "$"):
+        with pytest.raises(ValueError, match="^" + re.escape(answers.DRAFT_CHANGED) + "$"):
             answers.start_pass(s, pid, panel.id)
         status = automatic_result(s, pid, revision.id)
         assert status["answers"]["can_apply"] is False and not status["finalized_is_current"]
@@ -282,9 +283,19 @@ def test_queued_pass_blocks_exports_and_edits(env):
         s.commit()
         item = answers.start_pass(s, pid, panel.id)
         assert service.review_in_progress(s, pid)
+        runs = len(s.exec(select(AgentRun)).all())
         with http(engine) as client:
-            gate = client.post(f"/api/v1/proposals/{pid}/documents/markdown")
+            base = f"/api/v1/proposals/{pid}"
+            gate = client.post(f"{base}/documents/markdown")
             assert gate.status_code == 409 and gate.json()["detail"] == service.IN_PROGRESS
+            edit = client.patch(f"{base}/agents/draft", json={"executive_summary": "Owner edit."})
+            assert edit.status_code == 409 and edit.json()["detail"] == answers.PASS_RUNNING_EDIT
+            regen = client.post(
+                f"{base}/agents/draft/regenerate-section", json={"section_key": "executive_summary"}
+            )
+            assert regen.status_code == 409 and regen.json()["detail"] == answers.PASS_RUNNING_EDIT
+        s.expire_all()
+        assert len(s.exec(select(AgentRun)).all()) == runs  # nothing was saved
         with pytest.raises(ValueError, match=service.IN_PROGRESS):
             service.delivery_guard(s, pid)
         with pytest.raises(ValueError, match="answer pass"):
@@ -297,6 +308,10 @@ def test_queued_pass_blocks_exports_and_edits(env):
         s.add(item)
         s.commit()
         assert service.delivery_guard(s, pid) is None
+        # Once the pass finished, edits are allowed again.
+        assert pws.update_latest_proposal_draft(
+            s, pid, pws.ProposalDraftUpdate(executive_summary="Owner edit.")
+        )
         panel_id = panel.id
     with Session(engine) as s:
         service.delete_reviews(s, pid)
@@ -362,3 +377,33 @@ def test_answer_status_transitions(env):
         answers.answer_cluster(s, panel, "c2", "We host it.")
         s.commit()
         assert answers.answer_statuses(s, panel)["c2"] == "pending"
+
+
+def test_edits_during_a_normal_review_stay_allowed(env):
+    engine, pid = env
+    with Session(engine) as s:
+        panel = service.start(s, pid, StartReview())
+        assert panel.status == "queued" and service.review_in_progress(s, pid)
+        assert pws.update_latest_proposal_draft(
+            s, pid, pws.ProposalDraftUpdate(executive_summary="Owner edit.")
+        )
+
+
+def test_answers_are_recorded_only_on_a_finished_review(env):
+    engine, pid = env
+    with Session(engine) as s:
+        panel = finished_panel(s, pid)
+        panel.status = "revising"
+        s.add(panel)
+        s.commit()
+        with pytest.raises(ValueError, match="^" + re.escape(answers.NOT_FINISHED) + "$"):
+            answers.answer_cluster(s, panel, "c1", "Six weeks.")
+        panel_id = panel.id
+    with http(engine) as client:
+        resp = client.post(
+            f"/api/v1/proposals/{pid}/adversarial-reviews/{panel_id}/clusters/c1/answer",
+            json={"answer": "Six weeks."},
+        )
+        assert resp.status_code == 409 and resp.json()["detail"] == answers.NOT_FINISHED
+    with Session(engine) as s:
+        assert all(r.answer is None for r in rows(s, s.get(ReviewPanel, panel_id)).values())
