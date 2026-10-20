@@ -2,7 +2,7 @@
 """Create the art-director Hermes profile (WS5) from the no-tools adversary-ceo-sol profile.
 
 It writes config.yaml (reasoning medium, no API-server tools, memory off, X Search disabled), SOUL.md from the repo
-(backend/app/services/visuals/art_director_soul.md) and a 0600 .env holding only API_SERVER_KEY. An existing
+(hermes/souls/art-director.md) and a 0600 .env holding only API_SERVER_KEY. An existing
 profile is never overwritten; --update-soul rewrites only its SOUL.md. Without --apply nothing is written.
 Restart the gateway afterwards: systemctl --user restart hermes-gateway.service
 """
@@ -17,7 +17,9 @@ import yaml
 
 SOURCE = "adversary-ceo-sol"
 NAME = "art-director"
-SOUL = Path(__file__).resolve().parents[1] / "app" / "services" / "visuals" / "art_director_soul.md"
+# The souls live in hermes/souls/ at the repo root (/app/hermes in the image).
+HERMES = next(p for p in Path(__file__).resolve().parents if (p / "hermes" / "profiles.yaml").exists()) / "hermes"
+SOUL = HERMES / "souls" / "art-director.md"
 
 
 def provision(root: Path, apply: bool = False, update_soul: bool = False) -> str:

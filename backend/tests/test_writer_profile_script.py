@@ -7,7 +7,9 @@ import pytest
 import yaml
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "provision_writer_profile.py"
-SOUL = Path(__file__).resolve().parents[1] / "app" / "services" / "proposal_writer_soul.md"
+# The souls live in hermes/souls/ at the repo root (/app/hermes in the image).
+HERMES = next(p for p in Path(__file__).resolve().parents if (p / "hermes" / "profiles.yaml").exists()) / "hermes"
+SOUL = HERMES / "souls" / "proposal-writer.md"
 
 
 def load():

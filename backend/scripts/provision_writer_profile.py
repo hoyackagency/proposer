@@ -3,7 +3,7 @@
 
 The defaults make the proposal-writer profile: gpt-6-astra on openai-codex, reasoning max, max_turns 4, no API-server
 or CLI tools, no MCP servers, memory off, X Search disabled, no fallback model, SOUL.md from the repo
-(backend/app/services/proposal_writer_soul.md) and a 0600 .env holding only API_SERVER_KEY copied from the source
+(hermes/souls/proposal-writer.md) and a 0600 .env holding only API_SERVER_KEY copied from the source
 profile. Another writer (an Ollama or Kimi model) is the same command with --name/--model/--provider/--base-url.
 An existing profile is never overwritten; --update-soul rewrites only its SOUL.md. Without --apply nothing is written.
 Restart the gateway afterwards: systemctl --user restart hermes-gateway.service
@@ -25,7 +25,9 @@ DEFAULT_BASE_URL = "https://chatgpt.com/backend-api/codex"
 DEFAULT_REASONING = "max"
 REASONING_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 FALLBACK_KEYS = ("fallback_model", "fallback_models", "fallback_provider", "fallback_providers")
-SOUL = Path(__file__).resolve().parents[1] / "app" / "services" / "proposal_writer_soul.md"
+# The souls live in hermes/souls/ at the repo root (/app/hermes in the image).
+HERMES = next(p for p in Path(__file__).resolve().parents if (p / "hermes" / "profiles.yaml").exists()) / "hermes"
+SOUL = HERMES / "souls" / "proposal-writer.md"
 
 
 def provision(

@@ -1,0 +1,265 @@
+# Proposer's Hermes harness, declared. hermes/bootstrap.py builds or checks a Hermes root from this file.
+#
+# Every profile gets the same hardening from hermes/harness.py render_config: memory and user profile off,
+# platform_toolsets cli and api_server empty, x_search disabled, no mcp_servers and no fallback_* keys.
+# Rendering merges over a profile's existing config.yaml, so keys this file does not model are kept.
+#
+# Secrets never live here. extra_env lists key NAMES only; the bootstrap reads their values from the
+# operator's secret files. API_SERVER_KEY is written to every profile and is not listed.
+#
+# Reviewer and art-director values are captured from the live machine (2026-10-20). Specialists default to
+# gpt-6-astra / openai-codex / reasoning max; change a model by editing its lines and re-running the bootstrap.
+
+hermes_version: "0.21.6"  # gateway_state.json code_version on the machine the reviewers were captured from
+
+root:
+  config:
+    gateway:
+      multiplex_profiles: true
+  api_server: true
+  message_cap: 1048576
+
+profiles:
+  # Specialists: one per Proposer job.
+  proposal-estimator:
+    kind: specialist
+    roles: [estimator]
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/proposal-estimator.md
+    extra_env: []
+  proposal-pricing:
+    kind: specialist
+    roles: [pricing]
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/proposal-pricing.md
+    extra_env: []
+  proposal-writer:
+    kind: specialist
+    roles: [writer]
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/proposal-writer.md
+    extra_env: []
+  planning-sizer:
+    kind: specialist
+    roles: [sizer]
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/planning-sizer.md
+    extra_env: []
+  gov-writer:
+    kind: specialist
+    roles: [gov]
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/gov-writer.md
+    extra_env: []
+  revision-editor:
+    kind: specialist
+    roles: [revision]
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/revision-editor.md
+    extra_env: []
+  commitment-auditor:
+    kind: specialist
+    roles: [auditor]
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/commitment-auditor.md
+    extra_env: []
+  # Visual scenes (as live).
+  art-director:
+    kind: art
+    roles: [art]
+    model: gpt-5.6-sol
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: medium
+    max_turns: 4
+    soul: souls/art-director.md
+    extra_env: []
+  # The adversarial review panel: four lenses across four models (as live).
+  adversary-ceo-sol:
+    kind: reviewer
+    roles: []
+    model: gpt-5.6-sol
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-ceo-sol.md
+    extra_env: []
+  adversary-ceo-astra:
+    kind: reviewer
+    roles: []
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-ceo-astra.md
+    extra_env: []
+  adversary-ceo-deepseek:
+    kind: reviewer
+    roles: []
+    model: deepseek-v4.1-flash
+    provider: ollama-cloud
+    base_url: https://ollama.com/v1
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-ceo-deepseek.md
+    extra_env: [OLLAMA_API_KEY]
+  adversary-ceo-grok:
+    kind: reviewer
+    roles: []
+    model: grok-4.6
+    provider: xai-oauth
+    base_url: https://api.x.ai/v1
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-ceo-grok.md
+    extra_env: []
+  adversary-cfo-sol:
+    kind: reviewer
+    roles: []
+    model: gpt-5.6-sol
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-cfo-sol.md
+    extra_env: []
+  adversary-cfo-astra:
+    kind: reviewer
+    roles: []
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-cfo-astra.md
+    extra_env: []
+  adversary-cfo-deepseek:
+    kind: reviewer
+    roles: []
+    model: deepseek-v4.1-flash
+    provider: ollama-cloud
+    base_url: https://ollama.com/v1
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-cfo-deepseek.md
+    extra_env: [OLLAMA_API_KEY]
+  adversary-cfo-grok:
+    kind: reviewer
+    roles: []
+    model: grok-4.6
+    provider: xai-oauth
+    base_url: https://api.x.ai/v1
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-cfo-grok.md
+    extra_env: []
+  adversary-coo-sol:
+    kind: reviewer
+    roles: []
+    model: gpt-5.6-sol
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-coo-sol.md
+    extra_env: []
+  adversary-coo-astra:
+    kind: reviewer
+    roles: []
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-coo-astra.md
+    extra_env: []
+  adversary-coo-deepseek:
+    kind: reviewer
+    roles: []
+    model: deepseek-v4.1-flash
+    provider: ollama-cloud
+    base_url: https://ollama.com/v1
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-coo-deepseek.md
+    extra_env: [OLLAMA_API_KEY]
+  adversary-coo-grok:
+    kind: reviewer
+    roles: []
+    model: grok-4.6
+    provider: xai-oauth
+    base_url: https://api.x.ai/v1
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-coo-grok.md
+    extra_env: []
+  adversary-cto-sol:
+    kind: reviewer
+    roles: []
+    model: gpt-5.6-sol
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-cto-sol.md
+    extra_env: []
+  adversary-cto-astra:
+    kind: reviewer
+    roles: []
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-cto-astra.md
+    extra_env: []
+  adversary-cto-deepseek:
+    kind: reviewer
+    roles: []
+    model: deepseek-v4.1-flash
+    provider: ollama-cloud
+    base_url: https://ollama.com/v1
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-cto-deepseek.md
+    extra_env: [OLLAMA_API_KEY]
+  adversary-cto-grok:
+    kind: reviewer
+    roles: []
+    model: grok-4.6
+    provider: xai-oauth
+    base_url: https://api.x.ai/v1
+    reasoning_effort: high
+    max_turns: 4
+    soul: souls/adversary-cto-grok.md
+    extra_env: []
