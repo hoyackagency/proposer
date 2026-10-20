@@ -2,15 +2,16 @@
 
 Consolidated on 2026-10-12. Proposer is the priority application; Updraft is the next priority. Phone integrations use the same gateway.
 
-Proposer's adversarial review uses this gateway for its 16 reviewer profiles. Since the owner decision of 2026-10-12, every fresh draft gets one review followed by one writer master revision, and that revision is the finalized draft ([spec](hermes-adversarial-review-swarm-spec.md), [implementation](hermes-adversarial-review-implementation.md)). Deployment steps are [below](#deploying-the-review-feature).
+The harness (24 Proposer profiles, the bootstrap, systemd units and the container path) is declared in the repo; install, update and troubleshooting steps are in the runbook, `hermes/README.md`. Proposer's adversarial review uses this gateway for its 16 reviewer profiles. Since the owner decision of 2026-10-12, every fresh draft gets one review followed by one writer master revision, and that revision is the finalized draft ([spec](hermes-adversarial-review-swarm-spec.md), [implementation](hermes-adversarial-review-implementation.md)). Deployment steps are [below](#deploying-the-review-feature).
 
 ## Runtime topology
 
-One WSL user service, `hermes-gateway.service`, owns `127.0.0.1:8642`. The default profile and all 22 named profiles (23 total after the CTO/Grok expansion) are served by that process. Docker Desktop clients reach it through `http://host.docker.internal:8642`.
+One WSL user service, `hermes-gateway.service`, owns `127.0.0.1:8642`. The default profile and every named profile (Proposer's 24 plus the phone and Atlas profiles) are served by that process. Docker Desktop clients reach it through `http://host.docker.internal:8642`.
 
 | Consumer/profile | Base URL |
 |---|---|
-| Proposer writer | `http://host.docker.internal:8642/p/ceo/v1` |
+| Proposer writer | `http://host.docker.internal:8642/p/proposal-writer/v1` |
+| Proposer specialists | `http://host.docker.internal:8642/p/{proposal-estimator,proposal-pricing,planning-sizer,gov-writer,revision-editor,commitment-auditor,art-director}/v1` |
 | Proposer reviewers | `http://host.docker.internal:8642/p/adversary-{role}-{family}/v1` |
 | Phonebot | `http://127.0.0.1:8642/p/phonebot` |
 | John Yoder | `http://127.0.0.1:8642/p/jyoder` |
