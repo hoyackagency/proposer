@@ -410,13 +410,15 @@ export type AnswerStatus = "unanswered" | "pending" | "applied" | "still_needed"
 
 /** One owner-needed claim: the cluster of findings that make the same point. */
 export type OwnerNeededClaim = {
-  cluster_key: string;
+  /** Null on items from older reviews: they carry no claim to answer. */
+  cluster_key: string | null;
   severity: string;
   section: string;
   summary: string;
   rationale: string;
-  reviewers: number;
-  members: number;
+  reviewers: number | null;
+  /** Stable keys of the findings in the claim. */
+  members: string[];
   answer: string | null;
   answer_status: AnswerStatus;
 };
@@ -440,7 +442,9 @@ export type ReviewCluster = {
   severity: string;
   dimension: string | null;
   reviewers: number;
-  members: number;
+  /** Stable keys of the findings in the claim. */
+  members: string[];
+  /** Stable key of the representative finding (not text); the headline comes from quote or explanation. */
   representative: string;
   quote: string | null;
   explanation: string;
@@ -511,7 +515,7 @@ export type FindingDecisionKind = "apply" | "decline_outside_offer" | "owner_nee
 export type FindingDecision = {
   /** Per-claim decisions carry cluster_key and members; old panels carry only stable_key. */
   cluster_key?: string;
-  members?: number;
+  members?: string[];
   section?: string;
   stable_key?: string;
   decision: FindingDecisionKind;

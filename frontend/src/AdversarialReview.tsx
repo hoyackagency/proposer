@@ -108,16 +108,16 @@ function ownerNeededFrom(panel: ReviewPanel): OwnerNeededClaim[] {
   return (panel.revision?.decisions ?? [])
     .filter(d => d.decision === "owner_needed")
     .map(d => {
-      const key = d.cluster_key ?? d.stable_key ?? "";
+      const key = d.cluster_key ?? d.stable_key ?? null;
       const finding = d.stable_key ? findings.get(d.stable_key) : undefined;
       return {
         cluster_key: key,
         severity: d.severity ?? finding?.severity ?? "",
         section: d.section ?? "",
-        summary: d.summary ?? finding?.claim ?? finding?.explanation ?? key,
+        summary: d.summary ?? finding?.claim ?? finding?.explanation ?? key ?? "",
         rationale: d.rationale ?? "",
-        reviewers: 0,
-        members: d.members ?? 1,
+        reviewers: null,
+        members: d.members ?? (d.stable_key ? [d.stable_key] : []),
         answer: null,
         answer_status: "unanswered" as AnswerStatus,
       };
@@ -161,9 +161,9 @@ function clustersOf(round: ReviewPanel["rounds"][number]): ReviewCluster[] {
     severity: f.severity,
     dimension: null,
     reviewers: f.provenance.length,
-    members: 1,
-    representative: f.claim,
-    quote: f.source_quote,
+    members: [f.stable_key],
+    representative: f.stable_key,
+    quote: null,
     explanation: f.explanation,
     fixes: f.required_fix ? [f.required_fix] : [],
     owner_evidence_required: false,
@@ -183,6 +183,8 @@ function bySection(clusters: ReviewCluster[]) {
     .sort((a, b) => Number(b.material) - Number(a.material));
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 function Claim({ cluster, decision, members, decisions, onAnswer }: {
   cluster: ReviewCluster;
   decision?: FindingDecision;
@@ -196,9 +198,9 @@ function Claim({ cluster, decision, members, decisions, onAnswer }: {
       <Badge colorScheme={cluster.severity === "low" ? "gray" : "orange"}>{cluster.severity}</Badge>
       {cluster.material && <Badge colorScheme="red">material</Badge>}
       {tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}
-      <Text fontSize="sm" color="gray.600">{cluster.reviewers} reviewer{cluster.reviewers === 1 ? "" : "s"} · {cluster.members} finding{cluster.members === 1 ? "" : "s"}</Text>
+      <Text fontSize="sm" color="gray.600">{plural(cluster.reviewers, "reviewer")} · {plural(cluster.members.length, "finding")}</Text>
     </HStack>
-    <Text mt={2} fontWeight="600">{cluster.representative}</Text>
+    <Text mt={2} fontWeight="600">{cluster.quote ?? (cluster.explanation || members.find(f => f.stable_key === cluster.representative)?.claim) ?? cluster.explanation}</Text>
     <Text mt={1}>{cluster.explanation}</Text>
     {cluster.quote && <Text fontSize="sm" mt={1}><strong>Draft says:</strong> {cluster.quote}</Text>}
     {cluster.fixes.length > 0 && <Stack as="ul" pl={5} spacing={0} mt={1}>{cluster.fixes.map((f, i) => <Text as="li" key={i} fontSize="sm"><strong>Fix:</strong> {f}</Text>)}</Stack>}
@@ -212,6 +214,7 @@ function Claim({ cluster, decision, members, decisions, onAnswer }: {
 
 /** One owner-needed claim with its answer box. An empty answer clears the stored one. */
 function OwnerClaim({ claim, onSave, readOnly }: { claim: OwnerNeededClaim; onSave: (answer: string) => Promise<unknown>; readOnly: boolean }) {
+  const legacy = claim.cluster_key == null;
   const [answer, setAnswer] = useState(claim.answer ?? "");
   // A refetch that changes the stored answer (another tab, a cleared answer) replaces the draft text.
   useEffect(() => setAnswer(claim.answer ?? ""), [claim.answer]);
@@ -222,11 +225,12 @@ function OwnerClaim({ claim, onSave, readOnly }: { claim: OwnerNeededClaim; onSa
     <HStack flexWrap="wrap">
       {claim.severity && <Badge colorScheme="orange">{claim.severity}</Badge>}
       {claim.section && <Badge>{label(claim.section)}</Badge>}
-      {!readOnly && <Badge colorScheme={status.color} data-testid="answer-status">{status.text}</Badge>}
+      {!readOnly && !legacy && <Badge colorScheme={status.color} data-testid="answer-status">{status.text}</Badge>}
       <Text fontWeight="600">{claim.summary}</Text>
     </HStack>
     {claim.rationale && <Text fontSize="sm">{claim.rationale}</Text>}
-    {!readOnly && <>
+    {!readOnly && legacy && <Text fontSize="sm" color="gray.600">This item is from an older review. Answers apply to its findings in the round view below.</Text>}
+    {!readOnly && !legacy && <>
       <FormControl mt={2}><FormLabel fontSize="sm">Your answer</FormLabel><Textarea size="sm" value={answer} onChange={e => setAnswer(e.target.value)} placeholder="Record the evidence or decision. Clear the box and save to remove an answer." /></FormControl>
       <Button mt={2} size="sm" onClick={() => save.mutate()} isDisabled={!dirty} isLoading={save.isPending}>Save answer</Button>
       {save.error && <Text color="red.600" role="alert">{errorDetail(save.error)}</Text>}
@@ -246,6 +250,13 @@ function sameFailure(revisionError: string, panelError: string | null | undefine
 }
 
 function RevisionSummary({ proposalId, panel, automatic, onChanged }: { proposalId: string; panel: ReviewPanel; automatic?: AutomaticReview; onChanged: () => unknown }) {
+  // Hooks stay above the early returns: the same instance moves from "revising" to a result.
+  const toast = useToast();
+  const apply = useMutation({
+    mutationFn: () => api.applyReviewAnswers(proposalId, panel.id),
+    onSuccess: () => onChanged(),
+    onError: (e: Error) => toast({ status: "error", title: "Could not apply answers", description: errorDetail(e) }),
+  });
   const block = panel.revision ?? null;
   const status = automatic?.revision_status ?? panel.revision_status ?? block?.status ?? null;
   // The backend always sends a revision block; its status is null when no master revision was
@@ -266,12 +277,6 @@ function RevisionSummary({ proposalId, panel, automatic, onChanged }: { proposal
   const answers = automatic?.answers ?? null;
   const pass = answers?.last_pass ?? null;
   const passRunning = pass?.status === "queued" || pass?.status === "running";
-  const toast = useToast();
-  const apply = useMutation({
-    mutationFn: () => api.applyReviewAnswers(proposalId, panel.id),
-    onSuccess: () => onChanged(),
-    onError: (e: Error) => toast({ status: "error", title: "Could not apply answers", description: errorDetail(e) }),
-  });
   const editsApplied = revision?.edits_applied ?? [];
   const editsDropped = revision?.edits_dropped ?? [];
   // Sentences the writer wrote itself (applied revisions only). The edit guard is a backstop, not a
@@ -307,8 +312,8 @@ function RevisionSummary({ proposalId, panel, automatic, onChanged }: { proposal
       </Box>}
       {ownerNeeded.length > 0 && <Box>
         <Heading as="h4" size="xs" mb={2} data-testid="owner-decisions-needed">Owner decisions needed</Heading>
-        <Stack spacing={3}>{ownerNeeded.map(o => <OwnerClaim key={o.cluster_key} claim={o} readOnly={!automatic}
-          onSave={answer => api.answerReviewCluster(proposalId, panel.id, o.cluster_key, answer).then(() => onChanged())} />)}</Stack>
+        <Stack spacing={3}>{ownerNeeded.map((o, i) => <OwnerClaim key={o.cluster_key ?? `${o.summary}-${i}`} claim={o} readOnly={!automatic}
+          onSave={answer => o.cluster_key == null ? Promise.resolve() : api.answerReviewCluster(proposalId, panel.id, o.cluster_key, answer).then(() => onChanged())} />)}</Stack>
         {automatic && answers && <Stack mt={3} spacing={1}>
           <HStack flexWrap="wrap">
             <Button data-testid="apply-answers" size="sm" colorScheme="purple" onClick={() => apply.mutate()} isLoading={apply.isPending} isDisabled={!answers.can_apply || passRunning}>Apply answers ({answers.pending})</Button>
