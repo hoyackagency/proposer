@@ -3,4 +3,4 @@ Description=Refresh the Proposer adversarial-review reviewer manifest (expires a
 
 [Service]
 Type=oneshot
-ExecStart=@PYTHON@ @REPO@/backend/scripts/verify_adversarial_profiles.py --hermes-root @HERMES_ROOT@ --context-tokens 262144 --output @HERMES_ROOT@/secrets/proposer-review-profiles.json
+ExecStart=@PYTHON@ @REPO@/backend/scripts/verify_adversarial_profiles.py --hermes-root @HERMES_ROOT@ --context-tokens 262144 --output @HERMES_ROOT@/proposer-manifest/review-profiles.json

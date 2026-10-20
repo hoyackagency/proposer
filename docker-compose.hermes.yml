@@ -66,10 +66,10 @@ services:
       HERMES_API_KEY_FILE: /run/secrets/hermes_api_key
       # The manifest volume is mounted as a directory: the verify script replaces the file atomically, and a single
       # file bind mount would keep showing the old inode.
-      HERMES_REVIEW_MANIFEST_FILE: /run/hermes-manifest/proposer-review-profiles.json
+      HERMES_REVIEW_MANIFEST_FILE: /run/hermes-manifest/review-profiles.json
     secrets:
       - hermes_api_key
-    # docker-compose.yml's volumes without its two host-side Hermes binds (the key file and the host manifest),
+    # docker-compose.yml's volumes without its two host-side Hermes binds (the key file and the host manifest directory),
     # plus the manifest volume read-only. Keep the rest in step with docker-compose.yml (a test checks).
     volumes: !override
       - ./.env:/app/.env:ro

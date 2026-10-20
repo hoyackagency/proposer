@@ -13,7 +13,7 @@ case "$interval" in
 esac
 [ "$interval" -gt 21600 ] && interval=21600
 [ "$interval" -lt 60 ] && interval=60
-manifest="${PROPOSER_MANIFEST:-/opt/manifest/proposer-review-profiles.json}"
+manifest="${PROPOSER_MANIFEST:-/opt/manifest/review-profiles.json}"
 
 while :; do
     s6-setuidgid hermes env HOME="$HERMES_HOME" /opt/proposer/venv/bin/python \

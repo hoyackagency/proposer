@@ -199,15 +199,16 @@ def test_update_writes_backup_then_config(env):
 def test_env_keeps_extra_declared_keys_and_never_prints_values(env, capsys):
     assert run(env, "--apply") == 0
     dest = env["root"] / "profiles" / "beta"
-    # The operator set the profile's own key by hand; an undeclared key is dropped.
+    # The profile's own key differs from the secrets file's (a key rotated there): the secrets file wins, so the
+    # rotation reaches the profile (Ruling S's value drift shows <changed>); an undeclared key is dropped.
     (dest / ".env").write_text(f"API_SERVER_KEY={API_KEY}\nOLLAMA_API_KEY={OLLAMA_EXISTING}\nSTRAY_KEY=synthetic-stray\n")
     os.chmod(dest / ".env", 0o644)
     capsys.readouterr()
     assert run(env, "--check") == 1
     change = plan(env)["beta"]
-    assert change.kind == "update" and "-STRAY_KEY=<set>" in change.diff
+    assert change.kind == "update" and "-STRAY_KEY=<set>" in change.diff and "+OLLAMA_API_KEY=<changed>" in change.diff
     assert run(env, "--apply") == 0
-    assert read_env(dest / ".env") == {"API_SERVER_KEY": API_KEY, "OLLAMA_API_KEY": OLLAMA_EXISTING}
+    assert read_env(dest / ".env") == {"API_SERVER_KEY": API_KEY, "OLLAMA_API_KEY": OLLAMA_FROM_SECRETS}
     assert (dest / ".env").stat().st_mode & 0o777 == 0o600
     assert not list(dest.glob(".env.bak-*"))
     # A fresh profile takes the extra key from the secrets file; the diff names keys only.
@@ -510,7 +511,7 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert "Restart=always" in gateway and "WantedBy=default.target" in gateway
     manifest = units["proposer-review-manifest.service"]
     assert (f"ExecStart=/opt/py/bin/python /srv/proposer/backend/scripts/verify_adversarial_profiles.py "
-            f"--hermes-root {root} --context-tokens 262144 --output {root}/secrets/proposer-review-profiles.json\n") in manifest
+            f"--hermes-root {root} --context-tokens 262144 --output {root}/proposer-manifest/review-profiles.json\n") in manifest
     timer = units["proposer-review-manifest.timer"]
     assert "OnBootSec=2min\n" in timer and "OnUnitActiveSec=6h\n" in timer and "Persistent=true\n" in timer
     assert "WantedBy=timers.target" in timer
@@ -580,9 +581,9 @@ def test_apply_writes_a_manifest_of_every_declared_profile(env):
     import json
 
     assert run(env, "--apply") == 0
-    manifest = json.loads((env["root"] / "secrets" / "proposer-review-profiles.json").read_text())
+    manifest = json.loads((env["root"] / "proposer-manifest" / "review-profiles.json").read_text())
     assert manifest["schema_version"] == "1.2" and set(manifest["profiles"]) == {"alpha", "beta"}
-    assert stat_mode(env["root"] / "secrets") == 0o700
+    assert stat_mode(env["root"] / "proposer-manifest") == 0o755  # non-secret: the backend container reads it
 
 
 def stat_mode(path: Path) -> int:
@@ -752,7 +753,7 @@ def test_a_non_mapping_root_section_is_an_update_not_a_traceback(env, value):
 @pytest.mark.parametrize("text", ['{"verified_at": 1e12, "profiles": []}', '{"verified_at": 1e12, "profiles": "x"}',
                                   '[]', '"text"', '{"verified_at": "soon", "profiles": {}}'])
 def test_a_manifest_of_the_wrong_shape_is_unreadable(env, text):
-    output = env["root"] / "secrets" / "proposer-review-profiles.json"
+    output = env["root"] / "proposer-manifest" / "review-profiles.json"
     output.parent.mkdir()
     output.write_text(text)
     change = bootstrap.plan_manifest(env["root"], harness.load(env["spec"]), output)
@@ -806,7 +807,7 @@ def test_the_manifest_is_replaced_atomically(env, monkeypatch):
     import json
 
     assert run(env, "--apply") == 0
-    output = env["root"] / "secrets" / "proposer-review-profiles.json"
+    output = env["root"] / "proposer-manifest" / "review-profiles.json"
     replaced = []
     vap = bootstrap._verify_module()
     real_replace = vap.os.replace
@@ -982,11 +983,11 @@ def test_the_overlay_points_the_backend_at_the_hermes_service():
     assert backend["environment"]["HERMES_API_KEY_FILE"] == "/run/secrets/hermes_api_key"
     manifest = backend["environment"]["HERMES_REVIEW_MANIFEST_FILE"]
     assert "hermes_manifest:/run/hermes-manifest:ro" in backend["volumes"]
-    assert manifest == "/run/hermes-manifest/proposer-review-profiles.json"
+    assert manifest == "/run/hermes-manifest/review-profiles.json"
     assert backend["depends_on"] == {"hermes": {"condition": "service_healthy"}}
     # !override replaces the backend's volumes: the base list without its two host-side Hermes binds, in step with it.
     host_binds = [v for v in base["services"]["backend"]["volumes"]
-                  if v.endswith(":/run/secrets/hermes.env:ro") or v.endswith(":/run/hermes-review-profiles.json:ro")]
+                  if v.endswith(":/run/secrets/hermes.env:ro") or v.endswith(":/run/hermes-manifest:ro")]
     assert len(host_binds) == 2
     kept = [v for v in base["services"]["backend"]["volumes"] if v not in host_binds]
     assert [v for v in backend["volumes"] if not v.startswith("hermes_manifest:")] == kept
@@ -1007,7 +1008,10 @@ def test_the_image_keeps_upstreams_init_and_ships_the_bootstrap_with_the_verify_
     assert "COPY hermes/docker/s6-rc.d/ /etc/s6-overlay/s6-rc.d/" in lines
     assert "ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2" in lines and lines[-1] == 'CMD [ "gateway", "run" ]'
     # The paths the image copies to are the ones bootstrap.py and the verify script resolve from.
-    assert bootstrap.VERIFY_SCRIPT.relative_to(bootstrap.REPO) == Path("backend/scripts/verify_adversarial_profiles.py")
+    # (The backend image flattens backend/ into /app, so there the script is scripts/ beside hermes/.)
+    assert bootstrap.VERIFY_SCRIPT.is_file()
+    assert bootstrap.VERIFY_SCRIPT.relative_to(bootstrap.REPO) in (
+        Path("backend/scripts/verify_adversarial_profiles.py"), Path("scripts/verify_adversarial_profiles.py"))
 
 
 def test_the_container_bootstrap_runs_apply_without_systemd_into_the_volume():
@@ -1019,7 +1023,7 @@ def test_the_container_bootstrap_runs_apply_without_systemd_into_the_volume():
     assert args.apply and args.no_systemd and args.no_gateway_check and args.hermes_root == Path("/opt/data")
     assert args.gateway_source == Path("/opt/hermes/gateway/platforms/api_server.py")
     assert str(args.manifest) == "$manifest" and str(args.api_key_file) == "$private/api.env"
-    assert 'manifest="${PROPOSER_MANIFEST:-/opt/manifest/proposer-review-profiles.json}"' in script.read_text()
+    assert 'manifest="${PROPOSER_MANIFEST:-/opt/manifest/review-profiles.json}"' in script.read_text()
     assert "s6-setuidgid hermes" in script.read_text()  # the gateway's user owns what the bootstrap writes
 
 
@@ -1037,7 +1041,7 @@ def test_the_manifest_refresh_is_a_supervised_service_every_six_hours_at_most():
     assert argv[argv.index("--context-tokens") + 1] == str(bootstrap.CONTEXT_TOKENS)
     assert argv[argv.index("--output") + 1] == "$manifest"
     assert argv[argv.index("--gateway-source") + 1] == "/opt/hermes/gateway/platforms/api_server.py"
-    assert 'manifest="${PROPOSER_MANIFEST:-/opt/manifest/proposer-review-profiles.json}"' in text
+    assert 'manifest="${PROPOSER_MANIFEST:-/opt/manifest/review-profiles.json}"' in text
 
 
 def test_the_gateway_key_reaches_the_environment_before_upstream_generates_one():
@@ -1097,3 +1101,53 @@ def test_the_backend_reads_the_key_secret_format(tmp_path, monkeypatch, line):
     finally:
         monkeypatch.delenv("HERMES_API_KEY_FILE")
         config.get_settings.cache_clear()
+
+
+def test_the_base_compose_mounts_the_manifest_directory_not_the_file():
+    # Ruling AA: verify_adversarial_profiles.py replaces the manifest atomically (a new inode); a single-file bind
+    # mount keeps the old inode, so the backend would read a frozen manifest that expires after 24 h.
+    backend = _compose(REPO / "docker-compose.yml")["services"]["backend"]
+    environment = backend["environment"]
+    assert environment["HERMES_REVIEW_MANIFEST_FILE"] == "/run/hermes-manifest/review-profiles.json"
+    assert environment["HERMES_REQUIRE_ATTESTATION"] == "${HERMES_REQUIRE_ATTESTATION:-true}"
+    mounts = [v for v in backend["volumes"] if "manifest" in v]
+    assert mounts == ["${HERMES_REVIEW_MANIFEST_DIR:-${HOME}/.hermes/proposer-manifest}:/run/hermes-manifest:ro"]
+    assert not any(".json" in v or "/.hermes/secrets}" in v or v.split(":")[0].endswith("/secrets")
+                   for v in backend["volumes"])
+    # The host's writers (the bootstrap default and the timer's unit) write into that directory.
+    root = Path("/home/u/.hermes")
+    assert bootstrap.default_manifest(root) == root / "proposer-manifest" / "review-profiles.json"
+    unit = (bootstrap.SYSTEMD / "proposer-review-manifest.service.in").read_text()
+    assert "--output @HERMES_ROOT@/proposer-manifest/review-profiles.json" in unit
+    assert "secrets" not in unit
+
+
+def test_a_key_the_secrets_file_does_not_set_is_kept_from_the_profile(env):
+    assert run(env, "--apply") == 0
+    dest = env["root"] / "profiles" / "beta"
+    (dest / ".env").write_text(f"API_SERVER_KEY={API_KEY}\nOLLAMA_API_KEY={OLLAMA_EXISTING}\n")
+    os.chmod(dest / ".env", 0o600)
+    env["secrets"].write_text("")
+    assert plan(env)["beta"].kind == "ok"
+
+
+def test_unit_diffs_mask_environment_values(env, capsys):
+    (env["units"]).mkdir(exist_ok=True)
+    gateway = env["units"] / "hermes-gateway.service"
+    gateway.write_text('[Service]\nEnvironment="PATH=/synthetic/path"\nEnvironment="HERMES_HOME=/x"\n'
+                       'Environment=SYNTHETIC_TOKEN=synthetic-unit-secret\n')
+    change = bootstrap.install_units(env["root"], env["units"], "/opt/py/bin/python", repo=Path("/srv/proposer"))
+    assert 'Environment="HERMES_HOME=<set>"' in change.diff and "-Environment=SYNTHETIC_TOKEN=<set>" in change.diff
+    assert "synthetic-unit-secret" not in change.diff and "/synthetic/path" not in change.diff
+    assert str(env["root"]) not in "".join(line for line in change.diff.splitlines() if "Environment" in line)
+
+
+def test_repo_names_the_checkout_the_manifest_unit_runs_from(env, tmp_path):
+    other = tmp_path / "main-checkout"
+    (other / "backend" / "scripts").mkdir(parents=True)
+    (other / "backend" / "scripts" / "verify_adversarial_profiles.py").write_text("")
+    assert bootstrap._parse(["--repo", str(other)]).repo == other
+    assert bootstrap._parse([]).repo == bootstrap.REPO
+    units = bootstrap.render_units(env["root"], env["units"], "/py", repo=other)
+    assert f"/py {other}/backend/scripts/verify_adversarial_profiles.py" in units["proposer-review-manifest.service"]
+    assert run(env, "--check", "--repo", str(tmp_path / "not-a-checkout"), systemd=True) == 2

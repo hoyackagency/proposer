@@ -49,7 +49,7 @@ RUN chmod 0755 /etc/s6-overlay/s6-rc.d/proposer-manifest/run && \
 # A failed cont-init script (a blocked bootstrap) stops the container instead of starting a gateway with an
 # unbuilt harness.
 ENV S6_BEHAVIOUR_IF_STAGE2_FAILS=2
-ENV PROPOSER_MANIFEST=/opt/manifest/proposer-review-profiles.json
+ENV PROPOSER_MANIFEST=/opt/manifest/review-profiles.json
 
 EXPOSE 8642
 CMD [ "gateway", "run" ]

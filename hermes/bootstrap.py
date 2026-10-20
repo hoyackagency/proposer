@@ -3,7 +3,7 @@
 
     python hermes/bootstrap.py [--check|--apply] [--hermes-root PATH] [--api-key-file PATH] [--secrets-file PATH]
                                [--only NAME ...] [--no-systemd] [--no-gateway-check] [--gateway-url URL]
-                               [--gateway-source PATH] [--manifest PATH]
+                               [--gateway-source PATH] [--manifest PATH] [--repo PATH]
 
 Steps, each planned first and applied only when nothing is blocked:
   1. Profiles. --check (the default) writes nothing and prints, per profile, what --apply would do and a diff of
@@ -25,8 +25,8 @@ Steps, each planned first and applied only when nothing is blocked:
   6. The gateway check: GET /p/<profile>/v1/models for each profile, when nothing is pending.
 
 Each profile's .env (mode 0600) holds API_SERVER_KEY from --api-key-file (else, with --no-systemd, from the process
-environment: a container's secret) plus the profile's declared extra keys, each taken from the profile's existing
-.env, else from --secrets-file. A missing key blocks its profile; nothing is invented. A changed value or a mode
+environment: a container's secret) plus the profile's declared extra keys, each taken from --secrets-file, else from
+the profile's existing .env (so a key rotated in the secrets file reaches every profile). A missing key blocks its profile; nothing is invented. A changed value or a mode
 other than 0600 is drift too. Values are never printed: diffs show env lines as KEY=<set> or KEY=<changed>, and
 secret-looking values in config.yaml (api keys, tokens, headers, env maps) as <set>. auth.json is only checked
 for existence.
@@ -34,7 +34,9 @@ for existence.
 Exit codes: 0 nothing to do or the apply succeeded; 1 changes pending (--check); 2 blocked (missing keys, a
 placeholder soul, a missing soul file, an unreadable key file, a config.yaml that does not parse, an unknown --only
 name, no Hermes root, a changed cap line, an incomplete manifest or a gateway that does not serve a profile).
-A blocked run applies nothing.
+A run blocked while planning (steps 1-4) applies nothing. The manifest and gateway steps run after the apply, so a
+failure there exits 2 with the applied changes kept: with --only, the manifest still attests every declared profile,
+and one outside --only that cannot be attested fails it. Fix that profile and re-run.
 """
 
 import argparse
@@ -65,7 +67,11 @@ from hermes import harness  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 SYSTEMD = Path(__file__).resolve().parent / "systemd"
-VERIFY_SCRIPT = REPO / "backend" / "scripts" / "verify_adversarial_profiles.py"
+# The repo layout (and the Hermes image's /opt/proposer) keeps it under backend/scripts; the backend image flattens
+# backend/ into /app, so there it is /app/scripts beside /app/hermes.
+VERIFY_SCRIPT = next((path for path in (REPO / "backend" / "scripts" / "verify_adversarial_profiles.py",
+                                        REPO / "scripts" / "verify_adversarial_profiles.py") if path.is_file()),
+                     REPO / "backend" / "scripts" / "verify_adversarial_profiles.py")
 
 API_KEY = "API_SERVER_KEY"
 PLACEHOLDER = "PLACEHOLDER"
@@ -211,7 +217,9 @@ def _plan_one(root: Path, spec: harness.ProfileSpec, api_key: str | None, secret
     else:
         missing.append(API_KEY)
     for key in spec.extra_env:
-        value = existing_env.get(key) or secrets.get(key)
+        # The secrets file wins, so a key rotated there reaches existing profiles (shown as KEY=<changed>); the
+        # profile's own .env only fills in a key the secrets file does not set.
+        value = secrets.get(key) or existing_env.get(key)
         if value:
             env[key] = value
         else:
@@ -502,6 +510,13 @@ UNITS = {
     "proposer-review-manifest.timer": "proposer-review-manifest.timer",
 }
 _UNIT_PATH = re.compile(r'^Environment="PATH=([^"]*)"$', re.MULTILINE)
+_UNIT_ENV = re.compile(r'^(Environment="?[A-Za-z_][A-Za-z0-9_]*=)[^\n]*$', re.MULTILINE)
+
+
+def _mask_unit(text: str) -> str:
+    """A unit safe to print: every Environment= value becomes <set> (a unit can carry a key in its environment)."""
+    return _UNIT_ENV.sub(lambda found: f"{found.group(1)}{MASK}" + ('"' if found.group(1).startswith('Environment="') else ""),
+                         text)
 
 
 def _unit_path(root: Path, installed: Path) -> str:
@@ -540,7 +555,8 @@ def install_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) ->
         if existing != text:
             files[path] = text
             created += existing is None
-            diff += _diff(name, _lines(existing or ""), _lines(text))
+            diff += (_diff(name, _lines(_mask_unit(existing or "")), _lines(_mask_unit(text))) or
+                     f"--- {name}: masked values differ\n")
     kind = "ok" if not files else "create" if created == len(UNITS) else "update"
     return Change("systemd units", kind, diff, files=files)
 
@@ -563,7 +579,9 @@ MANIFEST_MAX_AGE_SECONDS = 24 * 3600  # Proposer's freshness rule (hermes_client
 
 
 def default_manifest(root: Path) -> Path:
-    return Path(root) / "secrets" / "proposer-review-profiles.json"
+    """Non-secret, in its own directory: the backend mounts the directory (a file bind mount would keep the inode
+    that the verify script's atomic replace leaves behind, and serve a manifest that goes stale)."""
+    return Path(root) / "proposer-manifest" / "review-profiles.json"
 
 
 def _sha(path: Path) -> str | None:
@@ -598,7 +616,8 @@ def plan_manifest(root: Path, spec: harness.HarnessSpec, output: Path) -> Change
 def write_manifest(root: Path, spec_path: Path, python: str, output: Path,
                    gateway_source: Path | None = None) -> subprocess.CompletedProcess:
     """Run verify_adversarial_profiles.py, as the manifest unit does, to attest every declared profile."""
-    Path(output).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # 0755: the manifest is non-secret and the backend container (another uid) reads it through a directory mount.
+    Path(output).parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     source = ["--gateway-source", str(gateway_source)] if gateway_source is not None else []
     return run_command([str(python), str(VERIFY_SCRIPT), "--hermes-root", str(root), "--context-tokens",
                         str(CONTEXT_TOKENS), "--output", str(output), "--spec", str(spec_path), *source])
@@ -664,7 +683,10 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--gateway-url", default="http://127.0.0.1:8642")
     parser.add_argument("--unit-dir", type=Path, default=Path.home() / ".config" / "systemd" / "user")
     parser.add_argument("--python", default=sys.executable, help="the Python (with PyYAML) the manifest unit runs")
-    parser.add_argument("--manifest", type=Path, help="default <hermes-root>/secrets/proposer-review-profiles.json")
+    parser.add_argument("--repo", type=Path, default=REPO,
+                        help="the checkout the manifest unit runs the verify script from (default: this bootstrap's "
+                             "own checkout; run it from the main checkout, never a worktree)")
+    parser.add_argument("--manifest", type=Path, help="default <hermes-root>/proposer-manifest/review-profiles.json")
     parser.add_argument("--gateway-source", type=Path,
                         help="the api_server.py the gateway imports (default: found from the running gateway or under "
                              "<hermes-root>/hermes-agent)")
@@ -681,6 +703,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
     if not args.hermes_root.is_dir():
         print(f"blocked  no Hermes root at {args.hermes_root}")
+        return 2
+    if not args.no_systemd and not (args.repo / "backend" / "scripts" / "verify_adversarial_profiles.py").is_file():
+        print(f"blocked  --repo {args.repo} is not a Proposer checkout (no backend/scripts/verify_adversarial_profiles.py)")
         return 2
     full = spec = harness.load(args.spec)
     if args.only:
@@ -712,7 +737,8 @@ def main(argv: list[str] | None = None) -> int:
          apply_files),
     ]
     if not args.no_systemd:
-        steps.append(("units", lambda: [install_units(args.hermes_root, args.unit_dir, args.python)], apply_units))
+        steps.append(("units", lambda: [install_units(args.hermes_root, args.unit_dir, args.python, args.repo)],
+                      apply_units))
     planned = []
     for name, plan, apply in steps:
         try:

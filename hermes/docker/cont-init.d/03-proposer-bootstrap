@@ -13,7 +13,7 @@ set -eu
 key_secret="${PROPOSER_HERMES_API_KEY_SECRET:-/run/secrets/hermes_api_key}"
 profile_secrets="${PROPOSER_HERMES_PROFILE_SECRETS:-/run/secrets/hermes_profile_secrets}"
 private=/run/proposer-secrets
-manifest="${PROPOSER_MANIFEST:-/opt/manifest/proposer-review-profiles.json}"
+manifest="${PROPOSER_MANIFEST:-/opt/manifest/review-profiles.json}"
 python=/opt/proposer/venv/bin/python
 
 install -d -m 0700 -o hermes -g hermes "$private"
