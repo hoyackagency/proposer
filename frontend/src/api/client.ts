@@ -426,11 +426,23 @@ export type OwnerNeededClaim = {
 export type AnswerPassStatus = "queued" | "running" | "completed" | "no_changes" | "failed";
 
 export type AnswersStatus = {
+  /** Every answered claim of the round. */
   answered: number;
   pending: number;
   owner_needed: number;
+  /** The owner-needed claims that carry an answer ("N of M answered"). */
+  owner_needed_answered?: number;
   can_apply: boolean;
-  last_pass: { id: string; status: AnswerPassStatus; run_id: string | null; counts: Record<string, number> | null; error: string | null } | null;
+  last_pass: {
+    id: string;
+    status: AnswerPassStatus;
+    run_id: string | null;
+    counts: Record<string, number> | null;
+    error: string | null;
+    /** New wording the pass saved in the finalized draft (completed passes only): the owner reads it before sending. */
+    authored_sentences?: AuthoredSentence[];
+    authored_count?: number;
+  } | null;
 };
 
 /** A claim: findings from several reviewers that make the same point about one place in the draft. */
@@ -529,6 +541,10 @@ export type FindingDecision = {
   source?: string | null;
 };
 
+/** One edit of a master revision: master_revision/2 lists the claims it addresses (cluster_keys);
+ * master_revision/1 records listed findings (finding_keys). */
+export type RevisionEditRecord = { section: string; reason?: string; cluster_keys?: string[]; finding_keys?: string[]; item?: string };
+
 export type MasterRevision = {
   status: string | null;
   run_id: string | null;
@@ -539,8 +555,8 @@ export type MasterRevision = {
   decisions: FindingDecision[];
   /** Per-finding decisions keyed by stable_key. */
   decisions_by_finding?: Record<string, FindingDecision>;
-  edits_applied: { section: string; finding_keys: string[] }[];
-  edits_dropped: { section: string; reason: string; finding_keys: string[] }[];
+  edits_applied: RevisionEditRecord[];
+  edits_dropped: (RevisionEditRecord & { reason: string })[];
   /** New wording in the finalized draft (applied revisions only): the revision guard is a backstop, so the owner reads it before sending. */
   authored_sentences?: AuthoredSentence[];
   /** The commitment auditor's result: how many authored sentences it read and flagged (removed). */

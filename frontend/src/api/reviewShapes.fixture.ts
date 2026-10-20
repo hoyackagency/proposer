@@ -17,7 +17,12 @@ export const automaticFixture: AutomaticReview = {
     { cluster_key: "c-1", severity: "high", section: "pricing", summary: "Price basis unclear", rationale: "Needs evidence", reviewers: 3, members: ["k1", "k2"], answer: null, answer_status: "unanswered" },
     { cluster_key: null, severity: "medium", section: "", summary: "Older item", rationale: "", reviewers: null, members: [], answer: null, answer_status: "unanswered" },
   ],
-  answers: { answered: 0, pending: 0, owner_needed: 2, can_apply: false, last_pass: { id: "pass-1", status: "completed", run_id: "run-3", counts: { applied: 1 }, error: null } },
+  answers: {
+    answered: 1, pending: 0, owner_needed: 2, owner_needed_answered: 1, can_apply: false,
+    last_pass: { id: "pass-1", status: "completed", run_id: "run-3", counts: { applied: 1, declined_outside_offer: 0, owner_needed: 0, not_sent: 0 }, error: null,
+      authored_sentences: [{ section: "scope_limitations", sentence: "Release support covers 30 days." }], authored_count: 1 },
+  },
+  authored_count: 2,
   report_path: "/proposals/p/adversarial-reviews/panel-1/report",
   error: null,
 };
@@ -46,7 +51,12 @@ export const panelFixture: ReviewPanel = {
     },
   }],
   revision: {
-    status: "applied", run_id: "run-2", summary: null, tokens_used: 10, error: null, edits_applied: [], edits_dropped: [],
+    status: "applied", run_id: "run-2", summary: null, tokens_used: 10, error: null, 
+    // master_revision/2 edits list claims (cluster_keys); /1 records listed findings (finding_keys).
+    edits_applied: [{ section: "executive_summary", cluster_keys: ["c-1"] }, { section: "overview", finding_keys: ["k1"] }],
+    edits_dropped: [{ section: "pricing", reason: "Protected section; the master revision may edit only: executive_summary.", cluster_keys: ["c-1"] },
+      { section: "scope_limitations", reason: "Edit does not address an answered claim", cluster_keys: [], item: "New item" }],
+    authored_sentences: [{ section: "executive_summary", sentence: "New wording." }],
     decisions: [{ cluster_key: "c-1", members: ["k1", "k2"], section: "pricing", severity: "high", summary: "S", decision: "owner_needed", rationale: "R", offer_basis: null, source: "writer" }],
     decisions_by_finding: { k1: { stable_key: "k1", decision: "owner_needed" } },
   },

@@ -16,6 +16,7 @@ import {
   ReviewFinding,
   ReviewPanel,
   reviewInProgress,
+  RevisionEditRecord,
 } from "./api/client";
 
 // One-pass review: one round of 16 reviewers, then one master revision by the writer. "revising" is
@@ -184,6 +185,9 @@ function bySection(clusters: ReviewCluster[]) {
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+/** What an edit addresses: claims (master_revision/2) or, on older records, findings. */
+const editTargets = (e: RevisionEditRecord) =>
+  e.cluster_keys ? plural(e.cluster_keys.length, "claim") : plural((e.finding_keys ?? []).length, "finding");
 
 function Claim({ cluster, decision, members, decisions, onAnswer }: {
   cluster: ReviewCluster;
@@ -193,6 +197,8 @@ function Claim({ cluster, decision, members, decisions, onAnswer }: {
   onAnswer?: (finding: ReviewFinding) => (answer: string) => Promise<unknown>;
 }) {
   const tag = decision ? DECISION[decision.decision] : undefined;
+  // The claim's quote is its headline; it is shown once.
+  const headline = cluster.quote ?? (cluster.explanation || members.find(f => f.stable_key === cluster.representative)?.claim) ?? cluster.explanation;
   return <Box borderWidth="1px" borderRadius="md" p={3} data-testid="review-claim">
     <HStack flexWrap="wrap">
       <Badge colorScheme={cluster.severity === "low" ? "gray" : "orange"}>{cluster.severity}</Badge>
@@ -200,9 +206,9 @@ function Claim({ cluster, decision, members, decisions, onAnswer }: {
       {tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}
       <Text fontSize="sm" color="gray.600">{plural(cluster.reviewers, "reviewer")} · {plural(cluster.members.length, "finding")}</Text>
     </HStack>
-    <Text mt={2} fontWeight="600">{cluster.quote ?? (cluster.explanation || members.find(f => f.stable_key === cluster.representative)?.claim) ?? cluster.explanation}</Text>
+    <Text mt={2} fontWeight="600">{headline}</Text>
     <Text mt={1}>{cluster.explanation}</Text>
-    {cluster.quote && <Text fontSize="sm" mt={1}><strong>Draft says:</strong> {cluster.quote}</Text>}
+    {cluster.quote && cluster.quote !== headline && <Text fontSize="sm" mt={1}><strong>Draft says:</strong> {cluster.quote}</Text>}
     {cluster.fixes.length > 0 && <Stack as="ul" pl={5} spacing={0} mt={1}>{cluster.fixes.map((f, i) => <Text as="li" key={i} fontSize="sm"><strong>Fix:</strong> {f}</Text>)}</Stack>}
     {decision?.rationale && <Text mt={2} fontSize="sm"><strong>Writer:</strong> {decision.rationale}</Text>}
     {decision?.offer_basis && <Text fontSize="sm"><strong>Offer basis:</strong> {decision.offer_basis}</Text>}
@@ -229,7 +235,7 @@ function OwnerClaim({ claim, onSave, readOnly }: { claim: OwnerNeededClaim; onSa
       <Text fontWeight="600">{claim.summary}</Text>
     </HStack>
     {claim.rationale && <Text fontSize="sm">{claim.rationale}</Text>}
-    {!readOnly && legacy && <Text fontSize="sm" color="gray.600">This item is from an older review. Answers apply to its findings in the round view below.</Text>}
+    {!readOnly && legacy && <Text fontSize="sm" color="gray.600">This item is from an older review and cannot be answered here.</Text>}
     {!readOnly && !legacy && <>
       <FormControl mt={2}><FormLabel fontSize="sm">Your answer</FormLabel><Textarea size="sm" value={answer} onChange={e => setAnswer(e.target.value)} placeholder="Record the evidence or decision. Clear the box and save to remove an answer." /></FormControl>
       <Button mt={2} size="sm" onClick={() => save.mutate()} isDisabled={!dirty} isLoading={save.isPending}>Save answer</Button>
@@ -277,6 +283,11 @@ function RevisionSummary({ proposalId, panel, automatic, onChanged }: { proposal
   const answers = automatic?.answers ?? null;
   const pass = answers?.last_pass ?? null;
   const passRunning = pass?.status === "queued" || pass?.status === "running";
+  const passCounts = normaliseCounts(pass?.counts);
+  // The last pass's new wording (completed passes only; the API sends none otherwise).
+  const passAuthored = pass?.status === "completed" ? pass.authored_sentences ?? [] : [];
+  // Owner-needed claims that carry an answer, not every answered claim of the round.
+  const ownerAnswered = answers?.owner_needed_answered ?? ownerNeeded.filter(o => o.answer != null).length;
   const editsApplied = revision?.edits_applied ?? [];
   const editsDropped = revision?.edits_dropped ?? [];
   // Sentences the writer wrote itself (applied revisions only). The edit guard is a backstop, not a
@@ -297,7 +308,7 @@ function RevisionSummary({ proposalId, panel, automatic, onChanged }: { proposal
       {counts && decided > 0 && <Text fontSize="sm">Decisions: {counts.applied} applied · {counts.declined_outside_offer} declined as outside what Hoyack offers · {counts.owner_needed} left to the owner · {counts.not_sent} not sent (prompt limit)</Text>}
       {editsApplied.length > 0 && <Box>
         <Text fontWeight="600">Edited sections</Text>
-        <Stack as="ul" pl={5} spacing={0}>{editsApplied.map(e => <Text as="li" key={e.section} fontSize="sm">{label(e.section)} · {e.finding_keys.length} finding{e.finding_keys.length === 1 ? "" : "s"}</Text>)}</Stack>
+        <Stack as="ul" pl={5} spacing={0}>{editsApplied.map(e => <Text as="li" key={e.section} fontSize="sm">{label(e.section)} · {editTargets(e)}</Text>)}</Stack>
       </Box>}
       {authored.length > 0 && <Box borderLeftWidth="3px" borderColor="purple.300" pl={3}>
         <Heading as="h4" size="xs" mb={1} data-testid="new-wording">New wording to check before sending</Heading>
@@ -317,10 +328,16 @@ function RevisionSummary({ proposalId, panel, automatic, onChanged }: { proposal
         {automatic && answers && <Stack mt={3} spacing={1}>
           <HStack flexWrap="wrap">
             <Button data-testid="apply-answers" size="sm" colorScheme="purple" onClick={() => apply.mutate()} isLoading={apply.isPending} isDisabled={!answers.can_apply || passRunning}>Apply answers ({answers.pending})</Button>
-            <Text fontSize="sm" color="gray.600">{answers.answered} of {answers.owner_needed} answered</Text>
+            <Text fontSize="sm" color="gray.600">{ownerAnswered} of {ownerNeeded.length} answered</Text>
           </HStack>
           {pass && <Text fontSize="sm" role="status" data-testid="answer-pass-status" color={pass.status === "failed" ? "orange.800" : undefined}>{PASS_TEXT[pass.status] ?? `Answer pass: ${label(pass.status)}`}</Text>}
-          {pass?.status === "failed" && pass.error && <Text fontSize="sm" color="orange.800">{pass.error}</Text>}
+          {passCounts && (pass?.status === "completed" || pass?.status === "no_changes") && <Text fontSize="sm" data-testid="answer-pass-decisions">Answer pass decisions: {passCounts.applied} applied · {passCounts.declined_outside_offer} declined as outside what Hoyack offers · {passCounts.owner_needed} still left to the owner</Text>}
+          {pass?.status === "failed" && pass.error && <Text fontSize="sm" color="orange.800" data-testid="answer-pass-error">{pass.error}</Text>}
+          {passAuthored.length > 0 && <Box borderLeftWidth="3px" borderColor="purple.300" pl={3} data-testid="answer-pass-new-wording">
+            <Text fontWeight="600" fontSize="sm" mb={1}>New wording from the answer pass: check before sending</Text>
+            <Text fontSize="sm" mb={1}>The writer wrote these sentences from your answers; they are not word for word from the reviewed draft. Read them before the proposal goes out.</Text>
+            <Stack as="ul" pl={5} spacing={1}>{passAuthored.map((a, i) => <Text as="li" key={`${a.section}-${i}`} fontSize="sm"><strong>{label(a.section)}:</strong> {a.sentence}</Text>)}</Stack>
+          </Box>}
         </Stack>}
       </Box>}
       {revision && (revision.tokens_used != null || WRITER_CALLED.includes(status ?? "")) && <Text fontSize="sm" color="gray.600">Revision tokens: {revision.tokens_used ?? "unknown"}{revision.tokens_used != null && revision.tokens_estimated ? " (estimated)" : ""}{revision.model_used ? ` · writer model ${revision.model_used}` : ""}</Text>}
@@ -449,7 +466,8 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
           for (const d of shown.revision?.decisions ?? []) if (d.stable_key && !byFinding.has(d.stable_key)) byFinding.set(d.stable_key, d);
           const byCluster = new Map((shown.revision?.decisions ?? []).filter(d => d.cluster_key).map(d => [d.cluster_key as string, d] as const));
           const groups = bySection(clustersOf(r));
-          const membersOf = (c: ReviewCluster) => r.findings.filter(f => (f.cluster_key ?? f.stable_key) === c.cluster_key);
+          // A claim's members by stable key: a claim derived for an older round has no cluster_key on its findings.
+          const membersOf = (c: ReviewCluster) => r.findings.filter(f => c.members.includes(f.stable_key));
           const models = [...new Set(r.jobs.map(j => j.expected_model))];
           return <Box key={r.id} borderWidth="1px" borderRadius="md" p={3}>
             <HStack flexWrap="wrap"><Heading as="h3" size="sm">Round {r.number}</Heading><Badge colorScheme={verdictColor(r.verdict)}>{r.verdict}</Badge><Badge>{r.score === null ? "Scoring pending" : `${r.score}/100`}</Badge></HStack>
