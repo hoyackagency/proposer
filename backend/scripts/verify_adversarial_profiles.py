@@ -5,9 +5,11 @@ Run with Hermes' Python (PyYAML required), then mount only the output file read-
 as HERMES_REVIEW_MANIFEST_FILE. Gateway runtime model identity is verified separately.
 The manifest's `gateway` section records the running gateway's per-message text cap
 (MAX_NORMALIZED_TEXT_LENGTH in its api_server.py), which Proposer refuses to exceed.
-The 16 reviewer profiles must match their expected models; the writer-side profiles
-(proposal-writer, art-director) are attested with the same isolation checks when they
-exist, recording the model their config.yaml names, and skipped with a warning when not.
+Every profile declared in hermes/profiles.yaml is attested. The reviewer profiles must
+match their declared models; the others (the specialists and the art-director) get the
+same isolation checks and record the model their config.yaml names. A declared profile
+that is missing or cannot be attested is left out with a warning and the command exits 1
+after the manifest is written (python hermes/bootstrap.py --apply provisions it).
 """
 
 import argparse
@@ -21,16 +23,13 @@ import sys
 import time
 import yaml
 
-REVIEWER_MODELS = [
-    ("sol", "gpt-5.6-sol"),
-    ("astra", "gpt-6-astra"),
-    ("deepseek", "deepseek-v4.1-flash"),
-    ("grok", "grok-4.6"),
-]
-# The writer-side profiles (WS8 proposal-writer, WS5 art-director): the same isolation as a reviewer, but Hermes owns
-# their model, so the manifest records whatever config.yaml says instead of asserting one. A profile that is not
-# provisioned is a warning, never a failure: the reviewer attestation must still be written.
-WRITER_PROFILES = ["proposal-writer", "art-director"]
+# hermes/ sits at the repo root on the host and at /app/hermes in the image: walk up until it is found.
+_REPO = next((p for p in Path(__file__).resolve().parents if (p / "hermes" / "profiles.yaml").is_file()), None)
+if _REPO is not None and str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+from hermes import harness  # noqa: E402
+
+SCHEMA_VERSION = "1.2"
 
 
 def _isolation_accepted(cfg, root_config):
@@ -68,36 +67,54 @@ def _record(cfg, config_bytes, persona, context_tokens):
     }
 
 
-def verify(root, context_tokens):
-    """The manifest alone; attest() also says which writer profiles could not be attested."""
-    return attest(root, context_tokens)[0]
+def verify(root, context_tokens, spec=None):
+    """The manifest alone; attest() also says which declared profiles could not be attested."""
+    return attest(root, context_tokens, spec)[0]
 
 
-def attest(root, context_tokens):
-    """(manifest, problems). The manifest covers the 16 reviewer profiles, which must all pass, plus every writer
-    profile that could be attested. A writer profile never stops the manifest: one that cannot be attested is left out
-    with a warning on stderr, and problems lists (name, reason) for each left out for a reason other than not being
-    provisioned, so the command can still exit non-zero after the manifest is written."""
-    root_config = yaml.safe_load((root / "config.yaml").read_text()) or {}
+def attest(root, context_tokens, spec=None):
+    """(manifest, problems) for every profile declared in `spec` (default hermes/profiles.yaml).
+
+    Every reviewer must pass with its declared model, or ValueError is raised and no manifest is made. Any other
+    declared profile never stops the manifest: one that is missing or cannot be attested is left out with a warning on
+    stderr and listed in problems as (name, reason), so the command can exit non-zero after the manifest is written."""
+    spec = spec if spec is not None else harness.load()
+    try:
+        root_config = yaml.safe_load((root / "config.yaml").read_text()) or {}
+    except yaml.YAMLError:
+        raise ValueError(f"{root / 'config.yaml'} is not valid YAML") from None
+    reviewers = [p for p in spec.profiles.values() if p.kind == "reviewer"]
     profiles = {}
-    for family, model in REVIEWER_MODELS:
-        for role in ["ceo", "cfo", "coo", "cto"]:
-            name = f"adversary-{role}-{family}"
-            directory = root / "profiles" / name
-            config_bytes = (directory / "config.yaml").read_bytes()
-            persona = (directory / "SOUL.md").read_bytes()
-            cfg = yaml.safe_load(config_bytes) or {}
-            if cfg.get("model", {}).get("default") != model or not _isolation_accepted(cfg, root_config):
-                raise ValueError(
-                    f"{name}: model, tool, memory or fallback isolation is not accepted"
-                )
-            profiles[name] = _record(cfg, config_bytes, persona, context_tokens)
-    verified_models = {model for _, model in REVIEWER_MODELS}
-    problems = []
-    for name in WRITER_PROFILES:
+    for reviewer in reviewers:
+        name = reviewer.name
         directory = root / "profiles" / name
         if not directory.is_dir():
-            print(f"warning: {name}: not provisioned under {directory.parent}; not attested", file=sys.stderr)
+            raise ValueError(f"{name}: not provisioned under {directory.parent}")
+        config_bytes = (directory / "config.yaml").read_bytes()
+        persona = (directory / "SOUL.md").read_bytes()
+        try:
+            cfg = yaml.safe_load(config_bytes) or {}
+        except yaml.YAMLError:  # the parser's message quotes source lines, which may hold a secret
+            raise ValueError(f"{name}: config.yaml is not valid YAML") from None
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("model", {}), dict):
+            raise ValueError(f"{name}: config.yaml is not a mapping with a model section")
+        if cfg.get("model", {}).get("default") != reviewer.model or not _isolation_accepted(cfg, root_config):
+            raise ValueError(
+                f"{name}: model, tool, memory or fallback isolation is not accepted"
+            )
+        profiles[name] = _record(cfg, config_bytes, persona, context_tokens)
+    # --context-tokens is verified for the reviewer models only.
+    verified_models = {reviewer.model for reviewer in reviewers}
+    problems = []
+    for declared in spec.profiles.values():
+        if declared.kind == "reviewer":
+            continue
+        name = declared.name
+        directory = root / "profiles" / name
+        if not directory.is_dir():
+            reason = "not provisioned"
+            print(f"warning: {name}: {reason} under {directory.parent}; not attested", file=sys.stderr)
+            problems.append((name, reason))
             continue
         try:
             profiles[name] = _writer_record(directory, root_config, context_tokens, verified_models)
@@ -105,11 +122,12 @@ def attest(root, context_tokens):
             reason = _writer_problem(exc)
             print(f"warning: {name}: {reason}; not attested", file=sys.stderr)
             problems.append((name, reason))
-    return {"schema_version": "1.1", "verified_at": time.time(), "profiles": profiles}, problems
+    return {"schema_version": SCHEMA_VERSION, "verified_at": time.time(), "profiles": profiles}, problems
 
 
 def _writer_record(directory, root_config, context_tokens, verified_models):
-    """A writer-side profile's record, or an error saying why it cannot be attested."""
+    """A non-reviewer profile's record, or an error saying why it cannot be attested. Its model is recorded, not
+    asserted."""
     config_bytes = (directory / "config.yaml").read_bytes()
     persona = (directory / "SOUL.md").read_bytes()
     cfg = yaml.safe_load(config_bytes) or {}
@@ -126,7 +144,7 @@ def _writer_record(directory, root_config, context_tokens, verified_models):
 
 
 def _writer_problem(exc):
-    """One line saying why a writer profile was not attested."""
+    """One line saying why a non-reviewer profile was not attested."""
     if isinstance(exc, FileNotFoundError):
         return f"{Path(exc.filename).name} is missing" if exc.filename else "a profile file is missing"
     if isinstance(exc, yaml.YAMLError):
@@ -236,8 +254,20 @@ def attest_gateway(hermes_root: Path, explicit: Path | None = None) -> dict:
         return unknown
 
 
+def _write_atomically(path: Path, text: str) -> None:
+    """Replace `path` in one step, so a reader (Proposer, a concurrent timer run) never sees half a manifest."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 def main(argv=None):
-    """Write the manifest; 0 unless a provisioned writer profile could not be attested (the manifest is written first)."""
+    """Write the manifest; 1 when a declared profile is missing or could not be attested (the manifest is still
+    written, unless a reviewer failed), else 0."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-root", type=Path, default=Path.home() / ".hermes")
     parser.add_argument("--output", type=Path, required=True)
@@ -253,19 +283,27 @@ def main(argv=None):
         default=None,
         help="api_server.py of the running gateway; found through the service's process by default",
     )
+    parser.add_argument("--spec", type=Path, default=harness.DEFAULT, help="the declared profile set")
     args = parser.parse_args(argv)
     if args.context_tokens < 4096:
         parser.error("Verify a context window of at least 4096 tokens")
-    manifest, problems = attest(args.hermes_root, args.context_tokens)
+    try:
+        manifest, problems = attest(args.hermes_root, args.context_tokens, harness.load(args.spec))
+    except yaml.YAMLError:  # never str(exc): the parser's message quotes source lines
+        print("error: a config.yaml is not valid YAML; no manifest written", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:  # a reviewer failed (these messages carry no file text)
+        print(f"error: {exc}; no manifest written", file=sys.stderr)
+        return 1
     manifest["gateway"] = attest_gateway(args.hermes_root, args.gateway_source)
-    args.output.write_text(json.dumps(manifest, indent=2) + "\n")
+    _write_atomically(args.output, json.dumps(manifest, indent=2) + "\n")
     print(
         f"Validated {len(manifest['profiles'])} profiles; nonsecret manifest saved to {args.output}. HTTP route acceptance remains required."
         f" Gateway message cap: {manifest['gateway']['api_server_max_normalized_text_length']}."
     )
     if problems:
         print(
-            "error: writer profiles not attested: " + ", ".join(f"{name} ({reason})" for name, reason in problems),
+            "error: declared profiles not attested: " + ", ".join(f"{name} ({reason})" for name, reason in problems),
             file=sys.stderr,
         )
         return 1

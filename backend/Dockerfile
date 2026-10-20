@@ -15,6 +15,7 @@ COPY backend/pyproject.toml ./
 RUN pip install --no-cache-dir -e .
 COPY backend/app ./app
 COPY backend/scripts ./scripts
+COPY hermes ./hermes
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
@@ -22,6 +23,8 @@ FROM runtime AS test
 COPY mcp-server ./mcp-server
 RUN pip install --no-cache-dir -e ".[dev]" -e "./mcp-server[dev]"
 COPY backend/tests ./tests
+# The Hermes container overlay's tests parse both compose files (nonsecret).
+COPY docker-compose.yml docker-compose.hermes.yml ./
 COPY --from=frontend-build /app/dist /frontend-dist
 ENV FRONTEND_DIST=/frontend-dist PIPELINE_DATABASE_URL="" GENERATED_DOCUMENTS_DIR=/tmp/generated CLIENT_ASSETS_DIR=/tmp/client_assets
 CMD ["bash", "scripts/check-in-image.sh"]

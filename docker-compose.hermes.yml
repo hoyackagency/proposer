@@ -1,0 +1,93 @@
+# Hermes in a container next to Proposer (WS18). An overlay, not the default: this machine keeps its systemd gateway.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.hermes.yml --profile hermes-build build hermes-upstream
+#   docker compose -f docker-compose.yml -f docker-compose.hermes.yml up -d
+#
+# The first command builds the upstream hermes-agent image from git at HERMES_REF (keep it at "v" +
+# hermes/profiles.yaml hermes_version; it takes a while and needs GitHub); repeat it whenever HERMES_REF changes.
+# The hermes service builds hermes/docker/Dockerfile on top of that image. On boot the container runs
+# hermes/bootstrap.py --apply --no-systemd into the hermes_home volume, writes the review manifest to the
+# hermes_manifest volume (refreshed every 6 h) and starts the gateway. Needs Docker Compose 2.24.4 or later (the
+# backend's volumes use !override).
+#
+# Operator files, read as docker secrets; never commit them, and never inline a value here:
+#   HERMES_ENV_FILE                one line API_SERVER_KEY=<the gateway key>, shared by the gateway and the backend
+#                                  (default ~/.hermes/secrets/proposer-ceo-api.env, as in docker-compose.yml)
+#   HERMES_PROFILE_SECRETS_FILE    the profiles' declared extra keys, e.g. OLLAMA_API_KEY=<key>
+#                                  (default ~/.hermes/secrets/hermes-profiles.env)
+# Other settings: HERMES_REF (default v0.21.6), HERMES_HOST_PORT (default 8642, bound to 127.0.0.1 only),
+# HERMES_UID / HERMES_GID (the owner of files in the volumes; default 10000).
+#
+# Provider sign-in (openai-codex, xai-oauth, ollama-cloud) is the operator's, once, inside the container:
+#   docker compose -f docker-compose.yml -f docker-compose.hermes.yml exec hermes hermes auth ...
+# The runbook (hermes/README.md, copied to docs/hermes-deployment.md) covers the rest.
+
+services:
+  hermes-upstream:
+    # Build-only (its profile is never up): the upstream image the hermes service is built FROM.
+    profiles: [hermes-build]
+    build:
+      context: https://github.com/NousResearch/hermes-agent.git#${HERMES_REF:-v0.21.6}
+    image: proposer-hermes-upstream:${HERMES_REF:-v0.21.6}
+
+  hermes:
+    build:
+      context: .
+      dockerfile: hermes/docker/Dockerfile
+      args:
+        HERMES_REF: ${HERMES_REF:-v0.21.6}
+        HERMES_UPSTREAM_IMAGE: proposer-hermes-upstream:${HERMES_REF:-v0.21.6}
+    image: proposer-hermes:${HERMES_REF:-v0.21.6}
+    restart: unless-stopped
+    environment:
+      HERMES_UID: ${HERMES_UID:-10000}
+      HERMES_GID: ${HERMES_GID:-10000}
+      # Inside the container the API server listens on every interface; the published port is loopback-only.
+      API_SERVER_HOST: 0.0.0.0
+    ports:
+      - "127.0.0.1:${HERMES_HOST_PORT:-8642}:8642"
+    volumes:
+      - hermes_home:/opt/data
+      - hermes_manifest:/opt/manifest
+    secrets:
+      - hermes_api_key
+      - hermes_profile_secrets
+    healthcheck:
+      # The key is the one the bootstrap put in the s6 container environment; it is never echoed.
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null -H \"Authorization: Bearer $$(cat /run/s6/container_environment/API_SERVER_KEY)\" http://127.0.0.1:8642/v1/models"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+
+  backend:
+    environment:
+      HERMES_API_BASE: http://hermes:8642
+      HERMES_API_KEY_FILE: /run/secrets/hermes_api_key
+      # The manifest volume is mounted as a directory: the verify script replaces the file atomically, and a single
+      # file bind mount would keep showing the old inode.
+      HERMES_REVIEW_MANIFEST_FILE: /run/hermes-manifest/review-profiles.json
+    secrets:
+      - hermes_api_key
+    # docker-compose.yml's volumes without its two host-side Hermes binds (the key file and the host manifest directory),
+    # plus the manifest volume read-only. Keep the rest in step with docker-compose.yml (a test checks).
+    volumes: !override
+      - ./.env:/app/.env:ro
+      - hermes_manifest:/run/hermes-manifest:ro
+      - ./assets:/assets:ro
+      - ./docs:/docs:ro
+      - ./backend/generated_documents:/app/generated_documents
+      - ./backend/client_assets:/app/client_assets
+    depends_on:
+      hermes:
+        condition: service_healthy
+
+secrets:
+  hermes_api_key:
+    file: ${HERMES_ENV_FILE:-${HOME}/.hermes/secrets/proposer-ceo-api.env}
+  hermes_profile_secrets:
+    file: ${HERMES_PROFILE_SECRETS_FILE:-${HOME}/.hermes/secrets/hermes-profiles.env}
+
+volumes:
+  hermes_home:
+  hermes_manifest:

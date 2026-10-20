@@ -42,6 +42,7 @@ def client():
 def seeded():
     with Session(db.engine) as s:
         s.add_all([
+            # A pre-WS18 caller nothing emits any more: history rows still group and filter by their stored string.
             row("writer.crew", "proposal-writer", 1000, 100, proposal_id=PROPOSAL, agent_run_id=RUN, age_hours=3),
             row("review.attempt", "adversary-ceo-sol", 400, 200, proposal_id=PROPOSAL, panel_id=PANEL, model="m2",
                 age_hours=2),

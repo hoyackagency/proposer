@@ -50,6 +50,10 @@ def _install(monkeypatch, handler):
     return seen
 
 
+ROLE_STATUS = [{"role": "estimator", "profile": "proposal-estimator"}, {"role": "pricing", "profile": "proposal-pricing"},
+               {"role": "writer", "profile": "proposal-writer"}, {"role": "revision", "profile": "revision-editor"}]
+
+
 def _api(request: httpx.Request) -> httpx.Response:
     path, m = request.url.path, request.method
     if path == "/health":
@@ -63,8 +67,12 @@ def _api(request: httpx.Request) -> httpx.Response:
     if path.endswith("/clients"):
         return httpx.Response(201, json={"id": "c1"})
     if path.endswith("/llm/usage/calls"):
-        return httpx.Response(200, json=[{"caller": "writer.crew", "usage_source": "gateway", "outcome": "ok", "total_tokens": 1200},
-                                         {"caller": "review.attempt", "usage_source": "gateway", "outcome": "ok", "total_tokens": 100}])
+        return httpx.Response(200, json=[{"caller": "writer.draft", "usage_source": "gateway", "outcome": "ok", "total_tokens": 1200,
+                                          "profile": "proposal-writer"},
+                                         {"caller": "review.attempt", "usage_source": "gateway", "outcome": "ok", "total_tokens": 100,
+                                          "profile": "adversary-ceo-sol"}])
+    if path.endswith("/llm/status"):
+        return httpx.Response(200, json={"roles": ROLE_STATUS})
     if path.endswith("/proposals"):
         return httpx.Response(201, json={"id": "p1"})
     if path.endswith("/write-from-input"):
@@ -135,13 +143,13 @@ def test_happy_path_reads_the_ledger_for_the_smoke_proposal(monkeypatch, tmp_pat
     assert live_smoke.main(["--skip-review", "--log", str(tmp_path / "log.md")]) == 0
     calls = [r for r in seen if r.url.path.endswith("/llm/usage/calls")]
     assert len(calls) == 1 and calls[0].url.params["proposal_id"] == "p1"
-    assert "ledger writer.crew: 1 call(s), outcomes ok, 1200 gateway tokens" in capsys.readouterr().out
+    assert "ledger writer.draft: 1 call(s), outcomes ok, 1200 gateway tokens" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("rows", [
     [],
     [{"caller": "review.attempt", "usage_source": "gateway", "outcome": "ok", "total_tokens": 100}],
-    [{"caller": "writer.crew", "usage_source": "none", "outcome": "ok", "total_tokens": None}],
+    [{"caller": "writer.draft", "usage_source": "none", "outcome": "ok", "total_tokens": None}],
 ])
 def test_no_writer_gateway_row_returns_6(monkeypatch, tmp_path, rows) -> None:
     seen = _install(monkeypatch, lambda r: httpx.Response(200, json=rows) if r.url.path.endswith("/llm/usage/calls") else _api(r))
@@ -151,6 +159,35 @@ def test_no_writer_gateway_row_returns_6(monkeypatch, tmp_path, rows) -> None:
 
 
 def test_has_writer_gateway_usage_needs_both_caller_and_source() -> None:
-    assert live_smoke.has_writer_gateway_usage([{"caller": "writer.crew", "usage_source": "gateway"}])
-    assert not live_smoke.has_writer_gateway_usage([{"caller": "writer.crew", "usage_source": "none"}])
+    assert live_smoke.has_writer_gateway_usage([{"caller": "writer.draft", "usage_source": "gateway"}])
+    assert not live_smoke.has_writer_gateway_usage([{"caller": "writer.draft", "usage_source": "none"}])
     assert not live_smoke.has_writer_gateway_usage([{"caller": "writer.section", "usage_source": "gateway"}])
+
+
+def test_a_caller_on_another_roles_profile_returns_7(monkeypatch, tmp_path, capsys) -> None:
+    rows = [{"caller": "writer.draft", "usage_source": "gateway", "outcome": "ok", "total_tokens": 10, "profile": "proposal-estimator"},
+            {"caller": "writer.draft", "usage_source": "gateway", "outcome": "ok", "total_tokens": 10, "profile": "proposal-writer"},
+            {"caller": "review.revision", "usage_source": "gateway", "outcome": "ok", "total_tokens": 10, "profile": "proposal-writer"}]
+    _install(monkeypatch, lambda r: httpx.Response(200, json=rows) if r.url.path.endswith("/llm/usage/calls") else _api(r))
+    log = tmp_path / "log.md"
+    assert live_smoke.main(["--skip-review", "--log", str(log)]) == 7
+    out = capsys.readouterr().out
+    assert "profile writer.draft: proposal-estimator,proposal-writer (expected proposal-estimator,proposal-pricing,proposal-writer)" in out
+    assert "profile review.revision: proposal-writer (expected revision-editor) MISMATCH proposal-writer" in out
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 5  # the row is still logged
+
+
+def test_the_caller_check_uses_llm_roles_caller_map() -> None:
+    from app.services.llm_roles import CALLER_ROLES
+
+    table, ok = live_smoke.caller_profiles([{"caller": "review.attempt", "profile": "adversary-ceo-sol"},
+                                            {"caller": "visuals.scenes", "profile": "art-director"}],
+                                           {"art": "art-director"}, CALLER_ROLES)
+    assert ok and "review.attempt: adversary-ceo-sol (not a role caller; not checked)" in table
+    _, ok = live_smoke.caller_profiles([{"caller": "visuals.scenes", "profile": "proposal-writer"}], {"art": "art-director"}, CALLER_ROLES)
+    assert not ok
+
+
+def test_exit_codes_are_documented() -> None:
+    for code in range(8):
+        assert f"{code} " in live_smoke.__doc__

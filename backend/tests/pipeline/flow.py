@@ -163,8 +163,10 @@ def ledger_rows() -> list:
 
 def assert_ledger_parity(p: Pipeline, *, expected_callers: set[str], answer_passes: int = 0) -> None:
     """The ledger holds one row per scripted-gateway POST (GET probes are never recorded or ledgered), none unattributed,
-    each gateway call kind under its caller, and every caller the scenario exercises present. The writer crew is stubbed in
-    the pipeline fixture, so no writer.crew row is expected here. Each owner-answer pass is one review.answers row."""
+    each gateway call kind under its caller, and every caller the scenario exercises present. The writer's draft sequence
+    is stubbed in the pipeline fixture, so no writer.draft row is expected here. Each owner-answer pass is one
+    review.answers row. Every call and row went to its caller's profile (WS18): a reviewer for review.attempt, else the
+    caller's role profile (llm_roles)."""
     rows = ledger_rows()
     by_caller: dict[str, int] = {}
     for row in rows:
@@ -192,3 +194,14 @@ def assert_ledger_parity(p: Pipeline, *, expected_callers: set[str], answer_pass
     assert by_caller.get("review.revision") == 1, by_caller
     assert by_caller.get("review.answers", 0) == answer_passes, by_caller
     assert all(r.usage_source == "gateway" for r in rows), [(r.caller, r.usage_source) for r in rows if r.usage_source != "gateway"]
+    wrong = [(caller, profile) for caller, profile in [(r.caller, r.profile) for r in rows]
+             + [(KIND_CALLERS[c.kind], c.profile) for c in p.gateway.calls]
+             if profile not in caller_profiles(caller, p.gateway.reviewer_models)]
+    assert not wrong, wrong
+
+
+def caller_profiles(caller: str, reviewer_models: dict[str, str]) -> set[str]:
+    """The profiles a caller's calls may go to: the reviewers for review.attempt, else its roles' profiles."""
+    from app.services.llm_roles import CALLER_ROLES, ROLES
+
+    return set(reviewer_models) if caller == "review.attempt" else {ROLES[role] for role in CALLER_ROLES[caller]}

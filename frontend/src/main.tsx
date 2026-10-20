@@ -3177,12 +3177,16 @@ function formatAge(seconds: number | null): string {
 function LlmStatusChip({ status, error }: { status?: LlmStatus; error?: string }) {
   if (error) return <Badge colorScheme="red" title={error} textTransform="none" data-testid="llm-status-chip">Gateway status unavailable</Badge>;
   if (!status) return <Badge colorScheme="gray">Gateway checking...</Badge>;
-  const bad = !status.gateway.ok || !status.manifest.fresh;
-  const text = `Gateway ${status.gateway.ok ? "ok" : "down"} · manifest ${formatAge(status.manifest.age_seconds)} · cap ${formatCap(status.message_cap.chars)} (${status.message_cap.source ?? "unknown"})`;
+  const roles = status.roles ?? [];
+  const unattested = roles.filter((r) => !r.attested);
+  const bad = !status.gateway.ok || !status.manifest.fresh || unattested.length > 0;
+  const text = `Gateway ${status.gateway.ok ? "ok" : "down"} · manifest ${formatAge(status.manifest.age_seconds)} · cap ${formatCap(status.message_cap.chars)} (${status.message_cap.source ?? "unknown"}) · roles ${roles.length - unattested.length}/${roles.length}`;
   const missing = status.profiles.reviewers.missing;
-  const tip = missing.length
+  const reviewerTip = missing.length
     ? `Reviewers attested ${status.profiles.reviewers.attested}/${status.profiles.reviewers.expected}. Missing: ${missing.join(", ")}`
     : `Reviewers attested ${status.profiles.reviewers.attested}/${status.profiles.reviewers.expected}`;
+  const roleTip = roles.map((r) => `${r.attested ? "✓" : "✗"} ${r.role}: ${r.profile ?? "unknown"}${r.attested ? "" : " (not attested)"}`);
+  const tip = [reviewerTip, ...roleTip].join("\n");
   return (
     <Badge colorScheme={bad ? "red" : "green"} title={tip} textTransform="none" whiteSpace="normal" data-testid="llm-status-chip">
       {text}

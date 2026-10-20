@@ -736,6 +736,8 @@ export type LlmCall = {
 
 export type LlmProfileStatus = { name: string; attested: boolean; model: string | null; reasoning_effort: string | null };
 
+export type LlmRoleStatus = { role: string; profile: string | null; attested: boolean; model: string | null; verified_at: string | null };
+
 export type LlmStatus = {
   gateway: { ok: boolean; health_status: number | string | null };
   manifest: { present: boolean; age_seconds: number | null; fresh: boolean; verified_at: string | null };
@@ -745,6 +747,7 @@ export type LlmStatus = {
     art_director: LlmProfileStatus;
     reviewers: { attested: number; expected: number; missing: string[] };
   };
+  roles: LlmRoleStatus[];
   checked_at: string;
 };
 

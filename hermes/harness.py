@@ -1,0 +1,135 @@
+"""Load and render Proposer's declared Hermes profile set (hermes/profiles.yaml).
+
+A pure library: it reads the repo's declaration and renders a profile's config.yaml as a dict. It never touches a
+Hermes root; hermes/bootstrap.py does that. Rendering merges over the profile's existing config, so keys the
+declaration does not model are kept, and applies the same hardening to every profile.
+"""
+
+import copy
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent
+DEFAULT = ROOT / "profiles.yaml"
+UPSTREAM_MESSAGE_CAP = 65_536  # Hermes's MAX_NORMALIZED_TEXT_LENGTH; the declared cap must exceed it
+KINDS = ("specialist", "reviewer", "art")
+FIELDS = ("kind", "roles", "model", "provider", "base_url", "reasoning_effort", "max_turns", "soul", "extra_env")
+
+
+@dataclass(frozen=True)
+class ProfileSpec:
+    name: str
+    model: str
+    provider: str
+    base_url: str
+    reasoning_effort: str
+    max_turns: int
+    soul: Path
+    extra_env: tuple[str, ...]
+    roles: tuple[str, ...]
+    kind: str
+
+
+@dataclass(frozen=True)
+class RootSpec:
+    config: dict
+    # Env names the root .env must set: the gateway enables its API server platform when API_SERVER_KEY is set
+    # (and usable) in its environment; config.yaml has no switch for it.
+    api_server_env: tuple[str, ...]
+    message_cap: int
+
+
+@dataclass(frozen=True)
+class HarnessSpec:
+    hermes_version: str
+    root: RootSpec
+    profiles: dict[str, ProfileSpec]
+
+
+def load(path: Path = DEFAULT) -> HarnessSpec:
+    path = Path(path)
+    data = yaml.safe_load(path.read_text()) or {}
+    profiles: dict[str, ProfileSpec] = {}
+    claimed: dict[str, str] = {}
+    for name, entry in (data.get("profiles") or {}).items():
+        missing = [field for field in FIELDS if field not in (entry or {})]
+        if missing:
+            raise ValueError(f"profile {name} is missing {', '.join(missing)}")
+        if entry["kind"] not in KINDS:
+            raise ValueError(f"profile {name} has kind {entry['kind']!r}; expected one of {', '.join(KINDS)}")
+        for field in ("roles", "extra_env"):
+            # A bare string would iterate as characters, and null as nothing: both are typos, not values.
+            if not isinstance(entry[field], list) or not all(isinstance(item, str) for item in entry[field]):
+                raise ValueError(f"profile {name} {field} must be a list of strings, not {entry[field]!r}")
+        for role in entry["roles"]:
+            if role in claimed:
+                raise ValueError(f"role {role} is claimed by both {claimed[role]} and {name}")
+            claimed[role] = name
+        profiles[name] = ProfileSpec(
+            name=name,
+            model=entry["model"],
+            provider=entry["provider"],
+            base_url=entry["base_url"],
+            reasoning_effort=entry["reasoning_effort"],
+            max_turns=int(entry["max_turns"]),
+            soul=(path.parent / entry["soul"]).resolve(),
+            extra_env=tuple(entry["extra_env"]),
+            roles=tuple(entry["roles"]),
+            kind=entry["kind"],
+        )
+    root = data.get("root") or {}
+    api_env = (root.get("api_server") or {}).get("env") if isinstance(root.get("api_server"), dict) else None
+    if not isinstance(api_env, list) or not all(isinstance(item, str) for item in api_env):
+        raise ValueError(f"root api_server.env must be a list of strings, not {api_env!r}")
+    cap = root.get("message_cap")
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap <= UPSTREAM_MESSAGE_CAP:
+        raise ValueError(f"root message_cap must be an integer above {UPSTREAM_MESSAGE_CAP} (upstream Hermes), "
+                         f"not {cap!r}")
+    return HarnessSpec(
+        hermes_version=str(data.get("hermes_version") or ""),
+        root=RootSpec(
+            config=root.get("config") or {},
+            api_server_env=tuple(api_env),
+            message_cap=cap,
+        ),
+        profiles=profiles,
+    )
+
+
+def _strip_fallbacks(section: dict) -> None:
+    # No fallback: an upstream outage fails loudly instead of switching models silently.
+    for key in [key for key in section if key.startswith("fallback_")]:
+        del section[key]
+
+
+def render_config(spec: ProfileSpec, existing: dict | None) -> dict:
+    """The profile's config.yaml: the declared fields and the hardening merged over `existing` (not mutated)."""
+    cfg = copy.deepcopy(existing) if existing else {"model": {}, "agent": {}, "platform_toolsets": {}, "memory": {},
+                                                    "display": {"interface": "cli"}}
+    model = cfg["model"] = dict(cfg.get("model") or {})
+    model.update(default=spec.model, provider=spec.provider, base_url=spec.base_url)
+    agent = cfg["agent"] = dict(cfg.get("agent") or {})
+    agent["max_turns"] = spec.max_turns
+    agent["reasoning_effort"] = spec.reasoning_effort
+    disabled = list(agent.get("disabled_toolsets") or [])
+    if "x_search" not in disabled:
+        disabled.append("x_search")
+    agent["disabled_toolsets"] = disabled
+    cfg["platform_toolsets"] = {**(cfg.get("platform_toolsets") or {}), "cli": [], "api_server": []}
+    cfg["memory"] = {**(cfg.get("memory") or {}), "memory_enabled": False, "user_profile_enabled": False}
+    # No MCP server: the gateway's /toolsets never lists one, so Proposer's preflight could not see it.
+    cfg.pop("mcp_servers", None)
+    for section in (cfg, model, agent):
+        _strip_fallbacks(section)
+    return cfg
+
+
+def soul_text(spec: ProfileSpec) -> str:
+    return spec.soul.read_text()
+
+
+def role_profiles(spec: HarnessSpec) -> dict[str, str]:
+    """Each Proposer role and the profile that answers it."""
+    return {role: profile.name for profile in spec.profiles.values() for role in profile.roles}

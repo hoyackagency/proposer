@@ -35,6 +35,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def get_llm_status() -> dict:
         """Is the model path healthy: gateway reachable, host manifest age, message cap and its source, and which
         writer, art-director and the 16 reviewer profiles are attested (reviewers.missing lists the absent ones).
+        roles lists every model step's role (estimator, pricing, writer, sizer, gov, revision, auditor, art) with
+        the profile that answers it, attested, model and verified_at. attested is true only when the host manifest
+        is fresh (under 24 h) and records that profile; on the live stack an unattested role's step fails with an
+        error naming the profile (run python hermes/bootstrap.py --check on the Hermes host), never another profile.
         No model is called; the answer is cached for 60 seconds."""
         return client.get("/llm/status")
 

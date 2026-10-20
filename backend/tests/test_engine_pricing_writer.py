@@ -7,7 +7,7 @@ def test_describe_keeps_known_ids_only(monkeypatch) -> None:
 
     view = offer_view()
     first = view.milestones[0]["id"]
-    monkeypatch.setattr(gov_writer_service, "_call_json", lambda prompt, model, request: model(items=[
+    monkeypatch.setattr(gov_writer_service, "_call_json", lambda prompt, model, request, role: model(items=[
         {"id": first, "scope": " Builds intake. "}, {"id": "M99", "scope": "x"}, {"id": view.milestones[-1]["id"], "scope": " "}]))
     assert engine_pricing.describe_milestones(view, None) == {first: "Builds intake."}
 
@@ -109,7 +109,7 @@ def writer_stubs(monkeypatch):
     from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, writer_draft
 
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer": dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     from app.services import engine_pricing as ep
 
@@ -185,7 +185,7 @@ def fake_crew(monkeypatch):
 
     monkeypatch.setattr(llm_tasks, "run_sequence", run_sequence)
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer": dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     from app.services import company_profile
 

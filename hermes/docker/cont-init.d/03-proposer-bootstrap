@@ -1,0 +1,35 @@
+#!/command/with-contenv sh
+# shellcheck shell=sh
+# Proposer: build the declared harness (hermes/profiles.yaml) into $HERMES_HOME before the gateway starts.
+#
+# Runs as root after upstream's 01-hermes-setup (UID remap, volume chown) and 02-reconcile-profiles, and before the
+# main program (`gateway run`). API_SERVER_KEY is in the environment (00-proposer-env). The compose secrets are bind
+# mounts that keep the host file's owner, so they are copied 0600 for the hermes user into /run (tmpfs, never the
+# volume). The bootstrap runs as the hermes user, so everything it writes is the gateway's; with --no-systemd it also
+# writes the key into $HERMES_HOME/.env, the only place the multiplexing gateway reads its own key from (replacing
+# one upstream generated on an earlier boot). Values are never printed.
+set -eu
+
+key_secret="${PROPOSER_HERMES_API_KEY_SECRET:-/run/secrets/hermes_api_key}"
+profile_secrets="${PROPOSER_HERMES_PROFILE_SECRETS:-/run/secrets/hermes_profile_secrets}"
+private=/run/proposer-secrets
+manifest="${PROPOSER_MANIFEST:-/opt/manifest/review-profiles.json}"
+python=/opt/proposer/venv/bin/python
+
+install -d -m 0700 -o hermes -g hermes "$private"
+for pair in "$key_secret:api.env" "$profile_secrets:profiles.env"; do
+    src="${pair%:*}"
+    if [ -f "$src" ]; then
+        install -m 0600 -o hermes -g hermes "$src" "$private/${pair##*:}"
+    fi
+done
+
+manifest_dir="$(dirname "$manifest")"
+mkdir -p "$manifest_dir"
+chown hermes:hermes "$manifest_dir"
+
+echo "[proposer] bootstrap --apply into $HERMES_HOME"
+exec s6-setuidgid hermes env HOME="$HERMES_HOME" "$python" /opt/proposer/hermes/bootstrap.py --apply --no-systemd \
+    --no-gateway-check --hermes-root "$HERMES_HOME" --api-key-file "$private/api.env" \
+    --secrets-file "$private/profiles.env" --gateway-source /opt/hermes/gateway/platforms/api_server.py \
+    --manifest "$manifest" --python "$python"

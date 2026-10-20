@@ -92,6 +92,18 @@ def manifest_profile(profile: str) -> dict | None:
     return record if isinstance(record, dict) else None
 
 
+def unattested_message(profile: str, role: str) -> str:
+    return (f"Hermes profile '{profile}' for the {role} step is not attested; "
+            "run python hermes/bootstrap.py --check on the Hermes host.")
+
+
+def require_attested(profile: str, role: str) -> None:
+    """With HERMES_REQUIRE_ATTESTATION, a RuntimeError unless the fresh host manifest attests `profile` (the profile
+    that answers the `role` step). The step fails; nothing falls back to another profile. Off: no check."""
+    if get_settings().hermes_require_attestation and manifest_profile(profile) is None:
+        raise RuntimeError(unattested_message(profile, role))
+
+
 def message_cap() -> tuple[int, str]:
     """(characters, source). The host attestation's gateway value when the manifest is fresh, else the upstream
     default; HERMES_MAX_MESSAGE_CHARS may only lower it. Sources: manifest, default, override."""

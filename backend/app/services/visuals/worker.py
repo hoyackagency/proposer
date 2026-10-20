@@ -184,7 +184,7 @@ def _write_scenes(engine, deps: Deps, request_id, proposal_id, requested) -> Non
         else:
             try:
                 cfg = load_config(session)
-            except ValueError as exc:
+            except (ValueError, RuntimeError) as exc:  # RuntimeError: the art profile is not attested
                 error = str(exc)
         if error is None:
             client = session.get(Client, proposal.client_id)

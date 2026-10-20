@@ -15,7 +15,7 @@ agents, including the Hermes `ceo` profile.
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Review worker | A daemon thread started in the FastAPI lifespan (`ADVERSARIAL_WORKER_ENABLED`, default on). It drains the review outbox and runs panels. |
 | `mcp-server/` | FastMCP stdio server, a thin HTTP proxy over the REST API. |
-| Hermes gateway | Optional, on the host (`127.0.0.1:8642`). It serves the `ceo` writer profile and the 16 reviewer profiles. |
+| Hermes gateway | Optional, on the host (`127.0.0.1:8642`). It serves Proposer's 24 profiles (seven specialists, `proposal-writer` among them, `art-director` and the 16 reviewers), declared in `hermes/profiles.yaml`. |
 
 There is no Alembic. On startup `init_db()` (`backend/app/core/db.py`) runs `SQLModel.metadata.create_all`,
 then lightweight `ALTER TABLE ... ADD COLUMN` checks for columns added later to `proposal`, `client` (SQLite
@@ -94,15 +94,15 @@ are `openai` (the default; seeded configs use `gpt-5.6-sol`), `anthropic`, `deep
 (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...).
 
 **Hermes** is an OpenAI-compatible provider that goes through the single local Hermes gateway. The
-"model" is a Hermes profile name, normally `ceo`, and runs record `model_used` as `hermes/<profile>`. The
+"model" is a Hermes profile name, normally `proposal-writer`, and runs record `model_used` as `hermes/<profile>`. The
 backend calls `{HERMES_API_BASE}/p/<profile>/v1` with `HERMES_API_KEY` or, failing that, `API_SERVER_KEY`
 from the read-only file at `HERMES_API_KEY_FILE`. To check it:
 
 ```bash
-curl -s 'http://localhost:8000/api/v1/llm/hermes/health?profile=ceo'   # ok: true when gateway and profile answer
+curl -s 'http://localhost:8000/api/v1/llm/hermes/health?profile=proposal-writer'   # ok: true when gateway and profile answer
 ```
 
-Gateway topology and operations: [docs/hermes-single-gateway-operations.md](docs/hermes-single-gateway-operations.md).
+Install, update and troubleshooting (host or container): [hermes/README.md](hermes/README.md). Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/hermes-single-gateway-operations.md).
 
 ## Adversarial review (one pass)
 
@@ -130,23 +130,24 @@ and [docs/hermes-adversarial-review-swarm-spec.md](docs/hermes-adversarial-revie
 
 ### Prerequisites
 
-1. The Hermes gateway (`hermes-gateway.service`, user unit) serves `ceo` and the 16 reviewer profiles.
+1. The Hermes gateway (`hermes-gateway.service`, user unit) serves the 24 profiles; `python hermes/bootstrap.py --apply` builds them ([hermes/README.md](hermes/README.md)).
 2. `~/.hermes/secrets/proposer-ceo-api.env` contains only `API_SERVER_KEY=...`. Compose mounts it at
    `/run/secrets/hermes.env`, and the reviewers use the same key.
-3. The **nonsecret reviewer manifest** `~/.hermes/secrets/proposer-review-profiles.json` is mounted
-   read-only at `/run/hermes-review-profiles.json`. It **must exist before `docker compose up`**. If it is
-   missing, Docker creates a root-owned directory at that path and every preflight fails. Preflight and
+3. The **nonsecret reviewer manifest** `~/.hermes/proposer-manifest/review-profiles.json`. Compose mounts its
+   directory read-only at `/run/hermes-manifest` (never the file: each refresh replaces the file atomically, and a
+   file bind mount would keep serving the old one). The directory **must exist before `docker compose up`**
+   (`bootstrap.py --apply` creates it); if it is missing, Docker creates it root-owned and empty and every
+   preflight fails. Preflight and
    every reviewer call reject a manifest older than 24 hours, and the manifest's `--context-tokens` must
    be at least the panel's `context_window_tokens`.
 4. The systemd user timer `proposer-review-manifest.timer` (`~/.config/systemd/user`, not in the repo)
    refreshes the manifest every 6 hours. It runs
-   `backend/scripts/verify_adversarial_profiles.py --context-tokens 262144 --output ~/.hermes/secrets/proposer-review-profiles.json`
-   with the `proposer` conda env's Python. The script rewrites the file in place, so the running
-   container sees each refresh. The committed docs predate this timer and still call refresh a manual
-   step.
+   `backend/scripts/verify_adversarial_profiles.py --context-tokens 262144 --output ~/.hermes/proposer-manifest/review-profiles.json`
+   with the Python the bootstrap was run with. The directory mount lets the running container see each
+   refresh.
 
 ```bash
-test -f ~/.hermes/secrets/proposer-review-profiles.json   # check before any `up`
+test -f ~/.hermes/proposer-manifest/review-profiles.json   # check before any `up`
 systemctl --user list-timers proposer-review-manifest.timer
 systemctl --user start proposer-review-manifest.service   # refresh now
 ```
@@ -235,8 +236,9 @@ project with an empty database, and a missing `./.env` becomes a directory.
 
 The repo `.env` is gitignored and mounted read-only at `/app/.env`. It holds the provider keys and
 `FIREFLIES_API_KEY`. Compose also reads it for interpolation: `POSTGRES_DB`/`USER`/`PASSWORD`/`PORT`,
-`HERMES_API_BASE` (default `http://host.docker.internal:8642`), `HERMES_PROFILE` (default `ceo`),
-`HERMES_ENV_FILE` and `HERMES_REVIEW_MANIFEST_HOST` (host paths of the two mounted Hermes files).
+`HERMES_API_BASE` (default `http://host.docker.internal:8642`), `HERMES_PROFILE` (default `proposal-writer`),
+`HERMES_ENV_FILE` and `HERMES_REVIEW_MANIFEST_DIR` (host paths of the mounted key file and manifest directory),
+`HERMES_REQUIRE_ATTESTATION` (default `true`).
 
 Other backend settings (`backend/app/core/config.py`, set as env vars):
 
@@ -245,7 +247,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars):
 | `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
 | `PROPOSAL_WRITER_MODEL`, `PROPOSAL_WRITER_REASONING_EFFORT` | `gpt-5.6-sol`, `medium` |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `600` |
-| `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-review-profiles.json` |
+| `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |
 | `ADVERSARIAL_WORKER_ENABLED` | `true` (set `false` for API-only processes) |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
 | `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
@@ -255,12 +257,12 @@ images for rollback first (existing tags look like `before-onepass-20261012`):
 
 ```bash
 cd /home/hoyack/work/proposer
-test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/secrets/proposer-review-profiles.json
+test -f .env && test -f ~/.hermes/secrets/proposer-ceo-api.env && test -f ~/.hermes/proposer-manifest/review-profiles.json
 docker tag proposer-backend:latest proposer-backend:before-<change>-<yyyymmdd>
 docker tag proposer-frontend:latest proposer-frontend:before-<change>-<yyyymmdd>
 docker compose up -d --build backend frontend
 curl -s http://localhost:8000/health
-docker compose exec backend ls -l /run/hermes-review-profiles.json   # must be a regular file
+docker compose exec backend ls -l /run/hermes-manifest/review-profiles.json   # must be a regular file
 ```
 
 Rollback: retag the saved images as `latest` and run `docker compose up -d --no-build --force-recreate backend frontend`.

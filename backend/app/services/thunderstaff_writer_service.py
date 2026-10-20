@@ -167,8 +167,8 @@ def build_draft(
 
 
 def _stage_one(context: str, request: ProposalWriterRequest, resolve_llm, configure_env, extract_json):
-    """One model call: connectors plus narrative, no figures."""
-    llm_config = resolve_llm(request)
+    """One model call: connectors plus narrative, no figures. The writer role's profile answers it."""
+    llm_config = resolve_llm(request, role="writer")
     configure_env(llm_config)
     writer = llm_tasks.Persona(
         role="ThunderStaff Subscription Proposal Writer",

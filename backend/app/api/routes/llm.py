@@ -77,6 +77,11 @@ def hermes_health(profile: str | None = None) -> dict:
     # fresh | stale | absent | unreadable | missing: a "default" cap with a stale or absent manifest is a lost
     # attestation (refresh the host manifest), not an unpatched gateway.
     result["message_cap_manifest"] = hermes_client.manifest_cap()[1]
+    # WS18: the host manifest's attestation of this profile and of every role's profile. Required for ok only when
+    # HERMES_REQUIRE_ATTESTATION is set (as the resolver requires it).
+    result["attested"] = hermes_client.manifest_profile(profile) is not None
+    result["roles"] = llm_status.roles()
+    attestation_ok = result["attested"] or not settings.hermes_require_attestation
     if not settings.hermes_api_base:
         result["errors"] = ["HERMES_API_BASE is not set."] + ([] if writer_allowed else [NOT_A_WRITER])
         return result
@@ -99,6 +104,7 @@ def hermes_health(profile: str | None = None) -> dict:
         and result["toolsets_status"] == 200
         and result["tools_enabled"] == 0
         and writer_allowed
+        and attestation_ok
     )
     errors = []
     if not api_key:
@@ -121,6 +127,8 @@ def hermes_health(profile: str | None = None) -> dict:
         errors.append("This profile has tools enabled; Proposer writes only through tool-less profiles.")
     if not writer_allowed:
         errors.append(NOT_A_WRITER)
+    if not attestation_ok:
+        errors.append(hermes_client.unattested_message(profile, "writer"))
     if errors:
         result["errors"] = errors
     return result
@@ -235,6 +243,6 @@ def llm_usage_calls(
 
 @router.get("/status")
 def llm_status_route() -> dict:
-    """Gateway health, manifest age, message cap and which writer/art-director/reviewer profiles are attested.
-    Cached for 60 s; no model is called."""
+    """Gateway health, manifest age, message cap, which writer/art-director/reviewer profiles are attested, and
+    roles: every model step's role, its profile and that profile's attestation. Cached for 60 s; no model is called."""
     return llm_status.status()

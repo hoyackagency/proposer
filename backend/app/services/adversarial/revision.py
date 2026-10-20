@@ -526,7 +526,7 @@ def _writer_world(session, proposal_id, base) -> SimpleNamespace:
         .where(PricingModel.proposal_id == proposal_id)
         .order_by(PricingModel.created_at.desc())
     ).first()
-    llm_config = pws._resolve_llm_config(request)
+    llm_config = pws._resolve_llm_config(request, role="revision")  # the master revision's profile labels its run
     return SimpleNamespace(
         origin=origin,
         request=request,
@@ -695,19 +695,19 @@ def packet_evidence(round) -> list[str]:
 
 
 def call_writer(prepared: RevisionInput) -> MasterRevision:
-    """One structured call through the writer's own Hermes profile (default reviser)."""
+    """One structured call through the revision role's Hermes profile (default reviser)."""
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
-    return gov_writer_service._call_json(prepared.prompt, MasterRevision, prepared.request, retries=0)
+    return gov_writer_service._call_json(prepared.prompt, MasterRevision, prepared.request, role="revision", retries=0)
 
 
 def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
-    """The owner-answer pass's one structured writer call (default answer writer)."""
+    """The owner-answer pass's one structured call, through the revision role's profile (default answer writer)."""
     from app.services import gov_writer_service
 
     return gov_writer_service._call_json(
-        prepared.prompt, OwnerAnswersRevision, prepared.request, retries=0
+        prepared.prompt, OwnerAnswersRevision, prepared.request, role="revision", retries=0
     )
 
 
@@ -2588,11 +2588,11 @@ def audit_removed_ids(prompt: str) -> list[str]:
 
 
 def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAudit:
-    """One structured call through the writer's own Hermes profile (default auditor)."""
+    """One structured call through the auditor role's Hermes profile (default auditor)."""
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
-    return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request, retries=0)
+    return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request, role="auditor", retries=0)
 
 
 def _match_flags(request: AuditRequest, audit) -> tuple[list, list]:

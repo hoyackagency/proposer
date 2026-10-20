@@ -50,11 +50,11 @@ def test_open_close_writes_row(ledger_db):
 
 
 def test_attribution_applies(ledger_db):
-    with attribution("writer.crew", proposal_id=P, agent_run_id=R):
+    with attribution("writer.draft", proposal_id=P, agent_run_id=R):
         h = new_call()
         rid = close_call(h, outcome="ok")
     row = get(ledger_db, rid)
-    assert (row.caller, row.proposal_id, row.agent_run_id) == ("writer.crew", P, R)
+    assert (row.caller, row.proposal_id, row.agent_run_id) == ("writer.draft", P, R)
     assert current().caller == "unattributed"
 
 
@@ -119,7 +119,7 @@ def test_current_handle_is_innermost_and_popped(ledger_db):
 
 def test_attribution_does_not_cross_threads():
     seen = []
-    with attribution("writer.crew"):
+    with attribution("writer.draft"):
         t = threading.Thread(target=lambda: seen.append(current().caller))
         t.start()
         t.join()

@@ -21,7 +21,7 @@ from app.services import hermes_client
 logger = logging.getLogger(__name__)
 
 CALLERS = (
-    "writer.crew", "writer.pricing", "writer.section", "planning.sizing", "planning.narrative",
+    "writer.draft", "writer.pricing", "writer.section", "planning.sizing", "planning.narrative",
     "thunderstaff.stage_one", "gov.narrative", "gov.connectors", "gov.cost", "engine.milestones",
     "review.attempt", "review.revision", "review.audit", "review.answers", "visuals.scenes",
 )

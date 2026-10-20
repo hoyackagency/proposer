@@ -76,7 +76,7 @@ def test_chain_upwork_safe_escrow_text():
 @pytest.fixture
 def session(monkeypatch):
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {"hermes_profile": "proposal-writer", "default_weekly_hours": 15})
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: {
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer": {
         "provider": "hermes", "hermes_profile": "t", "model_name": "t", "model_string": "openai/hermes-agent",
         "base_url": "http://gateway.test:8643/p/t/v1", "api_key": "k", "timeout": 900.0, "model_used": "hermes/t"})
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)

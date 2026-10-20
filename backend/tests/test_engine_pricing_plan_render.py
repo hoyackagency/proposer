@@ -30,7 +30,8 @@ def prompt_for(monkeypatch, view) -> str:
 
     seen = {}
 
-    def fake(prompt, model, request):
+    def fake(prompt, model, request, *, role):
+        assert role == "writer"  # engine.milestones is the writer role's step (WS18)
         seen["prompt"] = prompt
         return engine_pricing.MilestoneScopes(items=[])
 
@@ -117,7 +118,8 @@ def test_describe_milestones_prompt_gives_label_parts_and_condition(monkeypatch)
 
     seen = {}
 
-    def fake(prompt, model, request):
+    def fake(prompt, model, request, *, role):
+        assert role == "writer"  # engine.milestones is the writer role's step (WS18)
         seen["prompt"] = prompt
         return engine_pricing.MilestoneScopes(items=[])
 

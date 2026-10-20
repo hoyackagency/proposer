@@ -34,6 +34,12 @@ services:
       HERMES_WRITER_PROFILES: ${HERMES_WRITER_PROFILES:-proposal-writer}
       HERMES_API_KEY_FILE: /run/secrets/hermes.env
       HERMES_MAX_MESSAGE_CHARS: ${HERMES_MAX_MESSAGE_CHARS:-}
+      # WS18: every model step's profile must be attested by the host manifest (hermes/bootstrap.py); never fall back.
+      # On by default; set HERMES_REQUIRE_ATTESTATION=false in the repo-root .env or the shell to turn it off. The
+      # tests service leaves it off (its fake gateway has no manifest).
+      HERMES_REQUIRE_ATTESTATION: ${HERMES_REQUIRE_ATTESTATION:-true}
+      # The manifest directory below; the file is replaced atomically on every refresh.
+      HERMES_REVIEW_MANIFEST_FILE: /run/hermes-manifest/review-profiles.json
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -44,14 +50,13 @@ services:
       # profile (proposal-writer, art-director, the reviewers); the file is named for the ceo profile that first
       # used it. The backend reads it when HERMES_API_KEY is unset. Never mount the whole Hermes env.
       - ${HERMES_ENV_FILE:-${HOME}/.hermes/secrets/proposer-ceo-api.env}:/run/secrets/hermes.env:ro
-      # Nonsecret adversarial-reviewer attestation (docs/hermes-adversarial-review-implementation.md).
-      # Written on the host by backend/scripts/verify_adversarial_profiles.py; preflight rejects it
-      # 24 h after verified_at, so refresh it in place (same inode) before it expires. The file
-      # must exist before `up`: if it is missing, Docker creates a root-owned directory at that
-      # host path and preflight fails (the deploy runbook checks `test -f` first). Short syntax on
-      # purpose: long syntax with create_host_path: false fails container create on Docker
-      # Desktop/WSL2 ("is mounted on / but it is not a shared mount") even when the file exists.
-      - "${HERMES_REVIEW_MANIFEST_HOST:-${HOME}/.hermes/secrets/proposer-review-profiles.json}:/run/hermes-review-profiles.json:ro"
+      # Nonsecret adversarial-reviewer attestation (docs/hermes-adversarial-review-implementation.md), written on the
+      # host by hermes/bootstrap.py and the proposer-review-manifest timer (backend/scripts/verify_adversarial_profiles.py).
+      # The DIRECTORY is mounted, never the file: the verify script replaces the file atomically (a new inode), which a
+      # single-file bind mount would never show, and preflight rejects a manifest 24 h after verified_at. Never mount
+      # ~/.hermes/secrets for it. The directory must exist before `up` (the bootstrap creates it); if it is missing,
+      # Docker creates it root-owned and empty, and preflight fails until the bootstrap writes the manifest.
+      - "${HERMES_REVIEW_MANIFEST_DIR:-${HOME}/.hermes/proposer-manifest}:/run/hermes-manifest:ro"
       - ./assets:/assets:ro
       - ./docs:/docs:ro
       - ./backend/generated_documents:/app/generated_documents

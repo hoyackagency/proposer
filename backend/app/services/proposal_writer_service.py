@@ -34,7 +34,7 @@ from app.schemas.proposal_writer import (
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
-from app.services import hermes_client, llm_ledger, llm_tasks
+from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -71,7 +71,7 @@ EXHIBITS_WRITER_RULE = (
 )
 
 # Agent-config keys that route the model call (Hermes owns them); the prompt never shows them.
-PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens"})
+PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "role_profiles", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens"})
 
 
 def _is_standard_writer_path(proposal: Proposal, request: ProposalWriterRequest) -> bool:
@@ -328,7 +328,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             # The engine prices this draft: the writer's own sizing is never rendered or stored.
             raw_draft = raw_draft.model_copy(update={"pricing_model": None})
         _log_generation_event(
-            "proposal_writer.crewai_completed",
+            "writer.draft_completed",
             run=run,
             proposal=proposal,
             client=client,
@@ -435,7 +435,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         model_used=model_used,
     )
     caller = llm_ledger.current().caller  # writer.section for a regeneration; a regular write has none set yet
-    LOGGER.info("writer.run run=%s caller=%s ms=%d tokens=%s", run.id, "writer.crew" if caller == llm_ledger.UNATTRIBUTED else caller,
+    LOGGER.info("writer.run run=%s caller=%s ms=%d tokens=%s", run.id, "writer.draft" if caller == llm_ledger.UNATTRIBUTED else caller,
                 _elapsed_ms(started), run.tokens_used)
     return run
 
@@ -889,7 +889,7 @@ def _regenerate_pricing_section(
     model_used = "deterministic-pricing-fallback"
     try:
         cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request)
-        llm_config = _resolve_llm_config(writer_request)
+        llm_config = _resolve_llm_config(writer_request, role="pricing")
         model_used = _llm_model_used(llm_config)
     except Exception:
         target_budget = writer_request.target_budget or (pricing.total_project_budget if pricing else 0)
@@ -983,31 +983,30 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
 
 
 def default_hermes_profile() -> str:
-    """The profile a request without hermes_profile resolves to: the active proposal_writer config, then HERMES_PROFILE.
-
-    Each candidate is stripped before the next is tried, so a blank config value falls through to HERMES_PROFILE.
-    """
-    agent_profile = str(_active_agent_settings("proposal_writer").get("hermes_profile") or "").strip()
-    return agent_profile or str(get_settings().hermes_profile or "").strip()
+    """The writer-role profile a request without hermes_profile resolves to (llm_roles.profile_for)."""
+    return llm_roles.profile_for("writer")
 
 
-def _resolve_llm_config(request: ProposalWriterRequest) -> dict[str, object]:
-    """The Hermes profile that answers this request and how the gateway is reached.
+def _resolve_llm_config(request: ProposalWriterRequest, role: str = "writer") -> dict[str, object]:
+    """The Hermes profile that answers this request's `role` step and how the gateway is reached.
 
-    Proposer chooses only the profile (request, then the active proposal_writer config, then HERMES_PROFILE);
-    Hermes owns the model, the reasoning level and the persona. There is no other provider. The profile must be on
-    the writer allowlist (HERMES_WRITER_PROFILES): the live preflight cannot see a profile's MCP servers.
+    Proposer chooses only the profile (llm_roles.profile_for: the request names the writer role only, then the active
+    proposal_writer config's role_profiles, then the role's specialist); Hermes owns the model, the reasoning level
+    and the persona. There is no other provider. The profile must be on the writer allowlist (the role profiles and
+    HERMES_WRITER_PROFILES): the live preflight cannot see a profile's MCP servers. With HERMES_REQUIRE_ATTESTATION
+    the host manifest must attest it too (hermes_client.require_attested).
     """
     settings = get_settings()
-    profile = (request.hermes_profile or default_hermes_profile()).strip()
+    profile = llm_roles.profile_for(role, request)
     if not HERMES_PROFILE_RE.match(profile):
         raise RuntimeError(invalid_profile_message(profile))
     allowed = app_config.writer_profiles()
     if profile not in allowed:
         raise RuntimeError(
-            f"Hermes profile '{profile}' is not an allowed writer profile; allowed: {', '.join(sorted(allowed))}. "
-            "Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
+            f"Hermes profile '{profile}' (role {role}) is not an allowed writer profile; allowed: "
+            f"{', '.join(sorted(allowed))}. Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
         )
+    hermes_client.require_attested(profile, role)
     base_url = _hermes_base_url(settings.hermes_api_base, profile)
     api_key = app_config.get_hermes_api_key()
     if not api_key:
@@ -1042,11 +1041,36 @@ def _llm_model_used(llm_config: dict[str, object]) -> str:
     return str(llm_config.get("model_used") or llm_config["model_string"])
 
 
+def _role_configs(request: ProposalWriterRequest, roles: tuple[str, ...]) -> dict[str, dict[str, object]]:
+    """Each role's resolved config (_resolve_llm_config), by role."""
+    return {role: _resolve_llm_config(request, role=role) for role in roles}
+
+
+def _prepared_profiles(request: ProposalWriterRequest, roles: tuple[str, ...]) -> dict[str, str]:
+    """Each role's profile, resolved, with every distinct profile preflighted (_prepare_hermes) once before any call."""
+    return _prepare_profiles(_role_configs(request, roles))
+
+
+def _prepare_profiles(configs: dict[str, dict[str, object]]) -> dict[str, str]:
+    """Preflight every distinct profile in `configs` once; each role's profile."""
+    prepared: set[str] = set()
+    for config in configs.values():
+        if config["hermes_profile"] not in prepared:
+            _prepare_hermes(config)
+            prepared.add(str(config["hermes_profile"]))
+    return {role: str(config["hermes_profile"]) for role, config in configs.items()}
+
+
+def _prepared_profile(request: ProposalWriterRequest, role: str) -> str:
+    """The `role` step's profile, resolved and preflighted before its first call."""
+    return _prepared_profiles(request, (role,))[role]
+
+
 def _prepare_hermes(llm_config: dict[str, object]) -> None:
     """Fail before the first model call when the gateway is not configured or the profile is not tool-less.
 
-    Nothing is exported to the environment: the key travels with each request (hermes_client). The preflight runs once per LLM setup (the writer's task sequence once,
-    each planning stage once), never per task.
+    Nothing is exported to the environment: the key travels with each request (hermes_client). The preflight runs once
+    per profile a step uses (each role of the writer's task sequence once, each planning stage once), never per call.
     """
     settings = get_settings()
     profile = str(llm_config["hermes_profile"])
@@ -1075,9 +1099,12 @@ def _run_writer_tasks(
     engine_facts: str | None = None,
 ) -> ProposalDraft:
     started = time.perf_counter()
-    llm_config = _resolve_llm_config(request)
+    # Ruling U: each task goes to its role's profile (estimate -> estimator, pricing -> pricing, write -> writer).
+    roles = ("estimator", "writer") if engine_facts else ("estimator", "pricing", "writer")
+    configs = _role_configs(request, roles)
+    llm_config = configs["writer"]  # the writer role's config labels the logged events
     _log_generation_event(
-        "crewai_writer.configure_provider.start",
+        "writer.configure_provider.start",
         proposal=proposal,
         client=client,
         request=request,
@@ -1086,9 +1113,9 @@ def _run_writer_tasks(
         hermes_profile=llm_config["hermes_profile"],
         model_string=llm_config["model_string"],
     )
-    _prepare_hermes(llm_config)
+    profiles = _prepare_profiles(configs)
     _log_generation_event(
-        "crewai_writer.configure_provider.completed",
+        "writer.configure_provider.completed",
         proposal=proposal,
         client=client,
         request=request,
@@ -1098,7 +1125,7 @@ def _run_writer_tasks(
 
     stage_started = time.perf_counter()
     _log_generation_event(
-        "crewai_writer.imported",
+        "writer.imported",
         proposal=proposal,
         client=client,
         request=request,
@@ -1109,7 +1136,7 @@ def _run_writer_tasks(
     stage_started = time.perf_counter()
     context = _proposal_context(proposal, client, qa_records, pricing, request, engine_facts=engine_facts)
     _log_generation_event(
-        "crewai_writer.context_built",
+        "writer.context_built",
         proposal=proposal,
         client=client,
         request=request,
@@ -1158,6 +1185,7 @@ def _run_writer_tasks(
             f"{context}"
         ),
         expected_output="A concise adversarial scope and estimate memo with exclusions, delivery risks, and budget-fit logic.",
+        profile=profiles["estimator"],
     )
     pricing_task = llm_tasks.TaskSpec(
         name="pricing",
@@ -1187,6 +1215,7 @@ def _run_writer_tasks(
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
         context=("estimate",),
+        profile=profiles.get("pricing"),
     )
     writer_task = llm_tasks.TaskSpec(
         name="writer",
@@ -1226,10 +1255,11 @@ def _run_writer_tasks(
         expected_output="Valid JSON matching the requested keys.",
         # With engine facts the engine prices the work, so the pricing sizing task never runs (WS3c).
         context=("estimate",) if engine_facts else ("estimate", "pricing"),
+        profile=profiles["writer"],
     )
     tasks = [estimate_task, writer_task] if engine_facts else [estimate_task, pricing_task, writer_task]
     _log_generation_event(
-        "crewai_writer.kickoff.start",
+        "writer.kickoff.start",
         proposal=proposal,
         client=client,
         request=request,
@@ -1240,8 +1270,8 @@ def _run_writer_tasks(
     )
     stage_started = time.perf_counter()
     # A section regeneration runs the same tasks; its rows keep the writer.section caller it set.
-    caller = "writer.section" if llm_ledger.current().caller == "writer.section" else "writer.crew"
-    profile, timeout = str(llm_config["hermes_profile"]), get_settings().hermes_timeout_seconds
+    caller = "writer.section" if llm_ledger.current().caller == "writer.section" else "writer.draft"
+    profile, timeout = profiles["writer"], get_settings().hermes_timeout_seconds  # every task names its own profile
     with llm_ledger.scope(caller=caller):
         if engine_facts:
             outputs = llm_tasks.run_sequence(profile, tasks, timeout=timeout)
@@ -1251,7 +1281,7 @@ def _run_writer_tasks(
             cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout)
             outputs |= llm_tasks.run_sequence(profile, [writer_task], timeout=timeout, prior=outputs)
     _log_generation_event(
-        "crewai_writer.kickoff.completed",
+        "writer.kickoff.completed",
         proposal=proposal,
         client=client,
         request=request,
@@ -1261,7 +1291,7 @@ def _run_writer_tasks(
     )
     raw = outputs[writer_task.name]
     _log_generation_event(
-        "crewai_writer.parse.start",
+        "writer.parse.start",
         proposal=proposal,
         client=client,
         request=request,
@@ -1281,8 +1311,7 @@ def _run_pricing_modeler(
     current: ProposalDraft,
     request: ProposalWriterRequest,
 ) -> PricingCostModel:
-    llm_config = _resolve_llm_config(request)
-    _prepare_hermes(llm_config)
+    profile = _prepared_profile(request, "pricing")
     context = _proposal_context(proposal, client, qa_records, pricing, request)
     current_context = f"""
 Current proposal draft:
@@ -1322,9 +1351,10 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
             f"{context}\n\n{current_context}"
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
+        profile=profile,
     )
     # The regenerated pricing run is saved after this call, so its rows carry the proposal only.
-    profile, timeout = str(llm_config["hermes_profile"]), get_settings().hermes_timeout_seconds
+    timeout = get_settings().hermes_timeout_seconds
     with llm_ledger.scope(caller="writer.pricing", proposal_id=proposal.id):
         outputs = llm_tasks.run_sequence(profile, [pricing_task], timeout=timeout)
         cost_model, _text = _validated_pricing(profile, pricing_task, outputs, timeout=timeout)

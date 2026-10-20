@@ -1,0 +1,245 @@
+"""WS18: the declarative Hermes profile set (hermes/profiles.yaml, hermes/souls/) and its loader/renderer."""
+
+import copy
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+# hermes/ sits at the repo root on the host and at /app/hermes in the image: walk up until it is found.
+REPO = next(p for p in Path(__file__).resolve().parents if (p / "hermes" / "profiles.yaml").exists())
+sys.path.insert(0, str(REPO))
+
+from hermes import harness  # noqa: E402
+
+CODEX = ("openai-codex", "https://chatgpt.com/backend-api/codex")
+FAMILIES = {
+    "sol": ("gpt-5.6-sol", *CODEX),
+    "astra": ("gpt-6-astra", *CODEX),
+    "deepseek": ("deepseek-v4.1-flash", "ollama-cloud", "https://ollama.com/v1"),
+    "grok": ("grok-4.6", "xai-oauth", "https://api.x.ai/v1"),
+}
+ROLES = {
+    "estimator": "proposal-estimator",
+    "pricing": "proposal-pricing",
+    "writer": "proposal-writer",
+    "sizer": "planning-sizer",
+    "gov": "gov-writer",
+    "revision": "revision-editor",
+    "auditor": "commitment-auditor",
+    "art": "art-director",
+}
+REVIEWERS = {f"adversary-{lens}-{family}" for lens in ("ceo", "cfo", "coo", "cto") for family in FAMILIES}
+
+# A reviewer config.yaml as captured from the live machine (adversary-ceo-deepseek, 2026-10-20).
+LIVE_REVIEWER = {
+    "model": {"default": "deepseek-v4.1-flash", "provider": "ollama-cloud", "base_url": "https://ollama.com/v1"},
+    "agent": {"max_turns": 4, "reasoning_effort": "high", "disabled_toolsets": ["x_search"]},
+    "platform_toolsets": {"cli": [], "api_server": []},
+    "memory": {"memory_enabled": False, "user_profile_enabled": False},
+    "terminal": {"cwd": "/home/hoyack/adversarial-proposals"},
+    "display": {"interface": "cli"},
+}
+
+
+@pytest.fixture(scope="module")
+def spec():
+    return harness.load()
+
+
+def test_root_is_the_repo_hermes_dir():
+    assert harness.ROOT == REPO / "hermes"
+    assert harness.DEFAULT == REPO / "hermes" / "profiles.yaml"
+
+
+def test_spec_declares_every_profile_and_role(spec):
+    assert len(spec.profiles) == 24
+    assert set(spec.profiles) == set(ROLES.values()) | REVIEWERS
+    assert harness.role_profiles(spec) == ROLES
+    assert spec.hermes_version
+    assert spec.root.config["gateway"]["multiplex_profiles"] is True
+    assert spec.root.api_server_env == ("API_SERVER_KEY",)
+    assert spec.root.message_cap == 1_048_576
+
+    for name, profile in spec.profiles.items():
+        assert profile.name == name
+        assert profile.max_turns == 4
+        if name in REVIEWERS:
+            family = name.rsplit("-", 1)[1]
+            assert profile.kind == "reviewer" and profile.roles == ()
+            assert (profile.model, profile.provider, profile.base_url) == FAMILIES[family]
+            assert profile.reasoning_effort == "high"
+            assert profile.extra_env == (("OLLAMA_API_KEY",) if family == "deepseek" else ())
+        elif name == "art-director":
+            assert profile.kind == "art"
+            assert (profile.model, profile.provider, profile.base_url) == ("gpt-5.6-sol", *CODEX)
+            assert profile.reasoning_effort == "medium" and profile.extra_env == ()
+        else:
+            assert profile.kind == "specialist"
+            assert (profile.model, profile.provider, profile.base_url) == ("gpt-6-astra", *CODEX)
+            assert profile.reasoning_effort == "max" and profile.extra_env == ()
+
+
+def test_render_keeps_unknown_keys_and_hardens(spec):
+    existing = {
+        "model": {"default": "old-model", "provider": "old", "base_url": "https://old.test", "context_length": 262144},
+        "agent": {"max_turns": 9, "reasoning_effort": "low", "disabled_toolsets": ["web"], "personality": "terse"},
+        "platform_toolsets": {"cli": ["terminal"], "api_server": ["terminal"], "telegram": ["web"]},
+        "memory": {"memory_enabled": True, "user_profile_enabled": True, "provider": "builtin"},
+        "terminal": {"cwd": "/somewhere"},
+        "custom": {"kept": True},
+    }
+    before = copy.deepcopy(existing)
+    profile = spec.profiles["proposal-pricing"]
+    cfg = harness.render_config(profile, existing)
+
+    assert existing == before  # the input is not mutated
+    assert cfg["model"] == {
+        "default": "gpt-6-astra", "provider": "openai-codex",
+        "base_url": "https://chatgpt.com/backend-api/codex", "context_length": 262144,
+    }
+    assert cfg["agent"] == {
+        "max_turns": 4, "reasoning_effort": "max", "disabled_toolsets": ["web", "x_search"], "personality": "terse",
+    }
+    assert cfg["platform_toolsets"] == {"cli": [], "api_server": [], "telegram": ["web"]}
+    assert cfg["memory"] == {"memory_enabled": False, "user_profile_enabled": False, "provider": "builtin"}
+    assert cfg["terminal"] == {"cwd": "/somewhere"}
+    assert cfg["custom"] == {"kept": True}
+    assert list(cfg) == list(existing)  # key order follows the existing file
+
+
+def test_render_without_existing_builds_a_hardened_minimal_config(spec):
+    cfg = harness.render_config(spec.profiles["planning-sizer"], None)
+    assert cfg == {
+        "model": {"default": "gpt-6-astra", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"},
+        "agent": {"max_turns": 4, "reasoning_effort": "max", "disabled_toolsets": ["x_search"]},
+        "platform_toolsets": {"cli": [], "api_server": []},
+        "memory": {"memory_enabled": False, "user_profile_enabled": False},
+        "display": {"interface": "cli"},
+    }
+
+
+def test_render_strips_mcp_and_fallback(spec):
+    existing = {
+        "model": {"default": "x", "fallback_model": "y"},
+        "agent": {"fallback_providers": ["z"]},
+        "mcp_servers": {"proposer": {"url": "http://mcp.test"}},
+        "fallback_model": "gpt-5.6-sol",
+        "fallback_providers": ["openai"],
+    }
+    cfg = harness.render_config(spec.profiles["commitment-auditor"], existing)
+    assert "mcp_servers" not in cfg
+    for section in (cfg, cfg["model"], cfg["agent"]):
+        assert not [key for key in section if key.startswith("fallback_")]
+
+
+def test_reviewer_render_matches_live_shape(spec):
+    cfg = harness.render_config(spec.profiles["adversary-ceo-deepseek"], copy.deepcopy(LIVE_REVIEWER))
+    assert cfg == LIVE_REVIEWER
+    assert list(cfg) == list(LIVE_REVIEWER)
+    assert list(cfg["agent"]) == list(LIVE_REVIEWER["agent"])
+
+
+def test_souls_exist_for_every_profile(spec):
+    for profile in spec.profiles.values():
+        assert profile.soul.is_file(), profile.name
+        assert profile.soul.parent == harness.ROOT / "souls"
+        assert harness.soul_text(profile) == profile.soul.read_text()
+        assert harness.soul_text(profile).strip(), profile.name
+
+
+def test_load_refuses_a_role_claimed_twice(tmp_path):
+    (tmp_path / "profiles.yaml").write_text(
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}\nprofiles:\n"
+        + "".join(
+            f"  {name}: {{kind: specialist, roles: [writer], model: m, provider: p, base_url: b,"
+            f" reasoning_effort: max, max_turns: 4, soul: souls/{name}.md, extra_env: []}}\n"
+            for name in ("one", "two")
+        )
+    )
+    with pytest.raises(ValueError, match="writer"):
+        harness.load(tmp_path / "profiles.yaml")
+
+
+def test_load_refuses_an_unknown_kind(tmp_path):
+    (tmp_path / "profiles.yaml").write_text(
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}\nprofiles:\n"
+        "  one: {kind: wizard, roles: [], model: m, provider: p, base_url: b, reasoning_effort: max, max_turns: 4,"
+        " soul: souls/one.md, extra_env: []}\n"
+    )
+    with pytest.raises(ValueError, match="kind"):
+        harness.load(tmp_path / "profiles.yaml")
+
+
+@pytest.mark.parametrize("field", ["roles", "extra_env"])
+@pytest.mark.parametrize("value", ["null", "writer", "[1]", "{a: b}"])
+def test_load_requires_lists_of_strings(tmp_path, field, value):
+    entry = {"roles": "[]", "extra_env": "[]", field: value}
+    (tmp_path / "profiles.yaml").write_text(
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}\nprofiles:\n"
+        f"  one: {{kind: specialist, roles: {entry['roles']}, model: m, provider: p, base_url: b,"
+        f" reasoning_effort: max, max_turns: 4, soul: souls/one.md, extra_env: {entry['extra_env']}}}\n"
+    )
+    with pytest.raises(ValueError, match=f"profile one {field} must be a list of strings"):
+        harness.load(tmp_path / "profiles.yaml")
+
+
+@pytest.mark.parametrize("cap", ["65536", "1", "true", "'1048576'", "null", "1.5e6"])
+def test_load_requires_a_message_cap_above_upstream(tmp_path, cap):
+    path = tmp_path / "profiles.yaml"
+    path.write_text(f"hermes_version: '1'\nroot: {{config: {{}}, api_server: {{env: [API_SERVER_KEY]}}, message_cap: {cap}}}\n"
+                    "profiles: {}\n")
+    with pytest.raises(ValueError, match="root message_cap must be an integer above 65536"):
+        harness.load(path)
+
+
+# Task 4: each specialist soul names its expert's boundary; the writer soul is narrowed to section writing.
+SOUL_BOUNDARIES = {
+    "proposal-estimator": "never write client-facing text",
+    "proposal-pricing": "never invent a rate",
+    "planning-sizer": "never price",
+    "gov-writer": "never claim a certification",
+    "revision-editor": "never mention the review",
+    "commitment-auditor": "judge meaning",
+}
+WRITTEN_SOULS = (*SOUL_BOUNDARIES, "proposal-writer")
+
+
+def _soul(spec, name):
+    return harness.soul_text(spec.profiles[name])
+
+
+def test_specialist_souls_state_their_boundaries(spec):
+    for name, phrase in SOUL_BOUNDARIES.items():
+        assert phrase in _soul(spec, name).lower(), name
+
+
+@pytest.mark.parametrize("name", WRITTEN_SOULS)
+def test_specialist_souls_keep_the_shared_rules(spec, name):
+    text = _soul(spec, name).lower()
+    assert "they/them" in text
+    assert "only facts in the request" in text
+    assert "never mention being an ai or a model" in text
+
+
+@pytest.mark.parametrize("name", WRITTEN_SOULS)
+def test_specialist_souls_are_sized_and_plain(spec, name):
+    text = _soul(spec, name)
+    assert 1000 <= len(text) <= 3000, (name, len(text))
+    assert text.startswith("# ")
+    for marker in ("**", "`", "__", "[", "|", ">"):
+        assert marker not in text, (name, marker)
+    assert not re.search(r"\b(he|she|him|her|his|hers)\b", text, re.IGNORECASE), name
+
+
+def test_no_soul_is_a_placeholder(spec):
+    for profile in spec.profiles.values():
+        assert "placeholder" not in harness.soul_text(profile).lower(), profile.name
+
+
+def test_writer_soul_is_narrowed_to_section_writing(spec):
+    text = _soul(spec, "proposal-writer").lower()
+    assert "estimator" not in text and "pricing modeler" not in text
+    for duty in ("section", "planning", "thunderstaff", "milestone"):
+        assert duty in text, duty

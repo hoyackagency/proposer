@@ -40,3 +40,9 @@ def test_get_llm_usage_passes_since_and_proposal() -> None:
     fake = FakeClient()
     call(build_server(fake), "get_llm_usage", {"since": "24h", "proposal_id": "abc"})
     assert fake.calls == [("GET", "/llm/usage", {"since": "24h", "proposal_id": "abc"}, None)]
+
+
+def test_get_llm_status_docstring_explains_the_roles() -> None:
+    tools = {tool.name: tool for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    doc = tools["get_llm_status"].description
+    assert "roles" in doc and "attested" in doc and "bootstrap.py --check" in doc

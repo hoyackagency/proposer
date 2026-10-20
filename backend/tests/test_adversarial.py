@@ -744,7 +744,7 @@ def test_hermes_writer_revision_timeout_never_exceeds_the_transport_timeout(env,
     monkeypatch.setattr(
         pws,
         "_resolve_llm_config",
-        lambda request: dict(
+        lambda request, role="writer": dict(
             provider="hermes",
             model_string="openai/hermes-agent",
             model_used="hermes/ceo",
@@ -3822,13 +3822,14 @@ def test_revision_uses_the_origin_writer_request_and_context(env):
     assert "No deposit; invoice net 30." in prepared.prompt
     assert "Target client budget: 15000" in prepared.prompt
     assert "Discovery record:" in prepared.prompt
-    assert prepared.model_used == "hermes/origin-profile"
+    # The request's profile names the writer role only (WS18): the revision role's profile answers the revision.
+    assert prepared.model_used == "hermes/revision-editor"
     revised = writer_runs(env)[-1]
     meta = json.loads(revised.input_json)
     assert meta["hermes_profile"] == "origin-profile"
     assert meta["master_revision_of"] == str(edited_id)
     assert "edited_from_run_id" not in meta
-    assert revised.model_used == "hermes/origin-profile"
+    assert revised.model_used == "hermes/revision-editor"
     assert json.loads(revised.output_json)["issues_you_face"] == (
         "Manual entry delays purchasing approvals."
     )
@@ -4826,63 +4827,6 @@ def test_reviewers_overlap_with_configured_concurrency(env):
     assert Concurrent.peak == 3
     assert len(FakeTransport.calls) == 16
     assert result(env, panel)["verdict"] == "PASS"
-
-
-def test_profile_provisioning_matches_registry_and_is_idempotent(tmp_path):
-    import importlib.util
-    from pathlib import Path
-    import yaml
-
-    def load_script(name):
-        spec = importlib.util.spec_from_file_location(
-            name, Path(__file__).parents[1] / "scripts" / f"{name}.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    extend = load_script("extend_adversarial_profiles").extend
-    verify = load_script("verify_adversarial_profiles").verify
-    (tmp_path / "config.yaml").write_text("{}")
-    for reviewer in PanelConfig().reviewers:
-        if reviewer.role == "cto" or reviewer.profile.endswith("-grok"):
-            continue
-        path = tmp_path / "profiles" / reviewer.profile
-        path.mkdir(parents=True)
-        (path / "config.yaml").write_text(
-            yaml.safe_dump(
-                {
-                    "model": {"default": reviewer.expected_model},
-                    "platform_toolsets": {"cli": [], "api_server": []},
-                    "memory": {"memory_enabled": False, "user_profile_enabled": False},
-                }
-            )
-        )
-        (path / "SOUL.md").write_text(
-            f"# Reviewer\n\nClient {reviewer.role.upper()}: test lens\n\nEvidence policy"
-        )
-        (path / ".env").write_text(
-            "API_SERVER_KEY=synthetic\nOLLAMA_API_KEY=synthetic-ollama\nUNRELATED_SECRET=never-copy\n"
-        )
-    assert len(extend(tmp_path)) == 7
-    assert len(list((tmp_path / "profiles").iterdir())) == 9  # Dry run
-    assert len(extend(tmp_path, apply=True)) == 7
-    assert extend(tmp_path, apply=True) == []
-    manifest = verify(tmp_path, 32768)
-    assert {name: info["model"] for name, info in manifest["profiles"].items()} == {
-        r.profile: r.expected_model for r in PanelConfig().reviewers
-    }
-    for reviewer in PanelConfig().reviewers:
-        if reviewer.role == "cto" or reviewer.profile.endswith("-grok"):
-            env_path = tmp_path / "profiles" / reviewer.profile / ".env"
-            assert env_path.stat().st_mode & 0o777 == 0o600
-            assert "UNRELATED_SECRET" not in env_path.read_text()
-    target = tmp_path / "profiles/adversary-cto-grok/config.yaml"
-    cfg = yaml.safe_load(target.read_text())
-    cfg["agent"]["disabled_toolsets"] = []
-    target.write_text(yaml.safe_dump(cfg))
-    with pytest.raises(ValueError):
-        verify(tmp_path, 32768)
 
 
 @pytest.mark.parametrize(
