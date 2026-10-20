@@ -405,6 +405,11 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         pricing_model_id=str(cost_model_record.id) if cost_model_record else None,
     )
 
+    if request.payment_terms is not None and not proposal.payment_terms_json:
+        # Make the data say what the Pricing text says: keep the terms this draft rendered (WS12), in the draft's transaction.
+        proposal.payment_terms_json = json.dumps(request.payment_terms.model_dump())
+        session.add(proposal)
+
     run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status))
     run.output_json = draft.model_dump_json()
     run.model_used = model_used

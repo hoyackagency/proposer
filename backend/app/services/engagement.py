@@ -6,6 +6,7 @@ calendar dates) and the engine offer (real dates). Money is computed here and ne
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -193,3 +194,62 @@ def from_offer_view(view: OfferView, terms: PaymentTerms | None) -> EngagementSc
     fee = fee_cents / 100
     return EngagementSchedule("engine", start, total_hours, fee, total_hours / weeks, fee / weeks, weeks, phases,
                               _close(raw), terms, target)
+
+
+_TERMS_PARAGRAPH = re.compile(r"Payment terms:.*?(?=\n\n|\Z)", re.S)
+_UPWORK_ADVANCE = re.compile(r"For each milestone, (\d+(?:\.\d+)?)% of the milestone price is paid through Upwork")
+_ESCROW_ONLY = re.compile(r"100% of each milestone price is funded in (?:Upwork )?escrow")
+_ESCROW_ADVANCE = re.compile(r"invoice (\d+(?:\.\d+)?)% of each milestone price as an advance")
+_DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the approved project budget up front as a project deposit")
+_DAYS_AFTER = re.compile(r"payment due (\d+) days after")
+_DUE_WITHIN = re.compile(r"Invoices are due within (\d+) days")
+_REVIEW = re.compile(r"(\d+) business days to review")
+
+
+def terms_from_pricing_text(text: str) -> PaymentTerms | None:
+    """The terms Proposer itself wrote into a Pricing section, read back from its own template sentences.
+
+    Only the vocabulary of `_structured_payment_terms`, `_escrow_text`, `PRICING_PAYMENT_TERMS` and the free-text
+    parser's templates is recognised; a reworded or hand-written sentence gives None (no terms, no payment table)."""
+    matches = _TERMS_PARAGRAPH.findall(text or "")
+    if not matches:
+        return None
+    sentence = matches[-1]
+    review = _REVIEW.search(sentence)
+    review_days = int(review.group(1)) if review else None
+    deposit = _DEPOSIT.search(sentence)
+    advance = float(deposit.group(1)) if deposit else 0.0
+    kind, net_days = None, None
+    if match := _UPWORK_ADVANCE.search(sentence) or _ESCROW_ADVANCE.search(sentence):
+        kind, advance = "upwork_escrow", float(match.group(1))
+    elif _ESCROW_ONLY.search(sentence):
+        kind, advance = "upwork_escrow", 0.0
+    elif "upon substantial completion" in sentence:
+        kind = "substantial_completion"
+    elif "on acceptance of each milestone" in sentence:
+        kind = "net"
+    elif "invoice monthly based on time accrued" in sentence:
+        kind = "deposit_monthly"
+        due = _DUE_WITHIN.search(sentence)
+        net_days = int(due.group(1)) if due else None
+    if kind is None:
+        return None
+    if kind in ("substantial_completion", "net"):
+        days = _DAYS_AFTER.search(sentence)
+        if days is None:
+            return None
+        net_days = int(days.group(1))
+    try:
+        return PaymentTerms(type=kind, advance_percent=advance, review_days=review_days, net_days=net_days)
+    except ValueError:
+        return None
+
+
+def resolve_schedule_terms(proposal, profile, draft) -> PaymentTerms | None:
+    """Stored or default terms (with the Upwork-safe override), else the terms the draft's own Pricing text states, else None."""
+    from app.services.export_check.facts import resolve_terms
+
+    terms = resolve_terms(proposal, profile)
+    if terms is not None:
+        return terms
+    return terms_from_pricing_text(getattr(draft, "pricing", "") or "")
