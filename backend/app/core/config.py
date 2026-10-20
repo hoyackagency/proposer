@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     hermes_model_alias: str = "hermes-agent"
     hermes_timeout_seconds: float = 900.0
     hermes_review_manifest_file: str = "/run/hermes-review-profiles.json"
+    # WS18: every model step's profile must be attested by that (fresh) host manifest before its first call
+    # (hermes_client.require_attested). Off by default (tests, the fake gateway); the live compose turns it on.
+    hermes_require_attestation: bool = False
     # The longest message text the gateway passes through whole. Normally derived from the host attestation
     # (gateway.api_server_max_normalized_text_length in the review manifest); this knob can only lower it. Zero or
     # negative would refuse every message, so it is rejected as a configuration error; empty means unset.

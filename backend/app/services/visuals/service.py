@@ -164,7 +164,7 @@ def state(session, proposal) -> dict:
 def _config(session) -> VisualConfig:
     try:
         return load_config(session)
-    except ValueError as exc:
+    except (ValueError, RuntimeError) as exc:  # RuntimeError: the art profile is not attested
         raise VisualRejected(str(exc)) from exc
 
 

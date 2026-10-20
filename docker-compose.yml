@@ -34,6 +34,9 @@ services:
       HERMES_WRITER_PROFILES: ${HERMES_WRITER_PROFILES:-proposal-writer}
       HERMES_API_KEY_FILE: /run/secrets/hermes.env
       HERMES_MAX_MESSAGE_CHARS: ${HERMES_MAX_MESSAGE_CHARS:-}
+      # WS18: every model step's profile must be attested by the host manifest (hermes/bootstrap.py); never fall back.
+      # The tests service leaves it off (its fake gateway has no manifest).
+      HERMES_REQUIRE_ATTESTATION: "true"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

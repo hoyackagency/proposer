@@ -249,3 +249,129 @@ def test_writer_draft_caller_replaces_writer_crew():
     assert "writer.draft" in llm_ledger.CALLERS and "writer.crew" not in llm_ledger.CALLERS
     with pytest.raises(ValueError, match="unknown ledger caller 'writer.crew'"):
         llm_ledger.attribution("writer.crew").__enter__()
+
+
+# --- attestation (Task 6) ------------------------------------------------------------------------------------
+
+def _attest(tmp_path, monkeypatch, *, drop=(), age=0.0):
+    """A host manifest attesting every role profile (and the reviewers) except `drop`; HERMES_REQUIRE_ATTESTATION on."""
+    from app.core.config import get_settings
+    from app.schemas.adversarial import default_reviewers
+    import time
+
+    names = set(ROLES.values()) | {r.profile for r in default_reviewers()}
+    profiles = {name: {"model": f"model-of-{name}", "reasoning_effort": "max"} for name in names - set(drop)}
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps({"verified_at": time.time() - age, "profiles": profiles}))
+    monkeypatch.setattr(get_settings(), "hermes_review_manifest_file", str(path))
+    monkeypatch.setattr(get_settings(), "hermes_require_attestation", True)
+
+
+def _unattested(profile, role):
+    return (f"Hermes profile '{profile}' for the {role} step is not attested; "
+            "run python hermes/bootstrap.py --check on the Hermes host.")
+
+
+def test_unattested_role_profile_fails_loudly_never_falls_back(gateway, no_agent_config, monkeypatch, tmp_path):
+    """Review Focus 4: an unattested specialist stops its step with the bootstrap command; no other profile answers."""
+    from app.services.visuals import config as visuals_config
+
+    _attest(tmp_path, monkeypatch, drop=(ROLES["estimator"],))
+    for role in ROLES:
+        if role in {"estimator", "art"}:
+            continue
+        assert pws._resolve_llm_config(ProposalWriterRequest(), role=role)["hermes_profile"] == ROLES[role]
+    with pytest.raises(RuntimeError) as raised:
+        pws._resolve_llm_config(ProposalWriterRequest(), role="estimator")
+    assert str(raised.value) == _unattested(ROLES["estimator"], "estimator")
+
+    gateway["respond"] = standard_reply
+    with Session(db.engine, expire_on_commit=False) as session:
+        proposal = seed(session)
+        with pytest.raises(RuntimeError, match="'proposal-estimator' for the estimator step is not attested"):
+            pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(force_llm=True))
+        run = pws._latest_writer_run(session, proposal.id)
+    assert run.status == "failed" and _unattested(ROLES["estimator"], "estimator") in (run.error_message or "")
+    assert gateway["sent"] == [] and ledger() == []  # nothing was sent, to the estimator or to anyone else
+
+    # A stale manifest attests nothing; the art step (visuals config) is checked the same way.
+    _attest(tmp_path, monkeypatch, age=2 * hermes_client.MANIFEST_MAX_AGE_SECONDS)
+    with pytest.raises(RuntimeError, match="'proposal-writer' for the writer step is not attested"):
+        pws._resolve_llm_config(ProposalWriterRequest(), role="writer")
+    with Session(db.engine) as session, pytest.raises(RuntimeError) as raised:
+        visuals_config.load_config(session)
+    assert str(raised.value) == _unattested(ROLES["art"], "art")
+
+    # Off (the default for tests and the fake gateway): no check at all.
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "hermes_require_attestation", False)
+    assert pws._resolve_llm_config(ProposalWriterRequest(), role="estimator")["hermes_profile"] == ROLES["estimator"]
+
+
+def test_status_lists_every_role_with_attestation(no_agent_config, monkeypatch, tmp_path):
+    from app.services import llm_status
+
+    _attest(tmp_path, monkeypatch, drop=(ROLES["auditor"],))
+    monkeypatch.setattr(llm_status, "_gateway_health", lambda base: 200)
+    llm_status.cache_clear()
+    body = llm_status.status()
+    llm_status.cache_clear()
+    assert [entry["role"] for entry in body["roles"]] == list(ROLES)
+    verified_at = body["manifest"]["verified_at"]
+    for entry in body["roles"]:
+        assert entry["profile"] == ROLES[entry["role"]]
+        if entry["role"] == "auditor":
+            assert entry == {"role": "auditor", "profile": ROLES["auditor"], "attested": False, "model": None,
+                             "verified_at": None}
+        else:
+            assert entry == {"role": entry["role"], "profile": entry["profile"], "attested": True,
+                             "model": f"model-of-{entry['profile']}", "verified_at": verified_at}
+    assert body["profiles"]["writer"]["attested"] is True  # the existing fields stay
+
+    _attest(tmp_path, monkeypatch, age=2 * hermes_client.MANIFEST_MAX_AGE_SECONDS)
+    llm_status.cache_clear()
+    assert not any(entry["attested"] for entry in llm_status.status()["roles"])
+    llm_status.cache_clear()
+
+
+def test_review_preflight_reports_the_revision_and_auditor_profiles(no_agent_config, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.services.adversarial import transport
+
+    monkeypatch.setattr(transport.HermesTransport, "preflight", lambda self, reviewer: {})
+    _attest(tmp_path, monkeypatch, drop=(ROLES["revision"],))
+    body = TestClient(app).post("/api/v1/adversarial/preflight").json()
+    assert body["ready"] is False
+    assert all(r["ready"] for r in body["reviewers"])
+    assert body["roles"] == [
+        {"role": "revision", "profile": ROLES["revision"], "attested": False, "ready": False,
+         "error": _unattested(ROLES["revision"], "revision")},
+        {"role": "auditor", "profile": ROLES["auditor"], "attested": True, "ready": True, "error": None},
+    ]
+
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "hermes_require_attestation", False)  # reported, but not required
+    body = TestClient(app).post("/api/v1/adversarial/preflight").json()
+    assert body["ready"] is True and body["roles"][0]["attested"] is False and body["roles"][0]["ready"] is True
+
+
+def test_writer_health_reports_the_attestation(no_agent_config, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    import app.api.routes.llm as llm_routes
+    from app.main import app
+    from tests.test_hermes_provider import _health_probe
+
+    monkeypatch.setattr(llm_routes, "_probe", _health_probe([], models=[{"id": "hermes-agent"}]))
+    _attest(tmp_path, monkeypatch, drop=(ROLES["writer"],))
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["attested"] is False and body["ok"] is False
+    assert body["errors"] == [_unattested(ROLES["writer"], "writer")]
+    assert [(r["role"], r["attested"]) for r in body["roles"]] == [(role, role != "writer") for role in ROLES]
+    _attest(tmp_path, monkeypatch)
+    body = TestClient(app).get("/api/v1/llm/hermes/health").json()
+    assert body["attested"] is True and body["ok"] is True and "errors" not in body

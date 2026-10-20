@@ -993,7 +993,8 @@ def _resolve_llm_config(request: ProposalWriterRequest, role: str = "writer") ->
     Proposer chooses only the profile (llm_roles.profile_for: the request names the writer role only, then the active
     proposal_writer config's role_profiles, then the role's specialist); Hermes owns the model, the reasoning level
     and the persona. There is no other provider. The profile must be on the writer allowlist (the role profiles and
-    HERMES_WRITER_PROFILES): the live preflight cannot see a profile's MCP servers.
+    HERMES_WRITER_PROFILES): the live preflight cannot see a profile's MCP servers. With HERMES_REQUIRE_ATTESTATION
+    the host manifest must attest it too (hermes_client.require_attested).
     """
     settings = get_settings()
     profile = llm_roles.profile_for(role, request)
@@ -1005,6 +1006,7 @@ def _resolve_llm_config(request: ProposalWriterRequest, role: str = "writer") ->
             f"Hermes profile '{profile}' (role {role}) is not an allowed writer profile; allowed: "
             f"{', '.join(sorted(allowed))}. Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
         )
+    hermes_client.require_attested(profile, role)
     base_url = _hermes_base_url(settings.hermes_api_base, profile)
     api_key = app_config.get_hermes_api_key()
     if not api_key:

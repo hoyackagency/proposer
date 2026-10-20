@@ -76,7 +76,9 @@ def preflight(session: SessionDep):
                     else "Reviewer configuration is unavailable.",
                 )
             )
-    return {"ready": all(r["ready"] for r in results), "reviewers": results}
+    # WS18: the master revision runs on the revision and auditor profiles; each must be attested when that is required.
+    roles = service.revision_role_preflight()
+    return {"ready": all(r["ready"] for r in results + roles), "reviewers": results, "roles": roles}
 
 
 PREFIX = "/proposals/{proposal_id}/adversarial-reviews"

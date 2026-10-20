@@ -35,6 +35,26 @@ TERMINAL = {"completed", "failed", "cancelled", "needs_review"}
 IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready shortly."
 
 
+REVISION_ROLES = ("revision", "auditor")  # the master revision's writer and its commitment auditor
+
+
+def revision_role_preflight() -> list[dict]:
+    """The revision and auditor profiles' host attestation, for the review preflight. Not ready only when
+    HERMES_REQUIRE_ATTESTATION is set and the profile is unattested (the same rule as the resolver)."""
+    from app.core.config import get_settings
+    from app.services import llm_roles
+
+    required = get_settings().hermes_require_attestation
+    results = []
+    for role in REVISION_ROLES:
+        profile = llm_roles.profile_for(role)
+        attested = hermes_client.manifest_profile(profile) is not None
+        ready = attested or not required
+        results.append(dict(role=role, profile=profile, attested=attested, ready=ready,
+                            error=None if ready else hermes_client.unattested_message(profile, role)))
+    return results
+
+
 def is_revision_run(run) -> bool:
     """A master revision or an answer pass's draft: the panel's own output, never reviewed."""
     if not run:

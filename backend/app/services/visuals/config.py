@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, ValidationError
 from sqlmodel import select
 
 from app.models import AgentConfig
+from app.services import hermes_client
 
 AGENT_KEY = "visual_art_director"
 AGENT_NAME = "Default Visual Art Director"
@@ -28,7 +29,8 @@ class VisualConfig(BaseModel):
 
 
 def load_config(session) -> VisualConfig:
-    """The active config merged over the defaults. ValueError when a value is out of range or unknown."""
+    """The active config merged over the defaults. ValueError when a value is out of range or unknown; RuntimeError
+    when its profile (the art step's) is not attested and HERMES_REQUIRE_ATTESTATION is set."""
     from app.services.visuals.prompts import STYLE_PRESETS
 
     record = session.exec(
@@ -47,4 +49,5 @@ def load_config(session) -> VisualConfig:
         raise ValueError(f"Invalid {AGENT_KEY} setting {'.'.join(map(str, first['loc']))}: {first['msg']}") from exc
     if cfg.style not in STYLE_PRESETS:
         raise ValueError(f"Unknown visual style: {cfg.style}")
+    hermes_client.require_attested(cfg.hermes_profile, "art")
     return cfg

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from app.core.config import get_settings
 from app.schemas.adversarial import default_reviewers
-from app.services import hermes_client
+from app.services import hermes_client, llm_roles
 from app.services.proposal_writer_service import default_hermes_profile
 from app.services.visuals.config import DEFAULT_SETTINGS as _VISUAL_DEFAULTS
 
@@ -56,6 +56,31 @@ def _profile(name: str) -> dict:
     }
 
 
+def _role_profile(role: str) -> str:
+    """The profile that answers `role`: the visuals default for art (as art_director above), else llm_roles."""
+    return _VISUAL_DEFAULTS["hermes_profile"] if role == "art" else llm_roles.profile_for(role)
+
+
+def _role(role: str, verified_at: str | None) -> dict:
+    """One role's attestation: attested only when the fresh manifest records its profile (missing or stale: false)."""
+    profile = _safely(lambda: _role_profile(role), None)
+    record = _safely(lambda: hermes_client.manifest_profile(profile), None) if profile else None
+    return {
+        "role": role,
+        "profile": profile,
+        "attested": record is not None,
+        "model": record.get("model") if record else None,
+        "verified_at": verified_at if record else None,
+    }
+
+
+def roles(verified_at: str | None = None) -> list[dict]:
+    """Every role in llm_roles.ROLES with its profile's attestation. Uncached; the writer health route reads it too."""
+    if verified_at is None:
+        verified_at = _safely(_manifest, {}).get("verified_at")
+    return [_role(role, verified_at) for role in llm_roles.ROLES]
+
+
 def _manifest() -> dict:
     try:
         verified_at = float(json.loads(Path(get_settings().hermes_review_manifest_file).read_text())["verified_at"])
@@ -94,15 +119,18 @@ def _build() -> dict:
                            {"name": _VISUAL_DEFAULTS["hermes_profile"], "attested": False, "model": None, "reasoning_effort": None})
     writer = (_safely(lambda: _profile(writer_name), {"name": writer_name, "attested": False, "model": None, "reasoning_effort": None})
               if writer_name else {"name": None, "attested": False, "model": None, "reasoning_effort": None})
+    manifest = _safely(_manifest, {"present": False, "age_seconds": None, "fresh": False, "verified_at": None})
     return {
         "gateway": {"ok": health == 200, "health_status": health},
-        "manifest": _safely(_manifest, {"present": False, "age_seconds": None, "fresh": False, "verified_at": None}),
+        "manifest": manifest,
         "message_cap": {"chars": cap, "source": source},
         "profiles": {
             "writer": writer,
             "art_director": art_director,
             "reviewers": {"attested": len(expected) - len(missing), "expected": len(expected), "missing": missing},
         },
+        # WS18: every model step's role and the profile that answers it (llm_roles.ROLES order).
+        "roles": roles(manifest["verified_at"]),
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
 
