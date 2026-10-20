@@ -6,7 +6,11 @@ to docs/ops/live-smoke-log.md. Never deletes anything; refuses to run when /heal
 Exit codes: 0 ok; 1 an API call failed or the write did not complete; 2 /health unreachable; 3 the review did not reach a
 terminal state before the timeout; 4 the export check or PDF export failed; 5 the review did not complete with every valid
 review; 6 no writer.draft ledger row with usage_source gateway for the smoke proposal (the ledger did not capture the
-writer's gateway usage; a review or export failure, 3 to 5, takes precedence). The proposal's ledger rows are printed to stdout.
+writer's gateway usage; a review or export failure, 3 to 5, takes precedence); 7 a ledger row ran on a profile that is not
+its caller's role profile (callers and roles from app.services.llm_roles.CALLER_ROLES, each role's profile from the running
+backend's GET /llm/status roles; writer.draft and the other multi-step callers may use any of their roles' profiles, since a
+ledger row does not name its task; review.attempt rows go to the reviewer registry and are not checked; 3 to 6 take
+precedence). The proposal's ledger rows, and each caller's profiles against its expected ones, are printed to stdout.
 """
 
 from __future__ import annotations
@@ -63,6 +67,26 @@ def ledger_summary(rows: list[dict]) -> str:
         tokens = sum(r.get("total_tokens") or 0 for r in group if r.get("usage_source") == "gateway")
         lines.append(f"  ledger {caller}: {len(group)} call(s), outcomes {','.join(outcomes)}, {tokens} gateway tokens")
     return "\n".join(lines) or "  ledger: no rows"
+
+
+def caller_profiles(rows: list[dict], role_profiles: dict[str, str], caller_roles: dict[str, tuple[str, ...]]) -> tuple[str, bool]:
+    """One line per caller: the profiles its rows ran on against its roles' profiles, and whether every checked row
+    matched. A caller with no role (review.attempt) is printed, not checked; a row without a profile is not checked."""
+    by_caller: dict[str, set[str]] = {}
+    for row in rows:
+        by_caller.setdefault(row.get("caller") or "unattributed", set()).add(row.get("profile") or "")
+    lines, ok = [], True
+    for caller in sorted(by_caller):
+        used = sorted(by_caller[caller] - {""}) or ["-"]
+        if caller not in caller_roles:
+            lines.append(f"  profile {caller}: {','.join(used)} (not a role caller; not checked)")
+            continue
+        expected = {role_profiles.get(role) or f"<no profile for {role}>" for role in caller_roles[caller]}
+        wrong = sorted(by_caller[caller] - {""} - expected)
+        ok = ok and not wrong
+        lines.append(f"  profile {caller}: {','.join(used)} (expected {','.join(sorted(expected))})"
+                     + (f" MISMATCH {','.join(wrong)}" if wrong else ""))
+    return "\n".join(lines) or "  profile: no rows", ok
 
 
 def has_writer_gateway_usage(rows: list[dict]) -> bool:
@@ -142,6 +166,14 @@ def main(argv=None) -> int:
             if not has_writer_gateway_usage(ledger):
                 print("no writer.draft ledger row with usage_source gateway for this proposal", file=sys.stderr)
                 rc = 6
+            from app.services.llm_roles import CALLER_ROLES  # the one caller -> role map (backend is on sys.path)
+
+            status_roles = _ok(http.get("/llm/status"), "llm status").get("roles") or []
+            table, profiles_ok = caller_profiles(ledger, {r.get("role"): r.get("profile") for r in status_roles}, CALLER_ROLES)
+            print(table)
+            if not profiles_ok:
+                print("a ledger row ran on a profile other than its caller's role profile", file=sys.stderr)
+                rc = rc or 7
             review_ok = True
             if not args.skip_review:
                 deadline = time.monotonic() + args.timeout

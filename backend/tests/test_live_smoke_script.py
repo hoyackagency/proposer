@@ -50,6 +50,10 @@ def _install(monkeypatch, handler):
     return seen
 
 
+ROLE_STATUS = [{"role": "estimator", "profile": "proposal-estimator"}, {"role": "pricing", "profile": "proposal-pricing"},
+               {"role": "writer", "profile": "proposal-writer"}, {"role": "revision", "profile": "revision-editor"}]
+
+
 def _api(request: httpx.Request) -> httpx.Response:
     path, m = request.url.path, request.method
     if path == "/health":
@@ -63,8 +67,12 @@ def _api(request: httpx.Request) -> httpx.Response:
     if path.endswith("/clients"):
         return httpx.Response(201, json={"id": "c1"})
     if path.endswith("/llm/usage/calls"):
-        return httpx.Response(200, json=[{"caller": "writer.draft", "usage_source": "gateway", "outcome": "ok", "total_tokens": 1200},
-                                         {"caller": "review.attempt", "usage_source": "gateway", "outcome": "ok", "total_tokens": 100}])
+        return httpx.Response(200, json=[{"caller": "writer.draft", "usage_source": "gateway", "outcome": "ok", "total_tokens": 1200,
+                                          "profile": "proposal-writer"},
+                                         {"caller": "review.attempt", "usage_source": "gateway", "outcome": "ok", "total_tokens": 100,
+                                          "profile": "adversary-ceo-sol"}])
+    if path.endswith("/llm/status"):
+        return httpx.Response(200, json={"roles": ROLE_STATUS})
     if path.endswith("/proposals"):
         return httpx.Response(201, json={"id": "p1"})
     if path.endswith("/write-from-input"):
@@ -154,3 +162,32 @@ def test_has_writer_gateway_usage_needs_both_caller_and_source() -> None:
     assert live_smoke.has_writer_gateway_usage([{"caller": "writer.draft", "usage_source": "gateway"}])
     assert not live_smoke.has_writer_gateway_usage([{"caller": "writer.draft", "usage_source": "none"}])
     assert not live_smoke.has_writer_gateway_usage([{"caller": "writer.section", "usage_source": "gateway"}])
+
+
+def test_a_caller_on_another_roles_profile_returns_7(monkeypatch, tmp_path, capsys) -> None:
+    rows = [{"caller": "writer.draft", "usage_source": "gateway", "outcome": "ok", "total_tokens": 10, "profile": "proposal-estimator"},
+            {"caller": "writer.draft", "usage_source": "gateway", "outcome": "ok", "total_tokens": 10, "profile": "proposal-writer"},
+            {"caller": "review.revision", "usage_source": "gateway", "outcome": "ok", "total_tokens": 10, "profile": "proposal-writer"}]
+    _install(monkeypatch, lambda r: httpx.Response(200, json=rows) if r.url.path.endswith("/llm/usage/calls") else _api(r))
+    log = tmp_path / "log.md"
+    assert live_smoke.main(["--skip-review", "--log", str(log)]) == 7
+    out = capsys.readouterr().out
+    assert "profile writer.draft: proposal-estimator,proposal-writer (expected proposal-estimator,proposal-pricing,proposal-writer)" in out
+    assert "profile review.revision: proposal-writer (expected revision-editor) MISMATCH proposal-writer" in out
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 5  # the row is still logged
+
+
+def test_the_caller_check_uses_llm_roles_caller_map() -> None:
+    from app.services.llm_roles import CALLER_ROLES
+
+    table, ok = live_smoke.caller_profiles([{"caller": "review.attempt", "profile": "adversary-ceo-sol"},
+                                            {"caller": "visuals.scenes", "profile": "art-director"}],
+                                           {"art": "art-director"}, CALLER_ROLES)
+    assert ok and "review.attempt: adversary-ceo-sol (not a role caller; not checked)" in table
+    _, ok = live_smoke.caller_profiles([{"caller": "visuals.scenes", "profile": "proposal-writer"}], {"art": "art-director"}, CALLER_ROLES)
+    assert not ok
+
+
+def test_exit_codes_are_documented() -> None:
+    for code in range(8):
+        assert f"{code} " in live_smoke.__doc__
