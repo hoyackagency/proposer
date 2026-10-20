@@ -13,7 +13,7 @@ from app.services.adversarial.packet import canonical, digest, numbered_packet
 from app.services.hermes_client import MANIFEST_MAX_AGE_SECONDS, redact
 from app.services.proposal_writer_service import _hermes_base_url
 
-PROMPT_VERSION = "adversarial-2.0"
+PROMPT_VERSION = "adversarial-2.1"
 POLICY = """You are an independent adversarial reviewer acting for the prospective buyer.
 Review the entire client-facing package against every supplied source. Check factual accuracy,
 quotes and attribution (including omitted qualifications), financial arithmetic and fees,
@@ -25,10 +25,11 @@ of falsehood. Never certify legal/regulatory compliance. Return only the specifi
 Every finding must quote an exact substring of the package and cite proposal:line N or N-M.
 Source references use the supplied document_id:line N[-M]. For omissions quote the closest
 relevant package heading; null source fields are allowed for missing evidence. Include buyer
-impact, concrete fix and how to recheck it. PASS requires completed checks, no material issues
-and no missing required evidence. When the packet lists deterministic_issues or
-source_policy.missing_evidence, return UNVERIFIED rather than PASS. Low suggestions alone do not
-block. Do not rewrite prices.
+impact, concrete fix and how to recheck it. Choose the verdict in this order. REVISE whenever
+any finding is medium, high or critical, even if evidence is also missing. Otherwise UNVERIFIED
+when you list missing_evidence or the packet lists deterministic_issues or
+source_policy.missing_evidence. Otherwise PASS, which requires completed checks. Low suggestions
+alone do not block. Do not rewrite prices.
 """
 LENSES = {
     "cto": "Technical architecture, integration contracts, data migration, security controls, reliability, scalability, technical dependencies and testable acceptance criteria. Check evidence for performance and compliance claims; never invent certifications.",
