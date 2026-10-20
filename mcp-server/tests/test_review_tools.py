@@ -30,7 +30,7 @@ def text_of(result) -> str:
 
 def test_review_tools_are_registered() -> None:
     names = tool_names(build_server(FakeClient()))
-    assert {"get_review_status", "get_review_report"} <= names
+    assert {"get_review_status", "get_review_report", "answer_review_cluster", "apply_review_answers"} <= names
     assert not {name for name in names if "retry" in name or "start_review" in name}
 
 
@@ -152,3 +152,40 @@ def test_status_docstring_explains_commitment_flags() -> None:
     assert "commitment_flags" in text
     assert "commitment auditor" in text
     assert "commitment audit unavailable" in text
+
+
+def test_answer_and_apply_tools_post_the_review_answer_routes() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "answer_review_cluster", {"proposal_id": "p1", "panel_id": "pan", "cluster_key": "c1", "answer": "We hold SOC 2."})
+    call(mcp, "answer_review_cluster", {"proposal_id": "p1", "panel_id": "pan", "cluster_key": "c1", "answer": ""})
+    call(mcp, "apply_review_answers", {"proposal_id": "p1", "panel_id": "pan"})
+    assert fake.calls == [
+        ("POST", "/proposals/p1/adversarial-reviews/pan/clusters/c1/answer", None, {"answer": "We hold SOC 2."}),
+        ("POST", "/proposals/p1/adversarial-reviews/pan/clusters/c1/answer", None, {"answer": ""}),
+        ("POST", "/proposals/p1/adversarial-reviews/pan/answers/apply", None, None),
+    ]
+
+
+def test_apply_review_answers_surfaces_409_detail() -> None:
+    detail = "No new owner answers to apply."
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(409, json={"detail": detail})
+
+    with pytest.raises(ToolError) as excinfo:
+        call(build_server(http_client(handler)), "apply_review_answers", {"proposal_id": "p1", "panel_id": "pan"})
+    assert "409" in str(excinfo.value) and detail in str(excinfo.value)
+
+
+def test_answer_tools_docstrings_and_instructions_describe_the_answer_pass() -> None:
+    mcp = build_server(FakeClient())
+    descriptions = {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(mcp.list_tools())}
+    for name in ("answer_review_cluster", "apply_review_answers", "get_review_status"):
+        for phrase in ("never starts another review", "cluster_key", "answer_status"):
+            assert phrase in descriptions[name], (name, phrase)
+    for phrase in ("PASS", "CONCERNS", "BLOCKED", "answers", "last_pass"):
+        assert phrase in descriptions["get_review_status"], phrase
+    assert "apply_review_answers" in " ".join(INSTRUCTIONS.split())
+    for name in ("update_draft", "regenerate_section"):
+        assert "owner-answer pass is running" in descriptions[name], name

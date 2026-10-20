@@ -127,3 +127,27 @@ class ReviewDispatch(SQLModel, table=True):
     status: str = Field(default="queued", index=True)
     error: str | None = None
     created_at: datetime = Field(default_factory=now)
+
+
+class ReviewAnswerPass(SQLModel, table=True):
+    """One writer pass that applies the owner's answers to a finished review's claims. A
+    completed pass saves a new finalized draft (run_id); no_changes and failed save nothing."""
+
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    panel_id: UUID = Field(foreign_key="reviewpanel.id", index=True)
+    round_id: UUID = Field(foreign_key="reviewround.id")
+    proposal_id: UUID = Field(foreign_key="proposal.id", index=True)
+    # The finalized draft the pass revises.
+    base_run_id: UUID
+    # queued | running | completed | no_changes | failed
+    status: str = Field(default="queued", index=True)
+    # The answers sent, canonical: {cluster_key: {"answer": text, "sha": sha256(text)[:16]}}.
+    answers_json: str
+    # The pass record, in the master revision record's shape (decisions per claim).
+    record_json: str = "{}"
+    run_id: UUID | None = None
+    tokens_used: int | None = None
+    error: str | None = None
+    created_at: datetime = Field(default_factory=now)
+    started_at: datetime | None = None
+    completed_at: datetime | None = None

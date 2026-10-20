@@ -15,7 +15,7 @@ from app.models.adversarial import (
     ReviewFinding,
     now,
 )
-from app.schemas.adversarial import PanelConfig, StartReview, FindingAnswer
+from app.schemas.adversarial import PanelConfig, StartReview, FindingAnswer, ClusterAnswer
 from app.services.adversarial import service, store
 from app.services.adversarial.transport import HermesTransport, TransportError
 
@@ -164,6 +164,47 @@ def answer_finding(
     }
 
 
+@router.post(PREFIX + "/{panel_id}/clusters/{cluster_key}/answer")
+def answer_cluster(
+    proposal_id: UUID,
+    panel_id: UUID,
+    cluster_key: str,
+    payload: ClusterAnswer,
+    session: SessionDep,
+):
+    """The owner's answer to one claim, stored on every member finding; empty clears it. It
+    never starts a review: an answer pass applies answers (POST .../answers/apply)."""
+    from app.services.adversarial import answers
+
+    panel = owned(session, proposal_id, panel_id)
+    try:
+        result = answers.answer_cluster(session, panel, cluster_key, payload.answer)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    session.commit()
+    return {
+        "recorded": True,
+        "cluster_key": cluster_key,
+        "members": result["members"],
+        "answer_status": answers.answer_statuses(session, panel).get(cluster_key, "unanswered"),
+    }
+
+
+@router.post(PREFIX + "/{panel_id}/answers/apply", status_code=202)
+def apply_answers(proposal_id: UUID, panel_id: UUID, session: SessionDep):
+    """Queue one owner-answer pass; the review worker runs it."""
+    from app.services.adversarial import answers
+
+    owned(session, proposal_id, panel_id)
+    try:
+        item = answers.start_pass(session, proposal_id, panel_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"pass_id": str(item.id), "status": item.status}
+
+
 @router.get(PREFIX + "/{panel_id}/rounds/{round_id}/packet")
 def get_packet(proposal_id: UUID, panel_id: UUID, round_id: UUID, session: SessionDep):
     owned(session, proposal_id, panel_id)
@@ -191,13 +232,17 @@ def get_attempt(
 
 @router.get(PREFIX + "/{panel_id}/report", response_class=PlainTextResponse)
 def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
+    from app.services.adversarial import answers
+
     panel = owned(session, proposal_id, panel_id)
     data = service.detail(session, panel)
+    passes = answers.pass_details(session, panel)
     lines = [
         f"# Adversarial review — {panel.status}",
         f"Round-1 verdict (informational): {panel.verdict}",
         f"Master revision: {panel.revision_status or 'none'}",
-        f"Finalized draft: {data['revision']['run_id'] or panel.base_run_id}",
+        # The latest completed answer pass's draft, else the master revision, else the reviewed one.
+        f"Finalized draft: {answers.finalized_run_id(session, panel)}",
         f"Measured tokens: {panel.tokens_used if panel.tokens_used is not None else 'unknown / incomplete'}",
         "Cost: unknown. The score describes this one review; it is not an award probability or compliance certification.",
     ]
@@ -222,34 +267,73 @@ def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
             lines.append(
                 f"- {job['role'].upper()} / {job['expected_model']} / shot {job['shot']}: {job['status']}. {job['error'] or ''}"
             )
-        for f in r["findings"]:
-            lines += [
-                f"\n### {f['severity'].upper()}: {f['category']}",
-                f"Location: {f['location']}",
-                f"Claim: {f['claim']}",
-                (
-                    "Evidence: unverified — the reviewer's source citation did not resolve in "
-                    "the evidence packet and was removed."
-                )
-                if f.get("source_unverified")
-                else f"Evidence: {f['source_location'] or 'not supplied'} — {f['source_quote'] or ''}",
-                f"Concern: {f['explanation']}",
-                f"Client impact: {f['client_impact']}",
-                f"Fix: {f['required_fix']}",
-                f"Recheck: {f['verification_step']}",
-                f"Reviewer jobs: {', '.join(f['provenance'])}",
-                f"Owner response: {f['answer'] or 'none'}",
-            ]
+        lines += claim_markdown(session, r, data["revision"])
     lines += master_revision_markdown(data["revision"])
+    for n, item in enumerate(passes, 1):
+        lines += answer_pass_markdown(n, item)
     return PlainTextResponse(
         "\n\n".join(lines),
         headers={"Content-Disposition": f'attachment; filename="review-{panel.id}.md"'},
     )
 
 
+def _clip(text, n=200):
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def claim_markdown(session, r, revision):
+    """A round's claims: material ones grouped by section with their fixes, member findings and
+    owner answers, then the minor ones, one line each. Claims come from the stored report or, for a
+    round written before WS11, are derived from its findings."""
+    from app.services.adversarial.dispatch import round_claims
+
+    claims = round_claims(session.get(ReviewRound, UUID(str(r["id"]))))
+    findings = {f["stable_key"]: f for f in r["findings"]}
+    decided = revision["decisions_by_finding"] if r["number"] == 1 else {}
+
+    def head(c, where=""):
+        verdicts = list(dict.fromkeys(decided[m]["decision"] for m in c["members"] if m in decided))
+        return (
+            f"- [{(c['severity'] or '').upper()}] {_clip(c.get('quote') or c.get('explanation')) or '(no quote)'}"
+            f" — {c['reviewers']} reviewers, {len(c['members'])} findings"
+            f" — {' / '.join(verdicts) or 'no decision'}{where}"
+        )
+
+    lines = []
+    if not claims and r["findings"]:
+        lines.append("\nClaims could not be derived for this round; findings follow.")
+        lines += [
+            f"- [{(f['severity'] or '').upper()}] {f['category']}: {_clip(f.get('proposal_quote') or f.get('explanation'))}"
+            f" ({', '.join(f['provenance'])})" + (f" — Owner response: {f['answer']}" if f.get("answer") else "")
+            for f in r["findings"]
+        ]
+        return lines
+    material = [c for c in claims if c["material"]]
+    if material:
+        lines.append("\n### Material claims")
+        for section in dict.fromkeys(c["section"] for c in material):
+            lines.append(f"\n#### {section}")
+            for c in (c for c in material if c["section"] == section):
+                lines.append(head(c))
+                lines += [f"  - Fix: {fix}" for fix in c["fixes"]]
+                for m in c["members"]:
+                    f = findings.get(m)
+                    if f:
+                        lines.append(
+                            f"  - {f['category']} ({', '.join(f['provenance'])})"
+                            + (f" — Owner response: {f['answer']}" if f.get("answer") else "")
+                        )
+    minor = [c for c in claims if not c["material"]]
+    if minor:
+        lines.append("\n### Minor claims")
+        lines += [head(c, f" ({c['section']})") for c in minor]
+    return lines
+
+
 def master_revision_markdown(revision):
     """The "Master revision" report section: applied, declined (with offer basis),
-    owner-needed and not-sent findings, and the edited sections."""
+    owner-needed and not-sent findings, and the edited sections. Decisions are per claim."""
     counts = revision["counts"]
     lines = [
         "\n## Master revision",
@@ -263,6 +347,38 @@ def master_revision_markdown(revision):
         lines.append(f"Summary: {revision['summary']}")
     if revision["error"]:
         lines.append(f"Error: {revision['error']}")
+    lines += decision_markdown(revision["decisions"])
+    lines += changes_markdown(revision)
+    return lines
+
+
+def answer_pass_markdown(n, item):
+    """One owner-answer pass: its status, decisions per answered claim, edits, new wording,
+    commitment audit and error."""
+    counts = item["counts"] or {}
+    lines = [
+        f"\n## Owner-answer pass {n}",
+        f"Status: {item['status']}",
+        f"Pass run: {item['run_id'] or 'none (no draft saved)'}",
+        f"Revised draft: {item['base_run_id']}",
+    ]
+    if item["counts"]:
+        lines.append(
+            f"Decisions: {counts.get('applied', 0)} applied, {counts.get('declined_outside_offer', 0)} declined "
+            f"outside the offer, {counts.get('owner_needed', 0)} still owner-needed"
+        )
+    if item["summary"]:
+        lines.append(f"Summary: {item['summary']}")
+    if item["error"]:
+        lines.append(f"Error: {item['error']}")
+    lines += decision_markdown(item["decisions"])
+    lines += changes_markdown(item)
+    return lines
+
+
+def decision_markdown(decisions):
+    """The decisions per claim, grouped: applied, declined (with offer basis), owner needed, not sent."""
+    lines = []
     groups = [
         ("Applied", "apply"),
         ("Declined outside the offer", "decline_outside_offer"),
@@ -270,19 +386,35 @@ def master_revision_markdown(revision):
         ("Not sent to the writer", "not_sent"),
     ]
     for title, kind in groups:
-        items = [d for d in revision["decisions"] if d["decision"] == kind]
+        items = [d for d in decisions if d.get("decision") == kind]
         if not items:
             continue
         lines.append(f"\n### {title}")
         for d in items:
-            text = f"- [{(d.get('severity') or '').upper()}] {d.get('summary') or d['stable_key']} — {d.get('rationale') or ''}"
+            text = (
+                f"- [{(d.get('severity') or '').upper()}] "
+                + (f"{d['section']}: " if d.get("section") else "")
+                + f"{d.get('summary') or d.get('cluster_key') or d.get('stable_key')}"
+                + (f" ({len(d['members'])} findings)" if len(d.get("members") or []) > 1 else "")
+                + f" — {d.get('rationale') or ''}"
+            )
             if d.get("offer_basis"):
                 text += f" Offer basis: {d['offer_basis']}"
             lines.append(text)
+    return lines
+
+
+def changes_markdown(revision):
+    """The edited sections, the new wording to check, the commitment audit and the edits not
+    applied, of the master revision or an answer pass."""
+    lines = []
     if revision["edits_applied"]:
         lines.append("\n### Edited sections")
+        # master_revision/2 edits list claims; master_revision/1 edits listed findings.
         lines += [
-            f"- {e['section']} (findings: {', '.join(e['finding_keys']) or 'none listed'})"
+            f"- {e['section']} (claims: {', '.join(e['cluster_keys']) or 'none listed'})"
+            if "cluster_keys" in e
+            else f"- {e['section']} (findings: {', '.join(e.get('finding_keys') or []) or 'none listed'})"
             for e in revision["edits_applied"]
         ]
     if revision.get("authored_sentences"):

@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 CALLERS = (
     "writer.crew", "writer.pricing", "writer.section", "planning.sizing", "planning.narrative",
     "thunderstaff.stage_one", "gov.narrative", "gov.connectors", "gov.cost", "engine.milestones",
-    "review.attempt", "review.revision", "review.audit", "visuals.scenes",
+    "review.attempt", "review.revision", "review.audit", "review.answers", "visuals.scenes",
 )
 UNATTRIBUTED = "unattributed"
 ERROR_LIMIT = 500
@@ -162,8 +162,9 @@ def close_call(handle: CallHandle, *, outcome: str, error: str | None = None,
 
 
 def total_tokens(*, agent_run_id: UUID | None = None, panel_id: UUID | None = None,
-                 callers: tuple[str, ...] = ()) -> tuple[int, bool]:
+                 callers: tuple[str, ...] = (), since: datetime | None = None) -> tuple[int, bool]:
     """(sum of total_tokens over the matching rows with gateway usage, every matching row measured).
+    `since` keeps only the rows created at or after it (one owner-answer pass of a panel).
 
     The flag is False when no row matches: "no rows" is not "measured". Never raises; a failed read logs one WARNING
     and returns (0, False)."""
@@ -175,6 +176,8 @@ def total_tokens(*, agent_run_id: UUID | None = None, panel_id: UUID | None = No
             query = query.where(LlmCall.panel_id == panel_id)
         if callers:
             query = query.where(LlmCall.caller.in_(callers))
+        if since is not None:
+            query = query.where(LlmCall.created_at >= since)
         with Session(db.engine) as session:
             rows = session.exec(query).all()
     except Exception as exc:  # a roll-up read must never fail the run it describes

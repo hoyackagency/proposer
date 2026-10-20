@@ -2,7 +2,7 @@
 import { Badge, Box, Button, HStack, Stack, Switch, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { api, errorDetail, type AgentRun } from "./api/client";
+import { api, errorDetail, reviewInProgress, type AgentRun } from "./api/client";
 
 // True when an adopted offer prices the draft and is current: the pricing text and its regeneration are then locked.
 export function useEnginePriced(proposalId: string): boolean {
@@ -39,9 +39,9 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
   const review = useQuery({
     queryKey: ["engine-review-flag", proposalId],
     queryFn: () => api.automaticReview(proposalId),
-    refetchInterval: (q) => (q.state.data && !q.state.data.terminal ? 3000 : false),
+    refetchInterval: (q) => (reviewInProgress(q.state.data) ? 3000 : false),
   });
-  const reviewRunning = Boolean(review.data && !review.data.terminal);
+  const reviewRunning = reviewInProgress(review.data);
   const reviewTitle = reviewRunning ? "Wait for the automatic review to finish" : undefined;
   const [scope, setScope] = useState<Record<string, string>>({});
   const scopeKey = JSON.stringify(milestoneScope ?? {});

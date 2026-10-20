@@ -3,6 +3,7 @@
 The verdict and score describe the one review round; they are informational and never gate the
 draft or its export. The writer's master revision acts on the consolidated findings."""
 
+from app.services.adversarial import clusters as clustering
 from app.services.adversarial.packet import digest
 
 SEVERITY = {"critical": 4, "high": 3, "medium": 2, "low": 1}
@@ -144,24 +145,30 @@ def consolidate(reviews, expected_jobs, packet, citations=None):
             "fix": f["required_fix"],
             "recheck": f["verification_step"],
         }
-    scores = dict(WEIGHTS)
+    claims = clustering.cluster(items, packet)
+    by_member = {key: c["cluster_key"] for c in claims for key in c["members"]}
     for f in items:
-        d = dimension(f["category"])
-        scores[d] = max(0, scores[d] - PENALTY[f["severity"]])
+        f["cluster_key"] = by_member[f["stable_key"]]
+    scores = dict(WEIGHTS)
+    for c in claims:
+        d = c["dimension"]
+        scores[d] = max(0, scores[d] - (PENALTY[c["severity"]] if c["material"] else 1))
     complete = len(reviews) == expected_jobs
     score = sum(scores.values())
     if not complete:
         score = min(score, 40)
     checks, totals = citation_checks(citations)
-    passed = (
-        complete
-        and all(r.verdict == "PASS" for _, r in reviews)
-        and not any(f["severity"] != "low" for f in items)
-    )
+    material_claims = sum(c["material"] for c in claims)
+    if not complete or any(c["material"] and c["severity"] == "critical" for c in claims):
+        verdict = "BLOCKED"
+    elif material_claims:
+        verdict = "CONCERNS"
+    else:
+        verdict = "PASS"
     return {
-        "schema_version": "1.0",
-        "rubric_version": "1.1",
-        "verdict": "PASS" if passed else "BLOCKED",
+        "schema_version": "2.0",
+        "rubric_version": "2.0",
+        "verdict": verdict,
         "score": score,
         "dimensions": scores,
         "dimension_maxima": WEIGHTS,
@@ -169,11 +176,16 @@ def consolidate(reviews, expected_jobs, packet, citations=None):
         "valid_reviews": len(reviews),
         "expected_reviews": expected_jobs,
         "findings": items,
-        "material_count": sum(f["severity"] != "low" for f in items),
+        "clusters": claims,
+        "finding_count": len(items),
+        "material_findings": sum(f["severity"] != "low" for f in items),
+        "cluster_count": len(claims),
+        "material_clusters": material_claims,
+        "material_count": material_claims,
         # Findings dropped because their proposal quote did not resolve, locations corrected to
         # where a quote was found, and sources cleared as unverified (C1).
         **totals,
         "citation_checks": checks,
-        "summary": f"{len(reviews)}/{expected_jobs} valid reviews; {sum(f['severity'] != 'low' for f in items)} material concerns, {sum(f['severity'] == 'low' for f in items)} suggestions. Findings dropped as unverified: {totals['dropped_findings']}.",
-        "score_explanation": "Starts at 100 across five dimensions. Each unique concern deducts 25/12/6/1 for critical/high/medium/low within its dimension. Incomplete coverage is capped at 40. The verdict and score describe this one review and are informational; the writer's master revision then applies the findings that fit the offer.",
+        "summary": f"{len(reviews)}/{expected_jobs} valid reviews; {len(items)} findings in {len(claims)} claims: {material_claims} material, {len(claims) - material_claims} minor. Findings dropped as unverified: {totals['dropped_findings']}.",
+        "score_explanation": "Rubric 2.0. Starts at 100 across five dimensions. Findings are grouped into claims; each material claim (critical or high, or raised by two or more reviewers) deducts 25/12/6/1 for critical/high/medium/low once within its dimension, and each minor claim deducts 1. Incomplete coverage or a critical claim is BLOCKED and incomplete coverage is capped at 40; any other material claim is CONCERNS; otherwise PASS. Individual reviewer verdicts do not gate the result. The verdict and score describe this one review and are informational; the writer's master revision then applies the findings that fit the offer.",
     }

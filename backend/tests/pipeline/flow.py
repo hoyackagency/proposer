@@ -113,6 +113,20 @@ def run_pipeline(p: Pipeline, scenario: Scenario) -> Result:
     return Result(pid, review, visuals, checks, exports, exports["markdown"].read_text(encoding="utf-8"))
 
 
+PASS_DONE = {"completed", "no_changes", "failed"}
+
+
+def answer_and_apply(http: TestClient, pid: str, panel_id: str, cluster_key: str, text: str) -> dict:
+    """Answer one claim, queue the owner-answer pass, and poll the automatic-review status until that pass is settled."""
+    _ok(http.post(f"{API}/proposals/{pid}/adversarial-reviews/{panel_id}/clusters/{cluster_key}/answer", json={"answer": text}))
+    queued = _ok(http.post(f"{API}/proposals/{pid}/adversarial-reviews/{panel_id}/answers/apply"))
+
+    def settled(status: dict) -> bool:
+        last = status["answers"]["last_pass"]
+        return bool(last) and last["id"] == queued["pass_id"] and last["status"] in PASS_DONE
+    return wait_until(lambda: _ok(http.get(f"{API}/proposals/{pid}/automatic-review")), settled, budget=60)
+
+
 def warn_names(check: dict) -> list[str]:
     """Registry names (Finding.id) of the warn findings in a check report, sorted."""
     return sorted(h["id"] for h in check.get("findings", []) if h.get("severity") == "warn")
@@ -126,6 +140,7 @@ def block_names(check: dict) -> list[str]:
 KIND_CALLERS = {
     "review": "review.attempt",
     "master_revision": "review.revision",
+    "owner_answers": "review.answers",
     "commitment_audit": "review.audit",
     "scenes": "visuals.scenes",
     "gov_narrative": "gov.narrative",
@@ -146,10 +161,10 @@ def ledger_rows() -> list:
     return rows
 
 
-def assert_ledger_parity(p: Pipeline, *, expected_callers: set[str]) -> None:
+def assert_ledger_parity(p: Pipeline, *, expected_callers: set[str], answer_passes: int = 0) -> None:
     """The ledger holds one row per scripted-gateway POST (GET probes are never recorded or ledgered), none unattributed,
     each gateway call kind under its caller, and every caller the scenario exercises present. The writer crew is stubbed in
-    the pipeline fixture, so no writer.crew row is expected here."""
+    the pipeline fixture, so no writer.crew row is expected here. Each owner-answer pass is one review.answers row."""
     rows = ledger_rows()
     by_caller: dict[str, int] = {}
     for row in rows:
@@ -175,4 +190,5 @@ def assert_ledger_parity(p: Pipeline, *, expected_callers: set[str]) -> None:
     review = [r for r in rows if r.caller == "review.attempt"]
     assert len(review) == 16 and all(r.usage_source == "gateway" and r.outcome == "ok" for r in review), by_caller
     assert by_caller.get("review.revision") == 1, by_caller
+    assert by_caller.get("review.answers", 0) == answer_passes, by_caller
     assert all(r.usage_source == "gateway" for r in rows), [(r.caller, r.usage_source) for r in rows if r.usage_source != "gateway"]

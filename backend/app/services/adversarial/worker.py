@@ -15,6 +15,7 @@ from sqlalchemy import update
 from sqlmodel import Session, select
 from app.models import AgentRun, Proposal
 from app.models.adversarial import (
+    ReviewAnswerPass,
     ReviewPanel,
     ReviewRound,
     ReviewJob,
@@ -39,7 +40,7 @@ from app.services.adversarial.packet import (
     verify_citations,
 )
 from app.services.adversarial import revision as revision_module
-from app.services.adversarial.revision import call_auditor, call_writer
+from app.services.adversarial.revision import call_answers_writer, call_auditor, call_writer
 from app.services.adversarial.report import consolidate
 from app.services.adversarial.service import ACTIVE, first_round, review_options
 from app.services.adversarial.transport import (
@@ -397,8 +398,21 @@ def round_correction(session, round_id):
 
 def _revision_run(s, panel, round, correction):
     """The finalized master-revision AgentRun (unsaved). Raw dict output; no draft round-trip."""
-    record = revision_module.load_record(correction)
-    base = s.get(AgentRun, panel.base_run_id)
+    return finalized_run(
+        s,
+        panel,
+        revision_module.load_record(correction),
+        correction.candidate_json,
+        panel.base_run_id,
+        {"review_round": round.number},
+    )
+
+
+def finalized_run(s, panel, record, output_json, base_run_id, markers):
+    """A panel's finalized writer AgentRun (unsaved): the master revision's or an owner-answer
+    pass's. Its input is the origin run's (else the base run's) without review markers, the
+    record's resting status and fields, and the panel lineage plus `markers`."""
+    base = s.get(AgentRun, base_run_id)
     origin = None
     if record.get("origin_run_id"):
         try:
@@ -414,14 +428,14 @@ def _revision_run(s, panel, round, correction):
         {
             "adversarial_panel_id": str(panel.id),
             "master_revision_of": str(panel.base_run_id),
-            "review_round": round.number,
+            **markers,
             "revision": record.get("counts") or revision_module.empty_counts(),
         }
     )
     return AgentRun(
         proposal_id=panel.proposal_id,
         agent_name="proposal_writer",
-        output_json=correction.candidate_json,
+        output_json=output_json,
         input_json=canonical(payload),
         model_used=record.get("model_used") or base.model_used,
         status=record.get("resting_status") or "completed",
@@ -565,13 +579,16 @@ def _cancel_requested(engine, panel_id):
         return bool(panel is None or panel.cancel_requested)
 
 
-def _call_waiting(engine, panel_id, call, timeout, lease_lost, name, attribute: dict | None = None):
+def _call_waiting(
+    engine, panel_id, call, timeout, lease_lost, name, attribute: dict | None = None, cancelled=None
+):
     """Run one network call (writer or auditor) on a daemon thread and wait for it in short
     slices: (ok, value or "<exception class>: <redacted message, at most 300 characters>"), or
     "timeout", "cancelled" or "lease_lost".
 
     attribute (caller plus ids) is the ledger attribution of the call. It is set inside the thread:
-    a ContextVar set around this function would not reach it."""
+    a ContextVar set around this function would not reach it. `cancelled()` says whether to stop
+    waiting; by default the panel's Cancel (an owner-answer pass has none and passes its own)."""
     outcome = queue.Queue(maxsize=1)
 
     def run():
@@ -584,13 +601,16 @@ def _call_waiting(engine, panel_id, call, timeout, lease_lost, name, attribute: 
             outcome.put((False, f"{type(exc).__name__}: {hermes_client.redact(str(exc))[:300]}"))
 
     threading.Thread(target=run, daemon=True, name=name).start()
-    return _await_writer(engine, panel_id, outcome, timeout, lease_lost)
+    return _await_writer(engine, panel_id, outcome, timeout, lease_lost, cancelled)
 
 
-def _await_writer(engine, panel_id, outcome, timeout, lease_lost):
+def _await_writer(engine, panel_id, outcome, timeout, lease_lost, cancelled=None):
     """Wait for the writer in short slices so Cancel and a lost lease take effect promptly.
 
     Returns the writer's (ok, value), or "timeout", "cancelled" or "lease_lost"."""
+    if cancelled is None:
+        def cancelled():
+            return _cancel_requested(engine, panel_id)
     deadline = time.monotonic() + timeout
     while True:
         remaining = deadline - time.monotonic()
@@ -601,7 +621,7 @@ def _await_writer(engine, panel_id, outcome, timeout, lease_lost):
         except queue.Empty:
             if lease_lost.is_set():
                 return "lease_lost"
-            if _cancel_requested(engine, panel_id):
+            if cancelled():
                 return "cancelled"
 
 
@@ -911,6 +931,61 @@ def process_panel(
         store.release(engine, key, owner)
 
 
+def process_pass(engine, pass_id, writer=call_answers_writer, auditor=call_auditor):
+    """One queued owner-answer pass under its proposal's lease ("answers:<proposal_id>", 60 s,
+    renewed by a heartbeat as for panels)."""
+    from app.services.adversarial import answers
+
+    with Session(engine, expire_on_commit=False) as s:
+        item = s.get(ReviewAnswerPass, pass_id)
+        if not item or item.status != "queued":
+            return
+        key = answers.lease_key(item.proposal_id)
+    owner = str(uuid4())
+    if not store.acquire(engine, key, owner, answers.LEASE_SECONDS):
+        return
+    heartbeat_stop = threading.Event()
+    lease_lost = threading.Event()
+
+    def heartbeat():
+        while not heartbeat_stop.wait(15):
+            try:
+                if not store.renew(engine, key, owner, answers.LEASE_SECONDS):
+                    lease_lost.set()
+                    return
+            except Exception:
+                lease_lost.set()
+                return
+
+    threading.Thread(target=heartbeat, daemon=True, name="answer-pass-heartbeat").start()
+    try:
+        answers.run_pass(engine, pass_id, writer, auditor, lease_lost=lease_lost)
+    finally:
+        heartbeat_stop.set()
+        store.release(engine, key, owner)
+
+
+def process_passes(engine, stop_event=None, writer=call_answers_writer, auditor=call_auditor):
+    """Settle interrupted passes (Ruling L) and expired queued ones, then run the queued ones,
+    oldest first."""
+    from app.services.adversarial import answers
+
+    answers.settle_interrupted(engine)
+    answers.settle_expired(engine)
+    with Session(engine, expire_on_commit=False) as s:
+        ids = list(
+            s.exec(
+                select(ReviewAnswerPass.id)
+                .where(ReviewAnswerPass.status == "queued")
+                .order_by(ReviewAnswerPass.created_at)
+            ).all()
+        )
+    for pass_id in ids:
+        if stop_event is not None and stop_event.is_set():
+            return
+        process_pass(engine, pass_id, writer, auditor)
+
+
 def run_worker(
     engine,
     stop_event,
@@ -918,6 +993,7 @@ def run_worker(
     transport_factory=HermesTransport,
     reviser=call_writer,
     auditor=call_auditor,
+    answer_writer=call_answers_writer,
     poll_seconds=2,
 ):
     from app.services.adversarial.dispatch import dispatch_pending
@@ -938,6 +1014,8 @@ def run_worker(
                 if stop_event.is_set():
                     return
                 process_panel(engine, panel_id, transport_factory, reviser, auditor)
+            # Owner-answer passes run between panels.
+            process_passes(engine, stop_event, answer_writer, auditor)
         except Exception:
             # DB outage or incomplete startup migration: queued work remains durable.
             logging.getLogger(__name__).exception(

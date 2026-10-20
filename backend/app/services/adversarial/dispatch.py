@@ -7,7 +7,7 @@ import json
 import logging
 from sqlmodel import Session, select
 from app.models import AgentRun, Proposal
-from app.models.adversarial import ReviewDispatch, ReviewPanel
+from app.models.adversarial import ReviewDispatch, ReviewFinding, ReviewPanel
 from app.schemas.adversarial import StartReview
 from app.services.adversarial import service, store
 from app.services.proposal_writer_service import _latest_writer_run
@@ -112,10 +112,108 @@ TERMINAL_STATUSES = {
     "draft_failed",
     "needs_review",  # legacy
 }
-OWNER_NEEDED_LIMIT = 20
+
+
+def round_claims(round, report=None):
+    """The round's claims: stored on its report, or derived for a round written before WS11.
+    Empty only when there is no report yet; a report that cannot be read or derived is logged and
+    also yields [], which callers must not mistake for "no findings". `report` is the parsed
+    report when the caller already has it."""
+    from app.services.adversarial import clusters
+
+    if not round:
+        return []
+    try:
+        if report is None:
+            report = json.loads(round.report_json or "{}")
+        if not report:
+            return []
+        if report.get("clusters") is not None:
+            return report["clusters"]
+        return clusters.derive(report, json.loads(round.packet_json or "{}"))
+    except Exception:
+        log.exception("Claims could not be derived for round %s", round.id)
+        return []
+
+
+def _shared_answer(session, round, members):
+    """The owner's answer to a claim: the latest of its member findings' answers, or None."""
+    if not round or not members:
+        return None
+    rows = session.exec(
+        select(ReviewFinding).where(
+            ReviewFinding.round_id == round.id,
+            ReviewFinding.stable_key.in_(list(members)),
+            ReviewFinding.answer != None,  # noqa: E711
+        )
+    ).all()
+    rows = [r for r in rows if r.answer]
+    if not rows:
+        return None
+    return max(rows, key=lambda r: r.answered_at.timestamp() if r.answered_at else 0).answer
+
+
+def _owner_needed(session, round, revision, report=None, read=None):
+    """Every claim the master revision left for the owner, none dropped. A master_revision/2
+    decision is a claim; a /1 decision is a finding, so decided findings are folded into the
+    claim that holds them (highest severity, first rationale). Each carries the owner's answer
+    and its status; `read` is the panel's answers.state when the caller already has it."""
+    from app.services.adversarial import answers
+    from app.services.adversarial.clusters import SEVERITY_RANK
+
+    pending = [
+        d for d in (revision["decisions"] if revision else []) if d.get("decision") == "owner_needed"
+    ]
+    claims = {
+        c["cluster_key"]: c for c in (read["claims"] if read else round_claims(round, report))
+    }
+    items = {}
+    for n, d in enumerate(pending):
+        key = d.get("cluster_key")
+        legacy = "stable_key" in d
+        slot = key or ("decision", n)
+        c = claims.get(key) or {}
+        if slot in items:
+            item = items[slot]
+            if SEVERITY_RANK.get(d.get("severity"), 0) > SEVERITY_RANK.get(item["severity"], 0):
+                item["severity"] = d.get("severity")
+            continue
+        members = list(c.get("members") or d.get("members") or [])
+        items[slot] = {
+            "cluster_key": key,
+            **({"stable_key": d["stable_key"]} if legacy and not c else {}),
+            "severity": d.get("severity"),
+            "section": d.get("section") or c.get("section"),
+            "summary": d.get("summary"),
+            "rationale": d.get("rationale"),
+            "reviewers": c.get("reviewers"),
+            "members": members,
+        }
+    if items and read is None:
+        panel = session.get(ReviewPanel, round.panel_id) if round else None
+        read = answers.state(session, panel, report) if panel else None
+    shared = read["answers"] if read else {}
+    statuses = read["statuses"] if read else {}
+    out = []
+    for item in items.values():
+        key = item["cluster_key"]
+        answer = shared.get(key) if key in claims else _shared_answer(session, round, item["members"])
+        status = "unanswered" if answer is None else statuses.get(key, "pending")
+        out.append(dict(item, answer=answer, answer_status=status))
+    return out
+
+
+def _authored_count(session, panel, revision):
+    from app.services.adversarial import answers
+
+    found = list((revision or {}).get("authored_sentences") or [])
+    if panel:
+        found += [a for a in answers.authored_in_passes(session, panel) if a not in found]
+    return len(found)
 
 
 def automatic_result(session, proposal_id, run_id=None):
+    from app.services.adversarial import answers
     from app.services.adversarial.revision import empty_counts
 
     if not session.get(Proposal, proposal_id):
@@ -148,25 +246,16 @@ def automatic_result(session, proposal_id, run_id=None):
     )
     revision = service.revision_detail(session, panel) if panel else None
     revision_run_id = revision["run_id"] if revision else None
-    if revision_run_id:
-        finalized = revision_run_id
-    elif panel and terminal:
-        finalized = str(panel.base_run_id)
+    if panel and (revision_run_id or terminal):
+        # The latest completed answer pass's draft, else the master revision, else the base.
+        finalized = str(answers.finalized_run_id(session, panel))
     elif run and terminal and status != "draft_failed":
         finalized = str(run.id)
     else:
         finalized = None
     current = _latest_writer_run(session, proposal_id)
-    owner_needed = [
-        {
-            "stable_key": d["stable_key"],
-            "severity": d.get("severity"),
-            "summary": d.get("summary"),
-            "rationale": d.get("rationale"),
-        }
-        for d in (revision["decisions"] if revision else [])
-        if d.get("decision") == "owner_needed"
-    ][:OWNER_NEEDED_LIMIT]
+    read = answers.state(session, panel, report or None) if panel else None
+    owner_needed = _owner_needed(session, round, revision, report or None, read)
     return dict(
         automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,
@@ -185,9 +274,14 @@ def automatic_result(session, proposal_id, run_id=None):
         finalized_is_current=bool(current and finalized == str(current.id)),
         decisions=revision["counts"] if revision else empty_counts(),
         owner_needed=owner_needed,
-        # New wording the writer authored in the finalized draft (listed in the panel detail and
-        # the report): more than zero means the owner reads it before sending.
-        authored_count=len((revision or {}).get("authored_sentences") or []),
+        # Owner answers per claim and the latest answer pass.
+        answers=answers.summary(session, panel, owner_needed, read)
+        if panel
+        else dict(answered=0, pending=0, owner_needed=0, can_apply=False, last_pass=None),
+        # New wording the writer authored in the finalized draft, by the master revision and by
+        # every completed answer pass (listed in the panel detail and the report): more than zero
+        # means the owner reads it before sending.
+        authored_count=_authored_count(session, panel, revision),
         # Round 6 (K4): sentences the commitment auditor flagged and removed before saving.
         commitment_flags=((revision or {}).get("commitment_audit") or {}).get("flag_count", 0),
         report_path=f"/proposals/{proposal_id}/adversarial-reviews/{panel.id}/report"

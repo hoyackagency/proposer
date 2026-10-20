@@ -22,6 +22,7 @@ DERIVED_DRAFT_KEYS = (
     "master_revision_of",
     "edited_from_run_id",
     "regenerated_from_run_id",
+    "answers_pass_of",
 )
 
 

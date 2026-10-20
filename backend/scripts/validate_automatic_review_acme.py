@@ -2,7 +2,7 @@
 -> finalized draft -> export.
 
 Scenarios (--scenario):
-  one-pass (default)  cfo-astra returns REVISE with two medium findings (round score 88). The scripted
+  one-pass (default)  cfo-astra returns REVISE with two medium findings (round score 98, PASS under rubric 2.0). The scripted
                       writer master revision removes the unsupported guarantee from the executive summary,
                       appends one qualifying scope limitation and declines the other finding as outside the
                       offer (with an offer basis). The revision becomes the finalized draft and exports.
@@ -98,8 +98,8 @@ WORKER_POLL_SECONDS = 2
 
 
 def revision_prompt_parts(prompt):
-    """(current draft, sent findings) from the master-revision prompt the backend composes."""
-    draft_marker, findings_marker = "\n\nCURRENT DRAFT (JSON):\n", "\n\nFINDINGS ("
+    """(current draft, sent claims) from the master-revision prompt the backend composes."""
+    draft_marker, findings_marker = "\n\nCURRENT DRAFT (JSON):\n", "\n\nCLAIMS ("
     end = prompt.rindex(findings_marker)
     start = prompt.rindex(draft_marker, 0, end) + len(draft_marker)
     findings = prompt[prompt.index("\n", end + len(findings_marker)) + 1 :]
@@ -132,38 +132,38 @@ def scripted_commitment_audit(prepared=None, audit=None, prompt=None):
 def scripted_master_revision(prompt, schema, request=None):
     """Scripted writer answer, shaped exactly like the real structured call's output.
 
-    Applies the guarantee finding (replaces the unsupported sentence in the executive summary and
+    Applies the guarantee claim (replaces the unsupported sentence in the executive summary and
     appends one qualifying scope limitation), declines the
-    managed-support finding as outside the offer, and leaves anything else to the owner."""
+    managed-support claim as outside the offer, and leaves anything else to the owner."""
     from app.schemas.adversarial import FindingDecision, MasterRevision, RevisionEdit
 
     assert schema is MasterRevision, schema
-    assert "MASTER REVISION" in prompt and "required_fix" in prompt
-    draft, findings = revision_prompt_parts(prompt)
+    assert "MASTER REVISION" in prompt and '"fixes"' in prompt
+    draft, claims = revision_prompt_parts(prompt)
     decisions, fix_keys = [], []
-    for finding in findings:
-        key = finding["stable_key"]
-        if finding.get("owner_evidence_required"):
+    for claim in claims:
+        key = claim["cluster_key"]
+        if claim.get("owner_evidence_required"):
             decisions.append(
                 FindingDecision(
-                    stable_key=key,
+                    cluster_key=key,
                     decision="owner_needed",
                     rationale="Evidence only the owner can supply.",
                 )
             )
-        elif finding["proposal_quote"] == GUARANTEE:
+        elif claim["quote"] == GUARANTEE:
             fix_keys.append(key)
             decisions.append(
                 FindingDecision(
-                    stable_key=key,
+                    cluster_key=key,
                     decision="apply",
                     rationale="A qualified approach with buyer acceptance fits the pilot.",
                 )
             )
-        elif finding["proposal_quote"] == OUTSIDE_QUOTE:
+        elif claim["quote"] == OUTSIDE_QUOTE:
             decisions.append(
                 FindingDecision(
-                    stable_key=key,
+                    cluster_key=key,
                     decision="decline_outside_offer",
                     rationale="The fix would add a support service Hoyack does not offer here.",
                     offer_basis=OFFER_BASIS,
@@ -172,7 +172,7 @@ def scripted_master_revision(prompt, schema, request=None):
         else:
             decisions.append(
                 FindingDecision(
-                    stable_key=key,
+                    cluster_key=key,
                     decision="owner_needed",
                     rationale="Scripted writer: left to the owner.",
                 )
@@ -186,12 +186,12 @@ def scripted_master_revision(prompt, schema, request=None):
                 content=str(draft.get("executive_summary") or GUARANTEE).replace(
                     GUARANTEE, FIXED_SUMMARY
                 ),
-                finding_keys=fix_keys,
+                cluster_keys=fix_keys,
             ),
             RevisionEdit(
                 section="scope_limitations",
                 content=list(draft.get("scope_limitations") or []) + [NEW_LIMITATION],
-                finding_keys=fix_keys,
+                cluster_keys=fix_keys,
             ),
         ]
     return MasterRevision(decisions=decisions, edits=edits, summary=REVISION_SUMMARY)
@@ -320,7 +320,7 @@ def main():
             missing_evidence=[],
         )
         if profile == "adversary-cfo-astra":
-            # Two medium findings: 100 - 6 (factual) - 6 (delivery) = round score 88.
+            # Two medium findings from one reviewer are two minor claims: 100 - 1 - 1 = round score 98, PASS (rubric 2.0).
             result.update(
                 verdict="REVISE",
                 summary="One unsupported promise; one request outside the offer.",
@@ -571,11 +571,11 @@ def main():
                 # Exactly one round of 16 reviewers and one writer call. Never a second round.
                 assert len(panel["rounds"]) == 1, panel
                 assert panel["rounds"][0]["number"] == 1, panel
-                assert [r["score"] for r in panel["rounds"]] == [88], panel
+                assert [r["score"] for r in panel["rounds"]] == [98], panel
                 assert len(calls) == 16 and {c["round"] for c in calls} == {1}, calls
                 assert len(writer_calls) == 1, writer_calls
                 assert panel["status"] == "completed", panel
-                assert panel["verdict"] == "BLOCKED", panel
+                assert panel["verdict"] == "PASS", panel
                 assert "approval_current" not in panel, panel
                 assert panel["options"] == {
                     "shots_per_role_model": 1,
@@ -587,7 +587,7 @@ def main():
                 assert signal["status"] == "completed", signal
                 assert signal["terminal"] is True, signal
                 assert signal["panel_id"] == panel["id"], signal
-                assert signal["verdict"] == "BLOCKED" and signal["score"] == 88, signal
+                assert signal["verdict"] == "PASS" and signal["score"] == 98, signal
                 assert signal["coverage_complete"] is True, signal
                 assert signal["valid_reviews"] == 16, signal
                 assert signal["expected_reviews"] == 16, signal
@@ -634,7 +634,7 @@ def main():
                         f["proposal_quote"]: f["stable_key"]
                         for f in panel["rounds"][0]["findings"]
                     }
-                    decisions = {d["stable_key"]: d for d in revision["decisions"]}
+                    decisions = revision["decisions_by_finding"]
                     applied = decisions[by_quote[GUARANTEE]]
                     declined = decisions[by_quote[OUTSIDE_QUOTE]]
                     assert applied["decision"] == "apply", applied
@@ -697,7 +697,7 @@ def main():
                     outcome.inner_text()
                 )
                 page.get_by_text(
-                    "Round 1 (informational): BLOCKED · 88/100 · 16/16 valid reviews",
+                    "Round 1 (informational): PASS · 98/100 · 16/16 valid reviews",
                     exact=True,
                 ).wait_for(timeout=15000)
                 for text in ["Best reviewed draft", "PASS · current package"]:

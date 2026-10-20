@@ -154,6 +154,12 @@ class FindingAnswer(Contract):
     answer: str = Field(min_length=1, max_length=10000)
 
 
+class ClusterAnswer(Contract):
+    """The owner's answer to one claim, stored on every member finding. Empty clears it."""
+
+    answer: str = Field(max_length=10000)
+
+
 # The master revision is one structured call by the writer. These models are deliberately
 # lenient about extra keys and over-long text (one sloppy field must not discard the whole
 # revision); the server normalises decisions and guards every edit separately.
@@ -169,7 +175,8 @@ def _clip(limit):
 
 
 class FindingDecision(_WriterOutput):
-    stable_key: str = Field(min_length=1)
+    # WS11: one decision per clustered claim (the class name stays: the schema title routes calls).
+    cluster_key: str = Field(min_length=1)
     decision: Literal["apply", "decline_outside_offer", "owner_needed"]
     rationale: str = Field(min_length=1, max_length=2000)
     offer_basis: str | None = Field(
@@ -188,10 +195,20 @@ class RevisionEdit(_WriterOutput):
     content: str | list[str] = Field(
         description="Full new section text; for scope_limitations the full new list of strings."
     )
-    finding_keys: list[str] = Field(default_factory=list)
+    cluster_keys: list[str] = Field(default_factory=list)
 
 
 class MasterRevision(_WriterOutput):
+    decisions: list[FindingDecision] = Field(default_factory=list)
+    edits: list[RevisionEdit] = Field(default_factory=list)
+    summary: str = Field(min_length=1, max_length=4000)
+
+    _clip_summary = field_validator("summary", mode="before")(_clip(4000))
+
+
+# WS11: the owner-answer pass's output, the same fields as MasterRevision. Its own class name is the
+# schema title the gateway routes the call by.
+class OwnerAnswersRevision(_WriterOutput):
     decisions: list[FindingDecision] = Field(default_factory=list)
     edits: list[RevisionEdit] = Field(default_factory=list)
     summary: str = Field(min_length=1, max_length=4000)

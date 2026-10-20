@@ -11,7 +11,8 @@ HEADINGS = ["Engagement at a Glance", "Overview & Objectives", "Issues You Face"
 
 
 def test_standard_proposal_runs_end_to_end(pipeline) -> None:
-    """Write → one review (16 reviewers over HTTP) → one master revision → six visuals → check → PDF, DOCX, Markdown.
+    """Write → one review (16 reviewers over HTTP) → one master revision → six visuals → check → PDF, DOCX, Markdown,
+    then one owner answer → one answer pass → check → PDF and DOCX of the pass's draft.
 
     Visuals: after the six picks every slot is "approved" (counts only tally choose/generating/failed, so all are 0).
     The DOCX shows six visual pictures: the cover (embedded as a picture after the logo, not a word/media PNG but the
@@ -32,6 +33,26 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert (review["status"], review["valid_reviews"], review["expected_reviews"]) == ("completed", 16, 16), review
     assert review["revision_status"] == "applied" and review["decisions"]["applied"] == 1 and review["authored_count"] == 2, review
     assert len(pipeline.gateway.calls_of("review")) == 16 and len(pipeline.gateway.calls_of("master_revision")) == 1
+    # WS11: two reviewers quote the guarantee (one material claim); the out-of-offer request is a minor claim, still sent.
+    _, claims = scripts.revision_prompt_parts(pipeline.gateway.calls_of("master_revision")[0].user_text.rsplit("\nJSON schema:\n", 1)[0])
+    by_quote = {c["quote"]: c for c in claims}
+    assert (by_quote[scripts.GUARANTEE]["reviewers"], by_quote[scripts.GUARANTEE]["material"]) == (2, True), claims
+    assert (by_quote[scripts.OUTSIDE_QUOTE]["reviewers"], by_quote[scripts.OUTSIDE_QUOTE]["material"]) == (1, False), claims
+    # Every member finding of the two-reviewer claim maps to that claim's decision.
+    panel = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/adversarial-reviews/{review['panel_id']}").json()
+    revision, findings = panel["revision"], panel["rounds"][0]["findings"]
+    (decision,) = [d for d in revision["decisions"] if d["cluster_key"] == by_quote[scripts.GUARANTEE]["cluster_key"]]
+    members = [f["stable_key"] for f in findings if f["proposal_quote"] == scripts.GUARANTEE]
+    assert len(members) == 2 and sorted(decision["members"]) == sorted(members), (decision, members)
+    assert decision["decision"] == "apply" and all(revision["decisions_by_finding"][k] == decision for k in members), revision
+    # The report's claims: one material (the guarantee), so the rubric-2.0 verdict is CONCERNS.
+    clusters = panel["rounds"][0]["report"]["clusters"]
+    assert [c["cluster_key"] for c in clusters if c["material"]] == [by_quote[scripts.GUARANTEE]["cluster_key"]], clusters
+    assert review["verdict"] == "CONCERNS", review
+    # The scripted writer left the out-of-offer claim to the owner.
+    outside = by_quote[scripts.OUTSIDE_QUOTE]["cluster_key"]
+    assert [o["cluster_key"] for o in review["owner_needed"]] == [outside], review["owner_needed"]
+    assert review["decisions"]["owner_needed"] == 1 and review["answers"]["last_pass"] is None, review
     assert all(c.headers.get("authorization") == "Bearer test-hermes-key" for c in pipeline.gateway.calls)
     assert pipeline.gateway.calls_of("unknown") == [], [c.user_text[:200] for c in pipeline.gateway.calls_of("unknown")]
 
@@ -54,4 +75,33 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert scripts.GUARANTEE not in result.markdown and scripts.FIXED_SUMMARY in result.markdown and scripts.NEW_LIMITATION in result.markdown
     preamble = art.msa_preamble(result.markdown)
     assert "Acme Intake (synthetic), a privately held company with offices located at Unknown address" in preamble, preamble
-    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "visuals.scenes"})
+
+    # The owner answers that claim; one answer pass applies it and its run becomes the finalized draft.
+    status = flow.answer_and_apply(pipeline.http, result.proposal_id, review["panel_id"], outside, scripts.OWNER_ANSWER)
+    last = status["answers"]["last_pass"]
+    assert last["status"] == "completed" and last["error"] is None and last["counts"]["applied"] == 1, status["answers"]
+    assert status["finalized_run_id"] == last["run_id"] and status["finalized_is_current"], status
+    assert status["answers"]["pending"] == 0 and status["owner_needed"][0]["answer_status"] == "applied", status
+    # The pass's new wording is reported: counted with the master revision's, listed on the pass and in its report section.
+    assert last["authored_sentences"] == [{"section": "scope_limitations", "sentence": scripts.ANSWER_LIMITATION}], last
+    assert status["authored_count"] == review["authored_count"] + 1 == 3, status
+    report = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/adversarial-reviews/{review['panel_id']}/report")
+    assert report.status_code == 200 and f"Finalized draft: {last['run_id']}" in report.text, report.text[:400]
+    pass_section = report.text.split("## Owner-answer pass 1", 1)[1]
+    assert "Status: completed" in pass_section and "### New wording to check before sending" in pass_section, pass_section
+    assert f"- scope_limitations: {scripts.ANSWER_LIMITATION}" in pass_section, pass_section
+    assert len(pipeline.gateway.calls_of("owner_answers")) == 1 and len(pipeline.gateway.calls_of("commitment_audit")) == 2
+    (answer_call,) = pipeline.gateway.calls_of("owner_answers")
+    _, answered = scripts.revision_prompt_parts(answer_call.user_text.rsplit("\nJSON schema:\n", 1)[0])
+    assert [(c["cluster_key"], c["owner_answer"]) for c in answered] == [(outside, scripts.OWNER_ANSWER)], answered
+    for fmt in ("pdf", "docx"):
+        check = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/check", params={"format": fmt}))
+        assert flow.block_names(check) == [] and flow.warn_names(check) == scenario.expected_warns, (fmt, check)
+        record = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/{fmt}"))
+        download = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/documents/{record['id']}")
+        assert download.status_code == 200 and len(download.content) > 1000, (fmt, download.status_code)
+    markdown = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/markdown"))
+    answered_md = Path(markdown["storage_key"]).read_text(encoding="utf-8")
+    assert scripts.ANSWER_LIMITATION in answered_md and scripts.NEW_LIMITATION in answered_md and scripts.GUARANTEE not in answered_md
+    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "review.answers", "review.audit", "visuals.scenes"},
+                              answer_passes=1)

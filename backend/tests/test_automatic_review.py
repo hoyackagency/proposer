@@ -378,19 +378,19 @@ def test_background_worker_applies_one_master_revision_and_never_re_reviews(env)
 
         decisions = []
         for f in prepared.findings:
-            if f["category"] == "clarity":
+            if f["quote"] == "Manual entry delays purchasing.":
                 decisions.append(
                     FindingDecision(
-                        stable_key=f["stable_key"],
+                        cluster_key=f["cluster_key"],
                         decision="decline_outside_offer",
                         rationale="Approval routing redesign is not in the pilot.",
                         offer_basis="Campaign exclusion: no ERP workflow redesign.",
                     )
                 )
-            elif f["category"] == "unsupported_claim":
+            elif f["quote"] == "We guarantee flawless delivery.":
                 decisions.append(
                     FindingDecision(
-                        stable_key=f["stable_key"], decision="apply", rationale="Qualified."
+                        cluster_key=f["cluster_key"], decision="apply", rationale="Qualified."
                     )
                 )
             # Everything else is left undecided -> owner_needed.
@@ -403,7 +403,7 @@ def test_background_worker_applies_one_master_revision_and_never_re_reviews(env)
     try:
         data = _wait_terminal(engine, pid)
         assert data["status"] == "completed" and data["revision_status"] == "applied"
-        assert data["verdict"] == "BLOCKED"  # Round-1 verdict, informational only.
+        assert data["verdict"] == "CONCERNS"  # Round-1 verdict, informational only.
         assert data["revision_run_id"] and data["selected_run_id"] == data["revision_run_id"]
         assert data["finalized_run_id"] == data["revision_run_id"]
         assert data["finalized_is_current"]
@@ -414,7 +414,10 @@ def test_background_worker_applies_one_master_revision_and_never_re_reviews(env)
             "not_sent": 0,
         }
         assert len(data["owner_needed"]) == 2
-        assert set(data["owner_needed"][0]) == {"stable_key", "severity", "summary", "rationale"}
+        assert set(data["owner_needed"][0]) == {
+            "cluster_key", "severity", "section", "summary", "rationale",
+            "reviewers", "members", "answer", "answer_status",
+        }
         assert {o["rationale"] for o in data["owner_needed"]} == {"No decision from writer."}
         # The revision run resolves to the same panel.
         with Session(engine) as s:
@@ -510,7 +513,7 @@ def test_oversized_packet_for_the_gateway_is_visible_and_recoverable_by_manual_s
         assert automatic_result(s, pid)["status"] == "queued"
 
 
-def test_owner_needed_list_is_capped_at_twenty(env, monkeypatch):
+def test_owner_needed_list_is_complete(env, monkeypatch):
     from app.services.adversarial import service
     from app.services.adversarial.revision import empty_counts
 
@@ -520,7 +523,9 @@ def test_owner_needed_list_is_capped_at_twenty(env, monkeypatch):
         panel_id = panel.id
     decisions = [
         dict(
-            stable_key=f"k{i}",
+            cluster_key=f"c{i}",
+            members=[f"k{i}"],
+            section="Pricing",
             severity="medium",
             summary="s",
             rationale="r",
@@ -541,9 +546,56 @@ def test_owner_needed_list_is_capped_at_twenty(env, monkeypatch):
     with Session(engine) as s:
         data = automatic_result(s, pid)
     assert data["panel_id"] == str(panel_id)
-    assert len(data["owner_needed"]) == 20 and data["decisions"]["owner_needed"] == 25
+    assert len(data["owner_needed"]) == 25 and data["decisions"]["owner_needed"] == 25
     assert canonical(data["owner_needed"][0]) == canonical(
-        dict(stable_key="k0", severity="medium", summary="s", rationale="r")
+        dict(
+            cluster_key="c0",
+            severity="medium",
+            section="Pricing",
+            summary="s",
+            rationale="r",
+            reviewers=None,
+            members=["k0"],
+            answer=None,
+            answer_status="unanswered",
+        )
     )
     # A revision block without authored sentences (legacy records) reports none to read.
     assert data["authored_count"] == 0
+
+
+def test_v1_owner_needed_folds_findings_into_their_claim_with_the_shared_answer(env):
+    from datetime import timedelta
+    from app.models.adversarial import ReviewFinding
+    from app.services.adversarial.dispatch import _owner_needed
+
+    engine, pid = env
+    with Session(engine) as s:
+        panel = start(s, pid, StartReview())
+        round_ = s.exec(select(ReviewRound).where(ReviewRound.panel_id == panel.id)).first()
+        round_.report_json = canonical(
+            dict(
+                clusters=[
+                    dict(cluster_key="c1", section="Pricing", severity="high", reviewers=3,
+                         members=["a", "b"], material=True),
+                    dict(cluster_key="c2", section="Scope", severity="low", reviewers=1,
+                         members=["c"], material=False),
+                ]
+            )
+        )
+        s.add(round_)
+        stamp = now()
+        for key, answer, at in (("a", "old", stamp), ("b", "new", stamp + timedelta(minutes=1))):
+            s.add(ReviewFinding(round_id=round_.id, stable_key=key, payload_json="{}", answer=answer, answered_at=at))
+        s.commit()
+        decisions = [
+            dict(stable_key="a", cluster_key="c1", severity="medium", summary="first", rationale="r1", decision="owner_needed"),
+            dict(stable_key="b", cluster_key="c1", severity="high", summary="second", rationale="r2", decision="owner_needed"),
+            dict(stable_key="c", cluster_key="c2", severity="low", summary="third", rationale="r3", decision="apply"),
+        ]
+        items = _owner_needed(s, round_, dict(decisions=decisions))
+    assert len(items) == 1
+    assert items[0] | dict(answer=None) == dict(
+        cluster_key="c1", severity="high", section="Pricing", summary="first", rationale="r1",
+        reviewers=3, members=["a", "b"], answer=None, answer_status="pending",
+    ) and items[0]["answer"] == "new"

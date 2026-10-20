@@ -15,6 +15,7 @@ from typing import Callable
 
 SCHEMA_KINDS = {
     "MasterRevision": "master_revision",
+    "OwnerAnswersRevision": "owner_answers",
     "CommitmentAudit": "commitment_audit",
     "GovNarrative": "gov_narrative",
     "MilestoneScopes": "milestone_scopes",

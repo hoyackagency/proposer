@@ -270,7 +270,7 @@ def test_a_revise_review_whose_material_findings_all_drop_stays_valid():
     assert again.verdict == "REVISE" and again.findings == []
     packet = dict(PACKET, source_policy={"missing_evidence": []}, deterministic_issues=[])
     report = consolidate([("job", again)], 1, packet, {"job": check})
-    assert report["dropped_findings"] == 1 and report["verdict"] == "BLOCKED"
+    assert report["dropped_findings"] == 1 and report["verdict"] == "PASS"
     assert "Findings dropped as unverified: 1" in report["summary"]
 
 

@@ -15,6 +15,7 @@ from app.models.adversarial import (
     ReviewFinding,
     ReviewCorrection,
     ReviewDispatch,
+    ReviewAnswerPass,
 )
 from app.schemas.adversarial import PanelConfig
 from app.services import hermes_client
@@ -35,12 +36,16 @@ IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready s
 
 
 def is_revision_run(run) -> bool:
-    return bool(run and _loads_dict(run.input_json).get("master_revision_of"))
+    """A master revision or an answer pass's draft: the panel's own output, never reviewed."""
+    if not run:
+        return False
+    markers = _loads_dict(run.input_json)
+    return bool(markers.get("master_revision_of") or markers.get("answers_pass_of"))
 
 
 def panel_for_run(session, run):
-    """(panel, dispatch) for a writer run: its dispatch, the revision run's own panel, or a
-    panel started manually on it."""
+    """(panel, dispatch) for a writer run: its dispatch, the revision (or answer pass) run's own
+    panel, or a panel started manually on it."""
     if not run:
         return None, None
     dispatch = session.get(ReviewDispatch, run.id)
@@ -53,7 +58,15 @@ def panel_for_run(session, run):
             candidate = session.get(ReviewPanel, UUID(str(panel_id))) if panel_id else None
         except (TypeError, ValueError):
             candidate = None
-        if candidate and run.id in {candidate.selected_run_id, candidate.base_run_id}:
+        if candidate and (
+            run.id in {candidate.selected_run_id, candidate.base_run_id}
+            or session.exec(
+                select(ReviewAnswerPass.id).where(
+                    ReviewAnswerPass.panel_id == candidate.id,
+                    ReviewAnswerPass.run_id == run.id,
+                )
+            ).first()
+        ):
             panel = candidate
     if not panel:
         panel = session.exec(
@@ -248,6 +261,7 @@ def detail(session, panel):
     ).all():
         row = r.model_dump(mode="json", exclude={"draft_json", "packet_json"})
         row["report"] = json.loads(row.pop("report_json"))
+        _with_claims(r, row["report"])
         for key in data["citations"]:
             data["citations"][key] += row["report"].get(key) or 0
         correction = session.exec(
@@ -296,6 +310,21 @@ def detail(session, panel):
     return data
 
 
+def _with_claims(round, report):
+    """A round consolidated before WS11 stores no claims: derive them on read (never stored), so
+    the round view shows the claims the owner-needed list and the answers use."""
+    from app.services.adversarial.dispatch import round_claims
+
+    if not report or report.get("clusters") is not None:
+        return
+    claims = round_claims(round, report)
+    if not claims and report.get("findings"):
+        return  # Not derivable (logged): the view falls back to one claim per finding.
+    report["clusters"] = claims
+    report["cluster_count"] = len(claims)
+    report["material_clusters"] = sum(1 for c in claims if c.get("material"))
+
+
 def review_options(panel):
     options = json.loads(panel.request_json or "{}")
     try:
@@ -331,6 +360,7 @@ def revision_detail(session, panel):
         else None
     )
     record = load_record(correction)
+    decisions = _claim_decisions(round, record)
     error = correction.error if correction and correction.error else None
     if panel.revision_status == "failed" and not error:
         error = panel.error
@@ -342,7 +372,12 @@ def revision_detail(session, panel):
         "summary": record.get("summary"),
         "model_used": record.get("model_used"),
         "counts": record.get("counts") or empty_counts(),
-        "decisions": record.get("decisions", []),
+        "decisions": decisions,
+        # Each finding's decision: a claim's decision for each of its members (master_revision/2),
+        # or the finding's own decision (master_revision/1).
+        "decisions_by_finding": {
+            member: d for d in decisions for member in d.get("members") or []
+        },
         "edits_applied": record.get("edits_applied", []),
         "edits_dropped": record.get("edits_dropped", []),
         # The writer's own sentences in the finalized draft: the owner reads them before sending.
@@ -362,12 +397,42 @@ def revision_detail(session, panel):
     }
 
 
+def _claim_decisions(round, record):
+    """The record's decisions, each with cluster_key and members. A master_revision/1 record
+    decided findings: each decision keeps its stable_key, is its own only member, and names the
+    claim (derived from the round's report) that holds it."""
+    from app.services.adversarial import clusters
+
+    decisions = [dict(d) for d in record.get("decisions", [])]
+    if record.get("schema_version") != "master_revision/1" or not decisions:
+        return decisions
+    try:
+        report = json.loads(round.report_json or "{}")
+        packet = json.loads(round.packet_json or "{}")
+        claims = clusters.derive(report, packet) if isinstance(report, dict) else []
+    except (TypeError, ValueError, AttributeError, KeyError):
+        claims = []
+    claim_of = {m: c["cluster_key"] for c in claims for m in c.get("members") or []}
+    for d in decisions:
+        d["cluster_key"] = claim_of.get(d.get("stable_key"))
+        d["members"] = [d["stable_key"]] if d.get("stable_key") else []
+    return decisions
+
+
 def review_in_progress(session, proposal_id):
-    """True only while the latest draft's one-time review is queued or running. A panel the
-    owner cancelled never holds export, even while the worker is still winding it down."""
+    """True only while the latest draft's one-time review, or an owner-answer pass for the
+    proposal, is queued or running. A panel the owner cancelled never holds export, even while
+    the worker is still winding it down."""
     latest = _latest_writer_run(session, proposal_id)
     if not latest:
         return False
+    if session.exec(
+        select(ReviewAnswerPass.id).where(
+            ReviewAnswerPass.proposal_id == proposal_id,
+            ReviewAnswerPass.status.in_(("queued", "running")),
+        )
+    ).first():
+        return True
     if session.exec(
         select(ReviewPanel).where(
             ReviewPanel.proposal_id == proposal_id,
@@ -405,6 +470,18 @@ def delete_reviews(session, proposal_id):
         raise ValueError(
             "Cancel the active adversarial review before deleting this proposal"
         )
+    passes = list(
+        session.exec(
+            select(ReviewAnswerPass).where(ReviewAnswerPass.proposal_id == proposal_id)
+        ).all()
+    )
+    if any(p.status in {"queued", "running"} for p in passes):
+        raise ValueError(
+            "Wait for the owner-answer pass to finish before deleting this proposal"
+        )
+    session.execute(
+        delete(ReviewAnswerPass).where(ReviewAnswerPass.proposal_id == proposal_id)
+    )
     session.execute(
         delete(ReviewDispatch).where(ReviewDispatch.proposal_id == proposal_id)
     )

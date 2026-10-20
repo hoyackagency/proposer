@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from app.schemas.adversarial import CommitmentAudit, FindingDecision, MasterRevision, RevisionEdit
+from app.schemas.adversarial import CommitmentAudit, FindingDecision, MasterRevision, OwnerAnswersRevision, RevisionEdit
 from app.services.adversarial import revision
 from app.services.adversarial.packet import canonical
 from app.services.engine_pricing import MilestoneScope, MilestoneScopes
@@ -17,11 +17,16 @@ GUARANTEE = "We guarantee flawless delivery."
 OUTSIDE_QUOTE = "Human approval precedes every ERP posting."
 FIXED_SUMMARY = "Proposed intake pilot with buyer acceptance."
 NEW_LIMITATION = "Delivery dates are proposed and become firm only after Acme acceptance testing."
-OFFER_BASIS = ("Outside the offer: the Acme RFP supplies no uptime guarantee and the engagement is the controlled intake "
-               "pilot only; a round-the-clock managed support desk is not a Hoyack deliverable in this proposal.")
+# WS11: the owner answers the out-of-offer claim the master revision left to them; the answer pass appends a
+# limitation that quotes the answer's own wording.
+OWNER_ANSWER = "Human approval stays on every ERP posting, and round-the-clock support is not part of this pilot."
+ANSWER_LIMITATION = "Round-the-clock support is not part of this pilot; human approval stays on every ERP posting."
 MILESTONE_SCOPE = "Delivers the agreed work for stage {id} of the Acme program."
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
 FINDING_PROFILE = "adversary-cfo-astra"
+# WS11: a second reviewer quotes the guarantee too, so that claim is material (two reviewers) and
+# the out-of-offer request stays a minor single-reviewer claim that is still sent (and left to the owner).
+SECOND_PROFILE = "adversary-ceo-sol"
 CLEAN = dict(verdict="PASS", summary="Package matches the supplied synthetic evidence.", findings=[],
              verified_checks=["Compared scope, arithmetic and claims to the synthetic input."], missing_evidence=[])
 
@@ -43,13 +48,16 @@ def review(models: dict[str, str], with_findings: bool = True):
     def answer(call: Call) -> dict:
         packet = packet_of(call)
         result = dict(CLEAN)
-        if with_findings and call.profile == FINDING_PROFILE:
+        if with_findings and call.profile in (FINDING_PROFILE, SECOND_PROFILE):
             text = next(d["text"] for d in packet["documents"] if d["document_id"] == "proposal")
             findings = []
-            if GUARANTEE in text:
+            if GUARANTEE in text and call.profile == SECOND_PROFILE:
+                findings.append(concern(packet, GUARANTEE, "Delivery assurance", "Flawless delivery is promised without any evidence.",
+                                        "Replace the guarantee with acceptance criteria the buyer signs off."))
+            elif GUARANTEE in text:
                 findings.append(concern(packet, GUARANTEE, "unsupported_claim", "The delivery guarantee lacks supporting evidence.",
                                         "Use a qualified approach with buyer acceptance."))
-            if OUTSIDE_QUOTE in text:
+            if OUTSIDE_QUOTE in text and call.profile == FINDING_PROFILE:
                 findings.append(concern(packet, OUTSIDE_QUOTE, "scope_gap", "Nothing covers round-the-clock support after go-live.",
                                         "Add a round-the-clock managed support desk with an uptime guarantee."))
             if findings:
@@ -59,8 +67,8 @@ def review(models: dict[str, str], with_findings: bool = True):
 
 
 def revision_prompt_parts(prompt: str) -> tuple[dict, list]:
-    """(current draft, sent findings) from the master-revision prompt the backend composes."""
-    draft_marker, findings_marker = "\n\nCURRENT DRAFT (JSON):\n", "\n\nFINDINGS ("
+    """(current draft, sent claims) from the master-revision prompt the backend composes."""
+    draft_marker, findings_marker = "\n\nCURRENT DRAFT (JSON):\n", "\n\nCLAIMS ("
     end = prompt.rindex(findings_marker)
     start = prompt.rindex(draft_marker, 0, end) + len(draft_marker)
     findings = prompt[prompt.index("\n", end + len(findings_marker)) + 1:]
@@ -68,25 +76,35 @@ def revision_prompt_parts(prompt: str) -> tuple[dict, list]:
 
 
 def master_revision(call: Call) -> str:
-    draft, findings = revision_prompt_parts(call.user_text.rsplit("\nJSON schema:\n", 1)[0])
+    draft, claims = revision_prompt_parts(call.user_text.rsplit("\nJSON schema:\n", 1)[0])
     decisions, fix_keys = [], []
-    for finding in findings:
-        key = finding["stable_key"]
-        if finding.get("owner_evidence_required"):
-            decisions.append(FindingDecision(stable_key=key, decision="owner_needed", rationale="Evidence only the owner can supply."))
-        elif finding["proposal_quote"] == GUARANTEE:
+    for claim in claims:
+        key = claim["cluster_key"]
+        if claim.get("owner_evidence_required"):
+            decisions.append(FindingDecision(cluster_key=key, decision="owner_needed", rationale="Evidence only the owner can supply."))
+        elif claim["quote"] == GUARANTEE and claim["editable"]:
             fix_keys.append(key)
-            decisions.append(FindingDecision(stable_key=key, decision="apply", rationale="A qualified approach with buyer acceptance fits the pilot."))
-        elif finding["proposal_quote"] == OUTSIDE_QUOTE:
-            decisions.append(FindingDecision(stable_key=key, decision="decline_outside_offer",
-                                             rationale="The fix would add a support service Hoyack does not offer here.", offer_basis=OFFER_BASIS))
+            decisions.append(FindingDecision(cluster_key=key, decision="apply", rationale="A qualified approach with buyer acceptance fits the pilot."))
+        elif claim["quote"] == OUTSIDE_QUOTE:
+            decisions.append(FindingDecision(cluster_key=key, decision="owner_needed",
+                                             rationale="Only the owner can say whether managed support is part of this pilot."))
         else:
-            decisions.append(FindingDecision(stable_key=key, decision="owner_needed", rationale="Scripted writer: left to the owner."))
+            decisions.append(FindingDecision(cluster_key=key, decision="owner_needed", rationale="Scripted writer: left to the owner."))
     edits = []
     if fix_keys and isinstance(draft.get("executive_summary"), str):
-        edits = [RevisionEdit(section="executive_summary", content=draft["executive_summary"].replace(GUARANTEE, FIXED_SUMMARY), finding_keys=fix_keys),
-                 RevisionEdit(section="scope_limitations", content=list(draft.get("scope_limitations") or []) + [NEW_LIMITATION], finding_keys=fix_keys)]
-    return MasterRevision(decisions=decisions, edits=edits, summary="Removed the unsupported guarantee; declined managed support.").model_dump_json()
+        edits = [RevisionEdit(section="executive_summary", content=draft["executive_summary"].replace(GUARANTEE, FIXED_SUMMARY), cluster_keys=fix_keys),
+                 RevisionEdit(section="scope_limitations", content=list(draft.get("scope_limitations") or []) + [NEW_LIMITATION], cluster_keys=fix_keys)]
+    return MasterRevision(decisions=decisions, edits=edits, summary="Removed the unsupported guarantee; left managed support to the owner.").model_dump_json()
+
+
+def owner_answers(call: Call) -> str:
+    """The answer pass: apply every answered claim by appending ANSWER_LIMITATION (the answer's wording) to scope_limitations."""
+    draft, claims = revision_prompt_parts(call.user_text.rsplit("\nJSON schema:\n", 1)[0])
+    keys = [c["cluster_key"] for c in claims if c.get("owner_answer")]
+    decisions = [FindingDecision(cluster_key=k, decision="apply", rationale="The owner's answer settles the claim.") for k in keys]
+    edits = [RevisionEdit(section="scope_limitations", content=list(draft.get("scope_limitations") or []) + [ANSWER_LIMITATION],
+                          cluster_keys=keys)] if keys else []
+    return OwnerAnswersRevision(decisions=decisions, edits=edits, summary="Applied the owner's answer on managed support.").model_dump_json()
 
 
 def commitment_audit(call: Call) -> str:
@@ -108,8 +126,8 @@ def milestone_scopes(call: Call) -> str:
 
 
 def standard_script(models: dict[str, str]) -> dict:
-    return {"review": review(models), "master_revision": master_revision, "commitment_audit": commitment_audit,
-            "scenes": scenes, "milestone_scopes": milestone_scopes}
+    return {"review": review(models), "master_revision": master_revision, "owner_answers": owner_answers,
+            "commitment_audit": commitment_audit, "scenes": scenes, "milestone_scopes": milestone_scopes}
 
 
 def gov_narrative(call: Call) -> str:
