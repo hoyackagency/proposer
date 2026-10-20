@@ -15,7 +15,7 @@ agents, including the Hermes `ceo` profile.
 | `db` | Postgres 16 in Docker, named volume `postgres_data`. This is the live data; the `proposer.db` SQLite files in the repo are local leftovers. |
 | Review worker | A daemon thread started in the FastAPI lifespan (`ADVERSARIAL_WORKER_ENABLED`, default on). It drains the review outbox and runs panels. |
 | `mcp-server/` | FastMCP stdio server, a thin HTTP proxy over the REST API. |
-| Hermes gateway | Optional, on the host (`127.0.0.1:8642`). It serves the `ceo` writer profile and the 16 reviewer profiles. |
+| Hermes gateway | Optional, on the host (`127.0.0.1:8642`). It serves Proposer's 24 profiles (seven specialists, `art-director` and the 16 reviewers), declared in `hermes/profiles.yaml`. |
 
 There is no Alembic. On startup `init_db()` (`backend/app/core/db.py`) runs `SQLModel.metadata.create_all`,
 then lightweight `ALTER TABLE ... ADD COLUMN` checks for columns added later to `proposal`, `client` (SQLite
@@ -94,15 +94,15 @@ are `openai` (the default; seeded configs use `gpt-5.6-sol`), `anthropic`, `deep
 (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...).
 
 **Hermes** is an OpenAI-compatible provider that goes through the single local Hermes gateway. The
-"model" is a Hermes profile name, normally `ceo`, and runs record `model_used` as `hermes/<profile>`. The
+"model" is a Hermes profile name, normally `proposal-writer`, and runs record `model_used` as `hermes/<profile>`. The
 backend calls `{HERMES_API_BASE}/p/<profile>/v1` with `HERMES_API_KEY` or, failing that, `API_SERVER_KEY`
 from the read-only file at `HERMES_API_KEY_FILE`. To check it:
 
 ```bash
-curl -s 'http://localhost:8000/api/v1/llm/hermes/health?profile=ceo'   # ok: true when gateway and profile answer
+curl -s 'http://localhost:8000/api/v1/llm/hermes/health?profile=proposal-writer'   # ok: true when gateway and profile answer
 ```
 
-Gateway topology and operations: [docs/hermes-single-gateway-operations.md](docs/hermes-single-gateway-operations.md).
+Install, update and troubleshooting (host or container): [hermes/README.md](hermes/README.md). Gateway topology and history: [docs/hermes-single-gateway-operations.md](docs/hermes-single-gateway-operations.md).
 
 ## Adversarial review (one pass)
 
@@ -130,7 +130,7 @@ and [docs/hermes-adversarial-review-swarm-spec.md](docs/hermes-adversarial-revie
 
 ### Prerequisites
 
-1. The Hermes gateway (`hermes-gateway.service`, user unit) serves `ceo` and the 16 reviewer profiles.
+1. The Hermes gateway (`hermes-gateway.service`, user unit) serves the 24 profiles; `python hermes/bootstrap.py --apply` builds them ([hermes/README.md](hermes/README.md)).
 2. `~/.hermes/secrets/proposer-ceo-api.env` contains only `API_SERVER_KEY=...`. Compose mounts it at
    `/run/secrets/hermes.env`, and the reviewers use the same key.
 3. The **nonsecret reviewer manifest** `~/.hermes/secrets/proposer-review-profiles.json` is mounted
@@ -235,7 +235,7 @@ project with an empty database, and a missing `./.env` becomes a directory.
 
 The repo `.env` is gitignored and mounted read-only at `/app/.env`. It holds the provider keys and
 `FIREFLIES_API_KEY`. Compose also reads it for interpolation: `POSTGRES_DB`/`USER`/`PASSWORD`/`PORT`,
-`HERMES_API_BASE` (default `http://host.docker.internal:8642`), `HERMES_PROFILE` (default `ceo`),
+`HERMES_API_BASE` (default `http://host.docker.internal:8642`), `HERMES_PROFILE` (default `proposal-writer`),
 `HERMES_ENV_FILE` and `HERMES_REVIEW_MANIFEST_HOST` (host paths of the two mounted Hermes files).
 
 Other backend settings (`backend/app/core/config.py`, set as env vars):
