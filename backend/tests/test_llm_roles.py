@@ -41,8 +41,18 @@ def test_roles_come_from_the_yaml_and_the_pinned_copy_matches_it():
 
 def test_a_runtime_without_the_yaml_uses_the_pinned_copy(monkeypatch, tmp_path, caplog):
     monkeypatch.setattr(llm_roles, "HERMES_DIRS", (tmp_path / "absent",))
-    assert llm_roles._load_roles() == llm_roles.FALLBACK_ROLES
+    assert llm_roles._load() == (llm_roles.FALLBACK_ROLES, llm_roles.FALLBACK_NON_WRITER_PROFILES)
     assert "using the pinned role map" in caplog.text
+
+
+def test_the_pinned_non_writer_profiles_match_the_yaml():
+    """Ruling W: the art and reviewer profiles, from the yaml's kinds or the pinned copy, give the same allowlist."""
+    declared = harness.load()
+    assert llm_roles.NON_WRITER_PROFILES == llm_roles.FALLBACK_NON_WRITER_PROFILES == frozenset(
+        name for name, profile in declared.profiles.items() if profile.kind in {"art", "reviewer"})
+    family = llm_roles.writer_family_profiles()
+    assert family == frozenset(ROLES.values()) - {ROLES["art"]}
+    assert all(declared.profiles[name].kind == "specialist" for name in family)
 
 
 def test_every_caller_but_the_reviewers_has_roles():
@@ -125,11 +135,9 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monke
         m.setattr(pws, "_proposal_campaigns", lambda _p: [Campaign(name="Subscription", variant="thunderstaff_subscription")])
         before = {r.id for r in ledger()}
         proposal = gov_proposal(session)
-        try:
-            pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
-        except Exception:  # a Gov failure raises after its calls; the rows are what is checked here
-            pass
-        assert ("gov.connectors", ROLES["gov"]) in _rows(before)
+        run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
+        assert run.status in {"completed", "needs_review"}, run.error_message
+        assert _rows(before) == [("gov.connectors", ROLES["gov"]), ("gov.narrative", ROLES["gov"])]
 
     gateway["respond"] = lambda system, user: json.dumps({"items": [{"id": "M1", "scope": "Builds intake."}]})
     view = engine_pricing.OfferView(run_id="r", row={}, milestones=[{"id": "M1", "titles": ["Intake"]}], hours={},
@@ -196,6 +204,39 @@ def test_agent_config_role_profiles_override(gateway, monkeypatch):
     with Session(db.engine, expire_on_commit=False) as session:
         _write(session)
     assert [p for _, p in _rows()] == ["kimi-writer", ROLES["pricing"], ROLES["writer"]]
+
+
+def _task_specs(monkeypatch):
+    """Every TaskSpec handed to llm_tasks.run_sequence (the real sequence still runs)."""
+    from app.services import llm_tasks
+
+    seen, real = [], llm_tasks.run_sequence
+
+    def run_sequence(profile, tasks, **kwargs):
+        seen.extend(tasks)
+        return real(profile, tasks, **kwargs)
+
+    monkeypatch.setattr(llm_tasks, "run_sequence", run_sequence)
+    return seen
+
+
+def test_every_draft_and_planning_task_names_its_profile(gateway, no_agent_config, monkeypatch):
+    """No task built for the draft (with or without engine facts) or the planning narrative falls back to the
+    sequence's profile: each names its role's profile explicitly."""
+    from app.models import Proposal
+    from app.services import planning_writer_service as planning
+    from tests.test_hermes_provider import NARRATIVE_JSON
+
+    gateway["respond"] = standard_reply
+    for facts in (None, "FACTS LINE"):
+        seen = _task_specs(monkeypatch)
+        pws._run_writer_tasks(Proposal(title="Pilot"), None, [], None, ProposalWriterRequest(), engine_facts=facts)
+        expected = {"estimate": ROLES["estimator"], "writer": ROLES["writer"]} | ({} if facts else {"pricing": ROLES["pricing"]})
+        assert {t.name: t.profile for t in seen} == expected
+    gateway["respond"] = lambda system, user: NARRATIVE_JSON
+    seen = _task_specs(monkeypatch)
+    planning._write_narrative_with_llm("context", ProposalWriterRequest())
+    assert {t.name: t.profile for t in seen} == {"memo": ROLES["estimator"], "write": ROLES["writer"]}
 
 
 def test_role_profiles_never_reach_the_prompt():

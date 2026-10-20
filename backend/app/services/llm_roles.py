@@ -26,6 +26,12 @@ FALLBACK_ROLES: dict[str, str] = {
     "auditor": "commitment-auditor",
     "art": "art-director",
 }
+# Ruling W: art and reviewer profiles are never writer-family profiles, so they never join the writer allowlist.
+NON_WRITER_KINDS = frozenset({"art", "reviewer"})
+FALLBACK_NON_WRITER_PROFILES = frozenset(
+    {"art-director"}
+    | {f"adversary-{lens}-{family}" for lens in ("ceo", "cfo", "coo", "cto") for family in ("sol", "astra", "deepseek", "grok")}
+)
 HERMES_DIRS = (Path("/app/hermes"), REPO_ROOT / "hermes")
 
 # The roles whose profiles answer each ledger caller's calls (review.attempt goes to the reviewer registry, not a
@@ -49,20 +55,23 @@ CALLER_ROLES: dict[str, tuple[str, ...]] = {
 }
 
 
-def _load_roles() -> dict[str, str]:
-    """Role -> profile from the first hermes/profiles.yaml found; the pinned copy when there is none."""
+def _load() -> tuple[dict[str, str], frozenset[str]]:
+    """(role -> profile, the art and reviewer profiles) from the first hermes/profiles.yaml found; the pinned copies
+    when there is none."""
     for directory in HERMES_DIRS:
         if (directory / "profiles.yaml").is_file() and (directory / "harness.py").is_file():
             # Loaded by path: hermes/ is not an installed package, and the backend's sys.path need not hold the root.
             spec = importlib.util.spec_from_file_location("_proposer_hermes_harness", directory / "harness.py")
             harness = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(harness)
-            return harness.role_profiles(harness.load(directory / "profiles.yaml"))
+            declared = harness.load(directory / "profiles.yaml")
+            non_writer = frozenset(name for name, p in declared.profiles.items() if p.kind in NON_WRITER_KINDS)
+            return harness.role_profiles(declared), non_writer
     logger.warning("hermes/profiles.yaml not found in %s; using the pinned role map", ", ".join(map(str, HERMES_DIRS)))
-    return dict(FALLBACK_ROLES)
+    return dict(FALLBACK_ROLES), FALLBACK_NON_WRITER_PROFILES
 
 
-ROLES: dict[str, str] = _load_roles()
+ROLES, NON_WRITER_PROFILES = _load()
 
 
 def _agent_settings() -> dict:
@@ -95,6 +104,6 @@ def profile_for(role: str, request=None) -> str:
     return ROLES[role]
 
 
-def role_profile_names() -> frozenset[str]:
-    """Every profile a role defaults to."""
-    return frozenset(ROLES.values())
+def writer_family_profiles() -> frozenset[str]:
+    """The profiles the writer-family roles (every role but art) default to, never an art or reviewer profile."""
+    return frozenset(profile for role, profile in ROLES.items() if role != "art") - NON_WRITER_PROFILES

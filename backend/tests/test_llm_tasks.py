@@ -193,6 +193,9 @@ def test_writer_two_tasks_with_engine_facts(writer_env) -> None:
     client, proposal = _client_and_proposal()
     pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), engine_facts="FACTS LINE")
     assert _systems(writer_env) == ["You are Adversarial Proposal Estimator", "You are Hoyack Proposal Writer"]
+    assert [r["path"] for r in writer_env.requests] == [
+        "/p/proposal-estimator/v1/chat/completions", "/p/proposal-writer/v1/chat/completions",
+    ]
     writer_user = _messages(writer_env.requests[1])[1]["content"]
     assert "FACTS LINE" in writer_user and "pricing_model must be null" in writer_user
     assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO")

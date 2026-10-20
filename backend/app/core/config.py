@@ -1,4 +1,5 @@
 from functools import lru_cache
+import logging
 import os
 from pathlib import Path
 
@@ -73,13 +74,18 @@ def get_settings() -> Settings:
 
 
 def writer_profiles() -> frozenset[str]:
-    """The allowlisted writer-family profiles: every role's specialist profile (WS18, app.services.llm_roles) plus
-    HERMES_WRITER_PROFILES split on commas, stripped, blanks dropped.
+    """The allowlisted writer-family profiles: every writer-family role's profile (WS18, app.services.llm_roles) plus
+    HERMES_WRITER_PROFILES split on commas, stripped, blanks dropped. An entry declared as an art or reviewer profile
+    is rejected (Ruling W): those never answer a writer-family step.
     """
-    from app.services.llm_roles import role_profile_names
+    from app.services.llm_roles import NON_WRITER_PROFILES, writer_family_profiles
 
     names = frozenset(name.strip() for name in (get_settings().hermes_writer_profiles or "").split(",") if name.strip())
-    return names | role_profile_names()
+    rejected = names & NON_WRITER_PROFILES
+    if rejected:
+        logging.getLogger(__name__).warning("HERMES_WRITER_PROFILES names art or reviewer profiles, ignored: %s",
+                                            ", ".join(sorted(rejected)))
+    return (names - NON_WRITER_PROFILES) | writer_family_profiles()
 
 
 HERMES_KEY_NAMES = ("HERMES_API_KEY", "hermes-api-key", "hermes_api_key")

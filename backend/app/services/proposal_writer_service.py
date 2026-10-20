@@ -1039,9 +1039,18 @@ def _llm_model_used(llm_config: dict[str, object]) -> str:
     return str(llm_config.get("model_used") or llm_config["model_string"])
 
 
+def _role_configs(request: ProposalWriterRequest, roles: tuple[str, ...]) -> dict[str, dict[str, object]]:
+    """Each role's resolved config (_resolve_llm_config), by role."""
+    return {role: _resolve_llm_config(request, role=role) for role in roles}
+
+
 def _prepared_profiles(request: ProposalWriterRequest, roles: tuple[str, ...]) -> dict[str, str]:
     """Each role's profile, resolved, with every distinct profile preflighted (_prepare_hermes) once before any call."""
-    configs = {role: _resolve_llm_config(request, role=role) for role in roles}
+    return _prepare_profiles(_role_configs(request, roles))
+
+
+def _prepare_profiles(configs: dict[str, dict[str, object]]) -> dict[str, str]:
+    """Preflight every distinct profile in `configs` once; each role's profile."""
     prepared: set[str] = set()
     for config in configs.values():
         if config["hermes_profile"] not in prepared:
@@ -1088,7 +1097,10 @@ def _run_writer_tasks(
     engine_facts: str | None = None,
 ) -> ProposalDraft:
     started = time.perf_counter()
-    llm_config = _resolve_llm_config(request)  # the writer role: the run's label and the logged profile
+    # Ruling U: each task goes to its role's profile (estimate -> estimator, pricing -> pricing, write -> writer).
+    roles = ("estimator", "writer") if engine_facts else ("estimator", "pricing", "writer")
+    configs = _role_configs(request, roles)
+    llm_config = configs["writer"]  # the writer role's config labels the logged events
     _log_generation_event(
         "writer.configure_provider.start",
         proposal=proposal,
@@ -1099,9 +1111,7 @@ def _run_writer_tasks(
         hermes_profile=llm_config["hermes_profile"],
         model_string=llm_config["model_string"],
     )
-    # Ruling U: each task goes to its role's profile (estimate -> estimator, pricing -> pricing, write -> writer).
-    roles = ("estimator", "writer") if engine_facts else ("estimator", "pricing", "writer")
-    profiles = _prepared_profiles(request, roles)
+    profiles = _prepare_profiles(configs)
     _log_generation_event(
         "writer.configure_provider.completed",
         proposal=proposal,

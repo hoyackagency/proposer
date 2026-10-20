@@ -355,7 +355,9 @@ def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, r
     session.add(run)
     session.commit()
     try:
-        config = pws._resolve_llm_config(request)  # the writer role: the profile the run records for its request
+        # The recorded request's hermes_profile stays the writer-role profile (not gov-writer): it is the writer
+        # override, so writer-role steps a later regeneration runs (engine milestones) keep going to the writer.
+        config = pws._resolve_llm_config(request)
         run.model_used = pws._llm_model_used(pws._resolve_llm_config(request, role="gov"))
         price, snapshot, source, variant = _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         narrative = _generate_narrative(evidence, price, request)

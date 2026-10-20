@@ -144,8 +144,9 @@ def test_the_shipped_allowlist_is_proposal_writer(monkeypatch) -> None:
     assert config.Settings(_env_file=None).hermes_writer_profiles == "proposal-writer"
 
 
+# The writer-family role profiles (Ruling W: never art-director or a reviewer).
 ROLE_PROFILES = frozenset({"proposal-estimator", "proposal-pricing", "proposal-writer", "planning-sizer", "gov-writer",
-                           "revision-editor", "commitment-auditor", "art-director"})
+                           "revision-editor", "commitment-auditor"})
 
 
 def test_a_profile_outside_the_allowlist_is_refused(strict_allowlist) -> None:
@@ -170,8 +171,24 @@ def test_the_allowlist_is_comma_separated_and_stripped(strict_allowlist) -> None
     config.get_settings.cache_clear()
     assert config.writer_profiles() == ROLE_PROFILES | {"kimi-writer"}
     assert pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="kimi-writer"))["base_url"] == "http://gateway.test:8643/p/kimi-writer/v1"
-    with pytest.raises(RuntimeError, match="'ceo' [(]role writer[)] is not an allowed writer profile; allowed: art-director, "):
+    with pytest.raises(RuntimeError, match="'ceo' [(]role writer[)] is not an allowed writer profile; allowed: commitment-auditor, "):
         pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"))
+
+
+def test_the_art_director_is_not_a_writer_profile(strict_allowlist) -> None:
+    assert "art-director" not in config.writer_profiles()
+    with pytest.raises(RuntimeError, match="'art-director' [(]role writer[)] is not an allowed writer profile"):
+        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="art-director"))
+
+
+@pytest.mark.parametrize("name", ["adversary-cfo-astra", "art-director"])
+def test_hermes_writer_profiles_rejects_art_and_reviewer_profiles(strict_allowlist, name, caplog) -> None:
+    strict_allowlist.setenv("HERMES_WRITER_PROFILES", f"proposal-writer, {name}, kimi-writer")
+    config.get_settings.cache_clear()
+    assert config.writer_profiles() == ROLE_PROFILES | {"kimi-writer"}
+    assert f"ignored: {name}" in caplog.text
+    with pytest.raises(RuntimeError, match=f"'{name}' [(]role writer[)] is not an allowed writer profile"):
+        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile=name))
 
 
 @pytest.mark.parametrize("blank", ["", " , "])
