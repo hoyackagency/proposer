@@ -569,11 +569,11 @@ def test_a_failed_systemctl_call_blocks_without_a_traceback(env, monkeypatch, ca
 def test_no_systemd_skips_units_and_restart_and_says_so(env, runner, capsys):
     assert run(env, "--apply") == 0
     out = capsys.readouterr().out
-    assert "restart the gateway to load changes" in out and "systemd units" not in out
+    assert "the gateway loads these changes when it starts" in out and "systemd units" not in out
     assert runner.systemctl() == [] and not env["units"].exists()
     assert not [call for call in runner.calls if call[0] == "systemctl"]  # not even the MainPID lookup
     assert run(env, "--apply") == 0
-    assert "restart the gateway" not in capsys.readouterr().out
+    assert "the gateway loads these changes" not in capsys.readouterr().out
 
 
 def test_apply_writes_a_manifest_of_every_declared_profile(env):
@@ -909,8 +909,14 @@ for _tag in ("!override", "!reset"):
         else loader.construct_scalar(node)))
 
 
+# The gate image (backend/Dockerfile's test stage, which sets FRONTEND_DIST) copies both compose files and hermes/:
+# there a missing file is a failure, not a skip.
+IN_GATE_IMAGE = bool(os.environ.get("FRONTEND_DIST"))
+
+
 def _compose(path: Path) -> dict:
     if not path.is_file():
+        assert not IN_GATE_IMAGE, f"{path.name} is missing from the gate image (backend/Dockerfile test stage)"
         pytest.skip(f"{path.name} is not in this checkout")
     return yaml.load(path.read_text(), Loader=_ComposeLoader)
 
@@ -1060,3 +1066,34 @@ def test_the_key_line_parsers_match_the_bootstraps_env_reader(tmp_path):
         path.write_text(line + "\n")
         out = subprocess.run(["sed", "-n", expression, str(path)], capture_output=True, text=True, check=True).stdout
         assert out.splitlines()[-1] == bootstrap._read_env(path)["API_SERVER_KEY"]
+
+
+def test_the_gate_image_ships_what_the_container_tests_read():
+    if not IN_GATE_IMAGE:
+        pytest.skip("only inside the gate image")
+    for path in (REPO / "docker-compose.yml", OVERLAY, DOCKER / "Dockerfile", REPO / "hermes" / "profiles.yaml"):
+        assert path.is_file(), path
+
+
+def test_the_manifest_refresh_attests_before_it_sleeps():
+    # The bootstrap writes a manifest only when something is pending; after a long stop on an unchanged volume the
+    # refresh's first pass is what makes it fresh, so it must not sleep first.
+    loop = (DOCKER / "s6-rc.d" / "proposer-manifest" / "run").read_text().split("while :; do", 1)[1]
+    assert loop.index("verify_adversarial_profiles.py") < loop.index('sleep "$interval"') < loop.index("done")
+
+
+@pytest.mark.parametrize("line", ["API_SERVER_KEY=synthetic-secret-file-key", "export API_SERVER_KEY=synthetic-secret-file-key"])
+def test_the_backend_reads_the_key_secret_format(tmp_path, monkeypatch, line):
+    """/run/secrets/hermes_api_key carries the operator's API_SERVER_KEY=<key> line; the backend reads it as is."""
+    from app.core import config
+
+    path = tmp_path / "hermes_api_key"
+    path.write_text(f"# the gateway key\n{line}\n")
+    monkeypatch.setattr(config, "_dotenv_value", lambda names: None)
+    monkeypatch.setenv("HERMES_API_KEY_FILE", str(path))
+    config.get_settings.cache_clear()
+    try:
+        assert config.get_hermes_api_key() == "synthetic-secret-file-key"
+    finally:
+        monkeypatch.delenv("HERMES_API_KEY_FILE")
+        config.get_settings.cache_clear()

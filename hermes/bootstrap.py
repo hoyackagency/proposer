@@ -20,7 +20,7 @@ Steps, each planned first and applied only when nothing is blocked:
      root (a container image's install tree).
   4. systemd user units (hermes/systemd/): the gateway, and the manifest service and timer. Skipped with
      --no-systemd. The gateway restarts only when a profile, the root config, the patch or a unit changed; with
-     --no-systemd the bootstrap says to restart it instead.
+     --no-systemd (a container, whose gateway starts after the bootstrap) nothing is restarted.
   5. The manifest: verify_adversarial_profiles.py attests every declared profile (after the restart).
   6. The gateway check: GET /p/<profile>/v1/models for each profile, when nothing is pending.
 
@@ -741,7 +741,7 @@ def main(argv: list[str] | None = None) -> int:
             for _, changes, apply in planned:
                 apply(changes)
             if changed and args.no_systemd:
-                print("restart the gateway to load changes")
+                print("the gateway loads these changes when it starts")
             elif changed:
                 restart_gateway()
                 print("restarted hermes-gateway.service")
