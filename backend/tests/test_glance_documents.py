@@ -16,7 +16,7 @@ from app.services import charts, engagement_binding
 from app.services.engagement import GLANCE_HEADING
 from app.services.engine_pricing import bind_standard
 from app.services.export_check import extract
-from app.services.export_check.checks import check_stray_dollars, check_total_mismatch
+from app.services.export_check.checks import _glance_totals, check_stray_dollars, check_total_mismatch
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import STANDARD, standard_bound  # noqa: F401
 from tests.test_engine_pricing_gov import generate, seed, session  # noqa: F401
@@ -100,6 +100,8 @@ def test_docx_three_charts_and_heading(fake_render, standard_bound) -> None:
     assert figures == [(GLANCE_HEADING, alt["investment"]), ("Pricing", alt["phases"]), ("Pricing", alt["hours"])]
     doc = Document(record.storage_key)
     assert [p.text for p in doc.paragraphs if p.style.name == "Heading 1" and p.text == GLANCE_HEADING] == [GLANCE_HEADING]
+    label = next(p for p in doc.paragraphs if p.text == "Out of scope")  # a bold run, as the print HTML shows it
+    assert label.runs and all(run.bold for run in label.runs) and "**" not in label.text
     toc = [row.cells[0].text for row in doc.tables[0].rows]
     assert toc.index("Document Version History") + 1 == toc.index(GLANCE_HEADING) < toc.index("Overview & Objectives")
     with zipfile.ZipFile(record.storage_key) as archive:
@@ -202,6 +204,34 @@ def test_stray_dollars_quiet_and_total_mismatch_scans(fake_render, standard_boun
     hits = check_total_mismatch(extract.from_markdown(edited), facts)
     assert [h.section for h in hits] == [GLANCE_HEADING] and "$99,999" in hits[0].message
 
+    # The page's own whole-engagement figures are checked too: the final Cumulative and the summary's total.
+    def tampered(*a, **k):
+        body = real(*a, **k)
+        head, _, tail = body.rpartition("$36,000 |")
+        return (head + "$35,000 |" + tail).replace("for $36,000.", "for $40,000.")
+
+    monkeypatch.setattr(docs, "glance_markdown", tampered)
+    edited = _markdown(s, proposal, tmp_path / "cumulative")
+    hits = check_total_mismatch(extract.from_markdown(edited), facts)
+    assert sorted(h.message.split(" $")[0] for h in hits) == ["Glance final cumulative", "Glance summary total"]
+    assert all(h.section == GLANCE_HEADING for h in hits) and "$35,000" in " ".join(h.message for h in hits)
+    monkeypatch.setattr(docs, "glance_markdown", real)
+    word = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
+    html = docs.render_preview_html(s, proposal.id)
+    for exported in (extract.from_docx(Path(word.storage_key)), extract.from_print_html(html)):
+        assert not check_total_mismatch(exported, facts)
+        glance = next(sec.text for sec in exported.sections if sec.heading == GLANCE_HEADING)
+        assert {label for label, *_ in _glance_totals(glance)} == {"summary total", "final cumulative"}
+
+
+def test_glance_heading_match_is_exact() -> None:
+    from app.services.export_check.model import ExportFacts
+
+    authored = extract.from_markdown("# Overview & Objectives\n\n## At a glance\n\nIt costs $5,000.\n")
+    assert [h.section for h in check_stray_dollars(authored, ExportFacts(format="md"))] == ["At a glance"]
+    page = extract.from_markdown(f"# {GLANCE_HEADING}\n\nIt costs $5,000.\n")
+    assert check_stray_dollars(page, ExportFacts(format="md")) == []
+
 
 def test_packet_includes_glance_without_markers(fake_render, standard_bound) -> None:
     from app.services.adversarial.packet import build_packet
@@ -211,6 +241,19 @@ def test_packet_includes_glance_without_markers(fake_render, standard_bound) -> 
     rendered = next(d["text"] for d in packet["documents"] if d["document_id"] == "proposal")
     assert f"# {GLANCE_HEADING}" in rendered and SUMMARY in rendered and "| When | Invoice | Amount | Cumulative |" in rendered
     assert "<!-- chart:" not in str(packet) and "<svg" not in str(packet) and "Figure:" not in rendered
+
+
+def test_packet_hash_ignores_include_glance(fake_render, standard_bound) -> None:
+    from app.services.adversarial.packet import build_packet
+
+    s, proposal, _ = standard_bound
+    on = build_packet(s, proposal, STANDARD.model_dump(), "rev")
+    _set(s, proposal, include_glance=False)
+    off = build_packet(s, proposal, STANDARD.model_dump(), "rev")
+    assert on["content_sha256"] == off["content_sha256"] and on["packet_sha256"] == off["packet_sha256"]
+    rendered = next(d["text"] for d in off["documents"] if d["document_id"] == "proposal")
+    assert f"# {GLANCE_HEADING}" in rendered and f"- [{GLANCE_HEADING}]" in rendered  # reviewers see the full page
+    assert GLANCE_HEADING not in _markdown(s, proposal, standard_bound[2] / "md")  # the switch still governs exports
 
 
 def test_gov_planning_thunderstaff_identical(fake_render, standard_bound, session, monkeypatch) -> None:  # noqa: F811

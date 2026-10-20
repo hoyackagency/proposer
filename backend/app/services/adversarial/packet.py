@@ -157,6 +157,7 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
             draft,
             Path("/tmp"),
             prepared_at=_draft_date(session, proposal, revision_id),
+            glance_always=True,  # reviewers always see the glance page; include_glance only governs exports
         )
     documents = [document("proposal", "proposal", rendered, digest(raw))]
     for q in qa:

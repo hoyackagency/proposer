@@ -84,7 +84,7 @@ def check_raw_markdown(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
-PRICING_SECTION_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|payment|glance")
+PRICING_SECTION_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|payment|^engagement at a glance$")
 TOTAL_RE = re.compile(
     r"(?im)(\btotal\s+(?:estimated\s+)?(?:project\s+)?(?:price|cost|fees?|budget|investment|amount)\b|\bproject\s+price\b"
     r"|\bcontract\s+value\b|^[ \t]*\|?[ \t]*\**total\**[ \t]*(?=\|))"
@@ -116,7 +116,43 @@ def check_total_mismatch(text: ExportText, facts: ExportFacts) -> list[Hit]:
             if abs(_amount(match.group(3)) - facts.pricing_total) > 1:
                 hits.append(Hit(section.heading, f"Total ${match.group(3)} differs from the priced total ${facts.pricing_total:,.0f}",
                                 excerpt(section.text, match.start(), match.end())))
+    for section in text.sections:
+        if GLANCE_HEADING_RE.search(section.heading):
+            for label, value, snippet in _glance_totals(section.text):
+                if abs(_amount(value) - facts.pricing_total) > 1:
+                    hits.append(Hit(section.heading, f"Glance {label} ${value} differs from the priced total ${facts.pricing_total:,.0f}", snippet))
     return hits
+
+
+GLANCE_HEADING_RE = re.compile(r"(?i)^engagement at a glance$")
+GLANCE_SUMMARY_RE = re.compile(r"(?i)\bmilestones?, about .{0,160}?\bfor \$(\d[\d,]*(?:\.\d{1,2})?)")
+GLANCE_SCHEDULE_HEADER = ["when", "invoice", "amount", "cumulative"]
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _glance_totals(body: str) -> list[tuple[str, str, str]]:
+    """The glance page's whole-engagement figures: the one-line summary's total and the payment schedule's final
+    cumulative amount, read from any export's text (markdown rows, or Word/HTML cells joined with " | ")."""
+    found = []
+    if match := GLANCE_SUMMARY_RE.search(body):
+        found.append(("summary total", match.group(1), excerpt(body, match.start(), match.end())))
+    lines = body.splitlines()
+    start = next((i for i, line in enumerate(lines) if [c.lower() for c in _cells(line)] == GLANCE_SCHEDULE_HEADER), None)
+    if start is not None:
+        last = None
+        for line in lines[start + 1:]:
+            cells = _cells(line)
+            if len(cells) != 4:
+                break
+            if not all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+                last = line
+        amount = re.search(r"\$\s?(\d[\d,]*(?:\.\d{1,2})?)", _cells(last)[3]) if last else None
+        if amount:
+            found.append(("final cumulative", amount.group(1), last.strip()))
+    return found
 
 
 NET_RE = re.compile(r"(?i)\bnet[\s-]*(\d{1,3})\b")
@@ -197,7 +233,7 @@ def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
 
 
 DOLLAR_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|K|M|million|billion))?")
-PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|appendi|exhibit|relevant experience|glance")
+PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|appendi|exhibit|relevant experience|^engagement at a glance$")
 
 
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:

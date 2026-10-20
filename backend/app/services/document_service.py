@@ -105,20 +105,21 @@ def _msa_hidden(proposal: Proposal | None) -> bool:
     return (proposal.msa_template or "").strip().lower() in {"", "none"}
 
 
-def _glance_schedule(proposal: Proposal | None, draft):
-    """The bound engagement schedule when this export prints the glance page (WS12), else None."""
-    if proposal is None or not getattr(proposal, "include_glance", True):
+def _glance_schedule(proposal: Proposal | None, draft, *, always: bool = False):
+    """The bound engagement schedule when this render prints the glance page (WS12), else None. `always` ignores the
+    include_glance switch (the review packet: reviewers see the full page, the switch only governs exports)."""
+    if proposal is None or not (always or getattr(proposal, "include_glance", True)):
         return None
     return (getattr(draft, "engagement", None) or {}).get("schedule")
 
 
-def _glance_body(proposal: Proposal | None, draft) -> str | None:
+def _glance_body(proposal: Proposal | None, draft, *, always: bool = False) -> str | None:
     """The "Engagement at a Glance" section body (no heading line), or None when the switch is off or there is no
     schedule (Gov, Planning, Thunderstaff and degenerate drafts). The terms caption is the one Pricing prints, followed
     by the support sentence Pricing appends; the chart marker appears only when the investment chart was rendered."""
     from app.services.support_pricing import pricing_paragraph, support_terms
 
-    schedule = _glance_schedule(proposal, draft)
+    schedule = _glance_schedule(proposal, draft, always=always)
     if schedule is None:
         return None
     support = support_terms(proposal, draft)
@@ -128,9 +129,9 @@ def _glance_body(proposal: Proposal | None, draft) -> str | None:
                            scope_hidden=_scope_hidden(proposal), chart="investment" in images)
 
 
-def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None) -> list[str]:
+def _toc_items(proposal: Proposal | None, draft: ProposalDraft | None = None, *, glance_always: bool = False) -> list[str]:
     items = list(TOC_ITEMS)
-    if _glance_schedule(proposal, draft) is None:
+    if _glance_schedule(proposal, draft, always=glance_always) is None:
         items = [item for item in items if item != GLANCE_HEADING]
     if _scope_hidden(proposal):
         items = [item for item in items if item != SCOPE_SECTION_HEADING]
@@ -190,7 +191,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         glance = _glance_body(proposal, draft)
         if glance is not None:
             _add_section_heading(doc, GLANCE_HEADING, page_break_before=True)
-            _add_multiline_text(doc, _upwork_safe_text(glance, proposal, client), charts=charts)
+            _add_multiline_text(doc, _upwork_safe_text(glance, proposal, client), charts=charts, bold_labels=True)
 
         docx_sections = _docx_export_sections(proposal, qa, pricing, draft, visuals=visuals)
         compact_headings = _compact_headings_for_sections(docx_sections)
@@ -395,7 +396,9 @@ def _render_markdown(
     output_dir: Path,
     prepared_at: datetime | None = None,
     visuals=None,
+    glance_always: bool = False,
 ) -> str:
+    # glance_always prints the glance page whatever include_glance says (the review packet, so the switch is review-neutral).
     # prepared_at pins the cover and version-history date (the review packet uses the draft's
     # creation time so its content hash never changes when the calendar day changes).
     stamp = prepared_at or datetime.now()
@@ -425,7 +428,7 @@ def _render_markdown(
         "",
         "# Table of Contents",
         "",
-        *[f"- [{item}](#{_anchor_for_heading(item)})" for item in _toc_items(proposal, draft)],
+        *[f"- [{item}](#{_anchor_for_heading(item)})" for item in _toc_items(proposal, draft, glance_always=glance_always)],
         "",
         "# Document Version History",
         "",
@@ -433,7 +436,7 @@ def _render_markdown(
         "| --- | --- | --- | --- |",
         f"| {stamp.strftime('%-m/%-d/%Y')} | {proposal.version} | Brandon Cross | Initial Draft |",
         "",
-        *_glance_lines(proposal, draft),
+        *_glance_lines(proposal, draft, always=glance_always),
         "# Overview & Objectives",
         "",
         visual_placement.section_with_visuals("Overview & Objectives", _markdown_section_text(
@@ -500,8 +503,8 @@ def _render_markdown(
     return _upwork_safe_text(rendered, proposal, client)
 
 
-def _glance_lines(proposal: Proposal | None, draft) -> list[str]:
-    body = _glance_body(proposal, draft)
+def _glance_lines(proposal: Proposal | None, draft, *, always: bool = False) -> list[str]:
+    body = _glance_body(proposal, draft, always=always)
     return [] if body is None else [f"# {GLANCE_HEADING}", "", body, ""]
 
 
@@ -1927,7 +1930,8 @@ def _add_concepts(doc: Document, visuals) -> None:
         run.font.color.rgb = RGBColor(107, 114, 128)
 
 
-def _add_multiline_text(doc: Document, text: str, charts: dict | None = None) -> None:
+def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bold_labels: bool = False) -> None:
+    """bold_labels (the glance page): a line that is only **bold** text becomes a bold run, as the print HTML shows it."""
     pending_table: list[list[str]] = []
     in_signature = False
 
@@ -1984,6 +1988,8 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None) ->
             doc.add_paragraph(_clean_markdown(bullet.group(1)), style="List Bullet")
         elif numbered:
             doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number")
+        elif bold_labels and re.fullmatch(r"\*\*(.+?)\*\*", stripped):
+            doc.add_paragraph().add_run(_clean_markdown(stripped)).bold = True
         elif stripped:
             doc.add_paragraph(_clean_markdown(stripped))
     flush_table()
