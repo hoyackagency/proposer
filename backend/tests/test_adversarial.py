@@ -4113,7 +4113,7 @@ def test_lease_and_duplicate_start(env):
         launch(env)
 
 
-def test_arithmetic_and_capacity_block(env):
+def test_arithmetic_and_capacity_guards_raise_concerns(env):
     with Session(env[0]) as s:
         run = _latest_writer_run(s, env[1])
         raw = json.loads(run.output_json)
@@ -4130,7 +4130,7 @@ def test_arithmetic_and_capacity_block(env):
         for f in data["rounds"][0]["findings"]
     )
     # A reviewer PASS grants nothing, so it stays a valid review; the application's guard
-    # findings keep the round BLOCKED and still go to the writer as owner-evidence findings.
+    # findings keep the round CONCERNS and still go to the writer as owner-evidence findings.
     assert data["status"] == "completed" and data["rounds"][0]["report"]["valid_reviews"] == 16
     assert len(FakeTransport.calls) == 16  # PASS votes are not retried.
     assert data["revision_status"] == "no_applicable_changes"

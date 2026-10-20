@@ -152,7 +152,7 @@ def main():
                     outcome.inner_text()
                 )
                 page.get_by_text(
-                    "Round 1 (informational): BLOCKED · 88/100 · 16/16 valid reviews",
+                    "Round 1 (informational): CONCERNS · 88/100 · 16/16 valid reviews",
                     exact=True,
                 ).wait_for(timeout=20000)
                 page.get_by_text(
@@ -203,7 +203,7 @@ def main():
                 assert f"- {a['section']}: {a['sentence']}" in report, a
             assert len(data["rounds"]) == 1 and len(fixture.FakeTransport.calls) == 16
             assert len(writer_calls) == 1, writer_calls
-            assert data["status"] == "completed" and data["verdict"] == "BLOCKED", data
+            assert data["status"] == "completed" and data["verdict"] == "CONCERNS", data
             assert data["rounds"][0]["score"] == 88, data["rounds"][0]["score"]
             assert data["revision_status"] == "applied", data["revision_status"]
             assert data["revision"]["summary"] == REVISION_SUMMARY, data["revision"]

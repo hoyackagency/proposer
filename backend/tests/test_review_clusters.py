@@ -3,7 +3,9 @@ from pathlib import Path
 
 import pytest
 
+from app.schemas.adversarial import VerifiedFinding, VerifiedReviewResult
 from app.services.adversarial import clusters as cl
+from app.services.adversarial import report as report_mod
 from app.services import document_service
 
 
@@ -215,11 +217,10 @@ def test_reversed_range_is_normalised():
 
 # --- rubric 2.0 (consolidate) ---
 
-from app.schemas.adversarial import VerifiedFinding, VerifiedReviewResult
-from app.services.adversarial import report as report_mod
-
 
 def _review(verdict="REVISE", severity="high", quote="line 3", loc="proposal:line 3"):
+    if severity is None:
+        return VerifiedReviewResult(verdict="PASS", summary="ok", findings=[], verified_checks=["c"], missing_evidence=[])
     findings = [
         VerifiedFinding(
             severity=severity, category="unsupported_claim", proposal_quote=quote,
@@ -227,10 +228,7 @@ def _review(verdict="REVISE", severity="high", quote="line 3", loc="proposal:lin
             explanation="No support.", client_impact="Risk.", required_fix="Cut it.",
             verification_step="Check.",
         )
-        for _ in range(1 if severity else 0)
     ]
-    if not findings:
-        return VerifiedReviewResult(verdict="PASS", summary="ok", findings=[], verified_checks=["c"], missing_evidence=[])
     return VerifiedReviewResult(verdict=verdict, summary="s", findings=findings, verified_checks=["c"], missing_evidence=[])
 
 
@@ -268,3 +266,10 @@ def test_critical_cluster_blocks():
 def test_incomplete_coverage_blocks_and_caps_at_40():
     r = report_mod.consolidate([("j0", _review("PASS", None))], 16, _packet())
     assert r["verdict"] == "BLOCKED" and r["score"] == 40 and not r["coverage_complete"]
+
+
+def test_single_medium_from_one_reviewer_is_minor_and_passes():
+    reviews = [("j0", _review("REVISE", "medium"))] + [(f"j{i}", _review("PASS", None)) for i in range(1, 16)]
+    r = report_mod.consolidate(reviews, 16, _packet())
+    assert r["verdict"] == "PASS" and r["score"] == 99 and r["material_count"] == 0
+    assert r["cluster_count"] == 1 and r["finding_count"] == 1
