@@ -58,7 +58,7 @@ def test_spec_declares_every_profile_and_role(spec):
     assert harness.role_profiles(spec) == ROLES
     assert spec.hermes_version
     assert spec.root.config["gateway"]["multiplex_profiles"] is True
-    assert spec.root.api_server is True
+    assert spec.root.api_server_env == ("API_SERVER_KEY",)
     assert spec.root.message_cap == 1_048_576
 
     for name, profile in spec.profiles.items():
@@ -150,7 +150,7 @@ def test_souls_exist_for_every_profile(spec):
 
 def test_load_refuses_a_role_claimed_twice(tmp_path):
     (tmp_path / "profiles.yaml").write_text(
-        "hermes_version: '1'\nroot: {config: {}, api_server: true, message_cap: 1}\nprofiles:\n"
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1}\nprofiles:\n"
         + "".join(
             f"  {name}: {{kind: specialist, roles: [writer], model: m, provider: p, base_url: b,"
             f" reasoning_effort: max, max_turns: 4, soul: souls/{name}.md, extra_env: []}}\n"
@@ -163,7 +163,7 @@ def test_load_refuses_a_role_claimed_twice(tmp_path):
 
 def test_load_refuses_an_unknown_kind(tmp_path):
     (tmp_path / "profiles.yaml").write_text(
-        "hermes_version: '1'\nroot: {config: {}, api_server: true, message_cap: 1}\nprofiles:\n"
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1}\nprofiles:\n"
         "  one: {kind: wizard, roles: [], model: m, provider: p, base_url: b, reasoning_effort: max, max_turns: 4,"
         " soul: souls/one.md, extra_env: []}\n"
     )
@@ -176,7 +176,7 @@ def test_load_refuses_an_unknown_kind(tmp_path):
 def test_load_requires_lists_of_strings(tmp_path, field, value):
     entry = {"roles": "[]", "extra_env": "[]", field: value}
     (tmp_path / "profiles.yaml").write_text(
-        "hermes_version: '1'\nroot: {config: {}, api_server: true, message_cap: 1}\nprofiles:\n"
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1}\nprofiles:\n"
         f"  one: {{kind: specialist, roles: {entry['roles']}, model: m, provider: p, base_url: b,"
         f" reasoning_effort: max, max_turns: 4, soul: souls/one.md, extra_env: {entry['extra_env']}}}\n"
     )

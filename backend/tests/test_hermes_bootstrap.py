@@ -1,6 +1,9 @@
 """WS18: hermes/bootstrap.py builds and updates Hermes profiles from the declared set, against a fake Hermes root."""
 
+import contextlib
+import io
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,7 +22,7 @@ OLLAMA_EXISTING = "synthetic-ollama-existing"
 
 SPEC = """\
 hermes_version: '1'
-root: {config: {}, api_server: true, message_cap: 1}
+root: {config: {gateway: {multiplex_profiles: true}}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}
 profiles:
   alpha:
     kind: specialist
@@ -58,12 +61,64 @@ def env(tmp_path):
     key_file.write_text(f"API_SERVER_KEY={API_KEY}\n")
     secrets = tmp_path / "profiles.env"
     secrets.write_text(f"# operator secrets\nOLLAMA_API_KEY={OLLAMA_FROM_SECRETS}\n")
-    return {"spec": decl / "profiles.yaml", "root": root, "key": key_file, "secrets": secrets, "decl": decl}
+    # The root as a working install has it: multiplexing on, the API server key set, the cap already patched.
+    (root / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\n")
+    (root / ".env").write_text(f"API_SERVER_KEY={ROOT_KEY}\n")
+    write_api_server(root, PATCHED)
+    return {"spec": decl / "profiles.yaml", "root": root, "key": key_file, "secrets": secrets, "decl": decl,
+            "units": tmp_path / "units"}
 
 
-def run(env, *flags):
-    return bootstrap.main([*flags, "--spec", str(env["spec"]), "--hermes-root", str(env["root"]),
-                           "--api-key-file", str(env["key"]), "--secrets-file", str(env["secrets"])])
+ROOT_KEY = "synthetic-root-key-0002"
+UPSTREAM = "MAX_NORMALIZED_TEXT_LENGTH = 65_536  # 64 KB cap for normalized content parts"
+PATCHED = "MAX_NORMALIZED_TEXT_LENGTH = 1_048_576  # Proposer patch (hermes/bootstrap.py): was 65_536 (64 KB)"
+
+
+def write_api_server(root: Path, line: str) -> Path:
+    """The gateway source tree with no gateway running: <root>/hermes-agent/gateway/platforms/api_server.py."""
+    path = root / "hermes-agent" / "gateway" / "platforms" / "api_server.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"MAX_REQUEST_BYTES = 10_000_000\n{line}\n\n\ndef _cap_text(text):\n    return text\n")
+    return path
+
+
+class Runner:
+    """Stands in for bootstrap.run_command: records every command; runs the verify script in-process (with the
+    gateway lookup stubbed, since it reads this host's service) and answers systemctl as if no gateway ran."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, argv):
+        self.calls.append(list(argv))
+        if argv[1:2] == [str(bootstrap.VERIFY_SCRIPT)]:
+            vap = bootstrap._verify_module()
+            vap.attest_gateway = lambda hermes_root, explicit=None: {
+                "api_server_max_normalized_text_length": None, "api_server_source": None}
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = vap.main(argv[2:])
+            return subprocess.CompletedProcess(argv, code, out.getvalue(), err.getvalue())
+        return subprocess.CompletedProcess(argv, 0, "0\n" if "show" in argv else "", "")
+
+    def systemctl(self):
+        return [call[2:] for call in self.calls if call[:2] == ["systemctl", "--user"] and "show" not in call]
+
+
+@pytest.fixture(autouse=True)
+def runner(monkeypatch):
+    fake = Runner()
+    monkeypatch.setattr(bootstrap, "run_command", fake)
+    return fake
+
+
+def run(env, *flags, systemd=False):
+    """The bootstrap's command line against the fake root. By default as in a container (no systemd) and without
+    the gateway check; systemd=True installs the units into a temp unit dir instead."""
+    extra = ["--unit-dir", str(env["units"]), "--python", "/opt/py/bin/python"] if systemd else ["--no-systemd"]
+    return bootstrap.main([*flags, *extra, "--no-gateway-check", "--spec", str(env["spec"]),
+                           "--hermes-root", str(env["root"]), "--api-key-file", str(env["key"]),
+                           "--secrets-file", str(env["secrets"])])
 
 
 def plan(env):
@@ -106,10 +161,13 @@ def test_check_reports_no_change_for_matching_profile(env, capsys):
     config = env["root"] / "profiles" / "alpha" / "config.yaml"
     config.write_text(yaml.safe_dump(yaml.safe_load(config.read_text()), sort_keys=True, indent=4))
     capsys.readouterr()
-    assert run(env, "--check") == 0
+    # The profiles match; only the manifest, which attests the file's bytes, is out of date.
+    assert run(env, "--check") == 1
     out = capsys.readouterr().out
-    assert "ok" in out and "alpha" in out
+    assert "ok       alpha" in out and "update   manifest  (alpha changed since attested)" in out
     assert {c.kind for c in plan(env).values()} == {"ok"}
+    assert run(env, "--apply") == 0
+    assert run(env, "--check") == 0
     assert {c.diff for c in plan(env).values()} == {""}
 
 
@@ -212,11 +270,14 @@ def test_missing_soul_fails_loudly(env, capsys):
 
 
 def test_only_limits_the_run_to_named_profiles(env, capsys):
-    assert run(env, "--apply", "--only", "alpha") == 0
+    # The manifest always attests the whole declaration, so a partial apply says beta is still missing.
+    assert run(env, "--apply", "--only", "alpha") == 2
     assert [p.name for p in (env["root"] / "profiles").iterdir()] == ["alpha"]
-    capsys.readouterr()
-    assert run(env, "--check", "--only", "alpha") == 0
-    assert "beta" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "error: beta: not provisioned" in out and "blocked  manifest" in out
+    assert run(env, "--check", "--only", "alpha") == 1  # alpha is ok; there is no manifest yet
+    out = capsys.readouterr().out
+    assert "ok       alpha" in out and "create   manifest" in out and "beta" not in out
     assert run(env, "--check", "--only", "gamma") == 2
     assert "gamma" in capsys.readouterr().out
 
@@ -312,3 +373,342 @@ def test_unreadable_key_file_blocks_with_exit_2(env, capsys, which):
     out = capsys.readouterr().out
     assert f"cannot read {env[which]}" in out and "Traceback" not in out
     assert list((env["root"] / "profiles").iterdir()) == []
+
+
+# --- Task 3: root config, the message-cap patch, systemd units, the manifest and the gateway check.
+
+
+def test_patch_cap_patches_the_upstream_line_once(env):
+    source = write_api_server(env["root"], UPSTREAM)
+    change = bootstrap.patch_cap(source)
+    assert change.kind == "update" and f"-{UPSTREAM}" in change.diff and f"+{PATCHED}" in change.diff
+    assert bootstrap.patched_cap_line() == PATCHED
+    bootstrap.apply_files([change])
+    lines = source.read_text().splitlines()
+    assert lines[1] == PATCHED and lines[0] == "MAX_REQUEST_BYTES = 10_000_000" and "def _cap_text(text):" in lines
+    assert [b.read_text().splitlines()[1] for b in source.parent.glob("api_server.py.bak-*")] == [UPSTREAM]
+    assert bootstrap.patch_cap(source).kind == "ok"  # idempotent
+
+
+@pytest.mark.parametrize("line", [
+    PATCHED,
+    "MAX_NORMALIZED_TEXT_LENGTH = 1_048_576  # Proposer local patch 2026-10-18: was 65_536 (64 KB); see proposer docs",
+    "MAX_NORMALIZED_TEXT_LENGTH = 1048576",
+], ids=["bootstrap-patch", "hand-patch", "plain"])
+def test_patch_cap_accepts_an_already_patched_file(env, line):
+    source = write_api_server(env["root"], line)
+    before = source.read_text()
+    assert bootstrap.patch_cap(source).kind == "ok"
+    assert source.read_text() == before
+
+
+@pytest.mark.parametrize("text", [
+    "MAX_NORMALIZED_TEXT_LENGTH = _env_int('HERMES_MAX_TEXT', 65_536)",
+    "MAX_NORMALIZED_TEXT_LENGTH = 131_072",
+    "MAX_NORMALIZED_TEXT_LENGTH: int = 65_536",
+    f"{UPSTREAM}\n{UPSTREAM}",
+    "MAX_TEXT_LENGTH = 65_536",
+], ids=["expression", "other-value", "annotated", "twice", "renamed"])
+def test_patch_cap_refuses_a_changed_line_and_changes_nothing(env, capsys, text):
+    source = write_api_server(env["root"], text)
+    before = source.read_text()
+    change = bootstrap.patch_cap(source)
+    assert change.kind == "blocked" and change.files == {}
+    assert "Hermes changed the message-cap line; update hermes/bootstrap.py" in change.reasons[0]
+    assert run(env, "--apply") == 2
+    out = capsys.readouterr().out
+    assert "Hermes changed the message-cap line" in out and "blocked: nothing applied" in out
+    assert source.read_text() == before and not list(source.parent.glob("*.bak-*"))
+    assert list((env["root"] / "profiles").iterdir()) == []  # a blocked step applies nothing anywhere
+
+
+def test_no_gateway_source_blocks(env, capsys):
+    import shutil
+
+    shutil.rmtree(env["root"] / "hermes-agent")
+    assert run(env, "--check") == 2
+    assert "no gateway source found" in capsys.readouterr().out
+
+
+def test_gateway_source_is_the_launcher_checkout(env, monkeypatch):
+    # With a running gateway, the source is the checkout its launcher puts first on sys.path, not <root>/hermes-agent.
+    other = env["root"].parent / "elsewhere"
+    path = write_api_server(other, UPSTREAM)
+    vap = bootstrap._verify_module()
+    monkeypatch.setattr(bootstrap, "_verify_module", lambda: vap)
+    monkeypatch.setattr(vap, "_process_cmdline", lambda pid: f"python3 -I -c sys.path.insert(0, '{other / 'hermes-agent'}')")
+    assert bootstrap.gateway_source(env["root"], pid=4242) == path
+    assert bootstrap.gateway_source(env["root"]) == env["root"] / "hermes-agent" / "gateway" / "platforms" / "api_server.py"
+
+
+def test_ensure_root_merges_the_declared_keys_and_keeps_the_rest(env):
+    config = env["root"] / "config.yaml"
+    config.write_text("model:\n  default: gpt-5.6-sol\ngateway:\n  multiplex_profiles: false\n  auto_multiplex_migration: false\n"
+                      "mcp_servers:\n  x:\n    headers:\n      Authorization: synthetic-root-token\n")
+    spec = harness.load(env["spec"])
+    spec = bootstrap.dataclasses.replace(spec, root=bootstrap.dataclasses.replace(
+        spec.root, config={"gateway": {"multiplex_profiles": True}}))
+    change = bootstrap.ensure_root(env["root"], spec)
+    assert change.kind == "update"
+    assert "-  multiplex_profiles: false" in change.diff and "+  multiplex_profiles: true" in change.diff
+    assert "synthetic-root-token" not in change.diff + repr(change)
+    bootstrap.apply_files([change])
+    merged = yaml.safe_load(config.read_text())
+    assert merged["gateway"] == {"multiplex_profiles": True, "auto_multiplex_migration": False}
+    assert merged["model"] == {"default": "gpt-5.6-sol"}
+    assert merged["mcp_servers"]["x"]["headers"]["Authorization"] == "synthetic-root-token"  # the root keeps its MCP
+    assert len(list(env["root"].glob("config.yaml.bak-*"))) == 1
+    assert bootstrap.ensure_root(env["root"], spec).kind == "ok"
+
+
+def test_the_real_declaration_turns_multiplexing_on(env):
+    (env["root"] / "config.yaml").write_text("gateway:\n  multiplex_profiles: false\n")
+    change = bootstrap.ensure_root(env["root"], harness.load())
+    assert change.kind == "update" and "+  multiplex_profiles: true" in change.diff
+
+
+def test_root_env_must_name_the_api_server_key_and_values_never_print(env, capsys):
+    (env["root"] / ".env").write_text("OTHER_KEY=synthetic-other-value\n")
+    change = bootstrap.ensure_root(env["root"], harness.load(env["spec"]))
+    assert change.kind == "blocked" and change.missing_keys == ["API_SERVER_KEY"]
+    assert run(env, "--apply") == 2
+    out = capsys.readouterr().out
+    assert "root .env does not set API_SERVER_KEY" in out
+    assert "synthetic-other-value" not in out + repr(change) and ROOT_KEY not in out
+    assert list((env["root"] / "profiles").iterdir()) == []
+    (env["root"] / ".env").write_text(f"export API_SERVER_KEY={ROOT_KEY}\n")
+    assert bootstrap.ensure_root(env["root"], harness.load(env["spec"])).kind == "ok"
+
+
+@pytest.mark.parametrize("where", ["root", "profile"])
+def test_a_config_that_does_not_parse_blocks_without_quoting_it(env, capsys, where):
+    if where == "profile":
+        assert run(env, "--apply") == 0
+        config = env["root"] / "profiles" / "alpha" / "config.yaml"
+    else:
+        config = env["root"] / "config.yaml"
+    config.write_text("model:\n  api_key: synthetic-leaky-secret: [unclosed\n")
+    capsys.readouterr()
+    assert run(env, "--check") == 2
+    out = capsys.readouterr().out
+    assert f"blocked  cannot parse {config}" in out
+    assert "synthetic-leaky-secret" not in out and "Traceback" not in out
+
+
+def test_units_render_with_this_machines_python_and_paths(env):
+    units = bootstrap.render_units(env["root"], env["units"], "/opt/py/bin/python", repo=Path("/srv/proposer"))
+    assert set(units) == {"hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer"}
+    assert not any("@" in text.replace("$MAINPID", "") for text in units.values())
+    root = env["root"]
+    gateway = units["hermes-gateway.service"]
+    assert f'ExecStart="{root}/hermes-agent/.hermes/bin/hermes" "gateway" "run"' in gateway
+    assert f"WorkingDirectory={root}\n" in gateway and f'Environment="HERMES_HOME={root}"' in gateway
+    assert f'Environment="PATH={root}/hermes-agent/node_modules/.bin:{root}/node/bin:' in gateway
+    assert "Restart=always" in gateway and "WantedBy=default.target" in gateway
+    manifest = units["proposer-review-manifest.service"]
+    assert (f"ExecStart=/opt/py/bin/python /srv/proposer/backend/scripts/verify_adversarial_profiles.py "
+            f"--hermes-root {root} --context-tokens 262144 --output {root}/secrets/proposer-review-profiles.json\n") in manifest
+    timer = units["proposer-review-manifest.timer"]
+    assert "OnBootSec=2min\n" in timer and "OnUnitActiveSec=6h\n" in timer and "Persistent=true\n" in timer
+    assert "WantedBy=timers.target" in timer
+
+
+def test_an_installed_gateway_unit_keeps_its_path(env):
+    env["units"].mkdir()
+    (env["units"] / "hermes-gateway.service").write_text('[Service]\nEnvironment="PATH=/machine/bin:/usr/bin"\n')
+    gateway = bootstrap.render_units(env["root"], env["units"], "/opt/py/bin/python")["hermes-gateway.service"]
+    assert 'Environment="PATH=/machine/bin:/usr/bin"\n' in gateway
+
+
+def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
+    assert run(env, "--apply", systemd=True) == 0
+    assert sorted(p.name for p in env["units"].iterdir()) == sorted(bootstrap.UNITS)
+    assert runner.systemctl() == [["daemon-reload"], ["enable", "hermes-gateway.service"],
+                                  ["enable", "--now", "proposer-review-manifest.timer"],
+                                  ["restart", "hermes-gateway.service"]]
+    manifest = [call for call in runner.calls if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)]]
+    assert manifest and manifest[0][0] == "/opt/py/bin/python"
+    # Nothing changed: no reload, no restart, no manifest.
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert runner.systemctl() == [] and "nothing to do" in capsys.readouterr().out
+    assert run(env, "--check", systemd=True) == 0
+    # Each kind of change restarts it: a unit, the cap patch, the root config, a profile.
+    for change in (
+        lambda: (env["units"] / "proposer-review-manifest.timer").write_text("[Timer]\n"),
+        lambda: write_api_server(env["root"], UPSTREAM),
+        lambda: (env["root"] / "config.yaml").write_text("gateway:\n  multiplex_profiles: false\n"),
+        lambda: (env["root"] / "profiles" / "alpha" / "SOUL.md").write_text("drifted\n"),
+    ):
+        change()
+        runner.calls.clear()
+        assert run(env, "--check", systemd=True) == 1
+        assert runner.systemctl() == []  # --check never touches systemd
+        assert run(env, "--apply", systemd=True) == 0
+        assert ["restart", "hermes-gateway.service"] in runner.systemctl()
+        assert run(env, "--check", systemd=True) == 0
+
+
+def test_a_failed_systemctl_call_blocks_without_a_traceback(env, monkeypatch, capsys):
+    def failing(argv):
+        if argv[:3] == ["systemctl", "--user", "restart"]:
+            return subprocess.CompletedProcess(argv, 1, "", "Unit hermes-gateway.service not found.")
+        return subprocess.CompletedProcess(argv, 0, "0\n", "")
+
+    monkeypatch.setattr(bootstrap, "run_command", failing)
+    assert run(env, "--apply", systemd=True) == 2
+    out = capsys.readouterr().out
+    assert "blocked  systemctl --user restart hermes-gateway.service failed: Unit hermes-gateway.service not found." in out
+
+
+def test_no_systemd_skips_units_and_restart_and_says_so(env, runner, capsys):
+    assert run(env, "--apply") == 0
+    out = capsys.readouterr().out
+    assert "restart the gateway to load changes" in out and "systemd units" not in out
+    assert runner.systemctl() == [] and not env["units"].exists()
+    assert not [call for call in runner.calls if call[0] == "systemctl"]  # not even the MainPID lookup
+    assert run(env, "--apply") == 0
+    assert "restart the gateway" not in capsys.readouterr().out
+
+
+def test_apply_writes_a_manifest_of_every_declared_profile(env):
+    import json
+
+    assert run(env, "--apply") == 0
+    manifest = json.loads((env["root"] / "secrets" / "proposer-review-profiles.json").read_text())
+    assert manifest["schema_version"] == "1.2" and set(manifest["profiles"]) == {"alpha", "beta"}
+    assert stat_mode(env["root"] / "secrets") == 0o700
+
+
+def stat_mode(path: Path) -> int:
+    return path.stat().st_mode & 0o777
+
+
+class Gateway:
+    """A local stand-in for the gateway's /p/<profile>/v1/models: 200 for a served profile and the right key."""
+
+    def __init__(self, served, key):
+        import http.server
+        import threading
+
+        outer = self
+        self.paths = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer.paths.append(self.path)
+                name = self.path.split("/")[2]
+                ok = self.headers.get("Authorization") == f"Bearer {key}" and self.path.endswith("/v1/models")
+                status = 200 if ok and name in served else 401 if not ok else 404
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(b'{"data": []}')
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_check_gateway_asks_each_profile_for_its_models(capsys):
+    gateway = Gateway({"alpha", "beta"}, API_KEY)
+    try:
+        changes = bootstrap.check_gateway(gateway.url, API_KEY, ["alpha", "beta", "gamma"])
+        assert gateway.paths == ["/p/alpha/v1/models", "/p/beta/v1/models", "/p/gamma/v1/models"]
+        assert [(c.profile, c.kind) for c in changes] == [
+            ("gateway /p/alpha", "ok"), ("gateway /p/beta", "ok"), ("gateway /p/gamma", "blocked")]
+        assert changes[2].reasons == ["HTTP 404 from /p/gamma/v1/models"]
+        wrong = bootstrap.check_gateway(gateway.url, "synthetic-wrong-key", ["alpha"])
+        assert wrong[0].kind == "blocked" and "HTTP 401" in wrong[0].reasons[0]
+        assert "synthetic-wrong-key" not in repr(wrong)
+    finally:
+        gateway.close()
+
+
+def test_an_unreachable_gateway_is_blocked_with_a_clear_message():
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    changes = bootstrap.check_gateway(f"http://127.0.0.1:{port}", API_KEY, ["alpha", "beta"], timeout=2)
+    assert [(c.profile, c.kind) for c in changes] == [("gateway", "blocked")]
+    assert changes[0].reasons[0].startswith(f"gateway not reachable at http://127.0.0.1:{port}")
+    assert API_KEY not in repr(changes)
+
+
+def test_main_runs_the_gateway_check_when_nothing_is_pending(env, capsys):
+    assert run(env, "--apply") == 0
+    gateway = Gateway({"alpha"}, API_KEY)
+    try:
+        argv = ["--check", "--no-systemd", "--gateway-url", gateway.url, "--spec", str(env["spec"]),
+                "--hermes-root", str(env["root"]), "--api-key-file", str(env["key"]), "--secrets-file", str(env["secrets"])]
+        capsys.readouterr()
+        assert bootstrap.main(argv) == 2  # beta is not served
+        out = capsys.readouterr().out
+        assert "ok       gateway /p/alpha" in out and "blocked  gateway /p/beta  (HTTP 404" in out
+        assert API_KEY not in out and OLLAMA_FROM_SECRETS not in out
+        assert bootstrap.main([*argv, "--only", "alpha"]) == 0
+        (env["root"] / "profiles" / "alpha" / "SOUL.md").write_text("drifted\n")
+        gateway.paths.clear()
+        assert bootstrap.main(argv) == 1  # changes pending: the gateway is not asked
+        assert gateway.paths == [] and "gateway  check skipped: changes pending" in capsys.readouterr().out
+    finally:
+        gateway.close()
+
+
+# Ported from the retired provisioning scripts' tests (provision_writer_profile, provision_art_director_profile,
+# extend_adversarial_profiles): the assertions that still describe the harness.
+
+
+@pytest.mark.parametrize(
+    ("listed", "expected"),
+    [([], ["x_search"]), (["web"], ["web", "x_search"]), (["x_search"], ["x_search"]),
+     (["web", "x_search"], ["web", "x_search"])],
+    ids=["empty-list", "others-kept", "x-search-only", "no-duplicate"],
+)
+def test_x_search_is_added_once_and_existing_entries_are_kept(env, listed, expected):
+    assert run(env, "--apply") == 0
+    config = env["root"] / "profiles" / "alpha" / "config.yaml"
+    cfg = yaml.safe_load(config.read_text())
+    cfg["agent"]["disabled_toolsets"] = listed
+    config.write_text(yaml.safe_dump(cfg))
+    assert run(env, "--apply") == 0
+    assert yaml.safe_load(config.read_text())["agent"]["disabled_toolsets"] == expected
+
+
+def test_reviewers_match_the_panel_registry_and_attest(tmp_path):
+    from app.schemas.adversarial import PanelConfig
+
+    spec = harness.load()
+    reviewers = {name: p for name, p in spec.profiles.items() if p.kind == "reviewer"}
+    assert {name: p.model for name, p in reviewers.items()} == {
+        r.profile: r.expected_model for r in PanelConfig().reviewers}
+    # The bootstrap's rendering of every reviewer passes the attestation's isolation checks.
+    root = tmp_path / "hermes"
+    (root / "profiles").mkdir(parents=True)
+    (root / "config.yaml").write_text("{}\n")
+    secrets = tmp_path / "s.env"
+    secrets.write_text("OLLAMA_API_KEY=synthetic-ollama\n")
+    key = tmp_path / "k.env"
+    key.write_text(f"API_SERVER_KEY={API_KEY}\n")
+    only = bootstrap.dataclasses.replace(spec, profiles=reviewers)
+    bootstrap.apply_profiles(bootstrap.plan_profiles(root, only, key, secrets), root)
+    vap = bootstrap._verify_module()
+    manifest = vap.verify(root, 32768, only)
+    assert {name: info["model"] for name, info in manifest["profiles"].items()} == {
+        n: p.model for n, p in reviewers.items()}
+    for name in reviewers:
+        assert stat_mode(root / "profiles" / name / ".env") == 0o600
+    target = root / "profiles" / "adversary-cto-grok" / "config.yaml"
+    cfg = yaml.safe_load(target.read_text())
+    cfg["agent"]["disabled_toolsets"] = []
+    target.write_text(yaml.safe_dump(cfg))
+    with pytest.raises(ValueError, match="adversary-cto-grok"):
+        vap.verify(root, 32768, only)

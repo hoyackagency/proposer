@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh the Proposer adversarial-review reviewer manifest (expires after 24 h)
+
+[Service]
+Type=oneshot
+ExecStart=@PYTHON@ @REPO@/backend/scripts/verify_adversarial_profiles.py --hermes-root @HERMES_ROOT@ --context-tokens 262144 --output @HERMES_ROOT@/secrets/proposer-review-profiles.json

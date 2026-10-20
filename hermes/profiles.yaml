@@ -16,7 +16,10 @@ root:
   config:
     gateway:
       multiplex_profiles: true
-  api_server: true
+  # The gateway enables its API server platform when the root .env sets a usable API_SERVER_KEY (Hermes
+  # gateway/config_env.py); there is no config.yaml switch. The bootstrap checks the names, never the values.
+  api_server:
+    env: [API_SERVER_KEY]
   message_cap: 1048576
 
 profiles:

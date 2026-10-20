@@ -4828,63 +4828,6 @@ def test_reviewers_overlap_with_configured_concurrency(env):
     assert result(env, panel)["verdict"] == "PASS"
 
 
-def test_profile_provisioning_matches_registry_and_is_idempotent(tmp_path):
-    import importlib.util
-    from pathlib import Path
-    import yaml
-
-    def load_script(name):
-        spec = importlib.util.spec_from_file_location(
-            name, Path(__file__).parents[1] / "scripts" / f"{name}.py"
-        )
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    extend = load_script("extend_adversarial_profiles").extend
-    verify = load_script("verify_adversarial_profiles").verify
-    (tmp_path / "config.yaml").write_text("{}")
-    for reviewer in PanelConfig().reviewers:
-        if reviewer.role == "cto" or reviewer.profile.endswith("-grok"):
-            continue
-        path = tmp_path / "profiles" / reviewer.profile
-        path.mkdir(parents=True)
-        (path / "config.yaml").write_text(
-            yaml.safe_dump(
-                {
-                    "model": {"default": reviewer.expected_model},
-                    "platform_toolsets": {"cli": [], "api_server": []},
-                    "memory": {"memory_enabled": False, "user_profile_enabled": False},
-                }
-            )
-        )
-        (path / "SOUL.md").write_text(
-            f"# Reviewer\n\nClient {reviewer.role.upper()}: test lens\n\nEvidence policy"
-        )
-        (path / ".env").write_text(
-            "API_SERVER_KEY=synthetic\nOLLAMA_API_KEY=synthetic-ollama\nUNRELATED_SECRET=never-copy\n"
-        )
-    assert len(extend(tmp_path)) == 7
-    assert len(list((tmp_path / "profiles").iterdir())) == 9  # Dry run
-    assert len(extend(tmp_path, apply=True)) == 7
-    assert extend(tmp_path, apply=True) == []
-    manifest = verify(tmp_path, 32768)
-    assert {name: info["model"] for name, info in manifest["profiles"].items()} == {
-        r.profile: r.expected_model for r in PanelConfig().reviewers
-    }
-    for reviewer in PanelConfig().reviewers:
-        if reviewer.role == "cto" or reviewer.profile.endswith("-grok"):
-            env_path = tmp_path / "profiles" / reviewer.profile / ".env"
-            assert env_path.stat().st_mode & 0o777 == 0o600
-            assert "UNRELATED_SECRET" not in env_path.read_text()
-    target = tmp_path / "profiles/adversary-cto-grok/config.yaml"
-    cfg = yaml.safe_load(target.read_text())
-    cfg["agent"]["disabled_toolsets"] = []
-    target.write_text(yaml.safe_dump(cfg))
-    with pytest.raises(ValueError):
-        verify(tmp_path, 32768)
-
-
 @pytest.mark.parametrize(
     "location",
     ["proposal:line 1-2", "proposal:lines 1-2", "proposal:1-2", "proposal:2"],

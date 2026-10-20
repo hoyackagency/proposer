@@ -33,7 +33,7 @@ The two historical Docker Hermes containers remain stopped. Proposer and Updraft
 - Preserved the Firecrawl credential that the old John Yoder service injected at launch by placing it in that profile's private environment file.
 - Atlas worker retains its eight-turn ceiling and `web`/`no_mcp` policy. Its old process-wide safe-mode launcher is retired; live policy verification confirmed only read-only web tools. Its local hooks and plugins directories were empty at migration.
 - Updraft's database, token mounts, cron definitions, skills, and Proposer connection were not changed.
-- After editing `backend/app/services/proposal_writer_soul.md`, run `python backend/scripts/provision_writer_profile.py --update-soul --apply`, then `systemctl --user restart hermes-gateway.service`, then `systemctl --user start proposer-review-manifest.service` so the manifest attests the new persona.
+- After editing a profile's soul in `hermes/souls/` (the writer's is `hermes/souls/proposal-writer.md`), run `python hermes/bootstrap.py --check`, then `--apply`: it updates the profile's SOUL.md, restarts the gateway and refreshes the manifest so it attests the new persona.
 
 ## Verification at consolidation (history, before the CTO/Grok expansion)
 

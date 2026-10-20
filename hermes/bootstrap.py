@@ -1,33 +1,54 @@
 #!/usr/bin/env python3
-"""Build or check a Hermes root from Proposer's declared profile set (hermes/profiles.yaml).
+"""Build or check a Hermes root from Proposer's declared harness (hermes/profiles.yaml).
 
     python hermes/bootstrap.py [--check|--apply] [--hermes-root PATH] [--api-key-file PATH] [--secrets-file PATH]
-                               [--only NAME ...]
+                               [--only NAME ...] [--no-systemd] [--no-gateway-check] [--gateway-url URL]
 
---check (the default) writes nothing and prints, per profile, what --apply would do and a diff of config.yaml,
-SOUL.md and the .env key names. --apply creates missing profiles (built in a staging dir, renamed into place) and
-updates drifted ones. An update rewrites only the files that drifted, one after another (each replaced atomically,
-the set not); config.yaml and SOUL.md are first backed up as <file>.bak-<UTC timestamp>, so an interrupted update
-can be recovered by hand.
+Steps, each planned first and applied only when nothing is blocked:
+  1. Profiles. --check (the default) writes nothing and prints, per profile, what --apply would do and a diff of
+     config.yaml, SOUL.md and the .env key names. --apply creates missing profiles (built in a staging dir, renamed
+     into place) and updates drifted ones. An update rewrites only the files that drifted, one after another (each
+     replaced atomically, the set not); config.yaml and SOUL.md are first backed up as <file>.bak-<UTC timestamp>,
+     so an interrupted update can be recovered by hand.
+  2. Root config: the declared keys (gateway.multiplex_profiles) merged into <root>/config.yaml, other keys kept.
+     The gateway enables its API server from API_SERVER_KEY in the root .env; a missing name blocks (only names are
+     read from that file).
+  3. The message-cap patch: MAX_NORMALIZED_TEXT_LENGTH in the api_server.py the gateway imports, 65_536 -> 1 MiB.
+     Idempotent; a changed upstream line blocks.
+  4. systemd user units (hermes/systemd/): the gateway, and the manifest service and timer. Skipped with
+     --no-systemd. The gateway restarts only when a profile, the root config, the patch or a unit changed; with
+     --no-systemd the bootstrap says to restart it instead.
+  5. The manifest: verify_adversarial_profiles.py attests every declared profile (after the restart).
+  6. The gateway check: GET /p/<profile>/v1/models for each profile, when nothing is pending.
 
 Each profile's .env (mode 0600) holds API_SERVER_KEY from --api-key-file plus the profile's declared extra keys,
 each taken from the profile's existing .env, else from --secrets-file. A missing key blocks its profile; nothing is
 invented. A changed value or a mode other than 0600 is drift too. Values are never printed: diffs show env lines
 as KEY=<set> or KEY=<changed>, and secret-looking values in config.yaml (api keys, tokens, headers, env maps) as
-<set>.
+<set>. auth.json is only checked for existence.
 
 Exit codes: 0 nothing to do or the apply succeeded; 1 changes pending (--check); 2 blocked (missing keys, a
-placeholder soul, a missing soul file, an unreadable key file, an unknown --only name or no Hermes root). A blocked run applies nothing.
+placeholder soul, a missing soul file, an unreadable key file, a config.yaml that does not parse, an unknown --only
+name, no Hermes root, a changed cap line, an incomplete manifest or a gateway that does not serve a profile).
+A blocked run applies nothing.
 """
 
 import argparse
 import dataclasses
 import difflib
+import hashlib
+import importlib.util
+import json
 import os
+import re
 import stat
 import shutil
+import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,6 +58,10 @@ if __package__ in (None, ""):  # run as a script: make the repo root importable
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from hermes import harness  # noqa: E402
+
+REPO = Path(__file__).resolve().parent.parent
+SYSTEMD = Path(__file__).resolve().parent / "systemd"
+VERIFY_SCRIPT = REPO / "backend" / "scripts" / "verify_adversarial_profiles.py"
 
 API_KEY = "API_SERVER_KEY"
 PLACEHOLDER = "PLACEHOLDER"
@@ -69,6 +94,8 @@ class Change:
     config_drift: bool = True
     soul_drift: bool = True
     env_drift: bool = True
+    # Root-level steps (root config, the cap patch, the units): each file to write, path -> text.
+    files: dict = dataclasses.field(default_factory=dict, repr=False)
 
 
 def _read_env(path: Path) -> dict[str, str]:
@@ -87,6 +114,36 @@ def _read_env(path: Path) -> dict[str, str]:
         key, _, value = line.removeprefix("export ").partition("=")
         values[key.strip()] = value
     return values
+
+
+def _load_yaml(path: Path) -> dict:
+    """A parsed config.yaml. A file that does not parse blocks the run; the parser's message is not shown, since it
+    quotes source lines that may hold a secret."""
+    try:
+        data = yaml.safe_load(path.read_text())
+    except yaml.YAMLError:
+        raise Blocked(f"cannot parse {path}") from None
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise Blocked(f"cannot parse {path}: not a mapping")
+    return data
+
+
+def _env_names(path: Path) -> set[str]:
+    """The KEY names an env file sets (empty when absent). Values are read past, never kept."""
+    if not path.is_file():
+        return set()
+    try:
+        text = path.read_text()
+    except OSError as error:
+        raise Blocked(f"cannot read {path}: {error.strerror}") from None
+    names = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            names.add(line.removeprefix("export ").split("=", 1)[0].strip())
+    return names
 
 
 def _env_lines(env: dict[str, str], changed=frozenset()) -> list[str]:
@@ -135,7 +192,7 @@ def _plan_one(root: Path, spec: harness.ProfileSpec, api_key: str | None, secret
     soul = harness.soul_text(spec)
     dest = root / "profiles" / spec.name
     config_path = dest / "config.yaml"
-    existing_config = (yaml.safe_load(config_path.read_text()) or {}) if config_path.is_file() else None
+    existing_config = _load_yaml(config_path) if config_path.is_file() else None
     existing_soul = (dest / "SOUL.md").read_text() if (dest / "SOUL.md").is_file() else ""
     existing_env = _read_env(dest / ".env")
     env_mode = stat.S_IMODE((dest / ".env").stat().st_mode) if (dest / ".env").is_file() else ENV_MODE
@@ -267,6 +324,261 @@ def apply_profiles(changes: list[Change], root: Path) -> None:
             _write_profile(dest, change)
 
 
+# --- Root-level steps: each plans one Change whose `files` the shared apply writes (backing up what it replaces).
+
+
+def _write_files(change: Change) -> None:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    for path, text in change.files.items():
+        path = Path(path)
+        if path.is_file():
+            _backup(path, stamp)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_text(path, text)
+
+
+def apply_files(changes: list[Change]) -> None:
+    """Write the files of every create or update. Refuses (writing nothing) if any change is blocked."""
+    blocked = [change.profile for change in changes if change.kind == "blocked"]
+    if blocked:
+        raise ValueError(f"blocked: {', '.join(blocked)}")
+    for change in changes:
+        if change.kind in ("create", "update"):
+            _write_files(change)
+
+
+def _merge(base: dict, overlay: dict) -> dict:
+    merged = dict(base)
+    for key, value in overlay.items():
+        merged[key] = _merge(merged.get(key) or {}, value) if isinstance(value, dict) else value
+    return merged
+
+
+def ensure_root(root: Path, spec: harness.HarnessSpec) -> Change:
+    """The root config.yaml with the declared keys merged in (other keys kept), and the root .env check: the gateway
+    enables its API server platform from env names (API_SERVER_KEY) in the root .env, so a missing name blocks.
+    Only names are read from that file."""
+    root = Path(root)
+    path = root / "config.yaml"
+    existing = _load_yaml(path) if path.is_file() else None
+    config = _merge(existing or {}, spec.root.config)
+    names = _env_names(root / ".env")
+    missing = [name for name in spec.root.api_server_env if name not in names]
+    reasons = [f"root .env does not set {', '.join(missing)} (the gateway's API server needs it)"] if missing else []
+    drift = existing != config
+    diff = (_diff("config.yaml", _config_lines(existing), _config_lines(config)) or
+            "--- config.yaml: masked values differ\n") if drift else ""
+    kind = "blocked" if missing else "create" if existing is None else "update" if drift else "ok"
+    files = {path: yaml.safe_dump(config, sort_keys=False)} if drift else {}
+    return Change("root config", kind, diff, missing, reasons, files=files)
+
+
+UPSTREAM_CAP = 65_536
+CAP_CHANGED = "Hermes changed the message-cap line; update hermes/bootstrap.py"
+_CAP_ASSIGNMENT = re.compile(r"^MAX_NORMALIZED_TEXT_LENGTH\s*=.*$", re.MULTILINE)
+_CAP_VALUE = re.compile(r"^MAX_NORMALIZED_TEXT_LENGTH\s*=\s*([0-9][0-9_]*)\s*(?:#.*)?$")
+
+
+def patched_cap_line(cap: int = 1_048_576) -> str:
+    return f"MAX_NORMALIZED_TEXT_LENGTH = {cap:_}  # Proposer patch (hermes/bootstrap.py): was 65_536 (64 KB)"
+
+
+def patch_cap(source: Path, cap: int = 1_048_576) -> Change:
+    """Raise the gateway's per-message text cap (upstream 65_536, which truncates prompts silently) to `cap`.
+
+    Idempotent: a file that already assigns `cap` is ok, whatever its comment says. Anything other than exactly one
+    whole-line integer assignment of 65_536 or `cap` is blocked: Hermes changed and this patch must be re-checked."""
+    name = "message cap"
+    source = Path(source)
+    if not source.is_file():
+        return Change(name, "blocked", reasons=[f"no gateway source at {source}"])
+    text = source.read_text()
+    lines = _CAP_ASSIGNMENT.findall(text)
+    match = _CAP_VALUE.match(lines[0]) if len(lines) == 1 else None
+    value = int(match.group(1).replace("_", "")) if match else None
+    if value == cap:
+        return Change(name, "ok")
+    if value != UPSTREAM_CAP:
+        return Change(name, "blocked", reasons=[f"{CAP_CHANGED} ({source})"])
+    patched = _CAP_ASSIGNMENT.sub(lambda _: patched_cap_line(cap), text)
+    return Change(name, "update", _diff(source.name, _lines(text), _lines(patched)), files={source: patched})
+
+
+def run_command(argv: list[str]) -> subprocess.CompletedProcess:
+    """Every subprocess the bootstrap starts goes through here (the tests replace it)."""
+    return subprocess.run(argv, capture_output=True, text=True, timeout=300, check=False)
+
+
+def _systemctl(*args: str) -> subprocess.CompletedProcess:
+    result = run_command(["systemctl", "--user", *args])
+    if result.returncode != 0:
+        raise RuntimeError(f"systemctl --user {' '.join(args)} failed: {(result.stderr or '').strip()}")
+    return result
+
+
+def _verify_module():
+    """backend/scripts/verify_adversarial_profiles.py, loaded from its file (it is a host script, not a package)."""
+    spec = importlib.util.spec_from_file_location("verify_adversarial_profiles", VERIFY_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _gateway_pid() -> int | None:
+    try:
+        out = run_command(["systemctl", "--user", "show", "hermes-gateway.service", "-p", "MainPID", "--value"])
+        return int(out.stdout.strip()) or None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def gateway_source(root: Path, pid: int | None = None) -> Path | None:
+    """The api_server.py the gateway imports, found as verify_adversarial_profiles.py finds it: with a running
+    gateway (pid), the checkout its launcher puts first on sys.path; else <root>/hermes-agent. None when unsure."""
+    return _verify_module().gateway_source(Path(root), None, pid)
+
+
+UNITS = {
+    "hermes-gateway.service": "hermes-gateway.service.in",
+    "proposer-review-manifest.service": "proposer-review-manifest.service.in",
+    "proposer-review-manifest.timer": "proposer-review-manifest.timer",
+}
+_UNIT_PATH = re.compile(r'^Environment="PATH=([^"]*)"$', re.MULTILINE)
+
+
+def _unit_path(root: Path, installed: Path) -> str:
+    """The gateway's PATH: an installed unit's PATH is the machine's and is kept; a new unit gets Hermes's node and
+    tool dirs ahead of this process's PATH."""
+    if installed.is_file():
+        found = _UNIT_PATH.search(installed.read_text())
+        if found:
+            return found.group(1)
+    dirs = [root / "hermes-agent" / "node_modules" / ".bin", root / "node" / "bin",
+            *sorted((root / "tools").glob("*/bin"))]
+    entries = [str(d) for d in dirs] + os.environ.get("PATH", "").split(os.pathsep)
+    return ":".join(dict.fromkeys(entry for entry in entries if entry))
+
+
+def render_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) -> dict[str, str]:
+    root = Path(root)
+    values = {"@HERMES_ROOT@": str(root), "@PYTHON@": str(python), "@REPO@": str(repo),
+              "@PATH@": _unit_path(root, Path(unit_dir) / "hermes-gateway.service")}
+    units = {}
+    for name, template in UNITS.items():
+        text = (SYSTEMD / template).read_text()
+        for placeholder, value in values.items():
+            text = text.replace(placeholder, value)
+        units[name] = text
+    return units
+
+
+def install_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) -> Change:
+    """The gateway unit and the manifest service and timer, rendered for this machine (planned; apply_units writes)."""
+    unit_dir = Path(unit_dir)
+    files, diff, created = {}, "", 0
+    for name, text in render_units(root, unit_dir, python, repo).items():
+        path = unit_dir / name
+        existing = path.read_text() if path.is_file() else None
+        if existing != text:
+            files[path] = text
+            created += existing is None
+            diff += _diff(name, _lines(existing or ""), _lines(text))
+    kind = "ok" if not files else "create" if created == len(UNITS) else "update"
+    return Change("systemd units", kind, diff, files=files)
+
+
+def apply_units(changes: list[Change]) -> None:
+    apply_files(changes)
+    if any(change.kind in ("create", "update") for change in changes):
+        _systemctl("daemon-reload")
+        _systemctl("enable", "hermes-gateway.service")
+        _systemctl("enable", "--now", "proposer-review-manifest.timer")
+
+
+def restart_gateway() -> None:
+    _systemctl("restart", "hermes-gateway.service")
+
+
+CONTEXT_TOKENS = 262_144  # the smallest verified reviewer context window; the manifest unit passes the same
+MANIFEST_MAX_AGE_SECONDS = 24 * 3600  # Proposer's freshness rule (hermes_client.MANIFEST_MAX_AGE_SECONDS)
+
+
+def default_manifest(root: Path) -> Path:
+    return Path(root) / "secrets" / "proposer-review-profiles.json"
+
+
+def _sha(path: Path) -> str | None:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def plan_manifest(root: Path, spec: harness.HarnessSpec, output: Path) -> Change:
+    """Whether the nonsecret manifest attests every declared profile as it is on disk now."""
+    output = Path(output)
+    if not output.is_file():
+        return Change("manifest", "create", reasons=[f"no manifest at {output}"])
+    try:
+        manifest = json.loads(output.read_text())
+        age = time.time() - float(manifest["verified_at"])
+        records = manifest["profiles"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return Change("manifest", "update", reasons=["unreadable"])
+    reasons = ["older than 24 h"] if age > MANIFEST_MAX_AGE_SECONDS else []
+    for name in spec.profiles:
+        record = records.get(name)
+        directory = Path(root) / "profiles" / name
+        if not isinstance(record, dict):
+            reasons.append(f"{name} not attested")
+        elif (record.get("config_sha256") != _sha(directory / "config.yaml")
+              or record.get("persona_sha256") != _sha(directory / "SOUL.md")):
+            reasons.append(f"{name} changed since attested")
+    return Change("manifest", "update" if reasons else "ok", reasons=reasons)
+
+
+def write_manifest(root: Path, spec_path: Path, python: str, output: Path) -> subprocess.CompletedProcess:
+    """Run verify_adversarial_profiles.py, as the manifest unit does, to attest every declared profile."""
+    Path(output).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return run_command([str(python), str(VERIFY_SCRIPT), "--hermes-root", str(root), "--context-tokens",
+                        str(CONTEXT_TOKENS), "--output", str(output), "--spec", str(spec_path)])
+
+
+def check_gateway(base: str, key: str | None, profiles, wait: float = 0, timeout: float = 10) -> list[Change]:
+    """GET <base>/p/<profile>/v1/models for each profile: ok on 200, else blocked. An unreachable gateway is one
+    blocked Change named gateway (retried for up to `wait` seconds, for a gateway that is starting). The key is sent
+    as a bearer token and never printed."""
+    base = base.rstrip("/")
+    if not key:
+        return [Change("gateway", "blocked", reasons=[f"no {API_KEY} to call the gateway with"])]
+    changes = []
+    deadline = time.monotonic() + wait
+    for name in profiles:
+        request = urllib.request.Request(f"{base}/p/{name}/v1/models", headers={"Authorization": f"Bearer {key}"})
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    status = response.status
+                break
+            except urllib.error.HTTPError as error:
+                status = error.code
+                break
+            except (urllib.error.URLError, OSError) as error:
+                if time.monotonic() < deadline:
+                    time.sleep(2)
+                    continue
+                reason = getattr(error, "reason", None) or error
+                return [Change("gateway", "blocked", reasons=[f"gateway not reachable at {base}: {reason}"])]
+        changes.append(Change(f"gateway /p/{name}", "ok" if status == 200 else "blocked",
+                              reasons=[] if status == 200 else [f"HTTP {status} from /p/{name}/v1/models"]))
+    return changes
+
+
+def _hermes_version(root: Path) -> str | None:
+    """The running gateway's code_version from <root>/gateway_state.json, or None."""
+    try:
+        return str(json.loads((Path(root) / "gateway_state.json").read_text())["code_version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def _report(changes: list[Change], show_diff: bool) -> None:
     for change in changes:
         print(f"{change.kind:<8} {change.profile}" + (f"  ({'; '.join(change.reasons)})" if change.reasons else ""))
@@ -283,10 +595,19 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--api-key-file", type=Path, help="default <hermes-root>/secrets/proposer-ceo-api.env")
     parser.add_argument("--secrets-file", type=Path, help="default <hermes-root>/secrets/hermes-profiles.env")
     parser.add_argument("--only", nargs="+", action="extend", metavar="NAME", help="limit the run to these profiles")
+    parser.add_argument("--no-systemd", action="store_true",
+                        help="no systemd (containers): skip the units and the gateway restart")
+    parser.add_argument("--no-gateway-check", action="store_true", help="skip GET /p/<profile>/v1/models")
+    parser.add_argument("--gateway-url", default="http://127.0.0.1:8642")
+    parser.add_argument("--unit-dir", type=Path, default=Path.home() / ".config" / "systemd" / "user")
+    parser.add_argument("--python", default=sys.executable, help="the Python (with PyYAML) the manifest unit runs")
+    parser.add_argument("--manifest", type=Path, help="default <hermes-root>/secrets/proposer-review-profiles.json")
+    parser.add_argument("--gateway-wait", type=float, default=90, help=argparse.SUPPRESS)
     parser.add_argument("--spec", type=Path, default=harness.DEFAULT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     args.api_key_file = args.api_key_file or args.hermes_root / "secrets" / "proposer-ceo-api.env"
     args.secrets_file = args.secrets_file or args.hermes_root / "secrets" / "hermes-profiles.env"
+    args.manifest = args.manifest or default_manifest(args.hermes_root)
     return args
 
 
@@ -295,7 +616,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.hermes_root.is_dir():
         print(f"blocked  no Hermes root at {args.hermes_root}")
         return 2
-    spec = harness.load(args.spec)
+    full = spec = harness.load(args.spec)
     if args.only:
         unknown = sorted(set(args.only) - set(spec.profiles))
         if unknown:
@@ -303,12 +624,23 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         spec = dataclasses.replace(spec, profiles={n: p for n, p in spec.profiles.items() if n in args.only})
 
-    # Each step plans its changes, then applies them. Later steps (root config, the cap patch, systemd, the
-    # manifest) append here.
+    version = _hermes_version(args.hermes_root)
+    print(f"hermes   {version or 'version unknown'} (declared {full.hermes_version})")
+    pid = None if args.no_systemd else _gateway_pid()
+    source = gateway_source(args.hermes_root, pid)
+
+    # Each step plans its changes, then applies them. The gateway loads what the first four write, so a change in any
+    # of them restarts it; the manifest is written after the restart (it attests the cap the running gateway has).
     steps = [
         ("profiles", lambda: plan_profiles(args.hermes_root, spec, args.api_key_file, args.secrets_file),
          lambda changes: apply_profiles(changes, args.hermes_root)),
+        ("root", lambda: [ensure_root(args.hermes_root, full)], apply_files),
+        ("cap", lambda: [patch_cap(source, full.root.message_cap) if source else Change(
+            "message cap", "blocked", reasons=[f"no gateway source found under {args.hermes_root}; is Hermes "
+                                               "installed?"])], apply_files),
     ]
+    if not args.no_systemd:
+        steps.append(("units", lambda: [install_units(args.hermes_root, args.unit_dir, args.python)], apply_units))
     planned = []
     for name, plan, apply in steps:
         try:
@@ -317,20 +649,52 @@ def main(argv: list[str] | None = None) -> int:
             print(f"blocked  {error}")
             return 2
         planned.append((name, changes, apply))
+    manifest = plan_manifest(args.hermes_root, spec, args.manifest)
 
     every = [change for _, changes, _ in planned for change in changes]
     blocked = any(change.kind == "blocked" for change in every)
-    pending = any(change.kind in ("create", "update") for change in every)
-    _report(every, show_diff=not args.apply or blocked)
+    changed = any(change.kind in ("create", "update") for change in every)
+    pending = changed or manifest.kind != "ok"
+    _report(every + [manifest], show_diff=not args.apply or blocked)
+    if not (args.hermes_root / "auth.json").exists():  # existence only: its contents are never read
+        providers = sorted({profile.provider for profile in spec.profiles.values()})
+        print(f"next: sign in to each provider ({', '.join(providers)}); no auth.json under {args.hermes_root}")
     if blocked:
         print("blocked: nothing applied")
         return 2
-    if not args.apply:
-        return 1 if pending else 0
-    for _, changes, apply in planned:
-        apply(changes)
-    print("applied" if pending else "nothing to do")
-    return 0
+    if args.apply:
+        try:
+            for _, changes, apply in planned:
+                apply(changes)
+            if changed and args.no_systemd:
+                print("restart the gateway to load changes")
+            elif changed:
+                restart_gateway()
+                print("restarted hermes-gateway.service")
+        except RuntimeError as error:  # a systemctl call failed (its stderr, never a secret)
+            print(f"blocked  {error}")
+            return 2
+        if pending:
+            result = write_manifest(args.hermes_root, args.spec, args.python, args.manifest)
+            print("".join(f"    {line}\n" for line in f"{result.stdout}{result.stderr}".strip().splitlines()), end="")
+            if result.returncode != 0:
+                print(f"blocked  manifest: verify_adversarial_profiles.py exited {result.returncode}")
+                return 2
+        print("applied" if pending else "nothing to do")
+
+    code = 1 if pending and not args.apply else 0
+    if args.no_gateway_check:
+        return code
+    if code:
+        print("gateway  check skipped: changes pending")
+        return code
+    if args.apply and changed and args.no_systemd:
+        return code  # the gateway has not loaded the changes yet
+    api_key = _read_env(Path(args.api_key_file)).get(API_KEY)
+    wait = args.gateway_wait if args.apply and changed else 0
+    gateway = check_gateway(args.gateway_url, api_key, spec.profiles, wait=wait)
+    _report(gateway, show_diff=False)
+    return 2 if any(change.kind == "blocked" for change in gateway) else code
 
 
 if __name__ == "__main__":

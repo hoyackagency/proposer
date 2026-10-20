@@ -34,7 +34,9 @@ class ProfileSpec:
 @dataclass(frozen=True)
 class RootSpec:
     config: dict
-    api_server: bool
+    # Env names the root .env must set: the gateway enables its API server platform when API_SERVER_KEY is set
+    # (and usable) in its environment; config.yaml has no switch for it.
+    api_server_env: tuple[str, ...]
     message_cap: int
 
 
@@ -77,11 +79,14 @@ def load(path: Path = DEFAULT) -> HarnessSpec:
             kind=entry["kind"],
         )
     root = data.get("root") or {}
+    api_env = (root.get("api_server") or {}).get("env") if isinstance(root.get("api_server"), dict) else None
+    if not isinstance(api_env, list) or not all(isinstance(item, str) for item in api_env):
+        raise ValueError(f"root api_server.env must be a list of strings, not {api_env!r}")
     return HarnessSpec(
         hermes_version=str(data.get("hermes_version") or ""),
         root=RootSpec(
             config=root.get("config") or {},
-            api_server=bool(root.get("api_server")),
+            api_server_env=tuple(api_env),
             message_cap=int(root.get("message_cap") or 0),
         ),
         profiles=profiles,

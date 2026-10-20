@@ -1,7 +1,8 @@
-"""The host attestation covers the two writer-side Hermes profiles when they are provisioned (roadmap quick win 7).
+"""The host attestation covers every profile declared in hermes/profiles.yaml (WS18; roadmap quick win 7).
 
-A writer profile that cannot be attested never stops the manifest the reviewers need: it is left out with a warning,
-and the command exits non-zero afterwards so the timer unit still shows the problem (review fix 1)."""
+A non-reviewer profile that is missing or cannot be attested never stops the manifest the reviewers need: it is left
+out with a warning, and the command exits non-zero afterwards so the timer unit still shows the problem (review fix 1).
+"""
 
 import importlib.util
 import json
@@ -18,6 +19,7 @@ _spec = importlib.util.spec_from_file_location(
 vap = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(vap)
 
+SPEC = vap.harness.load()
 REVIEWERS = {
     f"adversary-{role}-{family}": model
     for family, model in (
@@ -28,12 +30,13 @@ REVIEWERS = {
     )
     for role in ("ceo", "cfo", "coo", "cto")
 }
-WRITERS = ("proposal-writer", "art-director")
+# Every declared profile that is not a reviewer: the specialists and the art-director.
+WRITERS = {name: p.model for name, p in SPEC.profiles.items() if p.kind != "reviewer"}
 UNKNOWN_GATEWAY = {"api_server_max_normalized_text_length": None, "api_server_source": None}
 
 
 def isolated_config(model: str) -> dict:
-    """What the provisioning scripts write: no API-server tools, memory off, X Search disabled, no fallback."""
+    """What the bootstrap writes: no API-server tools, memory off, X Search disabled, no fallback."""
     return {
         "model": {"default": model, "provider": "openai-codex"},
         "agent": {"reasoning_effort": "high", "max_turns": 4, "disabled_toolsets": ["x_search"]},
@@ -77,18 +80,29 @@ def run_main(root: Path, monkeypatch) -> tuple[int, dict]:
     return code, json.loads(output.read_text())
 
 
+def write_writers(root: Path, skip=()) -> None:
+    for name, model in WRITERS.items():
+        if name not in skip:
+            write_profile(root, name, isolated_config(model), soul=f"# {name}\n")
+
+
 def warning_for(err: str, name: str) -> str:
     lines = [line for line in err.splitlines() if line.startswith(f"warning: {name}: ")]
     assert len(lines) == 1, err
     return lines[0]
 
 
-def test_writer_profiles_are_attested_with_the_reviewer_record_shape(hermes_root, monkeypatch, capsys):
-    write_profile(hermes_root, "proposal-writer", isolated_config("gpt-6-astra"), soul="# Writer\n")
-    write_profile(hermes_root, "art-director", isolated_config("gpt-5.6-sol"), soul="# Art director\n")
+def test_the_declaration_is_the_reviewer_set_plus_the_writers():
+    assert {n: p.model for n, p in SPEC.profiles.items() if p.kind == "reviewer"} == REVIEWERS
+    assert {"proposal-writer", "art-director", "proposal-estimator", "commitment-auditor"} <= set(WRITERS)
+
+
+def test_every_declared_profile_is_attested_with_the_reviewer_record_shape(hermes_root, monkeypatch, capsys):
+    write_writers(hermes_root)
     code, manifest = run_main(hermes_root, monkeypatch)
     assert code == 0
-    assert set(manifest["profiles"]) == set(REVIEWERS) | set(WRITERS)
+    assert manifest["schema_version"] == "1.2"
+    assert set(manifest["profiles"]) == set(REVIEWERS) | set(WRITERS) == set(SPEC.profiles)
     writer = manifest["profiles"]["proposal-writer"]
     assert set(writer) == set(manifest["profiles"]["adversary-ceo-sol"])
     assert writer["model"] == "gpt-6-astra" and writer["context_tokens"] == 32768
@@ -109,13 +123,74 @@ def test_the_writer_model_is_recorded_not_asserted(hermes_root):
     assert manifest["profiles"]["proposal-writer"]["context_tokens"] is None
 
 
-def test_a_missing_writer_profile_is_a_warning_and_a_clean_exit(hermes_root, monkeypatch, capsys):
+def test_a_missing_declared_profile_is_a_warning_and_a_nonzero_exit(hermes_root, monkeypatch, capsys):
+    write_writers(hermes_root, skip={"proposal-pricing"})
     code, manifest = run_main(hermes_root, monkeypatch)
-    assert code == 0
-    assert set(manifest["profiles"]) == set(REVIEWERS)
+    assert code == 1
+    assert set(manifest["profiles"]) == set(SPEC.profiles) - {"proposal-pricing"}
+    err = capsys.readouterr().err
+    assert [line for line in err.splitlines() if line.startswith("warning:")] == [warning_for(err, "proposal-pricing")]
+    assert "not provisioned" in warning_for(err, "proposal-pricing")
+    assert "proposal-pricing (not provisioned)" in err.rsplit("error:", 1)[1]
+
+
+def test_no_writer_provisioned_lists_every_one(hermes_root, monkeypatch, capsys):
+    code, manifest = run_main(hermes_root, monkeypatch)
+    assert code == 1 and set(manifest["profiles"]) == set(REVIEWERS)
     err = capsys.readouterr().err
     for name in WRITERS:
         assert "not provisioned" in warning_for(err, name) and warning_for(err, name).endswith("; not attested")
+
+
+def test_a_missing_reviewer_stops_the_manifest(hermes_root):
+    import shutil
+
+    shutil.rmtree(hermes_root / "profiles" / "adversary-cto-grok")
+    with pytest.raises(ValueError, match="adversary-cto-grok: not provisioned"):
+        vap.verify(hermes_root, 32768)
+
+
+def test_a_reviewer_on_another_model_stops_the_manifest(hermes_root):
+    with_config(lambda cfg: cfg["model"].__setitem__("default", "gpt-6-astra"))(
+        hermes_root / "profiles" / "adversary-ceo-sol")
+    with pytest.raises(ValueError, match="adversary-ceo-sol"):
+        vap.verify(hermes_root, 32768)
+
+
+def test_spec_option_attests_another_declaration(hermes_root, monkeypatch, tmp_path_factory, capsys):
+    decl = tmp_path_factory.mktemp("decl")
+    reviewers = "".join(
+        f"  {name}:\n    kind: reviewer\n    roles: []\n    model: {model}\n    provider: p\n    base_url: u\n"
+        f"    reasoning_effort: high\n    max_turns: 4\n    soul: s.md\n    extra_env: []\n"
+        for name, model in REVIEWERS.items()
+    )
+    (decl / "profiles.yaml").write_text(
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1}\nprofiles:\n"
+        + reviewers
+        + "  extra-one:\n    kind: specialist\n    roles: [x]\n    model: m\n    provider: p\n    base_url: u\n"
+        "    reasoning_effort: max\n    max_turns: 4\n    soul: s.md\n    extra_env: []\n"
+    )
+    monkeypatch.setattr(vap, "attest_gateway", lambda hermes_root, explicit=None: dict(UNKNOWN_GATEWAY))
+    output = hermes_root / "manifest.json"
+    argv = ["--hermes-root", str(hermes_root), "--output", str(output), "--context-tokens", "32768",
+            "--spec", str(decl / "profiles.yaml")]
+    assert vap.main(argv) == 1
+    assert "extra-one (not provisioned)" in capsys.readouterr().err
+    write_profile(hermes_root, "extra-one", isolated_config("m"))
+    assert vap.main(argv) == 0
+    assert set(json.loads(output.read_text())["profiles"]) == set(REVIEWERS) | {"extra-one"}
+
+
+def test_hermes_client_reads_the_new_manifest(hermes_root, monkeypatch):
+    from app.core.config import get_settings
+    from app.services import hermes_client
+
+    write_writers(hermes_root)
+    code, manifest = run_main(hermes_root, monkeypatch)
+    assert code == 0
+    monkeypatch.setattr(get_settings(), "hermes_review_manifest_file", str(hermes_root / "manifest.json"))
+    record = hermes_client.manifest_profile("proposal-estimator")
+    assert record == manifest["profiles"]["proposal-estimator"] and record["model"] == "gpt-6-astra"
 
 
 @pytest.mark.parametrize(
@@ -139,12 +214,12 @@ def test_a_missing_writer_profile_is_a_warning_and_a_clean_exit(hermes_root, mon
 def test_an_unattestable_writer_profile_is_left_out_with_a_warning_and_a_nonzero_exit(
     hermes_root, monkeypatch, capsys, mutate, reason
 ):
-    mutate(write_profile(hermes_root, "proposal-writer", isolated_config("gpt-6-astra")))
-    write_profile(hermes_root, "art-director", isolated_config("gpt-5.6-sol"))
+    write_writers(hermes_root)
+    mutate(hermes_root / "profiles" / "proposal-writer")
     code, manifest = run_main(hermes_root, monkeypatch)
     assert code != 0
-    # The reviewers and the other writer are still attested; the broken writer is simply absent.
-    assert set(manifest["profiles"]) == set(REVIEWERS) | {"art-director"}
+    # The reviewers and the other writers are still attested; the broken writer is simply absent.
+    assert set(manifest["profiles"]) == set(SPEC.profiles) - {"proposal-writer"}
     assert {name: info["model"] for name, info in manifest["profiles"].items() if name in REVIEWERS} == REVIEWERS
     err = capsys.readouterr().err
     warning = warning_for(err, "proposal-writer")
