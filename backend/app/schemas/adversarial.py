@@ -169,7 +169,8 @@ def _clip(limit):
 
 
 class FindingDecision(_WriterOutput):
-    stable_key: str = Field(min_length=1)
+    # WS11: one decision per clustered claim (the class name stays: the schema title routes calls).
+    cluster_key: str = Field(min_length=1)
     decision: Literal["apply", "decline_outside_offer", "owner_needed"]
     rationale: str = Field(min_length=1, max_length=2000)
     offer_basis: str | None = Field(
@@ -188,7 +189,7 @@ class RevisionEdit(_WriterOutput):
     content: str | list[str] = Field(
         description="Full new section text; for scope_limitations the full new list of strings."
     )
-    finding_keys: list[str] = Field(default_factory=list)
+    cluster_keys: list[str] = Field(default_factory=list)
 
 
 class MasterRevision(_WriterOutput):

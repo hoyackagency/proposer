@@ -157,9 +157,11 @@ def automatic_result(session, proposal_id, run_id=None):
     else:
         finalized = None
     current = _latest_writer_run(session, proposal_id)
+    # Decisions are per claim (cluster_key); a master_revision/1 decision also keeps its stable_key.
     owner_needed = [
         {
-            "stable_key": d["stable_key"],
+            "cluster_key": d.get("cluster_key"),
+            **({"stable_key": d["stable_key"]} if "stable_key" in d else {}),
             "severity": d.get("severity"),
             "summary": d.get("summary"),
             "rationale": d.get("rationale"),

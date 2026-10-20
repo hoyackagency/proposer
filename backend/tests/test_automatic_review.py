@@ -378,19 +378,19 @@ def test_background_worker_applies_one_master_revision_and_never_re_reviews(env)
 
         decisions = []
         for f in prepared.findings:
-            if f["category"] == "clarity":
+            if f["quote"] == "Manual entry delays purchasing.":
                 decisions.append(
                     FindingDecision(
-                        stable_key=f["stable_key"],
+                        cluster_key=f["cluster_key"],
                         decision="decline_outside_offer",
                         rationale="Approval routing redesign is not in the pilot.",
                         offer_basis="Campaign exclusion: no ERP workflow redesign.",
                     )
                 )
-            elif f["category"] == "unsupported_claim":
+            elif f["quote"] == "We guarantee flawless delivery.":
                 decisions.append(
                     FindingDecision(
-                        stable_key=f["stable_key"], decision="apply", rationale="Qualified."
+                        cluster_key=f["cluster_key"], decision="apply", rationale="Qualified."
                     )
                 )
             # Everything else is left undecided -> owner_needed.
@@ -414,7 +414,7 @@ def test_background_worker_applies_one_master_revision_and_never_re_reviews(env)
             "not_sent": 0,
         }
         assert len(data["owner_needed"]) == 2
-        assert set(data["owner_needed"][0]) == {"stable_key", "severity", "summary", "rationale"}
+        assert set(data["owner_needed"][0]) == {"cluster_key", "severity", "summary", "rationale"}
         assert {o["rationale"] for o in data["owner_needed"]} == {"No decision from writer."}
         # The revision run resolves to the same panel.
         with Session(engine) as s:
@@ -543,7 +543,7 @@ def test_owner_needed_list_is_capped_at_twenty(env, monkeypatch):
     assert data["panel_id"] == str(panel_id)
     assert len(data["owner_needed"]) == 20 and data["decisions"]["owner_needed"] == 25
     assert canonical(data["owner_needed"][0]) == canonical(
-        dict(stable_key="k0", severity="medium", summary="s", rationale="r")
+        dict(cluster_key=None, stable_key="k0", severity="medium", summary="s", rationale="r")
     )
     # A revision block without authored sentences (legacy records) reports none to read.
     assert data["authored_count"] == 0

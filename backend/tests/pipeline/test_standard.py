@@ -32,6 +32,11 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert (review["status"], review["valid_reviews"], review["expected_reviews"]) == ("completed", 16, 16), review
     assert review["revision_status"] == "applied" and review["decisions"]["applied"] == 1 and review["authored_count"] == 2, review
     assert len(pipeline.gateway.calls_of("review")) == 16 and len(pipeline.gateway.calls_of("master_revision")) == 1
+    # WS11: two reviewers quote the guarantee (one material claim); the out-of-offer request is a minor claim, still sent.
+    _, claims = scripts.revision_prompt_parts(pipeline.gateway.calls_of("master_revision")[0].user_text.rsplit("\nJSON schema:\n", 1)[0])
+    by_quote = {c["quote"]: c for c in claims}
+    assert (by_quote[scripts.GUARANTEE]["reviewers"], by_quote[scripts.GUARANTEE]["material"]) == (2, True), claims
+    assert (by_quote[scripts.OUTSIDE_QUOTE]["reviewers"], by_quote[scripts.OUTSIDE_QUOTE]["material"]) == (1, False), claims
     assert all(c.headers.get("authorization") == "Bearer test-hermes-key" for c in pipeline.gateway.calls)
     assert pipeline.gateway.calls_of("unknown") == [], [c.user_text[:200] for c in pipeline.gateway.calls_of("unknown")]
 

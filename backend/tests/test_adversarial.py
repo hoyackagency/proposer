@@ -268,12 +268,12 @@ def writer(edits=(), decide=None, summary="Revise within what Hoyack offers."):
 
     def reviser(prepared):
         reviser.calls.append(prepared)
-        keys = [f["stable_key"] for f in prepared.findings]
+        keys = [f["cluster_key"] for f in prepared.findings]
         made = (
             edits(prepared)
             if callable(edits)
             else [
-                RevisionEdit(section=section, content=content, finding_keys=keys)
+                RevisionEdit(section=section, content=content, cluster_keys=keys)
                 for section, content in edits
             ]
         )
@@ -281,7 +281,7 @@ def writer(edits=(), decide=None, summary="Revise within what Hoyack offers."):
             decide(prepared)
             if decide
             else [
-                FindingDecision(stable_key=k, decision="apply", rationale="Fits the offer.")
+                FindingDecision(cluster_key=k, decision="apply", rationale="Fits the offer.")
                 for k in keys
             ]
         )
@@ -337,7 +337,7 @@ def assert_protected_identical(before, after, allowed=NARRATIVE):
 
 
 def keys_by_quote(prepared):
-    return {f["proposal_quote"]: f["stable_key"] for f in prepared.findings}
+    return {f["quote"]: f["cluster_key"] for f in prepared.findings}
 
 
 def test_clean_pass_has_no_revision_and_no_duplicate_run(env):
@@ -408,15 +408,16 @@ def test_master_revision_applies_once_and_becomes_final_draft(env):
     assert len(data["rounds"]) == 1 and len(FakeTransport.calls) == 16
     assert len(reviser.calls) == 1
     prepared = reviser.calls[0]
-    assert prepared.findings[0]["required_fix"] and prepared.findings[0]["stable_key"]
+    assert prepared.findings[0]["fixes"] and prepared.findings[0]["cluster_key"]
     assert prepared.findings[0]["owner_evidence_required"] is False
+    assert prepared.findings[0]["editable"] is True and prepared.findings[0]["material"] is True
     # Round-1 verdict is informational; the panel completes and the revision is final.
     assert data["status"] == "completed" and data["verdict"] == "CONCERNS"
     assert data["revision_status"] == "applied"
     assert data["selected_run_id"] == data["revision"]["run_id"]
-    key = prepared.findings[0]["stable_key"]
+    key = prepared.findings[0]["cluster_key"]
     assert data["revision"]["edits_applied"] == [
-        {"section": "executive_summary", "finding_keys": [key]}
+        {"section": "executive_summary", "cluster_keys": [key]}
     ]
     assert data["revision"]["edits_dropped"] == []
     assert [d["decision"] for d in data["revision"]["decisions"]] == ["apply"]
@@ -560,8 +561,8 @@ def test_owner_evidence_findings_are_forced_owner_needed(env):
     process_panel(env[0], panel, FakeTransport, reviser)
     data = result(env, panel)
     prepared = reviser.calls[0]
-    categories = {f["category"] for f in prepared.findings}
-    assert categories == {"deterministic_guard", "missing_evidence"}
+    sections = {f["section"] for f in prepared.findings}
+    assert sections == {"Application checks", "Evidence and inputs"}
     assert all(f["owner_evidence_required"] for f in prepared.findings)
     decisions = data["revision"]["decisions"]
     assert decisions and all(d["decision"] == "owner_needed" for d in decisions)
@@ -1102,27 +1103,27 @@ def test_per_edit_guards_drop_bad_edits_and_flag_owner_needed(env):
         k = keys_by_quote(prepared)
         return [
             # Protected section: pricing is never editable.
-            RevisionEdit(section="pricing", content="Free", finding_keys=[k[MULTI[2][0]]]),
+            RevisionEdit(section="pricing", content="Free", cluster_keys=[k[MULTI[2][0]]]),
             # New money figure.
             RevisionEdit(
                 section="executive_summary",
                 content="Proposed pilot for $9,999 with buyer acceptance.",
-                finding_keys=[k[EXEC_CLAIM]],
+                cluster_keys=[k[EXEC_CLAIM]],
             ),
             # Drops the original scope limitation.
             RevisionEdit(
                 section="scope_limitations",
                 content=["Acme provides test data."],
-                finding_keys=[k["Buyer supplies mailbox access."]],
+                cluster_keys=[k["Buyer supplies mailbox access."]],
             ),
             # A good edit that applies.
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing approvals.",
-                finding_keys=[k["Manual entry delays purchasing."]],
+                cluster_keys=[k["Manual entry delays purchasing."]],
             ),
             # Duplicate section: the first edit was kept.
-            RevisionEdit(section="issues_you_face", content="Second version.", finding_keys=[]),
+            RevisionEdit(section="issues_you_face", content="Second version.", cluster_keys=[]),
         ]
 
     reviser = writer(edits)
@@ -1139,12 +1140,13 @@ def test_per_edit_guards_drop_bad_edits_and_flag_owner_needed(env):
     )
     assert "scope limitation was dropped" in reasons["scope_limitations"]
     assert revision["edits_dropped"][3]["reason"].startswith("Duplicate edit")
-    decisions = {d["summary"].split(":")[0]: d for d in revision["decisions"]}
-    assert decisions["clarity"]["decision"] == "apply"
-    for category in ("unsupported_claim", "scope_dependency", "scope_clarity"):
-        assert decisions[category]["decision"] == "owner_needed"
-        assert decisions[category]["source"] == "edit_dropped"
-        assert decisions[category]["rationale"].startswith("Edit to ")
+    k = keys_by_quote(reviser.calls[0])
+    decisions = {d["cluster_key"]: d for d in revision["decisions"]}
+    assert decisions[k["Manual entry delays purchasing."]]["decision"] == "apply"
+    for quote in (EXEC_CLAIM, "Buyer supplies mailbox access.", MULTI[2][0]):
+        assert decisions[k[quote]]["decision"] == "owner_needed"
+        assert decisions[k[quote]]["source"] == "edit_dropped"
+        assert decisions[k[quote]]["rationale"].startswith("Edit to ")
     assert revision["counts"] == {
         "applied": 1,
         "declined_outside_offer": 0,
@@ -1159,8 +1161,9 @@ def test_per_edit_guards_drop_bad_edits_and_flag_owner_needed(env):
     assert_protected_identical(before, after)
 
 
-def _prepared(raw, findings=(), not_sent=()):
+def _prepared(raw, findings=(), not_sent=(), members=None):
     return revision_module.RevisionInput(
+        members=dict(members or {}),
         panel_id="p",
         base_run_id="b",
         origin_run_id="b",
@@ -1175,17 +1178,19 @@ def _prepared(raw, findings=(), not_sent=()):
     )
 
 
-def _finding(key, severity="high", category="unsupported_claim", owner=False):
+def _finding(key, severity="high", category="unsupported_claim", owner=False, editable=True):
+    """A compact claim as the writer receives it (WS11: one per cluster_key)."""
     return dict(
-        stable_key=key,
+        cluster_key=key,
         severity=severity,
-        category=category,
-        location="proposal:line 1",
-        proposal_quote="quote " + key,
-        explanation="explanation " + key,
-        client_impact="impact",
-        required_fix="fix",
+        section="Executive Summary",
+        editable=editable,
+        reviewers=1,
+        quote="quote " + key,
+        explanation=category + ": explanation " + key,
+        fixes=["fix"],
         owner_evidence_required=owner,
+        material=severity in {"critical", "high"},
     )
 
 
@@ -1217,7 +1222,7 @@ def _edit(raw, section, content, key="k1"):
     prepared = _prepared(raw, [_finding(key)])
     revision = MasterRevision(
         summary="x",
-        edits=[RevisionEdit(section=section, content=content, finding_keys=[key])],
+        edits=[RevisionEdit(section=section, content=content, cluster_keys=[key])],
     )
     return revision_module.apply_edits(prepared, revision)
 
@@ -1262,7 +1267,7 @@ def _audited_overview(raw, text, auditor):
             RevisionEdit(
                 section="overview_objectives",
                 content="Acme needs a controlled intake pilot. " + text,
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -1334,7 +1339,7 @@ def test_commercial_sentences_cannot_be_authored(env, text):
             RevisionEdit(
                 section="executive_summary",
                 content="Proposed approach with buyer acceptance. " + text,
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -1347,7 +1352,7 @@ def test_commercial_sentences_cannot_be_authored(env, text):
         prepared,
         MasterRevision(
             summary="x",
-            decisions=[FindingDecision(stable_key="k1", decision="apply", rationale="ok")],
+            decisions=[FindingDecision(cluster_key="k1", decision="apply", rationale="ok")],
         ),
         dropped,
         applied,
@@ -1377,12 +1382,12 @@ def test_commercial_sentences_already_in_the_draft_and_counts_with_their_words_p
                 content="Proposed approach with buyer acceptance.\n\n"
                 "Human approval precedes every ERP posting.\n\n"
                 "The pilot  budget is $12,000 for the first phase.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             RevisionEdit(
                 section="overview_objectives",
                 content="Acme needs a controlled intake pilot. We provide 100 hours of support.",
-                finding_keys=["k2"],
+                cluster_keys=["k2"],
             ),
         ],
     )
@@ -1400,7 +1405,7 @@ def test_commercial_sentences_already_in_the_draft_and_counts_with_their_words_p
                 section="executive_summary",
                 content="Proposed approach with buyer acceptance.\n\n"
                 "The pilot  budget is $12,000 for the first phase.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -2243,7 +2248,7 @@ def test_t4_round4_context_shifts_are_refused(env, text, reason):
     prepared = _prepared(raw, [_finding("k1")])
     revision = MasterRevision(
         summary="x",
-        edits=[RevisionEdit(section="overview_objectives", content=text, finding_keys=["k1"])],
+        edits=[RevisionEdit(section="overview_objectives", content=text, cluster_keys=["k1"])],
     )
     screened = revision_module.screen(prepared, revision)
     request = revision_module.audit_request(prepared, screened)
@@ -2269,7 +2274,7 @@ def test_t4_context_shifts_reach_the_auditor_item_by_item(env):
     prepared = _prepared(raw, [_finding("k1")])
     revision = MasterRevision(
         summary="x",
-        edits=[RevisionEdit(section="scope_limitations", content=items, finding_keys=["k1"])],
+        edits=[RevisionEdit(section="scope_limitations", content=items, cluster_keys=["k1"])],
     )
 
     def flag_first_new_item(prepared, request):
@@ -2289,7 +2294,7 @@ def test_t4_context_shifts_reach_the_auditor_item_by_item(env):
         {
             "section": "scope_limitations",
             "reason": AUDITOR + ": scope_expansion: This applies to every site.",
-            "finding_keys": ["k1"],
+            "cluster_keys": ["k1"],
             "item": "This applies to every site.",
         }
     ]
@@ -2405,12 +2410,12 @@ def test_t7_residual_paraphrases_apply_and_are_listed_for_the_owner(env, text):
     prepared = _prepared(raw, [_finding("k1")])
     revision = MasterRevision(
         summary="x",
-        decisions=[FindingDecision(stable_key="k1", decision="apply", rationale="ok")],
+        decisions=[FindingDecision(cluster_key="k1", decision="apply", rationale="ok")],
         edits=[
             RevisionEdit(
                 section="overview_objectives",
                 content="Acme needs a controlled intake pilot. " + text,
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -2432,23 +2437,23 @@ def test_t6_authored_sentences_cover_only_applied_edits(env):
                 section="overview_objectives",
                 content="Acme needs a controlled intake pilot. Buyers approve each record. "
                 "Buyers approve each record.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             RevisionEdit(
                 section="scope_limitations",
                 content=raw["scope_limitations"] + ["Integration with other systems is out of scope."],
-                finding_keys=["k2"],
+                cluster_keys=["k2"],
             ),
             RevisionEdit(
                 section="issues_you_face",
                 content="Training is free of charge.",
-                finding_keys=["k3"],
+                cluster_keys=["k3"],
             ),
             # Verbatim only: applied, but nothing new to read.
             RevisionEdit(
                 section="solutions_that_define_success",
                 content="Acme has 48000 records across 30 sites.",
-                finding_keys=["k3"],
+                cluster_keys=["k3"],
             ),
         ],
     )
@@ -2615,7 +2620,7 @@ def test_numberless_commercial_sentences_already_in_the_draft_are_kept(env):
         prepared = _prepared(raw, [_finding("k1")])
         revision = MasterRevision(
             summary="x",
-            edits=[RevisionEdit(section="overview_objectives", content=content, finding_keys=["k1"])],
+            edits=[RevisionEdit(section="overview_objectives", content=content, cluster_keys=["k1"])],
         )
         candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
         assert not dropped and applied and candidate["overview_objectives"] == content
@@ -2815,7 +2820,7 @@ def test_non_gov_edits_may_quote_only_pricing_amounts(env):
             RevisionEdit(
                 section="executive_summary",
                 content="Manual entry costs Acme about $50,000 a year in rework.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             # Its own section already carried the amount. (Round 5, T4: the new sentence does
             # not sit next to the commercial one.)
@@ -2823,25 +2828,25 @@ def test_non_gov_edits_may_quote_only_pricing_amounts(env):
                 section="issues_you_face",
                 content="Approvals wait. Human approval precedes every ERP posting. "
                 "Manual entry costs Acme about $50,000 a year in rework.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             # The pricing sentence, word for word.
             RevisionEdit(
                 section="overview_objectives",
                 content="Acme needs a controlled intake pilot. 100 hours at $150/hour, total $15,000.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             # Round 6 (K2): a reworded sentence whose money figures are all in the draft passes
             # the deterministic guard (the auditor reads it); a new amount does not.
             RevisionEdit(
                 section="solutions_that_define_success",
                 content="Acme needs a controlled intake pilot for $15,000 at $150/hour.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             RevisionEdit(
                 section="executive_summary",
                 content="Acme needs a controlled intake pilot for $16,000.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
         ],
     )
@@ -2862,7 +2867,7 @@ def test_non_gov_edits_may_quote_only_pricing_amounts(env):
                 RevisionEdit(
                     section="executive_summary",
                     content="Acme needs a controlled intake pilot for $16,000.",
-                    finding_keys=["k1"],
+                    cluster_keys=["k1"],
                 )
             ],
         ),
@@ -2877,7 +2882,7 @@ def test_non_gov_edits_may_quote_only_pricing_amounts(env):
                 RevisionEdit(
                     section="issues_you_face",
                     content="Manual entry costs Acme about $50,000 a year in rework. Approvals wait.",
-                    finding_keys=["k1"],
+                    cluster_keys=["k1"],
                 )
             ],
         ),
@@ -2905,19 +2910,19 @@ def test_owner_evidence_gaps_are_never_filled_by_the_writer(env):
                 section="solutions_that_define_success",
                 content="Human approval precedes every ERP posting. Our named project manager "
                 "holds an active Top Secret clearance.",
-                finding_keys=["own", "k2"],
+                cluster_keys=["own", "k2"],
             ),
             # Owner-evidence-only edit that rewrites instead of qualifying.
             RevisionEdit(
                 section="executive_summary",
                 content="We deliver with full credentials on file.",
-                finding_keys=["own"],
+                cluster_keys=["own"],
             ),
             # Owner-evidence-only edit that keeps the text and appends an assumption: allowed.
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing. Volumes are assumed from the discovery call.",
-                finding_keys=["own"],
+                cluster_keys=["own"],
             ),
         ],
     )
@@ -2927,7 +2932,7 @@ def test_owner_evidence_gaps_are_never_filled_by_the_writer(env):
         "Would remove an owner input gap ([Input needed: named project manager"
     )
     assert reasons["executive_summary"].startswith("Owner evidence required")
-    assert applied == [{"section": "issues_you_face", "finding_keys": ["own"]}]
+    assert applied == [{"section": "issues_you_face", "cluster_keys": ["own"]}]
     assert candidate["solutions_that_define_success"] == raw["solutions_that_define_success"]
 
 
@@ -2943,17 +2948,17 @@ def test_revision_text_is_sanitized_and_never_mentions_the_review(env):
                 section="overview_objectives",
                 content="The existing pricing record conflicts with the discovery budget and "
                 "should not be sent. Acme needs a controlled, human-approved intake pilot.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             RevisionEdit(
                 section="executive_summary",
                 content="As the CFO reviewer noted in the adversarial review, the guarantee was removed.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing (abc123def456).",
-                finding_keys=["abc123def456"],
+                cluster_keys=["abc123def456"],
             ),
             RevisionEdit(
                 section="scope_limitations",
@@ -2961,7 +2966,7 @@ def test_revision_text_is_sanitized_and_never_mentions_the_review(env):
                     "Buyer supplies mailbox access.",
                     "This addresses the finding with a score of ninety.",
                 ],
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
         ],
     )
@@ -3031,7 +3036,7 @@ def test_review_vocabulary_is_licensed_only_by_client_facing_text(env, sentence)
             RevisionEdit(
                 section="executive_summary",
                 content="Proposed approach with buyer acceptance. " + sentence,
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -3052,7 +3057,7 @@ def test_review_vocabulary_the_client_facing_draft_already_uses_is_allowed(env):
                 section="issues_you_face",
                 content="Records flagged as exceptions wait for the review step, which delays "
                 "purchasing.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -3075,10 +3080,10 @@ def test_gov_revision_text_is_never_run_through_the_default_sanitizer(env):
     content = GOV_KEPT + " Integration testing precedes go-live."
     revision = MasterRevision(
         summary="x",
-        edits=[RevisionEdit(section="technical_approach", content=content, finding_keys=["k1"])],
+        edits=[RevisionEdit(section="technical_approach", content=content, cluster_keys=["k1"])],
     )
     candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
-    assert not dropped and applied == [{"section": "technical_approach", "finding_keys": ["k1"]}]
+    assert not dropped and applied == [{"section": "technical_approach", "cluster_keys": ["k1"]}]
     after = next(s for s in candidate["sections"] if s["id"] == "technical_approach")
     assert after["content"] == content
 
@@ -3097,7 +3102,7 @@ def test_default_sanitizer_keeps_sentences_already_in_the_draft(env):
                 content=GOV_KEPT
                 + " The prior estimate conflicts with the budget and should not be sent."
                 + " Manual entry delays purchasing.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -3118,18 +3123,18 @@ def test_scope_limitations_may_only_append_and_signature_is_kept(env):
             RevisionEdit(
                 section="scope_limitations",
                 content=["Buyer supplies mailbox access.", "Uptime targets are not included."],
-                finding_keys=["k1", "unknown-key"],
+                cluster_keys=["k1", "unknown-key"],
             ),
             RevisionEdit(
                 section="executive_summary",
                 content="Proposed approach with buyer acceptance.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
         ],
     )
     candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
     assert not dropped
-    assert applied[0] == {"section": "scope_limitations", "finding_keys": ["k1"]}
+    assert applied[0] == {"section": "scope_limitations", "cluster_keys": ["k1"]}
     assert candidate["scope_limitations"] == [
         "Buyer supplies mailbox access.",
         "Uptime targets are not included.",
@@ -3218,22 +3223,22 @@ def test_an_edit_that_fails_validation_is_dropped_and_the_rest_apply(env, monkey
             RevisionEdit(
                 section="executive_summary",
                 content="Proposed approach BREAKS-VALIDATION.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             ),
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing approvals.",
-                finding_keys=["k2"],
+                cluster_keys=["k2"],
             ),
         ],
     )
     candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
-    assert applied == [{"section": "issues_you_face", "finding_keys": ["k2"]}]
+    assert applied == [{"section": "issues_you_face", "cluster_keys": ["k2"]}]
     assert dropped == [
         {
             "section": "executive_summary",
             "reason": "The edited draft does not validate.",
-            "finding_keys": ["k1"],
+            "cluster_keys": ["k1"],
         }
     ]
     assert candidate["executive_summary"] == raw["executive_summary"]
@@ -3253,28 +3258,28 @@ def test_decisions_are_normalised_exactly_once():
     revision = MasterRevision(
         summary="Decisions",
         decisions=[
-            FindingDecision(stable_key="k1", decision="apply", rationale="first"),
+            FindingDecision(cluster_key="k1", decision="apply", rationale="first"),
             FindingDecision(
-                stable_key="k1",
+                cluster_key="k1",
                 decision="decline_outside_offer",
                 rationale="duplicate",
                 offer_basis="x",
             ),
-            FindingDecision(stable_key="zzz", decision="apply", rationale="unknown key"),
-            FindingDecision(stable_key="k2", decision="decline_outside_offer", rationale="no basis"),
+            FindingDecision(cluster_key="zzz", decision="apply", rationale="unknown key"),
+            FindingDecision(cluster_key="k2", decision="decline_outside_offer", rationale="no basis"),
             FindingDecision(
-                stable_key="k3",
+                cluster_key="k3",
                 decision="decline_outside_offer",
                 rationale="Uptime SLAs are excluded.",
                 offer_basis="Campaign exclusion: no uptime guarantees.",
             ),
-            FindingDecision(stable_key="k5", decision="apply", rationale="qualified"),
+            FindingDecision(cluster_key="k5", decision="apply", rationale="qualified"),
         ],
     )
-    applied = [{"section": "executive_summary", "finding_keys": ["k1", "k5"]}]
+    applied = [{"section": "executive_summary", "cluster_keys": ["k1", "k5"]}]
     decisions, counts = revision_module.normalise_decisions(prepared, revision, [], applied)
-    by_key = {d["stable_key"]: d for d in decisions}
-    assert [d["stable_key"] for d in decisions] == ["k1", "k2", "k3", "k4", "k5", "k6"]
+    by_key = {d["cluster_key"]: d for d in decisions}
+    assert [d["cluster_key"] for d in decisions] == ["k1", "k2", "k3", "k4", "k5", "k6"]
     assert by_key["k1"]["decision"] == "apply" and by_key["k1"]["rationale"] == "first"
     assert by_key["k2"]["decision"] == "owner_needed"
     assert by_key["k2"]["source"] == "decline_without_basis"
@@ -3295,7 +3300,7 @@ def test_decisions_are_normalised_exactly_once():
     decisions, counts = revision_module.normalise_decisions(prepared, revision, [], [])
     assert decisions[0]["decision"] == "owner_needed" and decisions[0]["source"] == "no_change"
     # Nor when the applied edits never reference the finding (C09).
-    other = [{"section": "issues_you_face", "finding_keys": ["k3"]}]
+    other = [{"section": "issues_you_face", "cluster_keys": ["k3"]}]
     decisions, counts = revision_module.normalise_decisions(prepared, revision, [], other)
     assert decisions[0]["decision"] == "owner_needed" and decisions[0]["source"] == "no_edit"
     assert decisions[0]["rationale"].startswith("Marked apply, but no applied edit")
@@ -3312,7 +3317,7 @@ def test_apply_without_an_edit_for_that_finding_is_owner_needed(env):
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing approvals.",
-                finding_keys=[k["Manual entry delays purchasing."]],
+                cluster_keys=[k["Manual entry delays purchasing."]],
             )
         ]
 
@@ -3323,50 +3328,14 @@ def test_apply_without_an_edit_for_that_finding_is_owner_needed(env):
     revision = data["revision"]
     assert data["revision_status"] == "applied"
     assert revision["counts"]["applied"] == 1 and revision["counts"]["owner_needed"] == 3
-    unedited = [d for d in revision["decisions"] if d["category"] != "clarity"]
-    assert {d["source"] for d in unedited} == {"no_edit"}
-    assert any(d["severity"] == "high" for d in unedited)
-
-
-def test_prompt_cap_drops_lowest_severity_first_and_truncates():
-    compact = revision_module.compact_findings(
-        [
-            dict(_finding("low", "low"), explanation="x" * 5000),
-            _finding("crit", "critical"),
-            _finding("med", "medium"),
-            _finding("high", "high"),
-            _finding("high", "high"),  # duplicate key ignored
-        ]
-    )
-    assert [f["stable_key"] for f in compact] == ["crit", "high", "med", "low"]
-    assert len(compact[-1]["explanation"]) <= revision_module.FIELD_LIMIT
-    assert set(compact[0]) == {
-        "stable_key",
-        "severity",
-        "category",
-        "location",
-        "proposal_quote",
-        "explanation",
-        "client_impact",
-        "required_fix",
-        "owner_evidence_required",
+    unedited = [d for d in revision["decisions"] if d["severity"] != "low"]
+    # The mailbox quote is cited first on the glance page, which the revision may not edit.
+    assert {d["section"]: d["source"] for d in unedited} == {
+        "Executive Summary": "no_edit",
+        "Engagement at a Glance": "not_editable",
+        "Overview & Objectives": "no_edit",
     }
-    head, _, _ = revision_module.compose_prompt("ctx", {}, [], ["executive_summary"])
-    one = len(revision_module.canonical(compact[0]).encode()) + 1
-    two = one + len(revision_module.canonical(compact[1]).encode()) + 1
-    cap = len(head.encode()) + 2 + two
-    prompt, sent, not_sent = revision_module.compose_prompt(
-        "ctx", {}, compact, ["executive_summary"], cap=cap
-    )
-    assert [f["stable_key"] for f in sent] == ["crit", "high"]
-    assert [f["stable_key"] for f in not_sent] == ["med", "low"]
-    assert len(prompt.encode()) <= cap
-    # Critical and high findings are always sent, even past the cap (C10).
-    _, sent, not_sent = revision_module.compose_prompt("ctx", {}, compact, [], cap=10)
-    assert [f["stable_key"] for f in sent] == ["crit", "high"] and len(not_sent) == 2
-    # Without critical or high findings, the most severe one is still sent.
-    _, sent, _ = revision_module.compose_prompt("ctx", {}, compact[2:], [], cap=10)
-    assert [f["stable_key"] for f in sent] == ["med"]
+    assert any(d["severity"] == "high" for d in unedited)
 
 
 LONG_NOTES = "Transcript line from the discovery call. " * 2500  # ~100 KB
@@ -3482,10 +3451,10 @@ def test_prompt_cap_trims_free_text_never_the_offer_boundary(env, monkeypatch, g
     finding is still sent."""
     long = "y" * 3000
     findings = [
-        dict(_finding(f"k{i:02d}", sev), explanation=long, client_impact=long, required_fix=long)
+        dict(_finding(f"k{i:02d}", sev), explanation=long, quote=long, fixes=[long] * 3)
         for i, sev in enumerate(["critical", "critical"] + ["high"] * 4 + ["medium"] * 6)
     ]
-    compact = revision_module.compact_findings(findings)
+    compact = revision_module.compact_clusters(findings)
     raw = _long_gov_inputs(env) if gov else _long_default_inputs(env, monkeypatch)
     allowed = revision_module.allowed_sections(raw)
     with Session(env[0]) as s:
@@ -3507,7 +3476,7 @@ def test_prompt_cap_trims_free_text_never_the_offer_boundary(env, monkeypatch, g
     assert context.truncated and context.excerpt_chars is not None
     _assert_offer_boundary(prompt, gov)
     assert TRUNCATED_RE.search(prompt)
-    assert {"k00", "k01", "k02", "k03", "k04", "k05"} <= {f["stable_key"] for f in sent}
+    assert {"k00", "k01", "k02", "k03", "k04", "k05"} <= {f["cluster_key"] for f in sent}
     assert len(prompt.encode()) <= revision_module.PROMPT_CAP_BYTES
     if gov:
         # The RFP is an excerpt in the evidence, so the draft never points at it as present.
@@ -3777,7 +3746,7 @@ def test_gov_revision_rests_per_review_items_and_guards_sections(env, unresolved
     assert revised.status == ("needs_review" if unresolved else "completed")
     if unresolved:
         decisions = data["revision"]["decisions"]
-        guard = [d for d in decisions if d["category"] == "deterministic_guard"]
+        guard = [d for d in decisions if d["section"] == "Application checks"]
         assert guard and all(d["decision"] == "owner_needed" for d in guard)
 
 
@@ -3883,7 +3852,8 @@ def test_default_reviser_is_one_structured_writer_call(env):
     assert schema is MasterRevision
     assert isinstance(request, pws.ProposalWriterRequest) and request.force_llm
     assert prompt.startswith("MASTER REVISION")
-    assert '"stable_key"' in prompt and '"owner_evidence_required":false' in prompt
+    assert '"cluster_key"' in prompt and '"owner_evidence_required":false' in prompt
+    assert '"editable":true' in prompt and '"material":true' in prompt
     assert "Adversarial constraints:" in prompt and "Discovery record:" in prompt
     assert (
         "Edit only these sections: executive_summary, issues_you_face, "
@@ -3919,15 +3889,15 @@ def test_revision_never_reprices_or_runs_the_writer_crew(env, monkeypatch):
             AUDITOR_CALLS.append(prompt)
             return no_commitments(prompt)
         WRITER_CALLS.append((prompt, schema, request))
-        key = json.loads(prompt.rsplit("\n", 1)[-1])[0]["stable_key"]
+        key = json.loads(prompt.rsplit("\n", 1)[-1])[0]["cluster_key"]
         return schema(
             summary="Qualified the guarantee.",
-            decisions=[dict(stable_key=key, decision="apply", rationale="Fits the offer.")],
+            decisions=[dict(cluster_key=key, decision="apply", rationale="Fits the offer.")],
             edits=[
                 dict(
                     section="executive_summary",
                     content="Proposed approach with buyer acceptance.",
-                    finding_keys=[key],
+                    cluster_keys=[key],
                 )
             ],
         )
@@ -4072,14 +4042,14 @@ def test_contract_and_citations(env):
     revision = MasterRevision.model_validate(
         {
             "decisions": [
-                {"stable_key": "k", "decision": "apply", "rationale": "r" * 3000, "extra": 1}
+                {"cluster_key": "k", "decision": "apply", "rationale": "r" * 3000, "extra": 1}
             ],
             "edits": [{"section": "scope_limitations", "content": ["a", "b"]}],
             "summary": "s" * 5000,
         }
     )
     assert len(revision.decisions[0].rationale) == 2000 and len(revision.summary) == 4000
-    assert revision.edits[0].finding_keys == []
+    assert revision.edits[0].cluster_keys == []
     with pytest.raises(ValidationError):
         MasterRevision.model_validate({"decisions": [], "edits": [], "summary": ""})
 
@@ -5053,6 +5023,18 @@ def test_live_acceptance_script_checks_the_writer_through_hermes(monkeypatch):
 LIVE_REVISION = json.loads(
     (Path(__file__).parent / "fixtures" / "live_acme_revision.json").read_text()
 )
+
+
+def _as_claim_output(output):
+    """The recorded (pre-WS11) writer output decided findings; each finding is one claim here."""
+    for decision in output["decisions"]:
+        decision["cluster_key"] = decision.pop("stable_key")
+    for edit in output["edits"]:
+        edit["cluster_keys"] = edit.pop("finding_keys")
+    return output
+
+
+_as_claim_output(LIVE_REVISION["writer_output"])
 LIVE_OVERVIEW_QUALIFIER = (
     "The target is to give representatives prioritized, structured, review-ready work before"
     " ACME’s March busy season, subject to confirmation of the target date and timely access."
@@ -5219,7 +5201,7 @@ def test_k4_no_authored_sentence_needs_no_audit(env):
             RevisionEdit(
                 section="solutions_that_define_success",
                 content="Acme has 48000 records across 30 sites. Human approval precedes every ERP posting.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -5240,7 +5222,7 @@ def test_k4_the_default_auditor_uses_the_writers_structured_call(env):
             RevisionEdit(
                 section="overview_objectives",
                 content="Acme needs a controlled intake pilot. Buyers approve each record.",
-                finding_keys=["k1"],
+                cluster_keys=["k1"],
             )
         ],
     )
@@ -5260,7 +5242,7 @@ def test_k4_worker_saves_no_revision_when_the_audit_is_unavailable(env, failure)
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing approvals.",
-                finding_keys=[k["Manual entry delays purchasing."]],
+                cluster_keys=[k["Manual entry delays purchasing."]],
             )
         ]
 
@@ -5286,12 +5268,12 @@ def test_k4_worker_applies_and_reports_the_auditor_flag_count(env):
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing approvals.",
-                finding_keys=[k["Manual entry delays purchasing."]],
+                cluster_keys=[k["Manual entry delays purchasing."]],
             ),
             RevisionEdit(
                 section="overview_objectives",
                 content="Acme needs a controlled intake pilot. Hoyack stands behind every posting.",
-                finding_keys=[],
+                cluster_keys=[],
             ),
         ]
 
@@ -5377,7 +5359,7 @@ def _live_append(text, section="overview_objectives", asks=None, auditor=_never_
         raw[section] + " " + text if section != "scope_limitations" else raw[section] + [text]
     )
     revision = MasterRevision(
-        summary="s", edits=[RevisionEdit(section=section, content=content, finding_keys=[])]
+        summary="s", edits=[RevisionEdit(section=section, content=content, cluster_keys=[])]
     )
     return revision_module.finalize(prepared, revision, auditor=auditor)
 
@@ -5538,7 +5520,7 @@ def test_r7_a2_the_auditor_reads_the_revised_and_the_original_section(env):
     prepared = _prepared(raw, [_finding("k1")])
     revision = MasterRevision(
         summary="x",
-        edits=[RevisionEdit(section="overview_objectives", content=text, finding_keys=["k1"])],
+        edits=[RevisionEdit(section="overview_objectives", content=text, cluster_keys=["k1"])],
     )
     result = revision_module.finalize(prepared, revision, auditor=auditor)
     (request,) = seen
@@ -5592,7 +5574,7 @@ def test_r7_a3_the_offer_and_the_client_asks_are_separate_blocks(env):
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing approvals.",
-                finding_keys=[k["Manual entry delays purchasing."]],
+                cluster_keys=[k["Manual entry delays purchasing."]],
             )
         ]
 
@@ -5690,7 +5672,7 @@ def _r7_worker_edits(prepared):
         RevisionEdit(
             section="issues_you_face",
             content="Manual entry delays purchasing approvals.",
-            finding_keys=[k["Manual entry delays purchasing."]],
+            cluster_keys=[k["Manual entry delays purchasing."]],
         )
     ]
 
@@ -5797,10 +5779,10 @@ def _live_overview_sentence(start):
 
 def _live_finalize(edits, auditor, prepared=None):
     prepared = prepared or _live_prepared()
-    key = prepared.findings[0]["stable_key"]
+    key = prepared.findings[0]["cluster_key"]
     revision = MasterRevision(
         summary="s",
-        edits=[RevisionEdit(section=s, content=c, finding_keys=[key]) for s, c in edits],
+        edits=[RevisionEdit(section=s, content=c, cluster_keys=[key]) for s, c in edits],
     )
     return revision_module.finalize(prepared, revision, auditor=auditor)
 
@@ -5908,8 +5890,8 @@ def test_r8_b2_deleting_a_protective_qualifier_reaches_the_auditor_and_drops_the
     assert result.record["edits_applied"] == [] and not result.changed
     (drop,) = result.record["edits_dropped"]
     assert drop["reason"].startswith(PROTECTION_REASON)
-    key = _live_prepared().findings[0]["stable_key"]
-    decision = next(d for d in result.record["decisions"] if d["stable_key"] == key)
+    key = _live_prepared().findings[0]["cluster_key"]
+    decision = next(d for d in result.record["decisions"] if d["cluster_key"] == key)
     assert decision["decision"] == "owner_needed"
     assert PROTECTION_REASON in decision["rationale"]
     audit = result.record["commitment_audit"]
@@ -5992,7 +5974,7 @@ def test_r8_b2_the_worker_saves_nothing_when_a_removal_verdict_is_missing(env):
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing approvals.",
-                finding_keys=[k["Manual entry delays purchasing."]],
+                cluster_keys=[k["Manual entry delays purchasing."]],
             )
         ]
 
@@ -6045,7 +6027,7 @@ def test_r8_b3_the_same_unit_number_adjacency_in_the_draft_licenses_it():
         edits=[RevisionEdit(
             section="overview_objectives",
             content=prepared.raw["overview_objectives"] + " Hypercare ends at month 30.",
-            finding_keys=[])],
+            cluster_keys=[])],
     )
     seen = []
     result = revision_module.finalize(prepared, revision, auditor=_recording(seen))
@@ -6070,7 +6052,7 @@ def test_r8_b4_audit_trail_in_the_draft_never_exempts_a_bare_audit(text):
         edits=[RevisionEdit(
             section="scope_limitations",
             content=prepared.raw["scope_limitations"] + [text],
-            finding_keys=[])],
+            cluster_keys=[])],
     )
     result = revision_module.finalize(prepared, revision, auditor=_never_audit)
     assert result.record["edits_dropped"][0]["reason"].startswith("Mentions the review")
@@ -6084,7 +6066,7 @@ def test_r8_b4_the_drafts_own_audit_trail_wording_stays_allowed():
         edits=[RevisionEdit(
             section="scope_limitations",
             content=prepared.raw["scope_limitations"] + ["Every approval keeps an audit trail in P21."],
-            finding_keys=[])],
+            cluster_keys=[])],
     )
     result = revision_module.finalize(prepared, revision, auditor=lambda p, r: verdicts(r))
     assert [e["section"] for e in result.record["edits_applied"]] == ["scope_limitations"]
@@ -6132,7 +6114,7 @@ def test_r8_b2_the_worker_drops_a_protection_removal_and_reports_it(env):
             RevisionEdit(
                 section="issues_you_face",
                 content="Manual entry delays purchasing approvals.",
-                finding_keys=[k["Manual entry delays purchasing."]],
+                cluster_keys=[k["Manual entry delays purchasing."]],
             )
         ]
 
@@ -6186,3 +6168,228 @@ def test_master_revision_leaves_exhibits_byte_identical(env):
     process_panel(env[0], panel, FakeTransport, writer([("executive_summary", "Proposed approach.")]))
     base, revised = writer_runs(env)
     assert json.loads(revised.output_json)["exhibits"] == json.loads(base.output_json)["exhibits"] == [EXHIBIT]
+
+
+# WS11: the master revision decides clustered claims, keyed by cluster_key.
+def _claim(key, severity="medium", reviewers=1, members=None, editable=True, owner=False, fixes=("fix",), explanation=None):
+    from app.services.adversarial import clusters
+
+    c = dict(
+        cluster_key=key,
+        section="Executive Summary" if editable else "Pricing",
+        editable=editable,
+        field="executive_summary" if editable else None,
+        severity=severity,
+        dimension="evidence",
+        reviewers=reviewers,
+        members=list(members or [key + "-m1"]),
+        representative=(members or [key + "-m1"])[0],
+        quote="quote " + key,
+        explanation=explanation or "explanation " + key,
+        fixes=list(fixes),
+        owner_evidence_required=owner,
+        categories=["unsupported_claim"],
+    )
+    c["material"] = clusters.is_material(c)
+    return c
+
+
+def test_prompt_sends_clusters_with_material_first():
+    compact = revision_module.compact_clusters(
+        [
+            _claim("minor-low", "low"),
+            _claim("minor-med-b", "medium"),
+            _claim("minor-med-a", "medium", explanation="x" * 5000),
+            _claim("two-reviewers", "medium", reviewers=2),
+            _claim("crit", "critical"),
+            _claim("high", "high", fixes=[f"fix {i} " + "y" * 800 for i in range(5)]),
+            _claim("high", "high"),  # duplicate key ignored
+        ]
+    )
+    keys = [c["cluster_key"] for c in compact]
+    assert keys == ["crit", "high", "two-reviewers", "minor-med-a", "minor-med-b", "minor-low"]
+    assert set(compact[0]) == {
+        "cluster_key",
+        "severity",
+        "section",
+        "editable",
+        "reviewers",
+        "quote",
+        "explanation",
+        "fixes",
+        "owner_evidence_required",
+        "material",
+    }
+    assert [c["material"] for c in compact] == [True, True, True, False, False, False]
+    assert len(compact[1]["fixes"]) == 3
+    assert all(len(f) <= revision_module.FIELD_LIMIT for f in compact[1]["fixes"])
+    assert len(compact[3]["explanation"]) <= revision_module.FIELD_LIMIT
+    head, _, _ = revision_module.compose_prompt("ctx", {}, [], ["executive_summary"])
+    assert revision_module.FINDINGS_LABEL in head
+    assert "CLAIMS (clustered from the one-time review, material first):" in head
+    size = lambda c: len(revision_module.canonical(c).encode()) + 1  # noqa: E731
+    # Room for every material claim and the last (small) minor one, not for minor-med-a: the
+    # fill stops at the first minor claim that does not fit.
+    cap = len(head.encode()) + 2 + sum(size(c) for c in compact[:3]) + size(compact[5])
+    prompt, sent, not_sent = revision_module.compose_prompt(
+        "ctx", {}, compact, ["executive_summary"], cap=cap
+    )
+    assert [c["cluster_key"] for c in sent] == ["crit", "high", "two-reviewers"]
+    assert [c["cluster_key"] for c in not_sent] == ["minor-med-a", "minor-med-b", "minor-low"]
+    assert len(prompt.encode()) <= cap
+    # Material claims are always sent, even past the cap.
+    _, sent, not_sent = revision_module.compose_prompt("ctx", {}, compact, [], cap=10)
+    assert [c["cluster_key"] for c in sent] == ["crit", "high", "two-reviewers"]
+    assert len(not_sent) == 3
+    # With room, minor claims fill in order.
+    _, sent, not_sent = revision_module.compose_prompt("ctx", {}, compact, [])
+    assert len(sent) == 6 and not_sent == []
+
+
+def test_writer_decisions_keyed_by_cluster():
+    """Review Focus 4: unknown keys are ignored, a duplicate keeps the first, a member stable_key
+    is not a decision key, and an undecided claim is owner_needed."""
+    raw = dict(template_key="default")
+    claims = revision_module.compact_clusters(
+        [
+            _claim("c1", "high", members=["s1a", "s1b"]),
+            _claim("c2", "high", members=["s2"]),
+            _claim("c3", "medium", members=["s3"]),
+        ]
+    )
+    prepared = _prepared(raw, claims, members={"c1": ["s1a", "s1b"], "c2": ["s2"], "c3": ["s3"]})
+    revision = MasterRevision(
+        summary="Decisions",
+        decisions=[
+            FindingDecision(cluster_key="zzz", decision="apply", rationale="unknown key"),
+            FindingDecision(cluster_key="c1", decision="apply", rationale="first"),
+            FindingDecision(
+                cluster_key="c1", decision="decline_outside_offer", rationale="dup", offer_basis="x"
+            ),
+            FindingDecision(
+                cluster_key="s2", decision="decline_outside_offer", rationale="member", offer_basis="x"
+            ),
+        ],
+    )
+    applied = [{"section": "executive_summary", "cluster_keys": ["c1"]}]
+    decisions, counts = revision_module.normalise_decisions(prepared, revision, [], applied)
+    assert [d["cluster_key"] for d in decisions] == ["c1", "c2", "c3"]
+    by_key = {d["cluster_key"]: d for d in decisions}
+    assert set(by_key["c1"]) == {
+        "cluster_key",
+        "members",
+        "section",
+        "severity",
+        "summary",
+        "decision",
+        "rationale",
+        "offer_basis",
+        "source",
+    }
+    assert by_key["c1"]["decision"] == "apply" and by_key["c1"]["rationale"] == "first"
+    assert by_key["c1"]["members"] == ["s1a", "s1b"]
+    assert by_key["c1"]["section"] == "Executive Summary"
+    for key in ("c2", "c3"):
+        assert by_key[key]["decision"] == "owner_needed"
+        assert by_key[key]["rationale"] == revision_module.NO_DECISION
+        assert by_key[key]["source"] == "missing"
+    assert counts == {"applied": 1, "declined_outside_offer": 0, "owner_needed": 2, "not_sent": 0}
+
+
+def test_non_editable_cluster_cannot_be_applied():
+    raw = dict(template_key="default")
+    claims = revision_module.compact_clusters(
+        [_claim("price", "high", editable=False), _claim("terms", "high", editable=False)]
+    )
+    prepared = _prepared(raw, claims)
+    revision = MasterRevision(
+        summary="x",
+        decisions=[
+            FindingDecision(cluster_key="price", decision="apply", rationale="Lower the price."),
+            FindingDecision(
+                cluster_key="terms",
+                decision="decline_outside_offer",
+                rationale="Standard terms.",
+                offer_basis="The MSA terms are the owner's standard terms.",
+            ),
+        ],
+    )
+    applied = [{"section": "executive_summary", "cluster_keys": ["price", "terms"]}]
+    decisions, _ = revision_module.normalise_decisions(prepared, revision, [], applied)
+    by_key = {d["cluster_key"]: d for d in decisions}
+    assert by_key["price"]["decision"] == "owner_needed"
+    assert by_key["price"]["source"] == "not_editable"
+    assert by_key["terms"]["decision"] == "decline_outside_offer"
+    assert "editable=false" in revision_module.INSTRUCTIONS
+
+
+def test_edit_naming_cluster_key_in_text_is_dropped(env):
+    raw = base_raw(env)
+    key, member = "c0ffee1234567890abcdef12", "feedface0123456789abcdef"
+    for named in (key, member):
+        prepared = _prepared(raw, revision_module.compact_clusters([_claim(key, "high")]), members={key: [member]})
+        revision = MasterRevision(
+            summary="x",
+            edits=[
+                RevisionEdit(
+                    section="overview_objectives",
+                    content=f"Acme needs a controlled intake pilot. Reference {named} applies.",
+                    cluster_keys=[key],
+                )
+            ],
+        )
+        candidate, applied, dropped = revision_module.apply_edits(prepared, revision)
+        assert applied == [] and candidate == raw
+        assert dropped[0]["cluster_keys"] == [key]
+        assert dropped[0]["reason"].startswith("Mentions the review") and named in dropped[0]["reason"]
+
+
+def test_v1_record_still_loads_and_maps_decisions(env):
+    """Review Focus 3: a master_revision/1 correction stored before WS11 still renders."""
+    from app.api.routes.adversarial import master_revision_markdown
+    from app.models.adversarial import ReviewFinding
+    from app.services.adversarial.service import revision_detail
+
+    FakeTransport.behavior = "negative"
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, writer())
+    with Session(env[0]) as s:
+        key = s.exec(select(ReviewFinding)).one().stable_key
+        round_ = s.exec(select(ReviewRound)).one()
+        cluster_key = json.loads(round_.report_json)["clusters"][0]["cluster_key"]
+        correction = s.exec(select(ReviewCorrection)).one()
+        legacy = dict(
+            schema_version="master_revision/1",
+            summary="Legacy revision.",
+            model_used="legacy-writer",
+            counts=dict(revision_module.empty_counts(), owner_needed=1),
+            decisions=[
+                dict(
+                    stable_key=key,
+                    severity="high",
+                    category="unsupported_claim",
+                    summary="unsupported_claim: legacy",
+                    decision="owner_needed",
+                    rationale="Legacy rationale.",
+                    offer_basis=None,
+                    source="missing",
+                )
+            ],
+            edits_applied=[{"section": "executive_summary", "finding_keys": [key]}],
+            edits_dropped=[],
+            authored_sentences=[],
+            findings_sent=1,
+            findings_not_sent=0,
+        )
+        correction.correction_json = canonical(legacy)
+        s.add(correction)
+        s.commit()
+    with Session(env[0]) as s:
+        revision = revision_detail(s, s.get(ReviewPanel, panel))
+    assert revision["summary"] == "Legacy revision." and revision["counts"]["owner_needed"] == 1
+    (decision,) = revision["decisions"]
+    assert decision["stable_key"] == key and decision["members"] == [key]
+    assert decision["cluster_key"] == cluster_key
+    assert revision["decisions_by_finding"] == {key: decision}
+    text = "\n".join(master_revision_markdown(revision))
+    assert "Legacy rationale." in text and key in text

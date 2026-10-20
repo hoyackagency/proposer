@@ -331,6 +331,7 @@ def revision_detail(session, panel):
         else None
     )
     record = load_record(correction)
+    decisions = _claim_decisions(round, record)
     error = correction.error if correction and correction.error else None
     if panel.revision_status == "failed" and not error:
         error = panel.error
@@ -342,7 +343,12 @@ def revision_detail(session, panel):
         "summary": record.get("summary"),
         "model_used": record.get("model_used"),
         "counts": record.get("counts") or empty_counts(),
-        "decisions": record.get("decisions", []),
+        "decisions": decisions,
+        # Each finding's decision: a claim's decision for each of its members (master_revision/2),
+        # or the finding's own decision (master_revision/1).
+        "decisions_by_finding": {
+            member: d for d in decisions for member in d.get("members") or []
+        },
         "edits_applied": record.get("edits_applied", []),
         "edits_dropped": record.get("edits_dropped", []),
         # The writer's own sentences in the finalized draft: the owner reads them before sending.
@@ -360,6 +366,28 @@ def revision_detail(session, panel):
         "prompt_over_cap": record.get("prompt_over_cap"),
         "error": error,
     }
+
+
+def _claim_decisions(round, record):
+    """The record's decisions, each with cluster_key and members. A master_revision/1 record
+    decided findings: each decision keeps its stable_key, is its own only member, and names the
+    claim (derived from the round's report) that holds it."""
+    from app.services.adversarial import clusters
+
+    decisions = [dict(d) for d in record.get("decisions", [])]
+    if record.get("schema_version") != "master_revision/1" or not decisions:
+        return decisions
+    try:
+        report = json.loads(round.report_json or "{}")
+        packet = json.loads(round.packet_json or "{}")
+        claims = clusters.derive(report, packet) if isinstance(report, dict) else []
+    except (TypeError, ValueError, AttributeError, KeyError):
+        claims = []
+    claim_of = {m: c["cluster_key"] for c in claims for m in c.get("members") or []}
+    for d in decisions:
+        d["cluster_key"] = claim_of.get(d.get("stable_key"))
+        d["members"] = [d["stable_key"]] if d.get("stable_key") else []
+    return decisions
 
 
 def review_in_progress(session, proposal_id):

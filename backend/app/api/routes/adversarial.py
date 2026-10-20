@@ -275,14 +275,17 @@ def master_revision_markdown(revision):
             continue
         lines.append(f"\n### {title}")
         for d in items:
-            text = f"- [{(d.get('severity') or '').upper()}] {d.get('summary') or d['stable_key']} — {d.get('rationale') or ''}"
+            text = f"- [{(d.get('severity') or '').upper()}] {d.get('summary') or d.get('cluster_key') or d.get('stable_key')} — {d.get('rationale') or ''}"
             if d.get("offer_basis"):
                 text += f" Offer basis: {d['offer_basis']}"
             lines.append(text)
     if revision["edits_applied"]:
         lines.append("\n### Edited sections")
+        # master_revision/2 edits list claims; master_revision/1 edits listed findings.
         lines += [
-            f"- {e['section']} (findings: {', '.join(e['finding_keys']) or 'none listed'})"
+            f"- {e['section']} (claims: {', '.join(e['cluster_keys']) or 'none listed'})"
+            if "cluster_keys" in e
+            else f"- {e['section']} (findings: {', '.join(e.get('finding_keys') or []) or 'none listed'})"
             for e in revision["edits_applied"]
         ]
     if revision.get("authored_sentences"):
