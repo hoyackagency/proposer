@@ -6,12 +6,26 @@ the same text."""
 
 import hashlib
 import json
-from uuid import uuid4
-from sqlmodel import select
-from app.models.adversarial import ReviewAnswerPass, ReviewFinding, now
-from app.services.adversarial import service, store
+import logging
+import queue
+import threading
+from uuid import UUID, uuid4
+from sqlmodel import Session, select
+from app.models import AgentRun
+from app.models.adversarial import ReviewAnswerPass, ReviewFinding, ReviewPanel, now
+from app.schemas.adversarial import PanelConfig
+from app.services import llm_ledger
+from app.services.adversarial import revision, service, store
 from app.services.adversarial.packet import canonical
-from app.services.proposal_writer_service import _latest_writer_run
+from app.services.adversarial.revision import call_answers_writer, call_auditor
+from app.services.proposal_writer_service import (
+    _latest_writer_run,
+    _loads_dict,
+    _without_review_markers,
+    lock_proposal_drafts,
+)
+
+LOG = logging.getLogger(__name__)
 
 PANEL_NOT_TERMINAL = "The review is still running; answer passes start once it is finished."
 NO_PENDING = "No new owner answers to apply."
@@ -22,6 +36,11 @@ DRAFT_CHANGED = (
 )
 NOT_FINISHED = "Answers can be recorded once the review is finished."
 PASS_RUNNING_EDIT = "An owner-answer pass is running; edit the draft once it finishes."
+INTERRUPTED = "Answer pass interrupted; apply the answers again."
+PASS_FAILED = "Answer pass failed: "
+RECORD_KIND = "owner_answers"
+# The worker's per-proposal claim while it runs a pass (renewed by a heartbeat, as for panels).
+LEASE_SECONDS = 60
 
 ACTIVE_PASS = ("queued", "running")
 # A pass that finished: its answers were sent and decided, whether or not a draft was saved.
@@ -251,3 +270,225 @@ def summary(session, panel, owner_needed, read=None):
         else None,
     }
 
+
+
+# ---------------------------------------------------------------- the pass (review worker)
+
+
+def lease_key(proposal_id):
+    return "answers:" + str(proposal_id)
+
+
+def _settle(engine, pass_id, status, error=None, record=None, tokens=None):
+    with Session(engine, expire_on_commit=False) as s:
+        item = s.get(ReviewAnswerPass, pass_id)
+        item.status = status
+        item.error = error
+        if record is not None:
+            item.record_json = canonical(record)
+        if tokens is not None:
+            item.tokens_used = tokens
+        item.completed_at = now()
+        s.add(item)
+        s.commit()
+    return status
+
+
+def settle_interrupted(engine):
+    """Ruling L: a pass left running by a dead worker (its lease expired) fails as interrupted;
+    its answers stay pending. A pass whose worker still holds the lease is left alone."""
+    with Session(engine) as s:
+        running = list(
+            s.exec(select(ReviewAnswerPass).where(ReviewAnswerPass.status == "running")).all()
+        )
+        found = [(item.id, item.proposal_id) for item in running]
+    for pass_id, proposal_id in found:
+        owner, key = str(uuid4()), lease_key(proposal_id)
+        if not store.acquire(engine, key, owner, 30):
+            continue
+        try:
+            with Session(engine) as s:
+                if s.get(ReviewAnswerPass, pass_id).status != "running":
+                    continue
+            _settle(engine, pass_id, "failed", INTERRUPTED)
+        finally:
+            store.release(engine, key, owner)
+
+
+def _draft_is_base(session, item) -> bool:
+    latest = _latest_writer_run(session, item.proposal_id)
+    return bool(latest) and latest.id == item.base_run_id
+
+
+def _answer_run(session, panel, item, result):
+    """The pass's finalized draft as an unsaved writer AgentRun (the master revision run pattern):
+    the origin's input without review markers, plus the pass and panel lineage."""
+    record = result.record
+    base = session.get(AgentRun, item.base_run_id)
+    origin = None
+    if record.get("origin_run_id"):
+        try:
+            origin = session.get(AgentRun, UUID(record["origin_run_id"]))
+        except (TypeError, ValueError):
+            origin = None
+    payload = _without_review_markers(_loads_dict((origin or base).input_json))
+    if "status" in payload:
+        payload["status"] = record.get("resting_status", "completed")
+    payload.update(record.get("resting_fields") or {})
+    payload.update(
+        {
+            "adversarial_panel_id": str(panel.id),
+            "master_revision_of": str(panel.base_run_id),
+            "answers_pass_of": str(item.id),
+            "revision": record.get("counts") or revision.empty_counts(),
+        }
+    )
+    return AgentRun(
+        proposal_id=item.proposal_id,
+        agent_name="proposal_writer",
+        output_json=canonical(result.candidate),
+        input_json=canonical(payload),
+        model_used=record.get("model_used") or base.model_used,
+        status=record.get("resting_status") or "completed",
+        error_message=record.get("resting_error"),
+    )
+
+
+def _measure_usage(panel_id, since, result, audited):
+    """Ruling E: the pass's gateway usage, its review.answers rows plus the review.audit rows it
+    created (the panel's rows from the pass's start on). Unmeasured: the estimate stays, noted."""
+    tokens, measured = llm_ledger.total_tokens(
+        panel_id=panel_id, callers=("review.answers",), since=since
+    )
+    audit_tokens, audit_measured = (
+        llm_ledger.total_tokens(panel_id=panel_id, callers=("review.audit",), since=since)
+        if audited
+        else (0, True)
+    )
+    if measured and audit_measured:
+        result.record["usage"] = {
+            "tokens": tokens + audit_tokens, "estimated": False, "method": "gateway_usage"
+        }
+        result.tokens_used = tokens + audit_tokens
+    else:
+        result.record["usage"]["note"] = "gateway usage not measured for every call of this pass"
+
+
+def run_pass(engine, pass_id, writer=call_answers_writer, auditor=call_auditor, lease_lost=None):
+    """Run one queued pass: one writer call and at most one commitment-auditor call, then save
+    the new finalized draft (completed), nothing (no_changes) or record the error (failed). The
+    caller holds the pass's lease. Returns the pass status, or None when the lease was lost."""
+    lease_lost = lease_lost or threading.Event()
+    with Session(engine, expire_on_commit=False) as s:
+        item = s.get(ReviewAnswerPass, pass_id)
+        if not item or item.status != "queued":
+            return None
+        item.status = "running"
+        item.started_at = now()
+        s.add(item)
+        s.commit()
+    try:
+        return _run(engine, pass_id, writer, auditor, lease_lost)
+    except Exception:
+        LOG.exception("Answer pass %s stopped unexpectedly", pass_id)
+        return _settle(engine, pass_id, "failed", PASS_FAILED + "the pass stopped unexpectedly.")
+
+
+def _run(engine, pass_id, writer, auditor, lease_lost):
+    from app.services.adversarial import worker
+
+    with Session(engine, expire_on_commit=False) as s:
+        item = s.get(ReviewAnswerPass, pass_id)
+        # Ruling I(b): the answers apply only to the draft they were given for.
+        if not _draft_is_base(s, item):
+            return _settle(engine, pass_id, "failed", DRAFT_CHANGED)
+        panel = s.get(ReviewPanel, item.panel_id)
+        cfg = PanelConfig.model_validate_json(panel.config_json)
+        try:
+            prepared = revision.prepare_answers(s, item)
+        except Exception:
+            LOG.exception("Answer pass preparation failed")
+            return _settle(
+                engine, pass_id, "failed",
+                PASS_FAILED + "it could not be prepared (writer configuration or context).",
+            )
+        panel_id, since = panel.id, item.started_at
+        ids = {"proposal_id": item.proposal_id, "panel_id": panel_id}
+    if not worker.reserve(engine, panel_id, prepared.reserve_tokens, cfg, cancellable=False):
+        return _settle(
+            engine, pass_id, "failed", PASS_FAILED + "the review's token budget is exhausted."
+        )
+    timeout = float(cfg.revision_timeout_seconds)
+    if prepared.transport_timeout:
+        timeout = min(timeout, float(prepared.transport_timeout))
+
+    def never():
+        return False  # A pass has no Cancel; it is bounded by its timeouts.
+
+    def call(name, fn, caller):
+        return worker._call_waiting(
+            engine, panel_id, fn, timeout, lease_lost, name,
+            attribute={"caller": caller, **ids}, cancelled=never,
+        )
+
+    failure, result = None, None
+    waited = call("review-answer-pass", lambda: writer(prepared), "review.answers")
+    if waited == "lease_lost" or lease_lost.is_set():
+        return None  # settle_interrupted fails it once the lease has expired.
+    try:
+        if waited == "timeout":
+            raise queue.Empty
+        ok, value = waited
+        if not ok:
+            failure = f"the writer call failed ({value})"
+        else:
+            screened = revision.screen(prepared, value)
+            request = revision.audit_request(prepared, screened)
+            audit = None
+            if request is not None:
+                if not worker.reserve(engine, panel_id, request.reserve_tokens, cfg, cancellable=False):
+                    raise revision.AuditUnavailable("token budget exhausted")
+                audited = call(
+                    "review-answer-audit", lambda: auditor(prepared, request), "review.audit"
+                )
+                if audited == "lease_lost" or lease_lost.is_set():
+                    return None
+                if audited == "timeout" or not audited[0]:
+                    raise revision.AuditUnavailable(str(audited))
+                audit = audited[1]
+            result = revision.conclude(prepared, screened, request, audit)
+            result.record["kind"] = RECORD_KIND
+            _measure_usage(panel_id, since, result, audited=request is not None)
+    except queue.Empty:
+        seconds = f"{timeout:.1f}".removesuffix(".0")
+        failure = f"the writer did not answer within {seconds} seconds"
+    except revision.AuditUnavailable:
+        failure = revision.AUDIT_UNAVAILABLE
+    except revision.ProtectedChange:
+        failure = "the revision attempted a protected change"
+    except Exception as exc:
+        failure = f"the writer output was invalid ({type(exc).__name__})"
+    if failure:
+        return _settle(engine, pass_id, "failed", PASS_FAILED + failure + ".")
+    with Session(engine, expire_on_commit=False) as s:
+        item = s.get(ReviewAnswerPass, pass_id)
+        status = "no_changes"
+        if result.changed:
+            # Ruling I(b)/K: saved only while the base is still the latest draft (an owner edit or
+            # a full rewrite during the pass wins; nothing is saved).
+            lock_proposal_drafts(s, item.proposal_id)
+            if not _draft_is_base(s, item):
+                s.rollback()
+                return _settle(engine, pass_id, "failed", DRAFT_CHANGED, tokens=result.tokens_used)
+            run = _answer_run(s, s.get(ReviewPanel, item.panel_id), item, result)
+            s.add(run)
+            s.flush()
+            item.run_id = run.id
+            status = "completed"
+        item.status = status
+        item.record_json = canonical(result.record)
+        item.tokens_used = result.tokens_used
+        item.completed_at = now()
+        s.add(item)
+        s.commit()
+    return status

@@ -206,6 +206,16 @@ class MasterRevision(_WriterOutput):
     _clip_summary = field_validator("summary", mode="before")(_clip(4000))
 
 
+# WS11: the owner-answer pass's output, the same fields as MasterRevision. Its own class name is the
+# schema title the gateway routes the call by.
+class OwnerAnswersRevision(_WriterOutput):
+    decisions: list[FindingDecision] = Field(default_factory=list)
+    edits: list[RevisionEdit] = Field(default_factory=list)
+    summary: str = Field(min_length=1, max_length=4000)
+
+    _clip_summary = field_validator("summary", mode="before")(_clip(4000))
+
+
 # Round 6 (K4), round 7 (A1): the commitment auditor's answer, one verdict for EVERY listed sentence
 # id. A missing, repeated or unknown id, or a commitment without a category, makes the audit invalid
 # and it fails closed (nothing is saved). Flags are matched by id only: the auditor never echoes the
