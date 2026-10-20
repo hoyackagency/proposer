@@ -18,9 +18,9 @@ SENTENCES = " ".join(f"Assumption {i} is stated here in a fairly long sentence t
 
 
 def build(n=3, scope="Delivers the thing. It also does more.", rationale="", deferred=(), limits=("Not included.",), weeks=12,
-          burn=3000, kind="deposit_monthly", notes=()):
+          burn=3000, kind="deposit_monthly", notes=(), rate=150, weekly=20):
     ms = [PricingMilestoneEstimate(milestone=f"M{i}", scope=scope, hours=80, estimate=12000) for i in range(1, n + 1)]
-    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=burn, timeline_weeks=weeks,
+    model = PricingCostModel(billing_rate=rate, recommended_weekly_hours=weekly, weekly_burn=burn, timeline_weeks=weeks,
                              total_hours=80 * n, total_budget=12000 * n, milestones=ms, constraint_rationale=rationale,
                              deferred_items=list(deferred))
     schedule = from_pricing_model(model, PaymentTerms(type=kind, advance_percent=20))
@@ -49,6 +49,11 @@ def test_order():
 def test_summary_sentence():
     s, d = build()
     assert page(s, d).splitlines()[0] == "3 milestones, about 240 hours over 12 weeks at roughly 20 hours a week, for $36,000."
+
+
+def test_summary_drops_the_weekly_clause_without_a_weekly_figure():
+    s, d = build(weekly=0)
+    assert page(s, d).splitlines()[0] == "3 milestones, about 240 hours over 12 weeks, for $36,000."
 
 
 def test_scope_cell_is_first_sentence():
@@ -81,9 +86,9 @@ def test_engine_summary_uses_engine_formats_and_completion():
     view = offer_view()
     s = from_offer_view(view, NET)
     first = page(s, NO_DRAFT).splitlines()[0]
-    assert first == (f"{len(s.phases)} milestones, about {hours(s.total_hours)} hours over {round(s.timeline_weeks)} weeks "
-                     f"at roughly {hours(s.weekly_hours)} hours a week, for {money(s.total_price)}. "
-                     f"Estimated completion {day(s.phases[-1].end_date.isoformat())}.")
+    # Engine Pricing states the team's pace, never an hours-a-week average, so the summary prints none.
+    assert first == (f"{len(s.phases)} milestones, about {hours(s.total_hours)} hours over {round(s.timeline_weeks)} weeks, "
+                     f"for {money(s.total_price)}. Estimated completion {day(s.phases[-1].end_date.isoformat())}.")
     assert s.target_state is None and re.search(r"\| [A-Z][a-z]+ \d+, \d{4} \| ", page(s, NO_DRAFT))
 
 
@@ -113,7 +118,7 @@ def fmt(value):
 def test_model_invoice_cents_print_only_when_needed():
     s, d = build()
     body = page(s, d)
-    assert "| Deposit | $7,200 | $7,200 |" in body and "| Month 1 | Month 1 | $13,035 |" in body
+    assert "| Deposit | $7,200 | $7,200 |" in body and "| Month 1 | Monthly invoice | $13,035 |" in body
     s, d = build(weeks=24, burn=1001)
     assert any(round(i.amount * 100) % 100 for i in s.invoices) and re.search(r"\| \$\d[\d,]*\.\d{2} \|", page(s, d))
 
@@ -130,7 +135,14 @@ def test_payment_rows_match_schedule(kind):
 def test_when_column_model_basis():
     s, d = build(weeks=24, burn=1000)
     body = page(s, d)
-    assert "| Kickoff | Deposit |" in body and "| Month 1 | Month 1 |" in body and "| Week 24 | Final |" in body
+    assert "| Kickoff | Deposit |" in body and "| Month 1 | Monthly invoice |" in body and "| Week 24 | Final |" in body
+    assert "| Month 1 | Month 1 |" not in body
+
+
+@pytest.mark.parametrize("week, when", [(2.5, "Week 3"), (3.5, "Week 4"), (2.49, "Week 2"), (0.4, "Week 1")])
+def test_when_rounds_weeks_half_up(week, when):
+    s, _ = build()
+    assert eg._when(s, eg.Invoice("M1 acceptance", week, None, 1.0, 1.0)) == when
 
 
 def test_no_terms_no_payment_table():
@@ -158,8 +170,35 @@ def test_glance_hides_out_of_scope_when_scope_hidden():
 
 
 def test_empty_assumptions_omitted():
-    s, d = build(rationale="", deferred=())
+    s, d = build(rationale="Internal reasoning.", deferred=(), rate=0, weekly=0)
     assert "**Assumptions**" not in page(s, d)
+
+
+def test_assumptions_state_the_rate_and_pace_as_pricing_prints_them():
+    from app.services.proposal_writer_service import _render_pricing_model_markdown
+    s, d = build(**SMALL)
+    body = page(s, d)
+    assert "- Blended billing rate of $150/hr, at a recommended 20 hrs/week." in body
+    pricing = _render_pricing_model_markdown(d.pricing_model)
+    assert "| Blended billing rate | $150/hr |" in pricing and "| Recommended weekly burn | 20 hrs/week" in pricing
+    assert "- Blended billing rate of $150/hr." in page(*build(**SMALL, weekly=0))
+    assert "- Recommended pace of 20 hrs/week." in page(*build(**SMALL, rate=0))
+
+
+def test_engine_assumption_is_the_team_line_pricing_prints():
+    from app.services.engine_pricing_render import pricing_summary, team
+    view = offer_view()
+    s = from_offer_view(view, NET)
+    line = team(view.row["resources"], view.row["pace"])
+    assert f"- Team: {line}." in page(s, NO_DRAFT) and f"| Team | {line} |" in pricing_summary(view, "")
+
+
+def test_rationale_never_printed():
+    rationale = "These are provisional internal T&M planning allowances. Budget fit at $60,000 is not yet demonstrated."
+    s, d = build(**SMALL, rationale=rationale, deferred=("Reporting",))
+    for level in range(len(eg._TRIM_LEVELS)):
+        body = at_level(s, d, level)
+        assert "internal" not in body and "$60,000" not in body and "provisional" not in body
 
 
 def test_deferred_items_listed():
@@ -167,9 +206,11 @@ def test_deferred_items_listed():
     assert "- Deferred to a later phase: Reporting; Mobile." in page(s, d)
 
 
-def test_assumptions_capped_at_five_sentences():
-    s, d = build(n=1, rationale=" ".join(f"S{i} here." for i in range(9)), deferred=())
-    assert page(s, d).count("- S") == 5
+def test_deferred_items_trailing_punctuation_stripped():
+    s, d = build(**SMALL, deferred=("Reporting rollout.", "Mobile app;", "Exports:"))
+    body = page(s, d)
+    assert "- Deferred to a later phase: Reporting rollout; Mobile app; Exports." in body
+    assert ".;" not in body and ".." not in body
 
 
 def test_out_of_scope_truncated_with_pointer():
@@ -179,16 +220,16 @@ def test_out_of_scope_truncated_with_pointer():
 
 
 # Each draft overflows at ladder level `over` and fits exactly at level `fits`
-# (levels: 0 untrimmed, 1 cells, 2 collapse, 3 assumptions 3, 4 exclusions 3, 5 assumptions 1, 6 exclusions 1).
+# (levels: 0 untrimmed, 1 cells, 2 collapse, 3 exclusions 3, 4 assumptions 1, 5 exclusions 1).
 SMALL = dict(n=2, kind="substantial_completion")
 LONG = ("x" * 100,) * 6
+DEFERRED = "Deferred work item described at some length to take room on the page "
 OVERFLOW = {
-    1: (dict(SMALL, scope="w" * 300, rationale=SENTENCES, deferred=("a",), limits=("x" * 40,)), 0, 3),
-    2: (dict(n=2, weeks=30, burn=1000, rationale="One.", limits=("x" * 40,)), 1, 2),
-    3: (dict(SMALL, rationale=SENTENCES, deferred=("a",), limits=("x" * 40,)), 2, 3),
-    4: (dict(SMALL, limits=LONG), 3, 4),
-    5: (dict(SMALL, rationale=SENTENCES, deferred=("a",), limits=("x" * 60,) * 3), 4, 5),
-    6: (dict(SMALL, rationale=SENTENCES, deferred=("a",), limits=("x" * 100,) * 6), 5, 6),
+    1: (dict(SMALL, scope="w" * 300, limits=("x" * 60,) * 6), 0, 3),
+    2: (dict(n=2, weeks=30, burn=1000, limits=("x" * 40,)), 1, 2),
+    3: (dict(SMALL, limits=("x" * 60,) * 6), 2, 3),
+    4: (dict(SMALL, deferred=(DEFERRED * 10,), limits=("x" * 60,) * 3), 3, 4),
+    5: (dict(SMALL, deferred=(DEFERRED * 10,), limits=LONG), 4, 5),
 }
 
 
@@ -204,15 +245,13 @@ def test_trim_step(step):
         assert "w" * 79 + "…" in body and "w" * 80 not in body
     if step == 2:
         assert re.search(r"\| … \| \d+ more monthly invoices \| \$[\d,.]+ \| \$[\d,.]+ \|", body)
-        assert "| Month 1 |" in body and "| Month 2 |" not in body and "| Month 5 | Month 5 |" in body
+        assert "| Month 1 |" in body and "| Month 2 |" not in body and "| Month 5 | Monthly invoice |" in body
     if step == 3:
-        assert body.count("- Assumption") == 3 and "Deferred" not in body
-    if step == 4:
         assert body.count("- x") == 3 and eg.OUT_OF_SCOPE_POINTER in body
+    if step == 4:
+        assert body.count("- Blended billing rate") == 1 and "Deferred to a later phase" not in body
     if step == 5:
-        assert body.count("- Assumption") == 1
-    if step == 6:
-        assert body.count("- x") == 1 and body.count("- Assumption") == 1 and eg.OUT_OF_SCOPE_POINTER in body
+        assert body.count("- x") == 1 and body.count("- Blended billing rate") == 1 and eg.OUT_OF_SCOPE_POINTER in body
 
 
 def test_collapse_amount_is_the_hidden_rows_sum():
@@ -229,14 +268,14 @@ def test_realistic_drafts_keep_an_assumption_and_an_exclusion(n):
     s, d = build(n=n, scope="Delivers the milestone with some real description of the work. More.", rationale=SENTENCES,
                  deferred=("Reporting", "Mobile app"), limits=limits, weeks=20, burn=2000)
     body = page(s, d)
-    assert "**Assumptions**" in body and body.count("- Assumption") >= 1 and "**Out of scope**" in body and body.count("- Limitation") >= 1
+    assert "**Assumptions**" in body and body.count("- Blended billing rate") == 1 and "**Out of scope**" in body and body.count("- Limitation") >= 1
     assert "<!-- chart:investment -->" in body
 
 
 def test_lists_never_trimmed_to_zero_even_when_overflowing():
     s, d = build(n=12, rationale=SENTENCES, limits=LONG, weeks=40, burn=400)
     body = page(s, d)
-    assert glance_units(body) > PAGE_UNIT_CAPACITY and "- Assumption" in body and "- x" in body
+    assert glance_units(body) > PAGE_UNIT_CAPACITY and "- Blended billing rate" in body and "- x" in body
 
 
 def test_chart_never_trimmed():

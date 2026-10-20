@@ -14,7 +14,7 @@ from typing import Literal
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import PricingCostModel
 from app.services.engine_pricing import OfferView
-from app.services.engine_pricing_render import target_state
+from app.services.engine_pricing_render import target_state, team
 
 WEEKS_PER_MONTH = 4.345
 
@@ -54,6 +54,8 @@ class EngagementSchedule:
     terms: PaymentTerms | None
     target_date: date | None
     target_state: str | None = None
+    billing_rate: float | None = None  # model basis: the blended rate Pricing's summary table prints
+    team: str | None = None  # engine basis: the team and pace exactly as engine Pricing prints them
 
 
 def is_trivial_for_charts(schedule: EngagementSchedule) -> bool:
@@ -150,7 +152,9 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
         begin = end
     weekly_burn = float(model.weekly_burn)
     invoices = _model_invoices(terms, phases, _cents(total_price), weekly_burn if math.isfinite(weekly_burn) else 0.0, weeks) if terms else []
-    return EngagementSchedule("model", None, total_hours, total_price, weekly_hours, weekly_burn, weeks, phases, invoices, terms, None)
+    rate = float(model.billing_rate)
+    return EngagementSchedule("model", None, total_hours, total_price, weekly_hours, weekly_burn, weeks, phases, invoices, terms, None,
+                              billing_rate=rate if _finite_positive(rate) else None)
 
 
 def _weeks_between(start: date, when: date) -> float:
@@ -180,6 +184,7 @@ def from_offer_view(view: OfferView, terms: PaymentTerms | None) -> EngagementSc
             begin_date = end_date
         weeks = _weeks_between(start, date.fromisoformat(view.row["end_date"]))
         target = date.fromisoformat(view.target_date) if view.target_date else None
+        team_text = team(view.row["resources"], view.row["pace"])
     except (KeyError, ValueError, TypeError, ArithmeticError):
         return None
     if weeks <= 0:
@@ -195,7 +200,7 @@ def from_offer_view(view: OfferView, terms: PaymentTerms | None) -> EngagementSc
         return None
     fee = fee_cents / 100
     return EngagementSchedule("engine", start, total_hours, fee, total_hours / weeks, fee / weeks, weeks, phases,
-                              _close(raw), terms, target, target_state(view))
+                              _close(raw), terms, target, target_state(view), team=team_text)
 
 
 _TERMS_PARAGRAPH = re.compile(r"Payment terms:.*?(?=\n\n|\Z)", re.S)
@@ -208,15 +213,20 @@ _DUE_WITHIN = re.compile(r"Invoices are due within (\d+) days")
 _REVIEW = re.compile(r"(\d+) business days to review")
 
 
+def pricing_terms_paragraph(text: str) -> str | None:
+    """The last "Payment terms: ..." paragraph of a Pricing section, verbatim; None when there is none."""
+    matches = _TERMS_PARAGRAPH.findall(text or "")
+    return matches[-1].strip() if matches else None
+
+
 def terms_from_pricing_text(text: str) -> PaymentTerms | None:
     """The terms Proposer itself wrote into a Pricing section, read back from its own template sentences.
 
     Only the vocabulary of `_structured_payment_terms`, `_escrow_text`, `PRICING_PAYMENT_TERMS` and the free-text
     parser's templates is recognised; a reworded or hand-written sentence gives None (no terms, no payment table)."""
-    matches = _TERMS_PARAGRAPH.findall(text or "")
-    if not matches:
+    sentence = pricing_terms_paragraph(text)
+    if sentence is None:
         return None
-    sentence = matches[-1]
     review = _REVIEW.search(sentence)
     review_days = int(review.group(1)) if review else None
     deposit = _DEPOSIT.search(sentence)
@@ -247,14 +257,22 @@ def terms_from_pricing_text(text: str) -> PaymentTerms | None:
         return None
 
 
-def resolve_schedule_terms(proposal, profile, draft) -> PaymentTerms | None:
-    """Stored or default terms (with the Upwork-safe override), else the terms the draft's own Pricing text states, else None."""
+def resolve_schedule_terms_and_caption(proposal, profile, draft) -> tuple[PaymentTerms | None, str | None]:
+    """The schedule's terms and, when they were read from the draft's Pricing text, that "Payment terms: ..." paragraph
+    verbatim (the glance caption then repeats Pricing's own words). Stored or default terms give no caption."""
     from app.services.export_check.facts import resolve_terms
 
     terms = resolve_terms(proposal, profile)
     if terms is not None:
-        return terms
-    return terms_from_pricing_text(getattr(draft, "pricing", "") or "")
+        return terms, None
+    pricing = getattr(draft, "pricing", "") or ""
+    terms = terms_from_pricing_text(pricing)
+    return (terms, pricing_terms_paragraph(pricing)) if terms is not None else (None, None)
+
+
+def resolve_schedule_terms(proposal, profile, draft) -> PaymentTerms | None:
+    """Stored or default terms (with the Upwork-safe override), else the terms the draft's own Pricing text states, else None."""
+    return resolve_schedule_terms_and_caption(proposal, profile, draft)[0]
 
 
 # --- The "Engagement at a Glance" page (WS12): a budgeted, one-page layout --------------------------------------------
@@ -295,7 +313,7 @@ def _number(value: float) -> str:
     return f"{round(value):,}"
 
 
-def _hours(schedule: EngagementSchedule, value: float) -> str:
+def pricing_hours(schedule: EngagementSchedule, value: float) -> str:
     """Hours as the basis' own Pricing table prints them."""
     from app.services.engine_pricing_render import hours
 
@@ -328,9 +346,11 @@ def _summary(schedule: EngagementSchedule) -> str:
     count = len(schedule.phases)
     noun = "milestone" if count == 1 else "milestones"
     weeks = max(round(schedule.timeline_weeks), 1)
-    weekly = _hours(schedule, schedule.weekly_hours)
-    line = (f"{count} {noun}, about {_hours(schedule, schedule.total_hours)} hours over {weeks} {'week' if weeks == 1 else 'weeks'} "
-            f"at roughly {weekly} hours a week, for {_price(schedule, schedule.total_price)}.")
+    # The weekly figure prints only on the model basis, where Pricing states it; engine Pricing states the team's pace.
+    weekly = (f" at roughly {pricing_hours(schedule, schedule.weekly_hours)} hours a week"
+              if schedule.basis == "model" and _finite_positive(schedule.weekly_hours) else "")
+    line = (f"{count} {noun}, about {pricing_hours(schedule, schedule.total_hours)} hours over {weeks} {'week' if weeks == 1 else 'weeks'}"
+            f"{weekly}, for {_price(schedule, schedule.total_price)}.")
     if schedule.basis == "engine" and schedule.phases and schedule.phases[-1].end_date:
         line += f" Estimated completion {day(schedule.phases[-1].end_date.isoformat())}"
         if schedule.target_date and schedule.target_state:
@@ -351,7 +371,7 @@ def _scope_table(schedule: EngagementSchedule, draft, cell_limit: int) -> str:
     rows = ["| Milestone | What it delivers | Hours | Price |", "| --- | --- | ---: | ---: |"]
     for p in schedule.phases:
         delivers = _clip(_first_sentence(scopes[p.id]), cell_limit)
-        rows.append(f"| {_cell_text(p.label)} | {_cell_text(delivers)} | {_hours(schedule, p.hours)} | {_price(schedule, p.price)} |")
+        rows.append(f"| {_cell_text(p.label)} | {_cell_text(delivers)} | {pricing_hours(schedule, p.hours)} | {_price(schedule, p.price)} |")
     return "\n".join(rows)
 
 
@@ -362,7 +382,12 @@ def _when(schedule: EngagementSchedule, invoice: Invoice) -> str:
         return day(invoice.date.isoformat())
     if invoice.label.startswith("Month "):
         return invoice.label
-    return "Kickoff" if invoice.week <= 0 else f"Week {max(round(invoice.week), 1)}"
+    return "Kickoff" if invoice.week <= 0 else f"Week {max(math.floor(invoice.week + 0.5), 1)}"  # half-up, not banker's
+
+
+def _invoice_label(invoice: Invoice) -> str:
+    """The Invoice column: a monthly row says what it is; its month already sits in the When column."""
+    return "Monthly invoice" if invoice.label.startswith("Month ") else invoice.label
 
 
 def _hidden_months(schedule: EngagementSchedule) -> list[int]:
@@ -383,17 +408,31 @@ def _payment_table(schedule: EngagementSchedule, collapse: bool) -> str:
                 summed = (_cents(after) - _cents(before)) / 100
                 rows.append(f"| … | {len(hidden)} more monthly invoices | {_invoice_money(schedule, summed)} | {_invoice_money(schedule, after)} |")
             continue
-        rows.append(f"| {_cell_text(_when(schedule, inv))} | {_cell_text(inv.label)} | {_invoice_money(schedule, inv.amount)} | "
+        rows.append(f"| {_cell_text(_when(schedule, inv))} | {_cell_text(_invoice_label(inv))} | {_invoice_money(schedule, inv.amount)} | "
                     f"{_invoice_money(schedule, inv.cumulative)} |")
     return "\n".join(rows)
 
 
-def _assumption_bullets(draft) -> list[str]:
+def _rate_and_pace(schedule: EngagementSchedule) -> str | None:
+    """The rate and weekly pace in the words and formats Pricing prints them; None when Pricing states neither."""
+    if schedule.basis == "engine":
+        return f"Team: {schedule.team}." if schedule.team else None
+    rate = f"${schedule.billing_rate:,.0f}/hr" if schedule.billing_rate else None
+    pace = f"{schedule.weekly_hours:g} hrs/week" if _finite_positive(schedule.weekly_hours) else None
+    if rate and pace:
+        return f"Blended billing rate of {rate}, at a recommended {pace}."
+    if rate:
+        return f"Blended billing rate of {rate}."
+    return f"Recommended pace of {pace}." if pace else None
+
+
+def _assumption_bullets(schedule: EngagementSchedule, draft) -> list[str]:
+    """Deterministic facts Pricing already states: the rate and pace, then the deferred items. Never the pricing model's
+    rationale, which is the pricing expert's internal reasoning."""
+    bullets = [b for b in (_rate_and_pace(schedule),) if b]
     model = getattr(draft, "pricing_model", None)
-    if not model:
-        return []
-    bullets = [s.strip() for s in _SENTENCE_END.split(" ".join((model.constraint_rationale or "").split())) if s.strip()][:5]
-    deferred = [d.strip() for d in model.deferred_items if d and d.strip()]
+    deferred = [" ".join(str(d).split()).rstrip(".;,: ") for d in (model.deferred_items if model else []) if d and str(d).strip()]
+    deferred = [d for d in deferred if d]
     if deferred:
         bullets.append("Deferred to a later phase: " + "; ".join(deferred) + ".")
     return bullets
@@ -413,15 +452,15 @@ def _out_of_scope(draft, limit: int | None) -> str:
 
 
 # (scope cell limit, collapse monthly rows, assumptions kept, out-of-scope bullets or None): the trim ladder, in order.
-# Assumptions and exclusions are never trimmed below one bullet; the chart is never trimmed.
+# Assumptions (at most two: rate and pace, deferred items) and exclusions are never trimmed below one bullet; the chart
+# is never trimmed.
 _TRIM_LEVELS = (
-    (120, False, 5, None),  # untrimmed
-    (80, False, 5, None),   # a: "What it delivers" cells to 80 characters
-    (80, True, 5, None),    # b: monthly invoice rows collapsed
-    (80, True, 3, None),    # c: assumptions to 3 bullets
-    (80, True, 3, 3),       # d: exclusions to 3 bullets plus the pointer
-    (80, True, 1, 3),       # e: assumptions to 1 bullet
-    (80, True, 1, 1),       # f: exclusions to 1 bullet plus the pointer
+    (120, False, 2, None),  # untrimmed
+    (80, False, 2, None),   # a: "What it delivers" cells to 80 characters
+    (80, True, 2, None),    # b: monthly invoice rows collapsed
+    (80, True, 2, 3),       # c: exclusions to 3 bullets plus the pointer
+    (80, True, 1, 3),       # d: assumptions to 1 bullet (the rate and pace)
+    (80, True, 1, 1),       # e: exclusions to 1 bullet plus the pointer
 )
 
 
@@ -433,7 +472,7 @@ def _compose(schedule, draft, level, *, terms_text, support_text, scope_hidden, 
         parts.append(" ".join(t for t in (terms_text.strip(), (support_text or "").strip()) if t))
         if chart and len(schedule.invoices) >= 2:
             parts.append("<!-- chart:investment -->")
-    bullets = _assumption_bullets(draft)[:assumptions_kept]
+    bullets = _assumption_bullets(schedule, draft)[:assumptions_kept]
     if bullets:
         parts.append("\n".join(["**Assumptions**", ""] + [f"- {b}" for b in bullets]))
     if not scope_hidden:
@@ -447,7 +486,7 @@ def glance_markdown(schedule: EngagementSchedule, draft, *, terms_text: str | No
                     scope_hidden: bool, chart: bool) -> str:
     """The glance section body, trimmed step by step until it fits one page; the chart is never trimmed.
 
-    Every figure comes from `schedule`; the draft supplies only scope, assumptions and exclusions text. When the page
+    Every figure comes from `schedule`; the draft supplies only scope, deferred-item and exclusions text. When the page
     still overflows after the last step it is returned as is and prints on a second page.
     """
     body = ""

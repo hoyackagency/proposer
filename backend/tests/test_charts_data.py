@@ -217,3 +217,31 @@ def test_trivial_schedule_kinds() -> None:
 def test_marker_re_generic() -> None:
     assert MARKER_RE.match("<!-- chart:investment -->") and MARKER_RE.match("<!-- chart:phases -->")
     assert not MARKER_RE.match("<!-- chart:Bad1 -->")
+
+
+def test_schedule_chart_hour_labels_match_pricing() -> None:
+    import dataclasses
+
+    from tests.engine_run_fixtures import offer_view
+    from app.services.engagement import from_offer_view
+    from app.services.engine_pricing_render import hours as fmt_hours
+
+    ms = [PricingMilestoneEstimate(milestone=f"M{i + 1}", scope="s", hours=h, estimate=1000) for i, h in enumerate((12.5, 30))]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=10, weekly_burn=1500, timeline_weeks=5,
+                             total_hours=42.5, total_budget=2000, milestones=ms)
+    s = from_pricing_model(model, None)
+    for make in (data.phases_spec, data.hours_spec):
+        assert [b["hours_label"] for b in make(s)["bars"]] == ["12.5", "30"]  # Pricing's {hours:g}, never "13"
+    engine = from_offer_view(offer_view(), None)
+    assert [b["hours_label"] for b in data.hours_spec(engine)["bars"]] == [fmt_hours(p.hours) for p in engine.phases]
+    # The alt total is the schedule's total, which Pricing prints, not a re-sum of the bars.
+    assert "totalling 50 hours" in data.hours_spec(dataclasses.replace(s, total_hours=50.0))["alt"]
+
+
+def test_chart_scripts_print_the_hours_label() -> None:
+    from pathlib import Path
+
+    static = Path(data.__file__).resolve().parents[2] / "charts_static"
+    for name in ("hours.js", "phases.js"):
+        script = (static / name).read_text()
+        assert 'b.hours_label + " h"' in script and 'num(b.hours) + " h"' not in script

@@ -47,7 +47,7 @@ def bind(session, proposal, draft, *, charts: bool):
 
     if not isinstance(draft, ProposalDraft) or not standard_template(session, proposal, draft):
         return draft
-    terms = engagement.resolve_schedule_terms(proposal, get_profile(session), draft)
+    terms, pricing_caption = engagement.resolve_schedule_terms_and_caption(proposal, get_profile(session), draft)
     view = engine_offer_view(session, proposal)
     if view is not None:
         basis, schedule = "engine", engagement.from_offer_view(view, terms)
@@ -58,9 +58,13 @@ def bind(session, proposal, draft, *, charts: bool):
     if schedule is None:
         log.info("engagement schedule is degenerate for proposal %s; no glance page or schedule charts", proposal.id)
         return draft
-    # The glance page's terms caption uses the words Pricing prints: the engine Pricing's terms on the engine basis,
-    # the resolved terms on the model basis (None there means no payment table).
-    terms_text = payment_terms_text(session, proposal) if basis == "engine" else (_structured_payment_terms(terms) if terms else None)
+    # The glance page's terms caption uses the words Pricing prints: the engine Pricing's terms on the engine basis; on
+    # the model basis Pricing's own paragraph when the terms were read from it, else the resolved terms (None there
+    # means no payment table).
+    if basis == "engine":
+        terms_text = payment_terms_text(session, proposal)
+    else:
+        terms_text = pricing_caption or (_structured_payment_terms(terms) if terms else None)
     update: dict = {"engagement": {"schedule": schedule, "terms_text": terms_text}}
     if charts and chart_service.wanted(session, proposal, draft):
         kinds = tuple(k for k in chart_service.kinds_for(basis, schedule) if k in chart_service.data.SCHEDULE_KINDS

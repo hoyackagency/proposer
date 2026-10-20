@@ -215,3 +215,60 @@ def test_wanted_gov_keeps_the_engine_rule(session) -> None:  # noqa: F811
     assert charts.wanted(session, proposal, draft) is False
     offer(session, proposal)
     assert charts.wanted(session, proposal, draft) is True
+
+
+# WS12 final fix 2: on the model basis with no stored or default terms, the glance caption is Pricing's own
+# "Payment terms: ..." paragraph, verbatim, for every template the writer can print (structured and free text).
+FREE_TEXT_CONSTRAINTS = (
+    "Payments go through Upwork escrow with a 20% advance; 5 business days to review each delivery.",
+    "Funds are held in escrow, 30% upfront.",
+    "All milestones funded in escrow, no deposit.",
+    "Upwork escrow only.",
+    "No deposit; invoice at substantial completion, net 45.",
+    "Invoice at substantial completion, net 30.",
+)
+
+
+def _pricing_terms_text(constraints: str) -> str:
+    from app.schemas.proposal_writer import ProposalWriterRequest
+    from app.services.proposal_writer_service import _payment_terms_for_request
+
+    return _payment_terms_for_request(ProposalWriterRequest(adversarial_constraints=constraints))
+
+
+@pytest.mark.parametrize("constraints", FREE_TEXT_CONSTRAINTS)
+def test_model_caption_is_pricing_paragraph_for_free_text_terms(standard_bound, constraints) -> None:
+    from app.services.engagement import terms_from_pricing_text
+
+    s, proposal, _ = standard_bound
+    proposal.payment_terms_json = None
+    s.add(proposal); s.commit(); s.refresh(proposal)
+    paragraph = _pricing_terms_text(constraints)
+    assert terms_from_pricing_text(paragraph) is not None  # every template here is one the parser reads back
+    draft = STANDARD.model_copy(update={"pricing": _render_pricing_model_markdown(MODEL, paragraph)})
+    d = bind(s, proposal, draft, charts=False)
+    assert d.engagement["terms_text"] == paragraph and d.engagement["schedule"].invoices
+
+
+def test_escrow_caption_keeps_pricing_words(standard_bound) -> None:
+    s, proposal, _ = standard_bound
+    proposal.payment_terms_json = None
+    s.add(proposal); s.commit(); s.refresh(proposal)
+    paragraph = _pricing_terms_text("Funds are held in escrow, 30% upfront.")
+    d = bind(s, proposal, STANDARD.model_copy(update={"pricing": _render_pricing_model_markdown(MODEL, paragraph)}), charts=False)
+    assert "funded in escrow" in d.engagement["terms_text"] and "Upwork" not in d.engagement["terms_text"]
+
+
+def test_model_caption_from_stored_terms_is_rendered(standard_bound) -> None:
+    s, proposal, _ = standard_bound
+    d = bind(s, proposal, _latest(s, proposal), charts=False)
+    assert d.engagement["terms_text"] == _structured_payment_terms(TERMS)
+
+
+def test_unparsed_pricing_terms_give_no_caption(standard_bound) -> None:
+    s, proposal, _ = standard_bound
+    proposal.payment_terms_json = None
+    s.add(proposal); s.commit(); s.refresh(proposal)
+    paragraph = _pricing_terms_text("No deposit for this one.")
+    d = bind(s, proposal, STANDARD.model_copy(update={"pricing": _render_pricing_model_markdown(MODEL, paragraph)}), charts=False)
+    assert d.engagement["terms_text"] is None and d.engagement["schedule"].invoices == []

@@ -270,7 +270,7 @@ SPILL_RULES = (
 
 def _first_content_page(pages: list[str], marker: str) -> int | None:
     # "See <heading>." is the glance page's pointer to a section, not the section.
-    pattern = re.compile(r"(?<!See )" + re.escape(marker))
+    pattern = re.compile(r"(?<!See\s)" + re.escape(marker))
     for index, page in enumerate(pages[3:], start=3):
         if pattern.search(page):
             return index

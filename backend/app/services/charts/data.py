@@ -7,7 +7,7 @@ from decimal import Decimal
 from app.estimation.engine.uncertainty import multiplier, normal_cdf, sigmas
 from app.estimation.registry import registry
 from app.services.engine_pricing_render import hours as fmt_hours
-from app.services.engagement import EngagementSchedule, is_trivial_for_charts
+from app.services.engagement import EngagementSchedule, is_trivial_for_charts, pricing_hours
 from app.services.engine_pricing_render import money, team
 from app.services.engine_runs.calendar import end_date, working_weeks
 
@@ -186,8 +186,8 @@ def _check_phases(schedule: EngagementSchedule) -> None:
 
 def phases_spec(schedule: EngagementSchedule) -> dict:
     _check_phases(schedule)
-    bars = [{"id": p.id, "label": p.label[:40], "begin": round(p.begin, 2), "end": round(p.end, 2), "hours": p.hours}
-            for p in schedule.phases]
+    bars = [{"id": p.id, "label": p.label[:40], "begin": round(p.begin, 2), "end": round(p.end, 2), "hours": p.hours,
+             "hours_label": pricing_hours(schedule, p.hours)} for p in schedule.phases]
     largest = max(schedule.phases, key=lambda p: p.hours)
     weeks = round(schedule.timeline_weeks, 1)
     return {
@@ -202,12 +202,13 @@ def phases_spec(schedule: EngagementSchedule) -> dict:
 
 def hours_spec(schedule: EngagementSchedule) -> dict:
     _check_phases(schedule)
-    bars = [{"id": p.id, "label": p.label[:40], "hours": p.hours} for p in schedule.phases]
+    bars = [{"id": p.id, "label": p.label[:40], "hours": p.hours, "hours_label": pricing_hours(schedule, p.hours)}
+            for p in schedule.phases]
     largest = max(schedule.phases, key=lambda p: p.hours)
     return {
         "kind": "hours", "title": "Estimated hours by milestone",
         "caption": "Hours of effort planned for each milestone.",
-        "alt": (f"{_plural(len(bars), 'milestone')} totalling {_num(sum(p.hours for p in schedule.phases))} hours; "
+        "alt": (f"{_plural(len(bars), 'milestone')} totalling {_num(schedule.total_hours)} hours; "
                 f"{largest.id} is the largest at {_num(largest.hours)} hours."),
         "source": SOURCE, "width": WIDTH, "height": 60 + 26 * len(bars), "bars": bars,
     }

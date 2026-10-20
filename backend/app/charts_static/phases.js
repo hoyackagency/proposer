@@ -17,7 +17,7 @@
     svg.append("rect").attr("class", "bar").attr("x", x0).attr("y", y + 6).attr("width", Math.max(2, x1 - x0))
       .attr("height", rowH - 12).attr("rx", 2).attr("fill", "#4463F4");
     svg.append("text").attr("class", "label").attr("x", x1 + 5).attr("y", y + rowH / 2 + 3)
-      .text(num(b.hours) + " h");
+      .text(b.hours_label + " h");
   });
   svg.append("text").attr("class", "source").attr("x", s.width - m.right).attr("y", s.height - 4)
     .attr("text-anchor", "end").text(s.source);

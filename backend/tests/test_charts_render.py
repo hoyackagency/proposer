@@ -245,4 +245,4 @@ def test_long_milestone_names_show_in_full(kind) -> None:
     image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"{kind}-long")
     for n in names:
         assert f">{n[:40].replace('&', '&amp;')}</text>" in image.svg
-    assert ">10,000 h</text>" in image.svg
+    assert ">10000 h</text>" in image.svg  # the model-basis Pricing table's own {hours:g} format

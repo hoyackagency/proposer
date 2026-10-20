@@ -333,3 +333,64 @@ def test_engine_basis_glance_uses_the_engine_pricing_terms(fake_render, offered)
     terms = payment_terms_text(s, proposal)
     assert terms in glance and terms in pricing
     assert len(FIGURE_RE.findall(glance)) == 1 and len(FIGURE_RE.findall(pricing)) == 3
+
+
+RATIONALE = ("These are provisional internal T&M planning allowances; budget fit is not yet demonstrated against the "
+             "client's $60,000 signal. Resolve whether the proposal represents the full scope.")
+
+
+@pytest.fixture
+def rationale_bound(standard_bound):
+    """standard_bound with the pricing expert's internal reasoning on the stored model (WS12 final fix 1)."""
+    s, proposal, tmp_path = standard_bound
+    model = STANDARD.pricing_model.model_copy(update={"constraint_rationale": RATIONALE, "deferred_items": ["Reporting rollout."]})
+    draft = STANDARD.model_copy(update={"pricing_model": model})
+    s.add(AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", input_json=json.dumps({"source": "import"}),
+                   output_json=draft.model_dump_json()))
+    s.commit()
+    return s, proposal, tmp_path, draft
+
+
+def _docx_text(path) -> str:
+    doc = Document(path)
+    cells = [cell.text for table in doc.tables for row in table.rows for cell in row.cells]
+    return "\n".join([p.text for p in doc.paragraphs] + cells)
+
+
+def _no_rationale(text: str) -> None:
+    assert "internal" not in text and "$60,000" not in text
+
+
+def test_constraint_rationale_never_reaches_the_client(fake_render, rationale_bound) -> None:
+    s, proposal, tmp_path, _ = rationale_bound
+    md = _markdown(s, proposal, tmp_path / "md")
+    glance = _section(md, GLANCE_HEADING)
+    assert "- Blended billing rate of $150/hr, at a recommended 20 hrs/week." in glance
+    assert docs.latest_proposal_draft(s, proposal.id).pricing_model.constraint_rationale == RATIONALE
+    _no_rationale(md)
+    html = docs.render_preview_html(s, proposal.id)
+    assert "Blended billing rate of $150/hr" in html
+    _no_rationale(html)
+    record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
+    text = _docx_text(record.storage_key)
+    assert "Blended billing rate of $150/hr" in text
+    _no_rationale(text)
+
+
+@needs_chromium
+def test_constraint_rationale_never_reaches_the_packet(fake_render, rationale_bound) -> None:
+    from app.services.adversarial.packet import build_packet
+
+    s, proposal, _, draft = rationale_bound
+    packet = build_packet(s, proposal, draft.model_dump(), "rev")
+    rendered = next(d["text"] for d in packet["documents"] if d["document_id"] == "proposal")
+    assert f"# {GLANCE_HEADING}" in rendered and "Blended billing rate of $150/hr" in rendered
+    _no_rationale(rendered)
+
+
+def test_first_content_page_pointer_allows_any_space() -> None:
+    from app.services.export_check.checks import _first_content_page
+
+    pages = ["cover", "toc", "history", "See Scope Limitations (Phase 1).", "See\nScope Limitations (Phase 1).",
+             "Scope Limitations (Phase 1) start here."]
+    assert _first_content_page(pages, "Scope Limitations (Phase 1)") == 5
