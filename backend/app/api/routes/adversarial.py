@@ -232,13 +232,17 @@ def get_attempt(
 
 @router.get(PREFIX + "/{panel_id}/report", response_class=PlainTextResponse)
 def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
+    from app.services.adversarial import answers
+
     panel = owned(session, proposal_id, panel_id)
     data = service.detail(session, panel)
+    passes = answers.pass_details(session, panel)
     lines = [
         f"# Adversarial review — {panel.status}",
         f"Round-1 verdict (informational): {panel.verdict}",
         f"Master revision: {panel.revision_status or 'none'}",
-        f"Finalized draft: {data['revision']['run_id'] or panel.base_run_id}",
+        # The latest completed answer pass's draft, else the master revision, else the reviewed one.
+        f"Finalized draft: {answers.finalized_run_id(session, panel)}",
         f"Measured tokens: {panel.tokens_used if panel.tokens_used is not None else 'unknown / incomplete'}",
         "Cost: unknown. The score describes this one review; it is not an award probability or compliance certification.",
     ]
@@ -265,6 +269,8 @@ def download_report(proposal_id: UUID, panel_id: UUID, session: SessionDep):
             )
         lines += claim_markdown(session, r, data["revision"])
     lines += master_revision_markdown(data["revision"])
+    for n, item in enumerate(passes, 1):
+        lines += answer_pass_markdown(n, item)
     return PlainTextResponse(
         "\n\n".join(lines),
         headers={"Content-Disposition": f'attachment; filename="review-{panel.id}.md"'},
@@ -341,6 +347,38 @@ def master_revision_markdown(revision):
         lines.append(f"Summary: {revision['summary']}")
     if revision["error"]:
         lines.append(f"Error: {revision['error']}")
+    lines += decision_markdown(revision["decisions"])
+    lines += changes_markdown(revision)
+    return lines
+
+
+def answer_pass_markdown(n, item):
+    """One owner-answer pass: its status, decisions per answered claim, edits, new wording,
+    commitment audit and error."""
+    counts = item["counts"] or {}
+    lines = [
+        f"\n## Owner-answer pass {n}",
+        f"Status: {item['status']}",
+        f"Pass run: {item['run_id'] or 'none (no draft saved)'}",
+        f"Revised draft: {item['base_run_id']}",
+    ]
+    if item["counts"]:
+        lines.append(
+            f"Decisions: {counts.get('applied', 0)} applied, {counts.get('declined_outside_offer', 0)} declined "
+            f"outside the offer, {counts.get('owner_needed', 0)} still owner-needed"
+        )
+    if item["summary"]:
+        lines.append(f"Summary: {item['summary']}")
+    if item["error"]:
+        lines.append(f"Error: {item['error']}")
+    lines += decision_markdown(item["decisions"])
+    lines += changes_markdown(item)
+    return lines
+
+
+def decision_markdown(decisions):
+    """The decisions per claim, grouped: applied, declined (with offer basis), owner needed, not sent."""
+    lines = []
     groups = [
         ("Applied", "apply"),
         ("Declined outside the offer", "decline_outside_offer"),
@@ -348,7 +386,7 @@ def master_revision_markdown(revision):
         ("Not sent to the writer", "not_sent"),
     ]
     for title, kind in groups:
-        items = [d for d in revision["decisions"] if d["decision"] == kind]
+        items = [d for d in decisions if d.get("decision") == kind]
         if not items:
             continue
         lines.append(f"\n### {title}")
@@ -363,6 +401,13 @@ def master_revision_markdown(revision):
             if d.get("offer_basis"):
                 text += f" Offer basis: {d['offer_basis']}"
             lines.append(text)
+    return lines
+
+
+def changes_markdown(revision):
+    """The edited sections, the new wording to check, the commitment audit and the edits not
+    applied, of the master revision or an answer pass."""
+    lines = []
     if revision["edits_applied"]:
         lines.append("\n### Edited sections")
         # master_revision/2 edits list claims; master_revision/1 edits listed findings.

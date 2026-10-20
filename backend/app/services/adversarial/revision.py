@@ -63,6 +63,8 @@ PROMPT_CAP_BYTES = 120_000
 # before WS11 (master_revision/1, decisions per finding) still load.
 RECORD_SCHEMA = "master_revision/2"
 RECORD_SCHEMAS = frozenset({"master_revision/1", RECORD_SCHEMA})
+# An owner-answer pass's edit that names no answered claim (or no claim at all) is dropped.
+UNANSWERED_EDIT = "Edit does not address an answered claim"
 NO_DECISION = "No decision from writer."
 NOT_SENT = "Not sent to the writer: the revision prompt size cap was reached (minor claims, least severe first)."
 DECISION_KINDS = ("apply", "decline_outside_offer", "owner_needed", "not_sent")
@@ -1862,6 +1864,10 @@ def apply_edits(prepared: RevisionInput, revision: MasterRevision, license=None)
     for edit in revision.edits:
         keys = list(dict.fromkeys(k for k in edit.cluster_keys if k in sent_keys))
         drop = _dropper(dropped, edit.section, keys)
+        if prepared.owner_answers and not any(k in prepared.owner_answers for k in keys):
+            # An owner-answer pass edits only for the claims the owner answered.
+            drop(UNANSWERED_EDIT)
+            continue
         if edit.section not in allowed:
             drop(
                 "Protected section; the master revision may edit only: "

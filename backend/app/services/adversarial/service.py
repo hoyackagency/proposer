@@ -261,6 +261,7 @@ def detail(session, panel):
     ).all():
         row = r.model_dump(mode="json", exclude={"draft_json", "packet_json"})
         row["report"] = json.loads(row.pop("report_json"))
+        _with_claims(r, row["report"])
         for key in data["citations"]:
             data["citations"][key] += row["report"].get(key) or 0
         correction = session.exec(
@@ -307,6 +308,21 @@ def detail(session, panel):
         data["rounds"].append(row)
     data["revision"] = revision_detail(session, panel)
     return data
+
+
+def _with_claims(round, report):
+    """A round consolidated before WS11 stores no claims: derive them on read (never stored), so
+    the round view shows the claims the owner-needed list and the answers use."""
+    from app.services.adversarial.dispatch import round_claims
+
+    if not report or report.get("clusters") is not None:
+        return
+    claims = round_claims(round, report)
+    if not claims and report.get("findings"):
+        return  # Not derivable (logged): the view falls back to one claim per finding.
+    report["clusters"] = claims
+    report["cluster_count"] = len(claims)
+    report["material_clusters"] = sum(1 for c in claims if c.get("material"))
 
 
 def review_options(panel):

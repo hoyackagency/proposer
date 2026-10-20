@@ -966,10 +966,12 @@ def process_pass(engine, pass_id, writer=call_answers_writer, auditor=call_audit
 
 
 def process_passes(engine, stop_event=None, writer=call_answers_writer, auditor=call_auditor):
-    """Settle interrupted passes (Ruling L), then run the queued ones, oldest first."""
+    """Settle interrupted passes (Ruling L) and expired queued ones, then run the queued ones,
+    oldest first."""
     from app.services.adversarial import answers
 
     answers.settle_interrupted(engine)
+    answers.settle_expired(engine)
     with Session(engine, expire_on_commit=False) as s:
         ids = list(
             s.exec(

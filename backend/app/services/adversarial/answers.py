@@ -8,10 +8,13 @@ import hashlib
 import json
 import logging
 import threading
+import time
+from datetime import timezone
 from types import SimpleNamespace
 from uuid import uuid4
 from sqlmodel import Session, select
-from app.models.adversarial import ReviewAnswerPass, ReviewFinding, ReviewPanel, now
+from app.models.adversarial import ReviewAnswerPass, ReviewFinding, ReviewPanel, ReviewRound, now
+from app.core.config import get_settings
 from app.schemas.adversarial import PanelConfig
 from app.services import llm_ledger
 from app.services.adversarial import revision, service, store
@@ -31,12 +34,18 @@ DRAFT_CHANGED = (
 NOT_FINISHED = "Answers can be recorded once the review is finished."
 PASS_RUNNING_EDIT = "An owner-answer pass is running; edit the draft once it finishes."
 INTERRUPTED = "Answer pass interrupted; apply the answers again."
+EXPIRED = "Answer pass expired before it started; apply the answers again."
+WORKER_OFF = "Automatic review processing is off; answer passes cannot run."
 PASS_FAILED = "Answer pass failed: "
 BUDGET_REASON = "the pass is larger than the review's token budget."
-INTERNAL_ERROR = "the answer pass failed (internal error)"
+INTERNAL_ERROR = "an internal error"
+NOTHING_SENT = "No answered claim of this review is left to send."
 RECORD_KIND = "owner_answers"
 # The worker's per-proposal claim while it runs a pass (renewed by a heartbeat, as for panels).
 LEASE_SECONDS = 60
+# A pass still queued this long after it was created is settled as failed (its answers stay pending),
+# so a pass queued while no worker runs cannot hold edits and exports forever.
+QUEUED_PASS_EXPIRY_SECONDS = 1800
 
 ACTIVE_PASS = ("queued", "running")
 # A pass that finished: its answers were sent and decided, whether or not a draft was saved.
@@ -200,6 +209,9 @@ def blocker(session, panel, read=None):
     latest = _latest_writer_run(session, panel.proposal_id)
     if not latest or latest.id != finalized_run_id(session, panel):
         return DRAFT_CHANGED
+    if not get_settings().adversarial_worker_enabled:
+        # The review worker runs passes; without it a queued pass would never start.
+        return WORKER_OFF
     return None
 
 
@@ -244,16 +256,63 @@ def refuse_edit_while_pass_runs(session, proposal_id):
         raise ConflictError(PASS_RUNNING_EDIT)
 
 
+def pass_authored(item, record=None) -> list[dict]:
+    """The new wording a pass put in a saved draft (completed passes only; others save nothing)."""
+    if item.status != "completed":
+        return []
+    record = _loads(item.record_json) if record is None else record
+    return [a for a in record.get("authored_sentences") or [] if isinstance(a, dict)]
+
+
+def authored_in_passes(session, panel) -> list[dict]:
+    """The new wording of every completed pass, oldest first, without repeats: each pass revises
+    the one before, so its wording can still stand in the finalized draft."""
+    found = []
+    for item in reversed(_passes(session, panel, ("completed",))):
+        for entry in pass_authored(item):
+            if entry not in found:
+                found.append(entry)
+    return found
+
+
+def pass_details(session, panel) -> list[dict]:
+    """Every pass of the panel, oldest first, for the report: its status, decisions per claim,
+    edits, new wording, commitment audit and error."""
+    out = []
+    for item in reversed(_passes(session, panel)):
+        record = _loads(item.record_json)
+        out.append(
+            {
+                "id": str(item.id),
+                "status": item.status,
+                "run_id": str(item.run_id) if item.run_id else None,
+                "base_run_id": str(item.base_run_id),
+                "summary": record.get("summary"),
+                "counts": record.get("counts"),
+                "decisions": [d for d in record.get("decisions") or [] if isinstance(d, dict)],
+                "edits_applied": record.get("edits_applied") or [],
+                "edits_dropped": record.get("edits_dropped") or [],
+                "authored_sentences": pass_authored(item, record),
+                "commitment_audit": record.get("commitment_audit"),
+                "error": item.error,
+            }
+        )
+    return out
+
+
 def summary(session, panel, owner_needed, read=None):
-    """The status API's answers block."""
+    """The status API's answers block. owner_needed_answered counts the owner-needed claims that
+    carry an answer (answered counts every answered claim of the round)."""
     read = read or state(session, panel)
     statuses = read["statuses"]
     last = latest_pass(session, panel)
     record = _loads(last.record_json) if last else {}
+    authored = pass_authored(last, record) if last else []
     return {
         "answered": sum(1 for s in statuses.values() if s != "unanswered"),
         "pending": sum(1 for s in statuses.values() if s == "pending"),
         "owner_needed": len(owner_needed),
+        "owner_needed_answered": sum(1 for o in owner_needed if o.get("answer") is not None),
         "can_apply": blocker(session, panel, read) is None,
         "last_pass": {
             "id": str(last.id),
@@ -261,6 +320,9 @@ def summary(session, panel, owner_needed, read=None):
             "run_id": str(last.run_id) if last.run_id else None,
             "counts": record.get("counts"),
             "error": last.error,
+            # The pass's new wording in the finalized draft: the owner reads it before sending.
+            "authored_sentences": authored,
+            "authored_count": len(authored),
         }
         if last
         else None,
@@ -311,6 +373,34 @@ def settle_interrupted(engine):
             store.release(engine, key, owner)
 
 
+def settle_expired(engine, max_age=None):
+    """A pass still queued QUEUED_PASS_EXPIRY_SECONDS after it was created fails as expired; its
+    answers stay pending. Each is settled under its proposal's lease, so a worker that has just
+    taken it to run is left alone."""
+    max_age = QUEUED_PASS_EXPIRY_SECONDS if max_age is None else max_age
+    cutoff = time.time() - max_age
+    with Session(engine) as s:
+        queued = list(
+            s.exec(select(ReviewAnswerPass).where(ReviewAnswerPass.status == "queued")).all()
+        )
+        found = [
+            (item.id, item.proposal_id)
+            for item in queued
+            if item.created_at.replace(tzinfo=timezone.utc).timestamp() <= cutoff
+        ]
+    for pass_id, proposal_id in found:
+        owner, key = str(uuid4()), lease_key(proposal_id)
+        if not store.acquire(engine, key, owner, 30):
+            continue
+        try:
+            with Session(engine) as s:
+                if s.get(ReviewAnswerPass, pass_id).status != "queued":
+                    continue
+            _settle(engine, pass_id, "failed", EXPIRED)
+        finally:
+            store.release(engine, key, owner)
+
+
 def _draft_is_base(session, item) -> bool:
     latest = _latest_writer_run(session, item.proposal_id)
     return bool(latest) and latest.id == item.base_run_id
@@ -334,6 +424,23 @@ def _measure_usage(panel_id, since, result, audited):
         result.tokens_used = tokens + audit_tokens
     else:
         result.record["usage"]["note"] = "gateway usage not measured for every call of this pass"
+
+
+def _empty_record(prepared) -> dict:
+    """The record of a pass that sent nothing to the writer."""
+    return {
+        "schema_version": revision.RECORD_SCHEMA,
+        "kind": RECORD_KIND,
+        "summary": NOTHING_SENT,
+        "base_run_id": prepared.base_run_id,
+        "changed": False,
+        "counts": revision.empty_counts(),
+        "decisions": [],
+        "edits_applied": [],
+        "edits_dropped": [],
+        "authored_sentences": [],
+        "commitment_audit": None,
+    }
 
 
 def run_pass(engine, pass_id, writer=call_answers_writer, auditor=call_auditor, lease_lost=None):
@@ -382,6 +489,10 @@ def _run(engine, pass_id, writer, auditor, lease_lost):
             s.commit()
         panel_id, since = panel.id, item.started_at
         ids = {"proposal_id": item.proposal_id, "panel_id": panel_id}
+    if not prepared.owner_answers:
+        # No answered claim is left to send (the round's claims no longer hold them): nothing to
+        # ask the writer, and nothing is consumed.
+        return _settle(engine, pass_id, "no_changes", record=_empty_record(prepared), tokens=0)
     # Ruling N: each pass is bounded by the review's token budget on its own; the review's
     # reservations are never touched.
     if prepared.reserve_tokens > cfg.token_budget:
@@ -460,13 +571,14 @@ def _run(engine, pass_id, writer, auditor, lease_lost):
             if not _draft_is_base(s, item):
                 s.rollback()
                 return _settle(engine, pass_id, "failed", DRAFT_CHANGED, tokens=result.tokens_used)
+            round = s.get(ReviewRound, item.round_id)
             run = worker.finalized_run(
                 s,
                 s.get(ReviewPanel, item.panel_id),
                 result.record,
                 canonical(result.candidate),
                 item.base_run_id,
-                {"answers_pass_of": str(item.id)},
+                {"answers_pass_of": str(item.id), "review_round": round.number},
             )
             s.add(run)
             s.flush()

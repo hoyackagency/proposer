@@ -27,6 +27,16 @@ from app.services.adversarial.packet import canonical
 from app.services.adversarial.revision import empty_counts
 from test_adversarial import env  # noqa: F401
 
+
+@pytest.fixture(autouse=True)
+def worker_on(hermes_test_gateway):
+    """The review worker runs answer passes; the suite switches it off, so these tests switch it
+    back on (no worker thread starts: the HTTP client below never runs the app's lifespan)."""
+    from app.core.config import get_settings
+
+    get_settings().adversarial_worker_enabled = True
+
+
 CLAIMS = [
     dict(cluster_key="c1", section="executive_summary", severity="high", reviewers=2,
          members=["a", "b"], material=True),
@@ -45,7 +55,8 @@ def finished_panel(s, pid, claims=CLAIMS):
     s.add(round_)
     for claim in claims:
         for key in claim["members"]:
-            s.add(ReviewFinding(round_id=round_.id, stable_key=key, payload_json="{}"))
+            s.add(ReviewFinding(round_id=round_.id, stable_key=key,
+                                payload_json=canonical(dict(category="support", provenance=[key]))))
     decisions = [
         dict(cluster_key=c["cluster_key"], members=c["members"], section=c["section"],
              severity=c["severity"], summary="s", rationale="Needs the owner.",
@@ -199,8 +210,10 @@ def test_apply_requires_terminal_panel_pending_answers_and_no_active_pass(env):
             answered=1,
             pending=1,
             owner_needed=2,
+            owner_needed_answered=1,
             can_apply=False,
-            last_pass=dict(id=str(item.id), status="queued", run_id=None, counts=None, error=None),
+            last_pass=dict(id=str(item.id), status="queued", run_id=None, counts=None, error=None,
+                           authored_sentences=[], authored_count=0),
         )
         item.status = "failed"
         item.error = "the writer call failed"
@@ -551,6 +564,7 @@ def test_pass_applies_an_answer_and_saves_the_finalized_draft(env):
         assert json.loads(run.output_json)["scope_limitations"] == LIMITS + [SUPPORT_ITEM]
         markers = json.loads(run.input_json)
         assert markers["answers_pass_of"] == str(item.id)
+        assert markers["review_round"] == 1  # the round it answers, as on the master revision's run
         assert markers["adversarial_panel_id"] == str(panel.id)
         assert markers["master_revision_of"] == str(panel.base_run_id)
         assert markers["revision"]["applied"] == 1
@@ -883,4 +897,247 @@ def test_internal_error_after_the_writer_is_labelled(env, monkeypatch):
                           auditor=auditor())
     done = settled(engine, item.id)
     assert done.status == "failed" and done.run_id is None
-    assert done.error == "Answer pass failed: the answer pass failed (internal error)."
+    assert done.error == "Answer pass failed: an internal error."
+
+
+# ---------------------------------------------------------------- final review fixes
+
+
+def test_pass_wording_is_reported_and_counted(env):
+    """Finding 2a/2b: the pass's new wording counts in authored_count, is listed on last_pass and
+    in the report's own pass section, and the report's finalized draft is the pass's run."""
+    engine, pid = env
+    with Session(engine) as s:
+        panel, item = answered(s, pid, c2=SUPPORT_ANSWER)
+        panel_id = panel.id
+    write = scripted([("scope_limitations", LIMITS + [SUPPORT_ITEM], ["c2"])])
+    worker.process_passes(engine, writer=write, auditor=auditor())
+    done = settled(engine, item.id)
+    assert done.status == "completed"
+    wording = [{"section": "scope_limitations", "sentence": SUPPORT_ITEM}]
+    with Session(engine) as s:
+        status = automatic_result(s, pid)
+        # The master revision saved nothing (no_applicable_changes): the pass's one sentence.
+        assert status["authored_count"] == 1
+        last = status["answers"]["last_pass"]
+        assert last["authored_sentences"] == wording and last["authored_count"] == 1
+    with http(engine) as client:
+        report = client.get(f"/api/v1/proposals/{pid}/adversarial-reviews/{panel_id}/report").text
+    assert f"Finalized draft: {done.run_id}" in report
+    section = report.split("## Owner-answer pass 1", 1)[1]
+    assert "Status: completed" in section and f"Pass run: {done.run_id}" in section
+    assert "Decisions: 1 applied, 0 declined outside the offer, 0 still owner-needed" in section
+    assert "### Applied" in section and "From the owner's answer." in section
+    assert "### New wording to check before sending" in section
+    assert f"- scope_limitations: {SUPPORT_ITEM}" in section
+    assert "Commitment auditor: 0 of 1 new sentences flagged and removed before saving." in section
+
+
+def test_failed_pass_is_reported_with_its_error(env):
+    engine, pid = env
+    with Session(engine) as s:
+        panel, item = answered(s, pid, c2=SUPPORT_ANSWER)
+        panel_id, base = panel.id, panel.base_run_id
+
+    def broken(prepared):
+        raise RuntimeError("gateway down")
+
+    worker.process_passes(engine, writer=broken, auditor=auditor())
+    with Session(engine) as s:
+        last = automatic_result(s, pid)["answers"]["last_pass"]
+        assert last["status"] == "failed" and last["authored_sentences"] == []
+    with http(engine) as client:
+        report = client.get(f"/api/v1/proposals/{pid}/adversarial-reviews/{panel_id}/report").text
+    assert f"Finalized draft: {base}" in report
+    section = report.split("## Owner-answer pass 1", 1)[1]
+    assert "Status: failed" in section and "Pass run: none (no draft saved)" in section
+    assert "Error: Answer pass failed: the writer call failed (RuntimeError: gateway down)." in section
+
+
+def test_pass_drops_edits_that_address_no_answered_claim(env):
+    """Finding 2d: an answer pass edits only for answered claims; an edit naming no claim, or only
+    an unanswered one, is dropped with its reason, and the answered edit still applies."""
+    engine, pid = env
+    with Session(engine) as s:
+        _, item = answered(s, pid, c2=SUPPORT_ANSWER)
+    summary = "A fresh executive summary that nobody asked the pass to write."
+    write = scripted(
+        [
+            ("executive_summary", summary, []),
+            ("overview", "An unanswered claim's new overview.", ["c1"]),
+            ("scope_limitations", LIMITS + [SUPPORT_ITEM], ["c2"]),
+        ],
+        decide={"c2": "apply"},
+    )
+    worker.process_passes(engine, writer=write, auditor=auditor())
+    done = settled(engine, item.id)
+    assert done.status == "completed"
+    record = json.loads(done.record_json)
+    assert record["edits_applied"] == [{"section": "scope_limitations", "cluster_keys": ["c2"]}]
+    assert [(e["section"], e["reason"], e["cluster_keys"]) for e in record["edits_dropped"]] == [
+        ("executive_summary", revision_module.UNANSWERED_EDIT, []),
+        ("overview", revision_module.UNANSWERED_EDIT, []),
+    ]
+    with Session(engine) as s:
+        output = json.loads(s.get(AgentRun, done.run_id).output_json)
+        assert summary not in json.dumps(output)
+
+
+def test_pass_with_only_unrelated_edits_saves_nothing(env):
+    engine, pid = env
+    with Session(engine) as s:
+        _, item = answered(s, pid, c2=SUPPORT_ANSWER)
+        runs = len(writer_runs(s))
+    write = scripted([("executive_summary", "Unrelated new summary.", [])])
+    worker.process_passes(engine, writer=write, auditor=auditor())
+    done = settled(engine, item.id)
+    assert done.status == "no_changes" and done.run_id is None
+    record = json.loads(done.record_json)
+    assert record["edits_dropped"][0]["reason"] == revision_module.UNANSWERED_EDIT
+    with Session(engine) as s:
+        assert len(writer_runs(s)) == runs
+
+
+def test_apply_is_refused_while_the_review_worker_is_off(env):
+    """Finding 3: with the review worker off a queued pass would never start, so none is queued."""
+    from app.core.config import get_settings
+
+    engine, pid = env
+    with Session(engine) as s:
+        panel = finished_panel(s, pid, PASS_CLAIMS)
+        answers.answer_cluster(s, panel, "c2", SUPPORT_ANSWER)
+        s.commit()
+        get_settings().adversarial_worker_enabled = False
+        with pytest.raises(ValueError, match="^" + re.escape(answers.WORKER_OFF) + "$"):
+            answers.start_pass(s, pid, panel.id)
+        assert automatic_result(s, pid)["answers"]["can_apply"] is False
+        assert answers.latest_pass(s, panel) is None
+        panel_id = panel.id
+    with http(engine) as client:
+        resp = client.post(f"/api/v1/proposals/{pid}/adversarial-reviews/{panel_id}/answers/apply")
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "Automatic review processing is off; answer passes cannot run."
+
+
+def _age(engine, pass_id, seconds):
+    from datetime import timedelta
+
+    with Session(engine) as s:
+        row = s.get(ReviewAnswerPass, pass_id)
+        row.created_at = now() - timedelta(seconds=seconds)
+        s.add(row)
+        s.commit()
+
+
+def test_queued_pass_expires_after_thirty_minutes(env):
+    """Finding 3: a pass still queued 30 minutes after it was queued fails as expired; nothing is
+    called or saved and its answers stay pending. A younger one runs."""
+    engine, pid = env
+    assert answers.QUEUED_PASS_EXPIRY_SECONDS == 1800
+    with Session(engine) as s:
+        panel, item = answered(s, pid, c2=SUPPORT_ANSWER)
+        panel_id = panel.id
+        runs = len(writer_runs(s))
+    _age(engine, item.id, answers.QUEUED_PASS_EXPIRY_SECONDS - 60)
+    # Its proposal's lease is held (a worker is taking it): left alone.
+    assert store.acquire(engine, answers.lease_key(pid), "busy-worker", 60)
+    answers.settle_expired(engine, max_age=0)
+    assert settled(engine, item.id).status == "queued"
+    store.release(engine, answers.lease_key(pid), "busy-worker")
+    _age(engine, item.id, answers.QUEUED_PASS_EXPIRY_SECONDS + 1)
+    calls = []
+    worker.process_passes(engine, writer=scripted(seen=calls), auditor=auditor())
+    done = settled(engine, item.id)
+    assert done.status == "failed" and done.completed_at and done.run_id is None
+    assert done.error == "Answer pass expired before it started; apply the answers again."
+    assert calls == []
+    with Session(engine) as s:
+        assert len(writer_runs(s)) == runs
+        assert answers.answer_statuses(s, s.get(ReviewPanel, panel_id))["c2"] == "pending"
+        assert not service.review_in_progress(s, pid)
+        assert automatic_result(s, pid)["answers"]["can_apply"] is True
+
+
+def test_young_queued_pass_is_not_expired(env):
+    engine, pid = env
+    with Session(engine) as s:
+        _, item = answered(s, pid, c2=SUPPORT_ANSWER)
+    _age(engine, item.id, answers.QUEUED_PASS_EXPIRY_SECONDS - 60)
+    calls = []
+    worker.process_passes(
+        engine, writer=scripted([("scope_limitations", LIMITS + [SUPPORT_ITEM], ["c2"])], seen=calls),
+        auditor=auditor(),
+    )
+    assert settled(engine, item.id).status == "completed" and len(calls) == 1
+
+
+def test_pass_with_no_answered_claim_left_calls_no_writer(env):
+    """Finding 4: when none of the sent answers names a claim of the round any more, the pass
+    settles no_changes before any writer call and consumes nothing."""
+    engine, pid = env
+    with Session(engine) as s:
+        _, item = answered(s, pid, c2=SUPPORT_ANSWER)
+        round_ = s.get(ReviewRound, item.round_id)
+        round_.report_json = canonical(dict(clusters=[PASS_CLAIMS[0]]))
+        s.add(round_)
+        s.commit()
+        runs = len(writer_runs(s))
+    calls = []
+    worker.process_passes(engine, writer=scripted(seen=calls), auditor=auditor())
+    done = settled(engine, item.id)
+    assert calls == []
+    assert done.status == "no_changes" and done.run_id is None and done.error is None
+    assert json.loads(done.answers_json) == {} and done.tokens_used == 0
+    record = json.loads(done.record_json)
+    assert record["kind"] == "owner_answers" and record["decisions"] == [] and record["changed"] is False
+    with Session(engine) as s:
+        assert len(writer_runs(s)) == runs
+
+
+def test_round_view_derives_claims_for_an_old_report(env):
+    """Finding 5: a round consolidated before WS11 has no stored claims; the panel detail derives
+    them on read (not stored), so the round view lists the claims owner_needed names."""
+    engine, pid = env
+    with Session(engine) as s:
+        panel = finished_panel(s, pid, [])
+        round_ = service.first_round(s, panel.id)
+        findings = [
+            dict(stable_key=k, severity="high", category="support", proposal_location="proposal:line 3",
+                 proposal_quote="We guarantee flawless delivery.", explanation="Unsupported promise.",
+                 required_fix="State the basis.", provenance=[k])
+            for k in ("f1", "f2")
+        ] + [
+            dict(stable_key="f3", severity="low", category="clarity", proposal_location="proposal:line 9",
+                 proposal_quote="Release cadence is weekly for every client site.", explanation="Vague cadence.",
+                 required_fix="Name the cadence.", provenance=["f3"])
+        ]
+        stored = canonical(dict(findings=findings, summary="old"))
+        round_.report_json = stored
+        s.add(round_)
+        for f in findings:
+            s.add(ReviewFinding(round_id=round_.id, stable_key=f["stable_key"], payload_json="{}"))
+        from app.services.adversarial.dispatch import round_claims
+
+        claims = round_claims(round_)
+        assert len(claims) == 2
+        correction = s.exec(select(ReviewCorrection).where(ReviewCorrection.round_id == round_.id)).first()
+        correction.correction_json = canonical(
+            dict(
+                schema_version="master_revision/2",
+                counts=dict(empty_counts(), owner_needed=len(claims)),
+                decisions=[
+                    dict(cluster_key=c["cluster_key"], members=c["members"], section=c["section"],
+                         severity=c["severity"], summary="s", rationale="r", decision="owner_needed",
+                         offer_basis=None, source="writer")
+                    for c in claims
+                ],
+            )
+        )
+        s.add(correction)
+        s.commit()
+        report = service.detail(s, panel)["rounds"][0]["report"]
+        assert [c["cluster_key"] for c in report["clusters"]] == [c["cluster_key"] for c in claims]
+        assert report["cluster_count"] == 2 and report["material_clusters"] == 1
+        owner = automatic_result(s, pid)["owner_needed"]
+        assert sorted(o["cluster_key"] for o in owner) == sorted(c["cluster_key"] for c in report["clusters"])
+        assert s.get(ReviewRound, round_.id).report_json == stored  # derived on read, never stored

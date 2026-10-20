@@ -82,6 +82,14 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert last["status"] == "completed" and last["error"] is None and last["counts"]["applied"] == 1, status["answers"]
     assert status["finalized_run_id"] == last["run_id"] and status["finalized_is_current"], status
     assert status["answers"]["pending"] == 0 and status["owner_needed"][0]["answer_status"] == "applied", status
+    # The pass's new wording is reported: counted with the master revision's, listed on the pass and in its report section.
+    assert last["authored_sentences"] == [{"section": "scope_limitations", "sentence": scripts.ANSWER_LIMITATION}], last
+    assert status["authored_count"] == review["authored_count"] + 1 == 3, status
+    report = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/adversarial-reviews/{review['panel_id']}/report")
+    assert report.status_code == 200 and f"Finalized draft: {last['run_id']}" in report.text, report.text[:400]
+    pass_section = report.text.split("## Owner-answer pass 1", 1)[1]
+    assert "Status: completed" in pass_section and "### New wording to check before sending" in pass_section, pass_section
+    assert f"- scope_limitations: {scripts.ANSWER_LIMITATION}" in pass_section, pass_section
     assert len(pipeline.gateway.calls_of("owner_answers")) == 1 and len(pipeline.gateway.calls_of("commitment_audit")) == 2
     (answer_call,) = pipeline.gateway.calls_of("owner_answers")
     _, answered = scripts.revision_prompt_parts(answer_call.user_text.rsplit("\nJSON schema:\n", 1)[0])

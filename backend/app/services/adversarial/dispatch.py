@@ -203,6 +203,15 @@ def _owner_needed(session, round, revision, report=None, read=None):
     return out
 
 
+def _authored_count(session, panel, revision):
+    from app.services.adversarial import answers
+
+    found = list((revision or {}).get("authored_sentences") or [])
+    if panel:
+        found += [a for a in answers.authored_in_passes(session, panel) if a not in found]
+    return len(found)
+
+
 def automatic_result(session, proposal_id, run_id=None):
     from app.services.adversarial import answers
     from app.services.adversarial.revision import empty_counts
@@ -269,9 +278,10 @@ def automatic_result(session, proposal_id, run_id=None):
         answers=answers.summary(session, panel, owner_needed, read)
         if panel
         else dict(answered=0, pending=0, owner_needed=0, can_apply=False, last_pass=None),
-        # New wording the writer authored in the finalized draft (listed in the panel detail and
-        # the report): more than zero means the owner reads it before sending.
-        authored_count=len((revision or {}).get("authored_sentences") or []),
+        # New wording the writer authored in the finalized draft, by the master revision and by
+        # every completed answer pass (listed in the panel detail and the report): more than zero
+        # means the owner reads it before sending.
+        authored_count=_authored_count(session, panel, revision),
         # Round 6 (K4): sentences the commitment auditor flagged and removed before saving.
         commitment_flags=((revision or {}).get("commitment_audit") or {}).get("flag_count", 0),
         report_path=f"/proposals/{proposal_id}/adversarial-reviews/{panel.id}/report"
