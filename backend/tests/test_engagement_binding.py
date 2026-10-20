@@ -33,8 +33,13 @@ STANDARD = ProposalDraft(
 
 
 @pytest.fixture
-def standard_bound(visual_db):
-    """A standard proposal with a stored three-milestone draft priced by the writer's model, and deposit_monthly terms."""
+def standard_bound(visual_db, monkeypatch):
+    """A standard proposal with a stored three-milestone draft priced by the writer's model, deposit_monthly terms and
+    the MSA-2026 contract with its Statement of Work (the WS10 pipeline's template)."""
+    import app.services.msa_template_service as msa_service
+
+    monkeypatch.setattr(msa_service, "DOCS_DIR", visual_db.tmp_path)
+    (visual_db.tmp_path / "MSA-2026.md").write_text(TEMPLATE, encoding="utf-8")
     s = visual_db.session
     proposal = seed_standard(s, draft=STANDARD)
     proposal.payment_terms_json = TERMS.model_dump_json()
@@ -134,8 +139,11 @@ def test_stored_draft_unchanged(fake_render, standard_bound) -> None:
     assert stored() == before and "chart:" not in json.dumps(before)
     text = open(record.storage_key, encoding="utf-8").read()
     assert "chart:" not in text
-    contract = text.split("# **Master Services Agreement**")[-1] if "# **Master Services Agreement**" in text else ""
-    assert "Figure:" not in contract
+    assert "# **Master Services Agreement**" in text and "# **Exhibit A Statement of Work**" in text
+    contract = text.split("# **Master Services Agreement**", 1)[1]
+    assert "Figure:" not in contract and "chart:" not in contract
+    assert docs.GLANCE_HEADING not in contract and "Cumulative" not in contract and "| When |" not in contract
+    assert "milestones, about" not in contract  # the glance summary sentence
 
 
 def test_exports_bind_the_schedule_charts(fake_render, standard_bound) -> None:
@@ -144,9 +152,10 @@ def test_exports_bind_the_schedule_charts(fake_render, standard_bound) -> None:
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md")
     text = open(record.storage_key, encoding="utf-8").read()
     figures = re.findall(r"^\*Figure: (.+)\*$", text, re.M)
-    assert len(figures) == 2 and figures[0].startswith("Milestones over time") and figures[1].startswith("Estimated hours")
+    assert len(figures) == 3 and figures[0].startswith("Cumulative invoiced amount")  # the glance page comes first
+    assert figures[1].startswith("Milestones over time") and figures[2].startswith("Estimated hours")
     html = docs.render_preview_html(s, proposal.id)
-    assert html.count('<figure class="chart">') == 2  # phases + hours; investment joins with the glance page
+    assert html.count('<figure class="chart">') == 3  # investment on the glance page; phases + hours in Pricing
 
 
 def test_msa_fees_never_carry_chart_markers(fake_render, bound) -> None:

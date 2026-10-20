@@ -84,7 +84,7 @@ def check_raw_markdown(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
-PRICING_SECTION_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|payment")
+PRICING_SECTION_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|payment|glance")
 TOTAL_RE = re.compile(
     r"(?im)(\btotal\s+(?:estimated\s+)?(?:project\s+)?(?:price|cost|fees?|budget|investment|amount)\b|\bproject\s+price\b"
     r"|\bcontract\s+value\b|^[ \t]*\|?[ \t]*\**total\**[ \t]*(?=\|))"
@@ -197,7 +197,7 @@ def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
 
 
 DOLLAR_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|K|M|million|billion))?")
-PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|appendi|exhibit|relevant experience")
+PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|appendi|exhibit|relevant experience|glance")
 
 
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:

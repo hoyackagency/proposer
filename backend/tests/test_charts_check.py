@@ -63,7 +63,7 @@ def test_chart_labels_never_reach_the_checks_docx(offered, fake_render) -> None:
 def test_chart_labels_never_reach_the_checks_print_html(offered, fake_render) -> None:
     s, proposal, run_, tmp_path = offered
     html = docs.render_preview_html(s, proposal.id)
-    assert "$12,345" in html and html.count('<figure class="chart">') == 3
+    assert "$12,345" in html and html.count('<figure class="chart">') == 4  # WS12: + investment on the glance page
     joined = "\n".join(sec.text for sec in extract.from_print_html(html).sections)
     assert "$12,345" not in joined and "40%" not in joined and "<svg" not in joined
     from app.services.export_check.checks import check_stray_dollars

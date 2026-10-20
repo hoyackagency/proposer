@@ -19,7 +19,7 @@ def test_markdown_export_has_text_figure_lines(offered, fake_render) -> None:
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "out")
     text = open(record.storage_key, encoding="utf-8").read()
     assert "chart:" not in text
-    assert len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 3
+    assert len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 4  # three engine charts in Pricing + investment on the glance page
     assert "charts/" not in text and "![" not in text and not (tmp_path / "out" / "charts").exists()
     contract = text.split("# **Master Services Agreement**")[1]
     assert "Figure:" not in contract
@@ -28,7 +28,7 @@ def test_markdown_export_has_text_figure_lines(offered, fake_render) -> None:
 def test_preview_html_inlines_svg(offered, fake_render) -> None:
     s, proposal, run, tmp_path = offered
     html = docs.render_preview_html(s, proposal.id)
-    assert html.count('<figure class="chart">') == 3 and "chart:" not in html
+    assert html.count('<figure class="chart">') == 4 and "chart:" not in html  # WS12: + investment on the glance page
     assert "figure.chart" in html  # print CSS for figures
     contract = html.split("Master Services Agreement")[-1]
     assert "<figure" not in contract
@@ -45,7 +45,7 @@ def test_docx_has_three_pictures_with_descriptions(offered, fake_render) -> None
     proposal.include_charts = False
     s.add(proposal); s.commit()
     without = _pictures(s, proposal, out / "off")
-    assert with_charts.count("<pic:pic") - without.count("<pic:pic") == 3
+    assert with_charts.count("<pic:pic") - without.count("<pic:pic") == 4  # WS12: + investment on the glance page
     assert with_charts.count('descr="Estimated effort') == 1
     assert "chart:" not in with_charts and "chart:" not in without
 
@@ -62,9 +62,9 @@ def test_missing_chart_marker_writes_nothing(offered, fake_render, monkeypatch) 
     s, proposal, run, tmp_path = offered
     monkeypatch.setattr(charts.data, "heatmap_spec", lambda *a: (_ for _ in ()).throw(charts.data.ChartOmitted("one size")))
     html = docs.render_preview_html(s, proposal.id)
-    assert html.count('<figure class="chart">') == 2
+    assert html.count('<figure class="chart">') == 3  # timeline, cone and the glance page's investment chart
     text = open(docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md").storage_key, encoding="utf-8").read()
-    assert len(re.findall(r"^\*Figure: ", text, re.M)) == 2 and "chart:" not in text and "charts/" not in text
+    assert len(re.findall(r"^\*Figure: ", text, re.M)) == 3 and "chart:" not in text and "charts/" not in text
 
 
 def test_print_html_parser_drops_markers_without_charts() -> None:

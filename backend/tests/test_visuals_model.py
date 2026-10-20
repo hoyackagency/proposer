@@ -42,7 +42,7 @@ def test_include_visuals_defaults_true_and_is_patchable(visual_api) -> None:
     assert visual_api.http.patch(url, json={"include_visuals": False}).json()["include_visuals"] is False
 
 
-@pytest.mark.parametrize("field", ["include_visuals", "include_charts"])
+@pytest.mark.parametrize("field", ["include_visuals", "include_charts", "include_glance"])
 def test_a_null_switch_is_a_422_not_a_server_error(visual_api, field) -> None:
     """Final review: the column is NOT NULL, so a null used to reach the database and come back as a 500."""
     url = f"/api/v1/proposals/{visual_api.proposal.id}"
