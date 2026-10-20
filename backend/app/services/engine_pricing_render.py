@@ -209,7 +209,7 @@ def effort_range(view) -> str:
 SCHEDULE_HEADING = "### Schedule and key dates"
 
 
-MARKER_RE = re.compile(r"^<!-- chart:(heatmap|timeline|cone) -->$")
+MARKER_RE = re.compile(r"^<!-- chart:([a-z_]+) -->$")
 
 
 def chart_marker(kind: str) -> str:

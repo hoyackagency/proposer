@@ -170,3 +170,19 @@ def test_write_atomic_temp_names_are_unique_per_thread(tmp_path, monkeypatch) ->
     worker.join()
     assert len(names) == 2 and names[0] != names[1] and target.read_bytes() == b"b"
     assert not list(tmp_path.glob("*.tmp"))
+
+
+@needs_chromium
+@pytest.mark.parametrize("kind", ["phases", "hours", "investment"])
+def test_schedule_charts_render(kind) -> None:
+    from app.services.charts import data
+    from tests.test_charts_data import _schedule
+
+    spec = getattr(data, f"{kind}_spec")(_schedule())
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / kind)
+    assert image.svg.startswith("<svg") and "<title>" in image.svg and "<desc>" in image.svg
+    assert Image.open(image.png_path).size[0] == 1248
+    if kind == "investment":
+        assert image.svg.count('class="point"') == len(spec["points"])
+    else:
+        assert image.svg.count('class="bar"') == len(spec["bars"])

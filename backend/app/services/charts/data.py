@@ -7,10 +7,13 @@ from decimal import Decimal
 from app.estimation.engine.uncertainty import multiplier, normal_cdf, sigmas
 from app.estimation.registry import registry
 from app.services.engine_pricing_render import hours as fmt_hours
+from app.services.engagement import EngagementSchedule, is_trivial_for_charts
 from app.services.engine_pricing_render import money, team
 from app.services.engine_runs.calendar import end_date, working_weeks
 
-KINDS = ("heatmap", "timeline", "cone")
+ENGINE_KINDS = ("heatmap", "timeline", "cone")
+SCHEDULE_KINDS = ("phases", "hours", "investment")
+KINDS = ENGINE_KINDS + SCHEDULE_KINDS
 WIDTH = 624
 SOURCE = "Hoyack estimate"
 CONE_PERCENTILES = (10, 20, 30, 50, 70, 80, 90)
@@ -162,3 +165,72 @@ def timeline_spec(view) -> dict:
         "source": SOURCE, "width": WIDTH, "height": 70 + 30 * len(bars),
         "start": view.start_date, "bars": bars, "final": view.row["end_date"], "target": target,
     }
+
+
+def _num(value: float) -> str:
+    return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.1f}"
+
+
+def _dollars(value: float) -> str:
+    return f"${value:,.0f}" if round(value * 100) % 100 == 0 else money(round(value, 2))
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _check_phases(schedule: EngagementSchedule) -> None:
+    if is_trivial_for_charts(schedule):
+        raise ChartOmitted("the engagement has too few milestones to chart")
+
+
+def phases_spec(schedule: EngagementSchedule) -> dict:
+    _check_phases(schedule)
+    bars = [{"id": p.id, "label": p.label[:40], "begin": round(p.begin, 2), "end": round(p.end, 2), "hours": p.hours}
+            for p in schedule.phases]
+    largest = max(schedule.phases, key=lambda p: p.hours)
+    weeks = round(schedule.timeline_weeks, 1)
+    return {
+        "kind": "phases", "title": "Milestones over time",
+        "caption": "Each bar runs from the end of the previous milestone to that milestone's estimated completion.",
+        "alt": (f"{_plural(len(bars), 'milestone')} over {_num(weeks)} weeks; {largest.id} is the largest at "
+                f"{_num(largest.hours)} hours."),
+        "source": SOURCE, "width": WIDTH, "height": 70 + 30 * len(bars),
+        "axis": "weeks", "total_weeks": weeks, "bars": bars,
+    }
+
+
+def hours_spec(schedule: EngagementSchedule) -> dict:
+    _check_phases(schedule)
+    bars = [{"id": p.id, "label": p.label[:40], "hours": p.hours} for p in schedule.phases]
+    largest = max(schedule.phases, key=lambda p: p.hours)
+    return {
+        "kind": "hours", "title": "Estimated hours by milestone",
+        "caption": "Hours of effort planned for each milestone.",
+        "alt": (f"{_plural(len(bars), 'milestone')} totalling {_num(sum(p.hours for p in schedule.phases))} hours; "
+                f"{largest.id} is the largest at {_num(largest.hours)} hours."),
+        "source": SOURCE, "width": WIDTH, "height": 60 + 26 * len(bars), "bars": bars,
+    }
+
+
+def investment_spec(schedule: EngagementSchedule) -> dict:
+    if len(schedule.invoices) < 2:
+        raise ChartOmitted("the payment schedule has a single invoice")
+    dated = schedule.basis == "engine"
+    points = [{"label": i.label, "week": round(i.week, 2), "date": i.date.isoformat() if i.date else None,
+               "amount": i.amount, "cumulative": i.cumulative} for i in schedule.invoices]
+    if dated and any(p["date"] is None for p in points):
+        raise ChartOmitted("the payment schedule has no dates")
+    last = schedule.invoices[-1]
+    spec = {
+        "kind": "investment", "title": "Cumulative invoiced amount",
+        "caption": "Each step is an invoice; the dashed line is the total investment.",
+        "alt": (f"{_plural(len(points), 'invoice')} totalling {_dollars(schedule.total_price)}, the first of "
+                f"{_dollars(points[0]['amount'])} and the last of {_dollars(points[-1]['amount'])}."),
+        "source": SOURCE, "width": WIDTH, "height": 300,
+        "axis": "dates" if dated else "weeks", "total": schedule.total_price, "points": points,
+        "total_weeks": round(max(schedule.timeline_weeks, last.week), 2),
+    }
+    if dated:
+        spec["start"] = schedule.start_date.isoformat()
+    return spec

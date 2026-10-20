@@ -1,27 +1,52 @@
-"""WS4 charts: specs (data), Chromium rendering (render) and per-export resolution."""
+"""WS4 charts: specs (data), Chromium rendering (render) and per-export resolution. WS12 adds schedule charts."""
 
 import logging
+from typing import Literal
 
 from app.services.charts import data, render
 
 log = logging.getLogger("app.charts")
-BUILDERS = {"heatmap": lambda view, run: data.heatmap_spec(view, run),
-            "timeline": lambda view, run: data.timeline_spec(view),
-            "cone": lambda view, run: data.cone_spec(view, run)}
+MAX_CHARTS = 4
+BUILDERS = {"heatmap": lambda view, run, schedule: data.heatmap_spec(view, run),
+            "timeline": lambda view, run, schedule: data.timeline_spec(view),
+            "cone": lambda view, run, schedule: data.cone_spec(view, run),
+            "phases": lambda view, run, schedule: data.phases_spec(schedule),
+            "hours": lambda view, run, schedule: data.hours_spec(schedule),
+            "investment": lambda view, run, schedule: data.investment_spec(schedule)}
 
 
-def resolve(view, run) -> dict:
-    """Build and render every chart; failures become omissions, never exceptions."""
+def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data.ENGINE_KINDS) -> dict:
+    """Build and render the requested charts; failures become omissions, never exceptions.
+
+    Engine kinds need view and run, schedule kinds need schedule. `resolve(view, run)` keeps WS4's engine behaviour.
+    """
     images, omitted = {}, []
-    for kind in data.KINDS:
+    for kind in kinds:
         try:
-            images[kind] = render.render_chart(BUILDERS[kind](view, run))
+            if kind in data.SCHEDULE_KINDS and schedule is None:
+                raise data.ChartOmitted("the engagement schedule is unavailable")
+            if kind in data.ENGINE_KINDS and (view is None or run is None):
+                raise data.ChartOmitted("the engine offer is unavailable")
+            images[kind] = render.render_chart(BUILDERS[kind](view, run, schedule))
         except data.ChartOmitted as exc:
             omitted.append((kind, str(exc.args[0]) if exc.args else "unavailable"))
         except Exception:
             log.warning("chart %s failed", kind, exc_info=True)
             omitted.append((kind, "the chart could not be drawn"))
     return {"images": images, "omitted": omitted}
+
+
+def kinds_for(basis: Literal["engine", "model"], schedule) -> tuple[str, ...]:
+    """The charts a document carries: model path draws the schedule charts, engine path the engine charts plus investment."""
+    drawn = []
+    if basis == "model":
+        if not data.is_trivial_for_charts(schedule):
+            drawn += ["phases", "hours"]
+    else:
+        drawn += list(data.ENGINE_KINDS)
+    if len(schedule.invoices) >= 2:
+        drawn.append("investment")
+    return tuple(drawn)[:MAX_CHARTS]
 
 
 def wanted(session, proposal, draft) -> bool:
