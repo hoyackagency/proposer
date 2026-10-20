@@ -169,3 +169,16 @@ def test_load_refuses_an_unknown_kind(tmp_path):
     )
     with pytest.raises(ValueError, match="kind"):
         harness.load(tmp_path / "profiles.yaml")
+
+
+@pytest.mark.parametrize("field", ["roles", "extra_env"])
+@pytest.mark.parametrize("value", ["null", "writer", "[1]", "{a: b}"])
+def test_load_requires_lists_of_strings(tmp_path, field, value):
+    entry = {"roles": "[]", "extra_env": "[]", field: value}
+    (tmp_path / "profiles.yaml").write_text(
+        "hermes_version: '1'\nroot: {config: {}, api_server: true, message_cap: 1}\nprofiles:\n"
+        f"  one: {{kind: specialist, roles: {entry['roles']}, model: m, provider: p, base_url: b,"
+        f" reasoning_effort: max, max_turns: 4, soul: souls/one.md, extra_env: {entry['extra_env']}}}\n"
+    )
+    with pytest.raises(ValueError, match=f"profile one {field} must be a list of strings"):
+        harness.load(tmp_path / "profiles.yaml")

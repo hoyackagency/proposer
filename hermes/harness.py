@@ -56,6 +56,10 @@ def load(path: Path = DEFAULT) -> HarnessSpec:
             raise ValueError(f"profile {name} is missing {', '.join(missing)}")
         if entry["kind"] not in KINDS:
             raise ValueError(f"profile {name} has kind {entry['kind']!r}; expected one of {', '.join(KINDS)}")
+        for field in ("roles", "extra_env"):
+            # A bare string would iterate as characters, and null as nothing: both are typos, not values.
+            if not isinstance(entry[field], list) or not all(isinstance(item, str) for item in entry[field]):
+                raise ValueError(f"profile {name} {field} must be a list of strings, not {entry[field]!r}")
         for role in entry["roles"]:
             if role in claimed:
                 raise ValueError(f"role {role} is claimed by both {claimed[role]} and {name}")
