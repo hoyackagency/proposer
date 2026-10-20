@@ -236,12 +236,14 @@ def run_proposal_writer(
     client = session.get(Client, proposal.client_id)
     qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
+    requested_terms = request.payment_terms  # only terms the request itself carried are ever stored (WS12)
     if _is_standard_writer_path(proposal, request):
         request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal)})
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
     # Every model call below is ledgered against this proposal and run (WS14); each call site names its caller.
     with llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
-        return _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started)
+        return _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started,
+                          requested_terms=requested_terms)
 
 
 def _record_run_tokens(run: AgentRun) -> None:
@@ -252,7 +254,8 @@ def _record_run_tokens(run: AgentRun) -> None:
     run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
 
 
-def _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started) -> AgentRun:
+def _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started, *,
+               requested_terms: PaymentTerms | None = None) -> AgentRun:
     llm_config: dict[str, object] | None = None
     campaigns = _proposal_campaigns(proposal)
     if proposal.proposal_template == "gov":
@@ -405,9 +408,10 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         pricing_model_id=str(cost_model_record.id) if cost_model_record else None,
     )
 
-    if request.payment_terms is not None and not proposal.payment_terms_json:
-        # Make the data say what the Pricing text says: keep the terms this draft rendered (WS12), in the draft's transaction.
-        proposal.payment_terms_json = json.dumps(request.payment_terms.model_dump())
+    if requested_terms is not None and not proposal.payment_terms_json:
+        # Keep the terms the request carried (WS12), in the draft's transaction. Terms that came from the Upwork-safe
+        # override or the company default are never stored: they stay derived, so a later default change still applies.
+        proposal.payment_terms_json = json.dumps(requested_terms.model_dump())
         session.add(proposal)
 
     run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status))

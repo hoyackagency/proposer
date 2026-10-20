@@ -122,3 +122,41 @@ def test_writer_keeps_existing_terms(session, monkeypatch):
     proposal = seed(session, json.dumps(existing))
     write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True, payment_terms=PaymentTerms(type="net", net_days=45)))
     assert proposal.payment_terms == existing
+
+
+# WS12 final fix 3: only terms the request itself carried are stored; the Upwork-safe override and the company default
+# stay derived.
+DEFAULT_TERMS = PaymentTerms(type="net", advance_percent=10, net_days=30)
+
+
+def _with_default(monkeypatch, terms):
+    import app.services.company_profile as company_profile
+
+    monkeypatch.setattr(company_profile, "load", lambda: CompanyProfile(default_payment_terms=terms))
+
+
+@pytest.mark.parametrize("default", [None, DEFAULT_TERMS])
+def test_writer_never_stores_upwork_override(session, monkeypatch, default):
+    _with_default(monkeypatch, default)
+    proposal = seed(session)
+    proposal.upwork_safe = True
+    session.add(proposal); session.commit()
+    write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True))
+    assert proposal.payment_terms_json is None
+
+
+def test_writer_never_stores_profile_default(session, monkeypatch):
+    _with_default(monkeypatch, DEFAULT_TERMS)
+    proposal = seed(session)
+    write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True))
+    assert proposal.payment_terms_json is None
+
+
+def test_writer_stores_request_terms_as_given_on_upwork_safe(session, monkeypatch):
+    _with_default(monkeypatch, DEFAULT_TERMS)
+    proposal = seed(session)
+    proposal.upwork_safe = True
+    session.add(proposal); session.commit()
+    terms = PaymentTerms(type="net", advance_percent=10, net_days=45)
+    write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True, payment_terms=terms))
+    assert proposal.payment_terms == terms.model_dump()
