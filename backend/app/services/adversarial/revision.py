@@ -205,6 +205,8 @@ class RevisionInput:
     # WS11 owner-answer pass: cluster_key -> the owner's answer as sent. Empty for the master
     # revision. An answer licenses figures only for the edits that address its claim.
     owner_answers: dict = field(default_factory=dict)
+    # The writer's output schema (sized into the reservation and the usage estimate).
+    output_schema: type = MasterRevision
 
     @property
     def prompt_bytes(self) -> int:
@@ -214,7 +216,7 @@ class RevisionInput:
     def reserve_tokens(self) -> int:
         # UTF-8 bytes are a conservative token reservation (as for reviewer calls): the prompt,
         # the schema the call appends, and an output that may restate the editable draft.
-        schema = canonical(MasterRevision.model_json_schema())
+        schema = canonical(self.output_schema.model_json_schema())
         return self.prompt_bytes + len(schema) + len(canonical(self.raw).encode()) + 1000
 
 
@@ -585,11 +587,15 @@ def prepare(session, panel, round, report) -> RevisionInput:
     )
 
 
-def prepare_answers(session, answer_pass) -> RevisionInput:
+def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
     """The owner-answer pass's writer input (no network calls): the pass's base draft (the
     finalized draft), the writer's context, and the answered claims, each with the owner's
-    answer as the pass sent it. Every answered claim is sent; the owner's answer is the evidence
-    a claim lacked, so none of them is held to owner_needed for missing evidence."""
+    answer as the pass sent it. The owner's answer is the evidence a claim lacked, so none of
+    them is held to owner_needed for missing evidence.
+
+    The claims go most severe first under the prompt cap (the first always); those that do not
+    fit are left out of `owner_answers`, so the caller does not consume them (they stay pending)."""
+    cap = PROMPT_CAP_BYTES if cap is None else cap
     from app.models.adversarial import ReviewPanel, ReviewRound
 
     panel = session.get(ReviewPanel, answer_pass.panel_id)
@@ -602,10 +608,13 @@ def prepare_answers(session, answer_pass) -> RevisionInput:
     answers = {key: str(item["answer"]) for key, item in sent.items()}
     claims = _round_claims(round, json.loads(round.report_json or "{}"))
     answered = [c for c in claims if c.get("cluster_key") in answers]
-    compact = [
-        dict(item, owner_evidence_required=False, owner_answer=answers[item["cluster_key"]])
-        for item in compact_clusters(answered)
-    ]
+    compact = sorted(
+        (
+            dict(item, owner_evidence_required=False, owner_answer=answers[item["cluster_key"]])
+            for item in compact_clusters(answered)
+        ),
+        key=lambda c: (-SEVERITY_RANK.get(c.get("severity"), 0), -c["reviewers"], c["cluster_key"]),
+    )
     head = {"instructions": ANSWERS_INSTRUCTIONS, "label": ANSWERS_LABEL}
 
     def build(limit):
@@ -614,8 +623,17 @@ def prepare_answers(session, answer_pass) -> RevisionInput:
             world.origin, excerpt_chars=limit,
         )
 
-    context = fit_context(build, raw, compact, allowed, **head)
-    prompt = _head(context, raw, allowed, **head) + canonical(compact)
+    context = fit_context(build, raw, compact, allowed, cap=cap, **head)
+    text = _head(context, raw, allowed, **head)
+    size, sent = len(text.encode()) + 2, []
+    for item in compact:
+        item_size = len(canonical(item).encode()) + 1
+        if sent and size + item_size > cap:
+            break
+        sent.append(item)
+        size += item_size
+    compact = sent
+    prompt = text + canonical(compact)
     return RevisionInput(
         engine_raw=_engine_raw(session, world.proposal, world.request, raw),
         panel_id=str(panel.id),
@@ -636,6 +654,7 @@ def prepare_answers(session, answer_pass) -> RevisionInput:
         offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request),
         client_asks=packet_client_asks(round),
         owner_answers={item["cluster_key"]: item["owner_answer"] for item in compact},
+        output_schema=OwnerAnswersRevision,
     )
 
 
@@ -1226,6 +1245,23 @@ def original_text(raw: dict, evidence=()) -> OriginalText:
     return original
 
 
+def _without_money(view: str) -> str:
+    """One view of an answer with every span `_money` matches blanked out (figures, currency and
+    percent words with their numbers), so no number of a money or percent figure is licensed
+    ("$500 per release" licenses neither 500 nor 500 releases)."""
+    text = _fold(view)
+    for figure in sorted(
+        (f for f in _scan(view) if f.kind in ("money", "percent")), key=lambda f: -f.start
+    ):
+        text = text[: figure.start] + " " + text[figure.end :]
+    for _, _, matched in _money(text):
+        words = _TOKEN_RE.findall(matched)
+        if words:
+            pattern = r"(?<![a-z0-9])" + r"[\W_]+".join(map(re.escape, words)) + r"(?![a-z0-9])"
+            text = re.sub(pattern, " ", text, flags=re.IGNORECASE)
+    return text
+
+
 def owner_answer_license(original: OriginalText, answers_by_cluster: dict, cluster_keys) -> OriginalText:
     """WS11 (spec section 4, the one widening): for an edit whose cluster_keys are all answered
     claims, a copy of `original` that the answers to those claims (only those) also license:
@@ -1244,7 +1280,9 @@ def owner_answer_license(original: OriginalText, answers_by_cluster: dict, clust
     )
     corpus = []
     for key in keys:
-        _license(licensed, str(answers_by_cluster[key] or ""), corpus)
+        for sentence in sentences(str(answers_by_cluster[key] or "")):
+            for view in _views(sentence):
+                _license(licensed, _without_money(view), corpus)
     licensed.money = set(original.money)
     licensed.corpus = " | ".join(([original.corpus] if original.corpus else []) + corpus)
     return licensed
@@ -2665,7 +2703,7 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
     decisions, counts = normalise_decisions(prepared, revision, dropped, applied)
     status, error, fields = resting_status(candidate)
     output_bytes = len(revision.model_dump_json().encode())
-    schema_bytes = len(canonical(MasterRevision.model_json_schema()).encode())
+    schema_bytes = len(canonical(prepared.output_schema.model_json_schema()).encode())
     audit_bytes = request.prompt_bytes if request is not None else 0
     tokens = math.ceil((prepared.prompt_bytes + schema_bytes + output_bytes + audit_bytes) / 4)
     record = {

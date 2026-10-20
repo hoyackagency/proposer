@@ -88,19 +88,15 @@ def stopped(panel, cfg):
     return panel.cancel_requested or elapsed(panel) >= cfg.max_duration_seconds
 
 
-def reserve(engine, panel_id, tokens, cfg, cancellable=True):
-    """Atomically reserve tokens against the panel's budget. A cancelled panel refuses, unless
-    the caller is not cancellable (an owner-answer pass on a finished, even cancelled, review)."""
+def reserve(engine, panel_id, tokens, cfg):
     with Session(engine, expire_on_commit=False) as s:
-        conditions = [
-            ReviewPanel.id == panel_id,
-            ReviewPanel.reserved_tokens + tokens <= cfg.token_budget,
-        ]
-        if cancellable:
-            conditions.append(ReviewPanel.cancel_requested == False)
         result = s.execute(
             update(ReviewPanel)
-            .where(*conditions)
+            .where(
+                ReviewPanel.id == panel_id,
+                ReviewPanel.cancel_requested == False,
+                ReviewPanel.reserved_tokens + tokens <= cfg.token_budget,
+            )
             .values(reserved_tokens=ReviewPanel.reserved_tokens + tokens)
         )
         s.commit()
@@ -402,8 +398,21 @@ def round_correction(session, round_id):
 
 def _revision_run(s, panel, round, correction):
     """The finalized master-revision AgentRun (unsaved). Raw dict output; no draft round-trip."""
-    record = revision_module.load_record(correction)
-    base = s.get(AgentRun, panel.base_run_id)
+    return finalized_run(
+        s,
+        panel,
+        revision_module.load_record(correction),
+        correction.candidate_json,
+        panel.base_run_id,
+        {"review_round": round.number},
+    )
+
+
+def finalized_run(s, panel, record, output_json, base_run_id, markers):
+    """A panel's finalized writer AgentRun (unsaved): the master revision's or an owner-answer
+    pass's. Its input is the origin run's (else the base run's) without review markers, the
+    record's resting status and fields, and the panel lineage plus `markers`."""
+    base = s.get(AgentRun, base_run_id)
     origin = None
     if record.get("origin_run_id"):
         try:
@@ -419,14 +428,14 @@ def _revision_run(s, panel, round, correction):
         {
             "adversarial_panel_id": str(panel.id),
             "master_revision_of": str(panel.base_run_id),
-            "review_round": round.number,
+            **markers,
             "revision": record.get("counts") or revision_module.empty_counts(),
         }
     )
     return AgentRun(
         proposal_id=panel.proposal_id,
         agent_name="proposal_writer",
-        output_json=correction.candidate_json,
+        output_json=output_json,
         input_json=canonical(payload),
         model_used=record.get("model_used") or base.model_used,
         status=record.get("resting_status") or "completed",

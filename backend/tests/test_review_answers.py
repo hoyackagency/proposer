@@ -417,6 +417,7 @@ from app.schemas.adversarial import (  # noqa: E402
     CommitmentAudit,
     FindingDecision,
     OwnerAnswersRevision,
+    PanelConfig,
     RevisionEdit,
 )
 from app.services import llm_ledger  # noqa: E402
@@ -525,6 +526,7 @@ def test_pass_applies_an_answer_and_saves_the_finalized_draft(env):
         s.commit()
         s.refresh(panel)
         runs = len(writer_runs(s))
+        reserved = panel.reserved_tokens
     seen = []
     write = scripted([("scope_limitations", LIMITS + [SUPPORT_ITEM], ["c2"])], seen=seen)
     worker.process_passes(engine, writer=write, auditor=auditor())
@@ -558,6 +560,8 @@ def test_pass_applies_an_answer_and_saves_the_finalized_draft(env):
         assert answers.answer_statuses(s, s.get(ReviewPanel, panel.id))["c2"] == "applied"
         assert status["answers"]["last_pass"]["status"] == "completed"
         assert s.get(ReviewLease, answers.lease_key(pid)) is None  # the lease is released
+        # Ruling N: the review's reservations are never touched by a pass.
+        assert s.get(ReviewPanel, panel.id).reserved_tokens == reserved
 
 
 def test_without_the_answer_the_same_edit_is_dropped(env):
@@ -801,15 +805,82 @@ def test_interrupted_pass_is_settled_failed(env):
         assert automatic_result(s, pid)["answers"]["can_apply"] is True
 
 
-def test_pass_budget_refusal_fails_clearly(env):
+def test_pass_budget_is_bounded_per_pass(env):
+    """Ruling N: a pass is refused only when its own reservation exceeds the review's token budget;
+    it never adds to the review's reserved tokens."""
     engine, pid = env
     with Session(engine) as s:
         panel, item = answered(s, pid, c2=SUPPORT_ANSWER)
-        panel.reserved_tokens = 10**9
-        s.add(panel)
+        row = s.get(ReviewPanel, panel.id)
+        row.config_json = PanelConfig.model_validate_json(row.config_json).model_copy(
+            update={"token_budget": 1000}
+        ).model_dump_json()
+        s.add(row)
         s.commit()
     calls = []
     worker.process_passes(engine, writer=scripted(seen=calls), auditor=auditor())
     done = settled(engine, item.id)
     assert done.status == "failed" and calls == []
-    assert done.error == "Answer pass failed: the review's token budget is exhausted."
+    assert done.error == "Answer pass failed: the pass is larger than the review's token budget."
+
+
+def test_pass_answer_schema_sizes_its_reservation(env):
+    engine, pid = env
+    with Session(engine) as s:
+        _, item = answered(s, pid, c2=SUPPORT_ANSWER)
+        prepared = revision_module.prepare_answers(s, item)
+    assert prepared.output_schema is OwnerAnswersRevision
+    schema = canonical(OwnerAnswersRevision.model_json_schema())
+    assert prepared.reserve_tokens == (
+        prepared.prompt_bytes + len(schema) + len(canonical(prepared.raw).encode()) + 1000
+    )
+
+
+def test_claims_over_the_prompt_cap_stay_pending(env):
+    engine, pid = env
+    with Session(engine) as s:
+        panel, item = answered(s, pid, c1="The acceptance basis is the pilot test plan.",
+                               c2=SUPPORT_ANSWER)
+        # Most severe first, the first always: a tiny cap sends c1 (high) only.
+        assert list(revision_module.prepare_answers(s, item, cap=1).owner_answers) == ["c1"]
+    original = revision_module.PROMPT_CAP_BYTES
+    revision_module.PROMPT_CAP_BYTES = 1
+    try:
+        seen = []
+        worker.process_passes(engine, writer=scripted(decide={"c1": "owner_needed"}, seen=seen),
+                              auditor=auditor())
+    finally:
+        revision_module.PROMPT_CAP_BYTES = original
+    assert [c["cluster_key"] for c in seen[0].findings] == ["c1"]
+    done = settled(engine, item.id)
+    assert done.status == "no_changes" and json.loads(done.answers_json).keys() == {"c1"}
+    with Session(engine) as s:
+        assert answers.answer_statuses(s, s.get(ReviewPanel, panel.id)) == {
+            "c1": "still_needed", "c2": "pending"
+        }
+
+
+def test_answer_money_spans_license_nothing():
+    """Minor 3: the numbers of a money or percent figure in an answer are never licensed, as a
+    bare number or with a unit; the answer's other figures still are."""
+    answer = "Support costs $500 per release, five hundred dollars a site, 10 percent of 20 releases."
+    lic = revision_module.owner_answer_license(revision_module.OriginalText(), {"c": answer}, ["c"])
+    assert "500" not in lic.numbers and ("500", "release") not in lic.quantities
+    assert "10" not in lic.numbers and ("20", "release") in lic.quantities
+    assert revision_module._without_money("Costs $500 per release.").split() == ["Costs", "per", "release."]
+
+
+def test_internal_error_after_the_writer_is_labelled(env, monkeypatch):
+    engine, pid = env
+    with Session(engine) as s:
+        _, item = answered(s, pid, c2=SUPPORT_ANSWER)
+
+    def broken(*args):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(revision_module, "conclude", broken)
+    worker.process_passes(engine, writer=scripted([("scope_limitations", LIMITS + [SUPPORT_ITEM], ["c2"])]),
+                          auditor=auditor())
+    done = settled(engine, item.id)
+    assert done.status == "failed" and done.run_id is None
+    assert done.error == "Answer pass failed: the answer pass failed (internal error)."
