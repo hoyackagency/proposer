@@ -117,3 +117,9 @@ def test_update_proposal_passes_include_charts() -> None:
     fake = FakeClient()
     call(build_server(fake), "update_proposal", {"proposal_id": "p1", "include_charts": False})
     assert fake.calls[-1][3] == {"include_charts": False}
+
+
+def test_update_proposal_passes_include_glance() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "update_proposal", {"proposal_id": "p1", "include_glance": False})
+    assert fake.calls[-1][3] == {"include_glance": False}

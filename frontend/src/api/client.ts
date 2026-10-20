@@ -160,6 +160,7 @@ export type Proposal = {
   billing_rate_override?: number | null;
   upwork_safe: boolean;
   include_charts?: boolean;
+  include_glance?: boolean;
   include_visuals?: boolean;
   hide_scope_limitations: boolean;
   msa_fields?: Record<string, unknown>;
@@ -740,7 +741,7 @@ export const api = {
   createProposal: (body: { client_id: string; title: string; proposal_template?: "default" | "gov"; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),
   proposal: (id: string) => request<ProposalDetail>(`/proposals/${id}`),
-  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "include_charts" | "include_visuals" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience">>) =>
+  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "include_charts" | "include_glance" | "include_visuals" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience">>) =>
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   companyProfile: () => request<CompanyProfile>("/company-profile"),
   updateCompanyProfile: (body: CompanyProfile) => request<CompanyProfile>("/company-profile", { method: "PUT", body: JSON.stringify(body) }),
