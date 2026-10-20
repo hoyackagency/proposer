@@ -185,7 +185,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         scope_limitations is a list of strings; the other fields are prose. Saves a new edit run.
         Wait until get_review_status is terminal first: an edit made while the automatic review is in
         progress becomes the latest draft and stops the review before its master revision. Edits
-        after the draft is finalized do not trigger another review.
+        after the draft is finalized do not trigger another review. While an owner-answer pass is
+        running (apply_review_answers) an edit returns 409: edit once the pass finishes.
         exhibits replaces the whole Exhibits list: each item is {title, intro, columns, rows, source}; no currency amounts,
         no |, < or > and no line breaks (intro included); 2-8 columns, at most 60 rows and 8 exhibits. An invalid list is rejected with 422 and nothing is
         saved. Send [] to remove all exhibits.
@@ -214,6 +215,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         Pricing is computed and cannot be manually changed. milestone_scope is {milestone id: one or two
         sentences} for engine-priced proposals; amounts are never editable. Resolved review items need a resolution note.
         Like update_draft, wait until get_review_status is terminal; later edits do not trigger another review.
+        While an owner-answer pass is running (apply_review_answers) an edit returns 409.
         """
         return client.patch(f"/proposals/{proposal_id}/agents/draft", json=compact(template_key="gov", sections=sections, review_items=review_items, milestone_scope=milestone_scope))
 
@@ -225,7 +227,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         solutions_that_define_success, pricing, executive_summary. For Gov use the saved section id
         (e.g. technical_approach or price_cost). instruction optionally guides it.
         Like update_draft, wait until get_review_status is terminal; later regenerations do not trigger
-        another review.
+        another review. While an owner-answer pass is running (apply_review_answers) regeneration
+        returns 409: wait for the pass to finish.
         On engine-priced proposals regenerating pricing returns 409 (pricing comes from the engine offer) and rejects the
         whole call, so leave pricing out when editing narrative.
         """

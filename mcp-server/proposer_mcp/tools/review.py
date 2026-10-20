@@ -2,7 +2,8 @@
 
 Every new writer draft gets one automatic review (16 reviewers: CEO, CFO, COO and CTO lenses
 across four models). The writer then makes one master revision within what Hoyack offers, and
-that revision becomes the final draft. There is no second review. These tools only read.
+that revision becomes the final draft. There is no second review. Status and report tools only read;
+the owner can answer owner_needed claims and apply the answers in one bounded pass.
 """
 
 from __future__ import annotations
@@ -50,7 +51,21 @@ def register(mcp: Any, client: ProposerClient) -> None:
         revision_status is failed with error "commitment audit unavailable" and the reviewed draft
         stays final.
         verdict and score describe the single review round and are informational only: they never
-        block export or set the draft status. run_id may be the reviewed draft or its master revision.
+        block export or set the draft status. verdict is PASS, CONCERNS or BLOCKED. run_id may be the
+        reviewed draft or its master revision.
+
+        owner_needed is complete (no cap): every claim that needs an owner decision or evidence, each
+        {cluster_key, severity, section, summary, rationale, reviewers, members, answer, answer_status}.
+        answer_status is unanswered, pending (answered, not yet applied), applied or still_needed (the
+        answer pass applied it and the claim still needs the owner). Record an answer with
+        answer_review_cluster(cluster_key) and apply them with apply_review_answers.
+        answers is {answered, pending, owner_needed, can_apply, last_pass}; last_pass is null or
+        {id, status (queued, running, completed, no_changes, failed), run_id, counts, error}. After
+        apply_review_answers, poll until answers.last_pass.status is completed, no_changes or failed;
+        finalized_run_id follows the latest completed pass. While a pass is queued or running, exports
+        and draft edits return 409. The answer pass is one bounded writer pass plus the commitment
+        auditor; it never starts another review, and it is refused if the draft was edited after the
+        review.
         """
         return client.get(f"/proposals/{proposal_id}/automatic-review", params=compact(run_id=run_id))
 
@@ -66,3 +81,35 @@ def register(mcp: Any, client: ProposerClient) -> None:
         owner to read before the proposal is sent).
         """
         return client.get(f"/proposals/{proposal_id}/adversarial-reviews/{panel_id}/report")
+
+    @mcp.tool()
+    def answer_review_cluster(proposal_id: str, panel_id: str, cluster_key: str, answer: str) -> dict:
+        """Record the owner's answer to one owner_needed claim of a finished review.
+
+        cluster_key is the claim's key from get_review_status owner_needed (panel_id comes from the
+        same status). answer is the owner's own words: a decision or evidence the writer may use;
+        an empty string clears the answer. Returns {recorded, cluster_key, members, answer_status}.
+        answer_status then shows as pending in get_review_status until apply_review_answers runs.
+        Recording an answer changes nothing in the draft and never starts another review. 404 means
+        an unknown claim; 409 means the review is not finished yet.
+        """
+        return client.post(
+            f"/proposals/{proposal_id}/adversarial-reviews/{panel_id}/clusters/{cluster_key}/answer",
+            json={"answer": answer},
+        )
+
+    @mcp.tool()
+    def apply_review_answers(proposal_id: str, panel_id: str) -> dict:
+        """Apply the recorded owner answers to the draft in one bounded writer pass.
+
+        Returns 202 {pass_id, status: "queued"}. The pass is one writer pass plus the commitment
+        auditor and never starts another review. Poll get_review_status until
+        answers.last_pass.status is completed, no_changes or failed; finalized_run_id then follows the
+        latest completed pass, and each claim's answer_status becomes applied or still_needed (see
+        owner_needed, keyed by cluster_key). While the pass is queued or running, exports and draft
+        edits return 409. 409 is also returned when: the review is still running; there are no new
+        owner answers to apply; a pass is already running; or the draft changed after the review (an
+        edit or a new draft), because owner answers apply only to the reviewed draft: start a new
+        review in the Proposer UI, or revert the edit.
+        """
+        return client.post(f"/proposals/{proposal_id}/adversarial-reviews/{panel_id}/answers/apply")

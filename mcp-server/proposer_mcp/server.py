@@ -55,6 +55,10 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    - Do not call update_draft, update_gov_draft or regenerate_section while the review is in
      progress: an edit becomes the latest draft and the review stops without its master
      revision. Once the draft is finalized, edits are fine and do not trigger another review.
+   - To act on owner_needed claims, record each answer with answer_review_cluster (cluster_key,
+     answer_status) and call apply_review_answers once: one bounded writer pass that never starts
+     another review. Poll get_review_status until answers.last_pass.status is completed, no_changes
+     or failed. While that pass runs, exports and draft edits return 409.
 6. Produce the deliverable with generate_document (docx, markdown, or pdf). It returns 409
    only while the automatic review is in progress; wait for get_review_status to be terminal
    and retry. Every export is checked; a blocked export lists its findings, so fix the draft and retry
