@@ -26,14 +26,33 @@
   steps.push({ x: lastX, v: s.total });
   svg.append("path").attr("class", "steps").attr("fill", "none").attr("stroke", "#4463F4").attr("stroke-width", 2)
     .attr("d", d3.line().x(d => x(d.x)).y(d => y(d.v)).curve(d3.curveStepAfter)(steps));
+  // Label placement: every amount takes the first candidate position whose box clears the step segments, the dashed total
+  // line, the "Total" label, the dots and the labels already placed. Boxes are emitted as data-bbox (x0,y0,x1,y1).
+  const rect = (x0, y0, x1, y1) => ({ x0: Math.min(x0, x1), y0: Math.min(y0, y1), x1: Math.max(x0, x1), y1: Math.max(y0, y1) });
+  const hit = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+  const pad = 2, obstacles = [rect(m.left, y(s.total) - 1.5, s.width - m.right, y(s.total) + 1.5),
+    rect(m.left + 4, y(s.total) - 15, m.left + 4 + 70, y(s.total) - 3)];
+  steps.forEach((d, i) => {
+    const n = steps[i + 1];
+    if (!n) return;
+    obstacles.push(rect(x(d.x), y(d.v) - 1 - pad, x(n.x), y(d.v) + 1 + pad));      // horizontal run
+    obstacles.push(rect(x(n.x) - 1 - pad, y(d.v), x(n.x) + 1 + pad, y(n.v)));      // vertical jump
+  });
+  pts.forEach(p => obstacles.push(rect(x(at(p)) - 5, y(p.cumulative) - 5, x(at(p)) + 5, y(p.cumulative) + 5)));
+  const inside = r => r.x0 >= 0 && r.x1 <= s.width && r.y0 >= m.top - 14 && r.y1 <= y(0) - 2;
   pts.forEach((p, i) => {
-    const cx = x(at(p)), cy = y(p.cumulative), next = pts[i + 1];
+    const cx = x(at(p)), cy = y(p.cumulative), last = i === pts.length - 1;
     svg.append("circle").attr("class", "point").attr("cx", cx).attr("cy", cy).attr("r", 3.5).attr("fill", "#4463F4");
-    // Each amount sits beside its dot, clear of the steps: left of a dot whose next invoice falls on the same date,
-    // under the line's right end for the last one, and above-right otherwise (below-right when the dashed total line is just above).
-    const stacked = next && Math.abs(x(at(next)) - cx) < 3, rightEdge = cx > s.width - m.right - 30;
-    const [lx, ly, anchor] = stacked ? [cx - 7, cy + 4, "end"] : rightEdge ? [cx - 6, cy + 16, "end"] : [cx + 7, cy - y(s.total) < 22 && cy > y(s.total) ? cy + 16 : cy - 7, "start"];
-    svg.append("text").attr("class", "label").attr("x", lx).attr("y", ly).attr("text-anchor", anchor).text(money(p.amount));
+    const t = svg.append("text").attr("class", "label amount").text(money(p.amount)), w = t.node().getComputedTextLength();
+    const aboveRight = [cx + 7, cy - 7, "start"], aboveLeft = [cx - 7, cy - 7, "end"], belowRight = [cx + 7, cy + 16, "start"],
+      belowLeft = [cx - 7, cy + 16, "end"], left = [cx - 8, cy + 4, "end"], right = [cx + 8, cy + 4, "start"];
+    const order = last ? [aboveLeft, left, belowLeft, aboveRight] : [aboveRight, left, belowRight, aboveLeft, belowLeft, right];
+    const boxOf = ([lx, ly, anchor]) => anchor === "end" ? rect(lx - w, ly - 9, lx, ly + 2) : rect(lx, ly - 9, lx + w, ly + 2);
+    const pick = order.find(c => inside(boxOf(c)) && !obstacles.some(o => hit(boxOf(c), o))) || order[0];
+    const box = boxOf(pick);
+    t.attr("x", pick[0]).attr("y", pick[1]).attr("text-anchor", pick[2])
+      .attr("data-bbox", [box.x0, box.y0, box.x1, box.y1].map(v => v.toFixed(1)).join(","));
+    obstacles.push(box);
   });
   svg.append("text").attr("class", "source").attr("x", s.width - 16).attr("y", s.height - 4)
     .attr("text-anchor", "end").text(s.source);

@@ -186,3 +186,63 @@ def test_schedule_charts_render(kind) -> None:
         assert image.svg.count('class="point"') == len(spec["points"])
     else:
         assert image.svg.count('class="bar"') == len(spec["bars"])
+
+
+def _small_final_schedule():
+    from app.services.engagement import EngagementSchedule, Invoice
+    from tests.test_charts_data import _schedule
+
+    base = _schedule()
+    rows = [("Deposit", 0.0, 7200.0), ("Month 1", 4.345, 14040.0), ("Month 2", 8.69, 14040.0), ("Final", 12.0, 720.0)]
+    invoices, running = [], 0.0
+    for label, week, amount in rows:
+        running += amount
+        invoices.append(Invoice(label, week, None, amount, running))
+    return EngagementSchedule(**{**base.__dict__, "invoices": invoices})
+
+
+def _numbers(path_d: str) -> list[tuple[float, float]]:
+    import re
+
+    return [(float(a), float(b)) for a, b in re.findall(r"(-?[\d.]+),(-?[\d.]+)", path_d)]
+
+
+@needs_chromium
+def test_investment_last_label_clears_the_steps() -> None:
+    import re
+
+    from app.services.charts import data
+
+    spec = data.investment_spec(_small_final_schedule())
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / "investment-small-final")
+    boxes = [tuple(map(float, m.split(","))) for m in re.findall(r'data-bbox="([^"]+)"', image.svg)]
+    assert len(boxes) == len(spec["points"])
+    pts = _numbers(re.search(r'class="steps"[^>]* d="([^"]+)"', image.svg).group(1))
+    segments = list(zip(pts, pts[1:]))
+
+    def touches(box, seg):
+        (ax, ay), (bx, by) = seg
+        return (min(ax, bx) - 1 < box[2] and box[0] < max(ax, bx) + 1 and min(ay, by) - 1 < box[3] and box[1] < max(ay, by) + 1)
+
+    for box in boxes:
+        assert not [s for s in segments if touches(box, s)], box
+    assert not any(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3] for i, a in enumerate(boxes) for b in boxes[i + 1:])
+
+
+@needs_chromium
+@pytest.mark.parametrize("kind", ["phases", "hours"])
+def test_long_milestone_names_show_in_full(kind) -> None:
+    from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate
+    from app.services.charts import data
+    from app.services.engagement import from_pricing_model
+
+    names = ["Discovery and Architecture Foundation", "Core Platform Build and Integration!", "Hardening, Training and Handover"]
+    assert len(names[0]) >= 37
+    ms = [PricingMilestoneEstimate(milestone=n[:40], scope="s", hours=10000 if i == 0 else 80, estimate=12000) for i, n in enumerate(names)]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
+                             total_hours=10160, total_budget=36000, milestones=ms)
+    spec = getattr(data, f"{kind}_spec")(from_pricing_model(model, None))
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"{kind}-long")
+    for n in names:
+        assert f">{n[:40].replace('&', '&amp;')}</text>" in image.svg
+    assert ">10,000 h</text>" in image.svg
