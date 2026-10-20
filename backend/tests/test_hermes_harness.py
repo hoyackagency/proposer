@@ -191,3 +191,54 @@ def test_load_requires_a_message_cap_above_upstream(tmp_path, cap):
                     "profiles: {}\n")
     with pytest.raises(ValueError, match="root message_cap must be an integer above 65536"):
         harness.load(path)
+
+
+# Task 4: each specialist soul names its expert's boundary; the writer soul is narrowed to section writing.
+SOUL_BOUNDARIES = {
+    "proposal-estimator": "never write client-facing text",
+    "proposal-pricing": "never invent a rate",
+    "planning-sizer": "never price",
+    "gov-writer": "never claim a certification",
+    "revision-editor": "never mention the review",
+    "commitment-auditor": "judge meaning",
+}
+WRITTEN_SOULS = (*SOUL_BOUNDARIES, "proposal-writer")
+
+
+def _soul(spec, name):
+    return harness.soul_text(spec.profiles[name])
+
+
+def test_specialist_souls_state_their_boundaries(spec):
+    for name, phrase in SOUL_BOUNDARIES.items():
+        assert phrase in _soul(spec, name).lower(), name
+
+
+@pytest.mark.parametrize("name", WRITTEN_SOULS)
+def test_specialist_souls_keep_the_shared_rules(spec, name):
+    text = _soul(spec, name).lower()
+    assert "they/them" in text
+    assert "only facts in the request" in text
+    assert "never mention being an ai or a model" in text
+
+
+@pytest.mark.parametrize("name", WRITTEN_SOULS)
+def test_specialist_souls_are_sized_and_plain(spec, name):
+    text = _soul(spec, name)
+    assert 1000 <= len(text) <= 3000, (name, len(text))
+    assert text.startswith("# ")
+    for marker in ("**", "`", "__", "[", "|", ">"):
+        assert marker not in text, (name, marker)
+    assert "she" not in text.lower().split() and "he" not in text.lower().split()
+
+
+def test_no_soul_is_a_placeholder(spec):
+    for profile in spec.profiles.values():
+        assert "placeholder" not in harness.soul_text(profile).lower(), profile.name
+
+
+def test_writer_soul_is_narrowed_to_section_writing(spec):
+    text = _soul(spec, "proposal-writer").lower()
+    assert "estimator" not in text and "pricing modeler" not in text
+    for duty in ("section", "planning", "thunderstaff", "milestone"):
+        assert duty in text, duty
