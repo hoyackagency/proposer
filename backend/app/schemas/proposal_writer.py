@@ -224,9 +224,11 @@ class ProposalDraft(BaseModel):
     # WS3c: the engine run whose offer priced this draft at write time; hidden from the writer schema.
     # A stamped draft with no usable offer blocks export (engine_stale) instead of shipping its own pricing.
     engine_run_id: SkipJsonSchema[str | None] = None
-    # Render-time only (bind_standard); never stored.
+    # Render-time only (bind_standard); never stored. engine_charts also carries the WS12 schedule charts.
     engine_contract: SkipJsonSchema[dict[str, str] | None] = Field(default=None, exclude=True)
     engine_charts: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
+    # WS12, render-time only (engagement_binding.bind): {"schedule": EngagementSchedule}; never stored.
+    engagement: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
 
     @field_validator("relevant_experience_ids", mode="before")
     @classmethod

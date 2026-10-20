@@ -31,7 +31,7 @@ def test_failed_render_exports_cleanly_with_a_warning(offered, monkeypatch) -> N
     monkeypatch.setattr(charts.render, "render_chart", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     record = docs.generate_markdown(s, proposal.id, output_dir=tmp_path / "out")
     assert "chart:" not in open(record.storage_key, encoding="utf-8").read()
-    assert _ids(record).count("chart_missing") == 3
+    assert _ids(record).count("chart_missing") == 4  # heatmap, timeline, cone and the WS12 investment chart
 
 
 def test_successful_charts_raise_no_chart_missing(offered, fake_render) -> None:

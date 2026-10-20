@@ -50,7 +50,13 @@ def kinds_for(basis: Literal["engine", "model"], schedule) -> tuple[str, ...]:
 
 
 def wanted(session, proposal, draft) -> bool:
-    from app.services.engine_pricing import engine_offer_view, offer_applies
+    """Whether this export draws charts: a standard draft whenever charts are on (WS12); Gov only with a usable offer (WS4)."""
+    from app.schemas.gov import GovProposalDraft
+    from app.schemas.proposal_writer import ProposalDraft
+    from app.services.engine_pricing import engine_offer_view, offer_applies, standard_template
 
-    return bool(getattr(proposal, "include_charts", True)) and offer_applies(session, proposal, draft) \
-        and engine_offer_view(session, proposal) is not None
+    if not getattr(proposal, "include_charts", True):
+        return False
+    if isinstance(draft, GovProposalDraft):
+        return offer_applies(session, proposal, draft) and engine_offer_view(session, proposal) is not None
+    return isinstance(draft, ProposalDraft) and standard_template(session, proposal, draft)

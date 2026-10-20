@@ -24,6 +24,7 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
+from app.services import engagement_binding
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
 from app.services.export_check import extract
@@ -142,6 +143,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
+    draft = engagement_binding.bind(session, proposal, draft, charts=True)
     visuals = _export_visuals(session, proposal, client, draft)
 
     output_dir = Path(output_dir or settings.generated_documents_dir)
@@ -265,6 +267,7 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
+    draft = engagement_binding.bind(session, proposal, draft, charts=True)
     visuals = _export_visuals(session, proposal, client, draft)
     output_dir = Path(settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -291,6 +294,7 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
+    draft = engagement_binding.bind(session, proposal, draft, charts=True)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = _markdown_export_path(session, proposal_id, output_dir)
     visuals = _export_visuals(session, proposal, client, draft)
@@ -644,7 +648,7 @@ def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | Non
 
 
 def _draft_charts(draft) -> dict | None:
-    """The rendered charts a bound draft carries (WS4), or None."""
+    """The rendered charts a bound draft carries (WS4 engine charts and WS12 schedule charts), or None."""
     return getattr(draft, "engine_charts", None)
 
 

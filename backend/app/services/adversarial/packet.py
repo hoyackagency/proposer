@@ -143,7 +143,9 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
     if raw.get("template_key") == "gov":
         draft = bind_gov(session, proposal, draft)
     else:
-        draft = bind_standard(session, proposal, draft)
+        from app.services import engagement_binding
+
+        draft = engagement_binding.bind(session, proposal, bind_standard(session, proposal, draft), charts=False)
     if raw.get("template_key") == "gov":
         rendered = gov_markdown(draft, proposal, client)
     else:

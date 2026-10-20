@@ -511,7 +511,7 @@ def prepare(session, panel, round, report) -> RevisionInput:
 def _engine_raw(session, proposal, request, raw) -> dict | None:
     """The offer-bound pricing and pricing_model of a standard draft, or None when no offer prices it."""
     from app.schemas.proposal_writer import ProposalDraft
-    from app.services import engine_pricing
+    from app.services import engagement_binding, engine_pricing
     from app.services import proposal_writer_service as pws
 
     if proposal is None or raw.get("template_key") == "gov" or not pws._is_standard_writer_path(proposal, request):
@@ -520,6 +520,7 @@ def _engine_raw(session, proposal, request, raw) -> dict | None:
         return None
     try:
         bound = engine_pricing.bind_standard(session, proposal, ProposalDraft.model_validate(raw))
+        bound = engagement_binding.bind(session, proposal, bound, charts=False)
     except Exception:
         return {}  # fail closed: no LLM or stored amount is authoritative
     data = bound.model_dump()
