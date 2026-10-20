@@ -151,19 +151,26 @@ def key_dates(view) -> str:
     return "\n".join(lines)
 
 
+def target_state(view) -> str | None:
+    """The target-date state wording shared by the key-dates table and the glance page; None without a target date."""
+    if not view.target_date:
+        return None
+    if bool(view.row.get("meets_target")):
+        return "met"
+    verdict = (view.target or {}).get("verdict")
+    if verdict == "not_achievable":
+        return "not achievable at any team size"
+    if verdict == "not_met_offered":
+        return "not met by any team size offered"
+    return "not met at this team size"
+
+
 def _target_rows(view) -> list[str]:
     """Target rows of the key-dates table; a run without target facts keeps today's single row."""
     row, target = view.row, view.target or {}
     met = bool(row.get("meets_target"))
     verdict = target.get("verdict")
-    if met:
-        state = "met"
-    elif verdict == "not_achievable":
-        state = "not achievable at any team size"
-    elif verdict == "not_met_offered":
-        state = "not met by any team size offered"
-    else:
-        state = "not met at this team size"
+    state = target_state(view)
     rows = [f"| Target date | {day(view.target_date)} ({state}) |"]
     if not met and verdict == "not_achievable":
         rows.append(f"| Longest dependency chain ends | about {day(target['chain_end'])} |")

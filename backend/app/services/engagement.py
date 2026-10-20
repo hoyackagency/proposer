@@ -14,6 +14,7 @@ from typing import Literal
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import PricingCostModel
 from app.services.engine_pricing import OfferView
+from app.services.engine_pricing_render import target_state
 
 WEEKS_PER_MONTH = 4.345
 
@@ -52,6 +53,7 @@ class EngagementSchedule:
     invoices: list[Invoice]
     terms: PaymentTerms | None
     target_date: date | None
+    target_state: str | None = None
 
 
 def is_trivial_for_charts(schedule: EngagementSchedule) -> bool:
@@ -193,7 +195,7 @@ def from_offer_view(view: OfferView, terms: PaymentTerms | None) -> EngagementSc
         return None
     fee = fee_cents / 100
     return EngagementSchedule("engine", start, total_hours, fee, total_hours / weeks, fee / weeks, weeks, phases,
-                              _close(raw), terms, target)
+                              _close(raw), terms, target, target_state(view))
 
 
 _TERMS_PARAGRAPH = re.compile(r"Payment terms:.*?(?=\n\n|\Z)", re.S)
@@ -293,20 +295,46 @@ def _number(value: float) -> str:
     return f"{round(value):,}"
 
 
+def _hours(schedule: EngagementSchedule, value: float) -> str:
+    """Hours as the basis' own Pricing table prints them."""
+    from app.services.engine_pricing_render import hours
+
+    return hours(value) if schedule.basis == "engine" else f"{value:g}"
+
+
+def _whole_money(value: float) -> str:
+    return f"${value:,.0f}"
+
+
+def _price(schedule: EngagementSchedule, value: float) -> str:
+    """Milestone and total prices as Pricing prints them: cents on the engine basis, whole dollars on the model basis."""
+    from app.services.engine_pricing_render import money
+
+    return money(value) if schedule.basis == "engine" else _whole_money(value)
+
+
+def _invoice_money(schedule: EngagementSchedule, value: float) -> str:
+    """Invoice amounts: cents on the engine basis; on the model basis whole dollars when whole, cents otherwise."""
+    from app.services.engine_pricing_render import money
+
+    if schedule.basis == "engine" or _cents(value) % 100:
+        return money(value)
+    return _whole_money(value)
+
+
 def _summary(schedule: EngagementSchedule) -> str:
-    from app.services.engine_pricing_render import day, money
+    from app.services.engine_pricing_render import day
 
     count = len(schedule.phases)
     noun = "milestone" if count == 1 else "milestones"
     weeks = max(round(schedule.timeline_weeks), 1)
-    line = (f"{count} {noun}, about {_number(schedule.total_hours)} hours over {weeks} {'week' if weeks == 1 else 'weeks'} "
-            f"at roughly {_number(schedule.weekly_hours)} hours a week, for {money(schedule.total_price)}.")
+    weekly = _hours(schedule, schedule.weekly_hours)
+    line = (f"{count} {noun}, about {_hours(schedule, schedule.total_hours)} hours over {weeks} {'week' if weeks == 1 else 'weeks'} "
+            f"at roughly {weekly} hours a week, for {_price(schedule, schedule.total_price)}.")
     if schedule.basis == "engine" and schedule.phases and schedule.phases[-1].end_date:
-        end = schedule.phases[-1].end_date
-        line += f" Estimated completion {day(end.isoformat())}"
-        if schedule.target_date:
-            state = "met" if end <= schedule.target_date else "not met at this team size"
-            line += f"; the target date {day(schedule.target_date.isoformat())} is {state}"
+        line += f" Estimated completion {day(schedule.phases[-1].end_date.isoformat())}"
+        if schedule.target_date and schedule.target_state:
+            line += f"; the target date {day(schedule.target_date.isoformat())} is {schedule.target_state}"
         line += "."
     return line
 
@@ -319,13 +347,11 @@ def _phase_scope(schedule: EngagementSchedule, draft) -> dict[str, str]:
 
 
 def _scope_table(schedule: EngagementSchedule, draft, cell_limit: int) -> str:
-    from app.services.engine_pricing_render import money
-
     scopes = _phase_scope(schedule, draft)
     rows = ["| Milestone | What it delivers | Hours | Price |", "| --- | --- | ---: | ---: |"]
     for p in schedule.phases:
         delivers = _clip(_first_sentence(scopes[p.id]), cell_limit)
-        rows.append(f"| {_cell_text(p.label)} | {_cell_text(delivers)} | {_number(p.hours)} | {money(p.price)} |")
+        rows.append(f"| {_cell_text(p.label)} | {_cell_text(delivers)} | {_hours(schedule, p.hours)} | {_price(schedule, p.price)} |")
     return "\n".join(rows)
 
 
@@ -339,19 +365,26 @@ def _when(schedule: EngagementSchedule, invoice: Invoice) -> str:
     return "Kickoff" if invoice.week <= 0 else f"Week {max(round(invoice.week), 1)}"
 
 
-def _payment_table(schedule: EngagementSchedule, collapse: bool) -> str:
-    from app.services.engine_pricing_render import money
+def _hidden_months(schedule: EngagementSchedule) -> list[int]:
+    """Indexes of the monthly rows a collapse hides: all but the first month and the final invoice (two or more, or none)."""
+    last = len(schedule.invoices) - 1
+    months = [i for i, inv in enumerate(schedule.invoices) if inv.label.startswith("Month ") and i != last]
+    return months[1:] if len(months) >= 3 else []
 
-    last_index = len(schedule.invoices) - 1  # the final invoice always stays
-    monthly = [i for i, inv in enumerate(schedule.invoices) if inv.label.startswith("Month ") and i != last_index]
-    hidden = monthly[2:] if collapse and len(monthly) >= 4 else []
+
+def _payment_table(schedule: EngagementSchedule, collapse: bool) -> str:
+    hidden = _hidden_months(schedule) if collapse else []
     rows = ["| When | Invoice | Amount | Cumulative |", "| --- | --- | ---: | ---: |"]
     for index, inv in enumerate(schedule.invoices):
         if index in hidden:
             if index == hidden[0]:
-                rows.append(f"| … | {len(hidden)} more monthly invoices | | {money(schedule.invoices[hidden[-1]].cumulative)} |")
+                before = schedule.invoices[index - 1].cumulative
+                after = schedule.invoices[hidden[-1]].cumulative
+                summed = (_cents(after) - _cents(before)) / 100
+                rows.append(f"| … | {len(hidden)} more monthly invoices | {_invoice_money(schedule, summed)} | {_invoice_money(schedule, after)} |")
             continue
-        rows.append(f"| {_cell_text(_when(schedule, inv))} | {_cell_text(inv.label)} | {money(inv.amount)} | {money(inv.cumulative)} |")
+        rows.append(f"| {_cell_text(_when(schedule, inv))} | {_cell_text(inv.label)} | {_invoice_money(schedule, inv.amount)} | "
+                    f"{_invoice_money(schedule, inv.cumulative)} |")
     return "\n".join(rows)
 
 
@@ -367,38 +400,37 @@ def _assumption_bullets(draft) -> list[str]:
 
 
 def _out_of_scope(draft, limit: int | None) -> str:
-    """`limit` None is the untrimmed list (up to six bullets); 0 is the pointer alone."""
+    """The exclusions list: up to `limit` bullets (six when None), each clipped to 160 characters, with the pointer when cut."""
     items = [" ".join(str(s).split()) for s in (getattr(draft, "scope_limitations", None) or []) if str(s).strip()]
     if not items:
         return ""
     cap = 6 if limit is None else limit
-    shown = [_clip(s, 160) for s in items[:cap]]
     pointed = len(items) > cap or any(len(s) > 160 for s in items[:cap])
-    lines = ["**Out of scope**", ""] + [f"- {s}" for s in shown]
+    lines = ["**Out of scope**", ""] + [f"- {_clip(s, 160)}" for s in items[:cap]]
     if pointed:
-        lines += ["", OUT_OF_SCOPE_POINTER] if shown else [OUT_OF_SCOPE_POINTER]
+        lines += ["", OUT_OF_SCOPE_POINTER]
     return "\n".join(lines)
 
 
-# (scope cell limit, assumptions kept, out-of-scope bullets or None, collapse monthly rows): the five-step trim order.
+# (scope cell limit, collapse monthly rows, assumptions kept, out-of-scope bullets or None): the trim ladder, in order.
+# Assumptions and exclusions are never trimmed below one bullet; the chart is never trimmed.
 _TRIM_LEVELS = (
-    (120, 5, None, False),  # untrimmed
-    (80, 5, None, False),   # 1: "What it delivers" cells to 80 characters
-    (80, 3, None, False),   # 2: assumptions to 3 bullets
-    (80, 0, None, False),   # 2: then none
-    (80, 0, 3, False),      # 3: out of scope to 3 bullets plus the pointer
-    (80, 0, 0, False),      # 3: then the pointer alone
-    (80, 0, 0, True),       # 4: monthly invoice rows collapsed (5: the summary line is never trimmed)
+    (120, False, 5, None),  # untrimmed
+    (80, False, 5, None),   # a: "What it delivers" cells to 80 characters
+    (80, True, 5, None),    # b: monthly invoice rows collapsed
+    (80, True, 3, None),    # c: assumptions to 3 bullets
+    (80, True, 3, 3),       # d: exclusions to 3 bullets plus the pointer
+    (80, True, 1, 3),       # e: assumptions to 1 bullet
+    (80, True, 1, 1),       # f: exclusions to 1 bullet plus the pointer
 )
 
 
 def _compose(schedule, draft, level, *, terms_text, support_text, scope_hidden, chart) -> str:
-    cell_limit, assumptions_kept, out_limit, collapse = level
+    cell_limit, collapse, assumptions_kept, out_limit = level
     parts = [_summary(schedule), _scope_table(schedule, draft, cell_limit)]
     if schedule.invoices and terms_text:
         parts.append(_payment_table(schedule, collapse))
-        caption = " ".join(t for t in (terms_text.strip(), (support_text or "").strip()) if t)
-        parts.append(caption)
+        parts.append(" ".join(t for t in (terms_text.strip(), (support_text or "").strip()) if t))
         if chart and len(schedule.invoices) >= 2:
             parts.append("<!-- chart:investment -->")
     bullets = _assumption_bullets(draft)[:assumptions_kept]
@@ -416,7 +448,7 @@ def glance_markdown(schedule: EngagementSchedule, draft, *, terms_text: str | No
     """The glance section body, trimmed step by step until it fits one page; the chart is never trimmed.
 
     Every figure comes from `schedule`; the draft supplies only scope, assumptions and exclusions text. When the page
-    still overflows after every step it is returned as is and prints on a second page.
+    still overflows after the last step it is returned as is and prints on a second page.
     """
     body = ""
     for level in _TRIM_LEVELS:

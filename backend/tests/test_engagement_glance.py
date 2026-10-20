@@ -48,28 +48,74 @@ def test_order():
 
 def test_summary_sentence():
     s, d = build()
-    assert "3 milestones, about 240 hours over 12 weeks at roughly 20 hours a week, for $36,000." in page(s, d)
+    assert page(s, d).splitlines()[0] == "3 milestones, about 240 hours over 12 weeks at roughly 20 hours a week, for $36,000."
 
 
 def test_scope_cell_is_first_sentence():
     s, d = build()
     body = page(s, d)
-    assert "| M1 | Delivers the thing. | 80 | $12,000.00 |" in body and "It also does more" not in body
+    assert "| M1 | Delivers the thing. | 80 | $12,000 |" in body and "It also does more" not in body
 
 
-def test_engine_summary_adds_completion_and_target():
+NO_DRAFT = SimpleNamespace(pricing_model=None, scope_limitations=[])
+NET = PaymentTerms(type="net", advance_percent=20)
+
+VERDICTS = {
+    "met": dict(meets_target=True, verdict=None),
+    "not achievable at any team size": dict(meets_target=False, verdict="not_achievable"),
+    "not met by any team size offered": dict(meets_target=False, verdict="not_met_offered"),
+    "not met at this team size": dict(meets_target=False, verdict="not_met"),
+}
+
+
+def targeted_view(meets_target, verdict):
     view = offer_view()
-    s = from_offer_view(view, PaymentTerms(type="net", advance_percent=20))
-    from app.services.engine_pricing_render import day
-    end = s.phases[-1].end_date
-    body = page(s, SimpleNamespace(pricing_model=None, scope_limitations=[]))
-    assert f"Estimated completion {day(end.isoformat())}" in body.splitlines()[0]
-    assert "target date" not in body.splitlines()[0] or s.target_date
-    with_target = eg.EngagementSchedule(**{**s.__dict__, "target_date": date(end.year + 1, 1, 1)})
-    assert f"the target date {day(with_target.target_date.isoformat())} is met." in page(with_target, SimpleNamespace(pricing_model=None, scope_limitations=[]))
-    late = eg.EngagementSchedule(**{**s.__dict__, "target_date": date(end.year - 1, 1, 1)})
-    assert "is not met at this team size." in page(late, SimpleNamespace(pricing_model=None, scope_limitations=[]))
-    assert re.search(r"\| [A-Z][a-z]+ \d+, \d{4} \|", body)  # engine "When" cells are dates
+    end = view.row["end_date"]
+    row = {**view.row, "meets_target": meets_target, "done_by_target_pct": None if meets_target else 60}
+    target = {"date": end, "verdict": verdict, "chain_end": end}
+    return view.model_copy(update={"row": row, "target_date": end, "target": target})
+
+
+def test_engine_summary_uses_engine_formats_and_completion():
+    from app.services.engine_pricing_render import day, hours, money
+    view = offer_view()
+    s = from_offer_view(view, NET)
+    first = page(s, NO_DRAFT).splitlines()[0]
+    assert first == (f"{len(s.phases)} milestones, about {hours(s.total_hours)} hours over {round(s.timeline_weeks)} weeks "
+                     f"at roughly {hours(s.weekly_hours)} hours a week, for {money(s.total_price)}. "
+                     f"Estimated completion {day(s.phases[-1].end_date.isoformat())}.")
+    assert s.target_state is None and re.search(r"\| [A-Z][a-z]+ \d+, \d{4} \| ", page(s, NO_DRAFT))
+
+
+@pytest.mark.parametrize("state", list(VERDICTS))
+def test_engine_target_state_matches_pricing_key_dates(state):
+    from app.services.engine_pricing_render import day, key_dates, target_state
+    spec = VERDICTS[state]
+    view = targeted_view(spec["meets_target"], spec["verdict"])
+    assert target_state(view) == state
+    s = from_offer_view(view, NET)
+    assert s.target_state == state
+    first = page(s, NO_DRAFT).splitlines()[0]
+    assert first.endswith(f"; the target date {day(view.target_date)} is {state}.")
+    assert f"| Target date | {day(view.target_date)} ({state}) |" in key_dates(view)
+
+
+def test_model_basis_has_no_target_state():
+    s, _ = build()
+    assert s.target_state is None
+
+
+def fmt(value):
+    """Model-basis invoice money: whole dollars when whole, cents otherwise."""
+    return f"${value:,.0f}" if round(value * 100) % 100 == 0 else money(value)
+
+
+def test_model_invoice_cents_print_only_when_needed():
+    s, d = build()
+    body = page(s, d)
+    assert "| Deposit | $7,200 | $7,200 |" in body and "| Month 1 | Month 1 | $13,035 |" in body
+    s, d = build(weeks=24, burn=1001)
+    assert any(round(i.amount * 100) % 100 for i in s.invoices) and re.search(r"\| \$\d[\d,]*\.\d{2} \|", page(s, d))
 
 
 @pytest.mark.parametrize("kind", ["deposit_monthly", "net", "substantial_completion", "upwork_escrow"])
@@ -77,7 +123,7 @@ def test_payment_rows_match_schedule(kind):
     s, d = build(kind=kind)
     body = page(s, d)
     for inv in s.invoices:
-        assert f"| {money(inv.amount)} | {money(inv.cumulative)} |" in body
+        assert f"| {fmt(inv.amount)} | {fmt(inv.cumulative)} |" in body
     assert body.count("<!-- chart:investment -->") == 1
 
 
@@ -132,39 +178,65 @@ def test_out_of_scope_truncated_with_pointer():
     assert eg.OUT_OF_SCOPE_POINTER in body and "y" * 161 not in body and body.count("- L") + body.count("- y") <= 6
 
 
-# Each draft below overflows at trim level `over` and fits at level `fits`. Step 1 (80-char cells) is invisible to the
-# estimator, which does not count table text, so it is applied on the way to step 2's fit (two milestones keep the base page small).
+# Each draft overflows at ladder level `over` and fits exactly at level `fits`
+# (levels: 0 untrimmed, 1 cells, 2 collapse, 3 assumptions 3, 4 exclusions 3, 5 assumptions 1, 6 exclusions 1).
 SMALL = dict(n=2, kind="substantial_completion")
+LONG = ("x" * 100,) * 6
 OVERFLOW = {
-    1: (dict(SMALL, scope="w" * 300, rationale=SENTENCES, deferred=("a",), limits=("x" * 40,)), 0, 2),
-    2: (dict(SMALL, rationale=SENTENCES, deferred=("a",), limits=("x" * 40,)), 1, 2),
-    3: (dict(SMALL, limits=("x" * 100,) * 6), 3, 4),
-    4: (dict(n=2, weeks=30, burn=1000, limits=("x" * 100,) * 3), 5, 6),
+    1: (dict(SMALL, scope="w" * 300, rationale=SENTENCES, deferred=("a",), limits=("x" * 40,)), 0, 3),
+    2: (dict(n=2, weeks=30, burn=1000, rationale="One.", limits=("x" * 40,)), 1, 2),
+    3: (dict(SMALL, rationale=SENTENCES, deferred=("a",), limits=("x" * 40,)), 2, 3),
+    4: (dict(SMALL, limits=LONG), 3, 4),
+    5: (dict(SMALL, rationale=SENTENCES, deferred=("a",), limits=("x" * 60,) * 3), 4, 5),
+    6: (dict(SMALL, rationale=SENTENCES, deferred=("a",), limits=("x" * 100,) * 6), 5, 6),
 }
 
 
-@pytest.mark.parametrize("step", [1, 2, 3, 4])
+@pytest.mark.parametrize("step", sorted(OVERFLOW))
 def test_trim_step(step):
     kw, over, fits = OVERFLOW[step]
     s, d = build(**kw)
     body = page(s, d)
     assert glance_units(at_level(s, d, over)) > PAGE_UNIT_CAPACITY
-    assert body == at_level(s, d, fits) and glance_units(body) <= PAGE_UNIT_CAPACITY
+    assert glance_units(at_level(s, d, fits)) <= PAGE_UNIT_CAPACITY
+    assert body == at_level(s, d, fits)
     if step == 1:
         assert "w" * 79 + "…" in body and "w" * 80 not in body
     if step == 2:
-        assert 0 < body.count("- Assumption") <= 3 and "Deferred" not in body
+        assert re.search(r"\| … \| \d+ more monthly invoices \| \$[\d,.]+ \| \$[\d,.]+ \|", body)
+        assert "| Month 1 |" in body and "| Month 2 |" not in body and "| Month 5 | Month 5 |" in body
     if step == 3:
-        assert "**Assumptions**" not in body and body.count("- x") == 3 and eg.OUT_OF_SCOPE_POINTER in body
+        assert body.count("- Assumption") == 3 and "Deferred" not in body
     if step == 4:
-        assert re.search(r"\| … \| \d+ more monthly invoices", body)
-        assert "| Month 5 | Month 5 |" in body and "| Deposit |" in body and "| Month 2 |" in body and "| Month 3 |" not in body
+        assert body.count("- x") == 3 and eg.OUT_OF_SCOPE_POINTER in body
+    if step == 5:
+        assert body.count("- Assumption") == 1
+    if step == 6:
+        assert body.count("- x") == 1 and body.count("- Assumption") == 1 and eg.OUT_OF_SCOPE_POINTER in body
 
 
-def test_pointer_alone_when_three_bullets_do_not_fit():
-    s, d = build(**SMALL, limits=("x" * 160,) * 6, rationale=SENTENCES)
+def test_collapse_amount_is_the_hidden_rows_sum():
+    s, d = build(**OVERFLOW[2][0])
+    hidden = eg._hidden_months(s)
+    total = sum(round(s.invoices[i].amount * 100) for i in hidden)
     body = page(s, d)
-    assert "**Out of scope**" in body and "- x" not in body and eg.OUT_OF_SCOPE_POINTER in body
+    assert f"| … | {len(hidden)} more monthly invoices | {fmt(total / 100)} |" in body
+
+
+@pytest.mark.parametrize("n", [3, 4, 5])
+def test_realistic_drafts_keep_an_assumption_and_an_exclusion(n):
+    limits = tuple(f"Limitation number {i}: " + "x" * 110 + "." for i in range(6))
+    s, d = build(n=n, scope="Delivers the milestone with some real description of the work. More.", rationale=SENTENCES,
+                 deferred=("Reporting", "Mobile app"), limits=limits, weeks=20, burn=2000)
+    body = page(s, d)
+    assert "**Assumptions**" in body and body.count("- Assumption") >= 1 and "**Out of scope**" in body and body.count("- Limitation") >= 1
+    assert "<!-- chart:investment -->" in body
+
+
+def test_lists_never_trimmed_to_zero_even_when_overflowing():
+    s, d = build(n=12, rationale=SENTENCES, limits=LONG, weeks=40, burn=400)
+    body = page(s, d)
+    assert glance_units(body) > PAGE_UNIT_CAPACITY and "- Assumption" in body and "- x" in body
 
 
 def test_chart_never_trimmed():
