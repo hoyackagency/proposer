@@ -13,7 +13,8 @@ import re
 from app.services.adversarial.packet import digest
 
 QUOTE_SIMILARITY = 0.3
-GAP_SIMILARITY = 0.2
+GAP_SIMILARITY = 0.15
+LINE_QUOTE_OVERLAP = 0.5
 EVIDENCE_SECTION = "Evidence and inputs"
 CHECKS_SECTION = "Application checks"
 OTHER_SECTION = "Other"
@@ -68,7 +69,8 @@ def _span(location):
     if not match:
         return None
     first = int(match.group(1))
-    return first, int(match.group(2) or first)
+    last = int(match.group(2) or first)
+    return min(first, last), max(first, last)
 
 
 def section_of(location, heads):
@@ -157,6 +159,10 @@ def _dimension(members):
     return max(counts, key=lambda d: (counts[d], -order.index(d) if d in order else -len(order)))
 
 
+def _overlap(a, b):
+    return len(a & b) / max(1, min(len(a), len(b)))
+
+
 def _linked(a, b):
     """Whether two findings, already known to share a section, are one claim."""
     if a["_section"] == EVIDENCE_SECTION:
@@ -170,15 +176,19 @@ def _linked(a, b):
         return False
     sa, sb = a["_span"], b["_span"]
     if sa[0] <= sb[1] and sb[0] <= sa[1]:
-        return True
+        # One rendered line can carry many claims: overlapping lines also need shared wording.
+        if _overlap(a["_quote"], b["_quote"]) >= LINE_QUOTE_OVERLAP:
+            return True
     return jaccard(a["_quote"], b["_quote"]) >= QUOTE_SIMILARITY
 
 
 def cluster(findings, packet):
     heads = sections(packet)
     template = _template(packet)
+    from app.services.adversarial import revision
+
     items = []
-    for f in sorted(findings, key=lambda f: f["stable_key"]):
+    for f in findings:
         section = section_of(f.get("proposal_location"), heads)
         items.append(
             dict(
@@ -189,25 +199,20 @@ def cluster(findings, packet):
                 _gap=stems(f.get("explanation") or f.get("proposal_quote")),
             )
         )
-    parent = list(range(len(items)))
-
-    def find(i):
-        while parent[i] != i:
-            parent[i] = parent[parent[i]]
-            i = parent[i]
-        return i
-
-    for i, a in enumerate(items):
-        for j in range(i + 1, len(items)):
-            b = items[j]
-            if a["_section"] == b["_section"] and _linked(a, b):
-                parent[find(j)] = find(i)
-    groups = {}
-    for i, item in enumerate(items):
-        groups.setdefault(find(i), []).append(item)
+    # Leader clustering: a finding joins the first cluster whose leader it matches, so a chain of
+    # pairwise links cannot grow one cluster. Most severe findings lead.
+    items.sort(key=lambda f: (-SEVERITY_RANK.get(f.get("severity"), 0), f["stable_key"]))
+    groups = []
+    for item in items:
+        for group in groups:
+            if group[0]["_section"] == item["_section"] and _linked(group[0], item):
+                group.append(item)
+                break
+        else:
+            groups.append([item])
 
     out = []
-    for group in groups.values():
+    for group in groups:
         group.sort(key=lambda f: (-SEVERITY_RANK.get(f.get("severity"), 0), f["stable_key"]))
         rep = max(
             group,
@@ -239,7 +244,7 @@ def cluster(findings, packet):
             explanation=rep.get("explanation"),
             fixes=fixes,
             owner_evidence_required=any(
-                f.get("category") in ("deterministic_guard", "missing_evidence") for f in group
+                f.get("category") in revision.OWNER_EVIDENCE_CATEGORIES for f in group
             ),
             categories=list(dict.fromkeys(f.get("category") for f in group)),
         )

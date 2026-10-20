@@ -30,9 +30,9 @@ def finding(key, loc, quote, category="support", severity="medium", prov=("j1",)
 
 def test_overlapping_lines_in_one_section_merge_across_categories():
     findings = [
-        finding("a", "proposal:line 10", "x1", "support", prov=("j1",)),
-        finding("b", "proposal:lines 9-11", "y2", "Support/handover", prov=("j2",)),
-        finding("c", "proposal:line 11", "z3", "security_controls", prov=("j3",)),
+        finding("a", "proposal:line 10", "Support handover plan", "support", prov=("j1",)),
+        finding("b", "proposal:lines 9-11", "Support handover plan", "Support/handover", prov=("j2",)),
+        finding("c", "proposal:line 11", "Support handover plan", "security_controls", prov=("j3",)),
     ]
     out = cl.cluster(findings, packet_with(["# A"] + ["text"] * 30))
     assert len(out) == 1
@@ -97,17 +97,17 @@ def test_cluster_is_order_independent():
 
 def test_severity_is_the_maximum_and_material_rule():
     p = plain_packet()
-    one = cl.cluster([finding("a", "proposal:line 5", "q", severity="medium")], p)[0]
+    one = cl.cluster([finding("a", "proposal:line 5", "support handover plan", severity="medium")], p)[0]
     assert (one["severity"], one["material"]) == ("medium", False)
     two = cl.cluster(
-        [finding("a", "proposal:line 5", "q", severity="medium", prov=("j1",)), finding("b", "proposal:line 5", "q", severity="low", prov=("j2",))], p
+        [finding("a", "proposal:line 5", "support handover plan", severity="medium", prov=("j1",)), finding("b", "proposal:line 5", "support handover plan", severity="low", prov=("j2",))], p
     )[0]
     assert (two["severity"], two["reviewers"], two["material"]) == ("medium", 2, True)
-    assert cl.cluster([finding("a", "proposal:line 5", "q", severity="high")], p)[0]["material"] is True
-    app_only = cl.cluster([finding("a", "proposal:line 5", "q", severity="medium", prov=("application",))], p)[0]
+    assert cl.cluster([finding("a", "proposal:line 5", "support handover plan", severity="high")], p)[0]["material"] is True
+    app_only = cl.cluster([finding("a", "proposal:line 5", "support handover plan", severity="medium", prov=("application",))], p)[0]
     assert (app_only["reviewers"], app_only["material"]) == (0, False)
     mixed = cl.cluster(
-        [finding("a", "proposal:line 5", "q", severity="medium", prov=("application", "j1"))], p
+        [finding("a", "proposal:line 5", "support handover plan", severity="medium", prov=("application", "j1"))], p
     )[0]
     assert mixed["reviewers"] == 1
 
@@ -116,9 +116,9 @@ def test_cluster_fields_and_key():
     p = plain_packet()
     out = cl.cluster(
         [
-            finding("a", "proposal:line 5", "q", "price", "low", ("j1",), fix="F1"),
-            finding("b", "proposal:line 5", "q", "Pricing detail", "high", ("j2",), fix="F2"),
-            finding("c", "proposal:line 5", "q", "price", "medium", ("j3",), fix="F1"),
+            finding("a", "proposal:line 5", "support handover plan", "price", "low", ("j1",), fix="F1"),
+            finding("b", "proposal:line 5", "support handover plan", "Pricing detail", "high", ("j2",), fix="F2"),
+            finding("c", "proposal:line 5", "support handover plan", "price", "medium", ("j3",), fix="F1"),
         ],
         p,
     )[0]
@@ -179,3 +179,35 @@ def test_derive_prefers_stored_clusters():
     assert cl.derive({"clusters": stored, "findings": findings}, plain_packet()) is stored
     derived = cl.derive({"findings": findings}, plain_packet())
     assert len(derived) == 1 and derived[0]["members"] == ["a"]
+
+
+def test_distinct_claims_on_one_line_stay_apart():
+    out = cl.cluster(
+        [
+            finding("a", "proposal:line 5", "named engineers locations signature"),
+            finding("b", "proposal:line 5", "release support patching schedule"),
+        ],
+        plain_packet(),
+    )
+    assert len(out) == 2
+
+
+def test_no_chaining_through_a_bridge():
+    gaps = [
+        finding("a", "evidence", "alpha bravo charlie delta echo foxtrot golf hotel india", "missing_evidence", "high", explanation="alpha bravo charlie delta echo foxtrot golf hotel india"),
+        finding("b", "evidence", "alpha bravo charlie delta kilo lima mike novem oscar", "missing_evidence", "medium", explanation="alpha bravo charlie delta kilo lima mike novem oscar"),
+        finding("c", "evidence", "kilo lima mike novem oscar papa quebe romeo sierr", "missing_evidence", "medium", explanation="kilo lima mike novem oscar papa quebe romeo sierr"),
+    ]
+    assert cl.jaccard(cl.stems(gaps[0]["explanation"]), cl.stems(gaps[1]["explanation"])) >= cl.GAP_SIMILARITY
+    assert cl.jaccard(cl.stems(gaps[1]["explanation"]), cl.stems(gaps[2]["explanation"])) >= cl.GAP_SIMILARITY
+    assert cl.jaccard(cl.stems(gaps[0]["explanation"]), cl.stems(gaps[2]["explanation"])) < cl.GAP_SIMILARITY
+    out = cl.cluster(gaps, plain_packet())
+    assert sorted(sorted(c["members"]) for c in out) == [["a", "b"], ["c"]]
+
+
+def test_reversed_range_is_normalised():
+    out = cl.cluster(
+        [finding("a", "proposal:lines 11-9", "support plan"), finding("b", "proposal:line 10", "support plan")],
+        plain_packet(),
+    )
+    assert len(out) == 1
