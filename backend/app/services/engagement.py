@@ -57,65 +57,80 @@ def is_trivial_for_charts(schedule: EngagementSchedule) -> bool:
     return len(schedule.phases) < 2 or schedule.timeline_weeks < 2
 
 
-def _cents(value: float) -> float:
-    return round(value + 0.0, 2)
+def _cents(value: float) -> int:
+    return round(value * 100)
 
 
 def _finite_positive(value: float) -> bool:
     return math.isfinite(value) and value > 0
 
 
-def _close(raw: list[tuple[str, float, date | None, float]], total: float) -> list[Invoice]:
-    """Turn (label, week, date, amount) rows into invoices: cents each, the last absorbs rounding so the sum is total."""
+Row = tuple[str, float, date | None, int]  # label, week, date, amount in cents
+
+
+def _close(raw: list[Row]) -> list[Invoice]:
+    """Invoices from rows in cents: zero rows are dropped, so every amount is positive and the cumulative strictly rises."""
     invoices: list[Invoice] = []
-    running = 0.0
-    for index, (label, week, when, amount) in enumerate(raw):
-        amount = _cents(total - running) if index == len(raw) - 1 else _cents(amount)
-        running = _cents(running + amount)
-        invoices.append(Invoice(label, week, when, amount, running))
+    running = 0
+    for label, week, when, amount in raw:
+        if amount <= 0:
+            continue
+        running += amount
+        invoices.append(Invoice(label, week, when, amount / 100, running / 100))
     return invoices
 
 
-def _share(prices: list[float], index: int, deposit: float) -> float:
-    whole = sum(prices)
-    return deposit * (prices[index] / whole if whole > 0 else 1 / len(prices))
+def _allocate(weights: list[float], total: int) -> list[int]:
+    """Split total cents across weights proportionally; cumulative rounding keeps every part >= 0 and the sum exact."""
+    whole = sum(weights)
+    if not weights:
+        return []
+    if not _finite_positive(whole):
+        weights, whole = [1.0] * len(weights), float(len(weights))
+    parts, done, previous = [], 0.0, 0
+    for weight in weights:
+        done += weight
+        current = total if len(parts) == len(weights) - 1 else round(total * done / whole)
+        parts.append(current - previous)
+        previous = current
+    return parts
 
 
-def _model_invoices(terms: PaymentTerms, phases: list[Phase], total: float, weekly_burn: float, weeks: float) -> list[Invoice]:
-    deposit = _cents(total * terms.advance_percent / 100)
-    raw: list[tuple[str, float, date | None, float]] = []
+def _model_invoices(terms: PaymentTerms, phases: list[Phase], total: int, weekly_burn: float, weeks: float) -> list[Invoice]:
+    deposit = _cents(total / 100 * terms.advance_percent / 100)
+    allocated = _allocate([p.price for p in phases], total)
+    raw: list[Row] = []
     if terms.type == "upwork_escrow":
-        for phase in phases:
-            advance = _cents(phase.price * terms.advance_percent / 100)
-            if advance > 0:
-                raw.append((f"{phase.id} advance", phase.begin, None, advance))
-            raw.append((f"{phase.id} balance", phase.end, None, phase.price - advance))
+        for phase, price in zip(phases, allocated):
+            advance = _cents(price / 100 * terms.advance_percent / 100)
+            raw.append((f"{phase.id} advance", phase.begin, None, advance))
+            raw.append((f"{phase.id} balance", phase.end, None, price - advance))
     else:
-        if deposit > 0:
-            raw.append(("Deposit", 0.0, None, deposit))
+        raw.append(("Deposit", 0.0, None, deposit))
         if terms.type == "net":
-            prices = [p.price for p in phases]
-            for index, phase in enumerate(phases):
-                raw.append((f"{phase.id} acceptance", phase.end, None, phase.price - _share(prices, index, deposit)))
+            shares = _allocate([float(a) for a in allocated], deposit)
+            for phase, price, share in zip(phases, allocated, shares):
+                raw.append((f"{phase.id} acceptance", phase.end, None, price - share))
         elif terms.type == "substantial_completion":
             raw.append(("Substantial completion", weeks, None, total - deposit))
         else:  # deposit_monthly
-            paid, previous, month = deposit, 0.0, 1
-            while WEEKS_PER_MONTH * month < weeks:
+            remaining, previous, month = total - deposit, 0.0, 1
+            while remaining > 0 and WEEKS_PER_MONTH * month < weeks:
                 week = WEEKS_PER_MONTH * month
-                amount = min(weekly_burn * (week - previous), total - paid)
+                amount = min(_cents(weekly_burn * (week - previous)), remaining)
                 if amount > 0:
                     raw.append((f"Month {month}", week, None, amount))
-                    paid += amount
+                    remaining -= amount
                 previous, month = week, month + 1
-            raw.append(("Final", weeks, None, total - paid))
-    return _close(raw, total)
+            if remaining > 0:
+                raw.append(("Final", weeks, None, remaining))
+    return _close(raw)
 
 
 def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> EngagementSchedule | None:
     """The schedule from the writer's pricing model; None when the model is degenerate (no page, no charts)."""
     weeks = float(model.timeline_weeks)
-    total_hours, total_price = float(model.total_hours), float(model.total_budget)
+    total_hours, total_price = float(model.total_hours), _cents(float(model.total_budget)) / 100
     if not model.milestones or weeks < 1 or not (_finite_positive(total_hours) and _finite_positive(total_price)):
         return None
     hours = [max(float(m.hours), 0.0) if math.isfinite(float(m.hours)) else 0.0 for m in model.milestones]
@@ -131,7 +146,7 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
         phases.append(Phase(m.milestone, m.milestone, h, price, begin, end, None, None))
         begin = end
     weekly_burn = float(model.weekly_burn)
-    invoices = _model_invoices(terms, phases, total_price, weekly_burn if math.isfinite(weekly_burn) else 0.0, weeks) if terms else []
+    invoices = _model_invoices(terms, phases, _cents(total_price), weekly_burn if math.isfinite(weekly_burn) else 0.0, weeks) if terms else []
     return EngagementSchedule("model", None, total_hours, total_price, weekly_hours, weekly_burn, weeks, phases, invoices, terms, None)
 
 
@@ -152,16 +167,13 @@ def from_offer_view(view: OfferView, terms: PaymentTerms | None) -> EngagementSc
         phases, raw, begin_date = [], [], start
         for m in view.milestones:
             mid, end_date = m["id"], ends[m["id"]]
-            row = by_id.get(mid)
-            advance = float(row["advance"]) if row else 0.0
-            balance = float(row["balance"]) if row else 0.0
+            row = by_id[mid]  # a priced milestone without an invoice entry is degenerate (KeyError)
+            advance, balance = float(row["advance"]), float(row["balance"])
             price = float(amounts[mid]) if mid in amounts else advance + balance
             phases.append(Phase(mid, mid, float(m["hours"]), price, _weeks_between(start, begin_date),
                                 _weeks_between(start, end_date), begin_date, end_date))
-            if row:
-                if advance > 0:
-                    raw.append((f"{mid} advance", _weeks_between(start, begin_date), begin_date, advance))
-                raw.append((f"{mid} balance", _weeks_between(start, end_date), end_date, balance))
+            raw.append((f"{mid} advance", _weeks_between(start, begin_date), begin_date, _cents(advance)))
+            raw.append((f"{mid} balance", _weeks_between(start, end_date), end_date, _cents(balance)))
             begin_date = end_date
         weeks = _weeks_between(start, date.fromisoformat(view.row["end_date"]))
         target = date.fromisoformat(view.target_date) if view.target_date else None
@@ -169,5 +181,15 @@ def from_offer_view(view: OfferView, terms: PaymentTerms | None) -> EngagementSc
         return None
     if weeks <= 0:
         return None
+    fee_cents = _cents(fee)
+    positive = [i for i, r in enumerate(raw) if r[3] > 0]
+    if not positive:
+        return None
+    last = positive[-1]  # rounding drift between the rows and the fee lands on the last positive row
+    label, week, when, amount = raw[last]
+    raw[last] = (label, week, when, amount + fee_cents - sum(r[3] for r in raw))
+    if raw[last][3] <= 0:
+        return None
+    fee = fee_cents / 100
     return EngagementSchedule("engine", start, total_hours, fee, total_hours / weeks, fee / weeks, weeks, phases,
-                              _close(raw, fee) if raw else [], terms, target)
+                              _close(raw), terms, target)

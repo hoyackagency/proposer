@@ -140,3 +140,48 @@ def test_from_offer_view_totals():
     assert s.basis == "engine" and s.target_date == date(2027, 6, 1)
     assert s.invoices[-1].cumulative == s.total_price and len(s.phases) == 3
     assert s.start_date == date.fromisoformat(view.start_date) and s.terms.type == "upwork_escrow"
+
+
+def _assert_clean(s):
+    assert all(i.amount > 0 for i in s.invoices)
+    cumulative = [i.cumulative for i in s.invoices]
+    assert all(a < b for a, b in zip(cumulative, cumulative[1:]))
+    assert cumulative[-1] == s.total_price
+
+
+@pytest.mark.parametrize("kind", KINDS)
+@pytest.mark.parametrize("advance", [0, 20, 50, 100])
+@pytest.mark.parametrize("weeks", [4, 6, 13, 26, 52])
+@pytest.mark.parametrize("burn,total", [(1875.37, 5625.0), (3000.0, 15999.20), (777.77, 36000.0), (123.45, 999.99)])
+def test_invoices_always_positive_and_exact(kind, advance, weeks, burn, total):
+    ms = [milestone(f"M{i}", hours=40 + i, estimate=round(total / 3 * (0.9 + 0.1 * i), 2)) for i in range(3)]
+    s = from_pricing_model(model(milestones=ms, timeline_weeks=weeks, weekly_burn=burn, total_budget=total), terms(kind, advance))
+    _assert_clean(s)
+
+
+def test_monthly_budget_exhausted_before_final_has_no_negative_final():
+    s = from_pricing_model(model(total_budget=5625, weekly_burn=1875.37 / 4.345 * 4.345, timeline_weeks=26), terms("deposit_monthly"))
+    _assert_clean(s)
+    assert s.invoices[-1].label.startswith("Month")
+    s = from_pricing_model(model(total_budget=15999.20, weekly_burn=3000, timeline_weeks=52), terms("deposit_monthly"))
+    _assert_clean(s)
+
+
+@pytest.mark.parametrize("kind", ["net", "upwork_escrow"])
+@pytest.mark.parametrize("advance", [0, 20, 100])
+@pytest.mark.parametrize("factor", [1.1, 0.9])
+def test_milestone_prices_off_total_are_allocated(kind, advance, factor):
+    ms = [milestone(f"M{i}", estimate=round(12000 * factor, 2)) for i in range(3)]
+    s = from_pricing_model(model(milestones=ms), terms(kind, advance))
+    _assert_clean(s)
+    assert [p.price for p in s.phases] == [round(12000 * factor, 2)] * 3
+
+
+def test_engine_milestone_without_invoice_entry_is_degenerate():
+    view = offer_view()
+    view = view.model_copy(update={"row": {**view.row, "invoices": view.row["invoices"][:-1]}})
+    assert from_offer_view(view, None) is None
+
+
+def test_engine_offer_view_is_clean():
+    _assert_clean(from_offer_view(offer_view(), None))
