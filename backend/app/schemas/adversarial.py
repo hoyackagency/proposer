@@ -154,6 +154,12 @@ class FindingAnswer(Contract):
     answer: str = Field(min_length=1, max_length=10000)
 
 
+class ClusterAnswer(Contract):
+    """The owner's answer to one claim, stored on every member finding. Empty clears it."""
+
+    answer: str = Field(max_length=10000)
+
+
 # The master revision is one structured call by the writer. These models are deliberately
 # lenient about extra keys and over-long text (one sloppy field must not discard the whole
 # revision); the server normalises decisions and guards every edit separately.

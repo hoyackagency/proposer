@@ -153,10 +153,12 @@ def _shared_answer(session, round, members):
     return max(rows, key=lambda r: r.answered_at.timestamp() if r.answered_at else 0).answer
 
 
-def _owner_needed(session, round, revision, report=None):
+def _owner_needed(session, round, revision, report=None, statuses=None):
     """Every claim the master revision left for the owner, none dropped. A master_revision/2
     decision is a claim; a /1 decision is a finding, so decided findings are folded into the
-    claim that holds them (highest severity, first rationale)."""
+    claim that holds them (highest severity, first rationale). Each carries the owner's answer
+    and its status (answers.answer_statuses)."""
+    from app.services.adversarial import answers
     from app.services.adversarial.clusters import SEVERITY_RANK
 
     pending = [
@@ -185,14 +187,21 @@ def _owner_needed(session, round, revision, report=None):
             "reviewers": c.get("reviewers"),
             "members": members,
         }
+    if items and statuses is None:
+        panel = session.get(ReviewPanel, round.panel_id) if round else None
+        statuses = answers.answer_statuses(session, panel) if panel else {}
+    shared = answers.cluster_answers(session, round) if items else {}
     out = []
     for item in items.values():
-        answer = _shared_answer(session, round, item["members"])
-        out.append(dict(item, answer=answer, answer_status="unanswered" if answer is None else "pending"))
+        key = item["cluster_key"]
+        answer = shared.get(key) if key in claims else _shared_answer(session, round, item["members"])
+        status = "unanswered" if answer is None else (statuses or {}).get(key, "pending")
+        out.append(dict(item, answer=answer, answer_status=status))
     return out
 
 
 def automatic_result(session, proposal_id, run_id=None):
+    from app.services.adversarial import answers
     from app.services.adversarial.revision import empty_counts
 
     if not session.get(Proposal, proposal_id):
@@ -225,16 +234,16 @@ def automatic_result(session, proposal_id, run_id=None):
     )
     revision = service.revision_detail(session, panel) if panel else None
     revision_run_id = revision["run_id"] if revision else None
-    if revision_run_id:
-        finalized = revision_run_id
-    elif panel and terminal:
-        finalized = str(panel.base_run_id)
+    if panel and (revision_run_id or terminal):
+        # The latest completed answer pass's draft, else the master revision, else the base.
+        finalized = str(answers.finalized_run_id(session, panel))
     elif run and terminal and status != "draft_failed":
         finalized = str(run.id)
     else:
         finalized = None
     current = _latest_writer_run(session, proposal_id)
-    owner_needed = _owner_needed(session, round, revision, report or None)
+    statuses = answers.answer_statuses(session, panel) if panel else {}
+    owner_needed = _owner_needed(session, round, revision, report or None, statuses)
     return dict(
         automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,
@@ -253,6 +262,10 @@ def automatic_result(session, proposal_id, run_id=None):
         finalized_is_current=bool(current and finalized == str(current.id)),
         decisions=revision["counts"] if revision else empty_counts(),
         owner_needed=owner_needed,
+        # Owner answers per claim and the latest answer pass.
+        answers=answers.summary(session, panel, owner_needed, statuses)
+        if panel
+        else dict(answered=0, pending=0, owner_needed=0, can_apply=False, last_pass=None),
         # New wording the writer authored in the finalized draft (listed in the panel detail and
         # the report): more than zero means the owner reads it before sending.
         authored_count=len((revision or {}).get("authored_sentences") or []),

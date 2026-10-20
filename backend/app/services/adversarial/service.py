@@ -15,6 +15,7 @@ from app.models.adversarial import (
     ReviewFinding,
     ReviewCorrection,
     ReviewDispatch,
+    ReviewAnswerPass,
 )
 from app.schemas.adversarial import PanelConfig
 from app.services import hermes_client
@@ -35,12 +36,16 @@ IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready s
 
 
 def is_revision_run(run) -> bool:
-    return bool(run and _loads_dict(run.input_json).get("master_revision_of"))
+    """A master revision or an answer pass's draft: the panel's own output, never reviewed."""
+    if not run:
+        return False
+    markers = _loads_dict(run.input_json)
+    return bool(markers.get("master_revision_of") or markers.get("answers_pass_of"))
 
 
 def panel_for_run(session, run):
-    """(panel, dispatch) for a writer run: its dispatch, the revision run's own panel, or a
-    panel started manually on it."""
+    """(panel, dispatch) for a writer run: its dispatch, the revision (or answer pass) run's own
+    panel, or a panel started manually on it."""
     if not run:
         return None, None
     dispatch = session.get(ReviewDispatch, run.id)
@@ -53,7 +58,15 @@ def panel_for_run(session, run):
             candidate = session.get(ReviewPanel, UUID(str(panel_id))) if panel_id else None
         except (TypeError, ValueError):
             candidate = None
-        if candidate and run.id in {candidate.selected_run_id, candidate.base_run_id}:
+        if candidate and (
+            run.id in {candidate.selected_run_id, candidate.base_run_id}
+            or session.exec(
+                select(ReviewAnswerPass.id).where(
+                    ReviewAnswerPass.panel_id == candidate.id,
+                    ReviewAnswerPass.run_id == run.id,
+                )
+            ).first()
+        ):
             panel = candidate
     if not panel:
         panel = session.exec(
@@ -391,11 +404,19 @@ def _claim_decisions(round, record):
 
 
 def review_in_progress(session, proposal_id):
-    """True only while the latest draft's one-time review is queued or running. A panel the
-    owner cancelled never holds export, even while the worker is still winding it down."""
+    """True only while the latest draft's one-time review, or an owner-answer pass for the
+    proposal, is queued or running. A panel the owner cancelled never holds export, even while
+    the worker is still winding it down."""
     latest = _latest_writer_run(session, proposal_id)
     if not latest:
         return False
+    if session.exec(
+        select(ReviewAnswerPass.id).where(
+            ReviewAnswerPass.proposal_id == proposal_id,
+            ReviewAnswerPass.status.in_(("queued", "running")),
+        )
+    ).first():
+        return True
     if session.exec(
         select(ReviewPanel).where(
             ReviewPanel.proposal_id == proposal_id,
@@ -433,6 +454,18 @@ def delete_reviews(session, proposal_id):
         raise ValueError(
             "Cancel the active adversarial review before deleting this proposal"
         )
+    passes = list(
+        session.exec(
+            select(ReviewAnswerPass).where(ReviewAnswerPass.proposal_id == proposal_id)
+        ).all()
+    )
+    if any(p.status in {"queued", "running"} for p in passes):
+        raise ValueError(
+            "Wait for the owner-answer pass to finish before deleting this proposal"
+        )
+    session.execute(
+        delete(ReviewAnswerPass).where(ReviewAnswerPass.proposal_id == proposal_id)
+    )
     session.execute(
         delete(ReviewDispatch).where(ReviewDispatch.proposal_id == proposal_id)
     )

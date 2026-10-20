@@ -764,6 +764,7 @@ REVIEW_MARKER_KEYS = (
     "revision",
     "selected_round",
     "reviewed_content_sha256",
+    "answers_pass_of",
 )
 # Lineage keys a derived writer run carries, most specific first.
 WRITER_LINEAGE_KEYS = ("edited_from_run_id", "regenerated_from_run_id", "master_revision_of")

@@ -15,7 +15,7 @@ from app.models.adversarial import (
     ReviewFinding,
     now,
 )
-from app.schemas.adversarial import PanelConfig, StartReview, FindingAnswer
+from app.schemas.adversarial import PanelConfig, StartReview, FindingAnswer, ClusterAnswer
 from app.services.adversarial import service, store
 from app.services.adversarial.transport import HermesTransport, TransportError
 
@@ -162,6 +162,45 @@ def answer_finding(
         "recorded": True,
         "message": "Response recorded as an owner annotation. Each draft is reviewed once; this note does not start another review.",
     }
+
+
+@router.post(PREFIX + "/{panel_id}/clusters/{cluster_key}/answer")
+def answer_cluster(
+    proposal_id: UUID,
+    panel_id: UUID,
+    cluster_key: str,
+    payload: ClusterAnswer,
+    session: SessionDep,
+):
+    """The owner's answer to one claim, stored on every member finding; empty clears it. It
+    never starts a review: an answer pass applies answers (POST .../answers/apply)."""
+    from app.services.adversarial import answers
+
+    panel = owned(session, proposal_id, panel_id)
+    try:
+        result = answers.answer_cluster(session, panel, cluster_key, payload.answer)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    session.commit()
+    return {
+        "recorded": True,
+        "cluster_key": cluster_key,
+        "members": result["members"],
+        "answer_status": answers.answer_statuses(session, panel).get(cluster_key, "unanswered"),
+    }
+
+
+@router.post(PREFIX + "/{panel_id}/answers/apply", status_code=202)
+def apply_answers(proposal_id: UUID, panel_id: UUID, session: SessionDep):
+    """Queue one owner-answer pass; the review worker runs it."""
+    from app.services.adversarial import answers
+
+    owned(session, proposal_id, panel_id)
+    try:
+        item = answers.start_pass(session, proposal_id, panel_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"pass_id": str(item.id), "status": item.status}
 
 
 @router.get(PREFIX + "/{panel_id}/rounds/{round_id}/packet")
