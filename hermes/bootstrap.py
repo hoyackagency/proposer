@@ -683,7 +683,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--gateway-url", default="http://127.0.0.1:8642")
     parser.add_argument("--unit-dir", type=Path, default=Path.home() / ".config" / "systemd" / "user")
     parser.add_argument("--python", default=sys.executable, help="the Python (with PyYAML) the manifest unit runs")
-    parser.add_argument("--repo", type=Path, default=REPO,
+    parser.add_argument("--repo", type=Path,
                         help="the checkout the manifest unit runs the verify script from (default: this bootstrap's "
                              "own checkout; run it from the main checkout, never a worktree)")
     parser.add_argument("--manifest", type=Path, help="default <hermes-root>/proposer-manifest/review-profiles.json")
@@ -696,6 +696,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     args.api_key_file = args.api_key_file or args.hermes_root / "secrets" / "proposer-ceo-api.env"
     args.secrets_file = args.secrets_file or args.hermes_root / "secrets" / "hermes-profiles.env"
     args.manifest = args.manifest or default_manifest(args.hermes_root)
+    args.repo_given, args.repo = args.repo is not None, args.repo or REPO
     return args
 
 
@@ -704,7 +705,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.hermes_root.is_dir():
         print(f"blocked  no Hermes root at {args.hermes_root}")
         return 2
-    if not args.no_systemd and not (args.repo / "backend" / "scripts" / "verify_adversarial_profiles.py").is_file():
+    # Only a named --repo is checked: the default is this checkout (in the backend image, a flattened /app).
+    if args.repo_given and not args.no_systemd and not (args.repo / "backend" / "scripts" / "verify_adversarial_profiles.py").is_file():
         print(f"blocked  --repo {args.repo} is not a Proposer checkout (no backend/scripts/verify_adversarial_profiles.py)")
         return 2
     full = spec = harness.load(args.spec)
