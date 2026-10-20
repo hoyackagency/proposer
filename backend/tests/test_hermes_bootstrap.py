@@ -231,3 +231,84 @@ def test_no_hermes_root_exits_2(env, capsys):
 def test_check_and_apply_are_exclusive(env):
     with pytest.raises(SystemExit):
         run(env, "--check", "--apply")
+
+
+def test_config_diff_masks_secrets(env, capsys):
+    assert run(env, "--apply") == 0
+    config = env["root"] / "profiles" / "alpha" / "config.yaml"
+    cfg = yaml.safe_load(config.read_text())
+    cfg["model"]["api_key"] = "synthetic-model-key"
+    cfg["mcp_servers"] = {"x": {"url": "https://mcp.example", "headers": {"Authorization": "synthetic-tok"},
+                                "env": {"X_API_KEY": "synthetic-key"}, "args": ["--token", "synthetic-arg"]}}
+    cfg["fallback_model"] = {"provider": "p", "access_token": "synthetic-fallback-token"}
+    config.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    capsys.readouterr()
+    assert run(env, "--check") == 1
+    change = plan(env)["alpha"]
+    out = capsys.readouterr().out + repr(change) + repr(plan(env)) + change.diff
+    assert "mcp_servers:" in change.diff and "Authorization: <set>" in change.diff and "X_API_KEY: <set>" in change.diff
+    for value in ("synthetic-model-key", "synthetic-tok", "synthetic-key", "synthetic-fallback-token", "synthetic-arg"):
+        assert value not in out
+
+
+def test_changed_api_key_is_drift_and_never_printed(env, capsys):
+    assert run(env, "--apply") == 0
+    env["key"].write_text("API_SERVER_KEY=synthetic-rotated-key\n")
+    capsys.readouterr()
+    assert run(env, "--check") == 1
+    change = plan(env)["alpha"]
+    assert change.kind == "update" and "+API_SERVER_KEY=<changed>" in change.diff
+    assert (change.config_drift, change.soul_drift, change.env_drift) == (False, False, True)
+    out = capsys.readouterr().out + repr(change)
+    assert "synthetic-rotated-key" not in out and API_KEY not in out
+    assert run(env, "--apply") == 0
+    dest = env["root"] / "profiles" / "alpha"
+    assert read_env(dest / ".env") == {"API_SERVER_KEY": "synthetic-rotated-key"}
+    assert "synthetic-rotated-key" not in capsys.readouterr().out
+    assert not list(dest.glob("*.bak-*"))  # only the drifted file is written; nothing else is backed up
+
+
+def test_env_mode_is_drift(env):
+    assert run(env, "--apply") == 0
+    dest = env["root"] / "profiles" / "alpha"
+    os.chmod(dest / ".env", 0o644)
+    config_before = (dest / "config.yaml").stat().st_mtime_ns
+    change = plan(env)["alpha"]
+    assert change.kind == "update" and ".env mode 0644 -> 0600" in change.diff
+    assert "API_SERVER_KEY" not in change.diff  # same keys, same values: only the mode line
+    assert run(env, "--apply") == 0
+    assert (dest / ".env").stat().st_mode & 0o777 == 0o600
+    assert (dest / "config.yaml").stat().st_mtime_ns == config_before and not list(dest.glob("*.bak-*"))
+    assert plan(env)["alpha"].kind == "ok"
+
+
+def test_a_second_apply_never_overwrites_a_backup(env, monkeypatch):
+    class Frozen(bootstrap.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return bootstrap.datetime(2026, 10, 20, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(bootstrap, "datetime", Frozen)
+    assert run(env, "--apply") == 0
+    dest = env["root"] / "profiles" / "alpha"
+    for soul in ("first\n", "second\n"):
+        (dest / "SOUL.md").write_text(soul)
+        assert run(env, "--apply") == 0
+    backups = sorted(dest.glob("SOUL.md.bak-*"))
+    assert [b.read_text() for b in backups] == ["first\n", "second\n"]
+    assert [b.name for b in backups] == ["SOUL.md.bak-20261020T120000000000Z", "SOUL.md.bak-20261020T120000000000Z-1"]
+    assert not list(dest.glob("config.yaml.bak-*"))
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file")
+@pytest.mark.parametrize("which", ["key", "secrets"])
+def test_unreadable_key_file_blocks_with_exit_2(env, capsys, which):
+    os.chmod(env[which], 0)
+    try:
+        assert run(env, "--check") == 2
+        assert run(env, "--apply") == 2
+    finally:
+        os.chmod(env[which], 0o600)
+    out = capsys.readouterr().out
+    assert f"cannot read {env[which]}" in out and "Traceback" not in out
+    assert list((env["root"] / "profiles").iterdir()) == []

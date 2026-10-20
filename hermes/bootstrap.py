@@ -6,20 +6,25 @@
 
 --check (the default) writes nothing and prints, per profile, what --apply would do and a diff of config.yaml,
 SOUL.md and the .env key names. --apply creates missing profiles (built in a staging dir, renamed into place) and
-updates drifted ones (config.yaml and SOUL.md are backed up as <file>.bak-<UTC timestamp> first).
+updates drifted ones. An update rewrites only the files that drifted, one after another (each replaced atomically,
+the set not); config.yaml and SOUL.md are first backed up as <file>.bak-<UTC timestamp>, so an interrupted update
+can be recovered by hand.
 
 Each profile's .env (mode 0600) holds API_SERVER_KEY from --api-key-file plus the profile's declared extra keys,
 each taken from the profile's existing .env, else from --secrets-file. A missing key blocks its profile; nothing is
-invented. Values are never printed: diffs show env lines as KEY=<set>.
+invented. A changed value or a mode other than 0600 is drift too. Values are never printed: diffs show env lines
+as KEY=<set> or KEY=<changed>, and secret-looking values in config.yaml (api keys, tokens, headers, env maps) as
+<set>.
 
 Exit codes: 0 nothing to do or the apply succeeded; 1 changes pending (--check); 2 blocked (missing keys, a
-placeholder soul, a missing soul file, an unknown --only name or no Hermes root). A blocked run applies nothing.
+placeholder soul, a missing soul file, an unreadable key file, an unknown --only name or no Hermes root). A blocked run applies nothing.
 """
 
 import argparse
 import dataclasses
 import difflib
 import os
+import stat
 import shutil
 import sys
 import tempfile
@@ -35,6 +40,17 @@ from hermes import harness  # noqa: E402
 
 API_KEY = "API_SERVER_KEY"
 PLACEHOLDER = "PLACEHOLDER"
+ENV_MODE = 0o600
+MASK = "<set>"
+# A string under a key containing one of these prints as <set>. So does every value under a headers or env map,
+# and every argument of a command (an MCP server's args can carry a --token value).
+SECRET_MARKERS = ("key", "token", "secret", "password", "authorization", "cookie")
+SECRET_MAPS = ("headers", "env", "args")
+NON_SECRET_KEYS = frozenset({"model", "key_env", "keybindings"})
+
+
+class Blocked(Exception):
+    """The run cannot plan safely (an unreadable key or secrets file); main reports it and exits 2."""
 
 
 @dataclasses.dataclass
@@ -49,14 +65,22 @@ class Change:
     config: dict = dataclasses.field(default_factory=dict, repr=False)
     soul: str = dataclasses.field(default="", repr=False)
     env: dict = dataclasses.field(default_factory=dict, repr=False, compare=False)
+    # Which files differ from the declaration (all True for a create). An update rewrites only these.
+    config_drift: bool = True
+    soul_drift: bool = True
+    env_drift: bool = True
 
 
 def _read_env(path: Path) -> dict[str, str]:
     """KEY=VALUE lines of an env file ({} when absent). Values are kept as written and only ever written back."""
     if not path.is_file():
         return {}
+    try:
+        text = path.read_text()
+    except OSError as error:
+        raise Blocked(f"cannot read {path}: {error.strerror}") from None
     values = {}
-    for line in path.read_text().splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -65,8 +89,36 @@ def _read_env(path: Path) -> dict[str, str]:
     return values
 
 
-def _masked(keys) -> list[str]:
-    return [f"{key}=<set>\n" for key in sorted(keys)]
+def _env_lines(env: dict[str, str], changed=frozenset()) -> list[str]:
+    return [f"{key}={'<changed>' if key in changed else MASK}\n" for key in sorted(env)]
+
+
+def _secret_key(key) -> bool:
+    name = str(key).lower()
+    return name not in NON_SECRET_KEYS and any(marker in name for marker in SECRET_MARKERS)
+
+
+def _mask_secrets(value, mask_all: bool = False):
+    """A copy of a parsed config safe to print: secret-looking strings and everything under headers/env become <set>."""
+    if isinstance(value, list):
+        return [_mask_secrets(item, mask_all) if isinstance(item, (dict, list)) else (MASK if mask_all else item)
+                for item in value]
+    if not isinstance(value, dict):
+        return value
+    masked = {}
+    for key, item in value.items():
+        under_map = mask_all or str(key).lower() in SECRET_MAPS
+        if isinstance(item, (dict, list)):
+            masked[key] = _mask_secrets(item, under_map or _secret_key(key))
+        elif item is not None and (under_map or (_secret_key(key) and isinstance(item, str))):
+            masked[key] = MASK
+        else:
+            masked[key] = item
+    return masked
+
+
+def _config_lines(config: dict | None) -> list[str]:
+    return _lines(yaml.safe_dump(_mask_secrets(config), sort_keys=True)) if config is not None else []
 
 
 def _lines(text: str) -> list[str]:
@@ -86,6 +138,7 @@ def _plan_one(root: Path, spec: harness.ProfileSpec, api_key: str | None, secret
     existing_config = (yaml.safe_load(config_path.read_text()) or {}) if config_path.is_file() else None
     existing_soul = (dest / "SOUL.md").read_text() if (dest / "SOUL.md").is_file() else ""
     existing_env = _read_env(dest / ".env")
+    env_mode = stat.S_IMODE((dest / ".env").stat().st_mode) if (dest / ".env").is_file() else ENV_MODE
     config = harness.render_config(spec, existing_config)
 
     env: dict[str, str] = {}
@@ -107,18 +160,22 @@ def _plan_one(root: Path, spec: harness.ProfileSpec, api_key: str | None, secret
     if soul.lstrip().startswith(PLACEHOLDER):
         reasons.append(f"soul for {spec.name} is a placeholder")
 
-    # Parsed YAML is compared, so key order and formatting are not drift; the diff dumps both sides sorted.
+    # Parsed YAML is compared, so key order and formatting are not drift; the diff dumps both sides sorted, with
+    # secret-looking values masked (render_config drops mcp_servers and fallbacks, which may carry headers/keys).
     config_drift = existing_config != config
     soul_drift = existing_soul != soul
-    env_drift = set(existing_env) != set(env)
+    changed = frozenset(key for key in set(existing_env) & set(env) if existing_env[key] != env[key])
+    env_drift = set(existing_env) != set(env) or bool(changed) or env_mode != ENV_MODE
     diff = ""
     if config_drift:
-        before = _lines(yaml.safe_dump(existing_config, sort_keys=True)) if existing_config is not None else []
-        diff += _diff("config.yaml", before, _lines(yaml.safe_dump(config, sort_keys=True)))
+        config_diff = _diff("config.yaml", _config_lines(existing_config), _config_lines(config))
+        diff += config_diff or "--- config.yaml: masked values differ\n"
     if soul_drift:
         diff += _diff("SOUL.md", _lines(existing_soul), _lines(soul))
     if env_drift:
-        diff += _diff(".env", _masked(existing_env), _masked(env))
+        diff += _diff(".env", _env_lines(existing_env), _env_lines(env, changed))
+        if env_mode != ENV_MODE:
+            diff += f".env mode {env_mode:04o} -> {ENV_MODE:04o}\n"
 
     if reasons:
         kind = "blocked"
@@ -128,7 +185,7 @@ def _plan_one(root: Path, spec: harness.ProfileSpec, api_key: str | None, secret
         kind = "update"
     else:
         kind = "ok"
-    return Change(spec.name, kind, diff, missing, reasons, config, soul, env)
+    return Change(spec.name, kind, diff, missing, reasons, config, soul, env, config_drift, soul_drift, env_drift)
 
 
 def plan_profiles(root: Path, spec: harness.HarnessSpec, api_key_file: Path, secrets_file: Path) -> list[Change]:
@@ -142,7 +199,7 @@ def _write_env(path: Path, values: dict[str, str]) -> None:
     """Write a 0600 .env atomically: the temp file is created 0600, so the values are never world-readable."""
     fd, tmp = tempfile.mkstemp(prefix=".env-", dir=path.parent)
     try:
-        os.fchmod(fd, 0o600)
+        os.fchmod(fd, ENV_MODE)
         with os.fdopen(fd, "w") as handle:
             handle.write("".join(f"{key}={value}\n" for key, value in values.items()))
         os.replace(tmp, path)
@@ -165,9 +222,22 @@ def _write_text(path: Path, text: str) -> None:
 
 
 def _write_profile(dest: Path, change: Change) -> None:
-    _write_text(dest / "config.yaml", yaml.safe_dump(change.config, sort_keys=False))
-    _write_text(dest / "SOUL.md", change.soul)
-    _write_env(dest / ".env", change.env)
+    if change.config_drift:
+        _write_text(dest / "config.yaml", yaml.safe_dump(change.config, sort_keys=False))
+    if change.soul_drift:
+        _write_text(dest / "SOUL.md", change.soul)
+    if change.env_drift:
+        _write_env(dest / ".env", change.env)
+
+
+def _backup(path: Path, stamp: str) -> None:
+    """Copy `path` to <name>.bak-<stamp>, adding -1, -2 ... if that name is taken: a backup is never overwritten."""
+    target = path.with_name(f"{path.name}.bak-{stamp}")
+    n = 0
+    while target.exists():
+        n += 1
+        target = path.with_name(f"{path.name}.bak-{stamp}-{n}")
+    shutil.copy2(path, target)
 
 
 def apply_profiles(changes: list[Change], root: Path) -> None:
@@ -176,7 +246,7 @@ def apply_profiles(changes: list[Change], root: Path) -> None:
     if blocked:
         raise ValueError(f"blocked profiles: {', '.join(blocked)}")
     profiles = Path(root) / "profiles"
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     for change in changes:
         dest = profiles / change.profile
         if change.kind == "create":
@@ -190,9 +260,10 @@ def apply_profiles(changes: list[Change], root: Path) -> None:
                 if staging.exists():
                     shutil.rmtree(staging)
         elif change.kind == "update":
-            for name in ("config.yaml", "SOUL.md"):  # .env is not backed up: no extra copies of secrets
-                if (dest / name).is_file():
-                    shutil.copy2(dest / name, dest / f"{name}.bak-{stamp}")
+            # .env is not backed up: no extra copies of secrets.
+            for name, drift in (("config.yaml", change.config_drift), ("SOUL.md", change.soul_drift)):
+                if drift and (dest / name).is_file():
+                    _backup(dest / name, stamp)
             _write_profile(dest, change)
 
 
@@ -242,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     for name, plan, apply in steps:
         try:
             changes = plan()
-        except FileNotFoundError as error:
+        except (FileNotFoundError, Blocked) as error:
             print(f"blocked  {error}")
             return 2
         planned.append((name, changes, apply))
