@@ -96,6 +96,8 @@ class Change:
     env_drift: bool = True
     # Root-level steps (root config, the cap patch, the units): each file to write, path -> text.
     files: dict = dataclasses.field(default_factory=dict, repr=False)
+    # Where those files' backups go (None: beside each file).
+    backup_dir: Path | None = None
 
 
 def _read_env(path: Path) -> dict[str, str]:
@@ -287,14 +289,18 @@ def _write_profile(dest: Path, change: Change) -> None:
         _write_env(dest / ".env", change.env)
 
 
-def _backup(path: Path, stamp: str) -> None:
-    """Copy `path` to <name>.bak-<stamp>, adding -1, -2 ... if that name is taken: a backup is never overwritten."""
-    target = path.with_name(f"{path.name}.bak-{stamp}")
+def _backup(path: Path, stamp: str, directory: Path | None = None) -> Path:
+    """Copy `path` to <name>.bak-<stamp> beside it (or in `directory`), adding -1, -2 ... if that name is taken: a
+    backup is never overwritten. Returns the backup's path."""
+    directory = Path(directory) if directory is not None else path.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{path.name}.bak-{stamp}"
     n = 0
     while target.exists():
         n += 1
-        target = path.with_name(f"{path.name}.bak-{stamp}-{n}")
+        target = directory / f"{path.name}.bak-{stamp}-{n}"
     shutil.copy2(path, target)
+    return target
 
 
 def apply_profiles(changes: list[Change], root: Path) -> None:
@@ -332,7 +338,7 @@ def _write_files(change: Change) -> None:
     for path, text in change.files.items():
         path = Path(path)
         if path.is_file():
-            _backup(path, stamp)
+            print(f"backup   {_backup(path, stamp, change.backup_dir)}")
         path.parent.mkdir(parents=True, exist_ok=True)
         _write_text(path, text)
 
@@ -350,7 +356,9 @@ def apply_files(changes: list[Change]) -> None:
 def _merge(base: dict, overlay: dict) -> dict:
     merged = dict(base)
     for key, value in overlay.items():
-        merged[key] = _merge(merged.get(key) or {}, value) if isinstance(value, dict) else value
+        # A non-mapping where the declaration has a mapping (gateway: on) is replaced: that is drift, an update.
+        current = merged.get(key) if isinstance(merged.get(key), dict) else {}
+        merged[key] = _merge(current, value) if isinstance(value, dict) else value
     return merged
 
 
@@ -383,12 +391,15 @@ def patched_cap_line(cap: int = 1_048_576) -> str:
     return f"MAX_NORMALIZED_TEXT_LENGTH = {cap:_}  # Proposer patch (hermes/bootstrap.py): was 65_536 (64 KB)"
 
 
-def patch_cap(source: Path, cap: int = 1_048_576) -> Change:
+def patch_cap(source: Path, cap: int = 1_048_576, backup_dir: Path | None = None) -> Change:
     """Raise the gateway's per-message text cap (upstream 65_536, which truncates prompts silently) to `cap`.
 
     Idempotent: a file that already assigns `cap` is ok, whatever its comment says. Anything other than exactly one
-    whole-line integer assignment of 65_536 or `cap` is blocked: Hermes changed and this patch must be re-checked."""
+    whole-line integer assignment of 65_536 or `cap` is blocked: Hermes changed and this patch must be re-checked.
+    The backup goes to `backup_dir` (the bootstrap passes <hermes-root>/backups), not into the Hermes source tree."""
     name = "message cap"
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap <= UPSTREAM_CAP:
+        return Change(name, "blocked", reasons=[f"the cap must be an integer above {UPSTREAM_CAP}, not {cap!r}"])
     source = Path(source)
     if not source.is_file():
         return Change(name, "blocked", reasons=[f"no gateway source at {source}"])
@@ -401,7 +412,8 @@ def patch_cap(source: Path, cap: int = 1_048_576) -> Change:
     if value != UPSTREAM_CAP:
         return Change(name, "blocked", reasons=[f"{CAP_CHANGED} ({source})"])
     patched = _CAP_ASSIGNMENT.sub(lambda _: patched_cap_line(cap), text)
-    return Change(name, "update", _diff(source.name, _lines(text), _lines(patched)), files={source: patched})
+    return Change(name, "update", _diff(source.name, _lines(text), _lines(patched)), files={source: patched},
+                  backup_dir=backup_dir)
 
 
 def run_command(argv: list[str]) -> subprocess.CompletedProcess:
@@ -492,7 +504,8 @@ def apply_units(changes: list[Change]) -> None:
     if any(change.kind in ("create", "update") for change in changes):
         _systemctl("daemon-reload")
         _systemctl("enable", "hermes-gateway.service")
-        _systemctl("enable", "--now", "proposer-review-manifest.timer")
+        # Enabled, not started: main starts it after writing the manifest, so a first timer run cannot race that write.
+        _systemctl("enable", "proposer-review-manifest.timer")
 
 
 def restart_gateway() -> None:
@@ -520,6 +533,8 @@ def plan_manifest(root: Path, spec: harness.HarnessSpec, output: Path) -> Change
         manifest = json.loads(output.read_text())
         age = time.time() - float(manifest["verified_at"])
         records = manifest["profiles"]
+        if not isinstance(records, dict):
+            raise TypeError("profiles is not a mapping")
     except (OSError, ValueError, KeyError, TypeError):
         return Change("manifest", "update", reasons=["unreadable"])
     reasons = ["older than 24 h"] if age > MANIFEST_MAX_AGE_SECONDS else []
@@ -635,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
         ("profiles", lambda: plan_profiles(args.hermes_root, spec, args.api_key_file, args.secrets_file),
          lambda changes: apply_profiles(changes, args.hermes_root)),
         ("root", lambda: [ensure_root(args.hermes_root, full)], apply_files),
-        ("cap", lambda: [patch_cap(source, full.root.message_cap) if source else Change(
+        ("cap", lambda: [patch_cap(source, full.root.message_cap, args.hermes_root / "backups") if source else Change(
             "message cap", "blocked", reasons=[f"no gateway source found under {args.hermes_root}; is Hermes "
                                                "installed?"])], apply_files),
     ]
@@ -652,6 +667,8 @@ def main(argv: list[str] | None = None) -> int:
     manifest = plan_manifest(args.hermes_root, spec, args.manifest)
 
     every = [change for _, changes, _ in planned for change in changes]
+    units_changed = any(change.kind in ("create", "update") for name, changes, _ in planned if name == "units"
+                        for change in changes)
     blocked = any(change.kind == "blocked" for change in every)
     changed = any(change.kind in ("create", "update") for change in every)
     pending = changed or manifest.kind != "ok"
@@ -677,6 +694,12 @@ def main(argv: list[str] | None = None) -> int:
         if pending:
             result = write_manifest(args.hermes_root, args.spec, args.python, args.manifest)
             print("".join(f"    {line}\n" for line in f"{result.stdout}{result.stderr}".strip().splitlines()), end="")
+            if units_changed:
+                try:
+                    _systemctl("start", "proposer-review-manifest.timer")
+                except RuntimeError as error:
+                    print(f"blocked  {error}")
+                    return 2
             if result.returncode != 0:
                 print(f"blocked  manifest: verify_adversarial_profiles.py exited {result.returncode}")
                 return 2

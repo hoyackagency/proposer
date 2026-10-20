@@ -13,6 +13,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT = ROOT / "profiles.yaml"
+UPSTREAM_MESSAGE_CAP = 65_536  # Hermes's MAX_NORMALIZED_TEXT_LENGTH; the declared cap must exceed it
 KINDS = ("specialist", "reviewer", "art")
 FIELDS = ("kind", "roles", "model", "provider", "base_url", "reasoning_effort", "max_turns", "soul", "extra_env")
 
@@ -82,12 +83,16 @@ def load(path: Path = DEFAULT) -> HarnessSpec:
     api_env = (root.get("api_server") or {}).get("env") if isinstance(root.get("api_server"), dict) else None
     if not isinstance(api_env, list) or not all(isinstance(item, str) for item in api_env):
         raise ValueError(f"root api_server.env must be a list of strings, not {api_env!r}")
+    cap = root.get("message_cap")
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap <= UPSTREAM_MESSAGE_CAP:
+        raise ValueError(f"root message_cap must be an integer above {UPSTREAM_MESSAGE_CAP} (upstream Hermes), "
+                         f"not {cap!r}")
     return HarnessSpec(
         hermes_version=str(data.get("hermes_version") or ""),
         root=RootSpec(
             config=root.get("config") or {},
             api_server_env=tuple(api_env),
-            message_cap=int(root.get("message_cap") or 0),
+            message_cap=cap,
         ),
         profiles=profiles,
     )

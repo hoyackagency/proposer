@@ -79,7 +79,10 @@ def attest(root, context_tokens, spec=None):
     declared profile never stops the manifest: one that is missing or cannot be attested is left out with a warning on
     stderr and listed in problems as (name, reason), so the command can exit non-zero after the manifest is written."""
     spec = spec if spec is not None else harness.load()
-    root_config = yaml.safe_load((root / "config.yaml").read_text()) or {}
+    try:
+        root_config = yaml.safe_load((root / "config.yaml").read_text()) or {}
+    except yaml.YAMLError:
+        raise ValueError(f"{root / 'config.yaml'} is not valid YAML") from None
     reviewers = [p for p in spec.profiles.values() if p.kind == "reviewer"]
     profiles = {}
     for reviewer in reviewers:
@@ -89,7 +92,12 @@ def attest(root, context_tokens, spec=None):
             raise ValueError(f"{name}: not provisioned under {directory.parent}")
         config_bytes = (directory / "config.yaml").read_bytes()
         persona = (directory / "SOUL.md").read_bytes()
-        cfg = yaml.safe_load(config_bytes) or {}
+        try:
+            cfg = yaml.safe_load(config_bytes) or {}
+        except yaml.YAMLError:  # the parser's message quotes source lines, which may hold a secret
+            raise ValueError(f"{name}: config.yaml is not valid YAML") from None
+        if not isinstance(cfg, dict) or not isinstance(cfg.get("model", {}), dict):
+            raise ValueError(f"{name}: config.yaml is not a mapping with a model section")
         if cfg.get("model", {}).get("default") != reviewer.model or not _isolation_accepted(cfg, root_config):
             raise ValueError(
                 f"{name}: model, tool, memory or fallback isolation is not accepted"
@@ -246,6 +254,17 @@ def attest_gateway(hermes_root: Path, explicit: Path | None = None) -> dict:
         return unknown
 
 
+def _write_atomically(path: Path, text: str) -> None:
+    """Replace `path` in one step, so a reader (Proposer, a concurrent timer run) never sees half a manifest."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 def main(argv=None):
     """Write the manifest; 1 when a declared profile is missing or could not be attested (the manifest is still
     written, unless a reviewer failed), else 0."""
@@ -270,11 +289,14 @@ def main(argv=None):
         parser.error("Verify a context window of at least 4096 tokens")
     try:
         manifest, problems = attest(args.hermes_root, args.context_tokens, harness.load(args.spec))
-    except (OSError, ValueError) as exc:  # a reviewer failed: no manifest
+    except yaml.YAMLError:  # never str(exc): the parser's message quotes source lines
+        print("error: a config.yaml is not valid YAML; no manifest written", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:  # a reviewer failed (these messages carry no file text)
         print(f"error: {exc}; no manifest written", file=sys.stderr)
         return 1
     manifest["gateway"] = attest_gateway(args.hermes_root, args.gateway_source)
-    args.output.write_text(json.dumps(manifest, indent=2) + "\n")
+    _write_atomically(args.output, json.dumps(manifest, indent=2) + "\n")
     print(
         f"Validated {len(manifest['profiles'])} profiles; nonsecret manifest saved to {args.output}. HTTP route acceptance remains required."
         f" Gateway message cap: {manifest['gateway']['api_server_max_normalized_text_length']}."

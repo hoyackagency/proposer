@@ -380,13 +380,16 @@ def test_unreadable_key_file_blocks_with_exit_2(env, capsys, which):
 
 def test_patch_cap_patches_the_upstream_line_once(env):
     source = write_api_server(env["root"], UPSTREAM)
-    change = bootstrap.patch_cap(source)
+    backups = env["root"] / "backups"
+    change = bootstrap.patch_cap(source, backup_dir=backups)
     assert change.kind == "update" and f"-{UPSTREAM}" in change.diff and f"+{PATCHED}" in change.diff
     assert bootstrap.patched_cap_line() == PATCHED
     bootstrap.apply_files([change])
     lines = source.read_text().splitlines()
     assert lines[1] == PATCHED and lines[0] == "MAX_REQUEST_BYTES = 10_000_000" and "def _cap_text(text):" in lines
-    assert [b.read_text().splitlines()[1] for b in source.parent.glob("api_server.py.bak-*")] == [UPSTREAM]
+    # The backup lives under <hermes-root>/backups, never inside the Hermes source tree.
+    assert [b.read_text().splitlines()[1] for b in backups.glob("api_server.py.bak-*")] == [UPSTREAM]
+    assert not list(source.parent.glob("*.bak-*"))
     assert bootstrap.patch_cap(source).kind == "ok"  # idempotent
 
 
@@ -523,11 +526,13 @@ def test_an_installed_gateway_unit_keeps_its_path(env):
 def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
     assert run(env, "--apply", systemd=True) == 0
     assert sorted(p.name for p in env["units"].iterdir()) == sorted(bootstrap.UNITS)
+    # The timer is enabled with the units but started only after the manifest is written, so they cannot race.
     assert runner.systemctl() == [["daemon-reload"], ["enable", "hermes-gateway.service"],
-                                  ["enable", "--now", "proposer-review-manifest.timer"],
-                                  ["restart", "hermes-gateway.service"]]
-    manifest = [call for call in runner.calls if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)]]
-    assert manifest and manifest[0][0] == "/opt/py/bin/python"
+                                  ["enable", "proposer-review-manifest.timer"],
+                                  ["restart", "hermes-gateway.service"], ["start", "proposer-review-manifest.timer"]]
+    verify_at = next(i for i, call in enumerate(runner.calls) if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)])
+    start_at = runner.calls.index(["systemctl", "--user", "start", "proposer-review-manifest.timer"])
+    assert verify_at < start_at and runner.calls[verify_at][0] == "/opt/py/bin/python"
     # Nothing changed: no reload, no restart, no manifest.
     runner.calls.clear()
     assert run(env, "--apply", systemd=True) == 0
@@ -712,3 +717,106 @@ def test_reviewers_match_the_panel_registry_and_attest(tmp_path):
     target.write_text(yaml.safe_dump(cfg))
     with pytest.raises(ValueError, match="adversary-cto-grok"):
         vap.verify(root, 32768, only)
+
+
+# --- Task 3 fix round: edge cases.
+
+
+def test_apply_prints_the_cap_backup_under_the_root_backups_dir(env, capsys):
+    source = write_api_server(env["root"], UPSTREAM)
+    assert run(env, "--apply") == 0
+    backups = list((env["root"] / "backups").glob("api_server.py.bak-*"))
+    assert len(backups) == 1 and f"backup   {backups[0]}" in capsys.readouterr().out
+    assert not list(source.parent.glob("*.bak-*"))
+
+
+@pytest.mark.parametrize("cap", [65_536, 1, 0, -5, True, "1048576", 1.5e6])
+def test_patch_cap_refuses_a_cap_at_or_below_upstream(env, cap):
+    source = write_api_server(env["root"], UPSTREAM)
+    before = source.read_text()
+    change = bootstrap.patch_cap(source, cap)
+    assert change.kind == "blocked" and change.files == {} and "above 65536" in change.reasons[0]
+    assert source.read_text() == before
+
+
+@pytest.mark.parametrize("value", ["on", "[a, b]", "3", "null"])
+def test_a_non_mapping_root_section_is_an_update_not_a_traceback(env, value):
+    (env["root"] / "config.yaml").write_text(f"gateway: {value}\nmodel: {{default: x}}\n")
+    change = bootstrap.ensure_root(env["root"], harness.load(env["spec"]))
+    assert change.kind == "update"
+    bootstrap.apply_files([change])
+    merged = yaml.safe_load((env["root"] / "config.yaml").read_text())
+    assert merged == {"gateway": {"multiplex_profiles": True}, "model": {"default": "x"}}
+
+
+@pytest.mark.parametrize("text", ['{"verified_at": 1e12, "profiles": []}', '{"verified_at": 1e12, "profiles": "x"}',
+                                  '[]', '"text"', '{"verified_at": "soon", "profiles": {}}'])
+def test_a_manifest_of_the_wrong_shape_is_unreadable(env, text):
+    output = env["root"] / "secrets" / "proposer-review-profiles.json"
+    output.parent.mkdir()
+    output.write_text(text)
+    change = bootstrap.plan_manifest(env["root"], harness.load(env["spec"]), output)
+    assert (change.kind, change.reasons) == ("update", ["unreadable"])
+
+
+def test_a_broken_reviewer_config_never_leaks_through_verify_or_the_bootstrap(env, capsys):
+    assert run(env, "--apply") == 0
+    config = env["root"] / "profiles" / "beta" / "config.yaml"
+    config.write_text("model:\n  default: deepseek-v4.1-flash\n  api_key: synthetic-reviewer-secret: [unclosed\n")
+    vap = bootstrap._verify_module()
+    with pytest.raises(ValueError, match=r"^beta: config.yaml is not valid YAML$") as caught:
+        vap.verify(env["root"], 32768, harness.load(env["spec"]))
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    # The bootstrap blocks on the profile itself (cannot parse) before it would run verify ...
+    capsys.readouterr()
+    assert run(env, "--apply") == 2
+    out = capsys.readouterr().out
+    assert "cannot parse" in out and "synthetic-reviewer-secret" not in out
+    # ... and verify's own command line, whose output the bootstrap relays, says only that the YAML is invalid.
+    output = env["root"] / "m.json"
+    argv = ["--hermes-root", str(env["root"]), "--output", str(output), "--context-tokens", "32768",
+            "--spec", str(env["spec"])]
+    vap.attest_gateway = lambda hermes_root, explicit=None: {
+        "api_server_max_normalized_text_length": None, "api_server_source": None}
+    assert vap.main(argv) == 1
+    captured = capsys.readouterr()
+    assert "beta: config.yaml is not valid YAML; no manifest written" in captured.err
+    assert "synthetic-reviewer-secret" not in captured.out + captured.err and not output.exists()
+
+
+def test_the_bootstrap_relays_a_failed_verify_without_secrets(env, runner, capsys, monkeypatch):
+    # verify fails after the bootstrap's own planning passed (the file broke in between): the relay stays clean.
+    assert run(env, "--apply") == 0
+    real = bootstrap.write_manifest
+
+    def break_then_verify(root, spec_path, python, output):
+        (Path(root) / "profiles" / "beta" / "config.yaml").write_text("api_key: synthetic-relay-secret: [x\n")
+        return real(root, spec_path, python, output)
+
+    monkeypatch.setattr(bootstrap, "write_manifest", break_then_verify)
+    (env["root"] / "profiles" / "alpha" / "SOUL.md").write_text("drifted\n")
+    capsys.readouterr()
+    assert run(env, "--apply") == 2
+    out = capsys.readouterr().out
+    assert "beta: config.yaml is not valid YAML" in out and "blocked  manifest" in out
+    assert "synthetic-relay-secret" not in out
+
+
+def test_the_manifest_is_replaced_atomically(env, monkeypatch):
+    import json
+
+    assert run(env, "--apply") == 0
+    output = env["root"] / "secrets" / "proposer-review-profiles.json"
+    replaced = []
+    vap = bootstrap._verify_module()
+    real_replace = vap.os.replace
+    monkeypatch.setattr(vap.os, "replace", lambda src, dst: (replaced.append((Path(src), Path(dst))),
+                                                              real_replace(src, dst)))
+    vap.attest_gateway = lambda hermes_root, explicit=None: {
+        "api_server_max_normalized_text_length": None, "api_server_source": None}
+    argv = ["--hermes-root", str(env["root"]), "--output", str(output), "--context-tokens", "32768",
+            "--spec", str(env["spec"])]
+    assert vap.main(argv) == 0
+    assert len(replaced) == 1 and replaced[0][1] == output and replaced[0][0].parent == output.parent
+    assert json.loads(output.read_text())["schema_version"] == "1.2"
+    assert sorted(p.name for p in output.parent.iterdir()) == [output.name]  # no temp file left

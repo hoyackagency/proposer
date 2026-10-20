@@ -150,7 +150,7 @@ def test_souls_exist_for_every_profile(spec):
 
 def test_load_refuses_a_role_claimed_twice(tmp_path):
     (tmp_path / "profiles.yaml").write_text(
-        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1}\nprofiles:\n"
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}\nprofiles:\n"
         + "".join(
             f"  {name}: {{kind: specialist, roles: [writer], model: m, provider: p, base_url: b,"
             f" reasoning_effort: max, max_turns: 4, soul: souls/{name}.md, extra_env: []}}\n"
@@ -163,7 +163,7 @@ def test_load_refuses_a_role_claimed_twice(tmp_path):
 
 def test_load_refuses_an_unknown_kind(tmp_path):
     (tmp_path / "profiles.yaml").write_text(
-        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1}\nprofiles:\n"
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}\nprofiles:\n"
         "  one: {kind: wizard, roles: [], model: m, provider: p, base_url: b, reasoning_effort: max, max_turns: 4,"
         " soul: souls/one.md, extra_env: []}\n"
     )
@@ -176,9 +176,18 @@ def test_load_refuses_an_unknown_kind(tmp_path):
 def test_load_requires_lists_of_strings(tmp_path, field, value):
     entry = {"roles": "[]", "extra_env": "[]", field: value}
     (tmp_path / "profiles.yaml").write_text(
-        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1}\nprofiles:\n"
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}\nprofiles:\n"
         f"  one: {{kind: specialist, roles: {entry['roles']}, model: m, provider: p, base_url: b,"
         f" reasoning_effort: max, max_turns: 4, soul: souls/one.md, extra_env: {entry['extra_env']}}}\n"
     )
     with pytest.raises(ValueError, match=f"profile one {field} must be a list of strings"):
         harness.load(tmp_path / "profiles.yaml")
+
+
+@pytest.mark.parametrize("cap", ["65536", "1", "true", "'1048576'", "null", "1.5e6"])
+def test_load_requires_a_message_cap_above_upstream(tmp_path, cap):
+    path = tmp_path / "profiles.yaml"
+    path.write_text(f"hermes_version: '1'\nroot: {{config: {{}}, api_server: {{env: [API_SERVER_KEY]}}, message_cap: {cap}}}\n"
+                    "profiles: {}\n")
+    with pytest.raises(ValueError, match="root message_cap must be an integer above 65536"):
+        harness.load(path)

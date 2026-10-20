@@ -165,7 +165,7 @@ def test_spec_option_attests_another_declaration(hermes_root, monkeypatch, tmp_p
         for name, model in REVIEWERS.items()
     )
     (decl / "profiles.yaml").write_text(
-        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1}\nprofiles:\n"
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}\nprofiles:\n"
         + reviewers
         + "  extra-one:\n    kind: specialist\n    roles: [x]\n    model: m\n    provider: p\n    base_url: u\n"
         "    reasoning_effort: max\n    max_turns: 4\n    soul: s.md\n    extra_env: []\n"
