@@ -114,15 +114,25 @@ TERMINAL_STATUSES = {
 }
 
 
-def _round_claims(round):
-    """The round's claims: stored on its report, or derived for a round written before WS11."""
+def round_claims(round, report=None):
+    """The round's claims: stored on its report, or derived for a round written before WS11.
+    Empty only when there is no report yet; a report that cannot be read or derived is logged and
+    also yields [], which callers must not mistake for "no findings". `report` is the parsed
+    report when the caller already has it."""
     from app.services.adversarial import clusters
 
+    if not round:
+        return []
     try:
-        report = json.loads(round.report_json or "{}")
-        packet = json.loads(round.packet_json or "{}")
-        return clusters.derive(report, packet) if isinstance(report, dict) and report else []
-    except (TypeError, ValueError, AttributeError, KeyError):
+        if report is None:
+            report = json.loads(round.report_json or "{}")
+        if not report:
+            return []
+        if report.get("clusters") is not None:
+            return report["clusters"]
+        return clusters.derive(report, json.loads(round.packet_json or "{}"))
+    except Exception:
+        log.exception("Claims could not be derived for round %s", round.id)
         return []
 
 
@@ -143,7 +153,7 @@ def _shared_answer(session, round, members):
     return max(rows, key=lambda r: r.answered_at.timestamp() if r.answered_at else 0).answer
 
 
-def _owner_needed(session, round, revision):
+def _owner_needed(session, round, revision, report=None):
     """Every claim the master revision left for the owner, none dropped. A master_revision/2
     decision is a claim; a /1 decision is a finding, so decided findings are folded into the
     claim that holds them (highest severity, first rationale)."""
@@ -152,7 +162,7 @@ def _owner_needed(session, round, revision):
     pending = [
         d for d in (revision["decisions"] if revision else []) if d.get("decision") == "owner_needed"
     ]
-    claims = {c["cluster_key"]: c for c in _round_claims(round)} if round else {}
+    claims = {c["cluster_key"]: c for c in round_claims(round, report)}
     items = {}
     for n, d in enumerate(pending):
         key = d.get("cluster_key")
@@ -224,7 +234,7 @@ def automatic_result(session, proposal_id, run_id=None):
     else:
         finalized = None
     current = _latest_writer_run(session, proposal_id)
-    owner_needed = _owner_needed(session, round, revision)
+    owner_needed = _owner_needed(session, round, revision, report or None)
     return dict(
         automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,

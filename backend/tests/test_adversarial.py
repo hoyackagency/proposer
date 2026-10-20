@@ -6432,3 +6432,23 @@ def test_old_panel_report_renders_with_derived_claims(env):
         category = report["findings"][0]["category"]
     assert "### Material claims" in text and "#### " in text
     assert category in text
+
+
+def test_report_says_so_when_claims_cannot_be_derived(env):
+    from app.api.routes.adversarial import download_report
+
+    FakeTransport.behavior = "negative"
+    panel = launch(env)
+    process_panel(env[0], panel, FakeTransport, writer())
+    with Session(env[0]) as s:
+        round_ = s.exec(select(ReviewRound)).one()
+        report = json.loads(round_.report_json)
+        report.pop("clusters")
+        round_.report_json = canonical(report)
+        round_.packet_json = "{not json"
+        s.add(round_)
+        s.commit()
+        text = download_report(env[1], panel, s).body.decode()
+        category = report["findings"][0]["category"]
+    assert "Claims could not be derived for this round; findings follow." in text
+    assert category in text

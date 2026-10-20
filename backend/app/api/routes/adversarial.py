@@ -239,21 +239,29 @@ def claim_markdown(session, r, revision):
     """A round's claims: material ones grouped by section with their fixes, member findings and
     owner answers, then the minor ones, one line each. Claims come from the stored report or, for a
     round written before WS11, are derived from its findings."""
-    from app.services.adversarial.dispatch import _round_claims
+    from app.services.adversarial.dispatch import round_claims
 
-    claims = _round_claims(session.get(ReviewRound, UUID(str(r["id"]))))
+    claims = round_claims(session.get(ReviewRound, UUID(str(r["id"]))))
     findings = {f["stable_key"]: f for f in r["findings"]}
     decided = revision["decisions_by_finding"] if r["number"] == 1 else {}
 
-    def head(c):
+    def head(c, where=""):
         verdicts = list(dict.fromkeys(decided[m]["decision"] for m in c["members"] if m in decided))
         return (
             f"- [{(c['severity'] or '').upper()}] {_clip(c.get('quote') or c.get('explanation')) or '(no quote)'}"
             f" — {c['reviewers']} reviewers, {len(c['members'])} findings"
-            f" — {' / '.join(verdicts) or 'no decision'}"
+            f" — {' / '.join(verdicts) or 'no decision'}{where}"
         )
 
     lines = []
+    if not claims and r["findings"]:
+        lines.append("\nClaims could not be derived for this round; findings follow.")
+        lines += [
+            f"- [{(f['severity'] or '').upper()}] {f['category']}: {_clip(f.get('proposal_quote') or f.get('explanation'))}"
+            f" ({', '.join(f['provenance'])})" + (f" — Owner response: {f['answer']}" if f.get("answer") else "")
+            for f in r["findings"]
+        ]
+        return lines
     material = [c for c in claims if c["material"]]
     if material:
         lines.append("\n### Material claims")
@@ -272,7 +280,7 @@ def claim_markdown(session, r, revision):
     minor = [c for c in claims if not c["material"]]
     if minor:
         lines.append("\n### Minor claims")
-        lines += [head(c) for c in minor]
+        lines += [head(c, f" ({c['section']})") for c in minor]
     return lines
 
 
