@@ -406,12 +406,54 @@ export type ReviewDecisionCounts = {
   not_sent: number;
 };
 
-export type OwnerNeededFinding = {
-  stable_key: string;
+export type AnswerStatus = "unanswered" | "pending" | "applied" | "still_needed";
+
+/** One owner-needed claim: the cluster of findings that make the same point. */
+export type OwnerNeededClaim = {
+  cluster_key: string;
   severity: string;
+  section: string;
   summary: string;
   rationale: string;
+  reviewers: number;
+  members: number;
+  answer: string | null;
+  answer_status: AnswerStatus;
 };
+
+export type AnswerPassStatus = "queued" | "running" | "completed" | "no_changes" | "failed";
+
+export type AnswersStatus = {
+  answered: number;
+  pending: number;
+  owner_needed: number;
+  can_apply: boolean;
+  last_pass: { id: string; status: AnswerPassStatus; run_id: string | null; counts: Record<string, number> | null; error: string | null } | null;
+};
+
+/** A claim: findings from several reviewers that make the same point about one place in the draft. */
+export type ReviewCluster = {
+  cluster_key: string;
+  section: string;
+  editable: boolean;
+  field: string | null;
+  severity: string;
+  dimension: string | null;
+  reviewers: number;
+  members: number;
+  representative: string;
+  quote: string | null;
+  explanation: string;
+  fixes: string[];
+  owner_evidence_required: boolean;
+  material: boolean;
+  categories: string[];
+  quoted_in: string[];
+};
+
+/** True while the automatic review or an owner-answer pass is running (gates Generate, Visuals and offer changes). */
+export const reviewInProgress = (review?: Pick<AutomaticReview, "terminal" | "answers"> | null) =>
+  !!review && (!review.terminal || review.answers?.last_pass?.status === "queued" || review.answers?.last_pass?.status === "running");
 
 export type AutomaticReview = {
   automatic_enabled: boolean;
@@ -433,8 +475,10 @@ export type AutomaticReview = {
   finalized_run_id?: string | null;
   finalized_is_current?: boolean;
   decisions?: ReviewDecisionCounts | null;
-  /** At most 20 entries; decisions.owner_needed holds the full count. */
-  owner_needed?: OwnerNeededFinding[] | null;
+  /** Every owner-needed claim, uncapped. */
+  owner_needed?: OwnerNeededClaim[] | null;
+  /** Owner answers recorded and the latest answer pass. */
+  answers?: AnswersStatus | null;
   /** Sentences the writer authored in the finalized draft (not word for word from the reviewed draft).
    * More than zero means the owner reads them (panel revision.authored_sentences) before sending. */
   authored_count?: number;
@@ -465,7 +509,11 @@ export type AuthoredSentence = { section: string; sentence: string };
 export type FindingDecisionKind = "apply" | "decline_outside_offer" | "owner_needed" | "not_sent";
 
 export type FindingDecision = {
-  stable_key: string;
+  /** Per-claim decisions carry cluster_key and members; old panels carry only stable_key. */
+  cluster_key?: string;
+  members?: number;
+  section?: string;
+  stable_key?: string;
   decision: FindingDecisionKind;
   rationale?: string | null;
   /** Required for decline_outside_offer: the deliverable, exclusion, constraint, budget or scope limit cited. */
@@ -485,6 +533,8 @@ export type MasterRevision = {
   /** Decision counts keyed by decision kind (apply, decline_outside_offer, owner_needed, not_sent). */
   counts?: Partial<Record<FindingDecisionKind, number>> | null;
   decisions: FindingDecision[];
+  /** Per-finding decisions keyed by stable_key. */
+  decisions_by_finding?: Record<string, FindingDecision>;
   edits_applied: { section: string; finding_keys: string[] }[];
   edits_dropped: { section: string; reason: string; finding_keys: string[] }[];
   /** New wording in the finalized draft (applied revisions only): the revision guard is a backstop, so the owner reads it before sending. */
@@ -503,6 +553,7 @@ export type MasterRevision = {
 export type ReviewFinding = {
   id: string;
   stable_key: string;
+  cluster_key?: string;
   severity: string;
   category: string;
   location: string;
@@ -551,6 +602,9 @@ export type ReviewRound = {
     corrected_locations?: number;
     /** Findings kept with their source citation cleared as unverified. */
     source_unverified?: number;
+    clusters?: ReviewCluster[];
+    cluster_count?: number;
+    material_clusters?: number;
   };
 };
 
@@ -865,6 +919,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ answer }),
     }),
+  answerReviewCluster: (proposalId: string, panelId: string, clusterKey: string, answer: string) =>
+    request<{ recorded: boolean; cluster_key: string; members: number; answer_status: AnswerStatus }>(
+      `/proposals/${proposalId}/adversarial-reviews/${panelId}/clusters/${encodeURIComponent(clusterKey)}/answer`,
+      { method: "POST", body: JSON.stringify({ answer }) },
+    ),
+  applyReviewAnswers: (proposalId: string, panelId: string) =>
+    request<{ pass_id: string; status: string }>(`/proposals/${proposalId}/adversarial-reviews/${panelId}/answers/apply`, { method: "POST" }),
   reviewReportUrl: (proposalId: string, panelId: string) => `${API_BASE}/proposals/${proposalId}/adversarial-reviews/${panelId}/report`,
   reviewPacketUrl: (proposalId: string, panelId: string, roundId: string) =>
     `${API_BASE}/proposals/${proposalId}/adversarial-reviews/${panelId}/rounds/${roundId}/packet`,

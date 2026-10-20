@@ -5,14 +5,17 @@ import {
   AgentRun,
   api,
   AutomaticReview,
+  AnswerStatus,
   errorDetail,
   FindingDecision,
   FindingDecisionKind,
-  OwnerNeededFinding,
+  OwnerNeededClaim,
   request,
+  ReviewCluster,
   ReviewDecisionCounts,
   ReviewFinding,
   ReviewPanel,
+  reviewInProgress,
 } from "./api/client";
 
 // One-pass review: one round of 16 reviewers, then one master revision by the writer. "revising" is
@@ -50,6 +53,25 @@ const DECISION: Record<FindingDecisionKind, { text: string; color: string }> = {
   not_sent: { text: "Not sent to the writer", color: "gray" },
 };
 
+// The verdict is informational; the colour shows how the panel read the draft.
+const VERDICT_COLOR: Record<string, string> = { PASS: "green", CONCERNS: "yellow", BLOCKED: "red" };
+const verdictColor = (verdict?: string | null) => VERDICT_COLOR[(verdict ?? "").toUpperCase()] ?? "gray";
+
+const ANSWER_STATUS: Record<AnswerStatus, { text: string; color: string }> = {
+  unanswered: { text: "Not answered", color: "gray" },
+  pending: { text: "Answer saved, not applied yet", color: "blue" },
+  applied: { text: "Answer applied", color: "green" },
+  still_needed: { text: "Still needed after the last pass", color: "orange" },
+};
+
+const PASS_TEXT: Record<string, string> = {
+  queued: "Answer pass queued: waiting for the writer to start.",
+  running: "Answer pass running: the writer is revising the draft with your answers.",
+  completed: "Answer pass completed: the revised draft is the finalized draft.",
+  no_changes: "Answer pass finished with no changes to the draft.",
+  failed: "Answer pass failed. The draft stays as it was.",
+};
+
 const PROGRESS: Record<string, string> = {
   queued: "Waiting for the reviewer panel to start; it may be queued behind other reviews.",
   running: "The reviewer panel is reviewing this draft.",
@@ -80,26 +102,31 @@ function normaliseCounts(raw: Partial<Record<string, number>> | null | undefined
   };
 }
 
-/** Owner-needed findings for a panel that is not the current draft's automatic review. */
-function ownerNeededFrom(panel: ReviewPanel): OwnerNeededFinding[] {
+/** Owner-needed claims for a panel that is not the current draft's automatic review (read only, no answers). */
+function ownerNeededFrom(panel: ReviewPanel): OwnerNeededClaim[] {
   const findings = new Map(panel.rounds.flatMap(r => r.findings).map(f => [f.stable_key, f] as const));
   return (panel.revision?.decisions ?? [])
     .filter(d => d.decision === "owner_needed")
     .map(d => {
-      const finding = findings.get(d.stable_key);
+      const key = d.cluster_key ?? d.stable_key ?? "";
+      const finding = d.stable_key ? findings.get(d.stable_key) : undefined;
       return {
-        stable_key: d.stable_key,
+        cluster_key: key,
         severity: d.severity ?? finding?.severity ?? "",
-        summary: d.summary ?? finding?.claim ?? finding?.explanation ?? d.stable_key,
+        section: d.section ?? "",
+        summary: d.summary ?? finding?.claim ?? finding?.explanation ?? key,
         rationale: d.rationale ?? "",
+        reviewers: 0,
+        members: d.members ?? 1,
+        answer: null,
+        answer_status: "unanswered" as AnswerStatus,
       };
-    })
-    .slice(0, 20);
+    });
 }
 
-function Concern({ finding, decision, onAnswer, onSaved }: { finding: ReviewFinding; decision?: FindingDecision; onAnswer: (answer: string) => Promise<unknown>; onSaved: () => void }) {
+function Concern({ finding, decision, onAnswer, onSaved }: { finding: ReviewFinding; decision?: FindingDecision; onAnswer?: (answer: string) => Promise<unknown>; onSaved?: () => void }) {
   const [answer, setAnswer] = useState(finding.answer ?? "");
-  const save = useMutation({ mutationFn: () => onAnswer(answer), onSuccess: onSaved });
+  const save = useMutation({ mutationFn: async () => { await onAnswer?.(answer); }, onSuccess: () => onSaved?.() });
   const tag = decision ? DECISION[decision.decision] : undefined;
   return <Box borderWidth="1px" borderRadius="md" p={3}>
     <HStack flexWrap="wrap"><Badge colorScheme={finding.severity === "low" ? "gray" : "orange"}>{finding.severity}</Badge><Text fontWeight="600">{label(finding.category)}</Text>{tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}{finding.source_unverified && <Badge colorScheme="yellow" data-testid="source-not-verified">source not verified</Badge>}</HStack>
@@ -113,9 +140,97 @@ function Concern({ finding, decision, onAnswer, onSaved }: { finding: ReviewFind
     {decision?.rationale && <Text mt={2} fontSize="sm"><strong>Writer:</strong> {decision.rationale}</Text>}
     {decision?.offer_basis && <Text fontSize="sm"><strong>Offer basis:</strong> {decision.offer_basis}</Text>}
     <Text fontSize="sm" color="gray.600">{finding.provenance.length} reviewer/source records retained</Text>
+    {onAnswer && <>
     <FormControl mt={3}><FormLabel fontSize="sm">Owner response</FormLabel><Textarea value={answer} onChange={e => setAnswer(e.target.value)} placeholder="Record evidence, an answer, or a decision. It is saved as an owner note and does not start another review." /></FormControl>
     <Button mt={2} size="sm" onClick={() => save.mutate()} isDisabled={!answer.trim()} isLoading={save.isPending}>Save response</Button>
     {save.error && <Text color="red.600" role="alert">{errorDetail(save.error)}</Text>}
+    </>}
+  </Box>;
+}
+
+const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
+
+/** The round's claims. Rounds without clusters (a guard: the API derives them) show one claim per finding. */
+function clustersOf(round: ReviewPanel["rounds"][number]): ReviewCluster[] {
+  if (round.report.clusters) return round.report.clusters;
+  return round.findings.map(f => ({
+    cluster_key: f.cluster_key ?? f.stable_key,
+    section: f.location,
+    editable: true,
+    field: null,
+    severity: f.severity,
+    dimension: null,
+    reviewers: f.provenance.length,
+    members: 1,
+    representative: f.claim,
+    quote: f.source_quote,
+    explanation: f.explanation,
+    fixes: f.required_fix ? [f.required_fix] : [],
+    owner_evidence_required: false,
+    material: f.severity === "critical" || f.severity === "high",
+    categories: [f.category],
+    quoted_in: [],
+  }));
+}
+
+/** Claims grouped by section, sections with a material claim first, claims by severity within a section. */
+function bySection(clusters: ReviewCluster[]) {
+  const groups = new Map<string, ReviewCluster[]>();
+  for (const c of clusters) groups.set(c.section, [...(groups.get(c.section) ?? []), c]);
+  const rank = (c: ReviewCluster) => SEVERITY_RANK[c.severity] ?? 4;
+  return [...groups.entries()]
+    .map(([section, items]) => ({ section, items: [...items].sort((a, b) => rank(a) - rank(b)), material: items.some(c => c.material) }))
+    .sort((a, b) => Number(b.material) - Number(a.material));
+}
+
+function Claim({ cluster, decision, members, decisions, onAnswer }: {
+  cluster: ReviewCluster;
+  decision?: FindingDecision;
+  members: ReviewFinding[];
+  decisions: Map<string, FindingDecision>;
+  onAnswer?: (finding: ReviewFinding) => (answer: string) => Promise<unknown>;
+}) {
+  const tag = decision ? DECISION[decision.decision] : undefined;
+  return <Box borderWidth="1px" borderRadius="md" p={3} data-testid="review-claim">
+    <HStack flexWrap="wrap">
+      <Badge colorScheme={cluster.severity === "low" ? "gray" : "orange"}>{cluster.severity}</Badge>
+      {cluster.material && <Badge colorScheme="red">material</Badge>}
+      {tag && <Badge colorScheme={tag.color}>{tag.text}</Badge>}
+      <Text fontSize="sm" color="gray.600">{cluster.reviewers} reviewer{cluster.reviewers === 1 ? "" : "s"} · {cluster.members} finding{cluster.members === 1 ? "" : "s"}</Text>
+    </HStack>
+    <Text mt={2} fontWeight="600">{cluster.representative}</Text>
+    <Text mt={1}>{cluster.explanation}</Text>
+    {cluster.quote && <Text fontSize="sm" mt={1}><strong>Draft says:</strong> {cluster.quote}</Text>}
+    {cluster.fixes.length > 0 && <Stack as="ul" pl={5} spacing={0} mt={1}>{cluster.fixes.map((f, i) => <Text as="li" key={i} fontSize="sm"><strong>Fix:</strong> {f}</Text>)}</Stack>}
+    {decision?.rationale && <Text mt={2} fontSize="sm"><strong>Writer:</strong> {decision.rationale}</Text>}
+    {decision?.offer_basis && <Text fontSize="sm"><strong>Offer basis:</strong> {decision.offer_basis}</Text>}
+    {members.length > 0 && <details style={{ marginTop: 8 }}><summary>{members.length} finding{members.length === 1 ? "" : "s"} in this claim</summary>
+      <Stack mt={2} spacing={2}>{members.map(f => <Concern key={f.id} finding={f} decision={decisions.get(f.stable_key)} onAnswer={onAnswer?.(f)} />)}</Stack>
+    </details>}
+  </Box>;
+}
+
+/** One owner-needed claim with its answer box. An empty answer clears the stored one. */
+function OwnerClaim({ claim, onSave, readOnly }: { claim: OwnerNeededClaim; onSave: (answer: string) => Promise<unknown>; readOnly: boolean }) {
+  const [answer, setAnswer] = useState(claim.answer ?? "");
+  // A refetch that changes the stored answer (another tab, a cleared answer) replaces the draft text.
+  useEffect(() => setAnswer(claim.answer ?? ""), [claim.answer]);
+  const save = useMutation({ mutationFn: () => onSave(answer) });
+  const status = ANSWER_STATUS[claim.answer_status];
+  const dirty = answer.trim() !== (claim.answer ?? "").trim();
+  return <Box borderLeftWidth="3px" borderColor="orange.300" pl={3} data-testid="owner-claim">
+    <HStack flexWrap="wrap">
+      {claim.severity && <Badge colorScheme="orange">{claim.severity}</Badge>}
+      {claim.section && <Badge>{label(claim.section)}</Badge>}
+      {!readOnly && <Badge colorScheme={status.color} data-testid="answer-status">{status.text}</Badge>}
+      <Text fontWeight="600">{claim.summary}</Text>
+    </HStack>
+    {claim.rationale && <Text fontSize="sm">{claim.rationale}</Text>}
+    {!readOnly && <>
+      <FormControl mt={2}><FormLabel fontSize="sm">Your answer</FormLabel><Textarea size="sm" value={answer} onChange={e => setAnswer(e.target.value)} placeholder="Record the evidence or decision. Clear the box and save to remove an answer." /></FormControl>
+      <Button mt={2} size="sm" onClick={() => save.mutate()} isDisabled={!dirty} isLoading={save.isPending}>Save answer</Button>
+      {save.error && <Text color="red.600" role="alert">{errorDetail(save.error)}</Text>}
+    </>}
   </Box>;
 }
 
@@ -130,7 +245,7 @@ function sameFailure(revisionError: string, panelError: string | null | undefine
   return !!core && panelError.toLowerCase().includes(core);
 }
 
-function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?: AutomaticReview }) {
+function RevisionSummary({ proposalId, panel, automatic, onChanged }: { proposalId: string; panel: ReviewPanel; automatic?: AutomaticReview; onChanged: () => unknown }) {
   const block = panel.revision ?? null;
   const status = automatic?.revision_status ?? panel.revision_status ?? block?.status ?? null;
   // The backend always sends a revision block; its status is null when no master revision was
@@ -148,7 +263,15 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
   const counts = normaliseCounts(automatic?.decisions) ?? normaliseCounts(revision?.counts) ?? (revision?.decisions?.length ? countDecisions(revision.decisions) : null);
   const decided = counts ? counts.applied + counts.declined_outside_offer + counts.owner_needed + counts.not_sent : 0;
   const ownerNeeded = automatic ? automatic.owner_needed ?? [] : ownerNeededFrom(panel);
-  const moreOwnerNeeded = Math.max(0, (counts?.owner_needed ?? 0) - ownerNeeded.length);
+  const answers = automatic?.answers ?? null;
+  const pass = answers?.last_pass ?? null;
+  const passRunning = pass?.status === "queued" || pass?.status === "running";
+  const toast = useToast();
+  const apply = useMutation({
+    mutationFn: () => api.applyReviewAnswers(proposalId, panel.id),
+    onSuccess: () => onChanged(),
+    onError: (e: Error) => toast({ status: "error", title: "Could not apply answers", description: errorDetail(e) }),
+  });
   const editsApplied = revision?.edits_applied ?? [];
   const editsDropped = revision?.edits_dropped ?? [];
   // Sentences the writer wrote itself (applied revisions only). The edit guard is a backstop, not a
@@ -184,11 +307,16 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
       </Box>}
       {ownerNeeded.length > 0 && <Box>
         <Heading as="h4" size="xs" mb={2} data-testid="owner-decisions-needed">Owner decisions needed</Heading>
-        <Stack spacing={2}>{ownerNeeded.map(o => <Box key={o.stable_key} borderLeftWidth="3px" borderColor="orange.300" pl={3}>
-          <HStack flexWrap="wrap">{o.severity && <Badge colorScheme="orange">{o.severity}</Badge>}<Text fontWeight="600">{o.summary}</Text></HStack>
-          {o.rationale && <Text fontSize="sm">{o.rationale}</Text>}
-        </Box>)}</Stack>
-        {moreOwnerNeeded > 0 && <Text fontSize="sm" mt={2}>{moreOwnerNeeded} more in the full report.</Text>}
+        <Stack spacing={3}>{ownerNeeded.map(o => <OwnerClaim key={o.cluster_key} claim={o} readOnly={!automatic}
+          onSave={answer => api.answerReviewCluster(proposalId, panel.id, o.cluster_key, answer).then(() => onChanged())} />)}</Stack>
+        {automatic && answers && <Stack mt={3} spacing={1}>
+          <HStack flexWrap="wrap">
+            <Button data-testid="apply-answers" size="sm" colorScheme="purple" onClick={() => apply.mutate()} isLoading={apply.isPending} isDisabled={!answers.can_apply || passRunning}>Apply answers ({answers.pending})</Button>
+            <Text fontSize="sm" color="gray.600">{answers.answered} of {answers.owner_needed} answered</Text>
+          </HStack>
+          {pass && <Text fontSize="sm" role="status" data-testid="answer-pass-status" color={pass.status === "failed" ? "orange.800" : undefined}>{PASS_TEXT[pass.status] ?? `Answer pass: ${label(pass.status)}`}</Text>}
+          {pass?.status === "failed" && pass.error && <Text fontSize="sm" color="orange.800">{pass.error}</Text>}
+        </Stack>}
       </Box>}
       {revision && (revision.tokens_used != null || WRITER_CALLED.includes(status ?? "")) && <Text fontSize="sm" color="gray.600">Revision tokens: {revision.tokens_used ?? "unknown"}{revision.tokens_used != null && revision.tokens_estimated ? " (estimated)" : ""}{revision.model_used ? ` · writer model ${revision.model_used}` : ""}</Text>}
       {revision?.context_truncated && <Text fontSize="sm" color="gray.600">Long notes, answers or attachments were shortened to fit the writer's revision prompt; the offer boundaries were sent in full.</Text>}
@@ -199,11 +327,11 @@ function RevisionSummary({ panel, automatic }: { panel: ReviewPanel; automatic?:
 }
 
 /** The shown panel's error, the earlier-draft note and the master-revision summary. */
-export function ReviewOutcome({ panel, automatic, coversEarlierDraft }: { panel: ReviewPanel; automatic?: AutomaticReview; coversEarlierDraft: boolean }) {
+export function ReviewOutcome({ proposalId, panel, automatic, coversEarlierDraft, onChanged }: { proposalId: string; panel: ReviewPanel; automatic?: AutomaticReview; coversEarlierDraft: boolean; onChanged: () => unknown }) {
   return <>
     {panel.error && <Text color="orange.800">{panel.error}</Text>}
     {coversEarlierDraft && <Text fontSize="sm">This review covers an earlier draft. Edits after finalization do not start another review.</Text>}
-    <RevisionSummary panel={panel} automatic={automatic} />
+    <RevisionSummary proposalId={proposalId} panel={panel} automatic={automatic} onChanged={onChanged} />
   </>;
 }
 
@@ -216,13 +344,14 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
   const automatic = useQuery({
     queryKey: ["automatic-review", proposalId, currentRunId, config.data?.enabled],
     queryFn: () => api.automaticReview(proposalId, currentRunId),
-    refetchInterval: q => config.data?.enabled && (!q.state.data || !q.state.data.terminal) ? 2000 : false,
+    // Polls through the review and through any owner-answer pass.
+    refetchInterval: q => config.data?.enabled && (!q.state.data || reviewInProgress(q.state.data)) ? 2000 : false,
   });
   const auto = automatic.data;
   const panels = useQuery({
     queryKey: ["adversarial", proposalId, currentRunId],
     queryFn: () => api.reviewPanels(proposalId),
-    refetchInterval: q => q.state.data?.some(active) || (auto && !auto.terminal) || (auto?.panel_id && !q.state.data?.some(p => p.id === auto.panel_id)) ? 2000 : false,
+    refetchInterval: q => q.state.data?.some(active) || reviewInProgress(auto) || (auto?.panel_id && !q.state.data?.some(p => p.id === auto.panel_id)) ? 2000 : false,
   });
   const panelList = panels.data ?? [];
   const latest = panelList[0];
@@ -231,7 +360,9 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
 
   // When the one master revision is saved, show it. Fetch the latest writer run rather than the
   // revision id: the server never replaces a concurrent edit, and the UI keeps that guarantee.
-  const finishedRunId = (auto?.terminal ? auto.revision_run_id ?? auto.selected_run_id : null) ?? (latest && !active(latest) ? latest.selected_run_id : null);
+  // An answer pass's run (answers.last_pass.run_id) is the newest draft once it completes.
+  const passRunId = auto?.answers?.last_pass && ["completed", "no_changes"].includes(auto.answers.last_pass.status) ? auto.answers.last_pass.run_id : null;
+  const finishedRunId = passRunId ?? (auto?.terminal ? auto.revision_run_id ?? auto.selected_run_id : null) ?? (latest && !active(latest) ? latest.selected_run_id : null);
   useEffect(() => {
     if (finishedRunId && finishedRunId !== currentRunId && finishedRunId !== applied) {
       setApplied(finishedRunId);
@@ -254,7 +385,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
   const check = useMutation({ mutationFn: api.reviewPreflight, onError: failure });
   const enable = useMutation({ mutationFn: () => api.updateReviewConfig({ ...config.data, enabled: true }), onSuccess: () => query.invalidateQueries({ queryKey: ["adversarial-config"] }), onError: failure });
 
-  const inProgress = active(latest) || (!!auto && !auto.terminal);
+  const inProgress = active(latest) || reviewInProgress(auto);
   // One-time review: a draft (or its master revision) already linked to a panel is not reviewed again.
   const autoPanel = auto?.panel_id ? panelList.find(p => p.id === auto.panel_id) : undefined;
   // A panel with zero valid reviews did not review the draft, so the owner may start it again.
@@ -277,7 +408,7 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
         {!auto.terminal && PROGRESS[auto.status] && <Text fontSize="sm">{PROGRESS[auto.status]} Exports wait until it finishes (usually 5-10 minutes once the panel starts, plus any time queued behind other reviews).</Text>}
         {auto.status === "disabled" && <Text fontSize="sm">Automatic review was off when this draft was written, so it is final and is not reviewed later, even after automatic review is switched on. You can start a review manually.</Text>}
         {auto.terminal && auto.panel_id && auto.verdict && <Text fontSize="sm">
-          Round 1 (informational): {auto.verdict}{auto.score !== null ? ` · ${auto.score}/100` : ""}
+          Round 1 (informational): <Badge colorScheme={verdictColor(auto.verdict)} data-testid="verdict-badge">{auto.verdict}</Badge>{auto.score !== null ? ` · ${auto.score}/100` : ""}
           {auto.valid_reviews != null && auto.expected_reviews != null ? ` · ${auto.valid_reviews}/${auto.expected_reviews} valid reviews` : ""}
           {auto.coverage_complete === false ? " · coverage incomplete" : ""}
         </Text>}
@@ -305,20 +436,29 @@ export function AdversarialReview({ proposalId, currentRunId, onSelected }: { pr
         </HStack>
         <Text fontSize="sm" color="gray.600">The verdict and score are informational. They never hold the draft or block export.</Text>
         {shown.started_at && <Text fontSize="sm" color="gray.600">Panel started {localTime(shown.started_at)}. Its time budget counts from then, not from when the draft was queued.</Text>}
-        <ReviewOutcome panel={shown} automatic={autoForShown} coversEarlierDraft={coversEarlierDraft} />
+        <ReviewOutcome proposalId={proposalId} panel={shown} automatic={autoForShown} coversEarlierDraft={coversEarlierDraft} onChanged={refresh} />
         <Text fontSize="sm">Measured tokens: {shown.tokens_used ?? "unknown / incomplete"}. Cost: unknown. Budget accounting includes conservative reservations for unmeasured calls.</Text>
         {shown.rounds.map(r => {
-          const decisions = new Map((shown.revision?.decisions ?? []).map(d => [d.stable_key, d] as const));
+          // Member findings are tagged from decisions_by_finding; claims from the per-claim decisions.
+          const byFinding = new Map(Object.entries(shown.revision?.decisions_by_finding ?? {}));
+          for (const d of shown.revision?.decisions ?? []) if (d.stable_key && !byFinding.has(d.stable_key)) byFinding.set(d.stable_key, d);
+          const byCluster = new Map((shown.revision?.decisions ?? []).filter(d => d.cluster_key).map(d => [d.cluster_key as string, d] as const));
+          const groups = bySection(clustersOf(r));
+          const membersOf = (c: ReviewCluster) => r.findings.filter(f => (f.cluster_key ?? f.stable_key) === c.cluster_key);
           const models = [...new Set(r.jobs.map(j => j.expected_model))];
           return <Box key={r.id} borderWidth="1px" borderRadius="md" p={3}>
-            <HStack flexWrap="wrap"><Heading as="h3" size="sm">Round {r.number}</Heading><Badge>{r.verdict}</Badge><Badge>{r.score === null ? "Scoring pending" : `${r.score}/100`}</Badge></HStack>
+            <HStack flexWrap="wrap"><Heading as="h3" size="sm">Round {r.number}</Heading><Badge colorScheme={verdictColor(r.verdict)}>{r.verdict}</Badge><Badge>{r.score === null ? "Scoring pending" : `${r.score}/100`}</Badge></HStack>
             <Text mt={2}>{r.jobs.filter(j => j.status === "completed").length}/{r.jobs.length} reviews complete · {r.jobs.filter(j => j.status === "failed").length} failed</Text>
             {r.report.dropped_findings !== undefined && <Text data-testid="citation-checks" fontSize="sm" mt={1}>Findings dropped as unverified: {r.report.dropped_findings} · Citation locations corrected: {r.report.corrected_locations ?? 0} · Sources not verified: {r.report.source_unverified ?? 0}</Text>}
             <Box overflowX="auto" mt={3}><table style={{ width: "100%", borderCollapse: "collapse", minWidth: 500 }}><caption style={{ textAlign: "left" }}>Reviewer coverage · each cell lists its shots</caption><thead><tr><th scope="col" style={{ textAlign: "left" }}>Perspective</th>{models.map(m => <th scope="col" key={m} style={{ textAlign: "left", padding: 8 }}>{m}</th>)}</tr></thead><tbody>{[...new Set(r.jobs.map(j => j.role))].map(role => <tr key={role}><th scope="row" style={{ textAlign: "left" }}>{role.toUpperCase()}</th>{models.map(m => <td key={m} style={{ padding: 8, verticalAlign: "top" }}>{r.jobs.filter(j => j.role === role && j.expected_model === m).map(j => <Text key={j.id} fontSize="sm">{j.shot}: {j.status === "completed" ? [...j.attempts].reverse().find(a => a.status === "completed")?.result?.verdict ?? j.status : j.status}</Text>)}</td>)}</tr>)}</tbody></table></Box>
             {r.jobs.filter(j => j.error).map(j => <Text key={j.id} fontSize="sm" color="orange.800">{j.role.toUpperCase()} / {j.expected_model}, shot {j.shot}: {j.error}</Text>)}
             {r.report.dimensions && <Text fontSize="sm" mt={2}>{Object.entries(r.report.dimensions).map(([k, v]) => `${k}: ${v}`).join(" · ")}</Text>}
             <details style={{ marginTop: 12 }}><summary>Score explanation and evidence packet</summary><Text fontSize="sm">{r.report.score_explanation}</Text><Text fontSize="sm" overflowWrap="anywhere">Revision {r.revision_id} · SHA-256 {r.packet_hash}</Text><Button as="a" href={api.reviewPacketUrl(proposalId, shown.id, r.id)} target="_blank" size="sm" mt={2}>Inspect frozen evidence and draft</Button></details>
-            <Stack mt={3} spacing={3}>{r.findings.map(f => <Concern key={f.id} finding={f} decision={decisions.get(f.stable_key)} onAnswer={answer => api.answerReviewFinding(proposalId, shown.id, f.id, answer)} onSaved={refresh} />)}</Stack>
+            <Text mt={3} fontSize="sm" data-testid="claim-count">{r.report.cluster_count ?? groups.reduce((n, g) => n + g.items.length, 0)} claim{(r.report.cluster_count ?? groups.reduce((n, g) => n + g.items.length, 0)) === 1 ? "" : "s"}{r.report.material_clusters != null ? ` · ${r.report.material_clusters} material` : ""} from {r.findings.length} finding{r.findings.length === 1 ? "" : "s"}</Text>
+            <Stack mt={2} spacing={4}>{groups.map(g => <Box key={g.section} data-testid="review-section">
+              <Heading as="h4" size="xs" mb={2}>{label(g.section)}</Heading>
+              <Stack spacing={3}>{g.items.map(c => <Claim key={c.cluster_key} cluster={c} decision={byCluster.get(c.cluster_key) ?? byFinding.get(c.cluster_key)} members={membersOf(c)} decisions={byFinding} />)}</Stack>
+            </Box>)}</Stack>
           </Box>;
         })}
       </>}
