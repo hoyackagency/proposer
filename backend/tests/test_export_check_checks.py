@@ -158,6 +158,11 @@ def test_layout_overflow_warns_from_pdf_pages() -> None:
     assert ids(run(doc(("Issues You Face", "x"), pages=pages), ExportFacts(format="pdf", is_gov=True))) == []
 
 
+def test_layout_overflow_ignores_the_glance_pointer_to_scope_limitations() -> None:
+    pages = ["cover", "toc", "history", "- page 4 - See Scope Limitations (Phase 1).", "overview", "Scope Limitations (Phase 1) ...", "Pricing ..."]
+    assert ids(run(doc(("Overview & Objectives", "x"), pages=pages), ExportFacts(format="pdf"))) == []
+
+
 def test_severity_overrides_and_off() -> None:
     text = doc(("Overview & Objectives", "TBD and $5"))
     assert {f.severity for f in run(text, ExportFacts(format="pdf"), {"placeholder": "warn"}).findings} == {"warn"}

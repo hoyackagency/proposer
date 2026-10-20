@@ -14,18 +14,45 @@
   "relevant_experience_ids": [],
   "pricing_model": {
     "billing_rate": 150,
+    "recommended_weekly_hours": 25,
+    "weekly_burn": 3750,
+    "timeline_weeks": 4,
     "total_hours": 100,
     "total_budget": 15000,
     "milestones": [
       {
+        "milestone": "Discovery",
+        "scope": "Sample set and approval rules",
+        "hours": 30,
+        "estimate": 4500,
+        "tasks": [
+          {
+            "task": "Review supplier layouts",
+            "hours": 30
+          }
+        ]
+      },
+      {
         "milestone": "Pilot",
         "scope": "Controlled intake",
-        "hours": 100,
-        "estimate": 15000,
+        "hours": 50,
+        "estimate": 7500,
         "tasks": [
           {
             "task": "Build and test",
-            "hours": 100
+            "hours": 50
+          }
+        ]
+      },
+      {
+        "milestone": "Handover",
+        "scope": "Review cycles and records",
+        "hours": 20,
+        "estimate": 3000,
+        "tasks": [
+          {
+            "task": "Run review cycles",
+            "hours": 20
           }
         ]
       }
