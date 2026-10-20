@@ -1,6 +1,7 @@
 """WS18: the declarative Hermes profile set (hermes/profiles.yaml, hermes/souls/) and its loader/renderer."""
 
 import copy
+import re
 import sys
 from pathlib import Path
 
@@ -229,7 +230,7 @@ def test_specialist_souls_are_sized_and_plain(spec, name):
     assert text.startswith("# ")
     for marker in ("**", "`", "__", "[", "|", ">"):
         assert marker not in text, (name, marker)
-    assert "she" not in text.lower().split() and "he" not in text.lower().split()
+    assert not re.search(r"\b(he|she|him|her|his|hers)\b", text, re.IGNORECASE), name
 
 
 def test_no_soul_is_a_placeholder(spec):

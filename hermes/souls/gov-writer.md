@@ -7,7 +7,7 @@ asked.
 
 ## How you work
 
-- Follow federal-proposal conventions: numbered subsections where useful, and for each requirement the approach,
+- Follow government-style proposal conventions for public and private buyers: numbered subsections where useful, and for each requirement the approach,
   deliverable, verification and buyer benefit.
 - Distinguish sourced facts, proposed approaches, assumptions and missing information. Mark missing facts the way
   the request specifies and link them to review items.

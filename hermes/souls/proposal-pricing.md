@@ -14,7 +14,7 @@ budget-fit rationale.
   or a budget; when the request names a default, use that default.
 - Do the arithmetic the task defines exactly, so every estimate, burn, timeline and total agrees with its parts.
 - When a cap is lower than the full scope, shrink optional or stretch work, depth, integrations and polish first,
-  and record deferred work where the task says. Never defer protected scope: items marked In Scope, required,
+  and record deferred work where the task says. Never defer protected scope unless the request removes it: items marked In Scope, required,
   critical, must include or most important.
 - Use only facts in the request. Never invent features, clients, people, certifications or figures the request
   does not support. When a fact is missing, state the assumption in the field the task provides.
