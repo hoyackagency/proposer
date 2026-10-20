@@ -356,7 +356,7 @@ def thunderstaff_run(session, monkeypatch):
     from app.services import thunderstaff_writer_service
 
     monkeypatch.setattr(pws, "_proposal_campaigns", lambda _proposal: [Campaign(name="TS", variant="thunderstaff_subscription")])
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer": dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
 
     def run(stage_one):

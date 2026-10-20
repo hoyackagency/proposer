@@ -63,7 +63,7 @@ def _api(request: httpx.Request) -> httpx.Response:
     if path.endswith("/clients"):
         return httpx.Response(201, json={"id": "c1"})
     if path.endswith("/llm/usage/calls"):
-        return httpx.Response(200, json=[{"caller": "writer.crew", "usage_source": "gateway", "outcome": "ok", "total_tokens": 1200},
+        return httpx.Response(200, json=[{"caller": "writer.draft", "usage_source": "gateway", "outcome": "ok", "total_tokens": 1200},
                                          {"caller": "review.attempt", "usage_source": "gateway", "outcome": "ok", "total_tokens": 100}])
     if path.endswith("/proposals"):
         return httpx.Response(201, json={"id": "p1"})
@@ -135,13 +135,13 @@ def test_happy_path_reads_the_ledger_for_the_smoke_proposal(monkeypatch, tmp_pat
     assert live_smoke.main(["--skip-review", "--log", str(tmp_path / "log.md")]) == 0
     calls = [r for r in seen if r.url.path.endswith("/llm/usage/calls")]
     assert len(calls) == 1 and calls[0].url.params["proposal_id"] == "p1"
-    assert "ledger writer.crew: 1 call(s), outcomes ok, 1200 gateway tokens" in capsys.readouterr().out
+    assert "ledger writer.draft: 1 call(s), outcomes ok, 1200 gateway tokens" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("rows", [
     [],
     [{"caller": "review.attempt", "usage_source": "gateway", "outcome": "ok", "total_tokens": 100}],
-    [{"caller": "writer.crew", "usage_source": "none", "outcome": "ok", "total_tokens": None}],
+    [{"caller": "writer.draft", "usage_source": "none", "outcome": "ok", "total_tokens": None}],
 ])
 def test_no_writer_gateway_row_returns_6(monkeypatch, tmp_path, rows) -> None:
     seen = _install(monkeypatch, lambda r: httpx.Response(200, json=rows) if r.url.path.endswith("/llm/usage/calls") else _api(r))
@@ -151,6 +151,6 @@ def test_no_writer_gateway_row_returns_6(monkeypatch, tmp_path, rows) -> None:
 
 
 def test_has_writer_gateway_usage_needs_both_caller_and_source() -> None:
-    assert live_smoke.has_writer_gateway_usage([{"caller": "writer.crew", "usage_source": "gateway"}])
-    assert not live_smoke.has_writer_gateway_usage([{"caller": "writer.crew", "usage_source": "none"}])
+    assert live_smoke.has_writer_gateway_usage([{"caller": "writer.draft", "usage_source": "gateway"}])
+    assert not live_smoke.has_writer_gateway_usage([{"caller": "writer.draft", "usage_source": "none"}])
     assert not live_smoke.has_writer_gateway_usage([{"caller": "writer.section", "usage_source": "gateway"}])

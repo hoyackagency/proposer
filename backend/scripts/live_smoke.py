@@ -5,7 +5,7 @@ to docs/ops/live-smoke-log.md. Never deletes anything; refuses to run when /heal
 
 Exit codes: 0 ok; 1 an API call failed or the write did not complete; 2 /health unreachable; 3 the review did not reach a
 terminal state before the timeout; 4 the export check or PDF export failed; 5 the review did not complete with every valid
-review; 6 no writer.crew ledger row with usage_source gateway for the smoke proposal (the ledger did not capture the
+review; 6 no writer.draft ledger row with usage_source gateway for the smoke proposal (the ledger did not capture the
 writer's gateway usage; a review or export failure, 3 to 5, takes precedence). The proposal's ledger rows are printed to stdout.
 """
 
@@ -66,7 +66,7 @@ def ledger_summary(rows: list[dict]) -> str:
 
 
 def has_writer_gateway_usage(rows: list[dict]) -> bool:
-    return any(r.get("caller") == "writer.crew" and r.get("usage_source") == "gateway" for r in rows)
+    return any(r.get("caller") == "writer.draft" and r.get("usage_source") == "gateway" for r in rows)
 
 
 def summary_row(f: dict) -> str:
@@ -140,7 +140,7 @@ def main(argv=None) -> int:
             ledger = _ok(http.get("/llm/usage/calls", params={"proposal_id": pid, "limit": 1000}), "llm usage calls")
             print(ledger_summary(ledger))
             if not has_writer_gateway_usage(ledger):
-                print("no writer.crew ledger row with usage_source gateway for this proposal", file=sys.stderr)
+                print("no writer.draft ledger row with usage_source gateway for this proposal", file=sys.stderr)
                 rc = 6
             review_ok = True
             if not args.skip_review:

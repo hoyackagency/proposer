@@ -1,0 +1,210 @@
+"""WS18: every Proposer model step is answered by its role's specialist profile (app.services.llm_roles).
+
+The writer-family steps run through the real call sites against an in-process gateway (tests.test_ledger_attribution),
+so the profile asserted is the one each ledger row records. The review passes are called directly."""
+
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+from sqlmodel import Session
+
+from app.core import db
+from app.models import Campaign
+from app.schemas.proposal_writer import ProposalSectionRegenerateRequest, ProposalWriterRequest
+from app.services import engine_pricing, hermes_client, llm_ledger, llm_roles
+from app.services import proposal_writer_service as pws
+from tests.test_hermes_harness import REPO
+from tests.test_ledger_attribution import gateway, gov_proposal, gov_reply, ledger, seed, standard_reply  # noqa: F401
+
+sys.path.insert(0, str(REPO))
+from hermes import harness  # noqa: E402
+
+ROLES = llm_roles.ROLES
+DRAFT = [ROLES["estimator"], ROLES["pricing"], ROLES["writer"]]  # estimate, pricing, write (Ruling U)
+
+
+@pytest.fixture
+def no_agent_config(monkeypatch):
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    return monkeypatch
+
+
+# --- the role map ---------------------------------------------------------------------------------------------
+
+def test_roles_come_from_the_yaml_and_the_pinned_copy_matches_it():
+    declared = harness.role_profiles(harness.load())
+    assert ROLES == declared
+    assert llm_roles.FALLBACK_ROLES == declared
+
+
+def test_a_runtime_without_the_yaml_uses_the_pinned_copy(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(llm_roles, "HERMES_DIRS", (tmp_path / "absent",))
+    assert llm_roles._load_roles() == llm_roles.FALLBACK_ROLES
+    assert "using the pinned role map" in caplog.text
+
+
+def test_every_caller_but_the_reviewers_has_roles():
+    assert set(llm_roles.CALLER_ROLES) == set(llm_ledger.CALLERS) - {"review.attempt"}
+    assert {role for roles in llm_roles.CALLER_ROLES.values() for role in roles} == set(ROLES)
+
+
+def test_an_unknown_role_is_refused(no_agent_config):
+    with pytest.raises(ValueError, match="unknown model role 'drafter'"):
+        llm_roles.profile_for("drafter")
+
+
+def test_the_visuals_default_profile_is_the_art_role():
+    from app.services.visuals.config import DEFAULT_SETTINGS
+
+    assert DEFAULT_SETTINGS["hermes_profile"] == ROLES["art"]
+
+
+# --- every caller lands on its role's profile -----------------------------------------------------------------
+
+def _rows(before=frozenset()):
+    return [(r.caller, r.profile) for r in ledger() if r.id not in before]
+
+
+def _write(session, request=None):
+    proposal = seed(session)
+    run = pws.run_proposal_writer(session, proposal.id, request or ProposalWriterRequest(force_llm=True))
+    assert run.status in {"completed", "needs_review"}, run.error_message
+    return proposal, run
+
+
+def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monkeypatch):
+    from tests.test_hermes_provider import NARRATIVE_JSON, SCOPE_JSON
+
+    gateway["respond"] = standard_reply
+    with Session(db.engine, expire_on_commit=False) as session:
+        proposal, _ = _write(session)
+        assert _rows() == [("writer.draft", p) for p in DRAFT]
+
+        before = {r.id for r in ledger()}
+        pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
+        assert _rows(before) == [("writer.section", p) for p in DRAFT]
+
+        before = {r.id for r in ledger()}
+        pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+        assert _rows(before) == [("writer.pricing", ROLES["pricing"])]
+
+    gateway["respond"] = lambda system, user: SCOPE_JSON if "Planning Scope Sizer" in system else NARRATIVE_JSON
+    with Session(db.engine, expire_on_commit=False) as session:
+        before = {r.id for r in ledger()}
+        _write(session, ProposalWriterRequest(engagement_kind="greenfield", force_llm=True))
+        assert _rows(before) == [("planning.sizing", ROLES["sizer"]), ("planning.narrative", ROLES["estimator"]),
+                                 ("planning.narrative", ROLES["writer"])]
+
+    output = {"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}],
+              "overview_objectives": "Automate intake.", "issues_you_face": "Manual entry.",
+              "solutions_that_define_success": "One record per job.", "scope_limitations": [],
+              "executive_summary": "Pat, thank you."}
+    gateway["respond"] = lambda system, user: json.dumps(output)
+    with monkeypatch.context() as m, Session(db.engine, expire_on_commit=False) as session:
+        m.setattr(pws, "_proposal_campaigns", lambda _p: [Campaign(name="Subscription", variant="thunderstaff_subscription")])
+        before = {r.id for r in ledger()}
+        _write(session)
+        assert _rows(before) == [("thunderstaff.stage_one", ROLES["writer"])]
+
+    gateway["respond"] = gov_reply
+    with Session(db.engine, expire_on_commit=False) as session:
+        before = {r.id for r in ledger()}
+        proposal = gov_proposal(session)
+        run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
+        assert _rows(before) == [("gov.cost", ROLES["pricing"]), ("gov.narrative", ROLES["gov"])]
+        assert run.model_used == f"hermes/{ROLES['gov']}"
+        before = {r.id for r in ledger()}
+        regenerated = pws.regenerate_proposal_section(
+            session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"))
+        assert _rows(before) == [("gov.narrative", ROLES["gov"])]
+        assert regenerated.model_used == f"hermes/{ROLES['gov']}"
+
+    with monkeypatch.context() as m, Session(db.engine, expire_on_commit=False) as session:
+        m.setattr(pws, "_proposal_campaigns", lambda _p: [Campaign(name="Subscription", variant="thunderstaff_subscription")])
+        before = {r.id for r in ledger()}
+        proposal = gov_proposal(session)
+        try:
+            pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
+        except Exception:  # a Gov failure raises after its calls; the rows are what is checked here
+            pass
+        assert ("gov.connectors", ROLES["gov"]) in _rows(before)
+
+    gateway["respond"] = lambda system, user: json.dumps({"items": [{"id": "M1", "scope": "Builds intake."}]})
+    view = engine_pricing.OfferView(run_id="r", row={}, milestones=[{"id": "M1", "titles": ["Intake"]}], hours={},
+                                    start_date="2026-10-19")
+    before = {r.id for r in ledger()}
+    assert engine_pricing.describe_milestones(view, ProposalWriterRequest()) == {"M1": "Builds intake."}
+    assert _rows(before) == [("engine.milestones", ROLES["writer"])]
+
+
+def test_the_review_passes_route_to_revision_and_auditor(no_agent_config, monkeypatch):
+    from app.services.adversarial import revision
+
+    seen = []
+
+    def chat_json(profile, system, user, model_cls, **_options):
+        seen.append((llm_ledger.current().caller, profile))
+        return model_cls.model_construct()
+
+    monkeypatch.setattr(hermes_client, "chat_json", chat_json)
+    monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
+    prepared = SimpleNamespace(prompt="Revise.", request=ProposalWriterRequest(hermes_profile="ceo"))
+    with llm_ledger.scope(caller="review.revision"):
+        revision.call_writer(prepared)
+    with llm_ledger.scope(caller="review.answers"):
+        revision.call_answers_writer(prepared)
+    with llm_ledger.scope(caller="review.audit"):
+        revision.call_auditor(prepared, revision.AuditRequest(prompt="Audit.", items=[]))
+    # The request names the writer role only, so the review passes keep their own profiles.
+    assert seen == [("review.revision", ROLES["revision"]), ("review.answers", ROLES["revision"]),
+                    ("review.audit", ROLES["auditor"])]
+
+
+# --- overrides -----------------------------------------------------------------------------------------------
+
+def test_request_profile_overrides_only_the_writer_role(gateway, no_agent_config):
+    request = ProposalWriterRequest(hermes_profile="ceo", force_llm=True)
+    assert {role: llm_roles.profile_for(role, request) for role in ROLES} == {**ROLES, "writer": "ceo"}
+    gateway["respond"] = standard_reply
+    with Session(db.engine, expire_on_commit=False) as session:
+        _, run = _write(session, request)
+    assert _rows() == [("writer.draft", ROLES["estimator"]), ("writer.draft", ROLES["pricing"]), ("writer.draft", "ceo")]
+    assert run.model_used == "hermes/ceo"
+    assert json.loads(run.input_json)["hermes_profile"] == "ceo"
+
+
+def test_agent_config_role_profiles_override(gateway, monkeypatch):
+    settings = {"hermes_profile": "agentprofile", "role_profiles": {"pricing": "kimi-writer", "auditor": "ceo"}}
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: settings)
+    assert {role: llm_roles.profile_for(role) for role in ROLES} == {
+        **ROLES, "pricing": "kimi-writer", "auditor": "ceo", "writer": "agentprofile"}
+    assert pws._resolve_llm_config(ProposalWriterRequest(), role="auditor")["base_url"].endswith("/p/ceo/v1")
+    # role_profiles.writer beats the legacy hermes_profile key, and the request beats both.
+    settings["role_profiles"]["writer"] = "origin-profile"
+    assert llm_roles.profile_for("writer") == "origin-profile" == pws.default_hermes_profile()
+    assert llm_roles.profile_for("writer", ProposalWriterRequest(hermes_profile="ceo")) == "ceo"
+    # A blank or malformed override falls through; it never names a profile.
+    settings["role_profiles"] = {"pricing": " ", "writer": None}
+    assert (llm_roles.profile_for("pricing"), llm_roles.profile_for("writer")) == (ROLES["pricing"], "agentprofile")
+    settings["role_profiles"] = ["pricing", "ceo"]
+    assert llm_roles.profile_for("pricing") == ROLES["pricing"]
+
+    settings.update(hermes_profile="", role_profiles={"estimator": "kimi-writer"})
+    gateway["respond"] = standard_reply
+    with Session(db.engine, expire_on_commit=False) as session:
+        _write(session)
+    assert [p for _, p in _rows()] == ["kimi-writer", ROLES["pricing"], ROLES["writer"]]
+
+
+def test_role_profiles_never_reach_the_prompt():
+    assert "role_profiles" in pws.PROMPT_EXCLUDED_SETTINGS
+
+
+# --- the caller rename ---------------------------------------------------------------------------------------
+
+def test_writer_draft_caller_replaces_writer_crew():
+    assert "writer.draft" in llm_ledger.CALLERS and "writer.crew" not in llm_ledger.CALLERS
+    with pytest.raises(ValueError, match="unknown ledger caller 'writer.crew'"):
+        llm_ledger.attribution("writer.crew").__enter__()

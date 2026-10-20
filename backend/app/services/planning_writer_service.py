@@ -151,8 +151,7 @@ def planning_pricing_block(table: PlanningPricingTable, pricing_markdown: str) -
 
 def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str) -> PlanningScopeInputs:
     """Stage 1: counts only. Replaced in tests."""
-    llm_config = pws._resolve_llm_config(request)
-    pws._prepare_hermes(llm_config)
+    profile = pws._prepared_profile(request, "sizer")
     sizer = llm_tasks.Persona(
         role="Planning Scope Sizer",
         goal="Turn the discovery record into evidence-backed counts of what a planning engagement must cover.",
@@ -184,9 +183,7 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
         expected_output="A single JSON object matching the described shape. No prose outside the JSON.",
     )
     with llm_ledger.scope(caller="planning.sizing"):
-        outputs = llm_tasks.run_sequence(
-            str(llm_config["hermes_profile"]), [task], timeout=get_settings().hermes_timeout_seconds
-        )
+        outputs = llm_tasks.run_sequence(profile, [task], timeout=get_settings().hermes_timeout_seconds)
     raw = outputs[task.name]
     scope = PlanningScopeInputs.model_validate_json(pws._extract_json(raw))
     return scope.model_copy(update={"engagement_kind": kind})
@@ -194,8 +191,7 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
 
 def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> ProposalDraft:
     """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
-    llm_config = pws._resolve_llm_config(request)
-    pws._prepare_hermes(llm_config)
+    profiles = pws._prepared_profiles(request, ("estimator", "writer"))  # the memo and the write task
     estimator = llm_tasks.Persona(
         role="Adversarial Planning Estimator",
         goal="Challenge scope and assumptions so the planning engagement is honest about what it covers and what comes after.",
@@ -220,6 +216,7 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
             f"{context}"
         ),
         expected_output="A concise internal memo on planning scope, exclusions, and risks.",
+        profile=profiles["estimator"],
     )
     write = llm_tasks.TaskSpec(
         name="write",
@@ -243,10 +240,11 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> P
         ),
         expected_output="Valid JSON matching the requested keys.",
         context=("memo",),
+        profile=profiles["writer"],
     )
     with llm_ledger.scope(caller="planning.narrative"):
         outputs = llm_tasks.run_sequence(
-            str(llm_config["hermes_profile"]), [memo, write], timeout=get_settings().hermes_timeout_seconds
+            profiles["writer"], [memo, write], timeout=get_settings().hermes_timeout_seconds
         )
     raw = outputs[write.name]
     return ProposalDraft.model_validate_json(pws._extract_json(raw))

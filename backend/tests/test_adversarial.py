@@ -744,7 +744,7 @@ def test_hermes_writer_revision_timeout_never_exceeds_the_transport_timeout(env,
     monkeypatch.setattr(
         pws,
         "_resolve_llm_config",
-        lambda request: dict(
+        lambda request, role="writer": dict(
             provider="hermes",
             model_string="openai/hermes-agent",
             model_used="hermes/ceo",
@@ -3822,13 +3822,14 @@ def test_revision_uses_the_origin_writer_request_and_context(env):
     assert "No deposit; invoice net 30." in prepared.prompt
     assert "Target client budget: 15000" in prepared.prompt
     assert "Discovery record:" in prepared.prompt
-    assert prepared.model_used == "hermes/origin-profile"
+    # The request's profile names the writer role only (WS18): the revision role's profile answers the revision.
+    assert prepared.model_used == "hermes/revision-editor"
     revised = writer_runs(env)[-1]
     meta = json.loads(revised.input_json)
     assert meta["hermes_profile"] == "origin-profile"
     assert meta["master_revision_of"] == str(edited_id)
     assert "edited_from_run_id" not in meta
-    assert revised.model_used == "hermes/origin-profile"
+    assert revised.model_used == "hermes/revision-editor"
     assert json.loads(revised.output_json)["issues_you_face"] == (
         "Manual entry delays purchasing approvals."
     )

@@ -300,8 +300,12 @@ def test_planning_run_through_hermes_completes_and_records_the_profile(gateway, 
     assert run.status == "completed", run.error_message
     assert run.model_used == "hermes/ceo"
     assert json.loads(run.output_json)["planning_table"]["fixed_fee"] == 15000
-    assert {r["path"] for r in gateway.requests} == {"/p/ceo/v1/chat/completions"}
-    assert gateway.gets.count("/p/ceo/v1/toolsets") == 2  # one preflight per planning stage, none per crew task
+    # WS18: the request's profile names the writer role only; sizing and the memo go to their role's profiles.
+    assert [r["path"] for r in gateway.requests] == [
+        "/p/planning-sizer/v1/chat/completions", "/p/proposal-estimator/v1/chat/completions", "/p/ceo/v1/chat/completions",
+    ]
+    for name in ("planning-sizer", "proposal-estimator", "ceo"):  # one preflight per profile, none per task
+        assert gateway.gets.count(f"/p/{name}/v1/toolsets") == 1, name
     stored = json.loads(run.input_json)
     assert stored["hermes_profile"] == "ceo" and "llm_provider" not in stored
 
@@ -333,7 +337,10 @@ def test_standard_write_through_hermes_completes_with_one_call_per_task(gateway,
         run = pws.run_proposal_writer(session, proposal.id, profile("ceo", force_llm=True))
     assert run.status == "completed", run.error_message
     assert run.model_used == "hermes/ceo"
-    assert [r["path"] for r in gateway.requests] == ["/p/ceo/v1/chat/completions"] * 3
+    # WS18 (Ruling U): each task goes to its role's profile; the request's profile names the writer role only.
+    assert [r["path"] for r in gateway.requests] == [
+        "/p/proposal-estimator/v1/chat/completions", "/p/proposal-pricing/v1/chat/completions", "/p/ceo/v1/chat/completions",
+    ]
     assert [r["body"]["messages"][0]["content"].split(".")[0] for r in gateway.requests] == [
         "You are Adversarial Proposal Estimator", "You are Pricing Model Expert", "You are Hoyack Proposal Writer",
     ]
@@ -341,7 +348,8 @@ def test_standard_write_through_hermes_completes_with_one_call_per_task(gateway,
         assert sent["auth"] == f"Bearer {FAKE_KEY}" and sent["body"]["tools"] == [] and sent["body"]["tool_choice"] == "none"
         for banned in ("reasoning_effort", "thinking", "temperature"):
             assert banned not in sent["body"]
-    assert gateway.gets.count("/p/ceo/v1/toolsets") == 1  # one preflight per write, none per task
+    for name in ("proposal-estimator", "proposal-pricing", "ceo"):  # one preflight per profile, none per task
+        assert gateway.gets.count(f"/p/{name}/v1/toolsets") == 1, name
 
 
 def test_a_standard_write_gateway_5xx_is_not_retried(gateway, hermes_env) -> None:

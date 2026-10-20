@@ -173,7 +173,7 @@ def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_thro
     assert requests[0].hermes_profile is None and requests[0].llm_provider is None
     record = json.loads(regenerated.input_json)
     assert not OLD_MODEL_KEYS & record.keys() and record["hermes_profile"] is None
-    assert regenerated.model_used == "hermes/test-profile"
+    assert regenerated.model_used == "hermes/gov-writer"  # Gov sections are the gov role's step (WS18)
     assert next(s for s in parse_draft(json.loads(regenerated.output_json)).sections if s.id == "technical_approach").content == "Revised technical response."
 
 
@@ -516,7 +516,7 @@ def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
     expected = price_planning_scope(scope, 150)
     assert snapshot["planning_table"]["fixed_fee"] == expected.fixed_fee and variant == "planning_fixed"
     assert "deposit" not in price.content.lower()
-    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request: model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]}))
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role: model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]}))
     campaign = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
     price, snapshot, _, variant = gov._price(session, proposal, client, [], [campaign], None, ProposalWriterRequest(), {})
     expected_total = snapshot["subscription_pricing"]["contract_total"]
@@ -605,7 +605,7 @@ def test_explicit_duration_replaces_computed_weeks_in_estimated_pricing(session,
     proposal.bid_context_json = json.dumps(_explicit_context(amounts=[], hours=[], price_duration_weeks=22.53, price_finish="Wed 31 Mar 2027"))
     session.add(proposal); session.commit()
     estimate = PricingCostModel.model_validate({"billing_rate": 160, "recommended_weekly_hours": 204, "milestones": [{"milestone": "M1", "scope": "All", "hours": 4597.29, "estimate": 0}]})
-    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request: estimate)
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role: estimate)
     client = session.get(Client, proposal.client_id)
     price, _, _, _ = gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="fixed_price", billing_rate_override=160), {})
     assert price.table.rows[0]["Amount"] == "$735,566.40" and price.table.rows[0]["Quantity / unit"] == "4597.29 hours"

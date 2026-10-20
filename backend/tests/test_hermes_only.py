@@ -144,34 +144,41 @@ def test_the_shipped_allowlist_is_proposal_writer(monkeypatch) -> None:
     assert config.Settings(_env_file=None).hermes_writer_profiles == "proposal-writer"
 
 
+ROLE_PROFILES = frozenset({"proposal-estimator", "proposal-pricing", "proposal-writer", "planning-sizer", "gov-writer",
+                           "revision-editor", "commitment-auditor", "art-director"})
+
+
 def test_a_profile_outside_the_allowlist_is_refused(strict_allowlist) -> None:
     with pytest.raises(RuntimeError, match="not an allowed writer profile") as refused:
         pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"))
     assert str(refused.value) == (
-        "Hermes profile 'ceo' is not an allowed writer profile; allowed: proposal-writer. "
-        "Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
+        "Hermes profile 'ceo' (role writer) is not an allowed writer profile; allowed: "
+        f"{', '.join(sorted(ROLE_PROFILES))}. Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
     )
     assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "proposal-writer"
     # The resolved profile is checked, wherever it came from.
     strict_allowlist.setattr(pws, "_active_agent_settings", lambda _key: {"hermes_profile": "ceo"})
-    with pytest.raises(RuntimeError, match="'ceo' is not an allowed writer profile"):
+    with pytest.raises(RuntimeError, match="'ceo' [(]role writer[)] is not an allowed writer profile"):
         pws._resolve_llm_config(ProposalWriterRequest())
+    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _key: {"role_profiles": {"auditor": "ceo"}})
+    with pytest.raises(RuntimeError, match="'ceo' [(]role auditor[)] is not an allowed writer profile"):
+        pws._resolve_llm_config(ProposalWriterRequest(), role="auditor")
 
 
 def test_the_allowlist_is_comma_separated_and_stripped(strict_allowlist) -> None:
     strict_allowlist.setenv("HERMES_WRITER_PROFILES", "proposal-writer, kimi-writer")
     config.get_settings.cache_clear()
-    assert config.writer_profiles() == frozenset({"proposal-writer", "kimi-writer"})
+    assert config.writer_profiles() == ROLE_PROFILES | {"kimi-writer"}
     assert pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="kimi-writer"))["base_url"] == "http://gateway.test:8643/p/kimi-writer/v1"
-    with pytest.raises(RuntimeError, match="'ceo' is not an allowed writer profile; allowed: kimi-writer, proposal-writer[.]"):
+    with pytest.raises(RuntimeError, match="'ceo' [(]role writer[)] is not an allowed writer profile; allowed: art-director, "):
         pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"))
 
 
 @pytest.mark.parametrize("blank", ["", " , "])
-def test_a_blank_allowlist_allows_proposal_writer(strict_allowlist, blank) -> None:
+def test_a_blank_allowlist_allows_the_role_profiles(strict_allowlist, blank) -> None:
     strict_allowlist.setenv("HERMES_WRITER_PROFILES", blank)
     config.get_settings.cache_clear()
-    assert config.writer_profiles() == frozenset({"proposal-writer"})
+    assert config.writer_profiles() == ROLE_PROFILES
     assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "proposal-writer"
     with pytest.raises(RuntimeError, match="not an allowed writer profile"):
         pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"))

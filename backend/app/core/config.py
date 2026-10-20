@@ -38,8 +38,9 @@ class Settings(BaseSettings):
     hermes_api_base: str | None = None
     hermes_api_key_file: str = "/run/secrets/hermes.env"
     hermes_profile: str = "proposal-writer"
-    # The only profiles Proposer writes through (comma-separated; see writer_profiles()). The gateway's /toolsets lists
-    # built-in toolsets only, never a profile's MCP servers, so the live preflight cannot prove a profile tool-less.
+    # Extra profiles Proposer may write through besides the role profiles (comma-separated; see writer_profiles()). The
+    # gateway's /toolsets lists built-in toolsets only, never a profile's MCP servers, so the live preflight cannot prove
+    # a profile tool-less.
     hermes_writer_profiles: str = "proposal-writer"
     hermes_model_alias: str = "hermes-agent"
     hermes_timeout_seconds: float = 900.0
@@ -71,16 +72,14 @@ def get_settings() -> Settings:
     return Settings()
 
 
-DEFAULT_WRITER_PROFILE = "proposal-writer"
-
-
 def writer_profiles() -> frozenset[str]:
-    """The allowlisted writer profiles: HERMES_WRITER_PROFILES split on commas, stripped, blanks dropped.
-
-    A blank setting allows proposal-writer alone, as an unset one does.
+    """The allowlisted writer-family profiles: every role's specialist profile (WS18, app.services.llm_roles) plus
+    HERMES_WRITER_PROFILES split on commas, stripped, blanks dropped.
     """
+    from app.services.llm_roles import role_profile_names
+
     names = frozenset(name.strip() for name in (get_settings().hermes_writer_profiles or "").split(",") if name.strip())
-    return names or frozenset({DEFAULT_WRITER_PROFILE})
+    return names | role_profile_names()
 
 
 HERMES_KEY_NAMES = ("HERMES_API_KEY", "hermes-api-key", "hermes_api_key")

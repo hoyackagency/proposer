@@ -104,7 +104,8 @@ def test_writer_run_tokens_used(gateway):
         assert run.status == "completed", run.error_message
         rows = ledger()
         assert len(rows) == len(gateway["sent"]) == 3  # estimate, pricing, writer
-        assert_rows(rows, "writer.crew", proposal_id=proposal.id, agent_run_id=run.id, usage_source="gateway")
+        assert_rows(rows, "writer.draft", proposal_id=proposal.id, agent_run_id=run.id, usage_source="gateway")
+        assert [r.profile for r in rows] == ["proposal-estimator", "proposal-pricing", "proposal-writer"]  # WS18
         assert run.tokens_used == 6 == sum(r.total_tokens for r in rows)
         assert session.get(AgentRun, run.id).tokens_used == 6
 

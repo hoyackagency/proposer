@@ -188,7 +188,7 @@ def test_writer_run_line_regular_and_section(gateway, caplog) -> None:
             pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
     found = lines(caplog, "writer.run ")
     assert len(found) == 2
-    assert re.fullmatch(rf"writer\.run run={run.id} caller=writer\.crew ms=\d+ tokens=6", found[0])
+    assert re.fullmatch(rf"writer\.run run={run.id} caller=writer\.draft ms=\d+ tokens=6", found[0])
     assert re.fullmatch(r"writer\.run run=[0-9a-f-]{36} caller=writer\.section ms=\d+ tokens=\d+", found[1])
 
 

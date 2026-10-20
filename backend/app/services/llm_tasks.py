@@ -31,6 +31,7 @@ class TaskSpec:
     description: str
     expected_output: str
     context: tuple[str, ...] = ()  # names of earlier tasks whose raw replies this task reads, in this order
+    profile: str | None = None  # the Hermes profile that answers this task (WS18); None: the sequence's profile
 
 
 def system_message(persona: Persona) -> str:
@@ -56,6 +57,8 @@ def run_sequence(
 ) -> dict[str, str]:
     """Run the tasks in order, one hermes_client.chat_text call each; every task's raw reply by name.
 
+    Each call goes to the task's own profile when it names one, else to `profile`.
+
     `prior` holds replies of tasks already run (a sequence split around a check); a task may read them as context,
     and they are not returned. The first failed call raises (hermes_client.HermesError) and nothing after it is sent.
     """
@@ -68,17 +71,18 @@ def run_sequence(
         seen.add(task.name)
     outputs: dict[str, str] = {}
     for task in tasks:
-        outputs[task.name] = hermes_client.chat_text(profile, _messages(task, prior | outputs), timeout=timeout)
+        outputs[task.name] = hermes_client.chat_text(task.profile or profile, _messages(task, prior | outputs), timeout=timeout)
     return outputs
 
 
 def follow_up(profile: str, task: TaskSpec, outputs: dict[str, str], reply: str, message: str, *, timeout: float) -> str:
     """One more turn of a task already run: its system and user messages, its reply, then `message`; the new reply.
 
-    `outputs` are the replies its context reads, as they were when the task ran.
+    `outputs` are the replies its context reads, as they were when the task ran. The turn goes to the profile that
+    answered the task (its own, else `profile`).
     """
     messages = _messages(task, outputs) + [
         {"role": "assistant", "content": reply},
         {"role": "user", "content": message},
     ]
-    return hermes_client.chat_text(profile, messages, timeout=timeout)
+    return hermes_client.chat_text(task.profile or profile, messages, timeout=timeout)

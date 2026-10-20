@@ -1,4 +1,5 @@
-"""A scripted Hermes gateway for the pipeline tests: every model call except the writer crew crosses real HTTP to it.
+"""A scripted Hermes gateway for the pipeline tests: every model call except the writer's draft sequence crosses real
+HTTP to it. It serves any profile name.
 
 Routing: a reviewer profile → "review"; the art-director profile → "scenes"; otherwise the JSON-schema title the
 backend appends to a structured call's prompt ("...\nJSON schema:\n{...}") → one of the kinds below. Unknown kinds

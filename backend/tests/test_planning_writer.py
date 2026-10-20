@@ -168,7 +168,7 @@ FAKE_LLM = {"provider": "hermes", "hermes_profile": "test-profile", "model_name"
 
 @pytest.fixture
 def fake_llm(monkeypatch):
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request: dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer": dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     monkeypatch.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: saas_scope(engagement_kind=kind))
     monkeypatch.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative())
