@@ -346,3 +346,11 @@ alembic -c backend/alembic.ini revision --autogenerate -m "..."      # then read
 ```
 
 The old one-off SQLite-to-Postgres copy script is retired; git history keeps it. Never commit `backend/proposer.db`.
+
+## Repository conventions
+
+`docs/`, `assets/`, `inputs/`, `outputs/`, `temp/`, generated documents, client assets and `*.db` are
+gitignored. `docs/` holds the MSA templates and local specs. Only five docs are committed (force-added):
+`gov-proposal-template-spec.md`, `gov-template-validation.md`, `hermes-adversarial-review-swarm-spec.md`,
+`hermes-adversarial-review-implementation.md` and `hermes-single-gateway-operations.md`. To commit a new
+doc there, use `git add -f`.
