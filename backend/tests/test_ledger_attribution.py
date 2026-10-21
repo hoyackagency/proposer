@@ -238,13 +238,13 @@ def test_gov_section_regeneration_rows(gateway):
     assert_rows(rows, "gov.narrative", proposal_id=proposal.id, agent_run_id=None)
 
 
-def test_engine_milestones_rows_inherit_the_run_ids(gateway):
+def test_engine_milestones_rows_inherit_the_run_ids(gateway, db_session):
     gateway["respond"] = lambda system, user: json.dumps({"items": [{"id": "M1", "scope": "Builds intake."}]})
     view = engine_pricing.OfferView(run_id="r", row={}, milestones=[{"id": "M1", "titles": ["Intake"]}], hours={},
                                     start_date="2026-10-19")
     proposal_id, run_id = uuid4(), uuid4()
     with llm_ledger.scope(proposal_id=proposal_id, agent_run_id=run_id):
-        assert engine_pricing.describe_milestones(view, ProposalWriterRequest()) == {"M1": "Builds intake."}
+        assert engine_pricing.describe_milestones(view, ProposalWriterRequest(), session=db_session) == {"M1": "Builds intake."}
     assert_rows(ledger(), "engine.milestones", proposal_id=proposal_id, agent_run_id=run_id)
 
 
@@ -306,7 +306,7 @@ def ledgered_auditor(usage, seen=None):
 def panel_env(env, monkeypatch):
     """test_adversarial's panel world without its autouse offline _call_json (these tests pass the seams)."""
     FakeTransport.calls, FakeTransport.behavior, FakeTransport.active = [], "clean", set()
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
     return env
 
 

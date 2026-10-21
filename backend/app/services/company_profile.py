@@ -1,7 +1,6 @@
 """The Hoyack company profile: policies, past performance library and defaults (one AgentConfig row)."""
 
 import json
-import logging
 
 from sqlmodel import Session, select
 
@@ -58,19 +57,3 @@ def save_profile(session: Session, profile: CompanyProfile) -> CompanyProfile:
     session.commit()
     return profile
 
-
-def _session() -> Session:
-    from app.core.db import engine
-
-    return Session(engine)
-
-
-def load() -> CompanyProfile:
-    """The stored profile, or DEFAULT_PROFILE when the database is unavailable."""
-    try:
-        with _session() as session:
-            row = session.exec(select(AgentConfig).where(AgentConfig.agent_key == AGENT_KEY)).first()
-            return CompanyProfile.model_validate_json(row.settings_json) if row else DEFAULT_PROFILE
-    except Exception:
-        logging.getLogger("app.company_profile").warning("company profile unavailable; using the default", exc_info=True)
-        return DEFAULT_PROFILE

@@ -32,10 +32,10 @@ from app.services.adversarial.service import detail, start
 from app.services.adversarial.worker import process_panel
 
 
-def writer_unavailable(request):
+def writer_unavailable(session, request):
     """None when the writer's Hermes profile passes _prepare_hermes, else the reason (no inference is sent)."""
     try:
-        config = pws._resolve_llm_config(request)
+        config = pws._resolve_llm_config(request, session=session)
         pws._prepare_hermes(config)
     except Exception as exc:  # noqa: BLE001 - reported to the operator verbatim
         return f"{type(exc).__name__}: {exc}"
@@ -72,10 +72,11 @@ def main():
             conn.execute("PRAGMA foreign_keys=ON")
 
         SQLModel.metadata.create_all(engine)
-        # Writer agent settings are read through the global engine: keep them on the temp database.
+        # Anything that reads the module engine stays on the temp database.
         with patch("app.core.db.engine", engine):
             if args.master_revision:
-                reason = writer_unavailable(ProposalWriterRequest(hermes_profile=args.writer_profile))
+                with Session(engine) as s:
+                    reason = writer_unavailable(s, ProposalWriterRequest(hermes_profile=args.writer_profile))
                 if reason:
                     parser.exit(
                         2,

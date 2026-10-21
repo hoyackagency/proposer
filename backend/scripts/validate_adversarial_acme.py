@@ -112,7 +112,7 @@ def main():
         # temporary database (and the writer config offline).
         stack = [
             patch("app.core.db.engine", engine),
-            patch.object(pws, "_active_agent_settings", lambda _key: {}),
+            patch.object(pws, "_active_agent_settings", lambda _session, _key: {}),
         ]
         for item in stack:
             item.start()

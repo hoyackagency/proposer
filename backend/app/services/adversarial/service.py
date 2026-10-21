@@ -38,16 +38,17 @@ IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready s
 REVISION_ROLES = ("revision", "auditor")  # the master revision's writer and its commitment auditor
 
 
-def revision_role_preflight() -> list[dict]:
+def revision_role_preflight(session) -> list[dict]:
     """The revision and auditor profiles' host attestation, for the review preflight. Not ready only when
-    HERMES_REQUIRE_ATTESTATION is set and the profile is unattested (the same rule as the resolver)."""
+    HERMES_REQUIRE_ATTESTATION is set and the profile is unattested (the same rule as the resolver). The profiles are
+    resolved through the request's `session`."""
     from app.core.config import get_settings
     from app.services import llm_roles
 
     required = get_settings().hermes_require_attestation
     results = []
     for role in REVISION_ROLES:
-        profile = llm_roles.profile_for(role)
+        profile = llm_roles.profile_for(role, session=session)
         attested = hermes_client.manifest_profile(profile) is not None
         ready = attested or not required
         results.append(dict(role=role, profile=profile, attested=attested, ready=ready,

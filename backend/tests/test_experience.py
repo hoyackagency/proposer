@@ -66,15 +66,13 @@ from sqlmodel import Session, SQLModel, create_engine
 import app.services.proposal_writer_service as pws
 from app.models import Client, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalWriterRequest
-from app.services import company_profile
 
 
 @pytest.fixture
 def session(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {"hermes_profile": "proposal-writer", "default_weekly_hours": 15})
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _r, role="writer": {"provider": "hermes", "hermes_profile": "test-profile", "model_name": "test-profile", "model_string": "openai/hermes-agent", "base_url": "http://gateway.test:8643/p/test-profile/v1", "api_key": "test-hermes-key", "timeout": 900.0, "model_used": "hermes/test-profile"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "proposal-writer", "default_weekly_hours": 15})
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _r, role="writer", **_: {"provider": "hermes", "hermes_profile": "test-profile", "model_name": "test-profile", "model_string": "openai/hermes-agent", "base_url": "http://gateway.test:8643/p/test-profile/v1", "api_key": "test-hermes-key", "timeout": 900.0, "model_used": "hermes/test-profile"})
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
-    monkeypatch.setattr(company_profile, "load", lambda: DEFAULT_PROFILE)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     with Session(engine) as s:
@@ -101,7 +99,7 @@ def test_writer_run_renders_selected_and_pinned_experience(session, monkeypatch)
 
 def test_context_carries_policies_and_library(session) -> None:
     p = seed(session, experience_json='{"excluded": ["sage-expertise"]}')
-    context = pws._proposal_context(p, session.get(Client, p.client_id), [], None, ProposalWriterRequest())
+    context = pws._proposal_context(p, session.get(Client, p.client_id), [], None, ProposalWriterRequest(), session=session)
     assert "Hoyack policies" in context and "pharma-dea-automation" in context and "- sage-expertise:" not in context
     assert "experience_json" not in context
 
@@ -174,7 +172,7 @@ def test_upwork_safe_coerces_invoice_terms_to_upwork_escrow(session) -> None:
 
 def test_planning_and_thunderstaff_contexts_have_no_experience_block(session) -> None:
     p = seed(session)
-    context = pws._proposal_context(p, session.get(Client, p.client_id), [], None, ProposalWriterRequest(engagement_kind="greenfield"))
+    context = pws._proposal_context(p, session.get(Client, p.client_id), [], None, ProposalWriterRequest(engagement_kind="greenfield"), session=session)
     assert "Past performance library" not in context
 
 

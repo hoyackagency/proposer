@@ -45,7 +45,7 @@ def narrative(**overrides) -> ProposalDraft:
 
 @pytest.fixture
 def session(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_SETTINGS)
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     with Session(engine) as db:
@@ -79,13 +79,13 @@ def test_pricing_method_is_forced_to_fixed_price_for_planning_kinds() -> None:
 def test_planning_context_states_the_engagement_and_rules(session) -> None:
     proposal = seed(session)
     client = session.get(Client, proposal.client_id)
-    context = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest(engagement_kind="audit"), planning_block="PLANNING BLOCK")
+    context = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest(engagement_kind="audit"), planning_block="PLANNING BLOCK", session=session)
     assert "Engagement kind: planning (audit)" in context
     assert "Selected pricing method: fixed_price" in context
     assert "Planning engagement rules:" in context
     assert "the only price in the document is the planning fixed fee" in context
     assert "PLANNING BLOCK" in context
-    plain = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest())
+    plain = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest(), session=session)
     assert "Engagement kind" not in plain and "Planning engagement rules" not in plain
 
 
@@ -168,10 +168,10 @@ FAKE_LLM = {"provider": "hermes", "hermes_profile": "test-profile", "model_name"
 
 @pytest.fixture
 def fake_llm(monkeypatch):
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer": dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer", **_: dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
-    monkeypatch.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: saas_scope(engagement_kind=kind))
-    monkeypatch.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative())
+    monkeypatch.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind, **_: saas_scope(engagement_kind=kind))
+    monkeypatch.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request, **_: narrative())
     yield monkeypatch
 
 
@@ -217,7 +217,7 @@ def test_executive_summary_is_strengthened_and_signed(session, fake_llm) -> None
 
 
 def test_extra_dollar_figure_marks_the_run_needs_review(session, fake_llm) -> None:
-    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(solutions_that_define_success="Implementation will be about $4,200."))
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request, **_: narrative(solutions_that_define_success="Implementation will be about $4,200."))
     proposal = seed(session)
     run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
     assert run.status == "needs_review"
@@ -229,7 +229,7 @@ def test_extra_dollar_figure_marks_the_run_needs_review(session, fake_llm) -> No
 
 
 def test_incoherent_sizing_fails_the_run_without_fallback(session, fake_llm) -> None:
-    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: saas_scope(prototype=True, ux_views=0))
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind, **_: saas_scope(prototype=True, ux_views=0))
     proposal = seed(session)
     run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
     assert run.status == "failed"
@@ -241,7 +241,7 @@ def test_incoherent_sizing_fails_the_run_without_fallback(session, fake_llm) -> 
 
 
 def test_scope_override_skips_the_sizing_model_and_tier_override_wins(session, fake_llm) -> None:
-    def explode(context, request, kind):
+    def explode(context, request, kind, **_):
         raise AssertionError("sizing model must not run when a scope override is supplied")
     fake_llm.setattr(planning_writer, "_size_scope_with_llm", explode)
     proposal = seed(session)
@@ -292,7 +292,7 @@ def test_rendered_pricing_survives_sanitizer_and_updraft_patterns(session, fake_
 
 
 def test_audit_run_uses_the_remediation_note(session, fake_llm) -> None:
-    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: PlanningScopeInputs(engagement_kind=kind, functional_areas=3, repos_or_locations=2, approx_loc_k=300))
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind, **_: PlanningScopeInputs(engagement_kind=kind, functional_areas=3, repos_or_locations=2, approx_loc_k=300))
     proposal = seed(session)
     run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="audit"))
     output = json.loads(run.output_json)
@@ -311,7 +311,7 @@ def test_planning_kind_wins_over_thunderstaff_campaign(session, fake_llm) -> Non
     fake_llm.setattr(pws, "_proposal_campaigns", lambda _proposal: [campaign])
     seen: dict[str, str] = {}
 
-    def capture(context, request):
+    def capture(context, request, **_):
         seen["context"] = context
         return narrative()
 
@@ -341,7 +341,7 @@ def test_regenerating_pricing_on_a_planning_draft_reprices_deterministically(ses
     proposal = seed(session)
     first = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
     assert json.loads(first.output_json)["planning_table"]["fixed_fee"] == 15000
-    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind: saas_scope(ux_views=40))
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind, **_: saas_scope(ux_views=40))
     from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
     regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing", instruction="More views."))
     stored = json.loads(regenerated.output_json)
@@ -373,7 +373,7 @@ def test_regenerating_pricing_after_a_manual_edit_stays_deterministic(session, f
 def test_regenerating_a_narrative_section_keeps_the_planning_table(session, fake_llm) -> None:
     proposal = seed(session)
     pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
-    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(overview_objectives="Regenerated overview."))
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request, **_: narrative(overview_objectives="Regenerated overview."))
     from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
     regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
     stored = json.loads(regenerated.output_json)
@@ -401,7 +401,7 @@ def test_render_and_price_check_helpers_directly() -> None:
 def test_extra_dollar_figure_in_a_regenerated_section_marks_the_run_needs_review(session, fake_llm) -> None:
     proposal = seed(session)
     assert pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield")).status == "completed"
-    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(overview_objectives="Implementation will run about $48,000 after planning."))
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request, **_: narrative(overview_objectives="Implementation will run about $48,000 after planning."))
     from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
     regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
     assert regenerated.status == "needs_review"
@@ -420,7 +420,7 @@ def test_extra_dollar_figure_in_a_regenerated_section_marks_the_run_needs_review
 def test_regeneration_flagged_only_on_an_unmerged_field_saves_a_clean_run(session, fake_llm) -> None:
     proposal = seed(session)
     pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
-    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(overview_objectives="Regenerated overview.", solutions_that_define_success="Implementation will be about $4,200."))
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request, **_: narrative(overview_objectives="Regenerated overview.", solutions_that_define_success="Implementation will be about $4,200."))
     from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
     regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
     assert regenerated.status == "section-regenerated" and regenerated.error_message is None
@@ -446,7 +446,7 @@ def test_update_latest_draft_output_is_unchanged_for_thunderstaff_drafts(session
 
 
 def test_manual_edit_rechecks_the_planning_price_guard(session, fake_llm) -> None:
-    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(issues_you_face="Implementation is roughly $40,000."))
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request, **_: narrative(issues_you_face="Implementation is roughly $40,000."))
     proposal = seed(session)
     flagged = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
     assert flagged.status == "needs_review"
@@ -464,11 +464,11 @@ def test_regenerating_a_narrative_section_reuses_the_stored_scope(session, fake_
     proposal = seed(session)
     first = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield"))
 
-    def explode(context, request, kind):
+    def explode(context, request, kind, **_):
         raise AssertionError("regenerating a narrative section must not re-size the plan")
 
     fake_llm.setattr(planning_writer, "_size_scope_with_llm", explode)
-    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request: narrative(overview_objectives="Regenerated overview."))
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", lambda context, request, **_: narrative(overview_objectives="Regenerated overview."))
     from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
     regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="overview_objectives"))
     stored = json.loads(regenerated.output_json)
@@ -515,5 +515,5 @@ def test_client_deal_source_stays_out_of_both_writer_context_paths(session) -> N
     client = session.get(Client, proposal.client_id)
     client.source, client.source_id = "upwork", "~021234567890"
     for excerpt_chars in (None, 500):
-        context = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest(), excerpt_chars=excerpt_chars)
+        context = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest(), excerpt_chars=excerpt_chars, session=session)
         assert "~021234567890" not in context and '"source"' not in context

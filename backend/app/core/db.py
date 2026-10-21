@@ -10,6 +10,7 @@ from alembic import command
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import Engine, event, make_url
+from sqlalchemy.orm import object_session
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.core.config import get_settings
@@ -334,6 +335,16 @@ def _ensure_thunderstaff_seeds() -> None:
 def get_session() -> Generator[Session, None, None]:
     with Session(engine) as session:
         yield session
+
+
+def session_of(obj) -> Session:
+    """The session `obj` is attached to, for code that holds a row but not its session (WS15): it reads through the
+    caller's session, never an ad-hoc one on the module engine. A detached object is an error, not a reason to open one.
+    """
+    session = object_session(obj)
+    if session is None:
+        raise RuntimeError(f"{type(obj).__name__} is detached")
+    return session
 
 
 def _ensure_company_profile() -> None:

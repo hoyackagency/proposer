@@ -198,6 +198,9 @@ class RevisionInput:
     # Round 6 (K4), round 7 (A3): what Hoyack offers (campaign deliverables, exclusions, tools and
     # workflow, owner constraints, target budget, pricing method and rate), for the auditor.
     offer_context: str = ""
+    # WS15: the revision and auditor roles' configs, resolved in prepare() while the worker's session is open. The
+    # calls run after that session closed and never resolve a profile themselves.
+    llm_configs: dict = field(default_factory=dict, repr=False)  # the configs carry the gateway key
     # Round 7 (A3): the client's requests and facts (notes, Q&A, transcripts, RFP), for the
     # auditor, labelled as NOT things Hoyack has offered. Empty: the evidence texts are used.
     client_asks: str = ""
@@ -495,6 +498,7 @@ def writer_context(
         request,
         planning_block=planning_block,
         excerpt_chars=excerpt_chars,
+        session=session,
         **({"engine_facts": facts} if facts else {}),
     )
     free_text = [proposal.notes, client.known_context if client else None]
@@ -505,9 +509,17 @@ def writer_context(
     return WriterContext(text=text, excerpt_chars=excerpt_chars, truncated=truncated)
 
 
+def resolve_llm_configs(session, request) -> dict:
+    """The revision and auditor roles' configs, resolved through `session` (the worker's, while it is open)."""
+    from app.services import proposal_writer_service as pws
+
+    return {role: pws._resolve_llm_config(request, role=role, session=session) for role in ("revision", "auditor")}
+
+
 def _writer_world(session, proposal_id, base) -> SimpleNamespace:
     """What both writer passes read besides the draft: the originating run and its request, the
-    proposal, client, Q&A, latest pricing model and the writer's model and timeout."""
+    proposal, client, Q&A, latest pricing model, and the revision and auditor configs (resolved here, on the
+    worker's open session: the calls come after it closed)."""
     from app.services import proposal_writer_service as pws
 
     origin = pws._origin_writer_run(session, base)
@@ -526,7 +538,8 @@ def _writer_world(session, proposal_id, base) -> SimpleNamespace:
         .where(PricingModel.proposal_id == proposal_id)
         .order_by(PricingModel.created_at.desc())
     ).first()
-    llm_config = pws._resolve_llm_config(request, role="revision")  # the master revision's profile labels its run
+    llm_configs = resolve_llm_configs(session, request)
+    llm_config = llm_configs["revision"]  # the master revision's profile labels its run
     return SimpleNamespace(
         origin=origin,
         request=request,
@@ -536,6 +549,7 @@ def _writer_world(session, proposal_id, base) -> SimpleNamespace:
         pricing=pricing,
         model_used=pws._llm_model_used(llm_config),
         transport_timeout=float(llm_config["timeout"]),
+        llm_configs=llm_configs,
     )
 
 
@@ -582,6 +596,7 @@ def prepare(session, panel, round, report) -> RevisionInput:
         allowed=sorted(allowed),
         upwork_safe=bool(world.proposal and world.proposal.upwork_safe),
         transport_timeout=world.transport_timeout,
+        llm_configs=world.llm_configs,
         context_truncated=context.truncated,
         evidence=packet_evidence(round),
         offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request),
@@ -651,6 +666,7 @@ def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
         allowed=sorted(allowed),
         upwork_safe=bool(world.proposal and world.proposal.upwork_safe),
         transport_timeout=world.transport_timeout,
+        llm_configs=world.llm_configs,
         context_truncated=context.truncated,
         evidence=packet_evidence(round),
         offer_context=audit_offer(world.proposal, world.client, world.pricing, world.request),
@@ -699,7 +715,10 @@ def call_writer(prepared: RevisionInput) -> MasterRevision:
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
-    return gov_writer_service._call_json(prepared.prompt, MasterRevision, prepared.request, role="revision", retries=0)
+    return gov_writer_service._call_json(
+        prepared.prompt, MasterRevision, prepared.request, role="revision",
+        config=prepared.llm_configs.get("revision"), retries=0,
+    )
 
 
 def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
@@ -707,7 +726,8 @@ def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
     from app.services import gov_writer_service
 
     return gov_writer_service._call_json(
-        prepared.prompt, OwnerAnswersRevision, prepared.request, role="revision", retries=0
+        prepared.prompt, OwnerAnswersRevision, prepared.request, role="revision",
+        config=prepared.llm_configs.get("revision"), retries=0,
     )
 
 
@@ -2592,7 +2612,10 @@ def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAu
     from app.services import gov_writer_service
 
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
-    return gov_writer_service._call_json(request.prompt, CommitmentAudit, prepared.request, role="auditor", retries=0)
+    return gov_writer_service._call_json(
+        request.prompt, CommitmentAudit, prepared.request, role="auditor",
+        config=prepared.llm_configs.get("auditor"), retries=0,
+    )
 
 
 def _match_flags(request: AuditRequest, audit) -> tuple[list, list]:

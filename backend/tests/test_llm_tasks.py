@@ -4,6 +4,7 @@ run_sequence is driven against the real local FakeGateway (an OpenAI-compatible 
 request bodies asserted here are the ones that leave the backend.
 """
 
+import functools
 import json
 import sys
 
@@ -142,10 +143,7 @@ def test_chat_text_without_a_key_sends_nothing(fake_gateway, monkeypatch) -> Non
 
 @pytest.fixture
 def writer_env(fake_gateway, monkeypatch):
-    from app.services import company_profile
-
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
-    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
 
     def respond(path, body):
         system = body["messages"][0]["content"]
@@ -170,9 +168,9 @@ def _systems(gateway) -> list[str]:
     return [_messages(r)[0]["content"].split(".")[0] for r in gateway.requests]
 
 
-def test_writer_three_tasks_without_engine_facts(writer_env) -> None:
+def test_writer_three_tasks_without_engine_facts(writer_env, db_session) -> None:
     client, proposal = _client_and_proposal()
-    draft = pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000))
+    draft = pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), session=db_session)
     assert draft.overview_objectives == writer_draft().overview_objectives
     assert _systems(writer_env) == [
         "You are Adversarial Proposal Estimator", "You are Pricing Model Expert", "You are Hoyack Proposal Writer",
@@ -189,9 +187,9 @@ def test_writer_three_tasks_without_engine_facts(writer_env) -> None:
     assert "This is the expected criteria for your final answer: Valid JSON matching the requested keys." in writer_user
 
 
-def test_writer_two_tasks_with_engine_facts(writer_env) -> None:
+def test_writer_two_tasks_with_engine_facts(writer_env, db_session) -> None:
     client, proposal = _client_and_proposal()
-    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), engine_facts="FACTS LINE")
+    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), engine_facts="FACTS LINE", session=db_session)
     assert _systems(writer_env) == ["You are Adversarial Proposal Estimator", "You are Hoyack Proposal Writer"]
     assert [r["path"] for r in writer_env.requests] == [
         "/p/proposal-estimator/v1/chat/completions", "/p/proposal-writer/v1/chat/completions",
@@ -201,9 +199,9 @@ def test_writer_two_tasks_with_engine_facts(writer_env) -> None:
     assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO")
 
 
-def test_pricing_modeler_is_one_call(writer_env) -> None:
+def test_pricing_modeler_is_one_call(writer_env, db_session) -> None:
     client, proposal = _client_and_proposal()
-    model = pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest())
+    model = pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
     assert model == cost_model()
     assert _systems(writer_env) == ["You are Pricing Model Expert"]
     user = _messages(writer_env.requests[0])[1]["content"]
@@ -248,10 +246,10 @@ class Answer(BaseModel):
     answer: str
 
 
-def test_gov_call_json_uses_schema_marker(writer_env) -> None:
+def test_gov_call_json_uses_schema_marker(writer_env, db_session) -> None:
     from app.services import gov_writer_service
 
-    result = gov_writer_service._call_json("Do the gov thing.", Answer, ProposalWriterRequest(), role="gov")
+    result = gov_writer_service._call_json("Do the gov thing.", Answer, ProposalWriterRequest(), role="gov", session=db_session)
     assert result == Answer(answer="gov")
     (request,) = writer_env.requests
     assert request["path"] == "/p/gov-writer/v1/chat/completions"
@@ -261,12 +259,12 @@ def test_gov_call_json_uses_schema_marker(writer_env) -> None:
     assert request["body"]["tools"] == [] and request["body"]["tool_choice"] == "none"
 
 
-def test_planning_sizing_one_call(writer_env) -> None:
+def test_planning_sizing_one_call(writer_env, db_session) -> None:
     from app.services import planning_writer_service as planning
 
     scope = {"engagement_kind": "greenfield", "functional_areas": 3, "rationale": "Three areas."}
     writer_env.set(lambda path, body: (200, completion("Sized: " + json.dumps(scope))))
-    result = planning._size_scope_with_llm("CONTEXT BLOCK", ProposalWriterRequest(), "greenfield")
+    result = planning._size_scope_with_llm("CONTEXT BLOCK", ProposalWriterRequest(), "greenfield", session=db_session)
     assert result.functional_areas == 3 and result.engagement_kind == "greenfield"
     (request,) = writer_env.requests
     system, user = _messages(request)
@@ -275,7 +273,7 @@ def test_planning_sizing_one_call(writer_env) -> None:
     assert user["content"].endswith("This is the expected criteria for your final answer: A single JSON object matching the described shape. No prose outside the JSON.")
 
 
-def test_planning_narrative_memo_then_write(writer_env) -> None:
+def test_planning_narrative_memo_then_write(writer_env, db_session) -> None:
     from app.services import planning_writer_service as planning
 
     def respond(path, body):
@@ -284,7 +282,7 @@ def test_planning_narrative_memo_then_write(writer_env) -> None:
         return 200, completion(writer_draft().model_dump_json())
 
     writer_env.set(respond)
-    draft = planning._write_narrative_with_llm("CONTEXT BLOCK", ProposalWriterRequest())
+    draft = planning._write_narrative_with_llm("CONTEXT BLOCK", ProposalWriterRequest(), session=db_session)
     assert draft.overview_objectives == writer_draft().overview_objectives
     assert _systems(writer_env) == ["You are Adversarial Planning Estimator", "You are Hoyack Planning Proposal Writer"]
     memo_user = _messages(writer_env.requests[0])[1]["content"]
@@ -293,7 +291,7 @@ def test_planning_narrative_memo_then_write(writer_env) -> None:
     assert write_user.endswith("This is the context you're working with:\nPLANNING MEMO")
 
 
-def test_thunderstaff_one_call(writer_env) -> None:
+def test_thunderstaff_one_call(writer_env, db_session) -> None:
     from app.services import thunderstaff_writer_service as thunder
 
     output = {
@@ -302,7 +300,8 @@ def test_thunderstaff_one_call(writer_env) -> None:
         "scope_limitations": ["x"], "executive_summary": "e",
     }
     writer_env.set(lambda path, body: (200, completion(json.dumps(output))))
-    result = thunder._stage_one("CONTEXT BLOCK", ProposalWriterRequest(), pws._resolve_llm_config, pws._prepare_hermes, pws._extract_json)
+    resolve_llm = functools.partial(pws._resolve_llm_config, session=db_session)
+    result = thunder._stage_one("CONTEXT BLOCK", ProposalWriterRequest(), resolve_llm, pws._prepare_hermes, pws._extract_json)
     assert result.overview_objectives == "o"
     (request,) = writer_env.requests
     system, user = _messages(request)
@@ -310,11 +309,11 @@ def test_thunderstaff_one_call(writer_env) -> None:
     assert user["content"].startswith("CONTEXT BLOCK\n\nConnector taxonomy (use these exact ids):")
 
 
-def test_a_message_over_the_cap_is_refused_before_anything_is_sent(writer_env, monkeypatch) -> None:
+def test_a_message_over_the_cap_is_refused_before_anything_is_sent(writer_env, monkeypatch, db_session) -> None:
     monkeypatch.setattr(hermes_client, "message_cap", lambda: (200, "override"))
     client, proposal = _client_and_proposal()
     with pytest.raises(hermes_client.HermesMessageTooLarge):
-        pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest())
+        pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
     assert writer_env.requests == []
 
 
@@ -343,34 +342,36 @@ def _bad_reply(writer_env) -> None:
     writer_env.set(lambda path, body: (200, completion("this is not json")))
 
 
-def test_gov_call_json_keeps_the_retry_by_default(writer_env) -> None:
+def test_gov_call_json_keeps_the_retry_by_default(writer_env, db_session) -> None:
     from app.services import gov_writer_service
 
     _bad_reply(writer_env)
     with pytest.raises(hermes_client.HermesError, match="invalid JSON twice"):
-        gov_writer_service._call_json("p", Answer, ProposalWriterRequest(), role="gov")
+        gov_writer_service._call_json("p", Answer, ProposalWriterRequest(), role="gov", session=db_session)
     assert len(writer_env.requests) == 2
 
 
-def test_invalid_revision_reply_is_one_gateway_call(writer_env) -> None:
+def test_invalid_revision_reply_is_one_gateway_call(writer_env, db_session) -> None:
     from types import SimpleNamespace
 
-    from app.services.adversarial.revision import call_writer
+    from app.services.adversarial.revision import call_writer, resolve_llm_configs
 
     _bad_reply(writer_env)
-    prepared = SimpleNamespace(prompt="Revise.", request=ProposalWriterRequest())
+    request = ProposalWriterRequest()
+    prepared = SimpleNamespace(prompt="Revise.", request=request, llm_configs=resolve_llm_configs(db_session, request))
     with pytest.raises(hermes_client.HermesError, match="invalid JSON once"):
         call_writer(prepared)
     assert len(writer_env.requests) == 1
 
 
-def test_invalid_auditor_reply_is_one_gateway_call(writer_env) -> None:
+def test_invalid_auditor_reply_is_one_gateway_call(writer_env, db_session) -> None:
     from types import SimpleNamespace
 
-    from app.services.adversarial.revision import call_auditor
+    from app.services.adversarial.revision import call_auditor, resolve_llm_configs
 
     _bad_reply(writer_env)
-    prepared = SimpleNamespace(prompt="Revise.", request=ProposalWriterRequest())
+    request = ProposalWriterRequest()
+    prepared = SimpleNamespace(prompt="Revise.", request=request, llm_configs=resolve_llm_configs(db_session, request))
     with pytest.raises(hermes_client.HermesError, match="invalid JSON once"):
         call_auditor(prepared, SimpleNamespace(prompt="Audit."))
     assert len(writer_env.requests) == 1
@@ -520,16 +521,16 @@ def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
     assert run.model_used != "deterministic-pricing-fallback"
 
 
-def test_pricing_modeler_unpriced_twice_raises_naming_the_pricing_step(writer_env) -> None:
+def test_pricing_modeler_unpriced_twice_raises_naming_the_pricing_step(writer_env, db_session) -> None:
     _pricing_responder(writer_env, [_unpriced_json(), "not json at all"])
     client, proposal = _client_and_proposal()
     with pytest.raises(pws.WriterOutputError, match="pricing step"):
-        pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest())
+        pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
     assert len(writer_env.requests) == 2
 
 
-def test_engine_facts_path_has_no_pricing_validation_call(writer_env) -> None:
+def test_engine_facts_path_has_no_pricing_validation_call(writer_env, db_session) -> None:
     _pricing_responder(writer_env, [_unpriced_json(), _unpriced_json()])  # never asked
     client, proposal = _client_and_proposal()
-    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), engine_facts="FACTS LINE")
+    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), engine_facts="FACTS LINE", session=db_session)
     assert _systems(writer_env) == ["You are Adversarial Proposal Estimator", "You are Hoyack Proposal Writer"]

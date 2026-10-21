@@ -300,11 +300,11 @@ def test_include_glance_stays_out_of_review_binding_and_writer_context(visual_db
     from app.services import proposal_writer_service as pws
     from app.services.adversarial.packet import proposal_binding
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
     p = visual_db.proposal
     visual_db.session.refresh(p)
     assert "include_glance" in p.model_dump(mode="json") and "include_glance" not in proposal_binding(p)
-    context = pws._proposal_context(p, visual_db.session.get(Client, p.client_id), [], None, ProposalWriterRequest())
+    context = pws._proposal_context(p, visual_db.session.get(Client, p.client_id), [], None, ProposalWriterRequest(), session=visual_db.session)
     assert "include_glance" not in context
 
 

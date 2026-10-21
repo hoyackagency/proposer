@@ -247,7 +247,7 @@ def reset(monkeypatch):
     # reviser still runs end to end through gov_writer_service._call_json.
     WRITER_CALLS.clear()
     AUDITOR_CALLS.clear()
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
     from app.services import gov_writer_service
 
     def offline_call_json(prompt, schema, request, **_options):
@@ -744,7 +744,7 @@ def test_hermes_writer_revision_timeout_never_exceeds_the_transport_timeout(env,
     monkeypatch.setattr(
         pws,
         "_resolve_llm_config",
-        lambda request, role="writer": dict(
+        lambda request, role="writer", **_: dict(
             provider="hermes",
             model_string="openai/hermes-agent",
             model_used="hermes/ceo",
@@ -4913,7 +4913,7 @@ def test_live_acceptance_script_master_revision_uses_the_writer_call(tmp_path, m
         calls.append(request)
         return scripted.scripted_master_revision(prompt, schema, request)
 
-    monkeypatch.setattr(live, "writer_unavailable", lambda request: None)
+    monkeypatch.setattr(live, "writer_unavailable", lambda _session, request: None)
     monkeypatch.setattr(gov_writer_service, "_call_json", writer_call)
     live.main()
     summary = json.loads((tmp_path / "live-report/summary.json").read_text())
@@ -4932,14 +4932,14 @@ def test_live_acceptance_script_master_revision_uses_the_writer_call(tmp_path, m
 
 def test_live_acceptance_script_master_revision_needs_a_writer_config(tmp_path, monkeypatch):
     live = _live_script(tmp_path, monkeypatch, "--master-revision")
-    monkeypatch.setattr(live, "writer_unavailable", lambda request: "no writer key")
+    monkeypatch.setattr(live, "writer_unavailable", lambda _session, request: "no writer key")
     with pytest.raises(SystemExit) as stopped:
         live.main()
     assert stopped.value.code == 2
     assert FakeTransport.calls == [] and not (tmp_path / "live-report/summary.json").exists()
 
 
-def test_live_acceptance_script_checks_the_writer_through_hermes(monkeypatch):
+def test_live_acceptance_script_checks_the_writer_through_hermes(monkeypatch, db_session):
     """--master-revision first checks the writer's Hermes binding; nothing is sent to a model."""
     import importlib
 
@@ -4948,12 +4948,12 @@ def test_live_acceptance_script_checks_the_writer_through_hermes(monkeypatch):
 
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "scripts"))
     live = importlib.import_module("validate_live_review_acme")
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
     monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
-    assert live.writer_unavailable(pws.ProposalWriterRequest()) is None
+    assert live.writer_unavailable(db_session, pws.ProposalWriterRequest()) is None
     monkeypatch.delenv("HERMES_API_BASE")
     get_settings.cache_clear()
-    assert "HERMES_API_BASE" in live.writer_unavailable(pws.ProposalWriterRequest())
+    assert "HERMES_API_BASE" in live.writer_unavailable(db_session, pws.ProposalWriterRequest())
 
 
 # ---------------------------------------------------------------- round 6 (K4-K6)

@@ -13,8 +13,8 @@ from app.core.config import get_settings
 def isolated_global_engine(monkeypatch):
     """app.core.db.engine is a fresh in-memory database with the schema init_db() gives every real process.
 
-    The agent-settings lookup (proposal_writer_service._active_agent_settings) and company_profile.load() open their
-    own sessions on the module engine instead of the caller's. Left alone, that engine is whatever
+    Code without a request session of its own (the init_db seeders, the startup status thread, the db_session fixture
+    below) opens its sessions on the module engine. Left alone, that engine is whatever
     settings.database_url names relative to the current directory: backend/proposer.db, gitignored, populated with
     stale rows on the owner's machine and created empty, without tables, on any other checkout. So the same test
     passed there and failed elsewhere with "no such table: agentconfig". Tests that build their own engine keep it;
@@ -35,6 +35,17 @@ def isolated_global_engine(monkeypatch):
         if thread.name == "llm-status-log" and thread.is_alive():
             thread.join(timeout=30)
     engine.dispose()
+
+
+@pytest.fixture
+def db_session(isolated_global_engine):
+    """A session on the test's module engine, for code that reads through the caller's session (WS15)."""
+    from sqlmodel import Session
+
+    import app.core.db as db
+
+    with Session(db.engine) as session:
+        yield session
 
 
 @pytest.fixture(autouse=True)

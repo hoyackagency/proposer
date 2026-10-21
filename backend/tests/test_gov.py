@@ -66,7 +66,7 @@ def acme_narrative(*args, **kwargs):
 def session(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _: {"hermes_profile": "test-profile"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "test-profile"})
     monkeypatch.setattr(pws, "_proposal_campaigns", lambda _: [])
     monkeypatch.setattr(gov, "_generate_narrative", acme_narrative)
     monkeypatch.setattr(docs.get_settings(), "generated_documents_dir", str(tmp_path / "exports"))
@@ -122,7 +122,7 @@ def test_edit_regenerate_and_template_switch_preserve_history(session, monkeypat
     summary.content = "Operator edited executive summary."
     edited = pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
     proposal.proposal_template = "default"; session.add(proposal); session.commit()
-    def regen(*args):
+    def regen(*args, **_):
         return GovNarrative(sections=[GovSection(id="technical_approach", content="Revised technical response with human approval and audit evidence.")])
     monkeypatch.setattr(gov, "_generate_narrative", regen)
     regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="technical_approach"))
@@ -165,7 +165,7 @@ def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_thro
     _stored_as_pre_ws8(session, run)
     requests = []
 
-    def regen(*args):
+    def regen(*args, **_):
         requests.append(args[2])
         return GovNarrative(sections=[GovSection(id="technical_approach", content="Revised technical response.")])
 
@@ -224,7 +224,7 @@ def test_saved_unknown_version_and_failed_run_do_not_export(session, monkeypatch
     run.output_json = json.dumps(raw); session.add(run); session.commit()
     with pytest.raises(ValueError, match="Unsupported"):
         docs.generate_markdown(session, proposal.id)
-    monkeypatch.setattr(gov, "_generate_narrative", lambda *a: (_ for _ in ()).throw(RuntimeError("writer unavailable")))
+    monkeypatch.setattr(gov, "_generate_narrative", lambda *a, **_: (_ for _ in ()).throw(RuntimeError("writer unavailable")))
     with pytest.raises(RuntimeError, match="unavailable"):
         generate(session, proposal)
     with pytest.raises(ValueError, match="No completed"):
@@ -456,13 +456,13 @@ def test_visible_heading_references_are_canonicalized_and_rendered_readably(sess
 def test_generation_and_regeneration_keep_unrelated_model_review_items(session, monkeypatch):
     from app.schemas.gov import ReviewItem
     proposal = seed(session)
-    def first(*args):
+    def first(*args, **_):
         result = acme_narrative()
         result.review_items = [ReviewItem(id="r1", kind="evidence", section_id="management_staffing", explanation="Confirm staff")]
         return result
     monkeypatch.setattr(gov, "_generate_narrative", first)
     generate(session, proposal)
-    def second(*args):
+    def second(*args, **_):
         return GovNarrative(sections=[GovSection(id="executive_summary", content="Revised summary")], review_items=[ReviewItem(id="r1", kind="evidence", section_id="executive_summary", explanation="Confirm summary")])
     monkeypatch.setattr(gov, "_generate_narrative", second)
     run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"))
@@ -503,7 +503,7 @@ def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
     expected = price_planning_scope(scope, 150)
     assert snapshot["planning_table"]["fixed_fee"] == expected.fixed_fee and variant == "planning_fixed"
     assert "deposit" not in price.content.lower()
-    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role: model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]}))
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role, **_: model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]}))
     campaign = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
     price, snapshot, _, variant = gov._price(session, proposal, client, [], [campaign], None, ProposalWriterRequest(), {})
     expected_total = snapshot["subscription_pricing"]["contract_total"]
@@ -592,7 +592,7 @@ def test_explicit_duration_replaces_computed_weeks_in_estimated_pricing(session,
     proposal.bid_context_json = json.dumps(_explicit_context(amounts=[], hours=[], price_duration_weeks=22.53, price_finish="Wed 31 Mar 2027"))
     session.add(proposal); session.commit()
     estimate = PricingCostModel.model_validate({"billing_rate": 160, "recommended_weekly_hours": 204, "milestones": [{"milestone": "M1", "scope": "All", "hours": 4597.29, "estimate": 0}]})
-    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role: estimate)
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role, **_: estimate)
     client = session.get(Client, proposal.client_id)
     price, _, _, _ = gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="fixed_price", billing_rate_override=160), {})
     assert price.table.rows[0]["Amount"] == "$735,566.40" and price.table.rows[0]["Quantity / unit"] == "4597.29 hours"
