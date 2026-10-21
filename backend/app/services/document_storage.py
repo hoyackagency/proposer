@@ -10,7 +10,8 @@ of them goes. files_to_remove only names the files; the caller removes them afte
 never loses a file.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from uuid import UUID
 
@@ -40,6 +41,17 @@ def claim(path: Path) -> Path:
     if path.exists():
         raise FileExistsError(f"artifact name collision: {path}")
     return path
+
+
+@contextmanager
+def discarded_on_failure(*paths: Path) -> Iterator[None]:
+    """Remove an export's files if it fails before its row is saved: no row will ever name them, so nothing else would
+    remove them. A clean exit leaves them to the exporter (finish() keeps the export and removes its by-products)."""
+    try:
+        yield
+    except BaseException:
+        remove(paths)
+        raise
 
 
 def resolve(storage_key: str) -> Path:

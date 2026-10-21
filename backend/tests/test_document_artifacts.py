@@ -150,3 +150,71 @@ def test_download_resolves_relative_host_era_key(out, tmp_path, monkeypatch) -> 
     s.commit()
     response = http.get(f"/api/v1/proposals/{proposal.id}/documents/{document.id}")
     assert response.status_code == 200 and response.text == "host era"
+
+
+def test_pdf_title_has_no_row_id(bound, pdf_dir) -> None:
+    from pypdf import PdfReader
+
+    _, s, proposal, _, _ = bound
+    complete(s, proposal)
+    document = docs_module.generate_pdf(s, proposal.id)
+    assert PdfReader(pdf_dir / document.storage_key).metadata.title == "lmi-1.0"  # as the preview's <title>, no id
+
+
+def test_pdf_render_failure_leaves_nothing(bound, pdf_dir, monkeypatch) -> None:
+    _, s, proposal, _, _ = bound
+    complete(s, proposal)
+    real, calls = docs_module._render_html_to_pdf, []
+
+    def second_render_fails(html_path, pdf_path):
+        calls.append(pdf_path)
+        if len(calls) == 2:
+            pdf_path.write_bytes(b"%PDF partial")
+            raise RuntimeError("chromium crashed")
+        real(html_path, pdf_path)
+
+    monkeypatch.setattr(docs_module, "_render_html_to_pdf", second_render_fails)
+    with pytest.raises(RuntimeError, match="chromium crashed"):
+        docs_module.generate_pdf(s, proposal.id)
+    assert list(pdf_dir.iterdir()) == [] and rows(s) == []
+
+
+def test_pdf_collision_writes_nothing(out, monkeypatch) -> None:
+    _, s, proposal, directory = out
+    taken = UUID("0123456789abcdef0123456789abcdef")
+    monkeypatch.setattr(docs_module, "uuid4", lambda: taken)
+    directory.mkdir(parents=True, exist_ok=True)
+    existing = directory / document_storage.artifact_name(proposal.title, proposal.version, taken, "pdf")
+    existing.write_text("an earlier export")
+    with pytest.raises(FileExistsError):
+        docs_module.generate_pdf(s, proposal.id)
+    assert list(directory.iterdir()) == [existing] and existing.read_text() == "an earlier export"
+
+
+def test_docx_failure_before_its_row_leaves_nothing(out, monkeypatch) -> None:
+    _, s, proposal, directory = out
+    monkeypatch.setattr(docs_module, "standard_facts", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("facts failed")))
+    with pytest.raises(RuntimeError, match="facts failed"):
+        docs_module.generate_docx(s, proposal.id)
+    assert list(directory.iterdir()) == [] and rows(s) == []
+
+
+def test_gov_pdf_render_failure_leaves_nothing(monkeypatch, tmp_path, pdf_dir) -> None:
+    from tests.test_gov import generate, seed
+    from tests.test_gov import session as gov_fixture
+
+    sessions = gov_fixture.__wrapped__(monkeypatch, tmp_path)
+    session = next(sessions)
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", str(pdf_dir))
+    proposal = seed(session)
+    generate(session, proposal)
+
+    def render_fails(html_path, pdf_path):
+        pdf_path.write_bytes(b"%PDF partial")
+        raise RuntimeError("chromium crashed")
+
+    monkeypatch.setattr(docs_module, "_render_html_to_pdf", render_fails)
+    with pytest.raises(RuntimeError, match="chromium crashed"):
+        docs_module.generate_pdf(session, proposal.id, force=True)
+    assert list(pdf_dir.iterdir()) == [] and rows(session) == []
+    sessions.close()

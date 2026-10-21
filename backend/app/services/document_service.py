@@ -33,7 +33,7 @@ from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE
 from app.services.export_check.facts import standard_facts
 from app.services.export_check.gate import finish
-from app.services.document_storage import _slug, artifact_name, claim
+from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
@@ -180,110 +180,111 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     document_id = uuid4()
     filename = artifact_name(proposal.title, proposal.version, document_id, "docx")
     path = claim(output_dir / filename)
-    toc_pages = _build_toc_pages_from_pdf_layout(proposal, client, qa, pricing, draft, output_dir, path.stem, visuals=visuals)
-    charts = _draft_charts(draft)
+    with discarded_on_failure(path):
+        toc_pages = _build_toc_pages_from_pdf_layout(proposal, client, qa, pricing, draft, output_dir, path.stem, visuals=visuals)
+        charts = _draft_charts(draft)
 
-    doc = Document()
-    _set_document_defaults(doc)
-    _add_docx_footer(doc)
-    _add_cover_page(doc, proposal, client, cover=visuals.placed.get("cover") if visuals else None)
-    _add_table_of_contents(doc, toc_pages, toc_items=_toc_items(proposal, draft))
-    _add_version_history(doc, proposal)
-    glance = _glance_body(proposal, draft)
-    if glance is not None:
-        _add_section_heading(doc, GLANCE_HEADING, page_break_before=True)
-        _add_multiline_text(doc, _upwork_safe_text(glance, proposal, client), charts=charts, bold_labels=True)
+        doc = Document()
+        _set_document_defaults(doc)
+        _add_docx_footer(doc)
+        _add_cover_page(doc, proposal, client, cover=visuals.placed.get("cover") if visuals else None)
+        _add_table_of_contents(doc, toc_pages, toc_items=_toc_items(proposal, draft))
+        _add_version_history(doc, proposal)
+        glance = _glance_body(proposal, draft)
+        if glance is not None:
+            _add_section_heading(doc, GLANCE_HEADING, page_break_before=True)
+            _add_multiline_text(doc, _upwork_safe_text(glance, proposal, client), charts=charts, bold_labels=True)
 
-    docx_sections = _docx_export_sections(proposal, qa, pricing, draft, visuals=visuals)
-    compact_headings = _compact_headings_for_sections(docx_sections)
+        docx_sections = _docx_export_sections(proposal, qa, pricing, draft, visuals=visuals)
+        compact_headings = _compact_headings_for_sections(docx_sections)
 
-    heading = _add_section_heading(doc, "Overview & Objectives", page_break_before=True)
-    _add_banner(doc, heading, visuals, "banner_overview")
-    if draft:
-        _add_multiline_text(doc, _upwork_safe_text(draft.overview_objectives, proposal, client))
-    else:
-        _add_answer(doc, qa, "what_need_to_accomplish")
-        _add_answer(doc, qa, "what_using_today")
-        _add_answer(doc, qa, "why_need_this")
+        heading = _add_section_heading(doc, "Overview & Objectives", page_break_before=True)
+        _add_banner(doc, heading, visuals, "banner_overview")
+        if draft:
+            _add_multiline_text(doc, _upwork_safe_text(draft.overview_objectives, proposal, client))
+        else:
+            _add_answer(doc, qa, "what_need_to_accomplish")
+            _add_answer(doc, qa, "what_using_today")
+            _add_answer(doc, qa, "why_need_this")
 
-    heading = _add_section_heading(doc, "Issues You Face", page_break_before="Issues You Face" not in compact_headings)
-    _add_banner(doc, heading, visuals, "banner_issues")
-    if draft:
-        _add_multiline_text(doc, _upwork_safe_text(draft.issues_you_face, proposal, client))
-    else:
-        _add_answer(doc, qa, "what_is_your_pain")
-        _add_answer(doc, qa, "where_are_the_problems")
+        heading = _add_section_heading(doc, "Issues You Face", page_break_before="Issues You Face" not in compact_headings)
+        _add_banner(doc, heading, visuals, "banner_issues")
+        if draft:
+            _add_multiline_text(doc, _upwork_safe_text(draft.issues_you_face, proposal, client))
+        else:
+            _add_answer(doc, qa, "what_is_your_pain")
+            _add_answer(doc, qa, "where_are_the_problems")
 
-    heading = _add_section_heading(doc, "Solutions That Define Success", page_break_before="Solutions That Define Success" not in compact_headings)
-    _add_banner(doc, heading, visuals, "banner_solutions")
-    if draft:
-        _add_multiline_text(doc, _upwork_safe_text(draft.solutions_that_define_success, proposal, client))
-    else:
-        _add_answer(doc, qa, "what_will_it_take")
-        _add_answer(doc, qa, "how_will_this_solve")
-        _add_answer(doc, qa, "alternatives_tradeoffs")
-    _add_concepts(doc, visuals)
+        heading = _add_section_heading(doc, "Solutions That Define Success", page_break_before="Solutions That Define Success" not in compact_headings)
+        _add_banner(doc, heading, visuals, "banner_solutions")
+        if draft:
+            _add_multiline_text(doc, _upwork_safe_text(draft.solutions_that_define_success, proposal, client))
+        else:
+            _add_answer(doc, qa, "what_will_it_take")
+            _add_answer(doc, qa, "how_will_this_solve")
+            _add_answer(doc, qa, "alternatives_tradeoffs")
+        _add_concepts(doc, visuals)
 
-    experience_text = _experience_markdown(draft)
-    if experience_text:
-        _add_section_heading(doc, EXPERIENCE_SECTION_HEADING, page_break_before=EXPERIENCE_SECTION_HEADING not in compact_headings)
-        _add_multiline_text(doc, _upwork_safe_text(experience_text, proposal, client))
-    if not _scope_hidden(proposal):
-        _add_section_heading(doc, SCOPE_SECTION_HEADING, page_break_before=SCOPE_SECTION_HEADING not in compact_headings)
-        doc.add_paragraph(_default_scope_intro(proposal))
-        scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
-        for item in scope_items:
-            doc.add_paragraph(item, style="List Bullet")
+        experience_text = _experience_markdown(draft)
+        if experience_text:
+            _add_section_heading(doc, EXPERIENCE_SECTION_HEADING, page_break_before=EXPERIENCE_SECTION_HEADING not in compact_headings)
+            _add_multiline_text(doc, _upwork_safe_text(experience_text, proposal, client))
+        if not _scope_hidden(proposal):
+            _add_section_heading(doc, SCOPE_SECTION_HEADING, page_break_before=SCOPE_SECTION_HEADING not in compact_headings)
+            doc.add_paragraph(_default_scope_intro(proposal))
+            scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
+            for item in scope_items:
+                doc.add_paragraph(item, style="List Bullet")
 
-    _add_section_heading(doc, "Pricing", page_break_before="Pricing" not in compact_headings)
-    if draft:
-        _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client), charts=charts)
-    elif pricing:
-        table = doc.add_table(rows=1, cols=2)
-        table.style = "Table Grid"
-        table.rows[0].cells[0].text = "Item"
-        table.rows[0].cells[1].text = "Amount"
-        for label, value in [
-            ("Recommended model", pricing.model_type),
-            ("Total project budget", f"${pricing.total_project_budget:,.2f}"),
-            ("Project deposit", f"${pricing.deposit_amount:,.2f}"),
-            ("Weekly burn", f"${pricing.weekly_burn:,.2f}"),
-            ("Timeline", f"{pricing.timeline_weeks} weeks"),
-        ]:
-            row = table.add_row().cells
-            row[0].text = label
-            row[1].text = value
-        _format_docx_table(table)
-        doc.add_paragraph(pricing.pricing_rationale)
-    else:
-        doc.add_paragraph("Pricing should be finalized after the value model and delivery phase are confirmed.")
+        _add_section_heading(doc, "Pricing", page_break_before="Pricing" not in compact_headings)
+        if draft:
+            _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client), charts=charts)
+        elif pricing:
+            table = doc.add_table(rows=1, cols=2)
+            table.style = "Table Grid"
+            table.rows[0].cells[0].text = "Item"
+            table.rows[0].cells[1].text = "Amount"
+            for label, value in [
+                ("Recommended model", pricing.model_type),
+                ("Total project budget", f"${pricing.total_project_budget:,.2f}"),
+                ("Project deposit", f"${pricing.deposit_amount:,.2f}"),
+                ("Weekly burn", f"${pricing.weekly_burn:,.2f}"),
+                ("Timeline", f"{pricing.timeline_weeks} weeks"),
+            ]:
+                row = table.add_row().cells
+                row[0].text = label
+                row[1].text = value
+            _format_docx_table(table)
+            doc.add_paragraph(pricing.pricing_rationale)
+        else:
+            doc.add_paragraph("Pricing should be finalized after the value model and delivery phase are confirmed.")
 
-    body_exhibits = _body_exhibits(proposal, draft)
-    if body_exhibits:
-        _add_section_heading(doc, EXHIBITS_SECTION_HEADING, page_break_before=EXHIBITS_SECTION_HEADING not in compact_headings)
-        for index, item in enumerate(body_exhibits):
-            _add_section_heading(doc, _upwork_safe_text(exhibits_service.exhibit_heading(index, item), proposal, client), level=2)
-            if item.intro.strip():
-                doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client))
-            _add_multiline_text(doc, _upwork_safe_text(exhibits_service.exhibit_table_markdown(item), proposal, client))
+        body_exhibits = _body_exhibits(proposal, draft)
+        if body_exhibits:
+            _add_section_heading(doc, EXHIBITS_SECTION_HEADING, page_break_before=EXHIBITS_SECTION_HEADING not in compact_headings)
+            for index, item in enumerate(body_exhibits):
+                _add_section_heading(doc, _upwork_safe_text(exhibits_service.exhibit_heading(index, item), proposal, client), level=2)
+                if item.intro.strip():
+                    doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client))
+                _add_multiline_text(doc, _upwork_safe_text(exhibits_service.exhibit_table_markdown(item), proposal, client))
 
-    _add_section_heading(doc, "Executive Summary", page_break_before="Executive Summary" not in compact_headings)
-    if draft:
-        _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client))
-    else:
-        _add_deterministic_executive_summary(doc, client, qa)
+        _add_section_heading(doc, "Executive Summary", page_break_before="Executive Summary" not in compact_headings)
+        if draft:
+            _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client))
+        else:
+            _add_deterministic_executive_summary(doc, client, qa)
 
-    if not _msa_hidden(proposal):
-        doc.add_page_break()
-        _append_msa(doc, proposal.msa_template, client, proposal, draft)
-    doc.save(path)
+        if not _msa_hidden(proposal):
+            doc.add_page_break()
+            _append_msa(doc, proposal.msa_template, client, proposal, draft)
+        doc.save(path)
 
-    facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
-                          engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                          chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
-                          visual_pending=visuals.pending if visuals else ())
-    return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="docx", path=path, filename=filename,
-                  version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
+        facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+                              engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                              visual_pending=visuals.pending if visuals else ())
+        return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="docx", path=path, filename=filename,
+                      version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
 
 def render_preview_html(session: Session, proposal_id: UUID) -> str:
@@ -360,32 +361,37 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         from app.services.gov_document_service import export
         return export(session, *gov, "pdf", force=force, output_dir=output_dir, persist=persist)
     directory = Path(output_dir or get_settings().generated_documents_dir)
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
     document_id = uuid4()
-    # The PDF and its intermediates share the Markdown's stem; each is claimed, so none replaces an existing file.
-    # Only the PDF stays: finish() removes the Markdown and the print HTML, and the draft PDF goes once its TOC is read.
-    proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory, document_id)
-    stem = markdown_path.stem
-    pdf_path = claim(directory / f"{stem}.pdf")
-    html_path = claim(directory / f"{stem}.print.html")
-    draft_pdf_path = claim(directory / f"{stem}.draft.pdf")
+    # The PDF and its intermediates share the Markdown's stem. All of them are claimed before anything is written, so
+    # none replaces an existing file and a collision leaves nothing behind. Only the PDF stays: finish() removes the
+    # Markdown and the print HTML, the draft PDF goes once its TOC is read, and a failure removes them all.
+    stem = Path(artifact_name(proposal.title, proposal.version, document_id, "md")).stem
+    markdown_target, pdf_path, html_path, draft_pdf_path = (
+        claim(directory / f"{stem}{suffix}") for suffix in (".md", ".pdf", ".print.html", ".draft.pdf"))
+    # The print HTML's <title> (the PDF's Title) is the one the preview uses, without the row's id.
+    title = f"{_slug(proposal.title)}-{proposal.version}"
+    with discarded_on_failure(markdown_target, pdf_path, html_path, draft_pdf_path):
+        proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory, document_id)
+        charts = _draft_charts(draft)
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title), encoding="utf-8")
+        _render_html_to_pdf(html_path, draft_pdf_path)
+        toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
+        draft_pdf_path.unlink(missing_ok=True)
+        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title)
+        html_path.write_text(print_html, encoding="utf-8")
+        _render_html_to_pdf(html_path, pdf_path)
 
-    charts = _draft_charts(draft)
-    html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals), encoding="utf-8")
-    _render_html_to_pdf(html_path, draft_pdf_path)
-    toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
-    draft_pdf_path.unlink(missing_ok=True)
-    print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals)
-    html_path.write_text(print_html, encoding="utf-8")
-    _render_html_to_pdf(html_path, pdf_path)
-
-    facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
-                          engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                          chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
-                          visual_pending=visuals.pending if visuals else ())
-    text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
-    return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
-                  version=proposal.version, text=text, facts=facts, force=force, persist=persist,
-                  cleanup=(markdown_path, html_path))
+        facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+                              engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                              visual_pending=visuals.pending if visuals else ())
+        text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
+        return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
+                      version=proposal.version, text=text, facts=facts, force=force, persist=persist,
+                      cleanup=(markdown_path, html_path))
 
 
 def _render_markdown(
@@ -674,9 +680,10 @@ def _build_toc_pages_from_pdf_layout(
 
 
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
-                            visuals=None) -> str:
+                            visuals=None, title: str | None = None) -> str:
+    """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
-    return _markdown_text_to_print_html(markdown, markdown_path.parent, markdown_path.stem, toc_pages=toc_pages,
+    return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
                                         charts=charts, visuals=visuals)
 
 
