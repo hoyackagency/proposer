@@ -52,6 +52,10 @@ else:
     if config.config_file_name is not None:
         fileConfig(config.config_file_name)
     engine = make_engine(get_settings().database_url)
+    if engine.dialect.name != "postgresql":
+        engine.dispose()
+        raise RuntimeError("SQLite never runs Alembic: set DATABASE_URL to a PostgreSQL URL "
+                           "(settings.database_url defaults to a SQLite file when it is unset)")
     try:
         with engine.connect() as connection:
             migrate(connection)

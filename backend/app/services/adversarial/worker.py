@@ -8,7 +8,6 @@ import queue
 import threading
 import time
 from contextlib import nullcontext
-from datetime import timezone
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
 from sqlalchemy import update
@@ -81,7 +80,7 @@ def elapsed(panel):
     """Seconds since a worker first started the panel; 0 while it is still queued."""
     if panel.started_at is None:
         return 0.0
-    return time.time() - panel.started_at.replace(tzinfo=timezone.utc).timestamp()
+    return time.time() - panel.started_at.timestamp()
 
 
 def stopped(panel, cfg):

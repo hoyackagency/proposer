@@ -41,13 +41,6 @@ UNEXPECTED = "The visuals request failed unexpectedly"
 CLIENT_FIELDS = ("company_name", "legal_name", "contact_name", "website", "industry", "location", "known_context")
 
 
-def utc(value: datetime | None) -> datetime | None:
-    """SQLite and Postgres give naive UTC datetimes back; compare them as aware UTC."""
-    if value is None:
-        return None
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-
-
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -96,8 +89,8 @@ def _log_settled_batches(engine) -> None:
                 if any(c.status in service.IN_FLIGHT for c in rows):
                     continue
                 stored = [c for c in rows if c.status == "ready"]
-                starts = [utc(c.submitted_at) for c in rows if c.submitted_at]
-                ends = [utc(c.completed_at) for c in stored if c.completed_at]
+                starts = [c.submitted_at for c in rows if c.submitted_at]
+                ends = [c.completed_at for c in stored if c.completed_at]
             ms = int((max(ends) - min(starts)).total_seconds() * 1000) if starts and ends else 0
             LOG.info("visuals.images request=%s count=%d ms=%d", request_id, len(stored), ms)
         except Exception:
@@ -333,7 +326,7 @@ def _poll_submitted(engine, deps: Deps, comfy) -> None:
         due = session.exec(select(Candidate).where(Candidate.status == "submitted",
                                                    or_(Candidate.next_poll_at.is_(None), Candidate.next_poll_at <= now))
                            .order_by(Candidate.submitted_at)).all()
-        jobs = [(c.id, c.proposal_id, c.slot, c.comfy_prompt_id, utc(c.submitted_at)) for c in due]
+        jobs = [(c.id, c.proposal_id, c.slot, c.comfy_prompt_id, c.submitted_at) for c in due]
     for job in jobs:
         _poll_one(engine, deps, comfy, *job)
 

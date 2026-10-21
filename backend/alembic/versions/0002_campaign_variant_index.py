@@ -21,7 +21,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.create_index("ix_campaign_variant", "campaign", ["variant"])
+    op.create_index("ix_campaign_variant", "campaign", ["variant"], if_not_exists=True)  # create_all already made it
 
 
 def downgrade() -> None:

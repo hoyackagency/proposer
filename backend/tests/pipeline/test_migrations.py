@@ -6,29 +6,31 @@ and alembic_version land there). Alembic owns the Postgres schema only; on SQLit
 
 import logging
 import re
+from datetime import datetime, timezone
+from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import DateTime, event, inspect, text
+from sqlalchemy import event, inspect, text
 from sqlmodel import SQLModel
 
 from app.core.db import alembic_config, run_migrations
 
 pytestmark = pytest.mark.pipeline
 
-# The 17 timestamp columns the live database has without a time zone: the May 2026 SQLite to Postgres copy created
-# them under an older SQLModel. The baseline keeps them so; 0003_timestamptz converts them. Until that revision
-# exists they are the one difference between head and the models; from then on head must equal the models exactly.
-NAIVE_UNTIL_0003 = {
+# The 17 timestamp columns the live database holds without a time zone (the May 2026 SQLite to Postgres copy created
+# them under an older SQLModel); 0003_timestamptz converts them.
+TIMESTAMPTZ_COLUMNS = (
     ("agentconfig", "created_at"), ("agentconfig", "updated_at"), ("agentrun", "completed_at"),
     ("agentrun", "created_at"), ("campaign", "created_at"), ("campaign", "updated_at"), ("client", "created_at"),
     ("client", "updated_at"), ("crossexamination", "created_at"), ("generateddocument", "created_at"),
     ("painchainanalysis", "created_at"), ("pricingmodel", "created_at"), ("pricingmodel", "updated_at"),
     ("proposal", "created_at"), ("proposal", "updated_at"), ("qarecord", "created_at"), ("transcript", "created_at"),
-}
+)
+LIVE_STAMP = "2026-05-19 20:07:27.642"
 REFUSAL = ("pre-Alembic database is missing proposal.include_visuals: start the previous release once so its init_db "
            "adds it, then upgrade")
 
@@ -57,17 +59,81 @@ def _head() -> str:
     return ScriptDirectory.from_config(alembic_config()).get_current_head()
 
 
-def _naive_timestamp(change) -> bool:
-    return change[0] == "modify_type" and isinstance(change[5], DateTime) and not change[5].timezone
+def _column_types(engine) -> dict[tuple[str, str], str]:
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT table_name, column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = current_schema()")).all()
+    return {(table, column): data_type for table, column, data_type in rows}
+
+
+def live_shaped_rows(conn) -> dict[str, UUID]:
+    """Rows shaped like the live database at revision 0001, inserted by SQL: naive timestamps on the old tables.
+
+    Returns the ids it created, by name. Later tasks add the rows their revisions transform.
+    """
+    ids = {name: uuid4() for name in ("client", "proposal_a", "proposal_b", "agentrun", "agentconfig")}
+    conn.execute(text(
+        "INSERT INTO client (id, company_name, billing_rate, created_at, updated_at) "
+        f"VALUES (:id, 'Live Co', 125, '{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids["client"]})
+    for key in ("proposal_a", "proposal_b"):
+        conn.execute(text(
+            "INSERT INTO proposal (id, client_id, title, status, version, prepared_by, input_mode, msa_template, "
+            "campaign_ids_json, pricing_method, upwork_safe, created_at, updated_at) "
+            "VALUES (:id, :client, 'AI Harness', 'draft', 1, 'Brandon', 'manual', 'standard', '[]', 'hourly', false, "
+            f"'{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids[key], "client": ids["client"]})
+    conn.execute(text(
+        "INSERT INTO agentrun (id, proposal_id, agent_name, input_json, output_json, model_used, tokens_used, cost, "
+        f"status, created_at) VALUES (:id, :proposal, 'writer', '{{}}', '{{}}', 'm', 0, 0, 'completed', '{LIVE_STAMP}')"),
+        {"id": ids["agentrun"], "proposal": ids["proposal_a"]})
+    conn.execute(text(
+        "INSERT INTO agentconfig (id, name, agent_key, settings_json, is_active, created_at, updated_at) "
+        f"VALUES (:id, 'Writer', 'writer', '{{}}', true, '{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids["agentconfig"]})
+    return ids
 
 
 def test_head_matches_models(postgres) -> None:
     run_migrations(postgres)
     with postgres.connect() as connection:
         diffs = compare_metadata(MigrationContext.configure(connection, opts={"compare_type": True}), SQLModel.metadata)
-    changes = [change for diff in diffs for change in (diff if isinstance(diff, list) else [diff])]
-    assert [change for change in changes if not _naive_timestamp(change)] == []
-    assert {(change[2], change[3]) for change in changes if _naive_timestamp(change)} == NAIVE_UNTIL_0003
+    assert diffs == []
+
+
+def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
+    _alembic(postgres, "upgrade", "0001")
+    assert {_column_types(postgres)[key] for key in TIMESTAMPTZ_COLUMNS} == {"timestamp without time zone"}
+    with postgres.begin() as connection:
+        ids = live_shaped_rows(connection)
+
+    run_migrations(postgres)
+
+    types = _column_types(postgres)
+    assert {key: types[key] for key in TIMESTAMPTZ_COLUMNS} == {key: "timestamp with time zone" for key in TIMESTAMPTZ_COLUMNS}
+    with postgres.connect() as connection:
+        stamps = connection.execute(text("SELECT created_at FROM proposal WHERE title = 'AI Harness'")).scalars().all()
+    assert stamps == [datetime(2026, 5, 19, 20, 7, 27, 642000, tzinfo=timezone.utc)] * 2
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM proposal WHERE client_id = :c"), {"c": ids["client"]}).scalar() == 2
+
+    _alembic(postgres, "downgrade", "0002")
+    types = _column_types(postgres)
+    assert {types[key] for key in TIMESTAMPTZ_COLUMNS} == {"timestamp without time zone"}
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT created_at FROM proposal LIMIT 1")).scalar() == datetime(2026, 5, 19, 20, 7, 27, 642000)
+
+
+def test_timestamptz_skips_columns_that_are_already_aware(postgres) -> None:
+    """A database create_all built fresh already has aware columns: 0003 must not shift their values."""
+    _alembic(postgres, "upgrade", "0002")
+    with postgres.begin() as connection:
+        connection.execute(text("ALTER TABLE client ALTER COLUMN created_at TYPE timestamptz USING created_at AT TIME ZONE 'UTC'"))
+        connection.execute(text("SET LOCAL TIME ZONE 'America/New_York'"))
+        connection.execute(text("INSERT INTO client (id, company_name, billing_rate, created_at, updated_at) "
+                                f"VALUES (gen_random_uuid(), 'Aware Co', 125, '{LIVE_STAMP}+00', '{LIVE_STAMP}')"))
+    _alembic(postgres, "upgrade", "0003")
+    with postgres.connect() as connection:
+        stamp = connection.execute(text("SELECT created_at FROM client")).scalar()
+    assert stamp == datetime(2026, 5, 19, 20, 7, 27, 642000, tzinfo=timezone.utc)
 
 
 def test_downgrade_base_leaves_no_tables(postgres) -> None:
