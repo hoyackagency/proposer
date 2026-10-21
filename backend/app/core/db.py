@@ -1,8 +1,9 @@
 from collections.abc import Generator
 
 import json
+from typing import Any
 
-from sqlalchemy import inspect, text
+from sqlalchemy import Engine, event, inspect, make_url, text
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.core.config import get_settings
@@ -11,18 +12,35 @@ from app.models import AgentConfig, Campaign
 settings = get_settings()
 
 
-def build_engine(database_url: str):
-    """The application engine for a database URL.
+def _enforce_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
 
-    pool_pre_ping=True: a pooled connection the server has closed (a Postgres restart, an idle timeout) is tested and
-    replaced before it is handed out, instead of failing the first request after the outage. SQLite ignores it; its
-    connect_args are unchanged.
+
+def make_engine(database_url: str, **engine_kwargs: Any) -> Engine:
+    """The engine factory: the application and the shared test fixtures build their engines here (WS15).
+
+    pool_pre_ping is always on and is not a parameter: a pooled connection the server has closed (a Postgres restart,
+    an idle timeout) is tested and replaced before it is handed out, instead of failing the first request after the
+    outage. SQLite ignores it.
+
+    A SQLite engine also gets check_same_thread=False (requests run on worker threads), merged under any connect_args
+    the caller passes, and PRAGMA foreign_keys=ON on every connection it opens. SQLite checks foreign keys, and runs
+    ON DELETE actions, only on connections that ask; without the pragma a SQLite database accepts an orphan row that
+    Postgres rejects and skips a cascade that Postgres performs. Every other database gets the caller's connect_args
+    as they are.
     """
-    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-    return create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
+    is_sqlite = make_url(database_url).get_backend_name() == "sqlite"
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    connect_args.update(engine_kwargs.pop("connect_args", None) or {})
+    engine = create_engine(database_url, **{**engine_kwargs, "connect_args": connect_args, "pool_pre_ping": True})
+    if is_sqlite:
+        event.listen(engine, "connect", _enforce_sqlite_foreign_keys)
+    return engine
 
 
-engine = build_engine(settings.database_url)
+engine = make_engine(settings.database_url)
 
 
 def init_db() -> None:

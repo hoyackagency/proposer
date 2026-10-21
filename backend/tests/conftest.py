@@ -2,7 +2,7 @@
 
 import pytest
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel, create_engine
+from sqlmodel import SQLModel
 
 from app.core.config import get_settings
 
@@ -17,10 +17,12 @@ def isolated_global_engine(monkeypatch):
     stale rows on the owner's machine and created empty, without tables, on any other checkout. So the same test
     passed there and failed elsewhere with "no such table: agentconfig". Tests that build their own engine keep it;
     this one only answers code that reaches for the module engine, and a test may still swap in its own.
+
+    It comes from make_engine like every engine, so SQLite enforces foreign keys here as Postgres does in production.
     """
     import app.core.db as db
 
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    engine = db.make_engine("sqlite://", poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
     monkeypatch.setattr(db, "engine", engine)
     yield

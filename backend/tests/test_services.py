@@ -348,7 +348,13 @@ def test_ai_cost_model_is_persisted_to_pricing_model() -> None:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        proposal_id = Proposal(client_id=Client(company_name="Unused").id, title="Placeholder").id
+        client = Client(company_name="Unused")
+        session.add(client)
+        session.commit()
+        proposal = Proposal(client_id=client.id, title="Placeholder")
+        session.add(proposal)
+        session.commit()
+        proposal_id = proposal.id
         cost_model = PricingCostModel(
             billing_rate=125,
             recommended_weekly_hours=15,
