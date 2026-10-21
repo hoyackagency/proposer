@@ -300,6 +300,8 @@ export type GeneratedDocument = {
   created_at: string;
   created_by: string;
   check_report?: CheckReport | null;
+  // Set when a later pre-WS15 export wrote over this row's file; its download answers 410.
+  superseded_by: string | null;
 };
 
 export type CheckFinding = { id: string; severity: "block" | "warn"; section: string; message: string; excerpt: string };

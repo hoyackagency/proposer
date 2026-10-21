@@ -1,0 +1,305 @@
+"""Alembic on Postgres: head equals the models, downgrade, a repeated upgrade, and the baseline's pre-Alembic check.
+
+Each test migrates an empty per-test schema (the conftest's bare_engine; search_path names the schema, so the tables
+and alembic_version land there). Alembic owns the Postgres schema only; on SQLite these tests skip.
+"""
+
+import logging
+import re
+from datetime import datetime, timezone
+from uuid import UUID, uuid4
+
+import pytest
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy import event, inspect, text
+from sqlmodel import SQLModel
+
+from app.core.db import alembic_config, run_migrations
+from tests.full_proposal import assert_client_with_proposals_is_restricted, assert_delete_cascades
+
+pytestmark = pytest.mark.pipeline
+
+# The 17 timestamp columns the live database holds without a time zone (the May 2026 SQLite to Postgres copy created
+# them under an older SQLModel); 0003_timestamptz converts them.
+TIMESTAMPTZ_COLUMNS = (
+    ("agentconfig", "created_at"), ("agentconfig", "updated_at"), ("agentrun", "completed_at"),
+    ("agentrun", "created_at"), ("campaign", "created_at"), ("campaign", "updated_at"), ("client", "created_at"),
+    ("client", "updated_at"), ("crossexamination", "created_at"), ("generateddocument", "created_at"),
+    ("painchainanalysis", "created_at"), ("pricingmodel", "created_at"), ("pricingmodel", "updated_at"),
+    ("proposal", "created_at"), ("proposal", "updated_at"), ("qarecord", "created_at"), ("transcript", "created_at"),
+)
+LIVE_STAMP = "2026-05-19 20:07:27.642"
+# 0004_cascades: the 21 foreign keys below a proposal cascade, proposal.client_id restricts (pg_constraint.confdeltype
+# 'c' and 'r'; 'a', no action, before 0004).
+CASCADE_FKS = (
+    "agentrun_proposal_id_fkey", "crossexamination_proposal_id_fkey", "engine_run_proposal_id_fkey",
+    "generateddocument_proposal_id_fkey", "painchainanalysis_proposal_id_fkey", "pricingmodel_proposal_id_fkey",
+    "proposal_visual_candidate_proposal_id_fkey", "proposal_visual_request_proposal_id_fkey",
+    "proposal_visual_slot_proposal_id_fkey", "qarecord_proposal_id_fkey", "reviewanswerpass_proposal_id_fkey",
+    "reviewdispatch_proposal_id_fkey", "reviewpanel_proposal_id_fkey", "transcript_proposal_id_fkey",
+    "reviewround_panel_id_fkey", "reviewanswerpass_panel_id_fkey", "reviewjob_round_id_fkey",
+    "reviewfinding_round_id_fkey", "reviewcorrection_round_id_fkey", "reviewanswerpass_round_id_fkey",
+    "reviewattempt_job_id_fkey",
+)
+RESTRICT_FK = "proposal_client_id_fkey"
+# 0006_document_artifacts: generateddocument rows as the live database holds them, (key, created_at) by name. Both
+# proposals exported 'AI Harness' 1.0 to one file, under an absolute (Docker) and a relative (host) key; b_new is the
+# newest of the five, so it owns the file and the other four are superseded by it.
+SHARED_DOCUMENTS = {
+    "a_1": ("/app/generated_documents/ai-harness-1.0.md", "2026-05-20 10:00:00"),
+    "a_2": ("/app/generated_documents/ai-harness-1.0.md", "2026-05-21 10:00:00"),
+    "a_3": ("/app/generated_documents/ai-harness-1.0.md", "2026-05-22 10:00:00"),
+    "b_old": ("generated_documents/ai-harness-1.0.md", "2026-05-19 10:00:00"),
+    "b_new": ("generated_documents/ai-harness-1.0.md", "2026-05-23 10:00:00"),
+}
+UNIQUE_DOCUMENT = ("generated_documents/lmi-1.0.pdf", "2026-05-24 10:00:00")
+REFUSAL = ("pre-Alembic database is missing proposal.include_visuals: start the previous release once so its init_db "
+           "adds it, then upgrade")
+
+
+@pytest.fixture
+def postgres(bare_engine):
+    if bare_engine.dialect.name != "postgresql":
+        pytest.skip("Alembic owns the Postgres schema only: set PIPELINE_DATABASE_URL to run the migration tests")
+    return bare_engine
+
+
+def _alembic(engine, action: str, revision: str) -> None:
+    """An Alembic command in process on the engine, the way run_migrations runs upgrade."""
+    config = alembic_config()
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        getattr(command, action)(config, revision)
+
+
+def _revision(engine) -> str | None:
+    with engine.connect() as connection:
+        return MigrationContext.configure(connection).get_current_revision()
+
+
+def _head() -> str:
+    return ScriptDirectory.from_config(alembic_config()).get_current_head()
+
+
+def _column_types(engine) -> dict[tuple[str, str], str]:
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT table_name, column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema = current_schema()")).all()
+    return {(table, column): data_type for table, column, data_type in rows}
+
+
+def _delete_actions(engine) -> dict[str, str]:
+    """Every foreign key in the current schema, by name, with its ON DELETE action as pg_constraint.confdeltype."""
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT conname, confdeltype FROM pg_constraint "
+            "WHERE contype = 'f' AND connamespace = current_schema()::regnamespace")).all()
+    return dict(rows)
+
+
+def live_shaped_rows(conn) -> dict[str, UUID]:
+    """Rows shaped like the live database at revision 0001, inserted by SQL: naive timestamps on the old tables.
+
+    Returns the ids it created, by name. Later tasks add the rows their revisions transform.
+    """
+    ids = {name: uuid4() for name in ("client", "proposal_a", "proposal_b", "agentrun", "agentconfig", "reviewpanel",
+                                      "reviewround", "candidate")}
+    conn.execute(text(
+        "INSERT INTO client (id, company_name, billing_rate, created_at, updated_at) "
+        f"VALUES (:id, 'Live Co', 125, '{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids["client"]})
+    for key in ("proposal_a", "proposal_b"):
+        conn.execute(text(
+            "INSERT INTO proposal (id, client_id, title, status, version, prepared_by, input_mode, msa_template, "
+            "campaign_ids_json, pricing_method, upwork_safe, created_at, updated_at) "
+            "VALUES (:id, :client, 'AI Harness', 'draft', 1, 'Brandon', 'manual', 'standard', '[]', 'hourly', false, "
+            f"'{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids[key], "client": ids["client"]})
+    conn.execute(text(
+        "INSERT INTO agentrun (id, proposal_id, agent_name, input_json, output_json, model_used, tokens_used, cost, "
+        f"status, created_at) VALUES (:id, :proposal, 'writer', '{{}}', '{{}}', 'm', 0, 0, 'completed', '{LIVE_STAMP}')"),
+        {"id": ids["agentrun"], "proposal": ids["proposal_a"]})
+    conn.execute(text(
+        "INSERT INTO agentconfig (id, name, agent_key, settings_json, is_active, created_at, updated_at) "
+        f"VALUES (:id, 'Writer', 'writer', '{{}}', true, '{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids["agentconfig"]})
+    # A review two levels below proposal_a, for 0004's cascade.
+    conn.execute(text(
+        "INSERT INTO reviewpanel (id, proposal_id, base_run_id, status, verdict, config_json, request_json, "
+        "baseline_hash, reserved_tokens, usage_complete, cancel_requested, created_at) VALUES (:id, :proposal, :run, "
+        f"'completed', 'PASS', '{{}}', '{{}}', 'h', 0, true, false, '{LIVE_STAMP}+00')"),
+        {"id": ids["reviewpanel"], "proposal": ids["proposal_a"], "run": ids["agentrun"]})
+    conn.execute(text(
+        "INSERT INTO reviewround (id, panel_id, number, revision_id, packet_json, packet_hash, content_hash, draft_json, "
+        "expected_jobs, status, verdict, report_json, created_at) VALUES (:id, :panel, 1, 'r1', '{}', 'p', 'c', '{}', "
+        f"16, 'completed', 'PASS', '{{}}', '{LIVE_STAMP}+00')"), {"id": ids["reviewround"], "panel": ids["reviewpanel"]})
+    conn.execute(text(
+        "INSERT INTO proposal_visual_candidate (id, proposal_id, slot, scene, prompt, model, resolution, aspect_ratio, "
+        "seed, status, attempts, original_file, print_file, preview_file, created_at) VALUES (:id, :proposal, 'cover', "
+        "'s', 'p', 'm', '2K', '21:9', 1, 'ready', 0, 'x.png', 'x.print.jpg', 'x.preview.jpg', "
+        f"'{LIVE_STAMP}')"), {"id": ids["candidate"], "proposal": ids["proposal_a"]})
+    documents = {**{name: ("proposal_a" if name.startswith("a_") else "proposal_b", *row)
+                    for name, row in SHARED_DOCUMENTS.items()}, "unique": ("proposal_a", *UNIQUE_DOCUMENT)}
+    for name, (proposal, key, stamp) in documents.items():
+        ids[name] = uuid4()
+        conn.execute(text(
+            "INSERT INTO generateddocument (id, proposal_id, document_type, format, storage_key, filename, version, "
+            "created_at, created_by) VALUES (:id, :proposal, 'proposal', 'markdown', :key, :filename, '1.0', :stamp, "
+            "'Brandon')"), {"id": ids[name], "proposal": ids[proposal], "key": key, "filename": key.rsplit("/", 1)[-1],
+                            "stamp": stamp})
+    return ids
+
+
+def _documents(engine) -> dict[UUID, tuple[str, UUID | None]]:
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT id, storage_key, superseded_by FROM generateddocument")).all()
+    return {id_: (key, superseded_by) for id_, key, superseded_by in rows}
+
+
+def test_head_matches_models(postgres) -> None:
+    run_migrations(postgres)
+    with postgres.connect() as connection:
+        diffs = compare_metadata(MigrationContext.configure(connection, opts={"compare_type": True}), SQLModel.metadata)
+    assert diffs == []
+
+
+def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
+    _alembic(postgres, "upgrade", "0001")
+    assert {_column_types(postgres)[key] for key in TIMESTAMPTZ_COLUMNS} == {"timestamp without time zone"}
+    with postgres.begin() as connection:
+        ids = live_shaped_rows(connection)
+
+    run_migrations(postgres)
+
+    types = _column_types(postgres)
+    assert {key: types[key] for key in TIMESTAMPTZ_COLUMNS} == {key: "timestamp with time zone" for key in TIMESTAMPTZ_COLUMNS}
+    with postgres.connect() as connection:
+        stamps = connection.execute(text("SELECT created_at FROM proposal WHERE title = 'AI Harness'")).scalars().all()
+    assert stamps == [datetime(2026, 5, 19, 20, 7, 27, 642000, tzinfo=timezone.utc)] * 2
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM proposal WHERE client_id = :c"), {"c": ids["client"]}).scalar() == 2
+
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM pg_constraint WHERE conname = 'uq_agentconfig_agent_key' "
+                                       "AND contype = 'u'")).scalar() == 1
+        assert connection.execute(text("SELECT count(*) FROM agentconfig WHERE agent_key = 'writer'")).scalar() == 1
+
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT original_file, print_file FROM proposal_visual_candidate WHERE id = :c"),
+                                  {"c": ids["candidate"]}).one() == (None, "x.print.jpg")  # 0007 nulls the originals only
+
+    documents = _documents(postgres)
+    assert {key for key, _ in documents.values()} == {"ai-harness-1.0.md", "lmi-1.0.pdf"}  # every key a basename
+    assert sorted(key for key, superseded_by in documents.values() if superseded_by is None) == [
+        "ai-harness-1.0.md", "lmi-1.0.pdf"]  # one live row per basename
+    assert {name: documents[ids[name]][1] for name in SHARED_DOCUMENTS} == {
+        "a_1": ids["b_new"], "a_2": ids["b_new"], "a_3": ids["b_new"], "b_old": ids["b_new"], "b_new": None}
+    assert documents[ids["unique"]] == ("lmi-1.0.pdf", None)
+    with postgres.connect() as connection:
+        definition = connection.execute(text(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+            "AND indexname = 'uq_generateddocument_storage_key_live'")).scalar()
+    assert definition is not None and "UNIQUE" in definition and "WHERE (superseded_by IS NULL)" in definition
+    run_migrations(postgres)
+    assert _documents(postgres) == documents  # a second run changes nothing
+
+    actions = _delete_actions(postgres)
+    assert len(actions) == 22
+    assert actions == {**{name: "c" for name in CASCADE_FKS}, RESTRICT_FK: "r"}
+    with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
+        connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
+    with postgres.connect() as connection:
+        assert [connection.execute(text(f"SELECT count(*) FROM {table}")).scalar()
+                for table in ("agentrun", "reviewpanel", "reviewround", "proposal")] == [0, 0, 0, 1]
+
+    _alembic(postgres, "downgrade", "0003")
+    assert _delete_actions(postgres) == {**{name: "a" for name in CASCADE_FKS}, RESTRICT_FK: "a"}
+    _alembic(postgres, "downgrade", "0002")
+    types = _column_types(postgres)
+    assert {types[key] for key in TIMESTAMPTZ_COLUMNS} == {"timestamp without time zone"}
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT created_at FROM proposal LIMIT 1")).scalar() == datetime(2026, 5, 19, 20, 7, 27, 642000)
+
+
+def test_cascade_delete_on_postgres(postgres) -> None:
+    """The SQLite cascade tests (tests/test_cascade_delete.py) on the migrated Postgres schema."""
+    run_migrations(postgres)
+    assert_delete_cascades(postgres)
+    assert_delete_cascades(postgres, loaded=True)
+    assert_client_with_proposals_is_restricted(postgres)
+
+
+def test_timestamptz_skips_columns_that_are_already_aware(postgres) -> None:
+    """A database create_all built fresh already has aware columns: 0003 must not shift their values."""
+    _alembic(postgres, "upgrade", "0002")
+    with postgres.begin() as connection:
+        connection.execute(text("ALTER TABLE client ALTER COLUMN created_at TYPE timestamptz USING created_at AT TIME ZONE 'UTC'"))
+        connection.execute(text("SET LOCAL TIME ZONE 'America/New_York'"))
+        connection.execute(text("INSERT INTO client (id, company_name, billing_rate, created_at, updated_at) "
+                                f"VALUES (gen_random_uuid(), 'Aware Co', 125, '{LIVE_STAMP}+00', '{LIVE_STAMP}')"))
+    _alembic(postgres, "upgrade", "0003")
+    with postgres.connect() as connection:
+        stamp = connection.execute(text("SELECT created_at FROM client")).scalar()
+    assert stamp == datetime(2026, 5, 19, 20, 7, 27, 642000, tzinfo=timezone.utc)
+
+
+def test_downgrade_base_leaves_no_tables(postgres) -> None:
+    run_migrations(postgres)
+    _alembic(postgres, "downgrade", "base")
+    assert _revision(postgres) is None
+    assert inspect(postgres).get_table_names() == ["alembic_version"]  # Alembic's own, now empty
+
+
+def test_upgrade_is_idempotent(postgres, caplog) -> None:
+    """A restart against a migrated database is a no-op: no DDL, the same revision, one db.migrate line per run.
+
+    In process env.py leaves logging alone: alembic.ini's fileConfig would swap the root handlers (and the redaction
+    filter app.core.logging puts on them) and silence the app's loggers.
+    """
+    caplog.set_level(logging.INFO, logger="app.core.db")
+    root_handlers = list(logging.getLogger().handlers)
+    run_migrations(postgres)
+    statements: list[str] = []
+
+    def capture(_conn, _cursor, statement, *_):
+        statements.append(statement)
+
+    event.listen(postgres, "after_cursor_execute", capture)
+    try:
+        run_migrations(postgres)
+    finally:
+        event.remove(postgres, "after_cursor_execute", capture)
+    assert statements, "the second run read nothing; the listener saw no statements"
+    assert [s for s in statements if re.match(r"\s*(CREATE|ALTER|DROP)\b", s, re.IGNORECASE)] == []
+    head = _head()
+    assert _revision(postgres) == head
+    lines = [record.getMessage() for record in caplog.records if record.getMessage().startswith("db.migrate ")]
+    assert len(lines) == 2
+    assert re.fullmatch(rf"db\.migrate from=none to={head} seconds=\d+\.\d{{2}}", lines[0])
+    assert re.fullmatch(rf"db\.migrate from={head} to={head} seconds=\d+\.\d{{2}}", lines[1])
+    assert logging.getLogger().handlers == root_handlers
+
+
+def test_baseline_detects_pre_alembic_schema(postgres) -> None:
+    """A database the previous release built (every table, no alembic_version) is adopted as 0001, not rebuilt."""
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        connection.execute(text("DROP TABLE alembic_version"))
+        connection.execute(text("INSERT INTO client (id, company_name, billing_rate, created_at, updated_at) "
+                                "VALUES (gen_random_uuid(), 'Kept Co', 125, now(), now())"))
+    run_migrations(postgres)
+    assert _revision(postgres) == _head()
+    assert "ix_campaign_variant" in {index["name"] for index in inspect(postgres).get_indexes("campaign")}
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT company_name FROM client")).scalars().all() == ["Kept Co"]
+
+
+def test_baseline_refuses_incomplete_pre_alembic_schema(postgres) -> None:
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        connection.execute(text("DROP TABLE alembic_version"))
+        connection.execute(text("ALTER TABLE proposal DROP COLUMN include_visuals"))
+    with pytest.raises(RuntimeError, match=re.escape(REFUSAL)):
+        run_migrations(postgres)
+    assert not inspect(postgres).has_table("alembic_version")  # the refused upgrade rolled back whole

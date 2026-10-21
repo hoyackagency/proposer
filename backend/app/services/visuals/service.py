@@ -316,10 +316,3 @@ def candidate_file(session, proposal_id, candidate_id, size: str) -> Path:
     if path is None or not path.is_file():
         raise LookupError("Image not found")
     return path
-
-
-def delete_rows(session, proposal_id) -> None:
-    """Delete the proposal's visual rows. The caller commits, then removes the files."""
-    for model in (ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot):
-        for record in session.exec(select(model).where(model.proposal_id == proposal_id)).all():
-            session.delete(record)

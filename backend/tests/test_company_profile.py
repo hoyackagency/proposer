@@ -59,14 +59,6 @@ def test_duplicate_ids_are_rejected(db) -> None:
     assert http.put("/api/v1/company-profile", json=body).status_code == 422
 
 
-def test_load_falls_back_to_default_when_the_database_is_unavailable(monkeypatch) -> None:
-    def broken():
-        raise RuntimeError("no database")
-
-    monkeypatch.setattr(cp, "_session", broken)
-    assert cp.load() == cp.DEFAULT_PROFILE
-
-
 def test_new_proposals_take_the_company_default_support_percent(db, default_msa) -> None:
     from app.models import Client
 

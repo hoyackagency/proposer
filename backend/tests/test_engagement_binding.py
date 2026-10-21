@@ -137,7 +137,7 @@ def test_stored_draft_unchanged(fake_render, standard_bound) -> None:
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md")
     docs.render_preview_html(s, proposal.id)
     assert stored() == before and "chart:" not in json.dumps(before)
-    text = open(record.storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "md" / record.storage_key, encoding="utf-8").read()
     assert "chart:" not in text
     assert "# **Master Services Agreement**" in text and "# **Exhibit A Statement of Work**" in text
     contract = text.split("# **Master Services Agreement**", 1)[1]
@@ -150,7 +150,7 @@ def test_exports_bind_the_schedule_charts(fake_render, standard_bound) -> None:
     import re
     s, proposal, tmp_path = standard_bound
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md")
-    text = open(record.storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "md" / record.storage_key, encoding="utf-8").read()
     figures = re.findall(r"^\*Figure: (.+)\*$", text, re.M)
     assert len(figures) == 3 and figures[0].startswith("Cumulative invoiced amount")  # the glance page comes first
     assert figures[1].startswith("Milestones over time") and figures[2].startswith("Estimated hours")

@@ -3,7 +3,6 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -56,15 +55,3 @@ def test_proposals_filter_by_client(session) -> None:
     titles = {p["title"] for p in api(session).get("/api/v1/proposals", params={"client_id": str(a.id)}).json()}
     assert titles == {"A1", "A2"}
     assert api(session).get("/api/v1/proposals", params={"client_id": str(uuid4())}).json() == []
-
-
-def test_migration_adds_source_columns_to_an_old_client_table(monkeypatch) -> None:
-    from app.core import db as core_db
-    old = create_engine("sqlite://")
-    with old.begin() as conn:
-        conn.execute(text("CREATE TABLE client (id VARCHAR PRIMARY KEY, company_name VARCHAR NOT NULL)"))
-    monkeypatch.setattr(core_db, "engine", old)
-    core_db._ensure_client_legal_columns()
-    with old.connect() as conn:
-        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(client)"))}
-    assert {"legal_name", "entity_type", "formation_jurisdiction", "source", "source_id"} <= cols

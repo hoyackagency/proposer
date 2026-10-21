@@ -9,6 +9,7 @@ from PIL import Image
 from sqlalchemy import delete as sql_delete
 from sqlmodel import Session, select
 
+from app.models import Proposal
 from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
 from app.services.hermes_client import HermesError
 from app.services.visuals import service, slots, storage, worker
@@ -163,14 +164,14 @@ def test_result_for_a_deleted_proposal_leaves_no_files(world) -> None:
 
     def delete_everything():
         with Session(db.engine) as s:
-            service.delete_rows(s, db.proposal.id)
+            s.delete(s.get(Proposal, db.proposal.id))  # the database cascades the visual rows (WS15)
             s.commit()
 
     comfy.on_fetch = delete_everything
     clock.advance(seconds=11)
     worker.tick(db.engine, deps)
     folder = storage.proposal_dir(db.proposal.id)
-    assert not folder.exists() or list(folder.iterdir()) == []
+    assert not folder.exists()  # not even the empty directory write_candidate recreated
 
 
 def test_run_worker_returns_when_stopped(world) -> None:
@@ -229,7 +230,7 @@ def test_unexpected_error_processing_the_image_fails_the_candidate_and_leaves_no
     assert len(candidates) == 2
     assert all(c.status == "failed" and c.error.startswith("Could not process the image") for c in candidates)
     folder = storage.proposal_dir(db.proposal.id)
-    assert not folder.exists() or list(folder.iterdir()) == []
+    assert not folder.exists()  # not even the empty directory write_candidate recreated
     assert [record.exc_info[0] for record in logged_failures(caplog)] == [Image.DecompressionBombError] * 2
     clock.advance(seconds=60)
     worker.tick(db.engine, deps)
@@ -239,13 +240,13 @@ def test_unexpected_error_processing_the_image_fails_the_candidate_and_leaves_no
 def test_failed_processing_removes_partly_written_files(world, monkeypatch) -> None:
     db, comfy, clock, deps = world
 
-    def disk_fills_after_the_original(proposal_id, candidate_id, processed):
+    def disk_fills_after_the_print(proposal_id, candidate_id, processed):
         folder = storage.proposal_dir(proposal_id)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{candidate_id}.png").write_bytes(processed.original_png)
+        (folder / f"{candidate_id}.print.jpg").write_bytes(processed.print_jpeg)
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(worker.storage, "write_candidate", disk_fills_after_the_original)
+    monkeypatch.setattr(worker.storage, "write_candidate", disk_fills_after_the_print)
     service.regenerate(db.session, db.proposal, "cover", SCENE)
     worker.tick(db.engine, deps)
     clock.advance(seconds=11)

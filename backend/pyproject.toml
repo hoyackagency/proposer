@@ -4,11 +4,18 @@ version = "0.1.0"
 description = "FastAPI backend for the Hoyack proposal writing system"
 requires-python = ">=3.11"
 dependencies = [
-  "fastapi>=0.115.0",
-  "uvicorn[standard]>=0.30.0",
-  "sqlmodel>=0.0.22",
-  "psycopg[binary]>=3.2.0",
-  "pydantic-settings>=2.4.0",
+  # Exact pins: the set the merge gate tests (scripts/check.sh) is the set that runs. The schema's timestamp columns
+  # depend on it: sqlmodel 0.0.48 maps every datetime field to a timezone-aware UTCDateTime, an older sqlmodel to a
+  # naive DateTime (tests/test_db_engine.py guards it). Move them together and re-run the gate.
+  "fastapi==0.149.0",
+  "starlette==1.9.0",
+  "uvicorn[standard]==0.54.0",
+  "sqlmodel==0.0.48",
+  "sqlalchemy==2.1.5",
+  "alembic==1.20.0",
+  "psycopg[binary]==3.3.6",
+  "pydantic==2.14.1",
+  "pydantic-settings==2.16.0",
   "python-dotenv>=1.0.0",
   "python-multipart>=0.0.9",
   "python-docx>=1.1.2",
@@ -21,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3.0", "playwright>=1.47,<2", "httpx>=0.27.0"]
+dev = ["pytest>=8.3.0", "playwright>=1.47,<2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -29,6 +36,10 @@ pythonpath = ["."]
 markers = [
   "pipeline: full write→review→visuals→export scenarios (slow, ~40 s each)",
   "smoke: Playwright browser smoke (needs the frontend dist and the playwright package)",
+]
+filterwarnings = [
+  # starlette 1.9 wants `httpx2` for its TestClient; switching the test HTTP client is a separate change (not done in WS15).
+  'ignore:Using `httpx` with `starlette\.testclient` is deprecated; install `httpx2` instead\.:starlette.exceptions.StarletteDeprecationWarning',
 ]
 
 [tool.setuptools.packages.find]

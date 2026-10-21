@@ -18,11 +18,17 @@ settings = get_settings()
 
 
 def _log_llm_status() -> None:
-    """Log the status object once; off the event loop because it makes a network GET."""
+    """Log the status object once; off the event loop because it makes a network GET. The thread has no request, so
+    it opens one short session of its own for the role-profile reads."""
+    from sqlmodel import Session
+
+    from app.core import db
     from app.services import llm_status
 
     try:
-        LOGGER.info("llm.status %s", json.dumps(llm_status.status(), default=str))
+        with Session(db.engine) as session:
+            status = llm_status.status(session)
+        LOGGER.info("llm.status %s", json.dumps(status, default=str))
     except Exception:  # a status read must never affect the app
         LOGGER.warning("llm.status unavailable", exc_info=True)
 

@@ -8,7 +8,6 @@ import queue
 import threading
 import time
 from contextlib import nullcontext
-from datetime import timezone
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID, uuid4
 from sqlalchemy import update
@@ -81,7 +80,7 @@ def elapsed(panel):
     """Seconds since a worker first started the panel; 0 while it is still queued."""
     if panel.started_at is None:
         return 0.0
-    return time.time() - panel.started_at.replace(tzinfo=timezone.utc).timestamp()
+    return time.time() - panel.started_at.timestamp()
 
 
 def stopped(panel, cfg):
@@ -359,8 +358,14 @@ def aggregate(engine, round_id):
         return report
 
 
+class ProposalGone(Exception):
+    """The panel's proposal was deleted under the worker; its panel rows went with it (WS15 cascade)."""
+
+
 def unchanged(session, panel):
     proposal = session.get(Proposal, panel.proposal_id)
+    if proposal is None:
+        raise ProposalGone(str(panel.proposal_id))
     latest = _latest_writer_run(session, panel.proposal_id)
     if not latest or latest.id != panel.base_run_id:
         return False
@@ -918,7 +923,11 @@ def process_panel(
         if not lease_lost.is_set():
             finish(engine, panel_id, finish_error)
             _log_panel_timing(engine, panel_id, panel_started)
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, ProposalGone) or _panel_gone(engine, panel_id):
+            # The proposal was deleted under the step and its panel went with it: nothing is left to settle.
+            LOG.info("Review panel %s stopped: its proposal was deleted (%s)", panel_id, type(exc).__name__)
+            return
         if not lease_lost.is_set():
             finish(
                 engine,
@@ -929,6 +938,15 @@ def process_panel(
     finally:
         heartbeat_stop.set()
         store.release(engine, key, owner)
+
+
+def _panel_gone(engine, panel_id) -> bool:
+    """Whether the panel row is gone; an unreadable database says no, so the original error still settles and raises."""
+    try:
+        with Session(engine) as s:
+            return s.get(ReviewPanel, panel_id) is None
+    except Exception:
+        return False
 
 
 def process_pass(engine, pass_id, writer=call_answers_writer, auditor=call_auditor):

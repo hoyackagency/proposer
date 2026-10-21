@@ -42,7 +42,7 @@ def _probe(url: str, api_key: str | None, timeout: float = 10.0) -> tuple[int | 
 
 
 @router.get("/hermes/health")
-def hermes_health(profile: str | None = None) -> dict:
+def hermes_health(session: SessionDep, profile: str | None = None) -> dict:
     """Is the Hermes gateway reachable, does the profile accept our key, is it tool-less, and may Proposer write with it?
 
     It applies the predicates of hermes_client.preflight (a model is advertised, the toolsets are reported, and none is
@@ -51,7 +51,7 @@ def hermes_health(profile: str | None = None) -> dict:
     the profile.
     """
     settings = get_settings()
-    default_profile = pws.default_hermes_profile()
+    default_profile = pws.default_hermes_profile(session)
     profile = (profile or default_profile).strip()
     if not pws.HERMES_PROFILE_RE.match(profile):
         raise HTTPException(status_code=422, detail="Invalid Hermes profile name.")
@@ -80,7 +80,7 @@ def hermes_health(profile: str | None = None) -> dict:
     # WS18: the host manifest's attestation of this profile and of every role's profile. Required for ok only when
     # HERMES_REQUIRE_ATTESTATION is set (as the resolver requires it).
     result["attested"] = hermes_client.manifest_profile(profile) is not None
-    result["roles"] = llm_status.roles()
+    result["roles"] = llm_status.roles(session)
     attestation_ok = result["attested"] or not settings.hermes_require_attestation
     if not settings.hermes_api_base:
         result["errors"] = ["HERMES_API_BASE is not set."] + ([] if writer_allowed else [NOT_A_WRITER])
@@ -242,7 +242,7 @@ def llm_usage_calls(
 
 
 @router.get("/status")
-def llm_status_route() -> dict:
+def llm_status_route(session: SessionDep) -> dict:
     """Gateway health, manifest age, message cap, which writer/art-director/reviewer profiles are attested, and
     roles: every model step's role, its profile and that profile's attestation. Cached for 60 s; no model is called."""
-    return llm_status.status()
+    return llm_status.status(session)

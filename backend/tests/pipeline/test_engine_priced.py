@@ -46,7 +46,7 @@ def test_engine_priced_proposal_carries_the_charts(pipeline) -> None:
     pdf, docx, md = result.exports["pdf"], result.exports["docx"], result.exports["markdown"]
     assert 20 <= art.pdf_pages(pdf) <= 26, art.pdf_pages(pdf)
     assert art.pdf_toc_matches_headings(art.pdf_text(pdf), HEADINGS) == []
-    assert art.print_html_chart_count(pdf) == 4 and art.docx_chart_count(docx) == 4 and len(art.markdown_figures(md)) == 4
+    assert art.print_html_chart_count(result.print_html) == 4 and art.docx_chart_count(docx) == 4 and len(art.markdown_figures(md)) == 4
     assert "Engagement at a Glance" in result.markdown
     assert art.docx_visual_count(docx) == 6
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []

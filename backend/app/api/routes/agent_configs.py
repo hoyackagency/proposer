@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from app.api.deps import SessionDep
@@ -17,7 +18,7 @@ def create_agent_config(payload: AgentConfigCreate, session: SessionDep) -> Agen
     _validate_json(payload.settings_json)
     config = AgentConfig.model_validate(payload)
     session.add(config)
-    session.commit()
+    _commit_unique(session)
     session.refresh(config)
     return config
 
@@ -39,9 +40,17 @@ def update_agent_config(config_id: UUID, payload: AgentConfigUpdate, session: Se
         setattr(config, key, value)
     config.updated_at = datetime.now(timezone.utc)
     session.add(config)
-    session.commit()
+    _commit_unique(session)
     session.refresh(config)
     return config
+
+
+def _commit_unique(session: SessionDep) -> None:
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail="agent_key already exists") from exc
 
 
 def _validate_json(value: str) -> None:

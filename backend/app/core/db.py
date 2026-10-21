@@ -1,152 +1,108 @@
 from collections.abc import Generator
 
 import json
+import logging
+import time
+from pathlib import Path
+from typing import Any
 
-from sqlalchemy import inspect, text
+from alembic import command
+from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy import Engine, event, make_url
+from sqlalchemy.orm import object_session
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.core.config import get_settings
 from app.models import AgentConfig, Campaign
 
+LOGGER = logging.getLogger(__name__)
 settings = get_settings()
 
 
-def build_engine(database_url: str):
-    """The application engine for a database URL.
+def _enforce_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
 
-    pool_pre_ping=True: a pooled connection the server has closed (a Postgres restart, an idle timeout) is tested and
-    replaced before it is handed out, instead of failing the first request after the outage. SQLite ignores it; its
-    connect_args are unchanged.
+
+def make_engine(database_url: str, **engine_kwargs: Any) -> Engine:
+    """The engine factory: the application and the shared test fixtures build their engines here (WS15).
+
+    pool_pre_ping is always on and is not a parameter: a pooled connection the server has closed (a Postgres restart,
+    an idle timeout) is tested and replaced before it is handed out, instead of failing the first request after the
+    outage. SQLite ignores it.
+
+    A SQLite engine also gets check_same_thread=False (requests run on worker threads), merged under any connect_args
+    the caller passes, and PRAGMA foreign_keys=ON on every connection it opens. SQLite checks foreign keys, and runs
+    ON DELETE actions, only on connections that ask; without the pragma a SQLite database accepts an orphan row that
+    Postgres rejects and skips a cascade that Postgres performs. Every other database gets the caller's connect_args
+    as they are.
     """
-    connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
-    return create_engine(database_url, connect_args=connect_args, pool_pre_ping=True)
+    is_sqlite = make_url(database_url).get_backend_name() == "sqlite"
+    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    connect_args.update(engine_kwargs.pop("connect_args", None) or {})
+    engine = create_engine(database_url, **{**engine_kwargs, "connect_args": connect_args, "pool_pre_ping": True})
+    if is_sqlite:
+        event.listen(engine, "connect", _enforce_sqlite_foreign_keys)
+    return engine
 
 
-engine = build_engine(settings.database_url)
+engine = make_engine(settings.database_url)
 
 
-def init_db() -> None:
-    SQLModel.metadata.create_all(engine)
-    _run_lightweight_migrations()
-    _ensure_proposal_columns()
-    _ensure_client_legal_columns()
-    _ensure_campaign_columns()
-    _ensure_review_columns()
-    _ensure_document_columns()
+def alembic_config() -> Config:
+    """The Alembic configuration: backend/alembic.ini (/app/alembic.ini in the image) and the alembic/ beside it.
+
+    The ini's prepend_sys_path lets the CLI import the app from any working directory. In process the app is already
+    imported, so it is dropped: every command would otherwise put backend/ on sys.path once more.
+    """
+    config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+    config.set_main_option("prepend_sys_path", "")
+    return config
+
+
+def run_migrations(engine: Engine) -> None:
+    """Upgrade the database to the newest revision in process, in one transaction, and log one db.migrate line.
+
+    The connection of an engine.begin() block is handed to alembic/env.py, whose begin_transaction() joins it, so the
+    revisions commit together or not at all (Postgres DDL is transactional): a failed upgrade leaves the database as it
+    was. A database already at head costs a version read. The line names the revision before and after, and the
+    seconds taken, also when there was nothing to do.
+    """
+    config = alembic_config()
+    started = time.perf_counter()
+    with engine.begin() as connection:
+        version = MigrationContext.configure(connection)  # reads alembic_version afresh on every call
+        before = version.get_current_revision()
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+        after = version.get_current_revision()
+    LOGGER.info("db.migrate from=%s to=%s seconds=%.2f", before or "none", after, time.perf_counter() - started)
+
+
+def init_db(engine: Engine | None = None) -> None:
+    """Bring the schema up to the models, then seed the defaults. The app lifespan calls it at startup.
+
+    Postgres is migrated: run_migrations upgrades it to head, and the revisions under backend/alembic/versions are the
+    only thing that changes its schema (the baseline recognises a database from before Alembic). Any other database,
+    in practice the SQLite of the unit suite and of a host dev server, is built from the models with create_all and
+    never runs Alembic. The engine's dialect decides, never settings.database_url.
+
+    engine defaults to the module engine as it is at call time, so a test that patches db.engine is honoured; the
+    seeders open their sessions on the module engine.
+    """
+    if engine is None:
+        engine = globals()["engine"]  # the module engine, looked up now (the parameter shadows its name)
+    if engine.dialect.name == "postgresql":
+        run_migrations(engine)
+    else:
+        SQLModel.metadata.create_all(engine)
     _ensure_default_campaigns()
     _ensure_default_agent_configs()
     _ensure_visual_agent_config()
     _ensure_thunderstaff_seeds()
     _ensure_company_profile()
-
-
-def _run_lightweight_migrations() -> None:
-    if not settings.database_url.startswith("sqlite"):
-        return
-    with engine.begin() as connection:
-        columns = {column["name"] for column in inspect(connection).get_columns("proposal")}
-        if "msa_template" not in columns:
-            connection.execute(text("ALTER TABLE proposal ADD COLUMN msa_template VARCHAR DEFAULT 'MSA-2026.md' NOT NULL"))
-        if "campaign_ids_json" not in columns:
-            connection.execute(text("ALTER TABLE proposal ADD COLUMN campaign_ids_json VARCHAR DEFAULT '[]' NOT NULL"))
-        if "pricing_method" not in columns:
-            connection.execute(text("ALTER TABLE proposal ADD COLUMN pricing_method VARCHAR DEFAULT 'auto' NOT NULL"))
-        if "billing_rate_override" not in columns:
-            connection.execute(text("ALTER TABLE proposal ADD COLUMN billing_rate_override FLOAT"))
-        if "upwork_safe" not in columns:
-            connection.execute(text("ALTER TABLE proposal ADD COLUMN upwork_safe BOOLEAN DEFAULT 0 NOT NULL"))
-        client_columns = {column["name"] for column in inspect(connection).get_columns("client")}
-        if "logo_path" not in client_columns:
-            connection.execute(text("ALTER TABLE client ADD COLUMN logo_path VARCHAR"))
-        if "contact_email" not in client_columns:
-            connection.execute(text("ALTER TABLE client ADD COLUMN contact_email VARCHAR"))
-        if "address" not in client_columns:
-            connection.execute(text("ALTER TABLE client ADD COLUMN address VARCHAR"))
-        if "billing_rate" not in client_columns:
-            connection.execute(text("ALTER TABLE client ADD COLUMN billing_rate FLOAT DEFAULT 125 NOT NULL"))
-
-
-def _ensure_proposal_columns() -> None:
-    """Add new proposal columns to existing tables on any backend (SQLite or Postgres).
-
-    Same rationale as ``_ensure_campaign_columns``: the Docker stack runs Postgres, where
-    ``create_all`` will not add columns to a table that already exists. ``DEFAULT FALSE`` is
-    valid on both engines, unlike the ``DEFAULT 0`` used by the SQLite-only migrations above.
-    """
-    new_columns = {
-        "proposal_template": "ALTER TABLE proposal ADD COLUMN proposal_template VARCHAR DEFAULT 'default' NOT NULL",
-        "bid_context_json": "ALTER TABLE proposal ADD COLUMN bid_context_json TEXT DEFAULT '{}' NOT NULL",
-        "gov_attach_msa": "ALTER TABLE proposal ADD COLUMN gov_attach_msa BOOLEAN DEFAULT FALSE NOT NULL",
-        # NULL for existing proposals so their exports do not change; new proposals default to 15 in the model.
-        "support_annual_percent": "ALTER TABLE proposal ADD COLUMN support_annual_percent FLOAT",
-        "payment_terms_json": "ALTER TABLE proposal ADD COLUMN payment_terms_json TEXT",
-        "engine_offer_json": "ALTER TABLE proposal ADD COLUMN engine_offer_json TEXT",
-        "experience_json": "ALTER TABLE proposal ADD COLUMN experience_json TEXT DEFAULT '{}' NOT NULL",
-        "msa_fields_json": "ALTER TABLE proposal ADD COLUMN msa_fields_json TEXT DEFAULT '{}' NOT NULL",
-        "hide_scope_limitations": (
-            "ALTER TABLE proposal ADD COLUMN hide_scope_limitations BOOLEAN DEFAULT FALSE NOT NULL"
-        ),
-        "include_charts": "ALTER TABLE proposal ADD COLUMN include_charts BOOLEAN DEFAULT TRUE NOT NULL",
-        "include_glance": "ALTER TABLE proposal ADD COLUMN include_glance BOOLEAN DEFAULT TRUE NOT NULL",
-        "include_visuals": "ALTER TABLE proposal ADD COLUMN include_visuals BOOLEAN DEFAULT TRUE NOT NULL",
-    }
-    with engine.begin() as connection:
-        existing = {column["name"] for column in inspect(connection).get_columns("proposal")}
-        for name, statement in new_columns.items():
-            if name not in existing:
-                connection.execute(text(statement))
-
-
-def _ensure_document_columns() -> None:
-    """The export check report on generated documents (WS2); NULL for documents exported before it existed."""
-    with engine.begin() as connection:
-        existing = {column["name"] for column in inspect(connection).get_columns("generateddocument")}
-        if "check_report_json" not in existing:
-            connection.execute(text("ALTER TABLE generateddocument ADD COLUMN check_report_json TEXT"))
-
-
-def _ensure_review_columns() -> None:
-    """Add review-panel columns introduced after the review tables were first created.
-
-    ``create_all`` creates missing tables but never adds a column to an existing one, on SQLite
-    or Postgres. Idempotent through the inspector check.
-    """
-    new_columns = {
-        "revision_status": "ALTER TABLE reviewpanel ADD COLUMN revision_status VARCHAR",
-        "started_at": "ALTER TABLE reviewpanel ADD COLUMN started_at TIMESTAMP",
-    }
-    with engine.begin() as connection:
-        inspector = inspect(connection)
-        if not inspector.has_table("reviewpanel"):
-            return
-        existing = {column["name"] for column in inspector.get_columns("reviewpanel")}
-        for name, statement in new_columns.items():
-            if name not in existing:
-                connection.execute(text(statement))
-
-
-def _ensure_campaign_columns() -> None:
-    """Add new campaign columns to existing tables on any backend (SQLite or Postgres).
-
-    The generic ``ALTER TABLE ... ADD COLUMN`` statements are valid on both engines, and the
-    inspector check keeps this idempotent. Kept separate from the SQLite-only migrations because
-    the Docker stack runs Postgres, where ``create_all`` will not add columns to an existing table.
-    """
-    new_columns = {
-        "voice_and_tone": "ALTER TABLE campaign ADD COLUMN voice_and_tone VARCHAR",
-        "win_themes_json": "ALTER TABLE campaign ADD COLUMN win_themes_json VARCHAR DEFAULT '[]' NOT NULL",
-        "target_client_profile": "ALTER TABLE campaign ADD COLUMN target_client_profile VARCHAR",
-        "default_deliverables_json": "ALTER TABLE campaign ADD COLUMN default_deliverables_json VARCHAR DEFAULT '[]' NOT NULL",
-        "default_exclusions_json": "ALTER TABLE campaign ADD COLUMN default_exclusions_json VARCHAR DEFAULT '[]' NOT NULL",
-        "default_pricing_table_json": "ALTER TABLE campaign ADD COLUMN default_pricing_table_json VARCHAR DEFAULT '[]' NOT NULL",
-        "variant": "ALTER TABLE campaign ADD COLUMN variant VARCHAR DEFAULT 'hoyack_consultative' NOT NULL",
-        "thunderstaff_defaults_json": "ALTER TABLE campaign ADD COLUMN thunderstaff_defaults_json VARCHAR DEFAULT '{}' NOT NULL",
-    }
-    with engine.begin() as connection:
-        existing = {column["name"] for column in inspect(connection).get_columns("campaign")}
-        for name, statement in new_columns.items():
-            if name not in existing:
-                connection.execute(text(statement))
 
 
 def _ensure_default_campaigns() -> None:
@@ -228,7 +184,7 @@ def _ensure_default_campaigns() -> None:
 
 def _ensure_default_agent_configs() -> None:
     with Session(engine) as session:
-        existing = session.exec(select(AgentConfig).where(AgentConfig.agent_key == "proposal_writer", AgentConfig.name == "Default Proposal Writer")).first()
+        existing = session.exec(select(AgentConfig).where(AgentConfig.agent_key == "proposal_writer")).first()
         if existing is not None:
             return
         config = AgentConfig(
@@ -381,17 +337,18 @@ def get_session() -> Generator[Session, None, None]:
         yield session
 
 
+def session_of(obj) -> Session:
+    """The session `obj` is attached to, for code that holds a row but not its session (WS15): it reads through the
+    caller's session, never an ad-hoc one on the module engine. A detached object is an error, not a reason to open one.
+    """
+    session = object_session(obj)
+    if session is None:
+        raise RuntimeError(f"{type(obj).__name__} is detached")
+    return session
+
+
 def _ensure_company_profile() -> None:
     from app.services.company_profile import get_profile
 
     with Session(engine) as session:
         get_profile(session)
-
-
-def _ensure_client_legal_columns() -> None:
-    """Client contract details (WS1) and deal source (WS17); VARCHAR without defaults is valid on SQLite and Postgres."""
-    with engine.begin() as connection:
-        existing = {column["name"] for column in inspect(connection).get_columns("client")}
-        for name in ("legal_name", "entity_type", "formation_jurisdiction", "source", "source_id"):
-            if name not in existing:
-                connection.execute(text(f"ALTER TABLE client ADD COLUMN {name} VARCHAR"))

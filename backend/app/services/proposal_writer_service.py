@@ -1,3 +1,4 @@
+import functools
 import json
 import logging
 import logging.handlers
@@ -16,6 +17,7 @@ from sqlmodel import Session, select
 
 from app.core import config as app_config
 from app.core.config import get_settings
+from app.core.db import session_of
 from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
@@ -81,16 +83,19 @@ def _is_standard_writer_path(proposal: Proposal, request: ProposalWriterRequest)
     return variant_registry.variant_for_campaigns(_proposal_campaigns(proposal)).key != THUNDERSTAFF_VARIANT_KEY
 
 
-def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal | None) -> PaymentTerms | None:
-    """Request, then proposal, then company default. Upwork-safe proposals always pay through Upwork escrow."""
+def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal) -> PaymentTerms | None:
+    """Request, then proposal, then company default. Upwork-safe proposals always pay through Upwork escrow.
+
+    The company default is read through the proposal's own session; a failed read raises (WS15: never a silent
+    default)."""
     terms = request.payment_terms
-    if terms is None and proposal is not None and proposal.payment_terms:
+    if terms is None and proposal.payment_terms:
         terms = PaymentTerms.model_validate(proposal.payment_terms)
     if terms is None:
-        from app.services.company_profile import load as load_company_profile
+        from app.services import company_profile
 
-        terms = load_company_profile().default_payment_terms
-    if terms is not None and proposal is not None and proposal.upwork_safe and terms.type != "upwork_escrow":
+        terms = company_profile.get_profile(session_of(proposal)).default_payment_terms
+    if terms is not None and proposal.upwork_safe and terms.type != "upwork_escrow":
         terms = terms.model_copy(update={"type": "upwork_escrow"})
     return terms
 
@@ -98,7 +103,7 @@ def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal | 
 def _apply_experience(draft: ProposalDraft, proposal: Proposal) -> ProposalDraft:
     from app.services import company_profile, experience as experience_service
 
-    return experience_service.apply_experience(draft, company_profile.load(), proposal.experience)
+    return experience_service.apply_experience(draft, company_profile.get_profile(session_of(proposal)), proposal.experience)
 
 
 def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
@@ -286,9 +291,9 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             campaigns=campaigns,
             request=request,
             run=run,
-            context=_proposal_context(proposal, client, list(qa_records), pricing, request),
+            context=_proposal_context(proposal, client, list(qa_records), pricing, request, session=session),
             payment_terms=_payment_terms_for_request(request),
-            resolve_llm=_resolve_llm_config,
+            resolve_llm=functools.partial(_resolve_llm_config, session=session),
             configure_env=_prepare_hermes,
             extract_json=_extract_json,
         )
@@ -306,7 +311,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
     view = None  # the engine offer that prices this draft (WS3c), when there is one
     try:
         stage_started = time.perf_counter()
-        llm_config = _resolve_llm_config(request)
+        llm_config = _resolve_llm_config(request, session=session)
         _log_generation_event(
             "proposal_writer.llm_resolved",
             run=run,
@@ -323,7 +328,10 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
 
         view = engine_pricing.engine_offer_view(session, proposal) if _is_standard_writer_path(proposal, request) else None
         facts = engine_pricing_render.facts_block(view, engine_pricing.payment_terms_text(session, proposal)) if view else None
-        raw_draft = _run_writer_tasks(proposal, client, qa_records, pricing, request, run_id=run.id, **({"engine_facts": facts} if facts else {}))
+        raw_draft = _run_writer_tasks(
+            proposal, client, qa_records, pricing, request, run_id=run.id, session=session,
+            **({"engine_facts": facts} if facts else {}),
+        )
         if view:
             # The engine prices this draft: the writer's own sizing is never rendered or stored.
             raw_draft = raw_draft.model_copy(update={"pricing_model": None})
@@ -344,7 +352,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
         if view:
-            draft = draft.model_copy(update={"milestone_scope": engine_pricing.describe_milestones(view, request)})
+            draft = draft.model_copy(update={"milestone_scope": engine_pricing.describe_milestones(view, request, session=session)})
         _log_generation_event(
             "proposal_writer.draft_finalized",
             run=run,
@@ -888,8 +896,8 @@ def _regenerate_pricing_section(
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
     model_used = "deterministic-pricing-fallback"
     try:
-        cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request)
-        llm_config = _resolve_llm_config(writer_request, role="pricing")
+        cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request, session=session)
+        llm_config = _resolve_llm_config(writer_request, role="pricing", session=session)
         model_used = _llm_model_used(llm_config)
     except Exception:
         target_budget = writer_request.target_budget or (pricing.total_project_budget if pricing else 0)
@@ -982,12 +990,12 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
     )
 
 
-def default_hermes_profile() -> str:
+def default_hermes_profile(session: Session) -> str:
     """The writer-role profile a request without hermes_profile resolves to (llm_roles.profile_for)."""
-    return llm_roles.profile_for("writer")
+    return llm_roles.profile_for("writer", session=session)
 
 
-def _resolve_llm_config(request: ProposalWriterRequest, role: str = "writer") -> dict[str, object]:
+def _resolve_llm_config(request: ProposalWriterRequest, *, role: str = "writer", session: Session) -> dict[str, object]:
     """The Hermes profile that answers this request's `role` step and how the gateway is reached.
 
     Proposer chooses only the profile (llm_roles.profile_for: the request names the writer role only, then the active
@@ -997,7 +1005,7 @@ def _resolve_llm_config(request: ProposalWriterRequest, role: str = "writer") ->
     the host manifest must attest it too (hermes_client.require_attested).
     """
     settings = get_settings()
-    profile = llm_roles.profile_for(role, request)
+    profile = llm_roles.profile_for(role, request, session=session)
     if not HERMES_PROFILE_RE.match(profile):
         raise RuntimeError(invalid_profile_message(profile))
     allowed = app_config.writer_profiles()
@@ -1041,14 +1049,16 @@ def _llm_model_used(llm_config: dict[str, object]) -> str:
     return str(llm_config.get("model_used") or llm_config["model_string"])
 
 
-def _role_configs(request: ProposalWriterRequest, roles: tuple[str, ...]) -> dict[str, dict[str, object]]:
+def _role_configs(
+    request: ProposalWriterRequest, roles: tuple[str, ...], *, session: Session
+) -> dict[str, dict[str, object]]:
     """Each role's resolved config (_resolve_llm_config), by role."""
-    return {role: _resolve_llm_config(request, role=role) for role in roles}
+    return {role: _resolve_llm_config(request, role=role, session=session) for role in roles}
 
 
-def _prepared_profiles(request: ProposalWriterRequest, roles: tuple[str, ...]) -> dict[str, str]:
+def _prepared_profiles(request: ProposalWriterRequest, roles: tuple[str, ...], *, session: Session) -> dict[str, str]:
     """Each role's profile, resolved, with every distinct profile preflighted (_prepare_hermes) once before any call."""
-    return _prepare_profiles(_role_configs(request, roles))
+    return _prepare_profiles(_role_configs(request, roles, session=session))
 
 
 def _prepare_profiles(configs: dict[str, dict[str, object]]) -> dict[str, str]:
@@ -1061,9 +1071,9 @@ def _prepare_profiles(configs: dict[str, dict[str, object]]) -> dict[str, str]:
     return {role: str(config["hermes_profile"]) for role, config in configs.items()}
 
 
-def _prepared_profile(request: ProposalWriterRequest, role: str) -> str:
+def _prepared_profile(request: ProposalWriterRequest, role: str, *, session: Session) -> str:
     """The `role` step's profile, resolved and preflighted before its first call."""
-    return _prepared_profiles(request, (role,))[role]
+    return _prepared_profiles(request, (role,), session=session)[role]
 
 
 def _prepare_hermes(llm_config: dict[str, object]) -> None:
@@ -1097,11 +1107,13 @@ def _run_writer_tasks(
     request: ProposalWriterRequest,
     run_id: UUID | None = None,
     engine_facts: str | None = None,
+    *,
+    session: Session,
 ) -> ProposalDraft:
     started = time.perf_counter()
     # Ruling U: each task goes to its role's profile (estimate -> estimator, pricing -> pricing, write -> writer).
     roles = ("estimator", "writer") if engine_facts else ("estimator", "pricing", "writer")
-    configs = _role_configs(request, roles)
+    configs = _role_configs(request, roles, session=session)
     llm_config = configs["writer"]  # the writer role's config labels the logged events
     _log_generation_event(
         "writer.configure_provider.start",
@@ -1134,7 +1146,7 @@ def _run_writer_tasks(
     )
 
     stage_started = time.perf_counter()
-    context = _proposal_context(proposal, client, qa_records, pricing, request, engine_facts=engine_facts)
+    context = _proposal_context(proposal, client, qa_records, pricing, request, engine_facts=engine_facts, session=session)
     _log_generation_event(
         "writer.context_built",
         proposal=proposal,
@@ -1310,9 +1322,11 @@ def _run_pricing_modeler(
     pricing: PricingModel | None,
     current: ProposalDraft,
     request: ProposalWriterRequest,
+    *,
+    session: Session,
 ) -> PricingCostModel:
-    profile = _prepared_profile(request, "pricing")
-    context = _proposal_context(proposal, client, qa_records, pricing, request)
+    profile = _prepared_profile(request, "pricing", session=session)
+    context = _proposal_context(proposal, client, qa_records, pricing, request, session=session)
     current_context = f"""
 Current proposal draft:
 Overview: {current.overview_objectives}
@@ -1474,8 +1488,10 @@ def _proposal_context(
     planning_block: str | None = None,
     excerpt_chars: int | None = None,
     engine_facts: str | None = None,
+    *,
+    session: Session,
 ) -> str:
-    """The writer's context. excerpt_chars (the master revision only) cuts the long free text
+    """The writer's context. Agent settings and the company profile are read through `session`. excerpt_chars (the master revision only) cuts the long free text
     (proposal notes, the client's known context, Q&A answers) to bounded excerpts; campaign
     scope, constraints, budget, pricing method and rate and the writing rules stay whole."""
     qa = "\n".join(
@@ -1499,7 +1515,7 @@ def _proposal_context(
     # A planning request is one path: the Hoyack rules carry it even when the
     # proposal's campaign names another variant (Thunderstaff).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
-    agent_settings = _active_agent_settings(variant.agent_key)
+    agent_settings = _active_agent_settings(session, variant.agent_key)
     prompt_settings = {k: v for k, v in agent_settings.items() if k not in PROMPT_EXCLUDED_SETTINGS}
     writing_rules = variant.render_writing_rules(
         _payment_terms_for_request(request),
@@ -1509,7 +1525,7 @@ def _proposal_context(
     from app.services import company_profile, experience as experience_service
 
     standard_path = not _is_planning_request(request) and variant.key != THUNDERSTAFF_VARIANT_KEY
-    experience_block = "\n\n" + experience_service.prompt_block(company_profile.load(), proposal.experience) if standard_path else ""
+    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience) if standard_path else ""
     planning_suffix = ""
     planning_rules = ""
     if _is_planning_request(request):
@@ -1895,22 +1911,21 @@ def _client_billing_rate(client: Client | None) -> float:
     return float(client.billing_rate) if client and client.billing_rate else DEFAULT_BILLING_RATE
 
 
-def _active_agent_settings(agent_key: str) -> dict:
-    from app.core.db import engine
-
-    with Session(engine) as db:
-        config = db.exec(
-            select(AgentConfig)
-            .where(AgentConfig.agent_key == agent_key, AgentConfig.is_active == True)  # noqa: E712
-            .order_by(AgentConfig.updated_at.desc())
-        ).first()
-        if not config:
-            return {}
-        try:
-            parsed = json.loads(config.settings_json or "{}")
-        except json.JSONDecodeError:
-            return {}
-        return parsed if isinstance(parsed, dict) else {}
+def _active_agent_settings(session: Session, agent_key: str) -> dict:
+    """The newest active AgentConfig's settings for `agent_key`, read through the caller's session; {} when there is
+    none or its JSON is not an object."""
+    config = session.exec(
+        select(AgentConfig)
+        .where(AgentConfig.agent_key == agent_key, AgentConfig.is_active == True)  # noqa: E712
+        .order_by(AgentConfig.updated_at.desc())
+    ).first()
+    if not config:
+        return {}
+    try:
+        parsed = json.loads(config.settings_json or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _effective_billing_rate(client: Client | None, request: ProposalWriterRequest, proposal: Proposal | None = None) -> float:

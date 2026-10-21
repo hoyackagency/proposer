@@ -68,7 +68,7 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert 16 <= art.pdf_pages(pdf) <= 22, art.pdf_pages(pdf)
     text = art.pdf_text(pdf)
     assert art.pdf_toc_matches_headings(text, HEADINGS) == []
-    assert art.print_html_chart_count(pdf) == 3 and art.docx_chart_count(docx) == 3 and len(art.markdown_figures(md)) == 3
+    assert art.print_html_chart_count(result.print_html) == 3 and art.docx_chart_count(docx) == 3 and len(art.markdown_figures(md)) == 3
     assert "Engagement at a Glance" in result.markdown
     assert art.docx_visual_count(docx) == 6
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
@@ -101,7 +101,7 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
         download = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/documents/{record['id']}")
         assert download.status_code == 200 and len(download.content) > 1000, (fmt, download.status_code)
     markdown = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/markdown"))
-    answered_md = Path(markdown["storage_key"]).read_text(encoding="utf-8")
+    answered_md = (pipeline.documents_dir / markdown["storage_key"]).read_text(encoding="utf-8")
     assert scripts.ANSWER_LIMITATION in answered_md and scripts.NEW_LIMITATION in answered_md and scripts.GUARANTEE not in answered_md
     flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "review.answers", "review.audit", "visuals.scenes"},
                               answer_passes=1)

@@ -62,6 +62,7 @@ class Result:
     checks: dict[str, dict]
     exports: dict[str, Path]
     markdown: str
+    print_html: str  # the preview: the print HTML a PDF export renders from, which the export itself does not keep
 
 
 @dataclass
@@ -105,12 +106,15 @@ def run_pipeline(p: Pipeline, scenario: Scenario) -> Result:
     exports: dict[str, Path] = {}
     for fmt, ext in FORMATS.items():
         record = _ok(http.post(f"{API}/proposals/{pid}/documents/{fmt}"))
-        assert Path(record["storage_key"]).resolve().is_relative_to(p.documents_dir.resolve()), record["storage_key"]
+        stored = p.documents_dir / record["storage_key"]  # a bare file name in the configured directory
+        assert record["storage_key"] == record["filename"] == stored.name and stored.is_file(), record["storage_key"]
         download = http.get(f"{API}/proposals/{pid}/documents/{record['id']}")
         assert download.status_code == 200 and len(download.content) > 1000, (fmt, download.status_code)
         (p.tmp / f"{scenario.name}.{ext}").write_bytes(download.content)
-        exports[fmt] = Path(record["storage_key"])  # the stored file (the .print.html sits beside the PDF)
-    return Result(pid, review, visuals, checks, exports, exports["markdown"].read_text(encoding="utf-8"))
+        exports[fmt] = stored
+    preview = http.get(f"{API}/proposals/{pid}/documents/preview")
+    assert preview.status_code == 200, preview.status_code
+    return Result(pid, review, visuals, checks, exports, exports["markdown"].read_text(encoding="utf-8"), preview.text)
 
 
 PASS_DONE = {"completed", "no_changes", "failed"}

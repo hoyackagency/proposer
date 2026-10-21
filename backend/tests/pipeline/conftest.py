@@ -11,7 +11,6 @@ import uuid
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import event, text
-from sqlmodel import SQLModel, create_engine
 
 import app.core.db as db
 from app.core.config import get_settings
@@ -55,10 +54,10 @@ def _engine(tmp: Path):
     url = os.environ.get("PIPELINE_DATABASE_URL")
     if url:
         schema = f"pipeline_{uuid.uuid4().hex[:8]}"
-        admin = create_engine(url, isolation_level="AUTOCOMMIT")
+        admin = db.make_engine(url, isolation_level="AUTOCOMMIT")
         with admin.connect() as conn:
             conn.execute(text(f'CREATE SCHEMA "{schema}"'))
-        engine = create_engine(url, pool_pre_ping=True, connect_args={"options": f"-csearch_path={schema}"})
+        engine = db.make_engine(url, connect_args={"options": f"-csearch_path={schema}"})
 
         def drop():
             engine.dispose()
@@ -66,20 +65,30 @@ def _engine(tmp: Path):
                 conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
             admin.dispose()
         return engine, drop
-    engine = create_engine(f"sqlite:///{tmp / 'pipeline.db'}", connect_args={"check_same_thread": False, "timeout": 30})
+    engine = db.make_engine(f"sqlite:///{tmp / 'pipeline.db'}", connect_args={"timeout": 30})
 
     @event.listens_for(engine, "connect")
-    def pragmas(conn, _):
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA foreign_keys=ON")
+    def wal(conn, _):
+        conn.execute("PRAGMA journal_mode=WAL")  # make_engine has already switched foreign keys on
     return engine, engine.dispose
+
+
+@pytest.fixture
+def bare_engine(tmp_path):
+    """An empty per-test database and nothing else (no schema, no app), on Postgres when PIPELINE_DATABASE_URL is set."""
+    engine, teardown = _engine(tmp_path)
+    try:
+        yield engine
+    finally:
+        teardown()
 
 
 @pytest.fixture
 def pipeline(pipeline_tmp, monkeypatch):
     tmp = pipeline_tmp
     engine, teardown = _engine(tmp)
-    SQLModel.metadata.create_all(engine)
+    # No create_all here: the lifespan's init_db() builds the schema, by migration on Postgres (the revisions do not
+    # apply over a schema create_all has already built) and by create_all on SQLite.
     monkeypatch.setattr(db, "engine", engine)          # lifespan init_db(), get_session and both workers use this
     app.dependency_overrides.clear()
 
@@ -111,7 +120,7 @@ def pipeline(pipeline_tmp, monkeypatch):
 
     holder: dict = {"draft": None}
 
-    def fake_writer(proposal, client, qa_records, pricing, request, run_id=None, engine_facts=None):
+    def fake_writer(proposal, client, qa_records, pricing, request, run_id=None, engine_facts=None, *, session):
         assert holder["draft"] is not None, "scenario set no draft"
         return ProposalDraft.model_validate(holder["draft"])
     monkeypatch.setattr(pws, "_run_writer_tasks", fake_writer)

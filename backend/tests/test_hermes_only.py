@@ -10,17 +10,19 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
+from sqlmodel import Session
 
 import app.core.config as config
+import app.core.db as db
 import app.services.proposal_writer_service as pws
 from app.models import AgentRun, Client, Proposal, QARecord
 from app.schemas.proposal_writer import DIRECT_PROVIDERS_DISABLED, ProposalWriterRequest
-from app.services import company_profile, hermes_client
+from app.services import hermes_client
 
 
 @pytest.fixture
 def no_agent_config(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
 
 
 # --- the request ------------------------------------------------------------------
@@ -100,31 +102,31 @@ def test_a_stored_profile_that_is_not_a_valid_name_is_dropped() -> None:
 # --- the resolver -----------------------------------------------------------------
 
 
-def test_the_resolver_knows_only_hermes(no_agent_config) -> None:
-    cfg = pws._resolve_llm_config(ProposalWriterRequest())
+def test_the_resolver_knows_only_hermes(no_agent_config, db_session) -> None:
+    cfg = pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)
     assert cfg["provider"] == "hermes" and cfg["hermes_profile"] == "proposal-writer"
     assert cfg["base_url"] == "http://gateway.test:8643/p/proposal-writer/v1"
     assert cfg["model_used"] == "hermes/proposal-writer" and cfg["timeout"] == 900.0
     assert set(cfg) == {"provider", "hermes_profile", "model_name", "model_string", "base_url", "api_key", "timeout", "model_used"}
 
 
-def test_an_agent_config_with_only_the_old_keys_falls_to_the_settings_default(monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium"})
-    assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "proposal-writer"
-    assert pws.default_hermes_profile() == "proposal-writer"
+def test_an_agent_config_with_only_the_old_keys_falls_to_the_settings_default(monkeypatch, db_session) -> None:
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium"})
+    assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "proposal-writer"
+    assert pws.default_hermes_profile(session=db_session) == "proposal-writer"
 
 
-def test_a_blank_agent_config_profile_falls_to_the_settings_default(monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {"hermes_profile": "  "})
-    assert pws.default_hermes_profile() == "proposal-writer"
-    assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "proposal-writer"
+def test_a_blank_agent_config_profile_falls_to_the_settings_default(monkeypatch, db_session) -> None:
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "  "})
+    assert pws.default_hermes_profile(session=db_session) == "proposal-writer"
+    assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "proposal-writer"
 
 
-def test_prepare_hermes_exports_no_provider_key(no_agent_config, monkeypatch) -> None:
+def test_prepare_hermes_exports_no_provider_key(no_agent_config, monkeypatch, db_session) -> None:
     from app.services import hermes_client
 
     monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
-    pws._prepare_hermes(pws._resolve_llm_config(ProposalWriterRequest()))
+    pws._prepare_hermes(pws._resolve_llm_config(ProposalWriterRequest(), session=db_session))
     assert "OPENAI_API_KEY" not in os.environ and "ANTHROPIC_API_KEY" not in os.environ
 
 
@@ -149,56 +151,56 @@ ROLE_PROFILES = frozenset({"proposal-estimator", "proposal-pricing", "proposal-w
                            "revision-editor", "commitment-auditor"})
 
 
-def test_a_profile_outside_the_allowlist_is_refused(strict_allowlist) -> None:
+def test_a_profile_outside_the_allowlist_is_refused(strict_allowlist, db_session) -> None:
     with pytest.raises(RuntimeError, match="not an allowed writer profile") as refused:
-        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"))
+        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"), session=db_session)
     assert str(refused.value) == (
         "Hermes profile 'ceo' (role writer) is not an allowed writer profile; allowed: "
         f"{', '.join(sorted(ROLE_PROFILES))}. Add it to HERMES_WRITER_PROFILES once it is provisioned tool-less."
     )
-    assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "proposal-writer"
+    assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "proposal-writer"
     # The resolved profile is checked, wherever it came from.
-    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _key: {"hermes_profile": "ceo"})
+    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "ceo"})
     with pytest.raises(RuntimeError, match="'ceo' [(]role writer[)] is not an allowed writer profile"):
-        pws._resolve_llm_config(ProposalWriterRequest())
-    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _key: {"role_profiles": {"auditor": "ceo"}})
+        pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)
+    strict_allowlist.setattr(pws, "_active_agent_settings", lambda _session, _key: {"role_profiles": {"auditor": "ceo"}})
     with pytest.raises(RuntimeError, match="'ceo' [(]role auditor[)] is not an allowed writer profile"):
-        pws._resolve_llm_config(ProposalWriterRequest(), role="auditor")
+        pws._resolve_llm_config(ProposalWriterRequest(), role="auditor", session=db_session)
 
 
-def test_the_allowlist_is_comma_separated_and_stripped(strict_allowlist) -> None:
+def test_the_allowlist_is_comma_separated_and_stripped(strict_allowlist, db_session) -> None:
     strict_allowlist.setenv("HERMES_WRITER_PROFILES", "proposal-writer, kimi-writer")
     config.get_settings.cache_clear()
     assert config.writer_profiles() == ROLE_PROFILES | {"kimi-writer"}
-    assert pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="kimi-writer"))["base_url"] == "http://gateway.test:8643/p/kimi-writer/v1"
+    assert pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="kimi-writer"), session=db_session)["base_url"] == "http://gateway.test:8643/p/kimi-writer/v1"
     with pytest.raises(RuntimeError, match="'ceo' [(]role writer[)] is not an allowed writer profile; allowed: commitment-auditor, "):
-        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"))
+        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"), session=db_session)
 
 
-def test_the_art_director_is_not_a_writer_profile(strict_allowlist) -> None:
+def test_the_art_director_is_not_a_writer_profile(strict_allowlist, db_session) -> None:
     assert "art-director" not in config.writer_profiles()
     with pytest.raises(RuntimeError, match="'art-director' [(]role writer[)] is not an allowed writer profile"):
-        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="art-director"))
+        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="art-director"), session=db_session)
 
 
 @pytest.mark.parametrize("name", ["adversary-cfo-astra", "art-director"])
-def test_hermes_writer_profiles_rejects_art_and_reviewer_profiles(strict_allowlist, name, caplog) -> None:
+def test_hermes_writer_profiles_rejects_art_and_reviewer_profiles(strict_allowlist, name, caplog, db_session) -> None:
     strict_allowlist.setenv("HERMES_WRITER_PROFILES", f"proposal-writer, {name}, kimi-writer")
     config.get_settings.cache_clear()
     assert config.writer_profiles() == ROLE_PROFILES | {"kimi-writer"}
     assert f"ignored: {name}" in caplog.text
     with pytest.raises(RuntimeError, match=f"'{name}' [(]role writer[)] is not an allowed writer profile"):
-        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile=name))
+        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile=name), session=db_session)
 
 
 @pytest.mark.parametrize("blank", ["", " , "])
-def test_a_blank_allowlist_allows_the_role_profiles(strict_allowlist, blank) -> None:
+def test_a_blank_allowlist_allows_the_role_profiles(strict_allowlist, blank, db_session) -> None:
     strict_allowlist.setenv("HERMES_WRITER_PROFILES", blank)
     config.get_settings.cache_clear()
     assert config.writer_profiles() == ROLE_PROFILES
-    assert pws._resolve_llm_config(ProposalWriterRequest())["hermes_profile"] == "proposal-writer"
+    assert pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)["hermes_profile"] == "proposal-writer"
     with pytest.raises(RuntimeError, match="not an allowed writer profile"):
-        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"))
+        pws._resolve_llm_config(ProposalWriterRequest(hermes_profile="ceo"), session=db_session)
 
 
 # --- the prompt -------------------------------------------------------------------
@@ -209,8 +211,7 @@ def test_the_prompt_carries_no_llm_routing_keys(monkeypatch) -> None:
         "hermes_profile": "proposal-writer", "llm_provider": "openai", "llm_model": "gpt-5.6-sol", "reasoning_effort": "medium",
         "thinking_mode": "adaptive", "thinking_budget_tokens": 4096, "default_weekly_hours": 15,
     }
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: settings)
-    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: settings)
     client = Client(company_name="Golden Co", contact_name="Pat Golden", billing_rate=125)
     proposal = Proposal(client_id=client.id, title="Golden Proposal")
     qa_records = [
@@ -222,7 +223,8 @@ def test_the_prompt_carries_no_llm_routing_keys(monkeypatch) -> None:
             answer="Automate manual intake and reporting.",
         )
     ]
-    context = pws._proposal_context(proposal, client, qa_records, None, ProposalWriterRequest())
+    with Session(db.engine) as session:
+        context = pws._proposal_context(proposal, client, qa_records, None, ProposalWriterRequest(), session=session)
     for key in ("hermes_profile", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens", "gpt-5.6-sol", "proposal-writer"):
         assert key not in context
     assert "default_weekly_hours" in context

@@ -1,12 +1,30 @@
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlmodel import Field, SQLModel
+from sqlalchemy import Text
+from sqlmodel import Field, Relationship, SQLModel
+
+if TYPE_CHECKING:
+    from app.models.adversarial import ReviewAnswerPass, ReviewDispatch, ReviewPanel
+    from app.models.agent_run import AgentRun
+    from app.models.analysis import CrossExamination, PainChainAnalysis
+    from app.models.document import GeneratedDocument
+    from app.models.engine_run import EngineRun
+    from app.models.pricing_model import PricingModel
+    from app.models.qa_record import QARecord
+    from app.models.transcript import Transcript
+    from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
+
+# Every child row goes with the proposal: ON DELETE CASCADE in the database does the deleting (passive_deletes: the ORM
+# never loads the children to delete them). The lists are for reading; the app writes children by proposal_id.
+CHILDREN = {"back_populates": "proposal", "cascade_delete": True, "passive_deletes": True}
 
 
 class Proposal(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
-    client_id: UUID = Field(foreign_key="client.id", index=True)
+    # RESTRICT, and no Client.proposals: a client with proposals is never deleted, and the database is what refuses.
+    client_id: UUID = Field(foreign_key="client.id", ondelete="RESTRICT", index=True)
     title: str
     project_name: str | None = None
     status: str = Field(default="draft", index=True)
@@ -15,7 +33,9 @@ class Proposal(SQLModel, table=True):
     input_mode: str = "interactive"
     notes: str | None = None
     proposal_template: str = "default"
-    bid_context_json: str = "{}"
+    # TEXT, not the VARCHAR a str field maps to, for the five JSON columns the pre-Alembic ALTERs added as TEXT: the
+    # model states the type the database has (alembic/versions/0001_baseline.py).
+    bid_context_json: str = Field(default="{}", sa_type=Text)
     gov_attach_msa: bool = False
 
     @property
@@ -45,14 +65,14 @@ class Proposal(SQLModel, table=True):
 
     msa_template: str = "MSA-2026.md"
     # Per-proposal MSA placeholder overrides plus commitment_package / sow_warranty_days (spec 2026-10-12-msa-2026).
-    msa_fields_json: str = "{}"
+    msa_fields_json: str = Field(default="{}", sa_type=Text)
     # Optional ongoing support, % of the total project price per year (None/0 = not offered). New proposals: 15.
     support_annual_percent: float | None = 15.0
     # Structured PaymentTerms JSON; None keeps parsing the constraint text.
-    payment_terms_json: str | None = None
-    engine_offer_json: str | None = None
+    payment_terms_json: str | None = Field(default=None, sa_type=Text)
+    engine_offer_json: str | None = Field(default=None, sa_type=Text)
     # {"pinned": [...], "excluded": [...]} past performance ids (WS1).
-    experience_json: str = "{}"
+    experience_json: str = Field(default="{}", sa_type=Text)
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
     billing_rate_override: float | None = None
@@ -63,3 +83,18 @@ class Proposal(SQLModel, table=True):
     hide_scope_limitations: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+    agent_runs: list["AgentRun"] = Relationship(**CHILDREN)
+    cross_examinations: list["CrossExamination"] = Relationship(**CHILDREN)
+    pain_chains: list["PainChainAnalysis"] = Relationship(**CHILDREN)
+    documents: list["GeneratedDocument"] = Relationship(**CHILDREN)
+    transcripts: list["Transcript"] = Relationship(**CHILDREN)
+    qa_records: list["QARecord"] = Relationship(**CHILDREN)
+    pricing_models: list["PricingModel"] = Relationship(**CHILDREN)
+    engine_runs: list["EngineRun"] = Relationship(**CHILDREN)
+    visual_slots: list["ProposalVisualSlot"] = Relationship(**CHILDREN)
+    visual_candidates: list["ProposalVisualCandidate"] = Relationship(**CHILDREN)
+    visual_requests: list["ProposalVisualRequest"] = Relationship(**CHILDREN)
+    review_panels: list["ReviewPanel"] = Relationship(**CHILDREN)
+    review_dispatches: list["ReviewDispatch"] = Relationship(**CHILDREN)
+    review_answer_passes: list["ReviewAnswerPass"] = Relationship(**CHILDREN)

@@ -2385,9 +2385,13 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           {latestDocument && (
             <Box className="download-box">
               <Text fontWeight="600">{latestDocument.filename}</Text>
-              <a href={api.downloadUrl(proposalId, latestDocument.id)} target="_blank" rel="noreferrer">
-                Open generated file
-              </a>
+              {latestDocument.superseded_by ? (
+                <Badge>superseded</Badge>
+              ) : (
+                <a href={api.downloadUrl(proposalId, latestDocument.id)} target="_blank" rel="noreferrer">
+                  Open generated file
+                </a>
+              )}
               <DocumentChecks report={latestDocument.check_report} />
             </Box>
           )}
@@ -3036,9 +3040,13 @@ function PdfPreviewLink({ proposalId, document }: { proposalId: string; document
   return (
     <Box className="pdf-preview-link-box">
       <Text fontWeight="600">{document.filename}</Text>
-      <Button as="a" href={api.downloadUrl(proposalId, document.id)} target="_blank" rel="noreferrer" colorScheme="blue">
-        Open PDF Preview
-      </Button>
+      {document.superseded_by ? (
+        <Badge>superseded</Badge>
+      ) : (
+        <Button as="a" href={api.downloadUrl(proposalId, document.id)} target="_blank" rel="noreferrer" colorScheme="blue">
+          Open PDF Preview
+        </Button>
+      )}
     </Box>
   );
 }
@@ -3299,7 +3307,7 @@ function tableCell(value: string): string {
 
 function latestGeneratedDocument(documents: Array<Record<string, unknown>> | undefined, format: string): GeneratedDocument | null {
   const matches = (documents ?? [])
-    .filter((document) => document.format === format)
+    .filter((document) => document.format === format && !document.superseded_by)
     .sort((left, right) => String(right.created_at ?? "").localeCompare(String(left.created_at ?? "")));
   return (matches[0] as GeneratedDocument | undefined) ?? null;
 }

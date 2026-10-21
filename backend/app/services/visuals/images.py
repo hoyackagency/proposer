@@ -1,4 +1,4 @@
-"""Turn a generated image into the files the app keeps: the original, a print JPEG and a UI preview."""
+"""Turn a generated image into the files the app keeps: a print JPEG and a UI preview."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ TOLERANCE = 12.0  # per channel, 0-255
 
 @dataclass(frozen=True)
 class ProcessedImage:
-    original_png: bytes
     print_jpeg: bytes
     preview_jpeg: bytes
     width: int
@@ -83,7 +82,6 @@ def process(raw: bytes, final_ratio: float) -> ProcessedImage:
     printed = _resize_width(framed, PRINT_WIDTH)
     preview = _resize_width(framed, PREVIEW_WIDTH)
     return ProcessedImage(
-        original_png=_encode(original, "PNG"),
         print_jpeg=_encode(printed, "JPEG", quality=88, optimize=True, progressive=True),
         preview_jpeg=_encode(preview, "JPEG", quality=80, optimize=True, progressive=True),
         width=printed.width,

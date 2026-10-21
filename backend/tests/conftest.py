@@ -1,8 +1,10 @@
 """Test-session setup shared by every test module."""
 
+import threading
+
 import pytest
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel, create_engine
+from sqlmodel import SQLModel
 
 from app.core.config import get_settings
 
@@ -11,20 +13,39 @@ from app.core.config import get_settings
 def isolated_global_engine(monkeypatch):
     """app.core.db.engine is a fresh in-memory database with the schema init_db() gives every real process.
 
-    The agent-settings lookup (proposal_writer_service._active_agent_settings) and company_profile.load() open their
-    own sessions on the module engine instead of the caller's. Left alone, that engine is whatever
+    Code without a request session of its own (the init_db seeders, the startup status thread, the db_session fixture
+    below) opens its sessions on the module engine. Left alone, that engine is whatever
     settings.database_url names relative to the current directory: backend/proposer.db, gitignored, populated with
     stale rows on the owner's machine and created empty, without tables, on any other checkout. So the same test
     passed there and failed elsewhere with "no such table: agentconfig". Tests that build their own engine keep it;
     this one only answers code that reaches for the module engine, and a test may still swap in its own.
+
+    It comes from make_engine like every engine, so SQLite enforces foreign keys here as Postgres does in production.
     """
     import app.core.db as db
 
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    engine = db.make_engine("sqlite://", poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
     monkeypatch.setattr(db, "engine", engine)
     yield
+    # The app lifespan's status thread ("llm-status-log", app/main.py) reads agent settings through this one shared
+    # in-memory SQLite connection. A test that starts and stops the app at once leaves it mid-query, and disposing the
+    # engine under it segfaults the sqlite3 layer (4 of 40 runs of test_app_startup.py on the base commit). Let it finish.
+    for thread in threading.enumerate():
+        if thread.name == "llm-status-log" and thread.is_alive():
+            thread.join(timeout=30)
     engine.dispose()
+
+
+@pytest.fixture
+def db_session(isolated_global_engine):
+    """A session on the test's module engine, for code that reads through the caller's session (WS15)."""
+    from sqlmodel import Session
+
+    import app.core.db as db
+
+    with Session(db.engine) as session:
+        yield session
 
 
 @pytest.fixture(autouse=True)
@@ -38,6 +59,20 @@ def writer_event_log_in_tmp(monkeypatch, tmp_path):
     from app.services import proposal_writer_service as writer
 
     monkeypatch.setattr(writer, "GENERATION_LOG_PATH", tmp_path / "logs" / "proposal_writer.jsonl")
+
+
+@pytest.fixture(autouse=True)
+def generated_documents_in_tmp(monkeypatch, tmp_path):
+    """Exports go under tmp_path, never backend/generated_documents.
+
+    Every export is a new file named by its row (WS15), so a test that exported into the configured default directory
+    would leave a new file there on every run. The environment variable outlives hermes_test_gateway's cache clear (a
+    fresh Settings reads it); the attribute covers the Settings object already cached. A test that wants another
+    directory sets it again or passes output_dir.
+    """
+    directory = str(tmp_path / "generated_documents")
+    monkeypatch.setenv("GENERATED_DOCUMENTS_DIR", directory)
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", directory)
 
 
 @pytest.fixture(scope="session", autouse=True)

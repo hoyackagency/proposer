@@ -27,7 +27,7 @@ DRAFT = [ROLES["estimator"], ROLES["pricing"], ROLES["writer"]]  # estimate, pri
 
 @pytest.fixture
 def no_agent_config(monkeypatch):
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
     return monkeypatch
 
 
@@ -60,9 +60,9 @@ def test_every_caller_but_the_reviewers_has_roles():
     assert {role for roles in llm_roles.CALLER_ROLES.values() for role in roles} == set(ROLES)
 
 
-def test_an_unknown_role_is_refused(no_agent_config):
+def test_an_unknown_role_is_refused(no_agent_config, db_session):
     with pytest.raises(ValueError, match="unknown model role 'drafter'"):
-        llm_roles.profile_for("drafter")
+        llm_roles.profile_for("drafter", session=db_session)
 
 
 def test_the_visuals_default_profile_is_the_art_role():
@@ -84,7 +84,7 @@ def _write(session, request=None):
     return proposal, run
 
 
-def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monkeypatch):
+def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monkeypatch, db_session):
     from tests.test_hermes_provider import NARRATIVE_JSON, SCOPE_JSON
 
     gateway["respond"] = standard_reply
@@ -143,11 +143,11 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monke
     view = engine_pricing.OfferView(run_id="r", row={}, milestones=[{"id": "M1", "titles": ["Intake"]}], hours={},
                                     start_date="2026-10-19")
     before = {r.id for r in ledger()}
-    assert engine_pricing.describe_milestones(view, ProposalWriterRequest()) == {"M1": "Builds intake."}
+    assert engine_pricing.describe_milestones(view, ProposalWriterRequest(), session=db_session) == {"M1": "Builds intake."}
     assert _rows(before) == [("engine.milestones", ROLES["writer"])]
 
 
-def test_the_review_passes_route_to_revision_and_auditor(no_agent_config, monkeypatch):
+def test_the_review_passes_route_to_revision_and_auditor(no_agent_config, monkeypatch, db_session):
     from app.services.adversarial import revision
 
     seen = []
@@ -158,7 +158,8 @@ def test_the_review_passes_route_to_revision_and_auditor(no_agent_config, monkey
 
     monkeypatch.setattr(hermes_client, "chat_json", chat_json)
     monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
-    prepared = SimpleNamespace(prompt="Revise.", request=ProposalWriterRequest(hermes_profile="ceo"))
+    request = ProposalWriterRequest(hermes_profile="ceo")
+    prepared = SimpleNamespace(prompt="Revise.", request=request, llm_configs=revision.resolve_llm_configs(db_session, request))
     with llm_ledger.scope(caller="review.revision"):
         revision.call_writer(prepared)
     with llm_ledger.scope(caller="review.answers"):
@@ -172,9 +173,9 @@ def test_the_review_passes_route_to_revision_and_auditor(no_agent_config, monkey
 
 # --- overrides -----------------------------------------------------------------------------------------------
 
-def test_request_profile_overrides_only_the_writer_role(gateway, no_agent_config):
+def test_request_profile_overrides_only_the_writer_role(gateway, no_agent_config, db_session):
     request = ProposalWriterRequest(hermes_profile="ceo", force_llm=True)
-    assert {role: llm_roles.profile_for(role, request) for role in ROLES} == {**ROLES, "writer": "ceo"}
+    assert {role: llm_roles.profile_for(role, request, session=db_session) for role in ROLES} == {**ROLES, "writer": "ceo"}
     gateway["respond"] = standard_reply
     with Session(db.engine, expire_on_commit=False) as session:
         _, run = _write(session, request)
@@ -183,21 +184,21 @@ def test_request_profile_overrides_only_the_writer_role(gateway, no_agent_config
     assert json.loads(run.input_json)["hermes_profile"] == "ceo"
 
 
-def test_agent_config_role_profiles_override(gateway, monkeypatch):
+def test_agent_config_role_profiles_override(gateway, monkeypatch, db_session):
     settings = {"hermes_profile": "agentprofile", "role_profiles": {"pricing": "kimi-writer", "auditor": "ceo"}}
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: settings)
-    assert {role: llm_roles.profile_for(role) for role in ROLES} == {
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: settings)
+    assert {role: llm_roles.profile_for(role, session=db_session) for role in ROLES} == {
         **ROLES, "pricing": "kimi-writer", "auditor": "ceo", "writer": "agentprofile"}
-    assert pws._resolve_llm_config(ProposalWriterRequest(), role="auditor")["base_url"].endswith("/p/ceo/v1")
+    assert pws._resolve_llm_config(ProposalWriterRequest(), role="auditor", session=db_session)["base_url"].endswith("/p/ceo/v1")
     # role_profiles.writer beats the legacy hermes_profile key, and the request beats both.
     settings["role_profiles"]["writer"] = "origin-profile"
-    assert llm_roles.profile_for("writer") == "origin-profile" == pws.default_hermes_profile()
-    assert llm_roles.profile_for("writer", ProposalWriterRequest(hermes_profile="ceo")) == "ceo"
+    assert llm_roles.profile_for("writer", session=db_session) == "origin-profile" == pws.default_hermes_profile(session=db_session)
+    assert llm_roles.profile_for("writer", ProposalWriterRequest(hermes_profile="ceo"), session=db_session) == "ceo"
     # A blank or malformed override falls through; it never names a profile.
     settings["role_profiles"] = {"pricing": " ", "writer": None}
-    assert (llm_roles.profile_for("pricing"), llm_roles.profile_for("writer")) == (ROLES["pricing"], "agentprofile")
+    assert (llm_roles.profile_for("pricing", session=db_session), llm_roles.profile_for("writer", session=db_session)) == (ROLES["pricing"], "agentprofile")
     settings["role_profiles"] = ["pricing", "ceo"]
-    assert llm_roles.profile_for("pricing") == ROLES["pricing"]
+    assert llm_roles.profile_for("pricing", session=db_session) == ROLES["pricing"]
 
     settings.update(hermes_profile="", role_profiles={"estimator": "kimi-writer"})
     gateway["respond"] = standard_reply
@@ -220,7 +221,7 @@ def _task_specs(monkeypatch):
     return seen
 
 
-def test_every_draft_and_planning_task_names_its_profile(gateway, no_agent_config, monkeypatch):
+def test_every_draft_and_planning_task_names_its_profile(gateway, no_agent_config, monkeypatch, db_session):
     """No task built for the draft (with or without engine facts) or the planning narrative falls back to the
     sequence's profile: each names its role's profile explicitly."""
     from app.models import Proposal
@@ -230,12 +231,12 @@ def test_every_draft_and_planning_task_names_its_profile(gateway, no_agent_confi
     gateway["respond"] = standard_reply
     for facts in (None, "FACTS LINE"):
         seen = _task_specs(monkeypatch)
-        pws._run_writer_tasks(Proposal(title="Pilot"), None, [], None, ProposalWriterRequest(), engine_facts=facts)
+        pws._run_writer_tasks(Proposal(title="Pilot"), None, [], None, ProposalWriterRequest(), engine_facts=facts, session=db_session)
         expected = {"estimate": ROLES["estimator"], "writer": ROLES["writer"]} | ({} if facts else {"pricing": ROLES["pricing"]})
         assert {t.name: t.profile for t in seen} == expected
     gateway["respond"] = lambda system, user: NARRATIVE_JSON
     seen = _task_specs(monkeypatch)
-    planning._write_narrative_with_llm("context", ProposalWriterRequest())
+    planning._write_narrative_with_llm("context", ProposalWriterRequest(), session=db_session)
     assert {t.name: t.profile for t in seen} == {"memo": ROLES["estimator"], "write": ROLES["writer"]}
 
 
@@ -272,7 +273,7 @@ def _unattested(profile, role):
             "run python hermes/bootstrap.py --check on the Hermes host.")
 
 
-def test_unattested_role_profile_fails_loudly_never_falls_back(gateway, no_agent_config, monkeypatch, tmp_path):
+def test_unattested_role_profile_fails_loudly_never_falls_back(gateway, no_agent_config, monkeypatch, tmp_path, db_session):
     """Review Focus 4: an unattested specialist stops its step with the bootstrap command; no other profile answers."""
     from app.services.visuals import config as visuals_config
 
@@ -280,9 +281,9 @@ def test_unattested_role_profile_fails_loudly_never_falls_back(gateway, no_agent
     for role in ROLES:
         if role in {"estimator", "art"}:
             continue
-        assert pws._resolve_llm_config(ProposalWriterRequest(), role=role)["hermes_profile"] == ROLES[role]
+        assert pws._resolve_llm_config(ProposalWriterRequest(), role=role, session=db_session)["hermes_profile"] == ROLES[role]
     with pytest.raises(RuntimeError) as raised:
-        pws._resolve_llm_config(ProposalWriterRequest(), role="estimator")
+        pws._resolve_llm_config(ProposalWriterRequest(), role="estimator", session=db_session)
     assert str(raised.value) == _unattested(ROLES["estimator"], "estimator")
 
     gateway["respond"] = standard_reply
@@ -297,7 +298,7 @@ def test_unattested_role_profile_fails_loudly_never_falls_back(gateway, no_agent
     # A stale manifest attests nothing; the art step (visuals config) is checked the same way.
     _attest(tmp_path, monkeypatch, age=2 * hermes_client.MANIFEST_MAX_AGE_SECONDS)
     with pytest.raises(RuntimeError, match="'proposal-writer' for the writer step is not attested"):
-        pws._resolve_llm_config(ProposalWriterRequest(), role="writer")
+        pws._resolve_llm_config(ProposalWriterRequest(), role="writer", session=db_session)
     with Session(db.engine) as session, pytest.raises(RuntimeError) as raised:
         visuals_config.load_config(session)
     assert str(raised.value) == _unattested(ROLES["art"], "art")
@@ -306,16 +307,16 @@ def test_unattested_role_profile_fails_loudly_never_falls_back(gateway, no_agent
     from app.core.config import get_settings
 
     monkeypatch.setattr(get_settings(), "hermes_require_attestation", False)
-    assert pws._resolve_llm_config(ProposalWriterRequest(), role="estimator")["hermes_profile"] == ROLES["estimator"]
+    assert pws._resolve_llm_config(ProposalWriterRequest(), role="estimator", session=db_session)["hermes_profile"] == ROLES["estimator"]
 
 
-def test_status_lists_every_role_with_attestation(no_agent_config, monkeypatch, tmp_path):
+def test_status_lists_every_role_with_attestation(no_agent_config, monkeypatch, tmp_path, db_session):
     from app.services import llm_status
 
     _attest(tmp_path, monkeypatch, drop=(ROLES["auditor"],))
     monkeypatch.setattr(llm_status, "_gateway_health", lambda base: 200)
     llm_status.cache_clear()
-    body = llm_status.status()
+    body = llm_status.status(session=db_session)
     llm_status.cache_clear()
     assert [entry["role"] for entry in body["roles"]] == list(ROLES)
     verified_at = body["manifest"]["verified_at"]
@@ -331,7 +332,7 @@ def test_status_lists_every_role_with_attestation(no_agent_config, monkeypatch, 
 
     _attest(tmp_path, monkeypatch, age=2 * hermes_client.MANIFEST_MAX_AGE_SECONDS)
     llm_status.cache_clear()
-    assert not any(entry["attested"] for entry in llm_status.status()["roles"])
+    assert not any(entry["attested"] for entry in llm_status.status(session=db_session)["roles"])
     llm_status.cache_clear()
 
 

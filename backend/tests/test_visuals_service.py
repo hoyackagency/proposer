@@ -211,11 +211,11 @@ def test_candidate_file_rules(visual_db) -> None:
         service.candidate_file(s, p.id, ready.id, "print")
 
 
-def test_delete_rows(visual_db) -> None:
+def test_deleting_the_proposal_deletes_its_visual_rows(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     add_candidate(s, p.id, "cover")
     service.start_generation(s, p)
-    service.delete_rows(s, p.id)
+    s.delete(p)  # the database cascades the visual rows (WS15)
     s.commit()
     assert service.slot_rows(s, p.id) == {} and service.latest_request(s, p.id) is None
     assert all(not items for items in service.candidates_by_slot(s, p.id).values())

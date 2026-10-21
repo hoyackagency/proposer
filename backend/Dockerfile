@@ -14,6 +14,9 @@ RUN apt-get update \
 COPY backend/pyproject.toml ./
 RUN pip install --no-cache-dir -e .
 COPY backend/app ./app
+# The migrations the app runs at startup (app.core.db.alembic_config finds /app/alembic.ini beside /app/app).
+COPY backend/alembic.ini ./
+COPY backend/alembic ./alembic
 COPY backend/scripts ./scripts
 COPY hermes ./hermes
 EXPOSE 8000

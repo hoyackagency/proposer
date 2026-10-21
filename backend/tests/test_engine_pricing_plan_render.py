@@ -4,6 +4,9 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from sqlmodel import Session
+
+import app.core.db as db
 
 from app.services import engine_pricing
 from app.services import engine_pricing_render as render
@@ -30,13 +33,14 @@ def prompt_for(monkeypatch, view) -> str:
 
     seen = {}
 
-    def fake(prompt, model, request, *, role):
+    def fake(prompt, model, request, *, role, **_):
         assert role == "writer"  # engine.milestones is the writer role's step (WS18)
         seen["prompt"] = prompt
         return engine_pricing.MilestoneScopes(items=[])
 
     monkeypatch.setattr(gov, "_call_json", fake)
-    engine_pricing.describe_milestones(view, None)
+    with Session(db.engine) as session:
+        engine_pricing.describe_milestones(view, None, session=session)
     return seen["prompt"]
 
 
@@ -113,22 +117,22 @@ def test_old_views_render_exactly_as_before() -> None:
         f"{render.money(plain.row['milestone_amounts']['M1'])} |"
 
 
-def test_describe_milestones_prompt_gives_label_parts_and_condition(monkeypatch) -> None:
+def test_describe_milestones_prompt_gives_label_parts_and_condition(monkeypatch, db_session) -> None:
     import app.services.gov_writer_service as gov
 
     seen = {}
 
-    def fake(prompt, model, request, *, role):
+    def fake(prompt, model, request, *, role, **_):
         assert role == "writer"  # engine.milestones is the writer role's step (WS18)
         seen["prompt"] = prompt
         return engine_pricing.MilestoneScopes(items=[])
 
     monkeypatch.setattr(gov, "_call_json", fake)
-    engine_pricing.describe_milestones(planned(), None)
+    engine_pricing.describe_milestones(planned(), None, session=db_session)
     assert ("- M1 (Discovery and design): planning, specification and design only for: Accounts; Ordering; Catalog; "
             f"Administration; Payments. Condition: {NOTE}") in seen["prompt"]
     assert "- M2: build, testing and implementation only for: Accounts; Ordering; Catalog" in seen["prompt"]
-    engine_pricing.describe_milestones(offer_view(row_id="R1@30"), None)
+    engine_pricing.describe_milestones(offer_view(row_id="R1@30"), None, session=db_session)
     assert "- M1: Accounts; Ordering" in seen["prompt"]
 
 

@@ -1,6 +1,7 @@
 """WS14: one object saying whether the model path is healthy. Reads the host manifest and makes one /health GET.
 
-No model is called. The result is cached in-process for CACHE_SECONDS; tests call cache_clear().
+No model is called. The result is cached in-process for CACHE_SECONDS; tests call cache_clear(). Role profiles are
+resolved through the caller's session (WS15): the route's request session, or the startup thread's own short one.
 """
 
 import json
@@ -56,14 +57,14 @@ def _profile(name: str) -> dict:
     }
 
 
-def _role_profile(role: str) -> str:
+def _role_profile(session, role: str) -> str:
     """The profile that answers `role`: the visuals default for art (as art_director above), else llm_roles."""
-    return _VISUAL_DEFAULTS["hermes_profile"] if role == "art" else llm_roles.profile_for(role)
+    return _VISUAL_DEFAULTS["hermes_profile"] if role == "art" else llm_roles.profile_for(role, session=session)
 
 
-def _role(role: str, verified_at: str | None) -> dict:
+def _role(session, role: str, verified_at: str | None) -> dict:
     """One role's attestation: attested only when the fresh manifest records its profile (missing or stale: false)."""
-    profile = _safely(lambda: _role_profile(role), None)
+    profile = _safely(lambda: _role_profile(session, role), None)
     record = _safely(lambda: hermes_client.manifest_profile(profile), None) if profile else None
     return {
         "role": role,
@@ -74,11 +75,11 @@ def _role(role: str, verified_at: str | None) -> dict:
     }
 
 
-def roles(verified_at: str | None = None) -> list[dict]:
+def roles(session, verified_at: str | None = None) -> list[dict]:
     """Every role in llm_roles.ROLES with its profile's attestation. Uncached; the writer health route reads it too."""
     if verified_at is None:
         verified_at = _safely(_manifest, {}).get("verified_at")
-    return [_role(role, verified_at) for role in llm_roles.ROLES]
+    return [_role(session, role, verified_at) for role in llm_roles.ROLES]
 
 
 def _manifest() -> dict:
@@ -104,17 +105,17 @@ def _safely(fn, fallback):
         return fallback
 
 
-def _writer_profile_name(settings) -> str | None:
-    return default_hermes_profile() or settings.hermes_profile
+def _writer_profile_name(session, settings) -> str | None:
+    return default_hermes_profile(session) or settings.hermes_profile
 
 
-def _build() -> dict:
+def _build(session) -> dict:
     settings = get_settings()
     health = _safely(lambda: _gateway_health(settings.hermes_api_base), None)
     cap, source = _safely(hermes_client.message_cap, (None, None))
     expected = [reviewer.profile for reviewer in default_reviewers()]
     missing = _safely(lambda: [name for name in expected if hermes_client.manifest_profile(name) is None], list(expected))
-    writer_name = _safely(lambda: _writer_profile_name(settings), None)
+    writer_name = _safely(lambda: _writer_profile_name(session, settings), None)
     art_director = _safely(lambda: _profile(_VISUAL_DEFAULTS["hermes_profile"]),
                            {"name": _VISUAL_DEFAULTS["hermes_profile"], "attested": False, "model": None, "reasoning_effort": None})
     writer = (_safely(lambda: _profile(writer_name), {"name": writer_name, "attested": False, "model": None, "reasoning_effort": None})
@@ -130,17 +131,17 @@ def _build() -> dict:
             "reviewers": {"attested": len(expected) - len(missing), "expected": len(expected), "missing": missing},
         },
         # WS18: every model step's role and the profile that answers it (llm_roles.ROLES order).
-        "roles": roles(manifest["verified_at"]),
+        "roles": roles(session, manifest["verified_at"]),
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
-def status() -> dict:
+def status(session) -> dict:
     global _cache
     with _lock:
         if _cache and time.monotonic() - _cache[0] < CACHE_SECONDS:
             return _cache[1]
-    result = _build()
+    result = _build(session)
     with _lock:
         _cache = (time.monotonic(), result)
     return result

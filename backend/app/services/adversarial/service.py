@@ -38,16 +38,17 @@ IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready s
 REVISION_ROLES = ("revision", "auditor")  # the master revision's writer and its commitment auditor
 
 
-def revision_role_preflight() -> list[dict]:
+def revision_role_preflight(session) -> list[dict]:
     """The revision and auditor profiles' host attestation, for the review preflight. Not ready only when
-    HERMES_REQUIRE_ATTESTATION is set and the profile is unattested (the same rule as the resolver)."""
+    HERMES_REQUIRE_ATTESTATION is set and the profile is unattested (the same rule as the resolver). The profiles are
+    resolved through the request's `session`."""
     from app.core.config import get_settings
     from app.services import llm_roles
 
     required = get_settings().hermes_require_attestation
     results = []
     for role in REVISION_ROLES:
-        profile = llm_roles.profile_for(role)
+        profile = llm_roles.profile_for(role, session=session)
         attested = hermes_client.manifest_profile(profile) is not None
         ready = attested or not required
         results.append(dict(role=role, profile=profile, attested=attested, ready=ready,
@@ -477,48 +478,16 @@ def delivery_guard(session, proposal_id):
     return None
 
 
-def delete_reviews(session, proposal_id):
-    """Respect foreign keys and do not delete a panel while a worker is using its evidence."""
-    from sqlalchemy import delete
-
-    panels = list(
-        session.exec(
-            select(ReviewPanel).where(ReviewPanel.proposal_id == proposal_id)
-        ).all()
-    )
-    if any(p.status in ACTIVE for p in panels):
+def guard_proposal_delete(session, proposal_id) -> None:
+    """Refuse a proposal delete while a worker is using its review evidence. The review rows themselves go with the
+    proposal: the database cascades its delete (WS15)."""
+    panels = session.exec(select(ReviewPanel.status).where(ReviewPanel.proposal_id == proposal_id)).all()
+    if any(status in ACTIVE for status in panels):
         raise ValueError(
             "Cancel the active adversarial review before deleting this proposal"
         )
-    passes = list(
-        session.exec(
-            select(ReviewAnswerPass).where(ReviewAnswerPass.proposal_id == proposal_id)
-        ).all()
-    )
-    if any(p.status in {"queued", "running"} for p in passes):
+    passes = session.exec(select(ReviewAnswerPass.status).where(ReviewAnswerPass.proposal_id == proposal_id)).all()
+    if any(status in {"queued", "running"} for status in passes):
         raise ValueError(
             "Wait for the owner-answer pass to finish before deleting this proposal"
         )
-    session.execute(
-        delete(ReviewAnswerPass).where(ReviewAnswerPass.proposal_id == proposal_id)
-    )
-    session.execute(
-        delete(ReviewDispatch).where(ReviewDispatch.proposal_id == proposal_id)
-    )
-    for p in panels:
-        for r in session.exec(
-            select(ReviewRound).where(ReviewRound.panel_id == p.id)
-        ).all():
-            for j in session.exec(
-                select(ReviewJob).where(ReviewJob.round_id == r.id)
-            ).all():
-                session.execute(
-                    delete(ReviewAttempt).where(ReviewAttempt.job_id == j.id)
-                )
-                session.execute(delete(ReviewJob).where(ReviewJob.id == j.id))
-            session.execute(delete(ReviewFinding).where(ReviewFinding.round_id == r.id))
-            session.execute(
-                delete(ReviewCorrection).where(ReviewCorrection.round_id == r.id)
-            )
-            session.execute(delete(ReviewRound).where(ReviewRound.id == r.id))
-        session.execute(delete(ReviewPanel).where(ReviewPanel.id == p.id))

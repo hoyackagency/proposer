@@ -2,31 +2,29 @@ from app.services import engine_pricing
 from tests.engine_run_fixtures import offer_view
 
 
-def test_describe_keeps_known_ids_only(monkeypatch) -> None:
+def test_describe_keeps_known_ids_only(monkeypatch, db_session) -> None:
     from app.services import gov_writer_service
 
     view = offer_view()
     first = view.milestones[0]["id"]
-    monkeypatch.setattr(gov_writer_service, "_call_json", lambda prompt, model, request, role: model(items=[
+    monkeypatch.setattr(gov_writer_service, "_call_json", lambda prompt, model, request, role, **_: model(items=[
         {"id": first, "scope": " Builds intake. "}, {"id": "M99", "scope": "x"}, {"id": view.milestones[-1]["id"], "scope": " "}]))
-    assert engine_pricing.describe_milestones(view, None) == {first: "Builds intake."}
+    assert engine_pricing.describe_milestones(view, None, session=db_session) == {first: "Builds intake."}
 
 
-def test_describe_failure_falls_back(monkeypatch) -> None:
+def test_describe_failure_falls_back(monkeypatch, db_session) -> None:
     from app.services import gov_writer_service
 
     monkeypatch.setattr(gov_writer_service, "_call_json", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
-    assert engine_pricing.describe_milestones(offer_view(), None) == {}
+    assert engine_pricing.describe_milestones(offer_view(), None, session=db_session) == {}
 
 
 def test_facts_extend_the_context_only_when_given(monkeypatch) -> None:
     # Same pins as tests/test_golden_hoyack.py::test_hoyack_prompt_unchanged.
-    from app.services import company_profile
     from app.services import proposal_writer_service as pws
     from tests.test_golden_hoyack import FIXED_AGENT_SETTINGS, build_fixture_prompt
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_AGENT_SETTINGS)
-    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_AGENT_SETTINGS)
     base = build_fixture_prompt()
     original = pws._proposal_context
     monkeypatch.setattr(pws, "_proposal_context", lambda *a, **k: original(*a, **{**k, "engine_facts": "FACTS LINE"}))
@@ -108,12 +106,12 @@ from app.models import PricingModel
 def writer_stubs(monkeypatch):
     from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, writer_draft
 
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer": dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer", **_: dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
     from app.services import engine_pricing as ep
 
-    monkeypatch.setattr(ep, "describe_milestones", lambda view, request: {})
+    monkeypatch.setattr(ep, "describe_milestones", lambda view, request, **_: {})
     seen: dict = {}
 
     def fake_writer(*args, engine_facts=None, **kwargs):
@@ -169,7 +167,7 @@ class _Rec:
 
 
 @pytest.fixture
-def fake_crew(monkeypatch):
+def fake_crew(monkeypatch, db_session):
     """The writer's task sequence as it would be sent: the tasks handed to llm_tasks.run_sequence (nothing is sent)."""
     from app.services import llm_tasks
     from tests.test_exhibits_writer import FAKE_LLM, FIXED_SETTINGS, cost_model, writer_draft
@@ -184,12 +182,9 @@ def fake_crew(monkeypatch):
         return {t.name: (cost_model() if t.name == "pricing" else writer_draft()).model_dump_json() for t in tasks}
 
     monkeypatch.setattr(llm_tasks, "run_sequence", run_sequence)
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_SETTINGS)
-    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer": dict(FAKE_LLM))
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_SETTINGS)
+    monkeypatch.setattr(pws, "_resolve_llm_config", lambda _request, role="writer", **_: dict(FAKE_LLM))
     monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
-    from app.services import company_profile
-
-    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
     from tests.test_golden_hoyack import CLIENT_ID, FIXED_TIME, PROPOSAL_ID
     from app.models import Client, Proposal
 
@@ -198,7 +193,7 @@ def fake_crew(monkeypatch):
 
     def crew(**kwargs):
         captured.pop("crew", None)
-        pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), **kwargs)
+        pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), **kwargs, session=db_session)
         return captured["crew"]
 
     return crew

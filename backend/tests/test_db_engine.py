@@ -1,11 +1,20 @@
-"""The application engine pre-pings pooled connections (roadmap quick win 2; WS15 pre-ping)."""
+"""The one engine factory (WS15): pre-ping, SQLite foreign keys, the caller's connect_args, and the timestamp mapping
+the schema depends on."""
 
 import sys
 import types
+from datetime import datetime
+from uuid import uuid4
 
-from sqlalchemy.pool import QueuePool
+import pytest
+from sqlalchemy import DateTime, event
+from sqlalchemy.exc import IntegrityError, StatementError
+from sqlalchemy.pool import QueuePool, StaticPool
+from sqlalchemy.types import TypeDecorator
+from sqlmodel import Session, SQLModel
 
 import app.core.db as db
+from app.models import AgentRun, Client, Proposal
 
 
 def stub_psycopg2(monkeypatch) -> None:
@@ -24,7 +33,7 @@ def stub_psycopg2(monkeypatch) -> None:
 
 def test_postgres_engine_pre_pings_pooled_connections(monkeypatch):
     stub_psycopg2(monkeypatch)
-    engine = db.build_engine("postgresql+psycopg2://proposer:secret@db:5432/proposer")
+    engine = db.make_engine("postgresql+psycopg2://proposer:secret@db:5432/proposer")
     try:
         assert engine.dialect.name == "postgresql"
         assert isinstance(engine.pool, QueuePool)
@@ -33,8 +42,8 @@ def test_postgres_engine_pre_pings_pooled_connections(monkeypatch):
         engine.dispose()
 
 
-def test_sqlite_engine_is_unchanged_apart_from_pre_ping(tmp_path):
-    engine = db.build_engine(f"sqlite:///{tmp_path / 'proposer.db'}")
+def test_sqlite_file_engine_pre_pings_and_connects(tmp_path):
+    engine = db.make_engine(f"sqlite:///{tmp_path / 'proposer.db'}")
     try:
         assert engine.dialect.name == "sqlite"
         assert engine.pool._pre_ping is True  # harmless on SQLite, which never loses a connection to a server
@@ -42,3 +51,74 @@ def test_sqlite_engine_is_unchanged_apart_from_pre_ping(tmp_path):
             assert connection.exec_driver_sql("select 1").scalar() == 1
     finally:
         engine.dispose()
+
+
+def test_sqlite_engine_enforces_foreign_keys():
+    """SQLite checks foreign keys only on connections that ask; the factory makes every connection ask."""
+    engine = db.make_engine("sqlite://", poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            session.add(AgentRun(proposal_id=uuid4(), agent_name="x", input_json="{}", output_json="{}"))
+            with pytest.raises(IntegrityError, match="FOREIGN KEY"):
+                session.commit()
+    finally:
+        engine.dispose()
+
+
+def datetime_columns():
+    """Every (table.column, DateTime type) in the schema, looking through TypeDecorators such as UTCDateTime."""
+    for table in SQLModel.metadata.sorted_tables:
+        for column in table.columns:
+            kind = column.type
+            while isinstance(kind, TypeDecorator):
+                kind = kind.impl
+            if isinstance(kind, DateTime):
+                yield f"{table.name}.{column.name}", kind
+
+
+def test_every_datetime_column_is_timezone_aware():
+    """sqlmodel 0.0.48 maps a bare datetime field to UTCDateTime(timezone=True). A different mapping (an older sqlmodel
+    on a host, a field annotated for naive storage) must fail here rather than store timestamps without a zone."""
+    columns = dict(datetime_columns())
+    assert [name for name, kind in columns.items() if kind.timezone is not True] == []
+    assert len(columns) == 42
+
+
+def test_naive_datetime_bind_raises():
+    """A naive datetime is refused at the bind, never stored as a guess at its zone."""
+    engine = db.make_engine("sqlite://", poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            client = Client(company_name="Acme")
+            session.add(client)
+            session.commit()
+            proposal = Proposal(client_id=client.id, title="Naive")
+            session.add(proposal)
+            session.commit()
+
+            proposal.created_at = datetime(2026, 1, 1)
+            with pytest.raises(StatementError) as refused:
+                session.commit()
+            assert isinstance(refused.value.orig, ValueError)
+    finally:
+        engine.dispose()
+
+
+def test_make_engine_keeps_caller_connect_args():
+    """The caller's connect_args are merged with the factory's own check_same_thread entry, not replaced by it."""
+    engine = db.make_engine("sqlite://", connect_args={"timeout": 5})
+    seen: dict = {}
+
+    @event.listens_for(engine, "do_connect")
+    def record(dialect, connection_record, args, kwargs):
+        seen.update(kwargs)
+
+    try:
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1
+    finally:
+        engine.dispose()
+    assert seen["timeout"] == 5
+    assert seen["check_same_thread"] is False

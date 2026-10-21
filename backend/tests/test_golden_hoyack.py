@@ -10,13 +10,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
+from sqlmodel import Session
+
+import app.core.db as db
 from app.models import Client, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 import app.services.proposal_writer_service as pws
 
 GOLDEN = Path(__file__).parent / "golden"
 
-# _active_agent_settings queries the module-level engine, which would make the
+# _active_agent_settings reads the stored agent config, which would make the
 # snapshot depend on database state. Pin it instead.
 FIXED_AGENT_SETTINGS = {
     "hermes_profile": "proposal-writer",
@@ -58,15 +61,14 @@ def build_fixture_prompt() -> str:
             answer="Automate manual intake and reporting.",
         )
     ]
-    return pws._proposal_context(proposal, client, qa_records, None, ProposalWriterRequest())
+    with Session(db.engine) as session:
+        return pws._proposal_context(proposal, client, qa_records, None, ProposalWriterRequest(), session=session)
 
 
 def test_hoyack_prompt_unchanged(monkeypatch) -> None:
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: FIXED_AGENT_SETTINGS)
-    # The company profile is stored data; pin the seeded default so the snapshot is deterministic.
-    from app.services import company_profile
-
-    monkeypatch.setattr(company_profile, "load", lambda: company_profile.DEFAULT_PROFILE)
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: FIXED_AGENT_SETTINGS)
+    # The company profile is stored data: the test's empty database seeds the default (get_profile), so the snapshot
+    # is deterministic.
     expected = (GOLDEN / "hoyack_prompt.txt").read_text()
     assert build_fixture_prompt() == expected
 

@@ -48,5 +48,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def get_document_download_url(proposal_id: str, document_id: str) -> dict:
-        """Build the direct download URL for a previously generated document (to share with the user)."""
+        """Build the direct download URL for a previously generated document (to share with the user).
+
+        A document listed with superseded_by set answers 410 at that URL: a later pre-WS15 export (the superseded_by
+        row, possibly of another proposal) wrote over its file, so this export's own content is gone."""
         return {"url": f"{client.base_url}/proposals/{proposal_id}/documents/{document_id}"}

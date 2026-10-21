@@ -428,7 +428,7 @@ def main():
             patch.object(
                 writer,
                 "_resolve_llm_config",
-                lambda request: dict(
+                lambda request, **_: dict(
                     provider="hermes",
                     hermes_profile="synthetic-writer",
                     model_name="synthetic-writer",

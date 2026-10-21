@@ -14,6 +14,7 @@ from app.models import AgentRun, Client, Proposal, PricingModel, QARecord, Campa
 from app.schemas.gov import BidContext, GovDraftUpdate, GovNarrative, GovSection, GovTable
 from app.schemas.proposal_writer import ProposalWriterRequest, ProposalSectionRegenerateRequest, PricingCostModel
 from app.services import gov_writer_service as gov, proposal_writer_service as pws, document_service as docs
+from app.services import document_storage
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID, parse_draft
 
 RFP = Path(__file__).parent / "fixtures" / "acme-rfp.md"
@@ -65,7 +66,7 @@ def acme_narrative(*args, **kwargs):
 def session(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _: {"hermes_profile": "test-profile"})
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {"hermes_profile": "test-profile"})
     monkeypatch.setattr(pws, "_proposal_campaigns", lambda _: [])
     monkeypatch.setattr(gov, "_generate_narrative", acme_narrative)
     monkeypatch.setattr(docs.get_settings(), "generated_documents_dir", str(tmp_path / "exports"))
@@ -121,7 +122,7 @@ def test_edit_regenerate_and_template_switch_preserve_history(session, monkeypat
     summary.content = "Operator edited executive summary."
     edited = pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
     proposal.proposal_template = "default"; session.add(proposal); session.commit()
-    def regen(*args):
+    def regen(*args, **_):
         return GovNarrative(sections=[GovSection(id="technical_approach", content="Revised technical response with human approval and audit evidence.")])
     monkeypatch.setattr(gov, "_generate_narrative", regen)
     regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="technical_approach"))
@@ -164,7 +165,7 @@ def test_a_section_of_a_draft_written_through_a_direct_provider_regenerates_thro
     _stored_as_pre_ws8(session, run)
     requests = []
 
-    def regen(*args):
+    def regen(*args, **_):
         requests.append(args[2])
         return GovNarrative(sections=[GovSection(id="technical_approach", content="Revised technical response.")])
 
@@ -223,7 +224,7 @@ def test_saved_unknown_version_and_failed_run_do_not_export(session, monkeypatch
     run.output_json = json.dumps(raw); session.add(run); session.commit()
     with pytest.raises(ValueError, match="Unsupported"):
         docs.generate_markdown(session, proposal.id)
-    monkeypatch.setattr(gov, "_generate_narrative", lambda *a: (_ for _ in ()).throw(RuntimeError("writer unavailable")))
+    monkeypatch.setattr(gov, "_generate_narrative", lambda *a, **_: (_ for _ in ()).throw(RuntimeError("writer unavailable")))
     with pytest.raises(RuntimeError, match="unavailable"):
         generate(session, proposal)
     with pytest.raises(ValueError, match="No completed"):
@@ -358,8 +359,8 @@ def test_markdown_docx_and_html_share_sections_prices_and_no_internal_notes(sess
     md = docs.generate_markdown(session, proposal.id, force=True)
     word = docs.generate_docx(session, proposal.id, force=True)
     html = docs.render_preview_html(session, proposal.id)
-    markdown = Path(md.storage_key).read_text()
-    doc = Document(word.storage_key)
+    markdown = document_storage.resolve(md.storage_key).read_text()
+    doc = Document(document_storage.resolve(word.storage_key))
     text = "\n".join(p.text for p in doc.paragraphs)
     for section in draft.sections:
         if section.applicable:
@@ -369,7 +370,7 @@ def test_markdown_docx_and_html_share_sections_prices_and_no_internal_notes(sess
         assert "check:required_volumes" not in output and "Issues You Face" not in output
     assert doc.tables and doc.tables[0].rows[0]._tr.xpath("./w:trPr/w:tblHeader")
     second = docs.generate_markdown(session, proposal.id, force=True)
-    assert second.storage_key != md.storage_key and Path(md.storage_key).exists()
+    assert second.storage_key != md.storage_key and document_storage.resolve(md.storage_key).exists()
 
 
 def test_gov_docx_renders_attached_msa_headings_as_word_headings(session, monkeypatch, tmp_path):
@@ -381,7 +382,7 @@ def test_gov_docx_renders_attached_msa_headings_as_word_headings(session, monkey
     session.add(proposal); session.commit()
     generate(session, proposal)
     record = docs.generate_docx(session, proposal.id, force=True)
-    styles = {p.text: p.style.name for p in Document(record.storage_key).paragraphs}
+    styles = {p.text: p.style.name for p in Document(document_storage.resolve(record.storage_key)).paragraphs}
     assert styles["Master Services Agreement"] == "Heading 1"
     assert styles["1  Definitions"] == "Heading 2"
     assert styles["1.1 Terms"] == "Heading 3"
@@ -402,8 +403,8 @@ def test_pdf_toc_tracks_headings_not_matrix_cross_references(session):
     matrix.content = "\n\n".join(["Requirement response locations are cross-references, not section headings. " * 5] * 15)
     pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
     pdf = docs.generate_pdf(session, proposal.id, force=True)
-    reader = PdfReader(pdf.storage_key)
-    pages = _pdf_toc_pages(Path(pdf.storage_key), _export_parts(draft))
+    reader = PdfReader(document_storage.resolve(pdf.storage_key))
+    pages = _pdf_toc_pages(document_storage.resolve(pdf.storage_key), _export_parts(draft))
     assert pages["technical_approach"] > pages["requirements_matrix"]
     assert list(pages.values()) == sorted(pages.values())
     assert len(pages) == len([s for s in draft.sections if s.applicable])
@@ -455,13 +456,13 @@ def test_visible_heading_references_are_canonicalized_and_rendered_readably(sess
 def test_generation_and_regeneration_keep_unrelated_model_review_items(session, monkeypatch):
     from app.schemas.gov import ReviewItem
     proposal = seed(session)
-    def first(*args):
+    def first(*args, **_):
         result = acme_narrative()
         result.review_items = [ReviewItem(id="r1", kind="evidence", section_id="management_staffing", explanation="Confirm staff")]
         return result
     monkeypatch.setattr(gov, "_generate_narrative", first)
     generate(session, proposal)
-    def second(*args):
+    def second(*args, **_):
         return GovNarrative(sections=[GovSection(id="executive_summary", content="Revised summary")], review_items=[ReviewItem(id="r1", kind="evidence", section_id="executive_summary", explanation="Confirm summary")])
     monkeypatch.setattr(gov, "_generate_narrative", second)
     run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"))
@@ -491,20 +492,6 @@ def test_supplied_clin_labels_preserve_amounts(session):
     assert row["Item"] == "CLIN 0001" and row["Amount"] == "$18,000.00" and row["Quantity / unit"] == "120 hours"
 
 
-def test_existing_sqlite_migration_is_idempotent(monkeypatch):
-    from app.core import db
-    from sqlalchemy import text, inspect
-    engine = create_engine("sqlite://")
-    with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE proposal (id VARCHAR PRIMARY KEY, title VARCHAR)"))
-        connection.execute(text("INSERT INTO proposal VALUES ('1', 'Legacy')"))
-    monkeypatch.setattr(db, "engine", engine)
-    db._ensure_proposal_columns(); db._ensure_proposal_columns()
-    with engine.begin() as connection:
-        row = connection.execute(text("SELECT proposal_template, bid_context_json, gov_attach_msa FROM proposal")).one()
-    assert tuple(row) == ("default", "{}", 0)
-
-
 def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
     from app.schemas.planning import PlanningScopeInputs
     from app.services.pricing.planning import price_planning_scope
@@ -516,7 +503,7 @@ def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
     expected = price_planning_scope(scope, 150)
     assert snapshot["planning_table"]["fixed_fee"] == expected.fixed_fee and variant == "planning_fixed"
     assert "deposit" not in price.content.lower()
-    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role: model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]}))
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role, **_: model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]}))
     campaign = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
     price, snapshot, _, variant = gov._price(session, proposal, client, [], [campaign], None, ProposalWriterRequest(), {})
     expected_total = snapshot["subscription_pricing"]["contract_total"]
@@ -605,7 +592,7 @@ def test_explicit_duration_replaces_computed_weeks_in_estimated_pricing(session,
     proposal.bid_context_json = json.dumps(_explicit_context(amounts=[], hours=[], price_duration_weeks=22.53, price_finish="Wed 31 Mar 2027"))
     session.add(proposal); session.commit()
     estimate = PricingCostModel.model_validate({"billing_rate": 160, "recommended_weekly_hours": 204, "milestones": [{"milestone": "M1", "scope": "All", "hours": 4597.29, "estimate": 0}]})
-    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role: estimate)
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role, **_: estimate)
     client = session.get(Client, proposal.client_id)
     price, _, _, _ = gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="fixed_price", billing_rate_override=160), {})
     assert price.table.rows[0]["Amount"] == "$735,566.40" and price.table.rows[0]["Quantity / unit"] == "4597.29 hours"

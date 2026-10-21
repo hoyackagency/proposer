@@ -77,7 +77,7 @@ def test_markdown_export_has_concept_lines_only(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     place_all(s, p)
     record = docs.generate_markdown(s, p.id, force=True, output_dir=visual_db.tmp_path / "md")
-    text = Path(record.storage_key).read_text(encoding="utf-8")
+    text = (visual_db.tmp_path / "md" / record.storage_key).read_text(encoding="utf-8")
     assert re.findall(r"^\*Concept: (.+)\*$", text, re.M) == ["Caption for concept_1", "Caption for concept_2"]
     assert "visual:" not in text and "cover-art" not in text and ".print.jpg" not in text
 
@@ -118,7 +118,7 @@ def test_cover_stays_on_one_page(visual_db, monkeypatch) -> None:
     out = Path(tempfile.mkdtemp(prefix=".ws5-pdf-", dir=Path(__file__).resolve().parents[1]))
     try:
         record = docs.generate_pdf(s, p.id, force=True, output_dir=out)
-        pages = [page.extract_text() or "" for page in PdfReader(record.storage_key).pages]
+        pages = [page.extract_text() or "" for page in PdfReader(out / record.storage_key).pages]
         # The whole cover (title through "Prepared by") is page 1, and the Table of Contents starts page 2.
         assert "LMI Automation" in pages[0] and "Prepared by" in pages[0]
         assert "Prepared by" not in pages[1] and "Table of Contents" not in pages[0]

@@ -57,15 +57,17 @@ def test_include_visuals_stays_out_of_review_binding_and_writer_context(visual_d
     from app.services import proposal_writer_service as pws
     from app.services.adversarial.packet import proposal_binding
 
-    # _active_agent_settings queries the module-level engine; pin it so the test needs no local proposer.db.
-    monkeypatch.setattr(pws, "_active_agent_settings", lambda _key: {})
+    # Pin the agent settings so the context does not depend on stored config.
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
     p = visual_db.proposal
     # Seeding commits after its refresh, which expires p, and a dump of an expired row is empty: reload it so the
     # absence checks below can fail.
     visual_db.session.refresh(p)
     assert "include_visuals" in p.model_dump(mode="json")
     assert "include_visuals" not in proposal_binding(p)
-    context = pws._proposal_context(p, visual_db.session.get(Client, p.client_id), [], None, ProposalWriterRequest())
+    context = pws._proposal_context(
+        p, visual_db.session.get(Client, p.client_id), [], None, ProposalWriterRequest(), session=visual_db.session
+    )
     assert "include_visuals" not in context
 
 

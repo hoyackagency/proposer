@@ -11,7 +11,8 @@ from tests.visual_fixtures import place_all, visual_db  # noqa: F401
 
 
 def _export(env, folder: str):
-    return docs.generate_docx(env.session, env.proposal.id, force=True, output_dir=env.tmp_path / folder).storage_key
+    record = docs.generate_docx(env.session, env.proposal.id, force=True, output_dir=env.tmp_path / folder)
+    return env.tmp_path / folder / record.storage_key
 
 
 def test_docx_has_six_pictures_with_descriptions(visual_db) -> None:
@@ -66,7 +67,7 @@ def test_standard_section_body_markdown_headings_become_word_headings(visual_db)
     draft = DRAFT.model_copy(update={"overview_objectives": "LMI wants follow-up off the CEO's desk.\n\n## Sub point\n\nDetail text."})
     proposal = seed_standard(s, draft=draft)
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=visual_db.tmp_path / "md")
-    styles = {p.text: p.style.name for p in DocxDocument(record.storage_key).paragraphs}
+    styles = {p.text: p.style.name for p in DocxDocument(visual_db.tmp_path / "md" / record.storage_key).paragraphs}
     assert styles["Sub point"] == "Heading 2"
     assert not [t for t in styles if t.lstrip().startswith("#")]
     assert "raw_markdown" not in {f["id"] for f in json.loads(record.check_report_json)["findings"]}

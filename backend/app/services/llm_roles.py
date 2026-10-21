@@ -12,6 +12,8 @@ import importlib.util
 import logging
 from pathlib import Path
 
+from sqlmodel import Session
+
 from app.core.config import REPO_ROOT, get_settings
 
 logger = logging.getLogger(__name__)
@@ -74,15 +76,18 @@ def _load() -> tuple[dict[str, str], frozenset[str]]:
 ROLES, NON_WRITER_PROFILES = _load()
 
 
-def _agent_settings() -> dict:
+def _agent_settings(session: Session) -> dict:
     # Looked up on the module so tests that patch proposal_writer_service._active_agent_settings still apply.
     from app.services import proposal_writer_service as pws
 
-    return pws._active_agent_settings("proposal_writer")
+    return pws._active_agent_settings(session, "proposal_writer")
 
 
-def profile_for(role: str, request=None) -> str:
+def profile_for(role: str, request=None, *, session: Session) -> str:
     """The profile that answers `role`. Not validated here; _resolve_llm_config checks the name and the allowlist.
+
+    The agent config is read through `session`, the caller's own (WS15): there is no ad-hoc session and no default
+    when the read fails.
 
     1. request.hermes_profile, for the writer role only (a request names the writer, never the other steps);
     2. the active proposal_writer AgentConfig's role_profiles[role];
@@ -93,7 +98,7 @@ def profile_for(role: str, request=None) -> str:
         raise ValueError(f"unknown model role {role!r}; known: {', '.join(sorted(ROLES))}")
     if role == "writer" and request is not None and (request.hermes_profile or "").strip():
         return request.hermes_profile.strip()
-    settings = _agent_settings()
+    settings = _agent_settings(session)
     overrides = settings.get("role_profiles")
     if isinstance(overrides, dict) and str(overrides.get(role) or "").strip():
         return str(overrides[role]).strip()

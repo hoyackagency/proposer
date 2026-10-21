@@ -312,7 +312,7 @@ def test_queued_pass_blocks_exports_and_edits(env):
         with pytest.raises(ValueError, match=service.IN_PROGRESS):
             service.delivery_guard(s, pid)
         with pytest.raises(ValueError, match="answer pass"):
-            service.delete_reviews(s, pid)
+            service.guard_proposal_delete(s, pid)
         item.status = "running"
         s.add(item)
         s.commit()
@@ -327,7 +327,8 @@ def test_queued_pass_blocks_exports_and_edits(env):
         )
         panel_id = panel.id
     with Session(engine) as s:
-        service.delete_reviews(s, pid)
+        assert service.guard_proposal_delete(s, pid) is None  # the pass finished: the proposal may go
+        s.delete(s.get(ReviewPanel, panel_id))  # the database cascades its rounds and passes (WS15)
         s.commit()
         assert s.exec(select(ReviewAnswerPass)).all() == [] and not s.get(ReviewPanel, panel_id)
         # Without a panel the answers block is empty, never missing.

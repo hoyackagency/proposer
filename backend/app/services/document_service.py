@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 from datetime import datetime
 
 from docx import Document
@@ -32,7 +32,8 @@ from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE
 from app.services.export_check.facts import standard_facts
-from app.services.export_check.gate import finish, preserving
+from app.services.export_check.gate import finish
+from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
@@ -176,9 +177,10 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
     output_dir = Path(output_dir or settings.generated_documents_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    filename = f"{proposal.title.lower().replace(' ', '-')}-{proposal.version}.docx"
-    path = output_dir / filename
-    with preserving(path):
+    document_id = uuid4()
+    filename = artifact_name(proposal.title, proposal.version, document_id, "docx")
+    path = claim(output_dir / filename)
+    with discarded_on_failure(path):
         toc_pages = _build_toc_pages_from_pdf_layout(proposal, client, qa, pricing, draft, output_dir, path.stem, visuals=visuals)
         charts = _draft_charts(draft)
 
@@ -281,8 +283,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else ())
-        return finish(session, proposal_id=proposal_id, fmt="docx", path=path, filename=filename, version=proposal.version,
-                      text=extract.from_docx(path), facts=facts, force=force, persist=persist)
+        return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="docx", path=path, filename=filename,
+                      version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
 
 def render_preview_html(session: Session, proposal_id: UUID) -> str:
@@ -308,14 +310,12 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
                                         charts=_draft_charts(draft), visuals=visuals)
 
 
-def _markdown_export_path(session: Session, proposal_id: UUID, output_dir: Path) -> Path:
-    proposal = session.get(Proposal, proposal_id)
-    if proposal is None:
-        raise ValueError("Proposal not found")
-    return output_dir / f"{_slug(proposal.title)}-{proposal.version}.md"
+def _markdown_export_path(proposal: Proposal, output_dir: Path, document_id: UUID) -> Path:
+    """Where the Markdown of the export whose row has document_id goes; claimed, so it is never an existing file."""
+    return claim(output_dir / artifact_name(proposal.title, proposal.version, document_id, "md"))
 
 
-def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, *, chart_links: bool = False) -> tuple[Proposal, Client | None, PricingModel | None, ProposalDraft | None, Path, object]:
+def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, document_id: UUID, *, chart_links: bool = False) -> tuple[Proposal, Client | None, PricingModel | None, ProposalDraft | None, Path, object]:
     """Write the proposal markdown. chart_links=True (the markdown export) turns chart markers into PNG image links;
     otherwise markers stay for the print HTML builder (PDF), which swaps them for inline SVG.
     It also returns the export's approved visuals (None when they do not apply), for the print HTML builder."""
@@ -328,7 +328,7 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
     draft = engagement_binding.bind(session, proposal, draft, charts=True)
     output_dir.mkdir(parents=True, exist_ok=True)
-    path = _markdown_export_path(session, proposal_id, output_dir)
+    path = _markdown_export_path(proposal, output_dir, document_id)
     visuals = _export_visuals(session, proposal, client, draft)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     if chart_links:
@@ -344,14 +344,16 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
         from app.services.gov_document_service import export
         return export(session, *gov, "md", force=force, output_dir=output_dir, persist=persist)
     directory = Path(output_dir or get_settings().generated_documents_dir)
-    with preserving(_markdown_export_path(session, proposal_id, directory)):
-        proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, chart_links=True)
+    document_id = uuid4()
+    proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, document_id, chart_links=True)
+    with discarded_on_failure(path):
         facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
-                              engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
-                              visual_pending=visuals.pending if visuals else ())
-        return finish(session, proposal_id=proposal_id, fmt="md", path=path, filename=path.name, version=proposal.version,
-                      text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts, force=force, persist=persist)
+                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                               chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                               visual_pending=visuals.pending if visuals else ())
+        return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="md", path=path, filename=path.name,
+                      version=proposal.version, text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts,
+                      force=force, persist=persist)
 
 
 def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
@@ -360,21 +362,26 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         from app.services.gov_document_service import export
         return export(session, *gov, "pdf", force=force, output_dir=output_dir, persist=persist)
     directory = Path(output_dir or get_settings().generated_documents_dir)
-    markdown_target = _markdown_export_path(session, proposal_id, directory)
-    stem = markdown_target.stem
-    with preserving(markdown_target, directory / f"{stem}.pdf", directory / f"{stem}.print.html"):
-        proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory)
-        stem = markdown_path.stem
-        pdf_path = directory / f"{stem}.pdf"
-        html_path = directory / f"{stem}.print.html"
-        draft_pdf_path = directory / f"{stem}.draft.pdf"
-
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError("Proposal not found")
+    document_id = uuid4()
+    # The PDF and its intermediates share the Markdown's stem. All of them are claimed before anything is written, so
+    # none replaces an existing file and a collision leaves nothing behind. Only the PDF stays: finish() removes the
+    # Markdown and the print HTML, the draft PDF goes once its TOC is read, and a failure removes them all.
+    stem = Path(artifact_name(proposal.title, proposal.version, document_id, "md")).stem
+    markdown_target, pdf_path, html_path, draft_pdf_path = (
+        claim(directory / f"{stem}{suffix}") for suffix in (".md", ".pdf", ".print.html", ".draft.pdf"))
+    # The print HTML's <title> (the PDF's Title) is the one the preview uses, without the row's id.
+    title = f"{_slug(proposal.title)}-{proposal.version}"
+    with discarded_on_failure(markdown_target, pdf_path, html_path, draft_pdf_path):
+        proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory, document_id)
         charts = _draft_charts(draft)
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals), encoding="utf-8")
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title), encoding="utf-8")
         _render_html_to_pdf(html_path, draft_pdf_path)
         toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
         draft_pdf_path.unlink(missing_ok=True)
-        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals)
+        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title)
         html_path.write_text(print_html, encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
 
@@ -383,8 +390,9 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                               chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else ())
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
-        return finish(session, proposal_id=proposal_id, fmt="pdf", path=pdf_path, filename=pdf_path.name, version=proposal.version,
-                      text=text, facts=facts, force=force, persist=persist, cleanup=(markdown_path, html_path, draft_pdf_path))
+        return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
+                      version=proposal.version, text=text, facts=facts, force=force, persist=persist,
+                      cleanup=(markdown_path, html_path))
 
 
 def _render_markdown(
@@ -506,14 +514,6 @@ def _render_markdown(
 def _glance_lines(proposal: Proposal | None, draft, *, always: bool = False) -> list[str]:
     body = _glance_body(proposal, draft, always=always)
     return [] if body is None else [f"# {GLANCE_HEADING}", "", body, ""]
-
-
-def _latest_document(session: Session, proposal_id: UUID, document_format: str) -> GeneratedDocument | None:
-    return session.exec(
-        select(GeneratedDocument)
-        .where(GeneratedDocument.proposal_id == proposal_id, GeneratedDocument.format == document_format)
-        .order_by(GeneratedDocument.created_at.desc())
-    ).first()
 
 
 def _anchor_for_heading(value: str) -> str:
@@ -681,9 +681,10 @@ def _build_toc_pages_from_pdf_layout(
 
 
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
-                            visuals=None) -> str:
+                            visuals=None, title: str | None = None) -> str:
+    """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
-    return _markdown_text_to_print_html(markdown, markdown_path.parent, markdown_path.stem, toc_pages=toc_pages,
+    return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
                                         charts=charts, visuals=visuals)
 
 
@@ -1491,10 +1492,6 @@ def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | No
     for pattern in (EMAIL_RE, CALENDLY_RE, URL_RE, PHONE_RE):
         sanitized = pattern.sub(UPWORK_PLACEHOLDER, sanitized)
     return OFFICES_RE.sub(f"with offices located at {UPWORK_PLACEHOLDER} ", sanitized)
-
-
-def _slug(value: str) -> str:
-    return "-".join(value.lower().replace("/", " ").split())
 
 
 def _rstrip_lines(lines: list[str]) -> list[str]:

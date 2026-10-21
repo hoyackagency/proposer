@@ -4,8 +4,9 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, select
 
+from app.core.db import make_engine
 from app.models import Client, Proposal
 from app.models.engine_run import EngineRun
 from app.schemas.company_profile import CompanyProfile
@@ -17,7 +18,7 @@ from tests.engine_run_fixtures import synthetic_input
 
 @pytest.fixture
 def db():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    engine = make_engine("sqlite://", poolclass=StaticPool)  # foreign keys on: a proposal delete cascades (WS15)
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
         client = Client(company_name="Acme")

@@ -149,9 +149,9 @@ def planning_pricing_block(table: PlanningPricingTable, pricing_markdown: str) -
     )
 
 
-def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str) -> PlanningScopeInputs:
+def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str, *, session: Session) -> PlanningScopeInputs:
     """Stage 1: counts only. Replaced in tests."""
-    profile = pws._prepared_profile(request, "sizer")
+    profile = pws._prepared_profile(request, "sizer", session=session)
     sizer = llm_tasks.Persona(
         role="Planning Scope Sizer",
         goal="Turn the discovery record into evidence-backed counts of what a planning engagement must cover.",
@@ -189,9 +189,9 @@ def _size_scope_with_llm(context: str, request: ProposalWriterRequest, kind: str
     return scope.model_copy(update={"engagement_kind": kind})
 
 
-def _write_narrative_with_llm(context: str, request: ProposalWriterRequest) -> ProposalDraft:
+def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, session: Session) -> ProposalDraft:
     """Stage 3: narrative only; pricing is overwritten by the rendered table. Replaced in tests."""
-    profiles = pws._prepared_profiles(request, ("estimator", "writer"))  # the memo and the write task
+    profiles = pws._prepared_profiles(request, ("estimator", "writer"), session=session)  # the memo and the write task
     estimator = llm_tasks.Persona(
         role="Adversarial Planning Estimator",
         goal="Challenge scope and assumptions so the planning engagement is honest about what it covers and what comes after.",
@@ -272,12 +272,14 @@ def run_planning_writer(
     review_reasons: list[str] = []
     llm_config: dict[str, object] | None = None
     try:
-        llm_config = pws._resolve_llm_config(request)
+        llm_config = pws._resolve_llm_config(request, session=session)
         model_used = pws._llm_model_used(llm_config)
         scope = request.planning_scope_override
         if scope is None:
-            sizing_context = pws._proposal_context(proposal, client, qa_records, pricing, request, planning_block=scope_sizing_block(kind))
-            scope = _size_scope_with_llm(sizing_context, request, kind)
+            sizing_context = pws._proposal_context(
+                proposal, client, qa_records, pricing, request, planning_block=scope_sizing_block(kind), session=session,
+            )
+            scope = _size_scope_with_llm(sizing_context, request, kind, session=session)
         updates: dict = {"engagement_kind": kind}
         if request.planning_tier:
             updates["tier"] = request.planning_tier
@@ -290,8 +292,11 @@ def run_planning_writer(
             "planning_writer.priced", run=run, proposal=proposal, client=client, request=request,
             elapsed_ms=pws._elapsed_ms(started), tier=table.tier, billed_hours=table.billed_hours, fixed_fee=table.fixed_fee,
         )
-        narrative_context = pws._proposal_context(proposal, client, qa_records, pricing, request, planning_block=planning_pricing_block(table, pricing_markdown))
-        narrative = _write_narrative_with_llm(narrative_context, request)
+        narrative_context = pws._proposal_context(
+            proposal, client, qa_records, pricing, request,
+            planning_block=planning_pricing_block(table, pricing_markdown), session=session,
+        )
+        narrative = _write_narrative_with_llm(narrative_context, request, session=session)
         narrative = pws._strengthen_executive_summary(pws._sanitize_client_facing_draft(narrative), client)
         draft = PlanningDraft(
             **narrative.model_dump(exclude={"pricing", "pricing_model", "relevant_experience", "relevant_experience_ids"}),
