@@ -1,5 +1,7 @@
 """Test-session setup shared by every test module."""
 
+import threading
+
 import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
@@ -26,6 +28,12 @@ def isolated_global_engine(monkeypatch):
     SQLModel.metadata.create_all(engine)
     monkeypatch.setattr(db, "engine", engine)
     yield
+    # The app lifespan's status thread ("llm-status-log", app/main.py) reads agent settings through this one shared
+    # in-memory SQLite connection. A test that starts and stops the app at once leaves it mid-query, and disposing the
+    # engine under it segfaults the sqlite3 layer (4 of 40 runs of test_app_startup.py on the base commit). Let it finish.
+    for thread in threading.enumerate():
+        if thread.name == "llm-status-log" and thread.is_alive():
+            thread.join(timeout=30)
     engine.dispose()
 
 
