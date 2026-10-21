@@ -7,7 +7,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from sqlmodel import select
 
 from app.api.deps import SessionDep
@@ -108,11 +108,17 @@ def list_documents(proposal_id: UUID, session: SessionDep) -> list[GeneratedDocu
     return list(session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all())
 
 
+SUPERSEDED = "This export's file was overwritten by a later export before artifacts became immutable (2026-10-20)."
+
+
 @router.get("/{document_id}")
-def download_document(proposal_id: UUID, document_id: UUID, session: SessionDep) -> FileResponse:
+def download_document(proposal_id: UUID, document_id: UUID, session: SessionDep) -> Response:
     document = session.get(GeneratedDocument, document_id)
     if document is None or document.proposal_id != proposal_id:
         raise HTTPException(status_code=404, detail="Document not found")
+    if document.superseded_by is not None:  # its file holds the later export's content (0006_document_artifacts)
+        return JSONResponse(status_code=410,
+                            content={"detail": SUPERSEDED, "superseded_by": str(document.superseded_by)})
     path = document_storage.resolve(document.storage_key)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Document file not found")

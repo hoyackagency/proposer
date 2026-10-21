@@ -45,6 +45,17 @@ CASCADE_FKS = (
     "reviewattempt_job_id_fkey",
 )
 RESTRICT_FK = "proposal_client_id_fkey"
+# 0006_document_artifacts: generateddocument rows as the live database holds them, (key, created_at) by name. Both
+# proposals exported 'AI Harness' 1.0 to one file, under an absolute (Docker) and a relative (host) key; b_new is the
+# newest of the five, so it owns the file and the other four are superseded by it.
+SHARED_DOCUMENTS = {
+    "a_1": ("/app/generated_documents/ai-harness-1.0.md", "2026-05-20 10:00:00"),
+    "a_2": ("/app/generated_documents/ai-harness-1.0.md", "2026-05-21 10:00:00"),
+    "a_3": ("/app/generated_documents/ai-harness-1.0.md", "2026-05-22 10:00:00"),
+    "b_old": ("generated_documents/ai-harness-1.0.md", "2026-05-19 10:00:00"),
+    "b_new": ("generated_documents/ai-harness-1.0.md", "2026-05-23 10:00:00"),
+}
+UNIQUE_DOCUMENT = ("generated_documents/lmi-1.0.pdf", "2026-05-24 10:00:00")
 REFUSAL = ("pre-Alembic database is missing proposal.include_visuals: start the previous release once so its init_db "
            "adds it, then upgrade")
 
@@ -123,7 +134,22 @@ def live_shaped_rows(conn) -> dict[str, UUID]:
         "INSERT INTO reviewround (id, panel_id, number, revision_id, packet_json, packet_hash, content_hash, draft_json, "
         "expected_jobs, status, verdict, report_json, created_at) VALUES (:id, :panel, 1, 'r1', '{}', 'p', 'c', '{}', "
         f"16, 'completed', 'PASS', '{{}}', '{LIVE_STAMP}+00')"), {"id": ids["reviewround"], "panel": ids["reviewpanel"]})
+    documents = {**{name: ("proposal_a" if name.startswith("a_") else "proposal_b", *row)
+                    for name, row in SHARED_DOCUMENTS.items()}, "unique": ("proposal_a", *UNIQUE_DOCUMENT)}
+    for name, (proposal, key, stamp) in documents.items():
+        ids[name] = uuid4()
+        conn.execute(text(
+            "INSERT INTO generateddocument (id, proposal_id, document_type, format, storage_key, filename, version, "
+            "created_at, created_by) VALUES (:id, :proposal, 'proposal', 'markdown', :key, :filename, '1.0', :stamp, "
+            "'Brandon')"), {"id": ids[name], "proposal": ids[proposal], "key": key, "filename": key.rsplit("/", 1)[-1],
+                            "stamp": stamp})
     return ids
+
+
+def _documents(engine) -> dict[UUID, tuple[str, UUID | None]]:
+    with engine.connect() as connection:
+        rows = connection.execute(text("SELECT id, storage_key, superseded_by FROM generateddocument")).all()
+    return {id_: (key, superseded_by) for id_, key, superseded_by in rows}
 
 
 def test_head_matches_models(postgres) -> None:
@@ -153,6 +179,21 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
         assert connection.execute(text("SELECT count(*) FROM pg_constraint WHERE conname = 'uq_agentconfig_agent_key' "
                                        "AND contype = 'u'")).scalar() == 1
         assert connection.execute(text("SELECT count(*) FROM agentconfig WHERE agent_key = 'writer'")).scalar() == 1
+
+    documents = _documents(postgres)
+    assert {key for key, _ in documents.values()} == {"ai-harness-1.0.md", "lmi-1.0.pdf"}  # every key a basename
+    assert sorted(key for key, superseded_by in documents.values() if superseded_by is None) == [
+        "ai-harness-1.0.md", "lmi-1.0.pdf"]  # one live row per basename
+    assert {name: documents[ids[name]][1] for name in SHARED_DOCUMENTS} == {
+        "a_1": ids["b_new"], "a_2": ids["b_new"], "a_3": ids["b_new"], "b_old": ids["b_new"], "b_new": None}
+    assert documents[ids["unique"]] == ("lmi-1.0.pdf", None)
+    with postgres.connect() as connection:
+        definition = connection.execute(text(
+            "SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema() "
+            "AND indexname = 'uq_generateddocument_storage_key_live'")).scalar()
+    assert definition is not None and "UNIQUE" in definition and "WHERE (superseded_by IS NULL)" in definition
+    run_migrations(postgres)
+    assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
     assert len(actions) == 22

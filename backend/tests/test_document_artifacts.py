@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 import app.services.document_service as docs_module
@@ -218,3 +219,39 @@ def test_gov_pdf_render_failure_leaves_nothing(monkeypatch, tmp_path, pdf_dir) -
         docs_module.generate_pdf(session, proposal.id, force=True)
     assert list(pdf_dir.iterdir()) == [] and rows(session) == []
     sessions.close()
+
+
+SUPERSEDED = "This export's file was overwritten by a later export before artifacts became immutable (2026-10-20)."
+
+
+def test_superseded_download_is_410(out) -> None:
+    # Before WS15 a re-export wrote over the same path: the older row's file holds the newer export's content.
+    http, s, proposal, directory = out
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "lmi-1.0.md").write_text("the newer export")
+    newer = GeneratedDocument(proposal_id=proposal.id, format="md", storage_key="lmi-1.0.md", filename="lmi-1.0.md")
+    older = GeneratedDocument(proposal_id=proposal.id, format="md", storage_key="lmi-1.0.md", filename="lmi-1.0.md",
+                              superseded_by=newer.id)
+    s.add_all([newer, older])
+    s.commit()
+    response = http.get(f"/api/v1/proposals/{proposal.id}/documents/{older.id}")
+    assert response.status_code == 410
+    assert response.json() == {"detail": SUPERSEDED, "superseded_by": str(newer.id)}
+    assert http.get(f"/api/v1/proposals/{proposal.id}/documents/{newer.id}").text == "the newer export"
+    listed = {row["id"]: row["superseded_by"] for row in http.get(f"/api/v1/proposals/{proposal.id}/documents").json()}
+    assert listed == {str(newer.id): None, str(older.id): str(newer.id)}
+
+
+def test_live_index_allows_one_live_row_per_key(out) -> None:
+    _, s, proposal, _ = out
+    live = GeneratedDocument(proposal_id=proposal.id, format="md", storage_key="lmi-1.0.md", filename="lmi-1.0.md")
+    s.add(live)
+    s.commit()
+    s.add(GeneratedDocument(proposal_id=proposal.id, format="md", storage_key="lmi-1.0.md", filename="lmi-1.0.md",
+                            superseded_by=live.id))
+    s.commit()  # a superseded duplicate is fine
+    s.add(GeneratedDocument(proposal_id=proposal.id, format="md", storage_key="lmi-1.0.md", filename="lmi-1.0.md"))
+    with pytest.raises(IntegrityError):
+        s.commit()
+    s.rollback()
+    assert len(rows(s)) == 2

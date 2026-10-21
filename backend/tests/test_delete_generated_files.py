@@ -1,5 +1,6 @@
 """Deleting a proposal removes its generated files from the configured directory, a PDF's by-products included
-(roadmap quick win 3; WS5 follow-ups; review fixes 2-6)."""
+(roadmap quick win 3; WS5 follow-ups; review fixes 2-6). A storage key is a file name in that directory, and a file
+stays while a live row (superseded_by IS NULL) of another proposal names it (WS15 Task 8)."""
 
 import os
 from pathlib import Path
@@ -8,7 +9,6 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, select
 
-import app.services.document_storage as document_storage
 from app.api.routes.proposals import _delete_generated_file, delete_proposal
 from app.core.config import get_settings
 from app.core.db import make_engine
@@ -49,8 +49,10 @@ def another_proposal(session) -> Proposal:
     return proposal
 
 
-def row(session, proposal, fmt: str, path: Path) -> GeneratedDocument:
-    document = GeneratedDocument(proposal_id=proposal.id, format=fmt, storage_key=str(path), filename=path.name)
+def row(session, proposal, fmt: str, path: Path, superseded_by: GeneratedDocument | None = None) -> GeneratedDocument:
+    """A row as 0006 leaves it: the bare file name, superseded by the newest row on that name, if any."""
+    document = GeneratedDocument(proposal_id=proposal.id, format=fmt, storage_key=path.name, filename=path.name,
+                                 superseded_by=superseded_by.id if superseded_by else None)
     session.add(document)
     session.commit()
     session.refresh(document)
@@ -78,25 +80,39 @@ def test_two_rows_of_one_proposal_never_protect_each_other(db, out):
     # Re-exporting a version writes the same path again and adds a second row; all of it goes with the proposal.
     session, proposal = db
     pdf, print_html, markdown = pdf_export(out)
-    row(session, proposal, "pdf", pdf)
-    row(session, proposal, "pdf", pdf)
+    row(session, proposal, "pdf", pdf, superseded_by=row(session, proposal, "pdf", pdf))
     row(session, proposal, "md", markdown)
     delete_proposal(proposal.id, session)
     assert not pdf.exists() and not print_html.exists() and not markdown.exists()
 
 
-def test_files_shared_with_another_proposal_stay_until_the_last_proposal_goes(db, out):
+def test_delete_keeps_file_named_by_live_row_of_other_proposal(db, out):
+    # Before WS15 the second proposal's export wrote over the first's file: the first's rows are superseded by the
+    # second's, which now owns the file.
     session, first = db
     second = another_proposal(session)
     pdf, print_html, markdown = pdf_export(out)
-    for proposal in (first, second):
-        row(session, proposal, "pdf", pdf)
-        row(session, proposal, "md", markdown)
+    row(session, first, "pdf", pdf, superseded_by=row(session, second, "pdf", pdf))
+    row(session, first, "md", markdown, superseded_by=row(session, second, "md", markdown))
     delete_proposal(first.id, session)
     assert pdf.exists() and print_html.exists() and markdown.exists()
     assert {document.proposal_id for document in session.exec(select(GeneratedDocument)).all()} == {second.id}
     delete_proposal(second.id, session)
     assert not pdf.exists() and not print_html.exists() and not markdown.exists()
+
+
+def test_delete_removes_file_named_only_by_superseded_rows_of_other_proposal(db, out):
+    # The converse: the first proposal holds the live row; the other proposal's rows on the name are superseded and
+    # protect nothing (their download answers 410).
+    session, first = db
+    second = another_proposal(session)
+    pdf, print_html, markdown = pdf_export(out)
+    live = row(session, first, "pdf", pdf)
+    row(session, second, "pdf", pdf, superseded_by=live)
+    row(session, second, "md", markdown, superseded_by=live)
+    delete_proposal(first.id, session)
+    assert not pdf.exists() and not print_html.exists() and not markdown.exists()
+    assert len(session.exec(select(GeneratedDocument)).all()) == 2
 
 
 def test_a_by_product_named_by_another_proposal_is_kept(db, out):
@@ -131,53 +147,9 @@ def test_a_gov_pdf_shared_with_another_proposal_keeps_its_html(db, out):
     html = out / "acme-rfp-gov-0123456789ab.html"
     pdf.write_text("pdf")
     html.write_text("<html>")
-    row(session, first, "pdf", pdf)
-    row(session, second, "pdf", pdf)
+    row(session, first, "pdf", pdf, superseded_by=row(session, second, "pdf", pdf))
     delete_proposal(first.id, session)
     assert pdf.exists() and html.exists()
-
-
-def test_relative_storage_keys_resolve_under_the_configured_directory_not_the_cwd(db, out, tmp_path, monkeypatch):
-    session, proposal = db
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    monkeypatch.chdir(cwd)
-    decoy = cwd / "acme-build-1.0.pdf"
-    decoy.write_text("not a generated document")
-    pdf, print_html, markdown = pdf_export(out)
-    _delete_generated_file(session, row(session, proposal, "pdf", Path("acme-build-1.0.pdf")))
-    assert not pdf.exists() and not print_html.exists() and not markdown.exists()
-    assert decoy.exists()
-
-
-def test_keys_written_with_a_relative_directory_setting_still_resolve(db, tmp_path, monkeypatch):
-    # finish() stores str(directory / name): with the default relative setting that is generated_documents/<file>,
-    # relative to the working directory the export ran in. Such rows keep working.
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(get_settings(), "generated_documents_dir", "generated_documents")
-    directory = tmp_path / "generated_documents"
-    directory.mkdir()
-    session, proposal = db
-    pdf, print_html, markdown = pdf_export(directory)
-    _delete_generated_file(session, row(session, proposal, "pdf", Path("generated_documents") / pdf.name))
-    assert not pdf.exists() and not print_html.exists() and not markdown.exists()
-
-
-def test_a_nested_directory_cannot_shadow_the_real_file(db, tmp_path, monkeypatch):
-    # The working-directory reading of a relative key wins whenever it lands inside the root, so a stray
-    # generated_documents/generated_documents/<file> is never taken for the real one.
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(get_settings(), "generated_documents_dir", "generated_documents")
-    directory = tmp_path / "generated_documents"
-    nested = directory / "generated_documents"
-    nested.mkdir(parents=True)
-    session, proposal = db
-    pdf, print_html, markdown = pdf_export(directory)
-    decoy = nested / pdf.name
-    decoy.write_text("decoy")
-    _delete_generated_file(session, row(session, proposal, "pdf", Path("generated_documents") / pdf.name))
-    assert not pdf.exists() and not print_html.exists() and not markdown.exists()
-    assert decoy.exists()
 
 
 def test_files_outside_the_configured_directory_are_never_touched(db, out, tmp_path):
@@ -185,39 +157,32 @@ def test_files_outside_the_configured_directory_are_never_touched(db, out, tmp_p
     elsewhere = tmp_path / "elsewhere.pdf"
     elsewhere.write_text("not ours")
     (tmp_path / "elsewhere.md").write_text("not ours either")
-    _delete_generated_file(session, row(session, proposal, "pdf", elsewhere))
+    # A pre-0006 absolute key outside the directory names only the file of that name inside it (there is none here).
+    document = GeneratedDocument(proposal_id=proposal.id, format="pdf", storage_key=str(elsewhere), filename="e.pdf")
+    session.add(document)
+    session.commit()
+    _delete_generated_file(session, document)
     assert elsewhere.exists() and (tmp_path / "elsewhere.md").exists()
 
 
-def test_a_symlink_loop_is_skipped_quietly(db, out, monkeypatch):
+def test_a_symlink_loop_is_skipped_quietly(db, out):
     session, proposal = db
     pdf, print_html, markdown = pdf_export(out)
-
-    # Python 3.12 (the Docker image) raises RuntimeError from Path.resolve() on a symlink loop; 3.13 returns the
-    # unresolved path. Force the 3.12 behaviour for one key, and run a real loop through whatever this Python does.
-    class LoopingPath(type(Path())):
-        def resolve(self, strict=False):
-            if "loop" in self.name:
-                raise RuntimeError(f"Symlink loop from {self}")
-            return super().resolve(strict)
-
-    monkeypatch.setattr(document_storage, "Path", LoopingPath)
-    _delete_generated_file(session, row(session, proposal, "pdf", out / "loop.pdf"))
-    os.symlink(out / "b", out / "a")
-    os.symlink(out / "a", out / "b")
-    _delete_generated_file(session, row(session, proposal, "pdf", out / "a" / "x.pdf"))
+    os.symlink(out / "b.pdf", out / "a.pdf")
+    os.symlink(out / "a.pdf", out / "b.pdf")
+    _delete_generated_file(session, row(session, proposal, "pdf", out / "a.pdf"))
     assert pdf.exists() and print_html.exists() and markdown.exists()
+    assert (out / "a.pdf").is_symlink() and (out / "b.pdf").is_symlink()
 
 
 def test_the_shared_file_match_is_on_the_exact_name(db, out):
-    # `_` and `%` are LIKE wildcards: a shared name containing them is still protected, and a different name that the
-    # wildcards would have matched protects nothing.
+    # `_` and `%` would be LIKE wildcards: a shared name containing them is still protected, and a different name that
+    # the wildcards would have matched protects nothing.
     session, first = db
     second = another_proposal(session)
     shared = out / "acme_build-100%-1.0.pdf"
     shared.write_text("pdf")
-    row(session, first, "pdf", shared)
-    row(session, second, "pdf", shared)
+    row(session, first, "pdf", shared, superseded_by=row(session, second, "pdf", shared))
     lookalike = out / "acmeXbuild-100%-1.0.pdf"
     lookalike.write_text("pdf")
     lookalike_row = row(session, first, "pdf", lookalike)

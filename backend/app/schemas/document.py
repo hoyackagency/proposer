@@ -17,3 +17,4 @@ class GeneratedDocumentRead(BaseModel):
     created_at: datetime
     created_by: str
     check_report: dict | None = None
+    superseded_by: UUID | None = None

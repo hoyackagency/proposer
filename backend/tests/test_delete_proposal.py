@@ -62,8 +62,9 @@ def proposal(session: Session, title: str = "Acme build", client_id=None) -> Pro
     return item
 
 
-def document(session: Session, proposal_id, path: Path, fmt: str = "pdf") -> GeneratedDocument:
-    row = GeneratedDocument(proposal_id=proposal_id, format=fmt, storage_key=str(path), filename=path.name)
+def document(session: Session, proposal_id, path: Path, fmt: str = "pdf", superseded_by=None) -> GeneratedDocument:
+    row = GeneratedDocument(proposal_id=proposal_id, format=fmt, storage_key=path.name, filename=path.name,
+                            superseded_by=superseded_by)
     session.add(row)
     session.commit()
     return row
@@ -90,7 +91,7 @@ def test_delete_removes_rows_and_files_and_keeps_ledger(out) -> None:
         by_products = [write(out / "everything-1.0.print.html"), write(out / "everything-1.0.md")]
         docx = write(out / "everything-1.0.docx")
         row = session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == pid)).one()
-        row.storage_key, row.filename = str(pdf), pdf.name
+        row.storage_key, row.filename = pdf.name, pdf.name
         session.add(row)
         session.commit()
         document(session, pid, docx, "docx")
@@ -164,8 +165,8 @@ def test_delete_keeps_file_named_by_another_proposal(out) -> None:
         first = proposal(session)
         second = proposal(session, client_id=first.client_id)
         first_id, second_id = first.id, second.id
-        document(session, first_id, shared)
-        document(session, second_id, shared)
+        # Before WS15 the second export wrote over the first's file: the first row is superseded by the second.
+        document(session, first_id, shared, superseded_by=document(session, second_id, shared).id)
     assert delete(first_id).status_code == 200
     assert shared.exists()
     assert delete(second_id).status_code == 200
@@ -176,8 +177,9 @@ def test_delete_with_many_rows_on_one_file_removes_it_once(out) -> None:
     pdf = write(out / "acme-build-1.0.pdf")
     with Session(db.engine) as session:
         pid = proposal(session).id
-        for _ in range(5):
-            document(session, pid, pdf)
+        live = document(session, pid, pdf).id
+        for _ in range(4):
+            document(session, pid, pdf, superseded_by=live)
     response = delete(pid)
     assert response.status_code == 200, response.text
     assert not pdf.exists()
@@ -217,7 +219,9 @@ def test_files_to_remove_names_the_files_and_unlinks_nothing(out) -> None:
 def test_resolve_and_root(out) -> None:
     assert document_storage.root() == out.resolve()
     assert document_storage.resolve("acme.pdf") == out.resolve() / "acme.pdf"
-    assert document_storage.resolve(str(out / "x.pdf")) == (out / "x.pdf").resolve()
+    assert document_storage.resolve(str(out / "x.pdf")) == out.resolve() / "x.pdf"
+    assert document_storage.resolve("/app/generated_documents/x.pdf") == out.resolve() / "x.pdf"  # a pre-0006 key
+    assert document_storage.resolve("generated_documents/x.pdf") == out.resolve() / "x.pdf"
 
 
 def test_worker_skips_vanished_panel(env) -> None:
