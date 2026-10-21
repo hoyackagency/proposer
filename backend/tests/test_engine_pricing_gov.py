@@ -23,7 +23,7 @@ def test_gov_export_prices_from_the_offer(session, tmp_path) -> None:
     proposal = seed(session, context=False)
     generate(session, proposal)
     run, total = offer(session, proposal)
-    text = open(docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out").storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "out" / docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out").storage_key, encoding="utf-8").read()
     assert total in text and "Pricing Summary" in text and "| M1 |" in text
 
 
@@ -61,7 +61,7 @@ def test_gov_without_offer_is_unchanged(session) -> None:
 
 
 def _price_text(session, proposal, tmp_path):
-    text = open(docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out").storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "out" / docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out").storage_key, encoding="utf-8").read()
     return text
 
 

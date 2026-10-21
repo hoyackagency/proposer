@@ -14,6 +14,7 @@ from app.models import AgentRun, Client, Proposal, PricingModel, QARecord, Campa
 from app.schemas.gov import BidContext, GovDraftUpdate, GovNarrative, GovSection, GovTable
 from app.schemas.proposal_writer import ProposalWriterRequest, ProposalSectionRegenerateRequest, PricingCostModel
 from app.services import gov_writer_service as gov, proposal_writer_service as pws, document_service as docs
+from app.services import document_storage
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID, parse_draft
 
 RFP = Path(__file__).parent / "fixtures" / "acme-rfp.md"
@@ -358,8 +359,8 @@ def test_markdown_docx_and_html_share_sections_prices_and_no_internal_notes(sess
     md = docs.generate_markdown(session, proposal.id, force=True)
     word = docs.generate_docx(session, proposal.id, force=True)
     html = docs.render_preview_html(session, proposal.id)
-    markdown = Path(md.storage_key).read_text()
-    doc = Document(word.storage_key)
+    markdown = document_storage.resolve(md.storage_key).read_text()
+    doc = Document(document_storage.resolve(word.storage_key))
     text = "\n".join(p.text for p in doc.paragraphs)
     for section in draft.sections:
         if section.applicable:
@@ -369,7 +370,7 @@ def test_markdown_docx_and_html_share_sections_prices_and_no_internal_notes(sess
         assert "check:required_volumes" not in output and "Issues You Face" not in output
     assert doc.tables and doc.tables[0].rows[0]._tr.xpath("./w:trPr/w:tblHeader")
     second = docs.generate_markdown(session, proposal.id, force=True)
-    assert second.storage_key != md.storage_key and Path(md.storage_key).exists()
+    assert second.storage_key != md.storage_key and document_storage.resolve(md.storage_key).exists()
 
 
 def test_gov_docx_renders_attached_msa_headings_as_word_headings(session, monkeypatch, tmp_path):
@@ -381,7 +382,7 @@ def test_gov_docx_renders_attached_msa_headings_as_word_headings(session, monkey
     session.add(proposal); session.commit()
     generate(session, proposal)
     record = docs.generate_docx(session, proposal.id, force=True)
-    styles = {p.text: p.style.name for p in Document(record.storage_key).paragraphs}
+    styles = {p.text: p.style.name for p in Document(document_storage.resolve(record.storage_key)).paragraphs}
     assert styles["Master Services Agreement"] == "Heading 1"
     assert styles["1  Definitions"] == "Heading 2"
     assert styles["1.1 Terms"] == "Heading 3"
@@ -402,8 +403,8 @@ def test_pdf_toc_tracks_headings_not_matrix_cross_references(session):
     matrix.content = "\n\n".join(["Requirement response locations are cross-references, not section headings. " * 5] * 15)
     pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
     pdf = docs.generate_pdf(session, proposal.id, force=True)
-    reader = PdfReader(pdf.storage_key)
-    pages = _pdf_toc_pages(Path(pdf.storage_key), _export_parts(draft))
+    reader = PdfReader(document_storage.resolve(pdf.storage_key))
+    pages = _pdf_toc_pages(document_storage.resolve(pdf.storage_key), _export_parts(draft))
     assert pages["technical_approach"] > pages["requirements_matrix"]
     assert list(pages.values()) == sorted(pages.values())
     assert len(pages) == len([s for s in draft.sections if s.applicable])

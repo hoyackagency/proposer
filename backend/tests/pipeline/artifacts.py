@@ -51,9 +51,8 @@ def pdf_toc_matches_headings(text: str, headings: list[str]) -> list[str]:
     return [h for h in headings if not any(entry.startswith(h) for entry in toc if entry)]
 
 
-def print_html_chart_count(pdf_path: Path) -> int:
-    html = pdf_path.with_name(pdf_path.name[: -len(".pdf")] + ".print.html")
-    return html.read_text(encoding="utf-8").count('<figure class="chart"') if html.exists() else 0
+def print_html_chart_count(html: str) -> int:
+    return html.count('<figure class="chart"')
 
 
 def docx_images(path: Path) -> list[tuple[int, int]]:

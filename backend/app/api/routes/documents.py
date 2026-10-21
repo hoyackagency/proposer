@@ -15,6 +15,7 @@ from app.models import GeneratedDocument, Proposal
 from app.schemas.document import GeneratedDocumentRead
 from app.services.document_service import generate_docx, generate_markdown, generate_pdf, render_preview_html
 
+from app.services import document_storage
 from app.services.adversarial.service import delivery_guard
 from app.services.export_check import gate
 from app.services.export_check.model import ExportBlocked
@@ -46,6 +47,9 @@ def _export(proposal_id: UUID, session, kind: str, force: bool):
         return GENERATORS[kind](session, proposal_id, force=force)
     except ExportBlocked as blocked:
         return JSONResponse(status_code=422, content={"detail": "export blocked", "check_report": blocked.report.model_dump(mode="json")})
+    except FileExistsError as exc:
+        LOGGER.error("documents.export format=%s proposal=%s %s", kind, proposal_id, exc)
+        raise HTTPException(status_code=500, detail="artifact name collision") from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -109,11 +113,14 @@ def download_document(proposal_id: UUID, document_id: UUID, session: SessionDep)
     document = session.get(GeneratedDocument, document_id)
     if document is None or document.proposal_id != proposal_id:
         raise HTTPException(status_code=404, detail="Document not found")
+    path = document_storage.resolve(document.storage_key)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Document file not found")
     if document.format == "pdf":
         return FileResponse(
-            document.storage_key,
+            path,
             filename=document.filename,
             media_type="application/pdf",
             content_disposition_type="inline",
         )
-    return FileResponse(document.storage_key, filename=document.filename)
+    return FileResponse(path, filename=document.filename)

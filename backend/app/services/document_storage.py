@@ -1,13 +1,18 @@
-"""Generated documents on disk: where a row's storage key points, and which files go when its proposal goes (WS15).
+"""Generated documents on disk: what an export is named, where a row's storage key points, and which files go when its
+proposal goes (WS15).
 
-Nothing outside settings.generated_documents_dir is ever removed, and nothing a document row of another proposal still
-names: two proposals with the same title and version export to the same paths, so a shared file stays until the last
+An export is a new file named by its row (artifact_name: <slug>-<version>-<id8>.<ext>), claimed before anything is
+written so it never replaces another file, and stored as that bare name under settings.generated_documents_dir.
+
+Nothing outside that directory is ever removed, and nothing a document row of another proposal still names: before
+WS15 two proposals with the same title and version exported to the same paths, so a shared file stays until the last
 of them goes. files_to_remove only names the files; the caller removes them after its commit, so a rolled-back delete
 never loses a file.
 """
 
 from collections.abc import Iterable
 from pathlib import Path
+from uuid import UUID
 
 from sqlmodel import Session, select
 
@@ -20,10 +25,28 @@ def root() -> Path:
     return Path(get_settings().generated_documents_dir).resolve()
 
 
+def _slug(value: str) -> str:
+    """A title as one flat file-name part: lower case, whitespace and slashes collapsed to single hyphens."""
+    return "-".join(value.lower().replace("/", " ").split())
+
+
+def artifact_name(title: str, version: str, document_id: UUID, ext: str, *, kind: str | None = None) -> str:
+    """The file name of the export whose row has document_id: <slug>-[<kind>-]<version>-<id8>.<ext>."""
+    return f"{_slug(title)}-{kind + '-' if kind else ''}{version}-{document_id.hex[:8]}.{ext}"
+
+
+def claim(path: Path) -> Path:
+    """The path, if no file is there yet; an export never writes over another one (FileExistsError)."""
+    if path.exists():
+        raise FileExistsError(f"artifact name collision: {path}")
+    return path
+
+
 def resolve(storage_key: str) -> Path:
-    """The file a storage key names. export_check.gate.finish() stores str(directory / name): an absolute key stands
-    alone, and a relative one is relative to the working directory the export ran in, with the directory already in it
-    (generated_documents/<file> under the default setting). That reading wins whenever it lands inside the root, so a
+    """The file a storage key names. export_check.gate.finish() stores the bare file name, a file in the configured
+    directory; older rows stored str(directory / name): an absolute key stands alone, and a relative one is relative to
+    the working directory the export ran in, with the directory already in it (generated_documents/<file> under the
+    default setting). That reading wins whenever it lands inside the root, so a
     nested generated_documents/generated_documents/<file> can never shadow the real file; any other relative key (a
     bare file name) is a file in the configured directory, not one in the current directory."""
     path = Path(storage_key)

@@ -17,7 +17,7 @@ needs_chromium = pytest.mark.skipif(chart_render.find_chromium() is None, reason
 def test_markdown_export_has_text_figure_lines(offered, fake_render) -> None:
     s, proposal, run, tmp_path = offered
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "out")
-    text = open(record.storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
     assert "chart:" not in text
     assert len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 4  # three engine charts in Pricing + investment on the glance page
     assert "charts/" not in text and "![" not in text and not (tmp_path / "out" / "charts").exists()
@@ -36,7 +36,7 @@ def test_preview_html_inlines_svg(offered, fake_render) -> None:
 
 def _pictures(s, proposal, out) -> str:
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=out)
-    return zipfile.ZipFile(record.storage_key).read("word/document.xml").decode()
+    return zipfile.ZipFile(out / record.storage_key).read("word/document.xml").decode()
 
 
 def test_docx_has_three_pictures_with_descriptions(offered, fake_render) -> None:
@@ -63,7 +63,7 @@ def test_missing_chart_marker_writes_nothing(offered, fake_render, monkeypatch) 
     monkeypatch.setattr(charts.data, "heatmap_spec", lambda *a: (_ for _ in ()).throw(charts.data.ChartOmitted("one size")))
     html = docs.render_preview_html(s, proposal.id)
     assert html.count('<figure class="chart">') == 3  # timeline, cone and the glance page's investment chart
-    text = open(docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md").storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "md" / docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md").storage_key, encoding="utf-8").read()
     assert len(re.findall(r"^\*Figure: ", text, re.M)) == 3 and "chart:" not in text and "charts/" not in text
 
 
@@ -99,7 +99,7 @@ def test_gov_docx_has_three_more_pictures(session, fake_render, tmp_path) -> Non
 
     def pictures(out):
         record = docs.generate_docx(session, proposal.id, force=True, output_dir=out)
-        return zipfile.ZipFile(record.storage_key).read("word/document.xml").decode()
+        return zipfile.ZipFile(out / record.storage_key).read("word/document.xml").decode()
 
     on = pictures(tmp_path / "on")
     proposal.include_charts = False
@@ -112,7 +112,7 @@ def test_gov_docx_has_three_more_pictures(session, fake_render, tmp_path) -> Non
 def test_gov_markdown_has_text_figure_lines(session, fake_render, tmp_path) -> None:
     proposal = _gov(session)
     record = docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "out")
-    text = open(record.storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
     assert "chart:" not in text and "charts/" not in text and len(re.findall(r"^\*Figure: .+\*$", text, re.M)) == 3
     assert not (tmp_path / "out" / "charts").exists()
 
@@ -127,6 +127,6 @@ def test_gov_pdf_exports_with_charts(session, fake_render) -> None:
     out = Path.home() / ".cache" / "proposer-chart-tests" / f"gov-pdf-{uuid.uuid4().hex[:8]}"  # snap Chromium cannot write /tmp
     try:
         record = docs.generate_pdf(session, proposal.id, force=True, output_dir=out)
-        assert record.storage_key.endswith(".pdf") and Path(record.storage_key).exists()
+        assert record.storage_key.endswith(".pdf") and (out / record.storage_key).exists()
     finally:
         shutil.rmtree(out, ignore_errors=True)

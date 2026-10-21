@@ -93,6 +93,6 @@ def test_pdf_helpers_on_a_real_render() -> None:
         subprocess.run(["chromium", "--headless=new", "--no-sandbox", "--disable-gpu", f"--print-to-pdf={pdf}", html.as_uri()],
                        check=True, capture_output=True, timeout=60)
         assert art.pdf_pages(pdf) == 1 and "Hello" in art.pdf_text(pdf)
-        assert art.print_html_chart_count(pdf) == 1
+        assert art.print_html_chart_count(html.read_text(encoding="utf-8")) == 1
     finally:
         shutil.rmtree(work, ignore_errors=True)

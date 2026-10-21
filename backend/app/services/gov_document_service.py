@@ -203,20 +203,22 @@ def _pdf_toc_pages(path, parts):
 
 
 def export(session, proposal, draft, format, *, force=False, output_dir=None, persist=True):
-    from app.services.document_service import _render_html_to_pdf, _slug
+    from app.services.document_service import _render_html_to_pdf
+    from app.services.document_storage import artifact_name, claim
     client = session.get(Client, proposal.client_id)
     directory = Path(output_dir or get_settings().generated_documents_dir).resolve()
     directory.mkdir(parents=True, exist_ok=True)
-    # Every export has a unique path so earlier generated documents remain downloadable.
-    filename = f"{_slug(draft.cover['title'])}-gov-{uuid4().hex[:12]}.{format}"
-    path = directory / filename
+    # Named by its row, and claimed: an export never writes over an earlier one.
+    document_id = uuid4()
+    filename = artifact_name(draft.cover["title"], draft.cover["version"], document_id, format, kind="gov")
+    path = claim(directory / filename)
     if format == "md":
         from app.services.document_service import _chart_markdown_links
         path.write_text(_chart_markdown_links(markdown(draft, proposal, client), _charts(draft), directory), encoding="utf-8")
     elif format == "docx":
         _docx(draft, proposal, client, path)
     elif format == "pdf":
-        html_path = path.with_suffix(".html")
+        html_path = claim(path.with_suffix(".html"))
         pages = {}
         # Iterate because adding TOC page numbers can affect pagination.
         for _ in range(3):
@@ -253,7 +255,7 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
     engine_fee = float(draft.pricing_snapshot["engine_fee"]) if draft.pricing_snapshot.get("engine_fee") else None
     # The gaps frozen with the printed text (a draft that predates the field has none).
     msa_placeholders = list(draft.msa_placeholders) if draft.attach_msa else []
-    return finish(session, proposal_id=proposal.id, fmt=format, path=path, filename=filename, version=draft.cover["version"],
+    return finish(session, proposal_id=proposal.id, document_id=document_id, fmt=format, path=path, filename=filename, version=draft.cover["version"],
                   text=text, facts=gov_facts(proposal, client, format, pricing_total=engine_fee, engine_stale=engine_stale,
                                     payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft),
                                     chart_omissions=(_charts(draft) or {}).get("omitted", []),

@@ -137,7 +137,7 @@ def test_docx_renders_experience_bullets(session, tmp_path, monkeypatch) -> None
     docs = _render_env(tmp_path, monkeypatch)
     p = seed(session, msa_template="none")
     monkeypatch.setattr(docs, "latest_proposal_draft", lambda _s, _pid: rendered_draft([{"id": "a", "title": "Sage expertise", "text": "Since the 1990s."}]))
-    paragraphs = [x.text for x in DocxDocument(docs.generate_docx(session, p.id).storage_key).paragraphs]
+    paragraphs = [x.text for x in DocxDocument(tmp_path / docs.generate_docx(session, p.id).storage_key).paragraphs]
     assert "Relevant Experience" in paragraphs and "Sage expertise: Since the 1990s." in paragraphs
 
 

@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import app.services.document_service as docs
+import app.services.document_storage as document_storage
 from app.models import Client, Proposal
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, list_msa_templates
 
@@ -154,7 +155,7 @@ def test_bound_docx_renders_the_schedules_inside_the_msa(bound) -> None:
 
     http, s, proposal, draft, tmp_path = bound
     record = docs_module.generate_docx(s, proposal.id, force=True)
-    paragraphs = [p.text for p in DocxDocument(record.storage_key).paragraphs]
+    paragraphs = [p.text for p in DocxDocument(document_storage.resolve(record.storage_key)).paragraphs]
     assert "Schedule A-1 — Milestone task breakdown" in paragraphs and "Appendices" not in paragraphs
     assert not any("{{" in p for p in paragraphs)
 

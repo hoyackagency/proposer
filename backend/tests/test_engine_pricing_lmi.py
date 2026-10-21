@@ -28,7 +28,7 @@ def test_lmi_r3_at_30_renders_end_to_end(bound) -> None:
     assert sum(Decimal(a) for a in row["milestone_amounts"].values()) == fee
 
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "out")
-    text = open(record.storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
     body = text.split("# **Master Services Agreement**", 1)[0]
     assert f"${fee:,.2f}" in body
 

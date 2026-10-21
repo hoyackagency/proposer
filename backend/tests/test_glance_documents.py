@@ -31,7 +31,7 @@ SUMMARY = "3 milestones, about 240 hours over 12 weeks"
 
 def _markdown(s, proposal, out) -> str:
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=out)
-    return open(record.storage_key, encoding="utf-8").read()
+    return open(out / record.storage_key, encoding="utf-8").read()
 
 
 def _section(markdown: str, heading: str) -> str:
@@ -96,15 +96,15 @@ def test_docx_three_charts_and_heading(fake_render, standard_bound) -> None:
     bound = engagement_binding.bind(s, proposal, bind_standard(s, proposal, docs.latest_proposal_draft(s, proposal.id), charts=True),
                                     charts=True)
     alt = {kind: image.alt for kind, image in bound.engine_charts["images"].items()}
-    figures = _docx_figures(record.storage_key)
+    figures = _docx_figures(tmp_path / "docx" / record.storage_key)
     assert figures == [(GLANCE_HEADING, alt["investment"]), ("Pricing", alt["phases"]), ("Pricing", alt["hours"])]
-    doc = Document(record.storage_key)
+    doc = Document(tmp_path / "docx" / record.storage_key)
     assert [p.text for p in doc.paragraphs if p.style.name == "Heading 1" and p.text == GLANCE_HEADING] == [GLANCE_HEADING]
     label = next(p for p in doc.paragraphs if p.text == "Out of scope")  # a bold run, as the print HTML shows it
     assert label.runs and all(run.bold for run in label.runs) and "**" not in label.text
     toc = [row.cells[0].text for row in doc.tables[0].rows]
     assert toc.index("Document Version History") + 1 == toc.index(GLANCE_HEADING) < toc.index("Overview & Objectives")
-    with zipfile.ZipFile(record.storage_key) as archive:
+    with zipfile.ZipFile(tmp_path / "docx" / record.storage_key) as archive:
         assert "chart:" not in archive.read("word/document.xml").decode()
 
 
@@ -116,13 +116,13 @@ def test_pdf_toc_lists_glance(fake_render, standard_bound) -> None:
     out = Path.home() / ".cache" / "proposer-chart-tests" / f"glance-{uuid.uuid4().hex[:8]}"  # snap Chromium cannot write /tmp
     try:
         record = docs.generate_pdf(s, proposal.id, force=True, output_dir=out)
-        pages = [page.extract_text() or "" for page in PdfReader(record.storage_key).pages]
+        pages = [page.extract_text() or "" for page in PdfReader(out / record.storage_key).pages]
         toc_line = next(line for line in pages[1].splitlines() if GLANCE_HEADING in line)
         glance_page = docs._first_heading_page(pages, GLANCE_HEADING)
         assert glance_page is not None and toc_line.strip().endswith(str(glance_page))
         assert docs._first_heading_page(pages, "Overview & Objectives") == glance_page + 1  # the page fits on one page
         word = docs.generate_docx(s, proposal.id, force=True, output_dir=out)
-        rows = {row.cells[0].text: row.cells[1].text for row in Document(word.storage_key).tables[0].rows}
+        rows = {row.cells[0].text: row.cells[1].text for row in Document(out / word.storage_key).tables[0].rows}
         assert rows[GLANCE_HEADING] == str(glance_page) and rows["Overview & Objectives"] == str(glance_page + 1)
     finally:
         shutil.rmtree(out, ignore_errors=True)
@@ -148,9 +148,9 @@ def test_include_glance_false(fake_render, standard_bound) -> None:
     html = docs.render_preview_html(s, proposal.id)
     assert GLANCE_HEADING not in html and html.count('<figure class="chart"') == 2
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
-    doc = Document(record.storage_key)
+    doc = Document(tmp_path / "docx" / record.storage_key)
     assert GLANCE_HEADING not in [row.cells[0].text for row in doc.tables[0].rows]
-    assert GLANCE_HEADING not in [p.text for p in doc.paragraphs] and len(_docx_figures(record.storage_key)) == 2
+    assert GLANCE_HEADING not in [p.text for p in doc.paragraphs] and len(_docx_figures(tmp_path / "docx" / record.storage_key)) == 2
 
 
 def test_include_glance_false_skips_the_investment_render(fake_render, standard_bound) -> None:
@@ -168,8 +168,8 @@ def test_include_charts_false_keeps_page(fake_render, standard_bound) -> None:
     html = docs.render_preview_html(s, proposal.id)
     assert GLANCE_HEADING in html and "<figure" not in html
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
-    assert GLANCE_HEADING in [p.text for p in Document(record.storage_key).paragraphs]
-    assert _docx_figures(record.storage_key) == []
+    assert GLANCE_HEADING in [p.text for p in Document(tmp_path / "docx" / record.storage_key).paragraphs]
+    assert _docx_figures(tmp_path / "docx" / record.storage_key) == []
 
 
 def test_no_terms_two_charts(fake_render, standard_bound) -> None:
@@ -191,7 +191,7 @@ def test_stray_dollars_quiet_and_total_mismatch_scans(fake_render, standard_boun
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md")
     findings = json.loads(record.check_report_json)["findings"]
     assert not [f for f in findings if f["section"] == GLANCE_HEADING]
-    md = open(record.storage_key, encoding="utf-8").read()
+    md = open(tmp_path / "md" / record.storage_key, encoding="utf-8").read()
     facts = docs.standard_facts(proposal, s.get(Client, proposal.client_id), None, docs.latest_proposal_draft(s, proposal.id), "md",
                                 docs.get_profile(s))
     text = extract.from_markdown(md)
@@ -218,7 +218,7 @@ def test_stray_dollars_quiet_and_total_mismatch_scans(fake_render, standard_boun
     monkeypatch.setattr(docs, "glance_markdown", real)
     word = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
     html = docs.render_preview_html(s, proposal.id)
-    for exported in (extract.from_docx(Path(word.storage_key)), extract.from_print_html(html)):
+    for exported in (extract.from_docx(tmp_path / "docx" / word.storage_key), extract.from_print_html(html)):
         assert not check_total_mismatch(exported, facts)
         glance = next(sec.text for sec in exported.sections if sec.heading == GLANCE_HEADING)
         assert {label for label, *_ in _glance_totals(glance)} == {"summary total", "final cumulative"}
@@ -356,7 +356,7 @@ def test_constraint_rationale_never_reaches_the_client(fake_render, rationale_bo
     assert "Blended billing rate of $150/hr" in html
     _no_rationale(html)
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
-    text = _docx_text(record.storage_key)
+    text = _docx_text(tmp_path / "docx" / record.storage_key)
     assert "Blended billing rate of $150/hr" in text
     _no_rationale(text)
 

@@ -50,6 +50,20 @@ def writer_event_log_in_tmp(monkeypatch, tmp_path):
     monkeypatch.setattr(writer, "GENERATION_LOG_PATH", tmp_path / "logs" / "proposal_writer.jsonl")
 
 
+@pytest.fixture(autouse=True)
+def generated_documents_in_tmp(monkeypatch, tmp_path):
+    """Exports go under tmp_path, never backend/generated_documents.
+
+    Every export is a new file named by its row (WS15), so a test that exported into the configured default directory
+    would leave a new file there on every run. The environment variable outlives hermes_test_gateway's cache clear (a
+    fresh Settings reads it); the attribute covers the Settings object already cached. A test that wants another
+    directory sets it again or passes output_dir.
+    """
+    directory = str(tmp_path / "generated_documents")
+    monkeypatch.setenv("GENERATED_DOCUMENTS_DIR", directory)
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", directory)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def no_background_workers_and_no_comfy_key():
     """A test that starts the app (`with TestClient(app)`) must never start a real worker or hold the .env Comfy key.

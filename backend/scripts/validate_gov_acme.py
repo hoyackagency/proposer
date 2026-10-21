@@ -20,6 +20,7 @@ from app.models import Client, Proposal
 from app.schemas.gov import GovDraftUpdate, GovNarrative, GovSection
 from app.schemas.proposal_writer import ProposalWriterRequest, ProposalSectionRegenerateRequest
 from app.services import gov_writer_service as gov, proposal_writer_service as pws, document_service as docs
+from app.services import document_storage
 from app.services.document_profiles import parse_draft
 from test_gov import seed, acme_narrative
 
@@ -71,7 +72,7 @@ def main():
                 document = function(session, proposal.id, force=True)
                 found = json.loads(document.check_report_json)
                 assert found["forced"] is True and "placeholder" in found["overridden"], found
-                artifacts[name] = document.storage_key
+                artifacts[name] = str(document_storage.resolve(document.storage_key))
             pdf = PdfReader(artifacts["pdf"])
             text = "\n".join(p.extract_text() for p in pdf.pages)
             assert "DRAFT" in text and "18,000.00" in text

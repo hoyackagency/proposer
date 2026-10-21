@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 import app.services.document_service as docs
 from app.services import charts
@@ -30,7 +29,7 @@ def test_failed_render_exports_cleanly_with_a_warning(offered, monkeypatch) -> N
     s, proposal, run_, tmp_path = offered
     monkeypatch.setattr(charts.render, "render_chart", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     record = docs.generate_markdown(s, proposal.id, output_dir=tmp_path / "out")
-    assert "chart:" not in open(record.storage_key, encoding="utf-8").read()
+    assert "chart:" not in open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
     assert _ids(record).count("chart_missing") == 4  # heatmap, timeline, cone and the WS12 investment chart
 
 
@@ -43,7 +42,7 @@ def test_successful_charts_raise_no_chart_missing(offered, fake_render) -> None:
 def test_chart_labels_never_reach_the_checks_markdown(offered, fake_render) -> None:
     s, proposal, run_, tmp_path = offered
     record = docs.generate_markdown(s, proposal.id, output_dir=tmp_path / "out")
-    text = open(record.storage_key, encoding="utf-8").read()
+    text = open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
     assert "*Figure:" in text
     assert not [i for i in _ids(record) if i in LEAKY]
     extracted = extract.from_markdown(text.replace("*Figure:", "<!-- chart:heatmap -->\n*Figure:", 1))
@@ -57,7 +56,7 @@ def test_chart_labels_never_reach_the_checks_docx(offered, fake_render) -> None:
     s, proposal, run_, tmp_path = offered
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "out")
     assert not [i for i in _ids(record) if i in LEAKY]
-    assert "$12,345" not in "\n".join(sec.text for sec in extract.from_docx(Path(record.storage_key)).sections)
+    assert "$12,345" not in "\n".join(sec.text for sec in extract.from_docx(tmp_path / "out" / record.storage_key).sections)
 
 
 def test_chart_labels_never_reach_the_checks_print_html(offered, fake_render) -> None:

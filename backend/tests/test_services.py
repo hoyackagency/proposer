@@ -12,8 +12,9 @@ from docx import Document
 
 from app.api.routes.campaigns import delete_campaign, get_campaign
 from app.api.routes.msa_templates import preview_template, rename_template
+import app.services.document_storage as document_storage
 import app.services.msa_template_service as msa_template_service
-from app.services.document_service import _markdown_to_print_html, _populate_msa_customer_fields, generate_docx, generate_markdown
+from app.services.document_service import LOGO_PATH, _markdown_to_print_html, _populate_msa_customer_fields, generate_docx, generate_markdown
 from app.services.pricing_service import create_t_and_m_pricing
 import app.services.proposal_writer_service as proposal_writer_service
 
@@ -91,10 +92,12 @@ def test_proposal_service_flow(monkeypatch, msa_docs) -> None:
         assert writer_run.agent_name == "proposal_writer"
 
         document = generate_markdown(session, proposal.id, force=True)
-        text = open(document.storage_key, encoding="utf-8").read()
+        text = open(document_storage.resolve(document.storage_key), encoding="utf-8").read()
         assert document.format == "md"
         assert document.filename.endswith(".md")
-        assert '<img src="../../assets/logo-light.png"' in text
+        # The logo is referenced relative to the export's directory (tmp_path here, conftest).
+        logo = text.split('<img src="', 1)[1].split('"', 1)[0]
+        assert not Path(logo).is_absolute() and (document_storage.root() / logo).resolve() == LOGO_PATH.resolve()
         assert "Table of Contents" in text
         assert "| Milestone | Scope | Hours | Estimate | Notes |" in text
         assert "$6,000" in text
@@ -123,7 +126,7 @@ def test_markdown_uses_selected_msa_template(monkeypatch, msa_docs) -> None:
         session.refresh(proposal)
 
         document = generate_markdown(session, proposal.id, force=True)
-        text = open(document.storage_key, encoding="utf-8").read()
+        text = open(document_storage.resolve(document.storage_key), encoding="utf-8").read()
 
         assert "shall remain the exclusive property of Hoyack" in text
 
@@ -144,7 +147,7 @@ def test_docx_cover_and_footer_follow_document_rules(monkeypatch, msa_docs) -> N
         session.refresh(proposal)
 
         document = generate_docx(session, proposal.id, force=True)
-        doc = Document(document.storage_key)
+        doc = Document(document_storage.resolve(document.storage_key))
         paragraphs = [paragraph.text for paragraph in doc.paragraphs]
 
         assert "Prepared by: Brandon Cross" in paragraphs
@@ -681,7 +684,7 @@ def test_scope_limitations_rendered_by_default(monkeypatch) -> None:
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=False)
     with session:
-        text = open(generate_markdown(session, proposal.id, force=True).storage_key, encoding="utf-8").read()
+        text = open(document_storage.resolve(generate_markdown(session, proposal.id, force=True).storage_key), encoding="utf-8").read()
         assert "# Scope Limitations (Phase 1)" in text
         assert "A limitation that must not be rendered when hidden." in text
         assert "- [Scope Limitations (Phase 1)](#scope-limitations-phase-1)" in text
@@ -693,7 +696,7 @@ def test_hide_scope_limitations_removes_section_and_toc_entry(monkeypatch) -> No
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=True)
     with session:
-        text = open(generate_markdown(session, proposal.id, force=True).storage_key, encoding="utf-8").read()
+        text = open(document_storage.resolve(generate_markdown(session, proposal.id, force=True).storage_key), encoding="utf-8").read()
         assert "Scope Limitations" not in text
         assert "A limitation that must not be rendered when hidden." not in text
         # Neighbouring sections and the rest of the TOC survive.
@@ -701,7 +704,7 @@ def test_hide_scope_limitations_removes_section_and_toc_entry(monkeypatch) -> No
             assert kept in text
 
         document = generate_docx(session, proposal.id, force=True)
-        doc = Document(document.storage_key)
+        doc = Document(document_storage.resolve(document.storage_key))
         body = "\n".join(p.text for p in doc.paragraphs)
         for table in doc.tables:
             for row in table.rows:
@@ -717,7 +720,7 @@ def test_hide_scope_limitations_html_toc_drops_the_row(monkeypatch, tmp_path) ->
     SQLModel.metadata.create_all(engine)
     session, proposal = _seeded_proposal_session(engine, hide_scope=True)
     with session:
-        markdown_path = Path(generate_markdown(session, proposal.id, force=True).storage_key)
+        markdown_path = document_storage.resolve(generate_markdown(session, proposal.id, force=True).storage_key)
     html = _markdown_to_print_html(markdown_path, toc_pages={"Pricing": 5})
     assert "Scope Limitations" not in html
     assert "Pricing" in html

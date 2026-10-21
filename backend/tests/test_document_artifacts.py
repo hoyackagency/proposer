@@ -1,0 +1,152 @@
+"""Every export is a new file named by its row: <slug>-<version>-<id8>.<ext>, stored as a bare key under the configured
+directory, never written over an existing file, and a PDF export leaves nothing beside its PDF (WS15 Task 7)."""
+
+import re
+import shutil
+import tempfile
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+from sqlmodel import select
+
+import app.services.document_service as docs_module
+import app.services.document_storage as document_storage
+from app.core.config import get_settings
+from app.models import Client, GeneratedDocument
+
+from tests.test_msa_2026 import api, bound  # noqa: F401  (fixtures)
+
+
+def rows(s) -> list[GeneratedDocument]:
+    return list(s.exec(select(GeneratedDocument)).all())
+
+
+def complete(s, proposal) -> None:
+    """Fill the client's legal details, so the bound MSA has no blocking gap and the export saves a row."""
+    client = s.get(Client, proposal.client_id)
+    client.entity_type, client.formation_jurisdiction, client.contact_title = "corporation", "Ohio", "President"
+    s.add(client)
+    s.commit()
+
+
+@pytest.fixture
+def out(bound, tmp_path, monkeypatch):
+    http, s, proposal, draft, _ = bound
+    directory = tmp_path / "out"
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", str(directory))
+    complete(s, proposal)
+    return http, s, proposal, directory
+
+
+@pytest.fixture
+def pdf_dir(monkeypatch):
+    """Snap Chromium cannot see pytest's private /tmp, so PDF tests render under tests/ and clean up."""
+    directory = Path(tempfile.mkdtemp(prefix="artifacts-pdf-", dir=Path(__file__).resolve().parent))
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", str(directory))
+    yield directory
+    shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_markdown_export_name_and_key(out) -> None:
+    _, s, proposal, directory = out
+    document = docs_module.generate_markdown(s, proposal.id)
+    assert document.filename == document.storage_key
+    assert re.fullmatch(r"lmi-1\.0-[0-9a-f]{8}\.md", document.storage_key)
+    assert document.storage_key.endswith(f"-{document.id.hex[:8]}.md")
+    assert (document_storage.root() / document.storage_key).is_file()
+    assert document_storage.root() == directory.resolve()
+
+
+def test_reexport_never_overwrites(out) -> None:
+    _, s, proposal, directory = out
+    first = docs_module.generate_markdown(s, proposal.id)
+    second = docs_module.generate_markdown(s, proposal.id)
+    assert len(rows(s)) == 2
+    assert first.storage_key != second.storage_key
+    assert (directory / first.storage_key).is_file() and (directory / second.storage_key).is_file()
+
+
+def test_docx_title_with_slash_stays_flat(out) -> None:
+    _, s, proposal, directory = out
+    proposal.title = "Find/Replace Tool"
+    s.add(proposal)
+    s.commit()
+    document = docs_module.generate_docx(s, proposal.id)
+    assert document.storage_key == f"find-replace-tool-1.0-{document.id.hex[:8]}.docx"
+    path = document_storage.resolve(document.storage_key)
+    assert path.parent == document_storage.root() and path.is_file()
+    assert sorted(p.name for p in directory.iterdir()) == [document.storage_key]  # the TOC pass's files are gone
+
+
+def test_pdf_export_leaves_no_byproducts(bound, pdf_dir) -> None:
+    _, s, proposal, _, _ = bound
+    complete(s, proposal)
+    document = docs_module.generate_pdf(s, proposal.id)
+    assert re.fullmatch(r"lmi-1\.0-[0-9a-f]{8}\.pdf", document.storage_key)
+    assert sorted(p.name for p in pdf_dir.iterdir()) == [document.storage_key]
+
+
+def test_gov_export_name(monkeypatch, tmp_path, pdf_dir) -> None:
+    from tests.test_gov import generate, seed
+    from tests.test_gov import session as gov_fixture
+
+    sessions = gov_fixture.__wrapped__(monkeypatch, tmp_path)
+    session = next(sessions)
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", str(pdf_dir))  # the fixture points it at /tmp
+    proposal = seed(session)
+    generate(session, proposal)
+    document = docs_module.generate_pdf(session, proposal.id, force=True)
+    assert document.storage_key == f"synthetic-acme-rfp-response-gov-1.0-{document.id.hex[:8]}.pdf"
+    assert document.filename == document.storage_key
+    assert sorted(p.name for p in pdf_dir.iterdir()) == [document.storage_key]
+    sessions.close()
+
+
+def test_claim_refuses_existing_path(tmp_path) -> None:
+    path = tmp_path / "taken.md"
+    assert document_storage.claim(path) == path
+    path.write_text("first")
+    with pytest.raises(FileExistsError):
+        document_storage.claim(path)
+    assert path.read_text() == "first"
+
+
+def test_artifact_name() -> None:
+    document_id = UUID("0123456789abcdef0123456789abcdef")
+    assert document_storage.artifact_name("Acme  Build", "1.0", document_id, "md") == "acme-build-1.0-01234567.md"
+    assert document_storage.artifact_name("Acme", "2.1", document_id, "pdf", kind="gov") == "acme-gov-2.1-01234567.pdf"
+
+
+def test_export_collision_is_500(out, monkeypatch) -> None:
+    http, s, proposal, directory = out
+    taken = UUID("0123456789abcdef0123456789abcdef")
+    monkeypatch.setattr(docs_module, "uuid4", lambda: taken)
+    directory.mkdir(parents=True, exist_ok=True)
+    existing = directory / document_storage.artifact_name(proposal.title, proposal.version, taken, "md")
+    existing.write_text("an earlier export")
+    response = http.post(f"/api/v1/proposals/{proposal.id}/documents/markdown")
+    assert response.status_code == 500 and response.json() == {"detail": "artifact name collision"}
+    assert existing.read_text() == "an earlier export" and rows(s) == []
+
+
+def test_download_missing_file_is_404(out) -> None:
+    http, s, proposal, directory = out
+    document = GeneratedDocument(proposal_id=proposal.id, format="md", storage_key=f"lmi-1.0-{uuid4().hex[:8]}.md", filename="lmi.md")
+    s.add(document)
+    s.commit()
+    response = http.get(f"/api/v1/proposals/{proposal.id}/documents/{document.id}")
+    assert response.status_code == 404
+
+
+def test_download_resolves_relative_host_era_key(out, tmp_path, monkeypatch) -> None:
+    http, s, proposal, _ = out
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(get_settings(), "generated_documents_dir", "generated_documents")
+    (tmp_path / "generated_documents").mkdir()
+    (tmp_path / "generated_documents" / "x.md").write_text("host era")
+    document = GeneratedDocument(proposal_id=proposal.id, format="md", storage_key="generated_documents/x.md", filename="x.md")
+    s.add(document)
+    s.commit()
+    response = http.get(f"/api/v1/proposals/{proposal.id}/documents/{document.id}")
+    assert response.status_code == 200 and response.text == "host era"

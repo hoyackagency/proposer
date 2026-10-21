@@ -24,7 +24,7 @@ def offered(bound):
 
 def markdown(s, proposal, tmp_path) -> str:
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "out")
-    return open(record.storage_key, encoding="utf-8").read()
+    return open(tmp_path / "out" / record.storage_key, encoding="utf-8").read()
 
 
 def fee(run, row_id="R2@30") -> str:
@@ -110,7 +110,7 @@ def test_docx_carries_the_engine_pricing(offered) -> None:
 
     s, proposal, run, tmp_path = offered
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
-    assert any(fee(run) in section.text for section in from_docx(record.storage_key).sections)
+    assert any(fee(run) in section.text for section in from_docx(tmp_path / "docx" / record.storage_key).sections)
 
 
 def test_msa_fields_endpoint_uses_the_engine_fee(offered, bound) -> None:
@@ -154,6 +154,6 @@ def test_thunderstaff_docx_renders_subheadings_not_literal_hashes(offered, monke
 
     monkeypatch.setattr(docs, "_pricing_text", lambda proposal, draft: "Intro.\n\n### Payment Schedule\n\n| A | B |\n|---|---|\n| 1 | 2 |")
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "ts-docx")
-    paragraphs = Document(record.storage_key).paragraphs
+    paragraphs = Document(tmp_path / "ts-docx" / record.storage_key).paragraphs
     assert not [p.text for p in paragraphs if "###" in p.text]
     assert [p.style.name for p in paragraphs if p.text == "Payment Schedule"] == ["Heading 3"]
