@@ -34,13 +34,15 @@ def test_crop_to_ratio_is_centred_and_exact(size, ratio, expected) -> None:
     assert images.crop_to_ratio(Image.new("RGB", size), ratio).size == expected
 
 
-def test_process_writes_original_print_and_preview() -> None:
+def test_process_has_no_original() -> None:
+    assert not hasattr(images.process(gradient_png(1584, 672), 3.0), "original_png")
+
+
+def test_process_writes_print_and_preview() -> None:
     result = images.process(gradient_png(1584, 672), 3.0)
     assert (result.width, result.height) == (1950, 650)
     assert result.print_jpeg.startswith(b"\xff\xd8\xff") and result.preview_jpeg.startswith(b"\xff\xd8\xff")
-    assert result.original_png.startswith(b"\x89PNG")
     assert Image.open(BytesIO(result.preview_jpeg)).size == (900, 300)
-    assert Image.open(BytesIO(result.original_png)).size == (1584, 672)
 
 
 def test_process_rejects_non_images() -> None:
@@ -48,14 +50,20 @@ def test_process_rejects_non_images() -> None:
         images.process(b"<html>nope</html>", 3.0)
 
 
+def test_write_candidate_writes_two_files(visual_db) -> None:
+    proposal_id, candidate_id = visual_db.proposal.id, uuid4()
+    names = storage.write_candidate(proposal_id, candidate_id, images.process(gradient_png(), 4.0))
+    assert names == {"print_file": f"{candidate_id}.print.jpg", "preview_file": f"{candidate_id}.preview.jpg"}
+    assert sorted(p.name for p in storage.proposal_dir(proposal_id).iterdir()) == sorted(names.values())
+
+
 def test_storage_writes_atomically_and_deletes(visual_db) -> None:
     proposal_id, candidate_id = visual_db.proposal.id, uuid4()
     names = storage.write_candidate(proposal_id, candidate_id, images.process(gradient_png(), 4.0))
-    assert names == {"original_file": f"{candidate_id}.png", "print_file": f"{candidate_id}.print.jpg",
-                     "preview_file": f"{candidate_id}.preview.jpg"}
     folder = storage.proposal_dir(proposal_id)
     assert folder == visual_db.tmp_path / "assets" / "visuals" / str(proposal_id)
     assert sorted(p.name for p in folder.iterdir()) == sorted(names.values())
+    (folder / f"{candidate_id}.png").write_bytes(b"an old original")  # written before WS15; still swept
     storage.delete_candidate_files(proposal_id, candidate_id)
     assert list(folder.iterdir()) == []
     storage.delete_proposal_files(proposal_id)

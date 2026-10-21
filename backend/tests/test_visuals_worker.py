@@ -240,13 +240,13 @@ def test_unexpected_error_processing_the_image_fails_the_candidate_and_leaves_no
 def test_failed_processing_removes_partly_written_files(world, monkeypatch) -> None:
     db, comfy, clock, deps = world
 
-    def disk_fills_after_the_original(proposal_id, candidate_id, processed):
+    def disk_fills_after_the_print(proposal_id, candidate_id, processed):
         folder = storage.proposal_dir(proposal_id)
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{candidate_id}.png").write_bytes(processed.original_png)
+        (folder / f"{candidate_id}.print.jpg").write_bytes(processed.print_jpeg)
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(worker.storage, "write_candidate", disk_fills_after_the_original)
+    monkeypatch.setattr(worker.storage, "write_candidate", disk_fills_after_the_print)
     service.regenerate(db.session, db.proposal, "cover", SCENE)
     worker.tick(db.engine, deps)
     clock.advance(seconds=11)

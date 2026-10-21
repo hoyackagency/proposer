@@ -8,6 +8,7 @@ from uuid import uuid4
 from app.core.config import get_settings
 
 SUFFIXES = {"original_file": ".png", "print_file": ".print.jpg", "preview_file": ".preview.jpg"}
+WRITTEN = ("print_file", "preview_file")  # originals are no longer written; ".png" stays in SUFFIXES to sweep old ones
 
 
 def visuals_root() -> Path:
@@ -32,8 +33,7 @@ def _write_atomic(path: Path, data: bytes) -> None:
 def write_candidate(proposal_id, candidate_id, processed) -> dict[str, str]:
     folder = proposal_dir(proposal_id)
     folder.mkdir(parents=True, exist_ok=True)
-    names = {field: f"{candidate_id}{suffix}" for field, suffix in SUFFIXES.items()}
-    _write_atomic(folder / names["original_file"], processed.original_png)
+    names = {field: f"{candidate_id}{suffix}" for field, suffix in SUFFIXES.items() if field in WRITTEN}
     _write_atomic(folder / names["print_file"], processed.print_jpeg)
     _write_atomic(folder / names["preview_file"], processed.preview_jpeg)
     return names

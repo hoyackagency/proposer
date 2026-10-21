@@ -107,7 +107,7 @@ def live_shaped_rows(conn) -> dict[str, UUID]:
     Returns the ids it created, by name. Later tasks add the rows their revisions transform.
     """
     ids = {name: uuid4() for name in ("client", "proposal_a", "proposal_b", "agentrun", "agentconfig", "reviewpanel",
-                                      "reviewround")}
+                                      "reviewround", "candidate")}
     conn.execute(text(
         "INSERT INTO client (id, company_name, billing_rate, created_at, updated_at) "
         f"VALUES (:id, 'Live Co', 125, '{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids["client"]})
@@ -134,6 +134,11 @@ def live_shaped_rows(conn) -> dict[str, UUID]:
         "INSERT INTO reviewround (id, panel_id, number, revision_id, packet_json, packet_hash, content_hash, draft_json, "
         "expected_jobs, status, verdict, report_json, created_at) VALUES (:id, :panel, 1, 'r1', '{}', 'p', 'c', '{}', "
         f"16, 'completed', 'PASS', '{{}}', '{LIVE_STAMP}+00')"), {"id": ids["reviewround"], "panel": ids["reviewpanel"]})
+    conn.execute(text(
+        "INSERT INTO proposal_visual_candidate (id, proposal_id, slot, scene, prompt, model, resolution, aspect_ratio, "
+        "seed, status, attempts, original_file, print_file, preview_file, created_at) VALUES (:id, :proposal, 'cover', "
+        "'s', 'p', 'm', '2K', '21:9', 1, 'ready', 0, 'x.png', 'x.print.jpg', 'x.preview.jpg', "
+        f"'{LIVE_STAMP}')"), {"id": ids["candidate"], "proposal": ids["proposal_a"]})
     documents = {**{name: ("proposal_a" if name.startswith("a_") else "proposal_b", *row)
                     for name, row in SHARED_DOCUMENTS.items()}, "unique": ("proposal_a", *UNIQUE_DOCUMENT)}
     for name, (proposal, key, stamp) in documents.items():
@@ -179,6 +184,10 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
         assert connection.execute(text("SELECT count(*) FROM pg_constraint WHERE conname = 'uq_agentconfig_agent_key' "
                                        "AND contype = 'u'")).scalar() == 1
         assert connection.execute(text("SELECT count(*) FROM agentconfig WHERE agent_key = 'writer'")).scalar() == 1
+
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT original_file, print_file FROM proposal_visual_candidate WHERE id = :c"),
+                                  {"c": ids["candidate"]}).one() == (None, "x.print.jpg")  # 0007 nulls the originals only
 
     documents = _documents(postgres)
     assert {key for key, _ in documents.values()} == {"ai-harness-1.0.md", "lmi-1.0.pdf"}  # every key a basename
