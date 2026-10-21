@@ -28,6 +28,7 @@ logs/
 
 # Local agent/runtime state
 .codex/
+.claude/worktrees/
 .crewai-data/
 backend/.crewai-data/
 
