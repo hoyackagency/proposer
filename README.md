@@ -17,10 +17,14 @@ agents, including the Hermes `ceo` profile.
 | `mcp-server/` | FastMCP stdio server, a thin HTTP proxy over the REST API. |
 | Hermes gateway | Optional, on the host (`127.0.0.1:8642`). It serves Proposer's 24 profiles (seven specialists, `proposal-writer` among them, `art-director` and the 16 reviewers), declared in `hermes/profiles.yaml`. |
 
-There is no Alembic. On startup `init_db()` (`backend/app/core/db.py`) runs `SQLModel.metadata.create_all`,
-then lightweight `ALTER TABLE ... ADD COLUMN` checks for columns added later to `proposal`, `client` (SQLite
-only), `campaign` and `reviewpanel`, then seeds the default campaigns and agent configs. New tables and columns appear on the
-next start; nothing is ever dropped.
+Alembic owns the Postgres schema (`backend/alembic/`). On startup `init_db()` (`backend/app/core/db.py`) upgrades
+Postgres to the newest revision in process, in one transaction, and logs one `db.migrate` line; against a database
+already at head it changes nothing. The baseline revision recognises a database from before Alembic and adopts it, so
+nothing is ever stamped by hand. SQLite (the unit tests, a host dev server) is built with
+`SQLModel.metadata.create_all` instead and never runs Alembic. Either way `init_db()` then seeds the default
+campaigns, agent configs and company profile. To change the schema, change the models, run
+`alembic -c backend/alembic.ini revision --autogenerate -m "..."` from the repository root with `DATABASE_URL`
+naming a Postgres at head, and read the revision it writes before committing it.
 
 API routes live under `/api/v1` (`backend/app/api/routes/`); `GET /health` returns `{"status": "ok"}`.
 

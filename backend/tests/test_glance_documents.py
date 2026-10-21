@@ -308,22 +308,6 @@ def test_include_glance_stays_out_of_review_binding_and_writer_context(visual_db
     assert "include_glance" not in context
 
 
-def test_ensure_proposal_columns_adds_include_glance(tmp_path, monkeypatch) -> None:
-    from sqlalchemy import create_engine, inspect, text
-
-    import app.core.db as db
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
-    with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE proposal (id VARCHAR PRIMARY KEY, msa_template VARCHAR)"))
-        connection.execute(text("INSERT INTO proposal (id) VALUES ('a')"))
-    monkeypatch.setattr(db, "engine", engine)
-    db._ensure_proposal_columns()
-    assert "include_glance" in {c["name"] for c in inspect(engine).get_columns("proposal")}
-    with engine.connect() as connection:
-        assert connection.execute(text("SELECT include_glance FROM proposal")).scalar() in (1, True)
-
-
 def test_engine_basis_glance_uses_the_engine_pricing_terms(fake_render, offered) -> None:
     from app.services.engine_pricing import payment_terms_text
 

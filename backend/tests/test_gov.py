@@ -491,20 +491,6 @@ def test_supplied_clin_labels_preserve_amounts(session):
     assert row["Item"] == "CLIN 0001" and row["Amount"] == "$18,000.00" and row["Quantity / unit"] == "120 hours"
 
 
-def test_existing_sqlite_migration_is_idempotent(monkeypatch):
-    from app.core import db
-    from sqlalchemy import text, inspect
-    engine = create_engine("sqlite://")
-    with engine.begin() as connection:
-        connection.execute(text("CREATE TABLE proposal (id VARCHAR PRIMARY KEY, title VARCHAR)"))
-        connection.execute(text("INSERT INTO proposal VALUES ('1', 'Legacy')"))
-    monkeypatch.setattr(db, "engine", engine)
-    db._ensure_proposal_columns(); db._ensure_proposal_columns()
-    with engine.begin() as connection:
-        row = connection.execute(text("SELECT proposal_template, bid_context_json, gov_attach_msa FROM proposal")).one()
-    assert tuple(row) == ("default", "{}", 0)
-
-
 def test_planning_and_thunderstaff_keep_calculator_totals(session, monkeypatch):
     from app.schemas.planning import PlanningScopeInputs
     from app.services.pricing.planning import price_planning_scope

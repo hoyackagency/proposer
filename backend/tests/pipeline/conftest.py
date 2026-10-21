@@ -11,7 +11,6 @@ import uuid
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import event, text
-from sqlmodel import SQLModel
 
 import app.core.db as db
 from app.core.config import get_settings
@@ -75,10 +74,21 @@ def _engine(tmp: Path):
 
 
 @pytest.fixture
+def bare_engine(tmp_path):
+    """An empty per-test database and nothing else (no schema, no app), on Postgres when PIPELINE_DATABASE_URL is set."""
+    engine, teardown = _engine(tmp_path)
+    try:
+        yield engine
+    finally:
+        teardown()
+
+
+@pytest.fixture
 def pipeline(pipeline_tmp, monkeypatch):
     tmp = pipeline_tmp
     engine, teardown = _engine(tmp)
-    SQLModel.metadata.create_all(engine)
+    # No create_all here: the lifespan's init_db() builds the schema, by migration on Postgres (the revisions do not
+    # apply over a schema create_all has already built) and by create_all on SQLite.
     monkeypatch.setattr(db, "engine", engine)          # lifespan init_db(), get_session and both workers use this
     app.dependency_overrides.clear()
 
