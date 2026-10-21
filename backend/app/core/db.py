@@ -183,7 +183,7 @@ def _ensure_default_campaigns() -> None:
 
 def _ensure_default_agent_configs() -> None:
     with Session(engine) as session:
-        existing = session.exec(select(AgentConfig).where(AgentConfig.agent_key == "proposal_writer", AgentConfig.name == "Default Proposal Writer")).first()
+        existing = session.exec(select(AgentConfig).where(AgentConfig.agent_key == "proposal_writer")).first()
         if existing is not None:
             return
         config = AgentConfig(
