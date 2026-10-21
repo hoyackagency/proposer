@@ -18,6 +18,7 @@ from sqlalchemy import event, inspect, text
 from sqlmodel import SQLModel
 
 from app.core.db import alembic_config, run_migrations
+from tests.full_proposal import assert_client_with_proposals_is_restricted, assert_delete_cascades
 
 pytestmark = pytest.mark.pipeline
 
@@ -31,6 +32,19 @@ TIMESTAMPTZ_COLUMNS = (
     ("proposal", "created_at"), ("proposal", "updated_at"), ("qarecord", "created_at"), ("transcript", "created_at"),
 )
 LIVE_STAMP = "2026-05-19 20:07:27.642"
+# 0004_cascades: the 21 foreign keys below a proposal cascade, proposal.client_id restricts (pg_constraint.confdeltype
+# 'c' and 'r'; 'a', no action, before 0004).
+CASCADE_FKS = (
+    "agentrun_proposal_id_fkey", "crossexamination_proposal_id_fkey", "engine_run_proposal_id_fkey",
+    "generateddocument_proposal_id_fkey", "painchainanalysis_proposal_id_fkey", "pricingmodel_proposal_id_fkey",
+    "proposal_visual_candidate_proposal_id_fkey", "proposal_visual_request_proposal_id_fkey",
+    "proposal_visual_slot_proposal_id_fkey", "qarecord_proposal_id_fkey", "reviewanswerpass_proposal_id_fkey",
+    "reviewdispatch_proposal_id_fkey", "reviewpanel_proposal_id_fkey", "transcript_proposal_id_fkey",
+    "reviewround_panel_id_fkey", "reviewanswerpass_panel_id_fkey", "reviewjob_round_id_fkey",
+    "reviewfinding_round_id_fkey", "reviewcorrection_round_id_fkey", "reviewanswerpass_round_id_fkey",
+    "reviewattempt_job_id_fkey",
+)
+RESTRICT_FK = "proposal_client_id_fkey"
 REFUSAL = ("pre-Alembic database is missing proposal.include_visuals: start the previous release once so its init_db "
            "adds it, then upgrade")
 
@@ -67,12 +81,22 @@ def _column_types(engine) -> dict[tuple[str, str], str]:
     return {(table, column): data_type for table, column, data_type in rows}
 
 
+def _delete_actions(engine) -> dict[str, str]:
+    """Every foreign key in the current schema, by name, with its ON DELETE action as pg_constraint.confdeltype."""
+    with engine.connect() as connection:
+        rows = connection.execute(text(
+            "SELECT conname, confdeltype FROM pg_constraint "
+            "WHERE contype = 'f' AND connamespace = current_schema()::regnamespace")).all()
+    return dict(rows)
+
+
 def live_shaped_rows(conn) -> dict[str, UUID]:
     """Rows shaped like the live database at revision 0001, inserted by SQL: naive timestamps on the old tables.
 
     Returns the ids it created, by name. Later tasks add the rows their revisions transform.
     """
-    ids = {name: uuid4() for name in ("client", "proposal_a", "proposal_b", "agentrun", "agentconfig")}
+    ids = {name: uuid4() for name in ("client", "proposal_a", "proposal_b", "agentrun", "agentconfig", "reviewpanel",
+                                      "reviewround")}
     conn.execute(text(
         "INSERT INTO client (id, company_name, billing_rate, created_at, updated_at) "
         f"VALUES (:id, 'Live Co', 125, '{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids["client"]})
@@ -89,6 +113,16 @@ def live_shaped_rows(conn) -> dict[str, UUID]:
     conn.execute(text(
         "INSERT INTO agentconfig (id, name, agent_key, settings_json, is_active, created_at, updated_at) "
         f"VALUES (:id, 'Writer', 'writer', '{{}}', true, '{LIVE_STAMP}', '{LIVE_STAMP}')"), {"id": ids["agentconfig"]})
+    # A review two levels below proposal_a, for 0004's cascade.
+    conn.execute(text(
+        "INSERT INTO reviewpanel (id, proposal_id, base_run_id, status, verdict, config_json, request_json, "
+        "baseline_hash, reserved_tokens, usage_complete, cancel_requested, created_at) VALUES (:id, :proposal, :run, "
+        f"'completed', 'PASS', '{{}}', '{{}}', 'h', 0, true, false, '{LIVE_STAMP}+00')"),
+        {"id": ids["reviewpanel"], "proposal": ids["proposal_a"], "run": ids["agentrun"]})
+    conn.execute(text(
+        "INSERT INTO reviewround (id, panel_id, number, revision_id, packet_json, packet_hash, content_hash, draft_json, "
+        "expected_jobs, status, verdict, report_json, created_at) VALUES (:id, :panel, 1, 'r1', '{}', 'p', 'c', '{}', "
+        f"16, 'completed', 'PASS', '{{}}', '{LIVE_STAMP}+00')"), {"id": ids["reviewround"], "panel": ids["reviewpanel"]})
     return ids
 
 
@@ -115,11 +149,30 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     with postgres.connect() as connection:
         assert connection.execute(text("SELECT count(*) FROM proposal WHERE client_id = :c"), {"c": ids["client"]}).scalar() == 2
 
+    actions = _delete_actions(postgres)
+    assert len(actions) == 22
+    assert actions == {**{name: "c" for name in CASCADE_FKS}, RESTRICT_FK: "r"}
+    with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
+        connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
+    with postgres.connect() as connection:
+        assert [connection.execute(text(f"SELECT count(*) FROM {table}")).scalar()
+                for table in ("agentrun", "reviewpanel", "reviewround", "proposal")] == [0, 0, 0, 1]
+
+    _alembic(postgres, "downgrade", "0003")
+    assert _delete_actions(postgres) == {**{name: "a" for name in CASCADE_FKS}, RESTRICT_FK: "a"}
     _alembic(postgres, "downgrade", "0002")
     types = _column_types(postgres)
     assert {types[key] for key in TIMESTAMPTZ_COLUMNS} == {"timestamp without time zone"}
     with postgres.connect() as connection:
         assert connection.execute(text("SELECT created_at FROM proposal LIMIT 1")).scalar() == datetime(2026, 5, 19, 20, 7, 27, 642000)
+
+
+def test_cascade_delete_on_postgres(postgres) -> None:
+    """The SQLite cascade tests (tests/test_cascade_delete.py) on the migrated Postgres schema."""
+    run_migrations(postgres)
+    assert_delete_cascades(postgres)
+    assert_delete_cascades(postgres, loaded=True)
+    assert_client_with_proposals_is_restricted(postgres)
 
 
 def test_timestamptz_skips_columns_that_are_already_aware(postgres) -> None:

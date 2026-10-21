@@ -2,10 +2,14 @@
 
 import json
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Optional
 from uuid import UUID, uuid4
 
 from sqlalchemy import UniqueConstraint
-from sqlmodel import Field, SQLModel
+from sqlmodel import Field, Relationship, SQLModel
+
+if TYPE_CHECKING:
+    from app.models.proposal import Proposal
 
 
 def _now() -> datetime:
@@ -19,13 +23,15 @@ class ProposalVisualSlot(SQLModel, table=True):
     __table_args__ = (UniqueConstraint("proposal_id", "slot", name="uq_proposal_visual_slot"),)
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
-    proposal_id: UUID = Field(foreign_key="proposal.id", index=True)
+    proposal_id: UUID = Field(foreign_key="proposal.id", ondelete="CASCADE", index=True)
     slot: str
     scene: str | None = None
     caption: str | None = None
     approved_candidate_id: UUID | None = None
     skipped: bool = False
     updated_at: datetime = Field(default_factory=_now)
+
+    proposal: Optional["Proposal"] = Relationship(back_populates="visual_slots")
 
 
 class ProposalVisualCandidate(SQLModel, table=True):
@@ -34,7 +40,7 @@ class ProposalVisualCandidate(SQLModel, table=True):
     __tablename__ = "proposal_visual_candidate"
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
-    proposal_id: UUID = Field(foreign_key="proposal.id", index=True)
+    proposal_id: UUID = Field(foreign_key="proposal.id", ondelete="CASCADE", index=True)
     slot: str = Field(index=True)
     scene: str
     prompt: str
@@ -56,6 +62,8 @@ class ProposalVisualCandidate(SQLModel, table=True):
     submitted_at: datetime | None = None
     completed_at: datetime | None = None
 
+    proposal: Optional["Proposal"] = Relationship(back_populates="visual_candidates")
+
 
 class ProposalVisualRequest(SQLModel, table=True):
     """One art-direction step: scenes for these slots, then candidates are queued."""
@@ -63,7 +71,7 @@ class ProposalVisualRequest(SQLModel, table=True):
     __tablename__ = "proposal_visual_request"
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
-    proposal_id: UUID = Field(foreign_key="proposal.id", index=True)
+    proposal_id: UUID = Field(foreign_key="proposal.id", ondelete="CASCADE", index=True)
     slots_json: str = "[]"
     status: str = Field(default="queued", index=True)  # queued | writing | done | failed
     attempts: int = 0
@@ -72,6 +80,8 @@ class ProposalVisualRequest(SQLModel, table=True):
     created_at: datetime = Field(default_factory=_now)
     started_at: datetime | None = None
     finished_at: datetime | None = None
+
+    proposal: Optional["Proposal"] = Relationship(back_populates="visual_requests")
 
     @property
     def slots(self) -> list[str]:
