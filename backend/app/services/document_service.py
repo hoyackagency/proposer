@@ -346,13 +346,14 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     directory = Path(output_dir or get_settings().generated_documents_dir)
     document_id = uuid4()
     proposal, client, pricing, draft, path, visuals = _write_markdown_file(session, proposal_id, directory, document_id, chart_links=True)
-    facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
-                          engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                          chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
-                          visual_pending=visuals.pending if visuals else ())
-    return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="md", path=path, filename=path.name,
-                  version=proposal.version, text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts,
-                  force=force, persist=persist)
+    with discarded_on_failure(path):
+        facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
+                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
+                               chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                               visual_pending=visuals.pending if visuals else ())
+        return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="md", path=path, filename=path.name,
+                      version=proposal.version, text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts,
+                      force=force, persist=persist)
 
 
 def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:

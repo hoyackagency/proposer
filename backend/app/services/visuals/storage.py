@@ -44,5 +44,13 @@ def delete_candidate_files(proposal_id, candidate_id) -> None:
         file_path(proposal_id, f"{candidate_id}{suffix}").unlink(missing_ok=True)
 
 
+def remove_empty_proposal_dir(proposal_id) -> None:
+    """Drop the proposal's directory when nothing is left in it (a delete that raced a write leaves it empty)."""
+    try:
+        proposal_dir(proposal_id).rmdir()
+    except OSError:
+        pass
+
+
 def delete_proposal_files(proposal_id) -> None:
     shutil.rmtree(proposal_dir(proposal_id), ignore_errors=True)

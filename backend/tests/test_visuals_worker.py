@@ -171,7 +171,7 @@ def test_result_for_a_deleted_proposal_leaves_no_files(world) -> None:
     clock.advance(seconds=11)
     worker.tick(db.engine, deps)
     folder = storage.proposal_dir(db.proposal.id)
-    assert not folder.exists() or list(folder.iterdir()) == []
+    assert not folder.exists()  # not even the empty directory write_candidate recreated
 
 
 def test_run_worker_returns_when_stopped(world) -> None:
@@ -230,7 +230,7 @@ def test_unexpected_error_processing_the_image_fails_the_candidate_and_leaves_no
     assert len(candidates) == 2
     assert all(c.status == "failed" and c.error.startswith("Could not process the image") for c in candidates)
     folder = storage.proposal_dir(db.proposal.id)
-    assert not folder.exists() or list(folder.iterdir()) == []
+    assert not folder.exists()  # not even the empty directory write_candidate recreated
     assert [record.exc_info[0] for record in logged_failures(caplog)] == [Image.DecompressionBombError] * 2
     clock.advance(seconds=60)
     worker.tick(db.engine, deps)

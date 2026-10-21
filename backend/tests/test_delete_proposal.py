@@ -4,6 +4,7 @@ another proposal's row still names) and the visuals directory. The adversarial w
 whose proposal vanished under it."""
 
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -201,6 +202,12 @@ def test_delete_during_running_visuals_request(out) -> None:
     names = {field: f"{candidate_id}{suffix}" for field, suffix in visual_storage.SUFFIXES.items()}
     assert visual_worker._update(db.engine, candidate_id, status="ready", completed_at=None, width=1, height=1,
                                  **names) is False
+    assert not visual_storage.proposal_dir(pid).exists()
+    # The worker had already written the files (mkdir recreates the directory after the delete's rmtree): they go, and so does the directory.
+    visual_storage.write_candidate(pid, candidate_id, SimpleNamespace(print_jpeg=b"p", preview_jpeg=b"v"))
+    assert visual_storage.proposal_dir(pid).exists()
+    visual_storage.delete_candidate_files(pid, candidate_id)
+    visual_storage.remove_empty_proposal_dir(pid)
     assert not visual_storage.proposal_dir(pid).exists()
 
 

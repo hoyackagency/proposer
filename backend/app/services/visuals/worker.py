@@ -375,3 +375,4 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
         return
     if not _update(engine, candidate_id, status="ready", completed_at=now, width=processed.width, height=processed.height, **names):
         storage.delete_candidate_files(proposal_id, candidate_id)
+        storage.remove_empty_proposal_dir(proposal_id)

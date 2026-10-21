@@ -38,7 +38,7 @@ markers = [
   "smoke: Playwright browser smoke (needs the frontend dist and the playwright package)",
 ]
 filterwarnings = [
-  # starlette 1.9 wants `httpx2` for its TestClient; switching the test HTTP client is a separate change (WS15 follow-ups ledger).
+  # starlette 1.9 wants `httpx2` for its TestClient; switching the test HTTP client is a separate change (not done in WS15).
   'ignore:Using `httpx` with `starlette\.testclient` is deprecated; install `httpx2` instead\.:starlette.exceptions.StarletteDeprecationWarning',
 ]
 

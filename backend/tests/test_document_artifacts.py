@@ -180,6 +180,19 @@ def test_pdf_render_failure_leaves_nothing(bound, pdf_dir, monkeypatch) -> None:
     assert list(pdf_dir.iterdir()) == [] and rows(s) == []
 
 
+def test_markdown_failure_after_the_write_leaves_nothing(bound, pdf_dir, monkeypatch) -> None:
+    _, s, proposal, _, _ = bound
+    complete(s, proposal)
+
+    def fails(*args, **kwargs):
+        raise RuntimeError("fact check crashed")
+
+    monkeypatch.setattr(docs_module, "standard_facts", fails)
+    with pytest.raises(RuntimeError, match="fact check crashed"):
+        docs_module.generate_markdown(s, proposal.id)
+    assert list(pdf_dir.iterdir()) == [] and rows(s) == []
+
+
 def test_pdf_collision_writes_nothing(out, monkeypatch) -> None:
     _, s, proposal, directory = out
     taken = UUID("0123456789abcdef0123456789abcdef")
