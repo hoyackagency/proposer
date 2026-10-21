@@ -6,17 +6,18 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine, select
+from sqlmodel import Session, SQLModel, select
 
-import app.api.routes.proposals as proposals_module
+import app.services.document_storage as document_storage
 from app.api.routes.proposals import _delete_generated_file, delete_proposal
 from app.core.config import get_settings
+from app.core.db import make_engine
 from app.models import Client, GeneratedDocument, Proposal
 
 
 @pytest.fixture
 def db():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    engine = make_engine("sqlite://", poolclass=StaticPool)  # foreign keys on: the delete cascades as on Postgres
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
         client = Client(company_name="Acme")
@@ -200,7 +201,7 @@ def test_a_symlink_loop_is_skipped_quietly(db, out, monkeypatch):
                 raise RuntimeError(f"Symlink loop from {self}")
             return super().resolve(strict)
 
-    monkeypatch.setattr(proposals_module, "Path", LoopingPath)
+    monkeypatch.setattr(document_storage, "Path", LoopingPath)
     _delete_generated_file(session, row(session, proposal, "pdf", out / "loop.pdf"))
     os.symlink(out / "b", out / "a")
     os.symlink(out / "a", out / "b")

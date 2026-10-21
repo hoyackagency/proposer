@@ -8,11 +8,11 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy.pool import StaticPool
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel
 
 import app.services.document_service as document_service
 from app.core.config import get_settings
-from app.core.db import get_session
+from app.core.db import get_session, make_engine as db_make_engine
 from app.main import app
 from app.models import AgentRun, Client, Proposal
 from app.schemas.proposal_writer import ProposalDraft
@@ -30,7 +30,8 @@ DRAFT = ProposalDraft(
 
 
 def make_engine():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    """SQLite with foreign keys on (app.core.db.make_engine), so deleting a proposal cascades as on Postgres."""
+    engine = db_make_engine("sqlite://", poolclass=StaticPool)
     SQLModel.metadata.create_all(engine)
     return engine
 

@@ -477,48 +477,16 @@ def delivery_guard(session, proposal_id):
     return None
 
 
-def delete_reviews(session, proposal_id):
-    """Respect foreign keys and do not delete a panel while a worker is using its evidence."""
-    from sqlalchemy import delete
-
-    panels = list(
-        session.exec(
-            select(ReviewPanel).where(ReviewPanel.proposal_id == proposal_id)
-        ).all()
-    )
-    if any(p.status in ACTIVE for p in panels):
+def guard_proposal_delete(session, proposal_id) -> None:
+    """Refuse a proposal delete while a worker is using its review evidence. The review rows themselves go with the
+    proposal: the database cascades its delete (WS15)."""
+    panels = session.exec(select(ReviewPanel.status).where(ReviewPanel.proposal_id == proposal_id)).all()
+    if any(status in ACTIVE for status in panels):
         raise ValueError(
             "Cancel the active adversarial review before deleting this proposal"
         )
-    passes = list(
-        session.exec(
-            select(ReviewAnswerPass).where(ReviewAnswerPass.proposal_id == proposal_id)
-        ).all()
-    )
-    if any(p.status in {"queued", "running"} for p in passes):
+    passes = session.exec(select(ReviewAnswerPass.status).where(ReviewAnswerPass.proposal_id == proposal_id)).all()
+    if any(status in {"queued", "running"} for status in passes):
         raise ValueError(
             "Wait for the owner-answer pass to finish before deleting this proposal"
         )
-    session.execute(
-        delete(ReviewAnswerPass).where(ReviewAnswerPass.proposal_id == proposal_id)
-    )
-    session.execute(
-        delete(ReviewDispatch).where(ReviewDispatch.proposal_id == proposal_id)
-    )
-    for p in panels:
-        for r in session.exec(
-            select(ReviewRound).where(ReviewRound.panel_id == p.id)
-        ).all():
-            for j in session.exec(
-                select(ReviewJob).where(ReviewJob.round_id == r.id)
-            ).all():
-                session.execute(
-                    delete(ReviewAttempt).where(ReviewAttempt.job_id == j.id)
-                )
-                session.execute(delete(ReviewJob).where(ReviewJob.id == j.id))
-            session.execute(delete(ReviewFinding).where(ReviewFinding.round_id == r.id))
-            session.execute(
-                delete(ReviewCorrection).where(ReviewCorrection.round_id == r.id)
-            )
-            session.execute(delete(ReviewRound).where(ReviewRound.id == r.id))
-        session.execute(delete(ReviewPanel).where(ReviewPanel.id == p.id))

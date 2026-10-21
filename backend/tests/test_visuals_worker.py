@@ -9,6 +9,7 @@ from PIL import Image
 from sqlalchemy import delete as sql_delete
 from sqlmodel import Session, select
 
+from app.models import Proposal
 from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
 from app.services.hermes_client import HermesError
 from app.services.visuals import service, slots, storage, worker
@@ -163,7 +164,7 @@ def test_result_for_a_deleted_proposal_leaves_no_files(world) -> None:
 
     def delete_everything():
         with Session(db.engine) as s:
-            service.delete_rows(s, db.proposal.id)
+            s.delete(s.get(Proposal, db.proposal.id))  # the database cascades the visual rows (WS15)
             s.commit()
 
     comfy.on_fetch = delete_everything

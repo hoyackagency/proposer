@@ -1,26 +1,15 @@
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query
 from sqlmodel import Session, select
 
 from app.api.deps import SessionDep
-from app.core.config import get_settings
-from app.models import (
-    EngineRun,
-    AgentRun,
-    CrossExamination,
-    GeneratedDocument,
-    PainChainAnalysis,
-    PricingModel,
-    Proposal,
-    QARecord,
-    Transcript,
-)
+from app.models import AgentRun, GeneratedDocument, Proposal, QARecord
 from app.schemas.proposal import ProposalCreate, ProposalImportRequest, ProposalRead, ProposalUpdate
 from app.schemas.qa import QARecordCreate, QARecordRead
+from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
 from app.services.proposal_service import proposal_detail
 
@@ -190,28 +179,26 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
 
 @router.delete("/{proposal_id}")
 def delete_proposal(proposal_id: UUID, session: SessionDep) -> dict:
+    """Refuse while a review worker holds the evidence, then one delete that the database cascades to every child row
+    (WS15), one commit, and only then the files. The file paths are collected as plain values before the delete: the
+    document rows loaded here are deleted by the cascade, not by the ORM, and must not be touched after the commit."""
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
 
-    from app.services.adversarial.service import delete_reviews
+    from app.services.adversarial.service import guard_proposal_delete
+    from app.services.visuals import storage as visual_storage
+
     try:
-        delete_reviews(session, proposal_id)
+        guard_proposal_delete(session, proposal_id)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    documents = list(session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all())
-    for model in (AgentRun, CrossExamination, EngineRun, PainChainAnalysis, PricingModel, QARecord, Transcript):
-        for record in session.exec(select(model).where(model.proposal_id == proposal_id)).all():
-            session.delete(record)
-    for document in documents:
-        _delete_generated_file(session, document)
-        session.delete(document)
-    from app.services.visuals import service as visual_service, storage as visual_storage
-    visual_service.delete_rows(session, proposal_id)
-    session.flush()  # children must be deleted before the proposal: no ORM relationship orders the DELETEs
+    documents = session.exec(select(GeneratedDocument).where(GeneratedDocument.proposal_id == proposal_id)).all()
+    paths = list(dict.fromkeys(path for document in documents for path in files_to_remove(session, document)))
     session.delete(proposal)
     session.commit()
+    remove(paths)
     visual_storage.delete_proposal_files(proposal_id)
     return {"status": "deleted", "proposal_id": str(proposal_id)}
 
@@ -244,64 +231,5 @@ def _validate_msa_template(filename: str | None) -> None:
 
 
 def _delete_generated_file(session: Session, document: GeneratedDocument) -> None:
-    """Remove a document's file, and the by-products its export left beside it, from the configured directory.
-
-    Nothing outside settings.generated_documents_dir is ever unlinked, and nothing a document row of another proposal
-    still names: two proposals with the same title and version export to the same paths, so a shared file stays until
-    the last of them goes. A PDF's by-products go with it: the standard export's .print.html and the Markdown it was
-    rendered from (<slug>-<version>.md), and the Gov export's <slug>-gov-<hex>.html.
-    """
-    try:
-        root = Path(get_settings().generated_documents_dir).resolve()
-        resolved = _resolve_storage_key(document.storage_key, root)
-    except (OSError, RuntimeError):  # unreadable path, or a symlink loop (RuntimeError on Python 3.12)
-        return
-    if root not in resolved.parents or not resolved.is_file():
-        return
-    if _named_by_another_proposal(session, document, resolved, root):
-        return
-
-    resolved.unlink(missing_ok=True)
-    if resolved.suffix != ".pdf":
-        return
-    for by_product in (resolved.with_suffix(".print.html"), resolved.with_suffix(".html"), resolved.with_suffix(".md")):
-        if by_product.is_file() and not _named_by_another_proposal(session, document, by_product, root):
-            by_product.unlink(missing_ok=True)
-
-
-def _resolve_storage_key(storage_key: str, root: Path) -> Path:
-    """The file a storage key names. export_check.gate.finish() stores str(directory / name): an absolute key stands
-    alone, and a relative one is relative to the working directory the export ran in, with the directory already in it
-    (generated_documents/<file> under the default setting). That reading wins whenever it lands inside the root, so a
-    nested generated_documents/generated_documents/<file> can never shadow the real file; any other relative key (a
-    bare file name) is a file in the configured directory, not one in the current directory."""
-    path = Path(storage_key)
-    if path.is_absolute():
-        return path.resolve()
-    from_cwd = (Path.cwd() / path).resolve()
-    if root in from_cwd.parents:
-        return from_cwd
-    return (root / path).resolve()
-
-
-def _named_by_another_proposal(session: Session, document: GeneratedDocument, path: Path, root: Path) -> bool:
-    """Whether a document row of another proposal names the file.
-
-    Rows of this proposal never protect each other: a re-export of one version writes the same path again and adds a
-    row, and all of them go with the proposal. The query does not flush, so the route's pending deletes stay pending
-    until its own flush.
-    """
-    with session.no_autoflush:
-        candidates = session.exec(
-            select(GeneratedDocument).where(
-                GeneratedDocument.proposal_id != document.proposal_id,
-                GeneratedDocument.storage_key.endswith(path.name, autoescape=True),  # type: ignore[attr-defined]
-            )
-        ).all()
-    for other in candidates:
-        try:
-            if _resolve_storage_key(other.storage_key, root) == path:
-                return True
-        except (OSError, RuntimeError):
-            continue
-    return False
+    """Remove one document row's files now (document_storage.files_to_remove says which)."""
+    remove(files_to_remove(session, document))
