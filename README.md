@@ -296,9 +296,10 @@ real-Hermes smoke of the running stack (exit 0 ok, 1 refused or failed call, 2 s
 timeout, 4 export error, 5 review ended without a completed 16-reviewer panel) and appends a line to `docs/ops/live-smoke-log.md`; run it before any deploy that
 changes the writer, the review, the Hermes client, prompts or profiles.
 
-The backend suite (about 2,240 tests as of 2026-10-19, about 3 minutes) uses SQLite fixtures and needs no
-Postgres; 9 of those tests skip on a checkout without the gitignored LMI mechanics files under `docs/`.
-That count is for the form the gate runs,
+The backend suite (3,442 tests collected as of 2026-10-21, about 3 minutes) uses SQLite fixtures and needs no
+Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
+`PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one); 9 of those tests skip on a checkout without the gitignored LMI mechanics files under `docs/`.
+The count includes the `pipeline` and `smoke` tests. The gate runs the form
 `python -m pytest -q --deselect tests/test_gov.py::test_pdf_toc_tracks_headings_not_matrix_cross_references`:
 on a host where `chromium` resolves to the snap build, the deselected Gov PDF table-of-contents test
 fails because snap Chromium's `/tmp` is private, so the PDF never appears where pytest expects it. With
@@ -333,26 +334,15 @@ is a Playwright UI smoke test of that draft against an isolated test server (`GO
 CI (`.github/workflows/ci.yml`, on push and PR) installs the backend and imports the app, then installs
 and builds the frontend. It does not run pytest.
 
-## One-time SQLite to Postgres migration
+## Migrations
 
-To copy an old local SQLite database into the compose Postgres, start the database and backend, then
-mount the file read-only into a one-off backend container:
+Alembic owns the Postgres schema; `docs/schema.md` describes the tables, delete semantics and the workflow. From the
+repository root, with `DATABASE_URL` naming a Postgres:
 
 ```bash
-docker compose up -d --build db backend
-docker compose run --rm -v "$(pwd)/backend/proposer.db:/tmp/proposer.db:ro" backend \
-  python scripts/migrate_sqlite_to_postgres.py --sqlite-path /tmp/proposer.db
+alembic -c backend/alembic.ini upgrade head                          # the app does this at startup
+alembic -c backend/alembic.ini current
+alembic -c backend/alembic.ini revision --autogenerate -m "..."      # then read the revision it writes
 ```
 
-The script refuses a non-empty target. `--truncate` replaces the existing rows. Its fixed `TABLE_ORDER`
-does **not** include the review tables (`reviewpanel`, `reviewdispatch` and the rest): they are not
-copied, and once review rows reference proposals, `--truncate` fails on their foreign keys. Never commit
-`backend/proposer.db`.
-
-## Repository conventions
-
-`docs/`, `assets/`, `inputs/`, `outputs/`, `temp/`, generated documents, client assets and `*.db` are
-gitignored. `docs/` holds the MSA templates and local specs. Only five docs are committed (force-added):
-`gov-proposal-template-spec.md`, `gov-template-validation.md`, `hermes-adversarial-review-swarm-spec.md`,
-`hermes-adversarial-review-implementation.md` and `hermes-single-gateway-operations.md`. To commit a new
-doc there, use `git add -f`.
+The old one-off SQLite-to-Postgres copy script is retired; git history keeps it. Never commit `backend/proposer.db`.
