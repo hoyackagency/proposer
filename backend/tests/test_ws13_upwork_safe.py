@@ -42,6 +42,10 @@ def test_upwork_safe_html_has_no_contact_details_anywhere(standard_bound) -> Non
     html = docs._markdown_to_print_html(markdown_path, charts=docs._draft_charts(draft), visuals=visuals, title="t",
                                         header=docs._print_header(proposal, client), fonts=docs.design_tokens.font_face_css("data"))
     scanned = re.sub(r"data:[^\"')]+", "", html)
+    # An inline chart SVG is scanned for its text only: its markup (the xmlns URL, coordinates such as
+    # "translate(151.8333333") is never printed and would read as a URL or a phone number. It appears only where the
+    # chart renderer really draws (the Docker gate); where it cannot, the export has no chart.
+    scanned = re.sub(r"<svg\b.*?</svg>", lambda m: re.sub(r"<[^>]+>", " ", m.group(0)), scanned, flags=re.S)
     for pattern in (patterns.URL_RE, patterns.EMAIL_RE, patterns.PHONE_RE, patterns.OFFICES_RE):
         assert not pattern.search(scanned), pattern.pattern
     assert patterns.UPWORK_PLACEHOLDER in html[html.index('class="cover-foot"'):]
