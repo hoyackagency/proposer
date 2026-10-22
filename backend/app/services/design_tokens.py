@@ -220,6 +220,12 @@ def pt(key: str) -> Pt:
     return Pt(TYPE[key].size_pt)
 
 
+def _rgba(hex_colour: str, alpha: float) -> str:
+    """A token colour with transparency, as CSS rgba()."""
+    r, g, b = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
 def _type_css(key: str) -> str:
     style = TYPE[key]
     family = font_stack("display" if style.family == FONT_DISPLAY else "body")
@@ -292,7 +298,9 @@ h1 {{
   break-after: avoid;
 }}
 h1 .num {{
-  opacity: 0.55;
+  /* A translucent colour, not opacity: an opacity span is drawn in its own transparency group, which the PDF text
+     layer reads after the rest of the page, so the heading would lose its number there. */
+  color: {_rgba(c["blue"], 0.55)};
   margin-right: 6pt;
 }}
 h2 {{

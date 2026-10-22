@@ -58,8 +58,9 @@ NUMBERED_FIRST_HEADING_RE = re.compile(r"\n\s*1\s*(Engagement at a Glance|Overvi
 
 
 def pdf_has_numbered_headings(text: str) -> bool:
-    """The PDF text layer carries the section numbers: a body heading numbered 1 starts a line."""
-    return NUMBERED_FIRST_HEADING_RE.search(text) is not None
+    """The PDF text layer carries the section numbers on the body heading, not only in the TOC: section 1 starts a line
+    numbered at least twice (its TOC row and its heading)."""
+    return len(NUMBERED_FIRST_HEADING_RE.findall(text)) >= 2
 
 
 def pdf_first_figure_ok(text: str, chart_count: int) -> bool:

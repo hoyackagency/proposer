@@ -105,12 +105,13 @@ def test_toc_lines_with_section_numbers() -> None:
 
 
 def test_numbered_headings_in_the_pdf_text() -> None:
-    assert art.pdf_has_numbered_headings("Table of Contents\n1 Engagement at a Glance 3\n")
-    assert art.pdf_has_numbered_headings("page\n1Overview & Objectives\nbody")  # the text layer fused the number span
-    assert art.pdf_has_numbered_headings("x\n  1  Overview & Objectives")
+    toc = "Table of Contents\n1 Engagement at a Glance 3\n2 Overview & Objectives 4\n"
+    assert art.pdf_has_numbered_headings(toc + "page\n1Engagement at a Glance\nbody")  # the text layer fused the span
+    assert art.pdf_has_numbered_headings(toc + "x\n  1  Engagement at a Glance\n")
+    assert not art.pdf_has_numbered_headings(toc + "page\nEngagement at a Glance\nbody")  # only the TOC is numbered
     assert not art.pdf_has_numbered_headings("Engagement at a Glance\nOverview & Objectives\n")
-    assert not art.pdf_has_numbered_headings("costs 1 Overview")  # not at a line start
-    assert not art.pdf_has_numbered_headings("\n11 Overview")
+    assert not art.pdf_has_numbered_headings("costs 1 Overview\ncosts 1 Overview")  # not at a line start
+    assert not art.pdf_has_numbered_headings("\n11 Overview\n11 Overview")
 
 
 def test_first_figure_is_numbered_when_a_chart_printed() -> None:

@@ -45,6 +45,7 @@ def test_upwork_safe_html_has_no_contact_details_anywhere(standard_bound) -> Non
     # An inline chart SVG is scanned for its text only: its markup (the xmlns URL, coordinates such as
     # "translate(151.8333333") is never printed and would read as a URL or a phone number. It appears only where the
     # chart renderer really draws (the Docker gate); where it cannot, the export has no chart.
+    # The scan covers the SVG's text nodes, not its attributes.
     scanned = re.sub(r"<svg\b.*?</svg>", lambda m: re.sub(r"<[^>]+>", " ", m.group(0)), scanned, flags=re.S)
     for pattern in (patterns.URL_RE, patterns.EMAIL_RE, patterns.PHONE_RE, patterns.OFFICES_RE):
         assert not pattern.search(scanned), pattern.pattern

@@ -1,9 +1,9 @@
 import json
 from pathlib import Path
-import time
 
 import pytest
 
+import app.services.document_service as document_service
 from tests.pipeline import artifacts as art, flow, scripts
 
 pytestmark = pytest.mark.pipeline
@@ -101,10 +101,17 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     for fmt in ("pdf", "docx"):
         check = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/check", params={"format": fmt}))
         assert flow.block_names(check) == [] and flow.warn_names(check) == scenario.expected_warns, (fmt, check)
-        started = time.perf_counter()
-        record = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/{fmt}"))
-        if fmt == "docx":  # WS13: Word export runs no Chromium pass (the charts are cached PNGs by now)
-            assert time.perf_counter() - started < 5, f"docx export took {time.perf_counter() - started:.1f} s"
+        # WS13: the Word export runs no Chromium pass. The API serves the export on a worker thread of this process, so
+        # a counting wrapper on the module's HTML-to-PDF renderer sees every call; the PDF export (two passes) is the
+        # positive control that the wrapper is reached.
+        pdf_renders: list = []
+        real_render = document_service._render_html_to_pdf
+        document_service._render_html_to_pdf = lambda *a, **k: pdf_renders.append(a) or real_render(*a, **k)
+        try:
+            record = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/{fmt}"))
+        finally:
+            document_service._render_html_to_pdf = real_render
+        assert len(pdf_renders) == (2 if fmt == "pdf" else 0), (fmt, pdf_renders)
         download = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/documents/{record['id']}")
         assert download.status_code == 200 and len(download.content) > 1000, (fmt, download.status_code)
     markdown = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/markdown"))

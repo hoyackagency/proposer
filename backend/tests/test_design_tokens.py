@@ -77,3 +77,12 @@ def test_long_tables_may_break_with_a_repeating_header():
     assert "thead { display: table-header-group; }" in css
     assert "table.long { page-break-inside: auto; }" in css
     assert "table:not(.long) { page-break-inside: avoid; }" in css
+
+
+def test_heading_number_is_tinted_not_translucent():
+    """Task 9: an `opacity` span is drawn in its own transparency group, which the PDF text layer reads after the rest
+    of the page, so the body heading lost its number in the text ("Engagement at a Glance ... 1")."""
+    css = dt._component_css()
+    rule = css[css.index("h1 .num {"):]
+    rule = rule[:rule.index("}")]
+    assert "opacity" not in rule.split("*/")[-1] and "rgba(68, 101, 251, 0.55)" in rule

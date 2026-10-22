@@ -81,10 +81,12 @@ PACKABLE_EXPORT_SECTIONS = [
 #   model3      8 -> 8 pages; same four pack (0.35 -> 0.40); glance 1 (0.96 -> 0.91); Pricing 1 (0.98 -> 0.99).
 #   offered    11 -> 9 pages (real charts): glance 2 (spilled 0.04) -> 1 (0.98); Pricing 3 (0.46) -> 2 (0.96);
 #              with the fake chart renderer 10 -> 9: Pricing 3 (spilled 0.02) -> 2 (0.79).
-# Packing decisions are identical on every fixture. No section gained a page and three lost one; where a last page is
-# emptier (pipeline Overview, Executive Summary; LMI Pricing, Appendices) the section kept its page count and its text
-# set shorter. The fit itself came from spacing in design_tokens (glance chart capped at 1.9 in, tighter table cells,
+# Packing decisions are identical on every fixture. No section gained a page and three lost one. The spec's "no
+# section's last page emptier than before" is read as "no new near-empty trailing page" (controller ruling R11): a fill
+# that drops because the type sets shorter while the page count stays equal or falls (pipeline Overview, Executive
+# Summary; LMI Pricing, Appendices) is accepted. The fit itself came from spacing in design_tokens (glance chart capped at 1.9 in, tighter table cells,
 # callouts and chart margins), not from these constants.
+# Unit figures here are at the old 240 heading weight (the same sections score 20 more at 260: 4,184 -> 4,204).
 # Prose runs about 3,400 units a page in both types (pipeline Overview 4,184 units = 1.22 pages, Issues 3,074 = 0.88),
 # so the capacity stays. A heading-only packed section costs 0.10 page now against 0.0875 before: the Teko heading with
 # its rule and the compact gap is about 255 units (it was about 220), hence 240 -> 260. Table rows print at ~19 pt
