@@ -1,0 +1,34 @@
+{
+  "engine_offered": {
+    "markdown_export": "ad604973ce885fdf8c8de29518ad54fa19467babc7ca886186bded9948c6293c",
+    "render_markdown": "71c1ad27fdf101fbfa062e0274c4ddbdde4cf75f7c6fb2d83c9f55bd57f0282a"
+  },
+  "glance_mid_ladder": {
+    "markdown_export": "11097e90bad05e5befabe6e5c33d2f9e2bb886b65bd18d0d9863b5d1dbe9b0b0",
+    "render_markdown": "11097e90bad05e5befabe6e5c33d2f9e2bb886b65bd18d0d9863b5d1dbe9b0b0"
+  },
+  "glance_no_charts": {
+    "markdown_export": "bf83dff149be96a10e2e3a7e1cf275cc0288046b91d3e4a024ef602ada723034",
+    "render_markdown": "bf83dff149be96a10e2e3a7e1cf275cc0288046b91d3e4a024ef602ada723034"
+  },
+  "glance_no_terms": {
+    "markdown_export": "5d23a57f7dccf4c67b71889bb9c84d42b5a8be31e8f9b7b0693ae524fb4cf6dc",
+    "render_markdown": "88e9b0374d067e216a3687dc42bc942902ccc14523881de079bb8d94e615e2d5"
+  },
+  "glance_rationale": {
+    "markdown_export": "3e6d1d625a8c36588d7813d74f22bf425f9253221b2759a85ec9a887a241a22d",
+    "render_markdown": "f991a4932cb8a3a99250dbb5481b92daf546ce5b28bdfe0e9983aaa0b22e326d"
+  },
+  "glance_trimmed": {
+    "markdown_export": "15db6cd0dc5e8f88d5029fbc841683a0c017ab6f64e5c7265d4fb9b25d87d026",
+    "render_markdown": "eb663935a71454f45fa77c9434c2c2c29f7fcfe2604792cf86f1333d591696e3"
+  },
+  "standard_model": {
+    "markdown_export": "3e6d1d625a8c36588d7813d74f22bf425f9253221b2759a85ec9a887a241a22d",
+    "render_markdown": "f991a4932cb8a3a99250dbb5481b92daf546ce5b28bdfe0e9983aaa0b22e326d"
+  },
+  "visuals_placed": {
+    "markdown_export": "8c08e34d763b909af218bc6a8b321d043307f04d76f6816be905e514cc10353b",
+    "render_markdown": "0b31fc0cd25c125dce0afb238ff7dd1a2742db89d42ceec863b21e1009689716"
+  }
+}
