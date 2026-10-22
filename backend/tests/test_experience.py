@@ -108,7 +108,6 @@ def _render_env(tmp_path, monkeypatch):
     import app.services.document_service as docs
 
     monkeypatch.setattr(docs, "get_settings", lambda: type("S", (), {"generated_documents_dir": str(tmp_path)})())
-    monkeypatch.setattr(docs, "_build_toc_pages_from_pdf_layout", lambda *a, **k: {})
     return docs
 
 
@@ -136,7 +135,7 @@ def test_docx_renders_experience_bullets(session, tmp_path, monkeypatch) -> None
     p = seed(session, msa_template="none")
     monkeypatch.setattr(docs, "latest_proposal_draft", lambda _s, _pid: rendered_draft([{"id": "a", "title": "Sage expertise", "text": "Since the 1990s."}]))
     paragraphs = [x.text for x in DocxDocument(tmp_path / docs.generate_docx(session, p.id).storage_key).paragraphs]
-    assert "Relevant Experience" in paragraphs and "Sage expertise: Since the 1990s." in paragraphs
+    assert any(text.endswith("\tRelevant Experience") for text in paragraphs) and "Sage expertise: Since the 1990s." in paragraphs
 
 
 def test_update_draft_edits_relevant_experience(session, monkeypatch) -> None:

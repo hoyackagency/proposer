@@ -208,6 +208,17 @@ Once you have confirmed upstream is idle, release a quarantined profile:
 Files land in `backend/generated_documents`, and client logos in `backend/client_assets`. The Hoyack logo
 comes from `assets/`.
 
+The look of the PDF, DOCX and preview (WS13) comes from one module, `backend/app/services/design_tokens.py`:
+colours, the Teko/Open Sans type scale (the font files are vendored in `assets/fonts/`, embedded in the PDF and
+served to the preview at `/api/v1/assets/fonts/<file>`), the cover band, numbered sections and figures, the running
+header and footer, tables, callouts and the at-a-glance tiles; `docx_theme.py` maps the same tokens onto Word styles.
+The Word export runs no Chromium; its table of contents is a Word field, so Word asks to update fields when the file
+opens. Gov exports keep their plain look. Earlier exports are stored files and keep the look they were made with.
+`python backend/scripts/render_samples.py <proposal_id> --out <dir> [--pdf] [--docx] [--preview] [--raster]` renders
+one proposal for a visual check without the UI (dry-run exports, a read-only database session, PNG pages via
+pypdfium2); see its docstring for the environment it needs. The Markdown export is pinned by golden hashes in
+`backend/tests/test_ws13_markdown_golden.py` (`WS13_GOLDEN_RECORD=1` re-records them after an intended change).
+
 MSA templates are Markdown files in `docs/` (default `MSA-2024.md`), managed through `/msa-templates`. An
 `msa_template` of blank or `none` drops the MSA. In Docker, `docs/` is mounted read-only at `/docs`, so
 add or edit MSA files on the host.
@@ -296,7 +307,7 @@ real-Hermes smoke of the running stack (exit 0 ok, 1 refused or failed call, 2 s
 timeout, 4 export error, 5 review ended without a completed 16-reviewer panel) and appends a line to `docs/ops/live-smoke-log.md`; run it before any deploy that
 changes the writer, the review, the Hermes client, prompts or profiles.
 
-The backend suite (3,442 tests collected as of 2026-10-21, about 3 minutes) uses SQLite fixtures and needs no
+The backend suite (3,544 tests collected as of 2026-10-22, about 3 minutes) uses SQLite fixtures and needs no
 Postgres, except `tests/pipeline/test_migrations.py`, which runs on Postgres only and needs
 `PIPELINE_DATABASE_URL` (it skips without it; `scripts/check.sh` supplies one); 9 of those tests skip on a checkout without the gitignored LMI mechanics files under `docs/`.
 The count includes the `pipeline` and `smoke` tests. The gate runs the form

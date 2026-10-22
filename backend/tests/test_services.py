@@ -156,7 +156,8 @@ def test_docx_cover_and_footer_follow_document_rules(monkeypatch, msa_docs) -> N
         footer_xml = doc.sections[0].footer._element.xml
         assert "PAGE" in footer_xml
         assert "NUMPAGES" in footer_xml
-        assert any(table.cell(0, 0).text == "Document Version History" for table in doc.tables)
+        # The TOC is Word's own field (WS13); its cached entries list the front matter and the sections.
+        assert "Document Version History" in [p.text for p in doc.paragraphs if p.style.name == "TOC 1"]
         assert any(table.cell(0, 1).text == "Hoyack LLC" for table in doc.tables if len(table.rows[0].cells) > 1)
         assert not any("Table of contents will update when opened in Word." in paragraph.text for paragraph in doc.paragraphs)
 
@@ -176,8 +177,9 @@ def test_print_html_toc_renders_page_numbers(tmp_path) -> None:
     html = _markdown_to_print_html(source, toc_pages={"Overview & Objectives": 4, "Pricing": 8})
 
     assert '<table class="toc-table">' in html
-    assert "<td>Overview &amp; Objectives</td><td>4</td>" in html
-    assert "<td>Pricing</td><td>8</td>" in html
+    # The rows carry the rendered section numbers (WS13); the page numbers are the ones passed in.
+    assert "<td>1  Overview &amp; Objectives</td><td>4</td>" in html
+    assert "<td>2  Pricing</td><td>8</td>" in html
 
 
 def test_msa_customer_fields_are_populated_without_entity_type() -> None:

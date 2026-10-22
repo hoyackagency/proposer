@@ -1,4 +1,5 @@
 (function () {
+  const P = window.hoyackPalette;
   const s = window.CHART_SPEC, m = { top: 34, right: 64, bottom: 36, left: 230 }, rowH = 30;
   const fit = window.hoyackFit, svg = window.hoyackChart(s), num = d3.format(",.0f");
   const x = d3.scaleLinear().domain([0, Math.max(1, s.total_weeks)]).range([m.left, s.width - m.right]);
@@ -15,7 +16,7 @@
     svg.append("text").attr("class", "label").attr("x", m.left - 8).attr("y", y + rowH / 2 + 3)
       .attr("text-anchor", "end").text(b.label).call(fit, m.left - 12);
     svg.append("rect").attr("class", "bar").attr("x", x0).attr("y", y + 6).attr("width", Math.max(2, x1 - x0))
-      .attr("height", rowH - 12).attr("rx", 2).attr("fill", "#4463F4");
+      .attr("height", rowH - 12).attr("rx", 2).attr("fill", P.blue);
     svg.append("text").attr("class", "label").attr("x", x1 + 5).attr("y", y + rowH / 2 + 3)
       .text(b.hours_label + " h");
   });

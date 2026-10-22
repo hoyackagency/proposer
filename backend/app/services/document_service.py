@@ -6,14 +6,14 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import UUID, uuid4
 from datetime import datetime
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.enum.table import WD_ROW_HEIGHT_RULE, WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
+from docx.enum.table import WD_ROW_HEIGHT_RULE
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Inches, Pt, RGBColor
@@ -24,7 +24,9 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
-from app.services import engagement_binding
+from app.services import design_tokens, docx_theme, engagement_binding
+from app.services.design_tokens import HOYACK, PLAIN, Theme
+from app.services import engagement
 from app.services.engagement import GLANCE_HEADING, glance_markdown
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
@@ -42,7 +44,6 @@ from app.services.proposal_writer_service import latest_proposal_draft
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LOGO_PATH = REPO_ROOT / "assets" / "logo-light.png"
-BRAND_BLUE = RGBColor(68, 99, 244)
 TOC_ITEMS = [
     "Document Version History",
     GLANCE_HEADING,
@@ -66,29 +67,49 @@ PACKABLE_EXPORT_SECTIONS = [
     "Appendices",
     "Executive Summary",
 ]
+# The renderer's page-unit model for compact packing (rendering only; the Markdown's glance trim ladder keeps its own
+# frozen copy in engagement.py). Recalibrated 2026-10-22 for the WS13 type (Open Sans 10.5/1.45 body, Teko 26 pt
+# headings, 0.75/0.85 in margins) on six PDFs rendered before (e65facd) and after: the WS10 pipeline standard scenario,
+# LMI v2 (18f8d1b0, live DB, read-only), a two-milestone model-basis draft, the three-milestone `standard_bound` draft
+# and the engine `offered` draft (real and fake charts). Measured, pages per section (last-page fill), before -> after:
+#   pipeline   18 -> 18 pages; nothing packs before or after; glance 1 (0.93 -> 0.86), Overview 2 (0.24 -> 0.22),
+#              Issues 1 (0.72 -> 0.88), Solutions 2 (0.87 -> 0.90), Scope 1 (0.15 -> 0.18), Pricing 1 (0.97 -> 0.99),
+#              Executive Summary 2 (0.18 -> 0.14).
+#   LMI v2     16 -> 16 pages; Experience+Scope pack before and after (0.54 -> 0.65); glance 2 pages before and after
+#              (the 5-milestone, 10-invoice body plus its chart never fit one page); Pricing 4 (0.81 -> 0.46).
+#   two-ms      8 -> 8 pages; Overview+Issues+Solutions+Scope pack (0.53 -> 0.59); glance 1 (0.93 -> 0.87); Pricing 1.
+#   model3      8 -> 8 pages; same four pack (0.35 -> 0.40); glance 1 (0.96 -> 0.91); Pricing 1 (0.98 -> 0.99).
+#   offered    11 -> 9 pages (real charts): glance 2 (spilled 0.04) -> 1 (0.98); Pricing 3 (0.46) -> 2 (0.96);
+#              with the fake chart renderer 10 -> 9: Pricing 3 (spilled 0.02) -> 2 (0.79).
+# Packing decisions are identical on every fixture. No section gained a page and three lost one. The spec's "no
+# section's last page emptier than before" is read as "no new near-empty trailing page" (controller ruling R11): a fill
+# that drops because the type sets shorter while the page count stays equal or falls (pipeline Overview, Executive
+# Summary; LMI Pricing, Appendices) is accepted. The fit itself came from spacing in design_tokens (glance chart capped at 1.9 in, tighter table cells,
+# callouts and chart margins), not from these constants.
+# Unit figures here are at the old 240 heading weight (the same sections score 20 more at 260: 4,184 -> 4,204).
+# Prose runs about 3,400 units a page in both types (pipeline Overview 4,184 units = 1.22 pages, Issues 3,074 = 0.88),
+# so the capacity stays. A heading-only packed section costs 0.10 page now against 0.0875 before: the Teko heading with
+# its rule and the compact gap is about 255 units (it was about 220), hence 240 -> 260. Table rows print at ~19 pt
+# (~95 units) and list items carry ~55 units of overhead, below the 150 / 70 weights, which stay as the conservative
+# side. The capped glance chart is ~0.22 page and the engine Pricing charts 0.2-0.3 page, under CHART_PRINT_UNITS, which
+# stays too: a lower figure could pack a Pricing section that then overflows its page.
 PAGE_UNIT_CAPACITY = 3300
-SECTION_HEADING_UNITS = 240
+SECTION_HEADING_UNITS = 260
+TABLE_ROW_PRINT_UNITS = 150
+LIST_ROW_PRINT_UNITS = 70
 SCOPE_SECTION_HEADING = "Scope Limitations (Phase 1)"
 EXPERIENCE_SECTION_HEADING = "Relevant Experience"
 EXHIBITS_SECTION_HEADING = "Appendices"
-# A chart figure (about 3 in tall with its caption) counts as roughly a third of a printed page.
+# A chart figure (at most about 3 in tall with its caption) counts as roughly a third of a printed page.
 CHART_PRINT_UNITS = 1100
-CHART_FIGURE_CSS = """
-figure.chart { margin: 10px 0 14px; page-break-inside: avoid; break-inside: avoid; }
-figure.chart svg { display: block; width: 100%; height: auto; }
-figure.chart figcaption { font-size: 9pt; color: #6B7280; }
-"""
-# WS5 visuals: full-width art. With a cover band the Hoyack logo shrinks so the cover stays on one page.
-VISUAL_CSS = """
-img.cover-art { display: block; width: 100%; max-width: 6.5in; height: auto; margin: 0.06in auto 0.04in; }
-img.logo:has(+ img.cover-art) { max-width: 3.4in; margin: 0.06in auto 0.12in; }
-img.cover-art + section.cover { padding-top: 0.04in; }
-img.cover-art + section.cover h1 { margin-top: 0.08in; }
-figure.visual { margin: 0.04in 0 0.16in; page-break-inside: avoid; break-inside: avoid; }
-figure.visual img { display: block; width: 100%; height: auto; }
-figure.visual-concept figcaption { font-size: 9pt; color: #6B7280; margin-top: 0.04in; }
-h1 + figure.visual-banner { break-before: avoid; page-break-before: avoid; }
-"""
+# The tile strip above the glance summary (62-72 pt with its margins, measured 2026-10-22: 300-350 units); the
+# renderer's estimate only, never the Markdown ladder. Informational: the glance owns its page (ruling R10).
+TILES_PRINT_UNITS = 350
+# A table with more body rows than this may break across pages (its header row repeats).
+LONG_TABLE_ROWS = 12
+CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
+VISUAL_CSS = design_tokens.VISUAL_CSS
+FOOTER_LEFT = "Hoyack, LLC · Confidential"
 
 
 def _scope_hidden(proposal: Proposal | None) -> bool:
@@ -181,64 +202,85 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     filename = artifact_name(proposal.title, proposal.version, document_id, "docx")
     path = claim(output_dir / filename)
     with discarded_on_failure(path):
-        toc_pages = _build_toc_pages_from_pdf_layout(proposal, client, qa, pricing, draft, output_dir, path.stem, visuals=visuals)
         charts = _draft_charts(draft)
+        title, client_label = _print_header(proposal, client)
+        toc_items = _toc_items(proposal, draft)
+        # The same numbering the print HTML gives its <h1>s: the TOC sections, through the one shared helper.
+        numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
+
+        def heading(text: str, page_break_before: bool = True) -> Paragraph:
+            return _add_section_heading(doc, text, page_break_before=page_break_before, number=numbers.get(text))
+
+        def figures(text: str) -> "FigureCounter | None":
+            number = numbers.get(text)
+            return FigureCounter(number) if number is not None else None
 
         doc = Document()
-        _set_document_defaults(doc)
-        _add_docx_footer(doc)
+        docx_theme.apply_styles(doc, HOYACK)
+        docx_theme.declare_fonts(doc)
+        docx_theme.set_update_fields(doc)
+        docx_theme.add_header_footer(doc, header_left=title, header_right=f"Confidential · Prepared for {client_label}",
+                                     footer_left=FOOTER_LEFT)
         _add_cover_page(doc, proposal, client, cover=visuals.placed.get("cover") if visuals else None)
-        _add_table_of_contents(doc, toc_pages, toc_items=_toc_items(proposal, draft))
+        _add_table_of_contents(doc, [(numbers.get(item), item) for item in toc_items])
         _add_version_history(doc, proposal)
         glance = _glance_body(proposal, draft)
         if glance is not None:
-            _add_section_heading(doc, GLANCE_HEADING, page_break_before=True)
-            _add_multiline_text(doc, _upwork_safe_text(glance, proposal, client), charts=charts, bold_labels=True)
+            heading(GLANCE_HEADING)
+            tiles = _print_tiles(proposal, client, draft)
+            if tiles:
+                docx_theme.add_tiles(doc, tiles)
+            _add_multiline_text(doc, _upwork_safe_text(glance, proposal, client), charts=charts, bold_labels=True,
+                                figures=figures(GLANCE_HEADING), dense=True)
 
         docx_sections = _docx_export_sections(proposal, qa, pricing, draft, visuals=visuals)
         compact_headings = _compact_headings_for_sections(docx_sections)
 
-        heading = _add_section_heading(doc, "Overview & Objectives", page_break_before=True)
-        _add_banner(doc, heading, visuals, "banner_overview")
+        overview = heading("Overview & Objectives")
+        _add_banner(doc, overview, visuals, "banner_overview")
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(draft.overview_objectives, proposal, client))
+            _add_multiline_text(doc, _upwork_safe_text(draft.overview_objectives, proposal, client),
+                                figures=figures("Overview & Objectives"))
         else:
             _add_answer(doc, qa, "what_need_to_accomplish")
             _add_answer(doc, qa, "what_using_today")
             _add_answer(doc, qa, "why_need_this")
 
-        heading = _add_section_heading(doc, "Issues You Face", page_break_before="Issues You Face" not in compact_headings)
-        _add_banner(doc, heading, visuals, "banner_issues")
+        issues = heading("Issues You Face", "Issues You Face" not in compact_headings)
+        _add_banner(doc, issues, visuals, "banner_issues")
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(draft.issues_you_face, proposal, client))
+            _add_multiline_text(doc, _upwork_safe_text(draft.issues_you_face, proposal, client), figures=figures("Issues You Face"))
         else:
             _add_answer(doc, qa, "what_is_your_pain")
             _add_answer(doc, qa, "where_are_the_problems")
 
-        heading = _add_section_heading(doc, "Solutions That Define Success", page_break_before="Solutions That Define Success" not in compact_headings)
-        _add_banner(doc, heading, visuals, "banner_solutions")
+        solutions = heading("Solutions That Define Success", "Solutions That Define Success" not in compact_headings)
+        _add_banner(doc, solutions, visuals, "banner_solutions")
+        solution_figures = figures("Solutions That Define Success")
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(draft.solutions_that_define_success, proposal, client))
+            _add_multiline_text(doc, _upwork_safe_text(draft.solutions_that_define_success, proposal, client),
+                                figures=solution_figures)
         else:
             _add_answer(doc, qa, "what_will_it_take")
             _add_answer(doc, qa, "how_will_this_solve")
             _add_answer(doc, qa, "alternatives_tradeoffs")
-        _add_concepts(doc, visuals)
+        _add_concepts(doc, visuals, figures=solution_figures)
 
         experience_text = _experience_markdown(draft)
         if experience_text:
-            _add_section_heading(doc, EXPERIENCE_SECTION_HEADING, page_break_before=EXPERIENCE_SECTION_HEADING not in compact_headings)
-            _add_multiline_text(doc, _upwork_safe_text(experience_text, proposal, client))
+            heading(EXPERIENCE_SECTION_HEADING, EXPERIENCE_SECTION_HEADING not in compact_headings)
+            _add_multiline_text(doc, _upwork_safe_text(experience_text, proposal, client), figures=figures(EXPERIENCE_SECTION_HEADING))
         if not _scope_hidden(proposal):
-            _add_section_heading(doc, SCOPE_SECTION_HEADING, page_break_before=SCOPE_SECTION_HEADING not in compact_headings)
-            doc.add_paragraph(_default_scope_intro(proposal))
+            heading(SCOPE_SECTION_HEADING, SCOPE_SECTION_HEADING not in compact_headings)
+            doc.add_paragraph(_default_scope_intro(proposal), style=docx_theme.DENSE_STYLE)
             scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
             for item in scope_items:
-                doc.add_paragraph(item, style="List Bullet")
+                _dense_item(doc.add_paragraph(item, style="List Bullet"), True)
 
-        _add_section_heading(doc, "Pricing", page_break_before="Pricing" not in compact_headings)
+        heading("Pricing", "Pricing" not in compact_headings)
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client), charts=charts)
+            _add_multiline_text(doc, _upwork_safe_text(_pricing_text(proposal, draft), proposal, client), charts=charts,
+                                figures=figures("Pricing"))
         elif pricing:
             table = doc.add_table(rows=1, cols=2)
             table.style = "Table Grid"
@@ -261,16 +303,18 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
         body_exhibits = _body_exhibits(proposal, draft)
         if body_exhibits:
-            _add_section_heading(doc, EXHIBITS_SECTION_HEADING, page_break_before=EXHIBITS_SECTION_HEADING not in compact_headings)
+            heading(EXHIBITS_SECTION_HEADING, EXHIBITS_SECTION_HEADING not in compact_headings)
+            exhibit_figures = figures(EXHIBITS_SECTION_HEADING)
             for index, item in enumerate(body_exhibits):
                 _add_section_heading(doc, _upwork_safe_text(exhibits_service.exhibit_heading(index, item), proposal, client), level=2)
                 if item.intro.strip():
-                    doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client))
-                _add_multiline_text(doc, _upwork_safe_text(exhibits_service.exhibit_table_markdown(item), proposal, client))
+                    doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client), style=docx_theme.DENSE_STYLE)
+                _add_multiline_text(doc, _upwork_safe_text(exhibits_service.exhibit_table_markdown(item), proposal, client),
+                                    figures=exhibit_figures, dense=True)
 
-        _add_section_heading(doc, "Executive Summary", page_break_before="Executive Summary" not in compact_headings)
+        heading("Executive Summary", "Executive Summary" not in compact_headings)
         if draft:
-            _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client))
+            _add_multiline_text(doc, _upwork_safe_text(draft.executive_summary, proposal, client), figures=figures("Executive Summary"))
         else:
             _add_deterministic_executive_summary(doc, client, qa)
 
@@ -307,7 +351,8 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     output_dir.mkdir(parents=True, exist_ok=True)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True,
-                                        charts=_draft_charts(draft), visuals=visuals)
+                                        charts=_draft_charts(draft), visuals=visuals, header=_print_header(proposal, client),
+                                        fonts=design_tokens.font_face_css("url"), tiles=_print_tiles(proposal, client, draft))
 
 
 def _markdown_export_path(proposal: Proposal, output_dir: Path, document_id: UUID) -> Path:
@@ -377,11 +422,15 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     with discarded_on_failure(markdown_target, pdf_path, html_path, draft_pdf_path):
         proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory, document_id)
         charts = _draft_charts(draft)
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title), encoding="utf-8")
+        header, fonts = _print_header(proposal, client), design_tokens.font_face_css("data")
+        tiles = _print_tiles(proposal, client, draft)
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title, header=header,
+                                                     fonts=fonts, tiles=tiles), encoding="utf-8")
         _render_html_to_pdf(html_path, draft_pdf_path)
         toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
         draft_pdf_path.unlink(missing_ok=True)
-        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title)
+        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title,
+                                             header=header, fonts=fonts, tiles=tiles)
         html_path.write_text(print_html, encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
 
@@ -580,12 +629,13 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
     return sections
 
 
-def _compact_headings_for_markdown(markdown: str) -> set[str]:
+def _compact_headings_for_markdown(markdown: str, *, tiles: bool = False) -> set[str]:
     sections = _extract_markdown_sections(markdown)
     # Only score headings the document actually contains; a suppressed section must not
     # consume phantom page units and push its neighbours onto the wrong page.
     present = [heading for heading in PACKABLE_EXPORT_SECTIONS if heading in sections]
-    return _compact_headings_for_sections([(heading, sections[heading]) for heading in present])
+    glance = [GLANCE_HEADING] if GLANCE_HEADING in sections else []
+    return _compact_headings_for_sections([(heading, sections[heading]) for heading in glance + present], tiles=tiles)
 
 
 def _extract_markdown_sections(markdown: str) -> dict[str, str]:
@@ -595,7 +645,7 @@ def _extract_markdown_sections(markdown: str) -> dict[str, str]:
         match = re.match(r"^#\s+(.+?)\s*$", line)
         if match:
             heading = _clean_markdown(match.group(1))
-            current = heading if heading in PACKABLE_EXPORT_SECTIONS else None
+            current = heading if heading in PACKABLE_EXPORT_SECTIONS or heading == GLANCE_HEADING else None
             if current:
                 sections.setdefault(current, [])
             continue
@@ -604,11 +654,15 @@ def _extract_markdown_sections(markdown: str) -> dict[str, str]:
     return {heading: "\n".join(lines).strip() for heading, lines in sections.items()}
 
 
-def _compact_headings_for_sections(sections: list[tuple[str, str]]) -> set[str]:
+def _compact_headings_for_sections(sections: list[tuple[str, str]], *, tiles: bool = False) -> set[str]:
     compact: set[str] = set()
     used_units = 0
     for index, (heading, body) in enumerate(sections):
-        units = _estimate_print_units(heading, body)
+        units = _estimate_print_units(heading, body, tiles=tiles)
+        if heading == GLANCE_HEADING:
+            # The glance owns its page(s) and Overview starts the next one, so nothing packs onto it.
+            used_units = PAGE_UNIT_CAPACITY + 1
+            continue
         if index == 0:
             used_units = units
             continue
@@ -620,13 +674,14 @@ def _compact_headings_for_sections(sections: list[tuple[str, str]]) -> set[str]:
     return compact
 
 
-def _estimate_print_units(heading: str, body: str) -> int:
+def _estimate_print_units(heading: str, body: str, *, tiles: bool = False) -> int:
     table_rows = sum(1 for line in body.splitlines() if line.strip().startswith("|") and line.strip().endswith("|"))
     list_rows = sum(1 for line in body.splitlines() if re.match(r"^\s*[-*]\s+", line))
     paragraph_text = _plain_text_for_layout(body)
     chart_rows = sum(1 for line in body.splitlines() if CHART_MARKER_RE.match(line.strip()))
-    return (SECTION_HEADING_UNITS + len(paragraph_text) + (table_rows * 150) + (list_rows * 70) + (120 if heading == "Pricing" else 0)
-            + chart_rows * CHART_PRINT_UNITS + visual_placement.marker_units(body))
+    return (SECTION_HEADING_UNITS + len(paragraph_text) + table_rows * TABLE_ROW_PRINT_UNITS + list_rows * LIST_ROW_PRINT_UNITS
+            + (120 if heading == "Pricing" else 0) + chart_rows * CHART_PRINT_UNITS + visual_placement.marker_units(body)
+            + (TILES_PRINT_UNITS if tiles and heading == GLANCE_HEADING else 0))
 
 
 def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
@@ -641,7 +696,7 @@ def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
 
 
 def _first_heading_page(pages: list[str], marker: str) -> int | None:
-    pattern = re.compile(rf"(^|\n)\s*{re.escape(marker)}\s*(\n|$)")
+    pattern = re.compile(rf"(^|\n)\s*(\d+\s*)?{re.escape(marker)}\s*(\n|$)")
     start_page = 2 if marker == "Document Version History" else 3
     for index, raw_text in enumerate(pages[start_page - 1 :], start=start_page):
         text = raw_text.replace("\ufb01", "fi").replace("\ufb02", "fl")
@@ -654,38 +709,38 @@ def _first_heading_page(pages: list[str], marker: str) -> int | None:
     return None
 
 
-def _build_toc_pages_from_pdf_layout(
-    proposal: Proposal,
-    client: Client | None,
-    qa: list[QARecord],
-    pricing: PricingModel | None,
-    draft: ProposalDraft | None,
-    output_dir: Path,
-    stem: str,
-    visuals=None,
-) -> dict[str, int]:
-    markdown_path = output_dir / f"{stem}.docx-toc.md"
-    html_path = output_dir / f"{stem}.docx-toc.html"
-    pdf_path = output_dir / f"{stem}.docx-toc.pdf"
-    try:
-        markdown_path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals), encoding="utf-8")
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=_draft_charts(draft), visuals=visuals), encoding="utf-8")
-        _render_html_to_pdf(html_path, pdf_path)
-        return _extract_pdf_toc_pages(pdf_path)
-    except Exception:
-        return {}
-    finally:
-        markdown_path.unlink(missing_ok=True)
-        html_path.unlink(missing_ok=True)
-        pdf_path.unlink(missing_ok=True)
-
-
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
-                            visuals=None, title: str | None = None) -> str:
+                            visuals=None, title: str | None = None, *, header: tuple[str, str] | None = None,
+                            fonts: str | None = None, tiles: list[tuple[str, str]] | None = None) -> str:
     """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
     return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
-                                        charts=charts, visuals=visuals)
+                                        charts=charts, visuals=visuals, header=header, fonts=fonts,
+                                        tiles=tiles)
+
+
+def _print_header(proposal: Proposal, client: Client | None) -> tuple[str, str]:
+    """The running header's (proposal title, client name), Upwork-safe like every other client string."""
+    return (_upwork_safe_text(proposal.title, proposal, client),
+            _upwork_safe_text(client.company_name if client else "Client", proposal, client))
+
+
+def _print_tiles(proposal: Proposal | None, client: Client | None, draft) -> list[tuple[str, str]] | None:
+    """The glance tiles when this render prints the glance page, else None. Values are Upwork-safe like every client string."""
+    schedule = _glance_schedule(proposal, draft)
+    if schedule is None:
+        return None
+    return [(label, _upwork_safe_text(value, proposal, client)) for label, value in engagement.glance_tiles(schedule)]
+
+
+TILE_LONG_VALUE = design_tokens.TILE_LONG_VALUE  # a longer tile value sets smaller in a wider tile (both renderers)
+
+
+def _tiles_html(tiles: list[tuple[str, str]]) -> str:
+    cells = "".join(f'<div class="tile"><div class="tile-value{" long" if len(value) > TILE_LONG_VALUE else ""}">'
+                    f'{html.escape(value)}</div><div class="tile-label">{html.escape(label)}</div></div>'
+                    for label, value in tiles)
+    return f'<div class="tiles">{cells}</div>'
 
 
 def _draft_charts(draft) -> dict | None:
@@ -703,15 +758,31 @@ def _export_visuals(session: Session, proposal: Proposal, client: Client | None,
     return replace(visuals, placed=placed)
 
 
-def _visual_html(placed, base_dir: Path) -> str:
-    """An approved visual (WS5): the cover band, a decorative banner, or a captioned concept figure."""
+def _is_concept_visual(placed) -> bool:
+    """A captioned concept figure (numbered); the cover art and the banners are decorative and unnumbered."""
+    return placed.slot != "cover" and not placed.slot.startswith("banner_")
+
+
+def _numbered(figure: str | None) -> str:
+    """The figcaption class of a numbered figure (italic type.small, from the tokens)."""
+    return ' class="numbered"' if figure else ""
+
+
+def _figure_number_html(figure: str | None) -> str:
+    return f'<span class="fig-num">Figure {figure}</span> — ' if figure else ""
+
+
+def _visual_html(placed, base_dir: Path, figure: str | None = None) -> str:
+    """An approved visual (WS5): the cover band, a decorative banner, or a captioned concept figure (numbered per
+    section when figure is given, e.g. "3.1")."""
     src = _asset_uri(str(placed.print_path), base_dir)
     if placed.slot == "cover":
         return f'<img class="cover-art" src="{src}" alt="">'
     if placed.slot.startswith("banner_"):
         return f'<figure class="visual visual-banner"><img src="{src}" alt="" role="presentation"></figure>'
     caption = html.escape(placed.caption or "")
-    figcaption = f"<figcaption>Concept: {caption}</figcaption>" if placed.caption else ""
+    text = f"Concept: {caption}" if placed.caption else ""
+    figcaption = f"<figcaption{_numbered(figure)}>{_figure_number_html(figure)}{text}</figcaption>" if text or figure else ""
     return f'<figure class="visual visual-concept"><img src="{src}" alt="{caption}">{figcaption}</figure>'
 
 
@@ -723,8 +794,9 @@ def _chart_image(charts: dict | None, line: str):
     return (charts.get("images") or {}).get(match.group(1))
 
 
-def _chart_figure_html(image) -> str:
-    return f'<figure class="chart">{image.svg}<figcaption>{html.escape(image.caption)}</figcaption></figure>'
+def _chart_figure_html(image, figure: str | None = None) -> str:
+    return (f'<figure class="chart">{image.svg}<figcaption{_numbered(figure)}>{_figure_number_html(figure)}'
+            f"{html.escape(image.caption)}</figcaption></figure>")
 
 
 def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path | None = None) -> str:
@@ -753,264 +825,31 @@ def _markdown_text_to_print_html(
     preview: bool = False,
     charts: dict | None = None,
     visuals=None,
+    *,
+    header: tuple[str, str] | None = None,
+    fonts: str | None = None,
+    tiles: list[tuple[str, str]] | None = None,
 ) -> str:
-    compact_headings = _compact_headings_for_markdown(markdown)
+    """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
+    Upwork-safe, fills the running header; fonts is the @font-face CSS: the embedded data URIs unless the caller passes
+    another (the preview passes the route URLs), so a print never falls back to Arial silently."""
+    if fonts is None:
+        fonts = design_tokens.font_face_css("data")
+    header_left, header_right = (header[0], f"Confidential · Prepared for {header[1]}") if header else ("", "")
+    compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
+    preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
-                           visuals=visuals)
-    chart_css = CHART_FIGURE_CSS if charts and charts.get("images") else ""
-    chart_css += VISUAL_CSS if visuals and visuals.placed else ""
-    preview_css = """
-html {
-  background: #eef2f7;
-}
-body {
-  background: #fff;
-  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
-  margin: 24px auto;
-  max-width: 8.5in;
-  min-height: 11in;
-  padding: 0.65in 0.72in 0.82in;
-}
-.cover, .version-history, .section, .msa {
-  border-top: 1px solid #e5e7eb;
-  margin-top: 0.32in;
-  padding-top: 0.22in;
-}
-.cover {
-  border-top: 0;
-  margin-top: 0;
-  padding-top: 0.1in;
-}
-""" if preview else ""
+                           visuals=visuals, preview_band=preview_band, tiles=tiles)
+    css = design_tokens.print_css(preview=preview, charts=bool(charts and charts.get("images")),
+                                  visuals=bool(visuals and visuals.placed), header_left=header_left,
+                                  header_right=header_right, footer_left=FOOTER_LEFT, fonts=fonts)
     return f"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <title>{html.escape(title)}</title>
 <style>
-@page {{
-  size: Letter;
-  margin: 0.65in 0.72in 0.82in 0.72in;
-  @bottom-center {{
-    color: #6b7280;
-    content: "- page " counter(page) " of " counter(pages) " -";
-    font-family: Arial, Helvetica, sans-serif;
-    font-size: 9pt;
-  }}
-}}
-@page:first {{
-  @bottom-center {{
-    content: "";
-  }}
-}}
-* {{ box-sizing: border-box; }}
-body {{
-  color: #1f2937;
-  font-family: Arial, Helvetica, sans-serif;
-  font-size: 12pt;
-  line-height: 1.24;
-}}
-h1 {{
-  color: #4463f4;
-  font-size: 20pt;
-  line-height: 1.12;
-  margin: 0 0 0.16in;
-  page-break-after: avoid;
-}}
-h2, h3 {{
-  color: #1f2937;
-  page-break-after: avoid;
-}}
-p {{
-  margin: 0 0 0.095in;
-  orphans: 3;
-  widows: 3;
-}}
-ul, ol {{
-  margin: 0 0 0.11in 0.24in;
-  padding-left: 0.2in;
-}}
-li {{
-  margin: 0 0 0.055in;
-}}
-table {{
-  border-collapse: collapse;
-  width: 100%;
-  margin: 0.08in 0 0.18in;
-  page-break-inside: avoid;
-}}
-th, td {{
-  border: 1px solid #d1d5db;
-  padding: 6px 8px;
-  vertical-align: top;
-}}
-th {{
-  background: #eef2ff;
-  color: #1f2937;
-  font-weight: 700;
-}}
-.msa table td {{
-  padding: 12px 10px;
-}}
-.msa table tr:nth-last-child(-n+2) td {{
-  padding-bottom: 20px;
-}}
-.toc-table {{
-  border-collapse: collapse;
-  margin-bottom: 0.22in;
-  margin-top: 0.12in;
-  width: 100%;
-}}
-.toc-table td {{
-  border: 0;
-  border-bottom: 1px dotted #cbd5e1;
-  padding: 5px 0;
-}}
-.toc-table td:last-child {{
-  text-align: right;
-  width: 0.7in;
-}}
-a {{ color: #3152d9; }}
-hr {{
-  border: 0;
-  border-top: 1px solid #d1d5db;
-  margin: 0.2in 0;
-}}
-.brand-line {{
-  color: #4463f4;
-  font-size: 18pt;
-  font-weight: 700;
-  text-align: center;
-  margin-top: 0.15in;
-}}
-.logo {{
-  display: block;
-  height: auto;
-  margin: 0.16in auto 0.28in;
-  max-width: 5.2in;
-}}
-.client-logo {{
-  display: block;
-  height: auto;
-  margin: 0 auto 0.16in;
-  max-height: 1.1in;
-  max-width: 3.25in;
-  object-fit: contain;
-}}
-.page-break {{
-  break-before: page;
-  page-break-before: always;
-}}
-.proposal-title {{
-  color: #111827;
-  font-size: 24pt;
-  text-align: center;
-  margin-top: 0.2in;
-}}
-.cover {{
-  text-align: center;
-  page-break-after: always;
-  padding-top: 0.28in;
-}}
-.cover h1 {{
-  margin-top: 0.22in;
-}}
-.cover p {{
-  margin-bottom: 0.08in;
-}}
-.cover-prepared {{
-  font-weight: 700;
-  margin: 0.2in 0 0.16in;
-}}
-.cover-contact {{
-  margin: 0 0 0.02in;
-}}
-.cover-url {{
-  margin: 0.16in 0 0.18in;
-}}
-.signature-block {{
-  margin-top: 0.18in;
-}}
-.signature-block p {{
-  margin: 0 0 0.025in;
-}}
-.signature-block .signature-spacer {{
-  height: 0.13in;
-}}
-.version-history {{
-  page-break-after: always;
-}}
-.toc {{
-  page-break-after: auto;
-}}
-.section {{
-  break-before: page;
-  page-break-before: always;
-}}
-.section.compact {{
-  break-before: auto;
-  page-break-before: auto;
-  margin-top: 0.16in;
-}}
-.section h1 {{
-  margin-top: 0;
-}}
-.section.issues {{
-  font-size: 10.7pt;
-  line-height: 1.13;
-}}
-.section.issues p {{
-  margin-bottom: 0.062in;
-}}
-.section.scope {{
-  font-size: 9.8pt;
-  line-height: 1.15;
-}}
-.section.scope.compact {{
-  break-before: auto;
-  page-break-before: auto;
-}}
-.section.scope h1 {{
-  font-size: 18pt;
-}}
-.section.scope li {{
-  margin-bottom: 0.035in;
-}}
-.section.pricing {{
-  font-size: 11.6pt;
-  line-height: 1.16;
-}}
-.section.pricing p {{
-  margin-bottom: 0.062in;
-}}
-.section.glance {{
-  font-size: 10.6pt;
-  line-height: 1.16;
-}}
-.section.glance p {{
-  margin-bottom: 0.062in;
-}}
-.section.glance table {{
-  margin: 0.04in 0 0.1in;
-}}
-.section.appendices {{
-  font-size: 10.6pt;
-  line-height: 1.16;
-}}
-.section.appendices h2 {{
-  break-after: avoid;
-  page-break-after: avoid;
-}}
-.msa {{
-  break-before: page;
-  page-break-before: always;
-  font-size: 9.4pt;
-  line-height: 1.18;
-}}
-.msa h1 {{
-  font-size: 16pt;
-}}
-{chart_css}{preview_css}
+{css}
 </style>
 </head>
 <body>
@@ -1027,32 +866,53 @@ def _parse_markdown(
     compact_headings: set[str] | None = None,
     charts: dict | None = None,
     visuals=None,
+    *,
+    preview_band: str | None = None,
+    tiles: list[tuple[str, str]] | None = None,
 ) -> str:
     lines = markdown.splitlines()
     # Build the printed TOC from the headings this document actually contains, so a
     # suppressed section (e.g. Scope Limitations) never leaves an orphan TOC row.
-    present_headings = {
+    top_level_headings = [
         _clean_markdown(match.group(1))
         for match in (re.match(r"^#\s+(.+?)\s*$", line) for line in lines)
         if match
-    }
+    ]
+    present_headings = set(top_level_headings)
     toc_items = [item for item in TOC_ITEMS if item in present_headings]
+    # Section numbers are rendered here, never written into the Markdown (WS13): only the TOC sections, as Word numbers
+    # them, so an authored `# ` line in a draft body or an MSA article never takes (or shifts) a number.
+    numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
+    version = _version_history_version(lines)
     output: list[str] = []
     paragraph: list[str] = []
     list_type: str | None = None
     table_rows: list[list[str]] = []
     in_msa = False
     section_open = False
+    cover_open = False
     signature_open = False
     in_toc = False
+    tiles_written = False
     in_glance = False
     toc_written = False
     top_level_heading_index = 0
+    figure_section: int | None = None  # the number of the section figures are counted in (None: not numbered)
+    figure_count = 0
+
+    def next_figure() -> str | None:
+        nonlocal figure_count
+        if figure_section is None:
+            return None
+        figure_count += 1
+        return f"{figure_section}.{figure_count}"
 
     def flush_paragraph() -> None:
         nonlocal paragraph
         if paragraph:
-            output.append(f"<p>{_inline_markdown(' '.join(paragraph).rstrip(), base_dir)}</p>")
+            text = " ".join(paragraph).rstrip()
+            callout = None if in_msa else design_tokens.classify_paragraph(text)  # the contract stays plain (R7)
+            output.append(_callout_html(callout, base_dir) if callout else f"<p>{_inline_markdown(text, base_dir)}</p>")
             paragraph = []
 
     def flush_list() -> None:
@@ -1069,14 +929,23 @@ def _parse_markdown(
         table_rows = []
         if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
             header, body_rows = rows[0], rows[2:]
+            # `---:` right-aligns a column (numbers); `:---` and `:---:` keep the default.
+            right = [cell.strip().endswith(":") and not cell.strip().startswith(":") for cell in rows[1]]
         else:
-            header, body_rows = None, rows
-        output.append("<table>")
+            header, body_rows, right = None, rows, []
+
+        def cell(tag: str, index: int, value: str) -> str:
+            align = ' class="r"' if index < len(right) and right[index] else ""
+            return f"<{tag}{align}>{_inline_markdown(value, base_dir)}</{tag}>"
+
+        # A long table (the milestone table can run a page) may break across pages; its header row repeats.
+        output.append('<table class="long">' if len(body_rows) > LONG_TABLE_ROWS else "<table>")
         if header:
-            output.append("<thead><tr>" + "".join(f"<th>{_inline_markdown(cell, base_dir)}</th>" for cell in header) + "</tr></thead>")
+            output.append("<thead><tr>" + "".join(cell("th", index, value) for index, value in enumerate(header)) + "</tr></thead>")
         output.append("<tbody>")
         for row in body_rows:
-            output.append("<tr>" + "".join(f"<td>{_inline_markdown(cell, base_dir)}</td>" for cell in row) + "</tr>")
+            row_class = ' class="total"' if row and row[0] == "Total" else ""
+            output.append(f"<tr{row_class}>" + "".join(cell("td", index, value) for index, value in enumerate(row)) + "</tr>")
         output.append("</tbody></table>")
 
     def flush_all() -> None:
@@ -1085,7 +954,11 @@ def _parse_markdown(
         flush_table()
 
     def close_section() -> None:
-        nonlocal section_open
+        nonlocal section_open, cover_open
+        if cover_open:
+            # Everything emitted so far is the cover (the logo and art lines come before its title heading).
+            output[:] = [_cover_html(output, version)]
+            cover_open = False
         if section_open:
             output.append("</section>")
             section_open = False
@@ -1103,7 +976,9 @@ def _parse_markdown(
         output.append('<table class="toc-table">')
         for item in toc_items:
             page = toc_pages.get(item, "") if toc_pages else ""
-            output.append(f"<tr><td>{html.escape(item)}</td><td>{html.escape(str(page))}</td></tr>")
+            number = numbers.get(item)
+            label = f"{number}  {item}" if number else item
+            output.append(f"<tr><td>{html.escape(label)}</td><td>{html.escape(str(page))}</td></tr>")
         output.append("</table>")
         toc_written = True
 
@@ -1139,6 +1014,10 @@ def _parse_markdown(
             flush_all()
             src, alt, _width = image_match.groups()
             logo_class = "client-logo" if "client" in alt.lower() else "logo"
+            if logo_class == "logo":
+                src = _band_logo_src(src, base_dir)
+                if src is None:
+                    continue
             output.append(f'<img class="{logo_class}" src="{_asset_uri(src, base_dir)}" alt="{html.escape(alt)}">')
             continue
 
@@ -1146,12 +1025,12 @@ def _parse_markdown(
             placed = visual_placement.placed_for_line(visuals, line)
             if placed is not None:
                 flush_all()
-                output.append(_visual_html(placed, base_dir))
+                output.append(_visual_html(placed, base_dir, figure=next_figure() if _is_concept_visual(placed) else None))
                 continue
             image = _chart_image(charts, line)
             if image is not None:
                 flush_all()
-                output.append(_chart_figure_html(image))
+                output.append(_chart_figure_html(image, figure=next_figure()))
             continue
 
         raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())
@@ -1187,13 +1066,30 @@ def _parse_markdown(
             if text == "Master Services Agreement":
                 in_msa = True
                 class_name = "msa"
-            if level == 1 and class_name:
+            number = numbers.get(text) if level == 1 and not in_msa else None
+            if level == 1 and (text in numbers or in_msa):
+                # A section of the TOC (numbered or front matter) or the MSA opens: figures count afresh in it. An
+                # authored heading inside a section keeps that section's figure numbers running.
+                figure_section, figure_count = number, 0
+            if level == 1 and class_name == "cover":
                 close_section()
-                output.append(f'<section class="{class_name}">')
+                cover_open = True
+                output.append(f'<h1 class="proposal-title">{html.escape(text)}</h1>')
+            elif level == 1 and class_name:
+                close_section()
+                output.append(f'<section class="{class_name}{_density_class(class_name)}">')
+                if preview_band is not None:
+                    # @page margin boxes do not exist on screen; the preview shows the running header in the page.
+                    output.append(f'<div class="preview-band">{html.escape(preview_band)}</div>')
                 section_open = True
-                output.append(f"<h1>{html.escape(text)}</h1>")
+                output.append(_h1_html(text, number))
+            elif level == 1:
+                output.append(_h1_html(text, number))
             else:
                 output.append(f"<h{level}>{html.escape(text)}</h{level}>")
+            if level == 1 and text == GLANCE_HEADING and not in_msa and tiles and not tiles_written:
+                output.append(_tiles_html(tiles))
+                tiles_written = True
             if text == "Table of Contents":
                 in_toc = True
             continue
@@ -1204,12 +1100,18 @@ def _parse_markdown(
             continue
         if bullet or numbered:
             flush_paragraph()
+            item = bullet.group(1) if bullet else numbered.group(1)
+            callout = None if in_msa else design_tokens.classify_paragraph(item)
+            if callout:
+                # The callout card replaces the bullet (the engine Pricing emits `- Payment terms: ...`).
+                flush_list()
+                output.append(_callout_html(callout, base_dir))
+                continue
             tag = "ul" if bullet else "ol"
             if list_type != tag:
                 flush_list()
                 output.append(f"<{tag}>")
                 list_type = tag
-            item = bullet.group(1) if bullet else numbered.group(1)
             output.append(f"<li>{_inline_markdown(item, base_dir)}</li>")
             continue
 
@@ -1234,6 +1136,87 @@ def _parse_markdown(
     close_signature()
     close_section()
     return "\n".join(output)
+
+
+def _h1_html(text: str, number: int | None) -> str:
+    """A top-level heading; a numbered section's number sits in its own span, with no space before the text."""
+    prefix = f'<span class="num">{number}</span>' if number is not None else ""
+    return f"<h1>{prefix}{html.escape(text)}</h1>"
+
+
+def _density_class(class_name: str) -> str:
+    """The type density of a section: legal for the MSA, dense for the glance, Appendices and Scope, body for the rest."""
+    classes = set(class_name.split())
+    if "msa" in classes:
+        return " density-legal"
+    if "section" not in classes:
+        return ""
+    return " density-dense" if classes & {"glance", "appendices", "scope"} else " density-body"
+
+
+def _callout_html(callout, base_dir: Path) -> str:
+    """A callout card per recognised label (a paragraph joining two labels becomes two cards); each reads exactly as
+    its part of the paragraph did ("Payment terms: ..."), so extract sees the same text."""
+    return "\n".join(f'<div class="callout"><p><span class="callout-label">{html.escape(part.label)}</span> '
+                     f"{_inline_markdown(part.body, base_dir)}</p></div>"
+                     for part in design_tokens.split_callout(callout))
+
+
+def _version_history_version(lines: list[str]) -> str | None:
+    """The version in the first body row of the version-history table (the cover's sub-line), or None."""
+    for index, line in enumerate(lines[:-2]):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")] if line.strip().startswith("|") else []
+        row = lines[index + 2].strip()
+        if "Version" in cells and row.startswith("|"):
+            values = [cell.strip() for cell in row.strip("|").split("|")]
+            position = cells.index("Version")
+            return values[position] if position < len(values) and values[position] else None
+    return None
+
+
+def _band_logo_src(src: str, base_dir: Path) -> str | None:
+    """The cover band is navy, so it takes the white-text logo (logo-dark.png) when it sits beside the light one.
+    Without it the band carries no logo (None), as in Word, rather than black text on navy."""
+    dark = Path(src).with_name("logo-dark.png")
+    if Path(src).name == "logo-light.png" and (base_dir / dark).exists():
+        return dark.as_posix()
+    return None
+
+
+def _cover_html(parts: list[str], version: str | None) -> str:
+    """Re-arrange the cover's rendered lines (logo, art, title, "Proposal For:", brand line, prepared-by block, date)
+    into the navy band, the prepared-for block and the foot. The Markdown lines themselves are unchanged."""
+    logo = client_logo = art = title = date = url = client = ""
+    body: list[str] = []
+    for part in parts:
+        if part.startswith('<img class="logo"'):
+            logo = part
+        elif part.startswith('<img class="client-logo"'):
+            client_logo = part
+        elif part.startswith('<img class="cover-art"'):
+            art = part
+        elif part.startswith('<h1 class="proposal-title">'):
+            title = part
+        elif part == "<p>Proposal For:</p>":
+            continue  # it becomes the band's eyebrow
+        elif part.startswith("<p>Prepared "):
+            date = '<p class="cover-date">' + part[len("<p>"):]
+        else:
+            body.append(part)
+            if part.startswith('<p class="cover-url">'):
+                url = re.sub(r"<[^>]+>", "", part)
+            elif part.startswith('<p class="brand-line">'):
+                client = re.sub(r"<[^>]+>", "", part)
+    band_class = "cover-band with-art" if art else "cover-band"
+    sub = f'<p class="cover-sub">Version {html.escape(version)}</p>' if version else ""
+    band = (f'<div class="{band_class}">{logo}<p class="eyebrow">Proposal for</p><div class="accent"></div>'
+            f"{title}{sub}</div>")
+    prepared_for = (f'<div class="cover-body"><p class="eyebrow muted">Prepared for</p>{client_logo}{"".join(body)}'
+                    f"{date}</div>")
+    confidential = f"Confidential · Prepared for {client}" if client else "Confidential"
+    # Divs, not spans: the text layer reads the two ends of the foot as separate lines.
+    foot = f'<div class="cover-foot"><div>{url}</div><div>{confidential}</div></div>'
+    return f'<section class="cover">{band}{art}{prepared_for}{foot}</section>'
 
 
 def _section_class(text: str, in_msa: bool, heading_index: int, compact_headings: set[str]) -> str:
@@ -1498,46 +1481,22 @@ def _rstrip_lines(lines: list[str]) -> list[str]:
     return [line.rstrip() if isinstance(line, str) else line for line in lines]
 
 
-def _set_document_defaults(doc: Document) -> None:
-    section = doc.sections[0]
-    section.different_first_page_header_footer = True
-    section.top_margin = Inches(0.75)
-    section.bottom_margin = Inches(0.75)
-    section.left_margin = Inches(0.8)
-    section.right_margin = Inches(0.8)
-    style = doc.styles["Normal"]
-    style.font.name = "Aptos"
-    style.font.size = Pt(10.5)
+_add_field = docx_theme.add_field  # Gov imports it from here
+_shade_cell = docx_theme.shade_cell
+_set_cell_margins = docx_theme.set_cell_margins
+_apply_pricing_column_widths = docx_theme.apply_pricing_column_widths
 
 
-def _add_docx_footer(doc: Document) -> None:
-    footer = doc.sections[0].footer
-    paragraph = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
-    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    paragraph.add_run("- page ")
-    _add_field(paragraph, "PAGE")
-    paragraph.add_run(" of ")
-    _add_field(paragraph, "NUMPAGES")
-    paragraph.add_run(" -")
-    for run in paragraph.runs:
-        run.font.size = Pt(9)
-        run.font.color.rgb = RGBColor(107, 114, 128)
+@dataclass
+class FigureCounter:
+    """Numbers the figures (charts and concept visuals) of one numbered section: "3.1", "3.2", ... (banners are not
+    figures). One counter per section, so the numbering restarts at each section heading as in the print HTML."""
+    section: int
+    k: int = 0
 
-
-def _add_field(paragraph, field_name: str) -> None:
-    run = paragraph.add_run()
-    begin = OxmlElement("w:fldChar")
-    begin.set(qn("w:fldCharType"), "begin")
-    instr = OxmlElement("w:instrText")
-    instr.set(qn("xml:space"), "preserve")
-    instr.text = field_name
-    separate = OxmlElement("w:fldChar")
-    separate.set(qn("w:fldCharType"), "separate")
-    text = OxmlElement("w:t")
-    text.text = "1"
-    end = OxmlElement("w:fldChar")
-    end.set(qn("w:fldCharType"), "end")
-    run._r.extend([begin, instr, separate, text, end])
+    def next(self) -> str:
+        self.k += 1
+        return f"{self.section}.{self.k}"
 
 
 def _add_complex_field(paragraph, instruction: str, placeholder: str) -> None:
@@ -1603,38 +1562,24 @@ def _add_picture_safely(doc: Document, path: Path, **size: object):
 
 
 def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, cover=None) -> None:
-    client_name = client.company_name if client else "Client"
-    client_logo = Path(client.logo_path) if client and client.logo_path else None
-    if client_logo and client_logo.exists():
-        _add_picture_safely(doc, client_logo, height=Inches(1.0))
-    if LOGO_PATH.exists():
-        _add_picture_safely(doc, LOGO_PATH, width=Inches(3.4 if cover is not None else 4.9))
+    """The cover: the navy band, the WS5 cover art under it when approved, the prepared-for block and the foot. The
+    prepared-by lines and the URL go through the same Upwork-safe helpers as the Markdown cover."""
+    title, client_name = _print_header(proposal, client)
+    # The band is navy: only the white-text logo (logo-dark.png beside logo-light.png) goes on it. Without it the band
+    # carries no logo rather than black text on navy.
+    dark = LOGO_PATH.with_name("logo-dark.png")
+    docx_theme.add_cover_band(doc, logo=_docx_safe_image(dark) if dark.exists() else None, title=title,
+                              version=proposal.version, with_art=cover is not None)
     if cover is not None:
         _add_visual_picture(doc, cover, DECORATIVE)
-    gap = 3 if cover is not None else 6
-    _add_cover_spacer(doc, gap)
-    title = _add_centered_paragraph(doc, after=4)
-    run = title.add_run(proposal.title)
-    run.bold = True
-    run.font.size = Pt(24)
-    run.font.color.rgb = RGBColor(34, 34, 34)
-    _add_cover_spacer(doc, 3)
-    proposal_for = _add_centered_paragraph(doc, after=1)
-    proposal_for.add_run("Proposal For:").bold = True
-    _add_brand_text(doc, client_name)
-    _add_cover_spacer(doc, gap)
-    prepared = _add_centered_paragraph(doc, after=6)
-    prepared.add_run("Prepared by: Brandon Cross").bold = True
-    company = _add_centered_paragraph(doc, after=0)
-    company.add_run("Hoyack, LLC\n")
-    company.add_run(f"{_upwork_safe_value('118 Broadway', proposal)}\n")
-    company.add_run(f"{_upwork_safe_value('Suite 221', proposal)}\n")
-    company.add_run(_upwork_safe_value("San Antonio, Texas 78205", proposal))
-    _add_cover_spacer(doc, gap)
-    website = _add_centered_paragraph(doc, after=6)
-    website.add_run(_upwork_safe_value("www.hoyack.com", proposal))
-    version = _add_centered_paragraph(doc, after=0)
-    version.add_run(f"Prepared {datetime.now().strftime('%B %-d, %Y')}").bold = True
+    client_logo = Path(client.logo_path) if client and client.logo_path else None
+    url = _upwork_safe_value("www.hoyack.com", proposal)  # the value _cover_url_line prints
+    address = [_upwork_safe_value(line, proposal) for line in ("118 Broadway", "Suite 221", "San Antonio, Texas 78205")]
+    docx_theme.add_cover_body(doc, client_name=client_name,
+                              client_logo=_docx_safe_image(client_logo) if client_logo and client_logo.exists() else None,
+                              lines=["Prepared by: Brandon Cross", "Hoyack, LLC", *address], url_line=url,
+                              date_line=f"Prepared {datetime.now().strftime('%B %-d, %Y')}")
+    docx_theme.add_cover_foot(doc, left=url, right=f"Confidential · Prepared for {client_name}")
     doc.add_page_break()
 
 
@@ -1646,37 +1591,11 @@ def _add_centered_paragraph(doc: Document, after: int = 0):
     return paragraph
 
 
-def _add_cover_spacer(doc: Document, points: int) -> None:
-    paragraph = _add_centered_paragraph(doc, after=points)
-    run = paragraph.add_run("")
-    run.font.size = Pt(1)
-
-
-def _add_brand_text(doc: Document, text: str) -> None:
-    paragraph = _add_centered_paragraph(doc, after=0)
-    run = paragraph.add_run(text)
-    run.bold = True
-    run.font.size = Pt(18)
-    run.font.color.rgb = BRAND_BLUE
-
-
-def _add_table_of_contents(
-    doc: Document,
-    toc_pages: dict[str, int] | None = None,
-    toc_items: list[str] | None = None,
-) -> None:
-    _add_section_heading(doc, "Table of Contents")
-    table = doc.add_table(rows=0, cols=2)
-    table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table.autofit = True
-    for item in toc_items if toc_items is not None else TOC_ITEMS:
-        row = table.add_row().cells
-        row[0].text = item
-        row[1].text = str(toc_pages.get(item, "")) if toc_pages else ""
-        for paragraph in row[1].paragraphs:
-            paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    spacer = doc.add_paragraph()
-    spacer.paragraph_format.space_after = Pt(12)
+def _add_table_of_contents(doc: Document, items: list[tuple[int | None, str]]) -> None:
+    """"Table of Contents" over Word's own TOC field (filled in when Word updates fields on open)."""
+    doc.add_paragraph("Table of Contents", style="TOC Heading")
+    docx_theme.add_toc_field(doc, items)
+    docx_theme.gap(doc, 24)
 
 
 def _add_version_history(doc: Document, proposal: Proposal) -> None:
@@ -1694,13 +1613,12 @@ def _add_version_history(doc: Document, proposal: Proposal) -> None:
     doc.add_paragraph()
 
 
-def _add_section_heading(doc: Document, text: str, level: int = 1, page_break_before: bool = False) -> Paragraph:
-    if page_break_before:
-        doc.add_page_break()
-    heading = doc.add_heading(text, level=level)
-    for run in heading.runs:
-        run.font.color.rgb = BRAND_BLUE if level == 1 else RGBColor(34, 34, 34)
-    return heading
+def _add_section_heading(doc: Document, text: str, level: int = 1, page_break_before: bool = False, *,
+                         theme: Theme = HOYACK, number: int | None = None, toc: bool = True) -> Paragraph:
+    """A heading (docx_theme.add_section_heading): toc=False keeps a level-1 heading out of the TOC field (MSA
+    articles and authored # lines inside a section body)."""
+    return docx_theme.add_section_heading(doc, text, number=number, theme=theme, level=level,
+                                          page_break_before=page_break_before, toc=toc)
 
 
 def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, client: Client | None = None, proposal: Proposal | None = None, draft: ProposalDraft | None = None) -> None:
@@ -1714,7 +1632,9 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             return
         rows = pending_table
         pending_table = []
+        right: frozenset[int] = frozenset()
         if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
+            right = _right_columns(rows[1])
             rows = [rows[0], *rows[2:]]
         if not rows:
             return
@@ -1726,8 +1646,11 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             row = table.add_row().cells
             for index, value in enumerate(row_values[: len(row)]):
                 _set_cell_markdown_text(row[index], value)
-        _format_docx_table(table)
-        _format_msa_table(table)
+        if _is_signature_table(table):
+            _format_msa_table(table)  # no header row: the parties' names are not column titles
+        else:
+            _format_docx_table(table, right_columns=right)
+        docx_theme.gap(doc)
 
     msa_path = resolve_msa_path(msa_template)
     if not msa_path.exists():
@@ -1749,72 +1672,41 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             if heading == "Master Services Agreement" and not seen_msa_heading:
                 seen_msa_heading = True
                 continue
-            _add_section_heading(doc, heading, level=1)
+            _add_section_heading(doc, heading, level=1, toc=False)  # articles keep "Heading 1" and their own numbers
         elif line.startswith("## "):
             _add_section_heading(doc, _clean_markdown(line[3:]), level=2)
         elif line.startswith("### "):
             _add_section_heading(doc, _clean_markdown(line[4:]), level=3)
         elif line.lstrip().startswith(("- ", "* ")):
-            doc.add_paragraph(_clean_markdown(line.lstrip()[2:]), style="List Bullet")
+            docx_theme.set_density(doc.add_paragraph(_clean_markdown(line.lstrip()[2:]), style="List Bullet"), "legal")
         elif line.lstrip()[:2].replace(".", "").isdigit() and "." in line.lstrip()[:4]:
-            doc.add_paragraph(line.lstrip(), style="List Number")
+            docx_theme.set_density(doc.add_paragraph(line.lstrip(), style="List Number"), "legal")
         else:
-            doc.add_paragraph(line)
+            doc.add_paragraph(line, style=docx_theme.LEGAL_STYLE)  # the contract is set in type.legal
     flush_table()
 
 
-def _format_docx_table(table, header: bool = True) -> None:
-    table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    table.autofit = True
-    for row_index, row in enumerate(table.rows):
-        row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
-        row.height = Inches(0.28)
-        for cell in row.cells:
-            cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
-            _set_cell_margins(cell, top=90, bottom=90, start=110, end=110)
-            if header and row_index == 0:
-                _shade_cell(cell, "EEF2FF")
-            for paragraph in cell.paragraphs:
-                paragraph.paragraph_format.space_before = Pt(0)
-                paragraph.paragraph_format.space_after = Pt(2)
-                for run in paragraph.runs:
-                    run.font.size = Pt(9)
-                    if header and row_index == 0:
-                        run.bold = True
-                        run.font.color.rgb = RGBColor(31, 41, 55)
-
-    _apply_pricing_column_widths(table)
+def _format_docx_table(table, header: bool = True, *, theme: Theme = HOYACK,
+                       right_columns: frozenset[int] = frozenset()) -> None:
+    """Token tables (HOYACK: every body row whose first cell is exactly "Total" is a totals row, as the print HTML styles
+    it) or the Gov PLAIN look (which has no totals styling)."""
+    totals = frozenset(index for index, row in enumerate(table.rows) if index > 0 and row.cells[0].text.strip() == "Total")
+    docx_theme.format_table(table, theme=theme, header=header, total_rows=totals, right_columns=right_columns)
 
 
-def _apply_pricing_column_widths(table) -> None:
-    if not table.rows or len(table.rows[0].cells) != 5:
-        return
-    headings = [cell.text.strip().lower() for cell in table.rows[0].cells]
-    if headings != ["milestone", "scope", "hours", "estimate", "notes"]:
-        return
-    widths = [1.15, 2.45, 0.58, 0.82, 1.35]
-    for row in table.rows:
-        for cell, width in zip(row.cells, widths, strict=True):
-            cell.width = Inches(width)
-            tc_w = cell._tc.get_or_add_tcPr().first_child_found_in("w:tcW")
-            if tc_w is None:
-                tc_w = OxmlElement("w:tcW")
-                cell._tc.get_or_add_tcPr().append(tc_w)
-            tc_w.set(qn("w:w"), str(int(width * 1440)))
-            tc_w.set(qn("w:type"), "dxa")
+def _right_columns(alignment_row: list[str]) -> frozenset[int]:
+    """The columns a Markdown alignment row right-aligns (`---:`; `:---:` and `:---` keep the default), as the print
+    HTML's parser reads them."""
+    return frozenset(index for index, cell in enumerate(alignment_row)
+                     if cell.strip().endswith(":") and not cell.strip().startswith(":"))
 
 
-def _shade_cell(cell, fill: str) -> None:
-    tc_pr = cell._tc.get_or_add_tcPr()
-    shading = tc_pr.find(qn("w:shd"))
-    if shading is None:
-        shading = OxmlElement("w:shd")
-        tc_pr.append(shading)
-    shading.set(qn("w:fill"), fill)
+def _is_signature_table(table) -> bool:
+    return len(table.rows[0].cells) >= 2 and table.rows[0].cells[1].text == "Hoyack LLC"
 
 
 def _format_msa_table(table) -> None:
-    if len(table.rows[0].cells) < 2 or table.rows[0].cells[1].text != "Hoyack LLC":
+    if not _is_signature_table(table):
         return
     _format_docx_table(table, header=False)
     for row in table.rows:
@@ -1843,21 +1735,6 @@ def _set_cell_markdown_text(cell, value: str) -> None:
         text = text[match.end() :]
 
 
-def _set_cell_margins(cell, top: int, bottom: int, start: int, end: int) -> None:
-    tc_pr = cell._tc.get_or_add_tcPr()
-    tc_mar = tc_pr.first_child_found_in("w:tcMar")
-    if tc_mar is None:
-        tc_mar = OxmlElement("w:tcMar")
-        tc_pr.append(tc_mar)
-    for margin_name, value in {"top": top, "bottom": bottom, "start": start, "end": end}.items():
-        node = tc_mar.find(qn(f"w:{margin_name}"))
-        if node is None:
-            node = OxmlElement(f"w:{margin_name}")
-            tc_mar.append(node)
-        node.set(qn("w:w"), str(value))
-        node.set(qn("w:type"), "dxa")
-
-
 def _clean_markdown(value: str) -> str:
     return (
         value.replace("**", "")
@@ -1879,12 +1756,17 @@ def _add_answer(doc: Document, records: list[QARecord], key: str) -> None:
         doc.add_paragraph(answer)
 
 
-def _add_chart_picture(doc: Document, image) -> None:
-    """A chart as a 6.5 in PNG picture described by its alt text, then a small grey caption (WS4)."""
+def _add_chart_picture(doc: Document, image, *, theme: Theme = HOYACK, figure: str | None = None) -> None:
+    """A chart as a 6.5 in PNG picture described by its alt text, then its caption (WS4): "Figure 3.1 — ..." in the
+    Caption style (HOYACK), or the small grey run Gov has always printed (PLAIN)."""
     picture = _add_picture_safely(doc, Path(image.png_path), width=Inches(6.5))
     if picture is None:
         return
     picture._inline.docPr.set("descr", image.alt)
+    if theme == HOYACK:
+        doc.paragraphs[-1].paragraph_format.keep_with_next = True
+        docx_theme.caption(doc, image.caption, number=figure)
+        return
     caption = doc.add_paragraph()
     run = caption.add_run(image.caption)
     run.font.size = Pt(9)
@@ -1910,7 +1792,8 @@ def _add_banner(doc: Document, heading, visuals, key: str) -> None:
     _add_visual_picture(doc, placed, DECORATIVE)
 
 
-def _add_concepts(doc: Document, visuals) -> None:
+def _add_concepts(doc: Document, visuals, figures: FigureCounter | None = None) -> None:
+    """The WS5 concept figures, numbered in their section's figure sequence like the print HTML's."""
     from app.services.visuals.slots import CONCEPT_KEYS
 
     for key in CONCEPT_KEYS:
@@ -1918,17 +1801,21 @@ def _add_concepts(doc: Document, visuals) -> None:
         if placed is None:
             continue
         picture = _add_visual_picture(doc, placed, placed.caption or DECORATIVE)
-        if picture is None or not placed.caption:
+        if picture is None:
+            continue
+        number = figures.next() if figures else None
+        if not placed.caption and number is None:
             continue
         doc.paragraphs[-1].paragraph_format.keep_with_next = True
-        caption = doc.add_paragraph()
-        run = caption.add_run(f"Concept: {placed.caption}")
-        run.font.size = Pt(9)
-        run.font.color.rgb = RGBColor(107, 114, 128)
+        docx_theme.caption(doc, f"Concept: {placed.caption}" if placed.caption else "", number=number)
 
 
-def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bold_labels: bool = False) -> None:
-    """bold_labels (the glance page): a line that is only **bold** text becomes a bold run, as the print HTML shows it."""
+def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bold_labels: bool = False, *,
+                        theme: Theme = HOYACK, figures: FigureCounter | None = None, dense: bool = False) -> None:
+    """bold_labels (the glance page): a line that is only **bold** text becomes a bold run, as the print HTML shows it.
+    dense (HOYACK: glance, Appendices, Scope Limitations) sets paragraphs and list items in type.dense.
+    HOYACK turns "Payment terms: ..." paragraphs and bullets into callout cards and numbers the charts with figures;
+    PLAIN (Gov) renders exactly as before WS13."""
     pending_table: list[list[str]] = []
     in_signature = False
 
@@ -1938,7 +1825,9 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             return
         rows = pending_table
         pending_table = []
+        right: frozenset[int] = frozenset()
         if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
+            right = _right_columns(rows[1]) if theme == HOYACK else frozenset()
             rows = [rows[0], *rows[2:]]
         if not rows:
             return
@@ -1950,7 +1839,9 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             row = table.add_row().cells
             for index, value in enumerate(row_values[: len(row)]):
                 row[index].text = _clean_markdown(value)
-        _format_docx_table(table)
+        _format_docx_table(table, theme=theme, right_columns=right)
+        if theme == HOYACK:
+            docx_theme.gap(doc)
 
     for line in text.splitlines():
         stripped = line.strip()
@@ -1972,24 +1863,36 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
         if CHART_MARKER_RE.match(stripped):
             image = _chart_image(charts, stripped)
             if image is not None:
-                _add_chart_picture(doc, image)
+                _add_chart_picture(doc, image, theme=theme, figure=figures.next() if figures else None)
             continue
         bullet = re.match(r"^[-*]\s+(.*)$", stripped)
         numbered = re.match(r"^\d+\.\s+(.*)$", stripped)
         # Markdown # / ## / ### lines become Word headings in every body this renders (standard section bodies and the
         # Gov MSA attachment alike), so authored sub-headings are not exported as raw markdown.
         heading = re.match(r"^(#{1,3})\s+(.*)$", stripped)
+        item = bullet.group(1) if bullet else numbered.group(1) if numbered else stripped
+        callout = design_tokens.classify_paragraph(item) if theme == HOYACK and item and not heading else None
         if heading:
-            _add_section_heading(doc, _clean_markdown(heading.group(2)), level=len(heading.group(1)))
+            _add_section_heading(doc, _clean_markdown(heading.group(2)), level=len(heading.group(1)), theme=theme,
+                                 toc=False)
+        elif callout:
+            # A callout card replaces the paragraph or the bullet (the engine Pricing emits "- Payment terms: ...").
+            docx_theme.add_callout(doc, callout.label, _clean_markdown(callout.body))
         elif bullet:
-            doc.add_paragraph(_clean_markdown(bullet.group(1)), style="List Bullet")
+            _dense_item(doc.add_paragraph(_clean_markdown(bullet.group(1)), style="List Bullet"), dense)
         elif numbered:
-            doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number")
+            _dense_item(doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number"), dense)
         elif bold_labels and re.fullmatch(r"\*\*(.+?)\*\*", stripped):
-            doc.add_paragraph().add_run(_clean_markdown(stripped)).bold = True
+            paragraph = doc.add_paragraph(style=docx_theme.DENSE_STYLE if dense else None)
+            paragraph.add_run(_clean_markdown(stripped)).bold = True
         elif stripped:
-            doc.add_paragraph(_clean_markdown(stripped))
+            doc.add_paragraph(_clean_markdown(stripped), style=docx_theme.DENSE_STYLE if dense else None)
     flush_table()
+
+
+def _dense_item(paragraph: Paragraph, dense: bool) -> None:
+    if dense:
+        docx_theme.set_density(paragraph, "dense")
 
 
 def _add_deterministic_executive_summary(doc: Document, client: Client | None, qa: list[QARecord]) -> None:

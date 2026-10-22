@@ -1,9 +1,10 @@
 (function () {
+  const P = window.hoyackPalette;
   const s = window.CHART_SPEC, m = { top: 34, right: 12, bottom: 22, left: 210 };
   const svg = window.hoyackChart(s);
   const w = s.width - m.left - m.right, rowH = 34;
   const x = d3.scaleBand().domain(d3.range(s.months.length)).range([m.left, m.left + w]).padding(0.04);
-  const color = d3.scaleLinear().domain([0, 1]).range(["#EEF1FE", "#4463F4"]);
+  const color = d3.scaleLinear().domain([0, 1]).range([P.light, P.blue]);
   const g = svg.append("g");
   s.rows.forEach((row, i) => {
     const y = m.top + i * rowH;
@@ -17,18 +18,18 @@
       g.append("rect").attr("class", "cell").attr("x", x(j)).attr("y", y + 2).attr("width", x.bandwidth())
         .attr("height", rowH - 4).attr("fill", color(v));
       if (x.bandwidth() >= 28) g.append("text").attr("class", "pct").attr("x", x(j) + x.bandwidth() / 2)
-        .attr("y", y + rowH / 2 + 3).attr("text-anchor", "middle").attr("fill", v > 0.55 ? "#ffffff" : "#111827")
+        .attr("y", y + rowH / 2 + 3).attr("text-anchor", "middle").attr("fill", v > 0.55 ? "#ffffff" : P.navy)
         .text(`${Math.round(v * 100)}%`);
     });
     if (row.offer) g.append("rect").attr("x", m.left - 2).attr("y", y + 1).attr("width", w + 4).attr("height", rowH - 2)
-      .attr("fill", "none").attr("stroke", "#111827").attr("stroke-width", 2);
+      .attr("fill", "none").attr("stroke", P.navy).attr("stroke-width", 2);
   });
   const axisY = m.top + s.rows.length * rowH + 12;
   const step = Math.max(Math.ceil(s.months.length / 12), Math.ceil(52 / x.step()));  // "Mmm YYYY" needs ~50 px
   s.months.forEach((mo, j) => { if (j % step === 0) svg.append("text").attr("class", "label")
     .attr("x", x(j) + x.bandwidth() / 2).attr("y", axisY).attr("text-anchor", "middle").text(mo.label); });
   if (s.target_index !== null && s.target_index !== undefined) svg.append("line").attr("x1", x(s.target_index) + x.bandwidth())
-    .attr("x2", x(s.target_index) + x.bandwidth()).attr("y1", m.top - 4).attr("y2", axisY - 10).attr("stroke", "#111827")
+    .attr("x2", x(s.target_index) + x.bandwidth()).attr("y1", m.top - 4).attr("y2", axisY - 10).attr("stroke", P.navy)
     .attr("stroke-dasharray", "4 3");
   if (s.target_index !== null && s.target_index !== undefined) svg.append("text").attr("class", "label")
     .attr("x", Math.min(x(s.target_index) + x.bandwidth(), s.width - m.right - 16)).attr("y", m.top - 7)

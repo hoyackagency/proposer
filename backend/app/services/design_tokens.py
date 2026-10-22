@@ -1,0 +1,713 @@
+"""Document design tokens: the one place colours, type, fonts and page geometry are defined.
+
+Both renderers read from here: the HTML/PDF path through ``print_css`` and ``font_face_css``, the DOCX path through
+``rgb``, ``fill`` and ``pt``. The charts take their palette from ``chart_theme``.
+"""
+
+import base64
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from docx.shared import Pt, RGBColor
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+Theme = Literal["hoyack", "plain"]
+HOYACK: Theme = "hoyack"
+PLAIN: Theme = "plain"
+
+COLORS: dict[str, str] = {
+    "navy": "#0F1B3D",
+    "blue": "#4465FB",
+    "orange": "#F76A0C",
+    "ink": "#111827",
+    "ink_soft": "#374151",
+    "grey": "#6B7280",
+    "rule": "#D8DCE6",
+    "zebra": "#F4F6FC",
+    "callout_bg": "#EEF2FF",
+    "white": "#FFFFFF",
+}
+# Chart axis lines are the one colour outside the palette (a lighter grey than the table rule).
+CHART_AXIS = "#D1D5DB"
+
+
+def tint(hex_colour: str, strength: float) -> str:
+    """A token colour laid over white at ``strength`` (0..1), as an opaque hex: what CSS draws for that colour at that
+    alpha on a white page. Word has no translucent text, so the DOCX takes the tint."""
+    channels = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(c * strength + 255 * (1 - strength)):02X}" for c in channels)
+
+
+# The section number in a heading: the heading blue at 55 % (the HTML draws rgba(blue, 0.55), Word this opaque tint).
+NUMBER_ALPHA = 0.55
+# The third chart series: a light tint of the brand blue.
+CHART_BLUE_TINT = tint(COLORS["blue"], 0.6)
+# A glance tile value longer than this many characters sets smaller (15 pt, not 20) in a wider tile, in both renderers.
+TILE_LONG_VALUE = 14
+TILE_LONG_WEIGHT = 1.7  # the long tile's width relative to the others
+
+FONT_DISPLAY = "Teko"
+FONT_DISPLAY_FALLBACK = ("Arial Narrow", "Arial")
+FONT_BODY = "Open Sans"
+FONT_BODY_FALLBACK = ("Arial",)
+
+
+def font_stack(kind: Literal["display", "body"]) -> str:
+    if kind == "display":
+        names = (FONT_DISPLAY, *FONT_DISPLAY_FALLBACK)
+    else:
+        names = (FONT_BODY, *FONT_BODY_FALLBACK)
+    return ", ".join(f'"{name}"' if " " in name else name for name in names) + ", sans-serif"
+
+
+@dataclass(frozen=True)
+class TypeStyle:
+    size_pt: float
+    line_height: float
+    family: str
+    weight: int
+    uppercase: bool = False
+    tracking_em: float = 0.0
+
+
+TYPE: dict[str, TypeStyle] = {
+    "title": TypeStyle(40, 1.0, FONT_DISPLAY, 500, uppercase=True),
+    "h1": TypeStyle(26, 1.1, FONT_DISPLAY, 500),
+    "h2": TypeStyle(15, 1.2, FONT_DISPLAY, 500),
+    "h3": TypeStyle(11.5, 1.3, FONT_BODY, 700),
+    "body": TypeStyle(10.5, 1.45, FONT_BODY, 400),
+    "dense": TypeStyle(9.5, 1.35, FONT_BODY, 400),
+    "legal": TypeStyle(9, 1.3, FONT_BODY, 400),
+    "small": TypeStyle(8, 1.3, FONT_BODY, 400),
+    "eyebrow": TypeStyle(15, 1.2, FONT_DISPLAY, 500, uppercase=True, tracking_em=0.18),
+    "table": TypeStyle(9, 1.35, FONT_BODY, 400),
+    "table_head": TypeStyle(8, 1.3, FONT_BODY, 700, uppercase=True, tracking_em=0.06),
+}
+
+
+@dataclass(frozen=True)
+class Page:
+    size: str
+    top_in: float
+    side_in: float
+    bottom_in: float
+    header_in: float
+    footer_in: float
+
+
+PAGE = Page(size="Letter", top_in=0.75, side_in=0.72, bottom_in=0.85, header_in=0.3, footer_in=0.35)
+RADIUS_PT = 8
+SPACE_PT = (4, 8, 12, 18, 24)
+
+FONTS_DIR = REPO_ROOT / "assets" / "fonts"
+FONT_FILES: dict[tuple[str, int, str], str] = {
+    (FONT_DISPLAY, 500, "normal"): "Teko-Medium.ttf",
+    (FONT_BODY, 400, "normal"): "OpenSans-Regular.ttf",
+    (FONT_BODY, 400, "italic"): "OpenSans-Italic.ttf",
+    (FONT_BODY, 600, "normal"): "OpenSans-SemiBold.ttf",
+    (FONT_BODY, 700, "normal"): "OpenSans-Bold.ttf",
+}
+
+for _file in FONT_FILES.values():
+    if not (FONTS_DIR / _file).is_file():
+        raise RuntimeError(f"design_tokens: missing font file {FONTS_DIR / _file}")
+
+
+@lru_cache(maxsize=None)
+def _font_data_uri(file: str) -> str:
+    encoded = base64.b64encode((FONTS_DIR / file).read_bytes()).decode("ascii")
+    return f"data:font/ttf;base64,{encoded}"
+
+
+def font_face_css(mode: Literal["data", "url"], url_prefix: str = "/api/v1/assets/fonts/") -> str:
+    """The @font-face rules: base64 data URIs for the print HTML, route URLs for the preview."""
+    rules = []
+    for (family, weight, style), file in FONT_FILES.items():
+        source = _font_data_uri(file) if mode == "data" else f"{url_prefix}{file}"
+        rules.append(
+            f'@font-face {{ font-family: "{family}"; font-style: {style}; font-weight: {weight}; '
+            f'src: url("{source}") format("truetype"); }}'
+        )
+    return "\n".join(rules) + "\n"
+
+
+def css_string(value: str) -> str:
+    """Escape text for use inside a double-quoted CSS ``content:`` string."""
+    cleaned = re.sub(r"<[^>]*>", "", value)  # whole tags go (so "</style>" cannot leave "/style" behind)
+    cleaned = cleaned.replace("<", "").replace(">", "")
+    cleaned = cleaned.replace("\\", "\\\\").replace('"', '\\"')
+    return re.sub(r"[\r\n]+", " ", cleaned)
+
+
+CHART_FIGURE_CSS = f"""
+figure.chart {{ margin: 10px 0 14px; page-break-inside: avoid; break-inside: avoid; }}
+figure.chart svg {{ display: block; width: 100%; height: auto; }}
+figure.chart figcaption {{ font-size: 9pt; color: {COLORS["grey"]}; }}
+"""
+# WS5 visuals: full-width art. With cover art the band shrinks (.cover-band.with-art) so the cover stays on one page.
+VISUAL_CSS = f"""
+img.cover-art {{ display: block; width: 100%; max-width: 6.5in; height: auto; margin: 0.06in auto 0.04in; }}
+figure.visual {{ margin: 0.04in 0 0.16in; page-break-inside: avoid; break-inside: avoid; }}
+figure.visual img {{ display: block; width: 100%; height: auto; }}
+figure.visual-concept figcaption {{ font-size: 9pt; color: {COLORS["grey"]}; margin-top: 0.04in; }}
+h1 + figure.visual-banner {{ break-before: avoid; page-break-before: avoid; }}
+"""
+
+# The token-styled body's charts (print_css adds this after CHART_FIGURE_CSS only when charts print; the Gov renderer
+# keeps CHART_FIGURE_CSS alone). Calibrated 2026-10-22 (document_service page-unit comment): charts sit a little
+# narrower than the text column, centred, with tighter margins; the glance chart is capped at 1.9 in so the glance
+# page holds the tiles, both tables, the terms callout and the chart; numbered captions are type.small.
+TOKEN_CHART_CSS = f"""
+.section figure.chart {{ margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt; }}
+.section figure.chart svg {{ margin: 0 auto; width: 92%; }}
+.section.glance figure.chart {{ margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1] - 2}pt; }}
+.section.glance figure.chart svg {{ max-height: 1.9in; }}
+figure.chart figcaption.numbered {{ font-size: {TYPE["small"].size_pt}pt; }}
+"""
+
+CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
+
+
+@dataclass(frozen=True)
+class Callout:
+    label: str
+    body: str
+
+
+def split_callout(callout: Callout) -> list[Callout]:
+    """One callout per recognised label: the frozen Markdown can join "Payment terms: ..." and "Ongoing support
+    (optional): ..." into one paragraph, which renders as two consecutive cards (each still reads "Label: body")."""
+    parts = [callout]
+    while True:
+        last = parts[-1]
+        hits = [(last.body.find(label), label) for label in CALLOUT_LABELS]
+        hits = [(index, label) for index, label in hits if index > 0 and last.body[index - 1].isspace()]
+        if not hits:
+            return parts
+        index, label = min(hits)
+        parts[-1] = Callout(last.label, last.body[:index].rstrip())
+        parts.append(Callout(label, last.body[index + len(label):].strip()))
+
+
+def classify_paragraph(text: str) -> Callout | None:
+    """A paragraph (or bullet) that starts with a recognised label is a callout; anything else is not."""
+    stripped = text.strip()
+    if stripped.startswith("- "):
+        stripped = stripped[2:].lstrip()
+    for label in CALLOUT_LABELS:
+        if stripped.startswith(label):
+            return Callout(label, stripped[len(label):].strip())
+    return None
+
+
+_UNNUMBERED_FRONT_MATTER = ("Table of Contents", "Document Version History")
+
+
+def numbered_sections(toc_items: list[str], *, msa_heading: str) -> dict[str, int | None]:
+    """The section numbers both renderers print: the table-of-contents sections this document contains, 1..n in order.
+
+    Only TOC sections are numbered (an authored ``# `` line in a draft body, the cover title and an MSA's own articles
+    never are, whatever the MSA template calls its title). Front matter and the MSA itself map to None. The glance page
+    is numbered like any other section. A heading absent from the result is not a section.
+    """
+    numbers: dict[str, int | None] = {}
+    counter = 0
+    for heading in toc_items:
+        if heading == msa_heading:
+            numbers[heading] = None
+            break
+        if heading in _UNNUMBERED_FRONT_MATTER:
+            numbers[heading] = None
+            continue
+        counter += 1
+        numbers[heading] = counter
+    return numbers
+
+
+def chart_theme() -> dict:
+    return {
+        "font": font_stack("body"),
+        "title": COLORS["ink"],
+        "label": COLORS["ink_soft"],
+        "axis": CHART_AXIS,
+        "source": COLORS["grey"],
+        "series_light": COLORS["callout_bg"],
+        "series": [COLORS["blue"], COLORS["navy"], CHART_BLUE_TINT, COLORS["grey"], COLORS["orange"]],
+    }
+
+
+def rgb(name: str) -> RGBColor:
+    return RGBColor.from_string(COLORS[name].lstrip("#"))
+
+
+def fill(name: str) -> str:
+    return COLORS[name].lstrip("#")
+
+
+def pt(key: str) -> Pt:
+    return Pt(TYPE[key].size_pt)
+
+
+def _rgba(hex_colour: str, alpha: float) -> str:
+    """A token colour with transparency, as CSS rgba()."""
+    r, g, b = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    return f"rgba({r}, {g}, {b}, {alpha})"
+
+
+def _type_css(key: str) -> str:
+    style = TYPE[key]
+    family = font_stack("display" if style.family == FONT_DISPLAY else "body")
+    rules = f"font-family: {family}; font-size: {style.size_pt}pt; line-height: {style.line_height}; font-weight: {style.weight};"
+    if style.uppercase:
+        rules += " text-transform: uppercase;"
+    if style.tracking_em:
+        rules += f" letter-spacing: {style.tracking_em}em;"
+    return rules
+
+
+def _root_css() -> str:
+    lines = [f"  --color-{name.replace('_', '-')}: {value};" for name, value in COLORS.items()]
+    lines.append(f"  --font-display: {font_stack('display')};")
+    lines.append(f"  --font-body: {font_stack('body')};")
+    lines.append(f"  --radius-card: {RADIUS_PT}pt;")
+    lines.extend(f"  --space-{index + 1}: {value}pt;" for index, value in enumerate(SPACE_PT))
+    return ":root {\n" + "\n".join(lines) + "\n}\n"
+
+
+HEADER_GAP_PT = 6
+
+
+def _page_css(header_left: str, header_right: str, footer_left: str) -> str:
+    box = f'font: {TYPE["small"].size_pt}pt {font_stack("body")}; color: {COLORS["grey"]};'
+    # The three abutting boxes on each side draw one continuous rule; HEADER_GAP_PT (the boxes' bottom margin) keeps
+    # the body (a chart title, a section heading) off it.
+    top = (f'vertical-align: bottom; padding-bottom: 4pt; margin-bottom: {HEADER_GAP_PT}pt; '
+           f'border-bottom: 0.75pt solid {COLORS["navy"]};')
+    bottom = f'vertical-align: top; padding-top: 4pt; border-top: 0.5pt solid {COLORS["rule"]};'
+    return f"""@page {{
+  size: {PAGE.size};
+  margin: {PAGE.top_in}in {PAGE.side_in}in {PAGE.bottom_in}in {PAGE.side_in}in;
+  @top-left {{ content: "{css_string(header_left)}"; {box} {top} }}
+  @top-center {{ content: ""; {box} {top} }}
+  @top-right {{ content: "{css_string(header_right)}"; {box} {top} }}
+  @bottom-left {{ content: "{css_string(footer_left)}"; {box} {bottom} }}
+  @bottom-center {{ content: ""; {box} {bottom} }}
+  @bottom-right {{ content: "Page " counter(page) " of " counter(pages); {box} {bottom} }}
+}}
+@page :first {{
+  margin: 0;
+  @top-left {{ content: ""; border: 0; }}
+  @top-center {{ content: ""; border: 0; }}
+  @top-right {{ content: ""; border: 0; }}
+  @bottom-left {{ content: ""; border: 0; }}
+  @bottom-center {{ content: ""; border: 0; }}
+  @bottom-right {{ content: ""; border: 0; }}
+}}
+"""
+
+
+def _component_css() -> str:
+    c = COLORS
+    return f"""
+* {{ box-sizing: border-box; }}
+body {{
+  color: {c["ink"]};
+  margin: 0;
+  /* Open Sans would set "fi"/"fl" as ligature glyphs, which the PDF text layer (copy-paste, the export check's page
+     text, the TOC page finder) then reads as U+FB01/U+FB02. */
+  font-variant-ligatures: no-common-ligatures;
+  {_type_css("body")}
+}}
+.density-body {{ {_type_css("body")} }}
+.density-dense {{ {_type_css("dense")} }}
+.density-legal {{ {_type_css("legal")} }}
+h1 {{
+  color: {c["blue"]};
+  {_type_css("h1")}
+  border-bottom: 1pt solid {c["navy"]};
+  padding-bottom: 3pt;
+  margin: 0 0 {SPACE_PT[1]}pt;
+  page-break-after: avoid;
+  break-after: avoid;
+}}
+h1 .num {{
+  /* A translucent colour, not opacity: an opacity span is drawn in its own transparency group, which the PDF text
+     layer reads after the rest of the page, so the heading would lose its number there. */
+  color: {_rgba(c["blue"], NUMBER_ALPHA)};
+  margin-right: 6pt;
+}}
+h2 {{
+  color: {c["navy"]};
+  {_type_css("h2")}
+  margin: 12pt 0 4pt;
+  page-break-after: avoid;
+  break-after: avoid;
+}}
+h3 {{
+  color: {c["navy"]};
+  {_type_css("h3")}
+  margin: 8pt 0 4pt;
+  page-break-after: avoid;
+  break-after: avoid;
+}}
+p {{
+  margin: 0 0 {SPACE_PT[1]}pt;
+  orphans: 3;
+  widows: 3;
+}}
+ul, ol {{
+  margin: 0 0 {SPACE_PT[1]}pt 0.24in;
+  padding-left: 0.2in;
+}}
+li {{
+  margin: 0 0 {SPACE_PT[0]}pt;
+}}
+table {{
+  border-collapse: collapse;
+  width: 100%;
+  margin: {SPACE_PT[1] - 2}pt 0 {SPACE_PT[2] - 2}pt;
+  {_type_css("table")}
+}}
+table:not(.long) {{ page-break-inside: avoid; }}
+table.long {{ page-break-inside: auto; }}
+thead {{ display: table-header-group; }}
+tr {{ page-break-inside: avoid; }}
+th, td {{
+  border: 0;
+  border-bottom: 0.5pt solid {c["rule"]};
+  padding: 3.5pt 6pt;
+  vertical-align: top;
+  text-align: left;
+}}
+th.r, td.r {{ text-align: right; }}
+th {{
+  background: {c["navy"]};
+  color: {c["white"]};
+  {_type_css("table_head")}
+}}
+table:not(.toc-table) tbody tr:nth-child(even) td {{ background: {c["zebra"]}; }}
+tr.total td {{
+  border-top: 1pt solid {c["navy"]};
+  color: {c["blue"]};
+  font-weight: 700;
+}}
+.msa table td {{
+  padding: 12px 10px;
+}}
+.msa table tr:nth-last-child(-n+2) td {{
+  padding-bottom: 20px;
+}}
+.toc-table {{
+  border-collapse: collapse;
+  margin-bottom: 0.22in;
+  margin-top: 0.12in;
+  width: 100%;
+}}
+.toc-table td {{
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dotted {c["rule"]};
+  padding: 5px 0;
+}}
+.toc-table td:last-child {{
+  text-align: right;
+  width: 0.7in;
+}}
+a {{ color: {c["blue"]}; text-decoration: none; }}
+hr {{
+  border: 0;
+  border-top: 1px solid {c["rule"]};
+  margin: 0.2in 0;
+}}
+.callout {{
+  background: {c["callout_bg"]};
+  border-left: 3pt solid {c["orange"]};
+  border-radius: 0 {RADIUS_PT}pt {RADIUS_PT}pt 0;
+  margin: {SPACE_PT[1] - 2}pt 0 {SPACE_PT[1]}pt;
+  padding: {SPACE_PT[0] + 2}pt {SPACE_PT[2] - 2}pt;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}}
+/* Consecutive cards (payment terms, then ongoing support) stack as one panel split by a white hairline: no gap and
+   tighter inner padding where they meet, so the glance page keeps its one-page fit with two cards. */
+.callout:has(+ .callout) {{
+  border-bottom-right-radius: 0;
+  margin-bottom: 0;
+  padding-bottom: {SPACE_PT[0]}pt;
+}}
+.callout + .callout {{
+  border-top: 1pt solid {c["white"]};
+  border-top-right-radius: 0;
+  margin-top: 0;
+  padding-top: {SPACE_PT[0]}pt;
+}}
+.callout .callout-label {{
+  color: {c["navy"]};
+  display: block;
+  font-family: {font_stack("display")};
+  font-size: 14pt;
+  line-height: 1.0;
+  margin: 0 0 1pt;
+}}
+.callout p {{
+  font-size: {TYPE["dense"].size_pt}pt;
+  line-height: {TYPE["dense"].line_height};
+  margin: 0;
+}}
+.tiles {{
+  display: flex;
+  gap: {SPACE_PT[1]}pt;
+  margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt;
+}}
+.tile {{
+  border: 1pt solid {c["blue"]};
+  border-radius: {RADIUS_PT}pt;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: {SPACE_PT[0]}pt {SPACE_PT[1]}pt;
+  text-align: center;
+}}
+.tile .tile-value {{
+  color: {c["blue"]};
+  font-family: {font_stack("display")};
+  font-size: 20pt;
+  line-height: 1.0;
+}}
+/* A long value (the engine Team tile, "6 specialists at 34 hours/week") sets smaller in a wider tile instead of
+   wrapping to three lines in a quarter of the row. */
+.tile:has(.tile-value.long) {{ flex-grow: {TILE_LONG_WEIGHT}; }}
+.tile .tile-value.long {{
+  font-size: 15pt;
+  line-height: 1.1;
+  padding-top: 2pt;
+}}
+.tile .tile-label {{
+  color: {c["ink_soft"]};
+  font-size: {TYPE["small"].size_pt}pt;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}}
+section figure figcaption.numbered, figcaption.numbered {{
+  color: {c["grey"]};
+  font-size: {TYPE["small"].size_pt}pt;
+  font-style: italic;
+}}
+.eyebrow {{
+  color: {c["blue"]};
+  {_type_css("eyebrow")}
+  margin: 0;
+}}
+.brand-line {{
+  color: {c["navy"]};
+  font-family: {font_stack("display")};
+  font-size: 30pt;
+  line-height: 1.1;
+  text-align: center;
+  margin-top: 0.15in;
+}}
+.logo {{
+  display: block;
+  height: auto;
+  margin: 0.16in auto 0.28in;
+  max-width: 5.2in;
+}}
+.client-logo {{
+  display: block;
+  height: auto;
+  margin: 0 auto 0.16in;
+  max-height: 1.1in;
+  max-width: 3.25in;
+  object-fit: contain;
+}}
+.page-break {{
+  break-before: page;
+  page-break-before: always;
+}}
+.proposal-title {{
+  color: {c["ink"]};
+  {_type_css("title")}
+  text-align: center;
+  margin-top: 0.2in;
+}}
+.cover-band {{
+  background: {c["navy"]};
+  color: {c["white"]};
+  margin: 0 0 0.3in;
+  min-height: 3.6in;
+  padding: 0.5in {PAGE.side_in}in 0.4in;
+  text-align: left;
+}}
+.cover-band h1 {{
+  border-bottom: 0;
+  color: {c["white"]};
+  text-align: left;
+  {_type_css("title")}
+  margin: 0.1in 0 0.08in;
+}}
+.cover-band img.logo {{
+  display: block;
+  width: 3.2in;
+  max-width: none;
+  margin: 0 0 0.7in 0;
+}}
+.cover-band .cover-sub {{
+  font-size: 13pt;
+  color: {_rgba(c["white"], 0.78)};
+  margin-top: 6pt;
+}}
+.cover-band.with-art {{ min-height: 2.6in; }}
+.cover-body, .cover-foot {{ margin-left: {PAGE.side_in}in; margin-right: {PAGE.side_in}in; }}
+.cover-band.with-art img.logo {{ width: 2.4in; margin-bottom: 0.3in; }}
+.cover-band .accent {{
+  background: {c["orange"]};
+  display: block;
+  height: 3pt;
+  margin: 6pt 0 10pt;
+  width: 40pt;
+}}
+.cover-foot {{
+  border-top: 1pt solid {c["blue"]};
+  color: {c["grey"]};
+  display: flex;
+  font-size: {TYPE["small"].size_pt}pt;
+  justify-content: space-between;
+  margin-top: 0.3in;
+  padding-top: 4pt;
+}}
+.cover {{
+  text-align: center;
+  page-break-after: always;
+}}
+.cover h1 {{
+  margin-top: 0.22in;
+}}
+.cover p {{
+  margin-bottom: 0.08in;
+}}
+.cover-prepared {{
+  font-weight: 700;
+  margin: 0.2in 0 0.16in;
+}}
+.cover-contact {{
+  margin: 0 0 0.02in;
+}}
+.cover-url {{
+  margin: 0.16in 0 0.18in;
+}}
+.signature-block {{
+  margin-top: 0.18in;
+}}
+.signature-block p {{
+  margin: 0 0 0.025in;
+}}
+.signature-block .signature-spacer {{
+  height: 0.13in;
+}}
+.version-history {{
+  page-break-after: always;
+}}
+.toc {{
+  page-break-after: auto;
+}}
+.section {{
+  break-before: page;
+  page-break-before: always;
+}}
+.section.compact {{
+  break-before: auto;
+  page-break-before: auto;
+  margin-top: 0.16in;
+}}
+.section h1 {{
+  margin-top: 0;
+}}
+.section.glance table {{
+  margin: 0.04in 0 0.1in;
+}}
+.section.glance th, .section.glance td {{
+  padding: 3pt 6pt;
+}}
+.section.glance p {{
+  margin-bottom: {SPACE_PT[0] + 2}pt;
+}}
+.section.glance ul {{
+  margin-bottom: {SPACE_PT[0]}pt;
+}}
+.section.glance li {{
+  margin-bottom: 2pt;
+}}
+.section.appendices h2 {{
+  break-after: avoid;
+  page-break-after: avoid;
+}}
+.msa {{
+  break-before: page;
+  page-break-before: always;
+  {_type_css("legal")}
+}}
+.msa h1 {{
+  border-bottom: 0;
+  font-size: 16pt;
+}}
+"""
+
+
+_PREVIEW_CSS = f"""
+html {{
+  background: {COLORS["zebra"]};
+}}
+body {{
+  background: {COLORS["white"]};
+  box-shadow: 0 18px 48px {_rgba(COLORS["navy"], 0.18)};
+  margin: 24px auto;
+  max-width: 8.5in;
+  min-height: 11in;
+  padding: {PAGE.top_in}in {PAGE.side_in}in {PAGE.bottom_in}in;
+}}
+.cover, .version-history, .section, .msa {{
+  border-top: 1px solid {COLORS["rule"]};
+  margin-top: 0.32in;
+  padding-top: 0.22in;
+}}
+.cover {{
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0;
+}}
+.cover-band {{ margin: -{PAGE.top_in}in -{PAGE.side_in}in 0.3in; }}
+.cover-body, .cover-foot {{ margin-left: 0; margin-right: 0; }}
+.preview-band {{
+  border-bottom: 0.75pt solid {COLORS["navy"]};
+  color: {COLORS["grey"]};
+  display: flex;
+  font-size: {TYPE["small"].size_pt}pt;
+  justify-content: space-between;
+  margin-bottom: 0.2in;
+  padding-bottom: 4pt;
+}}
+"""
+
+
+def print_css(
+    *,
+    preview: bool,
+    charts: bool,
+    visuals: bool,
+    header_left: str,
+    header_right: str,
+    footer_left: str,
+    fonts: str,
+) -> str:
+    """The full stylesheet for the print HTML (and the preview, with ``preview=True``)."""
+    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css()]
+    if charts:
+        parts += [CHART_FIGURE_CSS, TOKEN_CHART_CSS]
+    if visuals:
+        parts.append(VISUAL_CSS)
+    if preview:
+        parts.append(_PREVIEW_CSS)
+    return "".join(parts)

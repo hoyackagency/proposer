@@ -1,4 +1,5 @@
 (function () {
+  const P = window.hoyackPalette;
   const s = window.CHART_SPEC, m = { top: 40, right: 36, bottom: 56, left: 64 };
   const svg = window.hoyackChart(s), parse = d3.utcParse("%Y-%m-%d"), fmtDate = d3.utcFormat("%b %Y");
   const dated = s.axis === "dates";
@@ -19,12 +20,12 @@
   svg.append("text").attr("class", "label").attr("x", (m.left + s.width - m.right) / 2).attr("y", s.height - 14)
     .attr("text-anchor", "middle").text(dated ? "Invoice date" : "Weeks from kickoff");
   svg.append("line").attr("class", "total").attr("x1", m.left).attr("x2", s.width - m.right).attr("y1", y(s.total)).attr("y2", y(s.total))
-    .attr("stroke", "#111827").attr("stroke-width", 1.5).attr("stroke-dasharray", "4 3");
+    .attr("stroke", P.navy).attr("stroke-width", 1.5).attr("stroke-dasharray", "4 3");
   svg.append("text").attr("class", "label").attr("x", m.left + 4).attr("y", y(s.total) - 5).text("Total " + money(s.total));
   // Step line: the running total jumps at each invoice and holds until the next.
   const steps = [{ x: first, v: 0 }].concat(pts.map(p => ({ x: at(p), v: p.cumulative })));
   steps.push({ x: lastX, v: s.total });
-  svg.append("path").attr("class", "steps").attr("fill", "none").attr("stroke", "#4463F4").attr("stroke-width", 2)
+  svg.append("path").attr("class", "steps").attr("fill", "none").attr("stroke", P.blue).attr("stroke-width", 2)
     .attr("d", d3.line().x(d => x(d.x)).y(d => y(d.v)).curve(d3.curveStepAfter)(steps));
   // Label placement: every amount takes the first candidate position whose box clears the step segments, the dashed total
   // line, the "Total" label, the dots and the labels already placed. Boxes are emitted as data-bbox (x0,y0,x1,y1).
@@ -42,7 +43,7 @@
   const inside = r => r.x0 >= 0 && r.x1 <= s.width && r.y0 >= m.top - 14 && r.y1 <= y(0) - 2;
   pts.forEach((p, i) => {
     const cx = x(at(p)), cy = y(p.cumulative), last = i === pts.length - 1;
-    svg.append("circle").attr("class", "point").attr("cx", cx).attr("cy", cy).attr("r", 3.5).attr("fill", "#4463F4");
+    svg.append("circle").attr("class", "point").attr("cx", cx).attr("cy", cy).attr("r", 3.5).attr("fill", P.blue);
     const t = svg.append("text").attr("class", "label amount").text(money(p.amount)), w = t.node().getComputedTextLength();
     const aboveRight = [cx + 7, cy - 7, "start"], aboveLeft = [cx - 7, cy - 7, "end"], belowRight = [cx + 7, cy + 16, "start"],
       belowLeft = [cx - 7, cy + 16, "end"], left = [cx - 8, cy + 4, "end"], right = [cx + 8, cy + 4, "start"];

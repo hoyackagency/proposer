@@ -22,7 +22,6 @@ def env(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     SQLModel.metadata.create_all(engine)
     monkeypatch.setattr(docs, "get_settings", lambda: type("S", (), {"generated_documents_dir": str(tmp_path)})())
-    monkeypatch.setattr(docs, "_build_toc_pages_from_pdf_layout", lambda *a, **k: {})
     with Session(engine) as s:
         client = Client(company_name="Golden Co", contact_name="Pat Golden", contact_email="pat@golden.example")
         s.add(client)
@@ -69,7 +68,7 @@ def test_docx_renders_heading_intro_and_table(env, monkeypatch) -> None:
     record = docs.generate_docx(s, proposal.id)
     document = DocxDocument(tmp_path / record.storage_key)
     paragraphs = [p.text for p in document.paragraphs]
-    assert "Appendices" in paragraphs and "Appendix A — Capacity options" in paragraphs and "Two staffing options." in paragraphs
+    assert any(text.endswith("\tAppendices") for text in paragraphs) and "Appendix A — Capacity options" in paragraphs and "Two staffing options." in paragraphs
     assert any(t.rows[0].cells[0].text == "Team" and t.rows[1].cells[1].text == "Mar 31, 2027" for t in document.tables)
 
 

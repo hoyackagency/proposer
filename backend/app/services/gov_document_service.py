@@ -147,6 +147,7 @@ thead {{ display:table-header-group; }} tr {{ break-inside:avoid; }} .cover,.toc
 
 
 def _docx(draft, proposal, client, path):
+    from app.services.design_tokens import PLAIN
     from app.services.document_service import _add_multiline_text, _add_field, _add_complex_field
     doc = Document()
     section = doc.sections[0]
@@ -176,7 +177,7 @@ def _docx(draft, proposal, client, path):
         start.set(qn("w:id"), str(i)); start.set(qn("w:name"), "gov_" + key)
         end = OxmlElement("w:bookmarkEnd"); end.set(qn("w:id"), str(i))
         heading._p.insert(0, start); heading._p.append(end)
-        _add_multiline_text(doc, _safe(body, proposal, client), charts=_charts(draft))
+        _add_multiline_text(doc, _safe(body, proposal, client), charts=_charts(draft), theme=PLAIN)  # RFP formatting, not Hoyack's
     for table in doc.tables:
         flag = OxmlElement("w:tblHeader")
         table.rows[0]._tr.get_or_add_trPr().append(flag)

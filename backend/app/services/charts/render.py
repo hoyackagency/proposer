@@ -15,6 +15,7 @@ from pathlib import Path
 
 from app.core.config import get_settings
 from app.services.charts.data import ChartOmitted
+from app.services.design_tokens import chart_theme, font_face_css
 
 LOGGER = logging.getLogger(__name__)
 STATIC = Path(__file__).resolve().parents[2] / "charts_static"
@@ -56,15 +57,17 @@ def _read(name: str) -> str:
 
 def _key(spec: dict) -> str:
     blob = (json.dumps(spec, sort_keys=True, separators=(",", ":")) + STATIC_VERSION
-            + _read("common.js") + _read(f"{spec['kind']}.js") + _read("chart.css"))
+            + _read("common.js") + _read(f"{spec['kind']}.js") + _read("chart.css")
+            + json.dumps(chart_theme(), sort_keys=True))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
 
 def _page(spec: dict) -> str:
     js = "\n".join(_read(name) for name in (*SCRIPTS, f"{spec['kind']}.js"))
     data = json.dumps(spec).replace("<", "\\u003c")  # no </script> or <!-- can survive in the spec
-    return (f"<!doctype html><html><head><meta charset='utf-8'><style>{_read('chart.css')}</style></head>"
-            f"<body><div id='chart'></div><script>window.CHART_SPEC={data};</script><script>{js}</script></body></html>")
+    theme = json.dumps(chart_theme()).replace("<", "\\u003c")
+    return (f"<!doctype html><html><head><meta charset='utf-8'><style>{font_face_css('data')}{_read('chart.css')}</style></head>"
+            f"<body><div id='chart'></div><script>window.CHART_THEME={theme};</script><script>window.CHART_SPEC={data};</script><script>{js}</script></body></html>")
 
 
 def _chromium(args: list[str]) -> subprocess.CompletedProcess:

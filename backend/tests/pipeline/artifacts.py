@@ -25,11 +25,12 @@ def pdf_text(path: Path) -> str:
 
 
 TOC_PAGE_RE = re.compile(r"[\s.\u2026]*\d+$")
+TOC_NUMBER_RE = re.compile(r"^\d+\s+")  # the rendered section number (WS13): "6  Pricing"
 
 
 def _toc_entry(line: str) -> str:
-    """A TOC line without its dot leader and page number ("Pricing ..... 6" -> "Pricing")."""
-    return TOC_PAGE_RE.sub("", line.strip()).strip()
+    """A TOC line without its section number, dot leader and page number ("6 Pricing ..... 9" -> "Pricing")."""
+    return TOC_NUMBER_RE.sub("", TOC_PAGE_RE.sub("", line.strip()).strip())
 
 
 def pdf_toc_matches_headings(text: str, headings: list[str]) -> list[str]:
@@ -49,6 +50,22 @@ def pdf_toc_matches_headings(text: str, headings: list[str]) -> list[str]:
             break
         toc.append(entry)
     return [h for h in headings if not any(entry.startswith(h) for entry in toc if entry)]
+
+
+# WS13: the first body section prints as "1 Engagement at a Glance" (or "1 Overview & Objectives" without a glance page).
+# The number is its own span, so the PDF text layer may fuse it with the heading ("1Overview"): hence \s*.
+NUMBERED_FIRST_HEADING_RE = re.compile(r"\n\s*1\s*(Engagement at a Glance|Overview)")
+
+
+def pdf_has_numbered_headings(text: str) -> bool:
+    """The PDF text layer carries the section numbers on the body heading, not only in the TOC: section 1 starts a line
+    numbered at least twice (its TOC row and its heading)."""
+    return len(NUMBERED_FIRST_HEADING_RE.findall(text)) >= 2
+
+
+def pdf_first_figure_ok(text: str, chart_count: int) -> bool:
+    """When a chart printed, the first figure of section 1 is numbered "Figure 1.1"; with no chart there is nothing to check."""
+    return chart_count == 0 or "Figure 1.1" in text
 
 
 def print_html_chart_count(html: str) -> int:

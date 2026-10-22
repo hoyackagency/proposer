@@ -14,7 +14,8 @@ from typing import Literal
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import PricingCostModel
 from app.services.engine_pricing import OfferView
-from app.services.engine_pricing_render import target_state, team
+from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE, target_state, team
+from app.services.visuals import placement as visual_placement
 
 WEEKS_PER_MONTH = 4.345
 
@@ -282,17 +283,33 @@ OUT_OF_SCOPE_POINTER = "See Scope Limitations (Phase 1)."
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
-def glance_units(body: str) -> int:
-    """The print-unit estimate the document layout uses for this section."""
-    from app.services.document_service import _estimate_print_units  # lazy: document_service imports this package's siblings
+# Frozen 2026-10-22 (WS13): this decides Markdown; the renderer's own estimate in document_service is recalibrated
+# independently. These are the weights document_service._estimate_print_units used when the glance ladder was tuned.
+GLANCE_TRIM_CAPACITY = 3300
+_TRIM_HEADING_UNITS = 240
+_TRIM_TABLE_ROW = 150
+_TRIM_LIST_ROW = 70
+_TRIM_CHART = 1100
 
-    return _estimate_print_units(GLANCE_HEADING, body)
+
+def _trim_plain_text(value: str) -> str:
+    text = re.sub(r"\|.*\|", " ", value)
+    text = re.sub(r"[*_#`>\-]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def glance_units(body: str) -> int:
+    """The frozen print-unit estimate the trim ladder compares with GLANCE_TRIM_CAPACITY."""
+    lines = body.splitlines()
+    table_rows = sum(1 for line in lines if line.strip().startswith("|") and line.strip().endswith("|"))
+    list_rows = sum(1 for line in lines if re.match(r"^\s*[-*]\s+", line))
+    chart_rows = sum(1 for line in lines if CHART_MARKER_RE.match(line.strip()))
+    return (_TRIM_HEADING_UNITS + len(_trim_plain_text(body)) + table_rows * _TRIM_TABLE_ROW + list_rows * _TRIM_LIST_ROW
+            + chart_rows * _TRIM_CHART + visual_placement.marker_units(body))
 
 
 def _fits(body: str) -> bool:
-    from app.services.document_service import PAGE_UNIT_CAPACITY
-
-    return glance_units(body) <= PAGE_UNIT_CAPACITY
+    return glance_units(body) <= GLANCE_TRIM_CAPACITY
 
 
 def _clip(text: str, limit: int) -> str:
@@ -357,6 +374,26 @@ def _summary(schedule: EngagementSchedule) -> str:
             line += f"; the target date {day(schedule.target_date.isoformat())} is {schedule.target_state}"
         line += "."
     return line
+
+
+def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
+    """The (label, value) tiles the print renderer shows above the glance summary. Rendering only: the Markdown never
+    carries them. Values come from the helpers the summary sentence uses, so the formats match; a tile with no value is
+    dropped. Engine basis: price, duration, team, estimated completion. Model basis: price, duration, pace, milestones."""
+    from app.services.engine_pricing_render import day
+
+    weeks = max(round(schedule.timeline_weeks), 1)
+    tiles: list[tuple[str, str]] = [("Total price", _price(schedule, schedule.total_price)), ("Duration", f"{weeks} {'week' if weeks == 1 else 'weeks'}")]
+    if schedule.basis == "engine":
+        if schedule.team:
+            tiles.append(("Team", schedule.team))
+        if schedule.phases and schedule.phases[-1].end_date:
+            tiles.append(("Estimated completion", day(schedule.phases[-1].end_date.isoformat())))
+    else:
+        if _finite_positive(schedule.weekly_hours):
+            tiles.append(("Pace", f"{schedule.weekly_hours:g} hrs/week"))
+        tiles.append(("Milestones", str(len(schedule.phases))))
+    return tiles
 
 
 def _phase_scope(schedule: EngagementSchedule, draft) -> dict[str, str]:

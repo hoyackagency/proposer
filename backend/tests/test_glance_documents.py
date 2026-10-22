@@ -72,18 +72,28 @@ def test_preview_three_figures(fake_render, standard_bound) -> None:
     s, proposal, _ = standard_bound
     html = docs.render_preview_html(s, proposal.id)
     assert html.count('<figure class="chart"') == 3
-    glance = html[html.index('<section class="section glance">'):html.index("<h1>Overview &amp; Objectives</h1>")]
+    glance = html[html.index('<section class="section glance density-dense">'):html.index("Overview &amp; Objectives</h1>")]
     assert glance.count('<figure class="chart"') == 1 and '<svg class="investment">' in glance
     # The page's bold sub-headings are run-in labels, never 18 pt cover brand lines.
     assert "<p><strong>Out of scope</strong></p>" in glance and "brand-line" not in glance
+
+
+def _docx_sections(doc) -> list[str]:
+    """The numbered sections' heading texts (WS13: "Section Heading" paragraphs read "3<tab>Pricing")."""
+    return [p.text.split("\t")[-1] for p in doc.paragraphs if p.style.name == "Section Heading"]
+
+
+def _docx_toc(doc) -> list[str]:
+    """The TOC field's cached entries, without their section numbers (WS13: Word's own TOC, no page numbers)."""
+    return [p.text.split("\t")[-1] for p in doc.paragraphs if p.style.name == "TOC 1"]
 
 
 def _docx_figures(path) -> list[tuple[str, str]]:
     """(top-level heading, picture description) for every picture after the cover, in document order."""
     doc, heading, found = Document(str(path)), "Front matter", []
     for paragraph in doc.paragraphs:
-        if paragraph.style.name == "Heading 1":
-            heading = paragraph.text
+        if paragraph.style.name in ("Heading 1", "Section Heading"):
+            heading = paragraph.text.split("\t")[-1]
         for pr in paragraph._p.iter("{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr"):
             if pr.get("descr"):
                 found.append((heading, pr.get("descr")))
@@ -99,10 +109,10 @@ def test_docx_three_charts_and_heading(fake_render, standard_bound) -> None:
     figures = _docx_figures(tmp_path / "docx" / record.storage_key)
     assert figures == [(GLANCE_HEADING, alt["investment"]), ("Pricing", alt["phases"]), ("Pricing", alt["hours"])]
     doc = Document(tmp_path / "docx" / record.storage_key)
-    assert [p.text for p in doc.paragraphs if p.style.name == "Heading 1" and p.text == GLANCE_HEADING] == [GLANCE_HEADING]
+    assert [p.text for p in doc.paragraphs if p.style.name == "Section Heading" and p.text.endswith(GLANCE_HEADING)] == [f"1\t{GLANCE_HEADING}"]
     label = next(p for p in doc.paragraphs if p.text == "Out of scope")  # a bold run, as the print HTML shows it
     assert label.runs and all(run.bold for run in label.runs) and "**" not in label.text
-    toc = [row.cells[0].text for row in doc.tables[0].rows]
+    toc = _docx_toc(doc)
     assert toc.index("Document Version History") + 1 == toc.index(GLANCE_HEADING) < toc.index("Overview & Objectives")
     with zipfile.ZipFile(tmp_path / "docx" / record.storage_key) as archive:
         assert "chart:" not in archive.read("word/document.xml").decode()
@@ -121,9 +131,10 @@ def test_pdf_toc_lists_glance(fake_render, standard_bound) -> None:
         glance_page = docs._first_heading_page(pages, GLANCE_HEADING)
         assert glance_page is not None and toc_line.strip().endswith(str(glance_page))
         assert docs._first_heading_page(pages, "Overview & Objectives") == glance_page + 1  # the page fits on one page
+        # The Word TOC is a native field: Word fills the page numbers on open, so only the entries are pinned (WS13).
         word = docs.generate_docx(s, proposal.id, force=True, output_dir=out)
-        rows = {row.cells[0].text: row.cells[1].text for row in Document(out / word.storage_key).tables[0].rows}
-        assert rows[GLANCE_HEADING] == str(glance_page) and rows["Overview & Objectives"] == str(glance_page + 1)
+        toc = _docx_toc(Document(out / word.storage_key))
+        assert toc.index(GLANCE_HEADING) + 1 == toc.index("Overview & Objectives")
     finally:
         shutil.rmtree(out, ignore_errors=True)
 
@@ -136,7 +147,11 @@ def test_glance_starts_and_ends_on_page_boundaries(fake_render, standard_bound) 
     md = _markdown(s, proposal, tmp_path / "md")
     assert "Overview & Objectives" not in docs._compact_headings_for_markdown(md)
     html = docs.render_preview_html(s, proposal.id)
-    assert '<section class="section glance">' in html and '<section class="section">\n<h1>Overview &amp; Objectives</h1>' in html
+    # The glance page opens its own section, numbered first; Overview opens the next one (not packed onto the glance page).
+    assert re.search(r'<section class="section glance density-dense">\n(<div class="preview-band">[^<]*</div>\n)?'
+                     r'<h1><span class="num">1</span>Engagement at a Glance</h1>', html)
+    assert re.search(r'<section class="section density-body">\n(<div class="preview-band">[^<]*</div>\n)?'
+                     r'<h1><span class="num">2</span>Overview &amp; Objectives</h1>', html)
     assert ".section {\n  break-before: page;" in html
 
 
@@ -149,8 +164,8 @@ def test_include_glance_false(fake_render, standard_bound) -> None:
     assert GLANCE_HEADING not in html and html.count('<figure class="chart"') == 2
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
     doc = Document(tmp_path / "docx" / record.storage_key)
-    assert GLANCE_HEADING not in [row.cells[0].text for row in doc.tables[0].rows]
-    assert GLANCE_HEADING not in [p.text for p in doc.paragraphs] and len(_docx_figures(tmp_path / "docx" / record.storage_key)) == 2
+    assert GLANCE_HEADING not in _docx_toc(doc) and "Overview & Objectives" in _docx_toc(doc)
+    assert GLANCE_HEADING not in _docx_sections(doc) and len(_docx_figures(tmp_path / "docx" / record.storage_key)) == 2
 
 
 def test_include_glance_false_skips_the_investment_render(fake_render, standard_bound) -> None:
@@ -168,7 +183,7 @@ def test_include_charts_false_keeps_page(fake_render, standard_bound) -> None:
     html = docs.render_preview_html(s, proposal.id)
     assert GLANCE_HEADING in html and "<figure" not in html
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
-    assert GLANCE_HEADING in [p.text for p in Document(tmp_path / "docx" / record.storage_key).paragraphs]
+    assert GLANCE_HEADING in _docx_sections(Document(tmp_path / "docx" / record.storage_key))
     assert _docx_figures(tmp_path / "docx" / record.storage_key) == []
 
 
