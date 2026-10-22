@@ -67,14 +67,41 @@ PACKABLE_EXPORT_SECTIONS = [
     "Appendices",
     "Executive Summary",
 ]
+# The renderer's page-unit model for compact packing (rendering only; the Markdown's glance trim ladder keeps its own
+# frozen copy in engagement.py). Recalibrated 2026-10-22 for the WS13 type (Open Sans 10.5/1.45 body, Teko 26 pt
+# headings, 0.75/0.85 in margins) on six PDFs rendered before (e65facd) and after: the WS10 pipeline standard scenario,
+# LMI v2 (18f8d1b0, live DB, read-only), a two-milestone model-basis draft, the three-milestone `standard_bound` draft
+# and the engine `offered` draft (real and fake charts). Measured, pages per section (last-page fill), before -> after:
+#   pipeline   18 -> 18 pages; nothing packs before or after; glance 1 (0.93 -> 0.86), Overview 2 (0.24 -> 0.22),
+#              Issues 1 (0.72 -> 0.88), Solutions 2 (0.87 -> 0.90), Scope 1 (0.15 -> 0.18), Pricing 1 (0.97 -> 0.99),
+#              Executive Summary 2 (0.18 -> 0.14).
+#   LMI v2     16 -> 16 pages; Experience+Scope pack before and after (0.54 -> 0.65); glance 2 pages before and after
+#              (the 5-milestone, 10-invoice body plus its chart never fit one page); Pricing 4 (0.81 -> 0.46).
+#   two-ms      8 -> 8 pages; Overview+Issues+Solutions+Scope pack (0.53 -> 0.59); glance 1 (0.93 -> 0.87); Pricing 1.
+#   model3      8 -> 8 pages; same four pack (0.35 -> 0.40); glance 1 (0.96 -> 0.91); Pricing 1 (0.98 -> 0.99).
+#   offered    11 -> 9 pages (real charts): glance 2 (spilled 0.04) -> 1 (0.98); Pricing 3 (0.46) -> 2 (0.96);
+#              with the fake chart renderer 10 -> 9: Pricing 3 (spilled 0.02) -> 2 (0.79).
+# Packing decisions are identical on every fixture. No section gained a page and three lost one; where a last page is
+# emptier (pipeline Overview, Executive Summary; LMI Pricing, Appendices) the section kept its page count and its text
+# set shorter. The fit itself came from spacing in design_tokens (glance chart capped at 1.9 in, tighter table cells,
+# callouts and chart margins), not from these constants.
+# Prose runs about 3,400 units a page in both types (pipeline Overview 4,184 units = 1.22 pages, Issues 3,074 = 0.88),
+# so the capacity stays. A heading-only packed section costs 0.10 page now against 0.0875 before: the Teko heading with
+# its rule and the compact gap is about 255 units (it was about 220), hence 240 -> 260. Table rows print at ~19 pt
+# (~95 units) and list items carry ~55 units of overhead, below the 150 / 70 weights, which stay as the conservative
+# side. The capped glance chart is ~0.22 page and the engine Pricing charts 0.2-0.3 page, under CHART_PRINT_UNITS, which
+# stays too: a lower figure could pack a Pricing section that then overflows its page.
 PAGE_UNIT_CAPACITY = 3300
-SECTION_HEADING_UNITS = 240
+SECTION_HEADING_UNITS = 260
+TABLE_ROW_PRINT_UNITS = 150
+LIST_ROW_PRINT_UNITS = 70
 SCOPE_SECTION_HEADING = "Scope Limitations (Phase 1)"
 EXPERIENCE_SECTION_HEADING = "Relevant Experience"
 EXHIBITS_SECTION_HEADING = "Appendices"
-# A chart figure (about 3 in tall with its caption) counts as roughly a third of a printed page.
+# A chart figure (at most about 3 in tall with its caption) counts as roughly a third of a printed page.
 CHART_PRINT_UNITS = 1100
-# The tile strip above the glance summary (about 1.3 in tall); the renderer's estimate only, never the Markdown ladder.
+# The tile strip above the glance summary (62-72 pt with its margins, measured 2026-10-22: 300-350 units); the
+# renderer's estimate only, never the Markdown ladder. Informational: the glance owns its page (ruling R10).
 TILES_PRINT_UNITS = 350
 # A table with more body rows than this may break across pages (its header row repeats).
 LONG_TABLE_ROWS = 12
@@ -651,8 +678,8 @@ def _estimate_print_units(heading: str, body: str, *, tiles: bool = False) -> in
     list_rows = sum(1 for line in body.splitlines() if re.match(r"^\s*[-*]\s+", line))
     paragraph_text = _plain_text_for_layout(body)
     chart_rows = sum(1 for line in body.splitlines() if CHART_MARKER_RE.match(line.strip()))
-    return (SECTION_HEADING_UNITS + len(paragraph_text) + (table_rows * 150) + (list_rows * 70) + (120 if heading == "Pricing" else 0)
-            + chart_rows * CHART_PRINT_UNITS + visual_placement.marker_units(body)
+    return (SECTION_HEADING_UNITS + len(paragraph_text) + table_rows * TABLE_ROW_PRINT_UNITS + list_rows * LIST_ROW_PRINT_UNITS
+            + (120 if heading == "Pricing" else 0) + chart_rows * CHART_PRINT_UNITS + visual_placement.marker_units(body)
             + (TILES_PRINT_UNITS if tiles and heading == GLANCE_HEADING else 0))
 
 
@@ -705,9 +732,13 @@ def _print_tiles(proposal: Proposal | None, client: Client | None, draft) -> lis
     return [(label, _upwork_safe_text(value, proposal, client)) for label, value in engagement.glance_tiles(schedule)]
 
 
+TILE_LONG_VALUE = 14  # characters; a longer tile value sets smaller in a wider tile (design_tokens .tile-value.long)
+
+
 def _tiles_html(tiles: list[tuple[str, str]]) -> str:
-    cells = "".join(f'<div class="tile"><div class="tile-value">{html.escape(value)}</div>'
-                    f'<div class="tile-label">{html.escape(label)}</div></div>' for label, value in tiles)
+    cells = "".join(f'<div class="tile"><div class="tile-value{" long" if len(value) > TILE_LONG_VALUE else ""}">'
+                    f'{html.escape(value)}</div><div class="tile-label">{html.escape(label)}</div></div>'
+                    for label, value in tiles)
     return f'<div class="tiles">{cells}</div>'
 
 

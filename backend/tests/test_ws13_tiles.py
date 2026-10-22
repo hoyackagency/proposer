@@ -134,10 +134,10 @@ def test_tiles_add_print_units_for_the_glance_heading_only() -> None:
     assert docs._estimate_print_units("Pricing", "body", tiles=True) == docs._estimate_print_units("Pricing", "body")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Task 5 finding: on the engine `offered` fixture the glance page has about 26 pt of slack without tiles "
-                   "(none with the real chart renderer) and the 20 pt tile strip needs about 70 pt, so the chart moves to a second "
-                   "page. No tile-only shrink fits; Task 9 recalibrates. The model-basis page is pinned by test_glance_documents.")
 def test_glance_page_is_one_page_in_pdf(fake_render, offered, monkeypatch, request) -> None:
+    """Ruling R9 (Task 9 calibration): the engine glance page (tiles, both tables, the terms callout, the capped chart,
+    assumptions and out of scope) fits one page. It did not before the WS13 calibration; with the real chart renderer
+    it already spilled before WS13 and fits after it too (task-9 report)."""
     if not (shutil.which("chromium") or shutil.which("google-chrome") or shutil.which("chromium-browser")):
         pytest.skip("Chromium is not installed")
     s, p, _run, _tmp = offered
@@ -187,3 +187,12 @@ def test_one_week_is_singular() -> None:
     sched = EngagementSchedule(basis="model", start_date=None, total_hours=10, total_price=1000, weekly_hours=10, weekly_burn=1,
                                timeline_weeks=0.6, phases=[], invoices=[], terms=None, target_date=None)
     assert dict(glance_tiles(sched))["Duration"] == "1 week"
+
+
+def test_long_tile_value_sets_smaller() -> None:
+    """Task 9: the engine Team value ("6 specialists at 34 hours/week") would wrap to three lines in a quarter of the
+    row; a value over TILE_LONG_VALUE characters carries the `long` class (smaller type, wider tile)."""
+    html = docs._tiles_html([("Team", "6 specialists at 34 hours/week"), ("Duration", "12 weeks")])
+    assert '<div class="tile-value long">6 specialists at 34 hours/week</div>' in html
+    assert '<div class="tile"><div class="tile-value">12 weeks</div>' in html
+    assert ".tile .tile-value.long" in docs.design_tokens._component_css()

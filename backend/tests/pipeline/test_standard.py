@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import time
 
 import pytest
 
@@ -68,6 +69,9 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert 16 <= art.pdf_pages(pdf) <= 22, art.pdf_pages(pdf)
     text = art.pdf_text(pdf)
     assert art.pdf_toc_matches_headings(text, HEADINGS) == []
+    # WS13: numbered sections in the text layer, and the glance chart is Figure 1.1.
+    assert art.pdf_has_numbered_headings(text), text[:1500]
+    assert art.pdf_first_figure_ok(text, art.print_html_chart_count(result.print_html)), text[:3000]
     assert art.print_html_chart_count(result.print_html) == 3 and art.docx_chart_count(docx) == 3 and len(art.markdown_figures(md)) == 3
     assert "Engagement at a Glance" in result.markdown
     assert art.docx_visual_count(docx) == 6
@@ -97,7 +101,10 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     for fmt in ("pdf", "docx"):
         check = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/check", params={"format": fmt}))
         assert flow.block_names(check) == [] and flow.warn_names(check) == scenario.expected_warns, (fmt, check)
+        started = time.perf_counter()
         record = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/{fmt}"))
+        if fmt == "docx":  # WS13: Word export runs no Chromium pass (the charts are cached PNGs by now)
+            assert time.perf_counter() - started < 5, f"docx export took {time.perf_counter() - started:.1f} s"
         download = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/documents/{record['id']}")
         assert download.status_code == 200 and len(download.content) > 1000, (fmt, download.status_code)
     markdown = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/markdown"))

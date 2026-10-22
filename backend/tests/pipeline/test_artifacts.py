@@ -102,3 +102,18 @@ def test_toc_lines_with_section_numbers() -> None:
     text = "Table of Contents\nDocument Version History 2\n1 Overview & Objectives 3\n2 Pricing 9\nMaster Services Agreement 12\n1 Overview & Objectives\n"
     assert art.pdf_toc_matches_headings(text, ["Overview & Objectives", "Pricing", "Master Services Agreement"]) == []
     assert art.pdf_toc_matches_headings(text, ["Pricing", "Exhibit A"]) == ["Exhibit A"]
+
+
+def test_numbered_headings_in_the_pdf_text() -> None:
+    assert art.pdf_has_numbered_headings("Table of Contents\n1 Engagement at a Glance 3\n")
+    assert art.pdf_has_numbered_headings("page\n1Overview & Objectives\nbody")  # the text layer fused the number span
+    assert art.pdf_has_numbered_headings("x\n  1  Overview & Objectives")
+    assert not art.pdf_has_numbered_headings("Engagement at a Glance\nOverview & Objectives\n")
+    assert not art.pdf_has_numbered_headings("costs 1 Overview")  # not at a line start
+    assert not art.pdf_has_numbered_headings("\n11 Overview")
+
+
+def test_first_figure_is_numbered_when_a_chart_printed() -> None:
+    assert art.pdf_first_figure_ok("Figure 1.1 — Each step is an invoice", 1)
+    assert not art.pdf_first_figure_ok("Each step is an invoice", 3)
+    assert art.pdf_first_figure_ok("no charts here", 0)

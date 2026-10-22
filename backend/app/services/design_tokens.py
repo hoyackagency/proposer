@@ -141,6 +141,18 @@ figure.visual-concept figcaption {{ font-size: 9pt; color: {COLORS["grey"]}; mar
 h1 + figure.visual-banner {{ break-before: avoid; page-break-before: avoid; }}
 """
 
+# The token-styled body's charts (print_css adds this after CHART_FIGURE_CSS only when charts print; the Gov renderer
+# keeps CHART_FIGURE_CSS alone). Calibrated 2026-10-22 (document_service page-unit comment): charts sit a little
+# narrower than the text column, centred, with tighter margins; the glance chart is capped at 1.9 in so the glance
+# page holds the tiles, both tables, the terms callout and the chart; numbered captions are type.small.
+TOKEN_CHART_CSS = f"""
+.section figure.chart {{ margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt; }}
+.section figure.chart svg {{ margin: 0 auto; width: 92%; }}
+.section.glance figure.chart {{ margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1] - 2}pt; }}
+.section.glance figure.chart svg {{ max-height: 1.9in; }}
+figure.chart figcaption.numbered {{ font-size: {TYPE["small"].size_pt}pt; }}
+"""
+
 CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
 
 
@@ -274,8 +286,8 @@ h1 {{
   color: {c["blue"]};
   {_type_css("h1")}
   border-bottom: 1pt solid {c["navy"]};
-  padding-bottom: 4pt;
-  margin: 0 0 12pt;
+  padding-bottom: 3pt;
+  margin: 0 0 {SPACE_PT[1]}pt;
   page-break-after: avoid;
   break-after: avoid;
 }}
@@ -312,7 +324,7 @@ li {{
 table {{
   border-collapse: collapse;
   width: 100%;
-  margin: {SPACE_PT[1]}pt 0 {SPACE_PT[2]}pt;
+  margin: {SPACE_PT[1] - 2}pt 0 {SPACE_PT[2] - 2}pt;
   {_type_css("table")}
 }}
 table:not(.long) {{ page-break-inside: avoid; }}
@@ -322,7 +334,7 @@ tr {{ page-break-inside: avoid; }}
 th, td {{
   border: 0;
   border-bottom: 0.5pt solid {c["rule"]};
-  padding: 5pt 6pt;
+  padding: 3.5pt 6pt;
   vertical-align: top;
   text-align: left;
 }}
@@ -370,8 +382,8 @@ hr {{
   background: {c["callout_bg"]};
   border-left: 3pt solid {c["orange"]};
   border-radius: 0 {RADIUS_PT}pt {RADIUS_PT}pt 0;
-  margin: {SPACE_PT[1]}pt 0 {SPACE_PT[2]}pt;
-  padding: {SPACE_PT[1]}pt {SPACE_PT[2]}pt;
+  margin: {SPACE_PT[1] - 2}pt 0 {SPACE_PT[1]}pt;
+  padding: {SPACE_PT[0] + 2}pt {SPACE_PT[2] - 2}pt;
   page-break-inside: avoid;
   break-inside: avoid;
 }}
@@ -380,30 +392,40 @@ hr {{
   display: block;
   font-family: {font_stack("display")};
   font-size: 14pt;
-  line-height: 1.1;
-  margin: 0 0 2pt;
+  line-height: 1.0;
+  margin: 0 0 1pt;
 }}
 .callout p {{
   font-size: {TYPE["dense"].size_pt}pt;
+  line-height: {TYPE["dense"].line_height};
   margin: 0;
 }}
 .tiles {{
   display: flex;
   gap: {SPACE_PT[1]}pt;
-  margin: {SPACE_PT[1]}pt 0 {SPACE_PT[2]}pt;
+  margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt;
 }}
 .tile {{
   border: 1pt solid {c["blue"]};
   border-radius: {RADIUS_PT}pt;
-  flex: 1;
-  padding: {SPACE_PT[1]}pt {SPACE_PT[2]}pt;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: {SPACE_PT[0]}pt {SPACE_PT[1]}pt;
   text-align: center;
 }}
 .tile .tile-value {{
   color: {c["blue"]};
   font-family: {font_stack("display")};
   font-size: 20pt;
+  line-height: 1.0;
+}}
+/* A long value (the engine Team tile, "6 specialists at 34 hours/week") sets smaller in a wider tile instead of
+   wrapping to three lines in a quarter of the row. */
+.tile:has(.tile-value.long) {{ flex-grow: 1.7; }}
+.tile .tile-value.long {{
+  font-size: 15pt;
   line-height: 1.1;
+  padding-top: 2pt;
 }}
 .tile .tile-label {{
   color: {c["ink_soft"]};
@@ -411,7 +433,7 @@ hr {{
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }}
-figcaption.numbered {{
+section figure figcaption.numbered, figcaption.numbered {{
   color: {c["grey"]};
   font-size: {TYPE["small"].size_pt}pt;
   font-style: italic;
@@ -548,6 +570,18 @@ figcaption.numbered {{
 .section.glance table {{
   margin: 0.04in 0 0.1in;
 }}
+.section.glance th, .section.glance td {{
+  padding: 3pt 6pt;
+}}
+.section.glance p {{
+  margin-bottom: {SPACE_PT[0] + 2}pt;
+}}
+.section.glance ul {{
+  margin-bottom: {SPACE_PT[0]}pt;
+}}
+.section.glance li {{
+  margin-bottom: 2pt;
+}}
 .section.appendices h2 {{
   break-after: avoid;
   page-break-after: avoid;
@@ -613,7 +647,7 @@ def print_css(
     """The full stylesheet for the print HTML (and the preview, with ``preview=True``)."""
     parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css()]
     if charts:
-        parts.append(CHART_FIGURE_CSS)
+        parts += [CHART_FIGURE_CSS, TOKEN_CHART_CSS]
     if visuals:
         parts.append(VISUAL_CSS)
     if preview:
