@@ -8,11 +8,14 @@ from pathlib import Path
 from app.services.export_check.model import ExportText, Section
 
 MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
-DOCX_HEADING_RE = re.compile(r"^Heading (\d)$")
+DOCX_HEADING_RE = re.compile(r"^(?:Heading (\d)|Section Heading)$")
 # Chart markup (WS4) is figure furniture, not authored prose: its labels (prices, dates, percentages) must not reach the checks.
 CHART_MARKER_LINE_RE = re.compile(r"^\s*<!--\s*chart:[a-z]+\s*-->\s*$")
 CHART_IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\(charts/[^)]*\)\s*$")
 CHART_FIGURE_LINE_RE = re.compile(r"^\s*\*Figure:.*\*\s*$")  # the markdown export's text stand-in for a chart
+
+
+DOCX_SECTION_NUMBER_RE = re.compile(r"^\d+\t")  # the number and tab a "Section Heading" paragraph carries; "Heading N" keeps its own (MSA articles)
 
 
 def _clean_heading(value: str) -> str:
@@ -79,7 +82,8 @@ def from_docx(path: Path) -> ExportText:
             style = paragraph.style.name if paragraph.style is not None else ""
             match = DOCX_HEADING_RE.match(style or "")
             if match and paragraph.text.strip():
-                builder.heading_line(int(match.group(1)), paragraph.text)
+                text = paragraph.text if match.group(1) else DOCX_SECTION_NUMBER_RE.sub("", paragraph.text)
+                builder.heading_line(int(match.group(1)) if match.group(1) else 1, text)
             else:
                 builder.add(paragraph.text)
         elif tag == "tbl":
@@ -102,6 +106,7 @@ class _HtmlText(HTMLParser):
         self.hidden = 0
         self.figures: list[bool] = []  # one flag per open <figure>: True for a chart figure
         self.heading_level: int | None = None
+        self.num_depth = 0  # >0 while inside a heading's <span class="num">: the section number is not heading text
         self.buffer: list[str] = []
 
     def handle_starttag(self, tag, attrs):
@@ -114,6 +119,8 @@ class _HtmlText(HTMLParser):
             self.hidden += 1
         elif tag in self.HIDDEN:
             self.hidden += 1
+        elif tag == "span" and self.heading_level and "num" in (dict(attrs).get("class") or "").split():
+            self.num_depth += 1
         elif re.fullmatch(r"h[1-6]", tag):
             self._line()
             self.heading_level = int(tag[1])
@@ -131,6 +138,8 @@ class _HtmlText(HTMLParser):
             self.hidden = max(0, self.hidden - 1)
         elif tag in self.HIDDEN:
             self.hidden = max(0, self.hidden - 1)
+        elif tag == "span" and self.num_depth:
+            self.num_depth -= 1
         elif self.heading_level and tag == f"h{self.heading_level}":
             heading = "".join(self.buffer).strip()
             self.buffer = []
@@ -141,7 +150,7 @@ class _HtmlText(HTMLParser):
             self._line()
 
     def handle_data(self, data):
-        if not self.hidden:
+        if not self.hidden and not self.num_depth:
             self.buffer.append(data)
 
     def _line(self) -> None:

@@ -634,7 +634,7 @@ def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
 
 
 def _first_heading_page(pages: list[str], marker: str) -> int | None:
-    pattern = re.compile(rf"(^|\n)\s*{re.escape(marker)}\s*(\n|$)")
+    pattern = re.compile(rf"(^|\n)\s*(\d+\s*)?{re.escape(marker)}\s*(\n|$)")
     start_page = 2 if marker == "Document Version History" else 3
     for index, raw_text in enumerate(pages[start_page - 1 :], start=start_page):
         text = raw_text.replace("\ufb01", "fi").replace("\ufb02", "fl")
