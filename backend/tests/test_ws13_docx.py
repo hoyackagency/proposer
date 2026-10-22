@@ -8,6 +8,9 @@ from importlib.metadata import version
 
 import pytest
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.oxml.ns import qn
+from docx.shared import Pt
 from lxml import etree
 
 import app.services.document_service as docs
@@ -176,11 +179,62 @@ def test_callouts_tiles_and_captions(fake_render, offered) -> None:
 
 def test_msa_keeps_plain_paragraphs(fake_render, offered) -> None:
     s, p, _run, tmp_path = offered
+    import app.services.msa_template_service as msa_service
+
+    # The owner's MSA ends with a signature table whose first row names the parties (no column titles).
+    template = msa_service.DOCS_DIR / "MSA-2026.md"
+    template.write_text(template.read_text() + "\n\n| | Hoyack LLC | Customer |\n| --- | --- | --- |\n| By: | | |\n")
     d = Document(_docx(s, p, tmp_path))
     msa = next(p for p in d.paragraphs if p.style.name == "Section Heading" and p.text == "Master Services Agreement")
     children = list(d.element.body.iterchildren())
     contract = "".join(etree.tostring(child, encoding="unicode") for child in children[children.index(msa._p):])
     assert "Payment terms:" in contract and "EEF2FF" not in contract  # ruling R7: the contract stays plain
+    # The contract is set in type.legal: a "Legal" body style (9 pt) and 9 pt list items.
+    assert d.styles["Legal"].font.size == Pt(9) and d.styles["Dense"].font.size == Pt(9.5)
+    paragraphs = d.paragraphs
+    after = paragraphs[next(i for i, x in enumerate(paragraphs) if x._p is msa._p) + 1:]
+    body = [x for x in after if x.style.name not in ("Heading 1", "Heading 2", "Heading 3") and x.text.strip()]
+    assert body and all(x.style.name in ("Legal", "List Bullet", "List Number") for x in body)
+    assert any(x.style.name == "Legal" for x in body)
+    assert all(run.font.size == Pt(9) for x in body if x.style.name.startswith("List") for run in x.runs)
+    # The signature table has no header row: the table style's first-row look is off, nothing navy.
+    signature = next(t for t in d.tables if len(t.rows[0].cells) > 1 and t.rows[0].cells[1].text == "Hoyack LLC")
+    look = signature._tbl.tblPr.find(qn("w:tblLook"))
+    assert look.get(qn("w:firstRow")) == "0" and "0F1B3D" not in signature._tbl.xml
+    assert not signature.rows[0]._tr.xpath("./w:trPr/w:tblHeader")
+
+
+def test_numeric_columns_are_right_aligned(fake_render, offered) -> None:
+    s, p, _run, tmp_path = offered
+    d = Document(_docx(s, p, tmp_path))
+    pricing = next(t for t in d.tables if [c.text for c in t.rows[0].cells] == ["Milestone", "Scope", "Hours", "Amount"])
+    for row in pricing.rows:  # `| --- | --- | ---: | ---: |`
+        aligns = [cell.paragraphs[0].alignment for cell in row.cells]
+        assert aligns[2] == aligns[3] == WD_ALIGN_PARAGRAPH.RIGHT and aligns[0] is None and aligns[1] is None
+
+
+def test_dense_sections(fake_render, offered) -> None:
+    s, p, _run, tmp_path = offered
+    d = Document(_docx(s, p, tmp_path))
+    paragraphs = d.paragraphs
+    glance = next(i for i, x in enumerate(paragraphs) if x.style.name == "Section Heading" and x.text.endswith("\tEngagement at a Glance"))
+    nxt = next(i for i, x in enumerate(paragraphs) if i > glance and x.style.name == "Section Heading")
+    summary = next(x for x in paragraphs[glance + 1:nxt] if x.text.strip())
+    assert summary.style.name == "Dense"
+    scope = next(i for i, x in enumerate(paragraphs) if x.style.name == "Section Heading" and x.text.endswith("\tScope Limitations (Phase 1)"))
+    assert paragraphs[scope + 1].style.name == "Dense"
+    overview = next(i for i, x in enumerate(paragraphs) if x.style.name == "Section Heading" and x.text.endswith("\tOverview & Objectives"))
+    assert next(x for x in paragraphs[overview + 1:] if x.text.strip()).style.name == "Normal"
+
+
+def test_band_has_no_logo_without_the_dark_one(fake_render, standard_bound, monkeypatch) -> None:
+    s, p, tmp_path = standard_bound
+    assert not docs.LOGO_PATH.with_name("logo-dark.png").exists() and docs.LOGO_PATH.exists()
+    d = Document(_docx(s, p, tmp_path))
+    assert not d.tables[0].rows[0].cells[0]._tc.xpath(".//w:drawing")  # no black-text light logo on navy
+    (docs.LOGO_PATH.with_name("logo-dark.png")).write_bytes(docs.LOGO_PATH.read_bytes())
+    d = Document(_docx(s, p, tmp_path / "dark"))
+    assert d.tables[0].rows[0].cells[0]._tc.xpath(".//w:drawing")
 
 
 def test_extract_sections_match_pdf_sections(standard_docx) -> None:

@@ -32,6 +32,8 @@ def test_docx_has_six_pictures_with_descriptions(visual_db) -> None:
 
 def test_cover_shrinks_the_hoyack_logo_only_with_cover_art(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
+    # The navy band takes the white-text logo, which sits beside the light one (the band has none without it).
+    docs.LOGO_PATH.with_name("logo-dark.png").write_bytes(docs.LOGO_PATH.read_bytes())
     assert DocxDocument(_export(visual_db, "plain")).inline_shapes[0].width == Inches(docx_theme.COVER_LOGO_IN) == Inches(3.0)
     place_all(s, p)
     shapes = DocxDocument(_export(visual_db, "art")).inline_shapes

@@ -39,6 +39,11 @@ TEXT_WIDTH_IN = 8.5 - 2 * PAGE.side_in
 SECTION_HEADING = "Section Heading"
 TABLE_STYLE = "Hoyack Table"
 TOC_ENTRY_STYLE = "TOC 1"
+LEGAL_STYLE = "Legal"  # the MSA body (type.legal)
+DENSE_STYLE = "Dense"  # the glance page, Appendices and Scope Limitations (type.dense)
+# Word's "multiple" line spacing for the CSS line heights: Open Sans' own line gap is about 1.38 em, so CSS 1.45 reads
+# as 1.05 in Word, 1.35 as 0.98 and 1.3 as 0.94.
+WORD_LINE_SPACING = {"body": 1.05, "dense": 0.98, "legal": 0.94}
 TOC_INSTRUCTION = 'TOC \\t "Section Heading,1" \\h \\z'
 # The section number in a heading is the heading blue at 55 % over white, as the print HTML's .num (opacity 0.55).
 NUMBER_COLOR = "98AAFD"
@@ -219,6 +224,13 @@ def apply_pricing_column_widths(table) -> None:
             tc_w.set(qn("w:type"), "dxa")
 
 
+def set_density(paragraph, key: str) -> None:
+    """A list item (List Bullet/Number keep their numbering) set in the type.dense / type.legal size and leading."""
+    paragraph.paragraph_format.line_spacing = WORD_LINE_SPACING[key]
+    for run in paragraph.runs:
+        run.font.size = Pt(TYPE[key].size_pt)
+
+
 def add_field(paragraph, field_name: str) -> None:
     """A simple field (PAGE, NUMPAGES) whose cached result is "1" until Word or LibreOffice lays the document out."""
     run = paragraph.add_run()
@@ -311,7 +323,13 @@ def apply_styles(doc: Document, theme: Theme) -> None:
     _style_font(normal, FONT_BODY, TYPE["body"].size_pt, "ink")
     normal.paragraph_format.space_after = Pt(6)
     # Open Sans' own line gap is generous: Word's 1.05 "multiple" reads like the print HTML's 1.45 line height.
-    normal.paragraph_format.line_spacing = 1.05
+    normal.paragraph_format.line_spacing = WORD_LINE_SPACING["body"]
+    for name, key in ((LEGAL_STYLE, "legal"), (DENSE_STYLE, "dense")):
+        density = styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+        density.base_style = normal
+        density.font.size = Pt(TYPE[key].size_pt)
+        density.paragraph_format.line_spacing = WORD_LINE_SPACING[key]
+        density.paragraph_format.space_after = Pt(4)
 
     heading_1 = styles["Heading 1"]  # MSA articles (the numbered sections use "Section Heading", based on this)
     _style_font(heading_1, FONT_DISPLAY, TYPE["h1"].size_pt, "blue", bold=False)
@@ -604,9 +622,11 @@ def add_toc_field(doc: Document, items: list[tuple[int | None, str]]) -> None:
 
 # --- tables, callouts, tiles, captions ---------------------------------------------------------------------------------
 
-def format_table(table, *, theme: Theme, header: bool = True, total_row: bool = False) -> None:
+def format_table(table, *, theme: Theme, header: bool = True, total_row: bool = False,
+                 right_columns: frozenset[int] = frozenset()) -> None:
     """HOYACK: the "Hoyack Table" style with direct header fill, zebra rows and an optional bold-blue totals row under
-    a 1 pt navy rule; the header row repeats on a page break. PLAIN: the pre-WS13 table formatting, unchanged."""
+    a 1 pt navy rule; the header row repeats on a page break; right_columns (the Markdown `---:` columns) are
+    right-aligned. header=False turns the style's first-row look off. PLAIN: the pre-WS13 table formatting, unchanged."""
     if theme == PLAIN:
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
         table.autofit = True
@@ -630,6 +650,13 @@ def format_table(table, *, theme: Theme, header: bool = True, total_row: bool = 
         return
 
     table.style = TABLE_STYLE
+    look = table._tbl.tblPr.find(qn("w:tblLook"))
+    if look is None:
+        look = OxmlElement("w:tblLook")
+        table._tbl.tblPr.append(look)
+    look.set(qn("w:firstRow"), "1" if header else "0")
+    if not header:
+        look.set(qn("w:val"), format(int(look.get(qn("w:val"), "04A0"), 16) & ~0x0020, "04X"))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.autofit = True
     last = len(table.rows) - 1
@@ -641,7 +668,7 @@ def format_table(table, *, theme: Theme, header: bool = True, total_row: bool = 
         if is_header:
             flag = OxmlElement("w:tblHeader")
             row._tr.get_or_add_trPr().append(flag)
-        for cell in row.cells:
+        for column, cell in enumerate(row.cells):
             set_cell_margins(cell, top=100, bottom=100, start=120, end=120)
             cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.TOP
             if is_header:
@@ -652,6 +679,8 @@ def format_table(table, *, theme: Theme, header: bool = True, total_row: bool = 
                 cell_borders(cell, {"top": (1, COLORS["navy"])})
             for paragraph in cell.paragraphs:
                 _tight(paragraph, after=2)
+                if column in right_columns:
+                    paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
                 for run in paragraph.runs:
                     if is_header:
                         run.font.size = Pt(TYPE["table_head"].size_pt)

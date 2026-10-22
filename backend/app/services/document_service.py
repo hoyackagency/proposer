@@ -203,7 +203,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             if tiles:
                 docx_theme.add_tiles(doc, tiles)
             _add_multiline_text(doc, _upwork_safe_text(glance, proposal, client), charts=charts, bold_labels=True,
-                                figures=figures(GLANCE_HEADING))
+                                figures=figures(GLANCE_HEADING), dense=True)
 
         docx_sections = _docx_export_sections(proposal, qa, pricing, draft, visuals=visuals)
         compact_headings = _compact_headings_for_sections(docx_sections)
@@ -244,10 +244,10 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _add_multiline_text(doc, _upwork_safe_text(experience_text, proposal, client), figures=figures(EXPERIENCE_SECTION_HEADING))
         if not _scope_hidden(proposal):
             heading(SCOPE_SECTION_HEADING, SCOPE_SECTION_HEADING not in compact_headings)
-            doc.add_paragraph(_default_scope_intro(proposal))
+            doc.add_paragraph(_default_scope_intro(proposal), style=docx_theme.DENSE_STYLE)
             scope_items = draft.scope_limitations if draft else _default_scope_items(proposal)
             for item in scope_items:
-                doc.add_paragraph(item, style="List Bullet")
+                _dense_item(doc.add_paragraph(item, style="List Bullet"), True)
 
         heading("Pricing", "Pricing" not in compact_headings)
         if draft:
@@ -280,9 +280,9 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             for index, item in enumerate(body_exhibits):
                 _add_section_heading(doc, _upwork_safe_text(exhibits_service.exhibit_heading(index, item), proposal, client), level=2)
                 if item.intro.strip():
-                    doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client))
+                    doc.add_paragraph(_upwork_safe_text(item.intro.strip(), proposal, client), style=docx_theme.DENSE_STYLE)
                 _add_multiline_text(doc, _upwork_safe_text(exhibits_service.exhibit_table_markdown(item), proposal, client),
-                                    figures=exhibit_figures)
+                                    figures=exhibit_figures, dense=True)
 
         heading("Executive Summary", "Executive Summary" not in compact_headings)
         if draft:
@@ -1522,9 +1522,10 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
     """The cover: the navy band, the WS5 cover art under it when approved, the prepared-for block and the foot. The
     prepared-by lines and the URL go through the same Upwork-safe helpers as the Markdown cover."""
     title, client_name = _print_header(proposal, client)
-    dark = LOGO_PATH.with_name("logo-dark.png")  # white text for the navy band, when it sits beside the light logo
-    band_logo = dark if dark.exists() else LOGO_PATH
-    docx_theme.add_cover_band(doc, logo=_docx_safe_image(band_logo) if band_logo.exists() else None, title=title,
+    # The band is navy: only the white-text logo (logo-dark.png beside logo-light.png) goes on it. Without it the band
+    # carries no logo rather than black text on navy.
+    dark = LOGO_PATH.with_name("logo-dark.png")
+    docx_theme.add_cover_band(doc, logo=_docx_safe_image(dark) if dark.exists() else None, title=title,
                               version=proposal.version, with_art=cover is not None)
     if cover is not None:
         _add_visual_picture(doc, cover, DECORATIVE)
@@ -1588,7 +1589,9 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             return
         rows = pending_table
         pending_table = []
+        right: frozenset[int] = frozenset()
         if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
+            right = _right_columns(rows[1])
             rows = [rows[0], *rows[2:]]
         if not rows:
             return
@@ -1600,8 +1603,10 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             row = table.add_row().cells
             for index, value in enumerate(row_values[: len(row)]):
                 _set_cell_markdown_text(row[index], value)
-        _format_docx_table(table)
-        _format_msa_table(table)
+        if _is_signature_table(table):
+            _format_msa_table(table)  # no header row: the parties' names are not column titles
+        else:
+            _format_docx_table(table, right_columns=right)
         docx_theme.gap(doc)
 
     msa_path = resolve_msa_path(msa_template)
@@ -1630,22 +1635,34 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
         elif line.startswith("### "):
             _add_section_heading(doc, _clean_markdown(line[4:]), level=3)
         elif line.lstrip().startswith(("- ", "* ")):
-            doc.add_paragraph(_clean_markdown(line.lstrip()[2:]), style="List Bullet")
+            docx_theme.set_density(doc.add_paragraph(_clean_markdown(line.lstrip()[2:]), style="List Bullet"), "legal")
         elif line.lstrip()[:2].replace(".", "").isdigit() and "." in line.lstrip()[:4]:
-            doc.add_paragraph(line.lstrip(), style="List Number")
+            docx_theme.set_density(doc.add_paragraph(line.lstrip(), style="List Number"), "legal")
         else:
-            doc.add_paragraph(line)
+            doc.add_paragraph(line, style=docx_theme.LEGAL_STYLE)  # the contract is set in type.legal
     flush_table()
 
 
-def _format_docx_table(table, header: bool = True, *, theme: Theme = HOYACK) -> None:
+def _format_docx_table(table, header: bool = True, *, theme: Theme = HOYACK,
+                       right_columns: frozenset[int] = frozenset()) -> None:
     """Token tables (HOYACK; a last row whose first cell is exactly "Total" is the totals row) or the Gov PLAIN look."""
     total = len(table.rows) > 1 and table.rows[-1].cells[0].text.strip() == "Total"
-    docx_theme.format_table(table, theme=theme, header=header, total_row=total)
+    docx_theme.format_table(table, theme=theme, header=header, total_row=total, right_columns=right_columns)
+
+
+def _right_columns(alignment_row: list[str]) -> frozenset[int]:
+    """The columns a Markdown alignment row right-aligns (`---:`; `:---:` and `:---` keep the default), as the print
+    HTML's parser reads them."""
+    return frozenset(index for index, cell in enumerate(alignment_row)
+                     if cell.strip().endswith(":") and not cell.strip().startswith(":"))
+
+
+def _is_signature_table(table) -> bool:
+    return len(table.rows[0].cells) >= 2 and table.rows[0].cells[1].text == "Hoyack LLC"
 
 
 def _format_msa_table(table) -> None:
-    if len(table.rows[0].cells) < 2 or table.rows[0].cells[1].text != "Hoyack LLC":
+    if not _is_signature_table(table):
         return
     _format_docx_table(table, header=False)
     for row in table.rows:
@@ -1750,8 +1767,9 @@ def _add_concepts(doc: Document, visuals, figures: FigureCounter | None = None) 
 
 
 def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bold_labels: bool = False, *,
-                        theme: Theme = HOYACK, figures: FigureCounter | None = None) -> None:
+                        theme: Theme = HOYACK, figures: FigureCounter | None = None, dense: bool = False) -> None:
     """bold_labels (the glance page): a line that is only **bold** text becomes a bold run, as the print HTML shows it.
+    dense (HOYACK: glance, Appendices, Scope Limitations) sets paragraphs and list items in type.dense.
     HOYACK turns "Payment terms: ..." paragraphs and bullets into callout cards and numbers the charts with figures;
     PLAIN (Gov) renders exactly as before WS13."""
     pending_table: list[list[str]] = []
@@ -1763,7 +1781,9 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             return
         rows = pending_table
         pending_table = []
+        right: frozenset[int] = frozenset()
         if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
+            right = _right_columns(rows[1]) if theme == HOYACK else frozenset()
             rows = [rows[0], *rows[2:]]
         if not rows:
             return
@@ -1775,7 +1795,7 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             row = table.add_row().cells
             for index, value in enumerate(row_values[: len(row)]):
                 row[index].text = _clean_markdown(value)
-        _format_docx_table(table, theme=theme)
+        _format_docx_table(table, theme=theme, right_columns=right)
         if theme == HOYACK:
             docx_theme.gap(doc)
 
@@ -1815,14 +1835,20 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             # A callout card replaces the paragraph or the bullet (the engine Pricing emits "- Payment terms: ...").
             docx_theme.add_callout(doc, callout.label, _clean_markdown(callout.body))
         elif bullet:
-            doc.add_paragraph(_clean_markdown(bullet.group(1)), style="List Bullet")
+            _dense_item(doc.add_paragraph(_clean_markdown(bullet.group(1)), style="List Bullet"), dense)
         elif numbered:
-            doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number")
+            _dense_item(doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number"), dense)
         elif bold_labels and re.fullmatch(r"\*\*(.+?)\*\*", stripped):
-            doc.add_paragraph().add_run(_clean_markdown(stripped)).bold = True
+            paragraph = doc.add_paragraph(style=docx_theme.DENSE_STYLE if dense else None)
+            paragraph.add_run(_clean_markdown(stripped)).bold = True
         elif stripped:
-            doc.add_paragraph(_clean_markdown(stripped))
+            doc.add_paragraph(_clean_markdown(stripped), style=docx_theme.DENSE_STYLE if dense else None)
     flush_table()
+
+
+def _dense_item(paragraph: Paragraph, dense: bool) -> None:
+    if dense:
+        docx_theme.set_density(paragraph, "dense")
 
 
 def _add_deterministic_executive_summary(doc: Document, client: Client | None, qa: list[QARecord]) -> None:
