@@ -49,3 +49,31 @@ def test_section_number_rules():
 def test_chart_theme_series_leads_with_blue_and_navy():
     t = dt.chart_theme()
     assert t["series"][:2] == [dt.COLORS["blue"], dt.COLORS["navy"]] and "Open Sans" in t["font"]
+
+
+def _css():
+    return dt.print_css(preview=False, charts=True, visuals=True, header_left="T", header_right="C", footer_left="F", fonts="")
+
+
+def test_zebra_rows_exclude_the_toc_table():
+    assert "table:not(.toc-table) tbody tr:nth-child(even) td" in _css()
+
+
+def test_running_header_and_footer_rules_use_all_six_margin_boxes():
+    css = _css()
+    for box in ("@top-left", "@top-center", "@top-right", "@bottom-left", "@bottom-center", "@bottom-right"):
+        assert box in css
+    assert f"border-bottom: 0.75pt solid {dt.COLORS['navy']}" in css
+    assert f"border-top: 0.5pt solid {dt.COLORS['rule']}" in css
+
+
+def test_cover_band_internals():
+    css = _css()
+    assert ".cover-band img.logo" in css and ".cover-band.with-art" in css and ".cover-band .cover-sub" in css
+
+
+def test_long_tables_may_break_with_a_repeating_header():
+    css = _css()
+    assert "thead { display: table-header-group; }" in css
+    assert "table.long { page-break-inside: auto; }" in css
+    assert "table:not(.long) { page-break-inside: avoid; }" in css

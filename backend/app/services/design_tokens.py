@@ -127,21 +127,21 @@ def css_string(value: str) -> str:
     return re.sub(r"[\r\n]+", " ", cleaned)
 
 
-CHART_FIGURE_CSS = """
-figure.chart { margin: 10px 0 14px; page-break-inside: avoid; break-inside: avoid; }
-figure.chart svg { display: block; width: 100%; height: auto; }
-figure.chart figcaption { font-size: 9pt; color: #6B7280; }
+CHART_FIGURE_CSS = f"""
+figure.chart {{ margin: 10px 0 14px; page-break-inside: avoid; break-inside: avoid; }}
+figure.chart svg {{ display: block; width: 100%; height: auto; }}
+figure.chart figcaption {{ font-size: 9pt; color: {COLORS["grey"]}; }}
 """
 # WS5 visuals: full-width art. With a cover band the Hoyack logo shrinks so the cover stays on one page.
-VISUAL_CSS = """
-img.cover-art { display: block; width: 100%; max-width: 6.5in; height: auto; margin: 0.06in auto 0.04in; }
-img.logo:has(+ img.cover-art) { max-width: 3.4in; margin: 0.06in auto 0.12in; }
-img.cover-art + section.cover { padding-top: 0.04in; }
-img.cover-art + section.cover h1 { margin-top: 0.08in; }
-figure.visual { margin: 0.04in 0 0.16in; page-break-inside: avoid; break-inside: avoid; }
-figure.visual img { display: block; width: 100%; height: auto; }
-figure.visual-concept figcaption { font-size: 9pt; color: #6B7280; margin-top: 0.04in; }
-h1 + figure.visual-banner { break-before: avoid; page-break-before: avoid; }
+VISUAL_CSS = f"""
+img.cover-art {{ display: block; width: 100%; max-width: 6.5in; height: auto; margin: 0.06in auto 0.04in; }}
+img.logo:has(+ img.cover-art) {{ max-width: 3.4in; margin: 0.06in auto 0.12in; }}
+img.cover-art + section.cover {{ padding-top: 0.04in; }}
+img.cover-art + section.cover h1 {{ margin-top: 0.08in; }}
+figure.visual {{ margin: 0.04in 0 0.16in; page-break-inside: avoid; break-inside: avoid; }}
+figure.visual img {{ display: block; width: 100%; height: auto; }}
+figure.visual-concept figcaption {{ font-size: 9pt; color: {COLORS["grey"]}; margin-top: 0.04in; }}
+h1 + figure.visual-banner {{ break-before: avoid; page-break-before: avoid; }}
 """
 
 CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
@@ -231,22 +231,27 @@ def _root_css() -> str:
 
 
 def _page_css(header_left: str, header_right: str, footer_left: str) -> str:
-    box = f'font: {TYPE["small"].size_pt}pt "Open Sans", Arial, sans-serif; color: {COLORS["grey"]};'
-    top_pad = f"vertical-align: top; padding-top: {PAGE.header_in}in;"
-    bottom_pad = f"vertical-align: bottom; padding-bottom: {PAGE.footer_in}in;"
+    box = f'font: {TYPE["small"].size_pt}pt {font_stack("body")}; color: {COLORS["grey"]};'
+    # The three abutting boxes on each side draw one continuous rule.
+    top = f'vertical-align: bottom; padding-bottom: 4pt; border-bottom: 0.75pt solid {COLORS["navy"]};'
+    bottom = f'vertical-align: top; padding-top: 4pt; border-top: 0.5pt solid {COLORS["rule"]};'
     return f"""@page {{
   size: {PAGE.size};
   margin: {PAGE.top_in}in {PAGE.side_in}in {PAGE.bottom_in}in {PAGE.side_in}in;
-  @top-left {{ content: "{css_string(header_left)}"; {box} {top_pad} }}
-  @top-right {{ content: "{css_string(header_right)}"; {box} {top_pad} }}
-  @bottom-left {{ content: "{css_string(footer_left)}"; {box} {bottom_pad} }}
-  @bottom-right {{ content: "Page " counter(page) " of " counter(pages); {box} {bottom_pad} }}
+  @top-left {{ content: "{css_string(header_left)}"; {box} {top} }}
+  @top-center {{ content: ""; {box} {top} }}
+  @top-right {{ content: "{css_string(header_right)}"; {box} {top} }}
+  @bottom-left {{ content: "{css_string(footer_left)}"; {box} {bottom} }}
+  @bottom-center {{ content: ""; {box} {bottom} }}
+  @bottom-right {{ content: "Page " counter(page) " of " counter(pages); {box} {bottom} }}
 }}
 @page :first {{
-  @top-left {{ content: ""; }}
-  @top-right {{ content: ""; }}
-  @bottom-left {{ content: ""; }}
-  @bottom-right {{ content: ""; }}
+  @top-left {{ content: ""; border: 0; }}
+  @top-center {{ content: ""; border: 0; }}
+  @top-right {{ content: ""; border: 0; }}
+  @bottom-left {{ content: ""; border: 0; }}
+  @bottom-center {{ content: ""; border: 0; }}
+  @bottom-right {{ content: ""; border: 0; }}
 }}
 """
 
@@ -305,9 +310,10 @@ table {{
   border-collapse: collapse;
   width: 100%;
   margin: {SPACE_PT[1]}pt 0 {SPACE_PT[2]}pt;
-  page-break-inside: avoid;
   {_type_css("table")}
 }}
+table:not(.long) {{ page-break-inside: avoid; }}
+table.long {{ page-break-inside: auto; }}
 thead {{ display: table-header-group; }}
 tr {{ page-break-inside: avoid; }}
 th, td {{
@@ -322,7 +328,7 @@ th {{
   color: {c["white"]};
   {_type_css("table_head")}
 }}
-tbody tr:nth-child(even) td {{ background: {c["zebra"]}; }}
+table:not(.toc-table) tbody tr:nth-child(even) td {{ background: {c["zebra"]}; }}
 tr.total td {{
   border-top: 1pt solid {c["navy"]};
   color: {c["blue"]};
@@ -446,7 +452,7 @@ figcaption.numbered {{
   background: {c["navy"]};
   color: {c["white"]};
   margin: -{PAGE.top_in}in -{PAGE.side_in}in 0.3in;
-  min-height: 3.6in;
+  height: 3.6in;
   padding: 0.5in {PAGE.side_in}in 0.4in;
   text-align: left;
 }}
@@ -456,6 +462,19 @@ figcaption.numbered {{
   {_type_css("title")}
   margin: 0.1in 0 0.08in;
 }}
+.cover-band img.logo {{
+  display: block;
+  width: 3.2in;
+  max-width: none;
+  margin: 0 0 0.7in 0;
+}}
+.cover-band .cover-sub {{
+  font-size: 13pt;
+  color: rgba(255, 255, 255, 0.78);
+  margin-top: 6pt;
+}}
+.cover-band.with-art {{ height: 2.6in; }}
+.cover-band.with-art img.logo {{ width: 2.4in; margin-bottom: 0.3in; }}
 .cover-band .eyebrow::after {{
   background: {c["orange"]};
   content: "";
