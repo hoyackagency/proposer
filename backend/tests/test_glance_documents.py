@@ -72,7 +72,7 @@ def test_preview_three_figures(fake_render, standard_bound) -> None:
     s, proposal, _ = standard_bound
     html = docs.render_preview_html(s, proposal.id)
     assert html.count('<figure class="chart"') == 3
-    glance = html[html.index('<section class="section glance">'):html.index("<h1>Overview &amp; Objectives</h1>")]
+    glance = html[html.index('<section class="section glance density-dense">'):html.index("Overview &amp; Objectives</h1>")]
     assert glance.count('<figure class="chart"') == 1 and '<svg class="investment">' in glance
     # The page's bold sub-headings are run-in labels, never 18 pt cover brand lines.
     assert "<p><strong>Out of scope</strong></p>" in glance and "brand-line" not in glance
@@ -136,7 +136,11 @@ def test_glance_starts_and_ends_on_page_boundaries(fake_render, standard_bound) 
     md = _markdown(s, proposal, tmp_path / "md")
     assert "Overview & Objectives" not in docs._compact_headings_for_markdown(md)
     html = docs.render_preview_html(s, proposal.id)
-    assert '<section class="section glance">' in html and '<section class="section">\n<h1>Overview &amp; Objectives</h1>' in html
+    # The glance page opens its own section, numbered first; Overview opens the next one (not packed onto the glance page).
+    assert re.search(r'<section class="section glance density-dense">\n(<div class="preview-band">[^<]*</div>\n)?'
+                     r'<h1><span class="num">1</span>Engagement at a Glance</h1>', html)
+    assert re.search(r'<section class="section density-body">\n(<div class="preview-band">[^<]*</div>\n)?'
+                     r'<h1><span class="num">2</span>Overview &amp; Objectives</h1>', html)
     assert ".section {\n  break-before: page;" in html
 
 

@@ -211,7 +211,7 @@ def test_missing_template_does_not_hide_appendices(api) -> None:
 def test_paragraph_ending_in_double_space_has_no_trailing_break() -> None:
     import app.services.document_service as docs_module
 
-    assert "<p>Proposal For:</p>" in docs_module._parse_markdown("# Title\n\nProposal For:  \n\nNext\n", Path("/tmp"))
+    assert "<p>Prepared for:</p>" in docs_module._parse_markdown("# Title\n\n# Pricing\n\nPrepared for:  \n\nNext\n", Path("/tmp"))
 
 
 def test_support_annual_percent_round_trip_and_bounds(api) -> None:
@@ -227,7 +227,9 @@ def test_upwork_safe_signature_block_closes_before_the_msa() -> None:
     markdown = "# Executive Summary\n\nThanks.\n\n-Brandon Cross\nCEO, Hoyack LLC\n\n##########\n\n---\n\n# **Master Services Agreement**\n\n## **Client**\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
     html_text = docs_module._parse_markdown(markdown, Path("/tmp"))
     assert "<p>## " not in html_text and "<p>| A" not in html_text and "<p>---</p>" not in html_text
+    # The MSA is an attachment: its heading is present and never numbered.
     assert "<h1>Master Services Agreement</h1>" in html_text and "<h2>Client</h2>" in html_text and "<table" in html_text
+    assert '<span class="num">' not in html_text[html_text.index("Master Services Agreement"):]
 
 
 def test_payment_terms_setting_round_trip_and_validation(api) -> None:

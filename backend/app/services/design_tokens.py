@@ -132,12 +132,9 @@ figure.chart {{ margin: 10px 0 14px; page-break-inside: avoid; break-inside: avo
 figure.chart svg {{ display: block; width: 100%; height: auto; }}
 figure.chart figcaption {{ font-size: 9pt; color: {COLORS["grey"]}; }}
 """
-# WS5 visuals: full-width art. With a cover band the Hoyack logo shrinks so the cover stays on one page.
+# WS5 visuals: full-width art. With cover art the band shrinks (.cover-band.with-art) so the cover stays on one page.
 VISUAL_CSS = f"""
 img.cover-art {{ display: block; width: 100%; max-width: 6.5in; height: auto; margin: 0.06in auto 0.04in; }}
-img.logo:has(+ img.cover-art) {{ max-width: 3.4in; margin: 0.06in auto 0.12in; }}
-img.cover-art + section.cover {{ padding-top: 0.04in; }}
-img.cover-art + section.cover h1 {{ margin-top: 0.08in; }}
 figure.visual {{ margin: 0.04in 0 0.16in; page-break-inside: avoid; break-inside: avoid; }}
 figure.visual img {{ display: block; width: 100%; height: auto; }}
 figure.visual-concept figcaption {{ font-size: 9pt; color: {COLORS["grey"]}; margin-top: 0.04in; }}
@@ -246,6 +243,7 @@ def _page_css(header_left: str, header_right: str, footer_left: str) -> str:
   @bottom-right {{ content: "Page " counter(page) " of " counter(pages); {box} {bottom} }}
 }}
 @page :first {{
+  margin: 0;
   @top-left {{ content: ""; border: 0; }}
   @top-center {{ content: ""; border: 0; }}
   @top-right {{ content: ""; border: 0; }}
@@ -262,6 +260,10 @@ def _component_css() -> str:
 * {{ box-sizing: border-box; }}
 body {{
   color: {c["ink"]};
+  margin: 0;
+  /* Open Sans would set "fi"/"fl" as ligature glyphs, which the PDF text layer (copy-paste, the export check's page
+     text, the TOC page finder) then reads as U+FB01/U+FB02. */
+  font-variant-ligatures: no-common-ligatures;
   {_type_css("body")}
 }}
 .density-body {{ {_type_css("body")} }}
@@ -323,6 +325,7 @@ th, td {{
   vertical-align: top;
   text-align: left;
 }}
+th.r, td.r {{ text-align: right; }}
 th {{
   background: {c["navy"]};
   color: {c["white"]};
@@ -371,8 +374,9 @@ hr {{
   page-break-inside: avoid;
   break-inside: avoid;
 }}
-.callout .callout-title {{
+.callout .callout-label {{
   color: {c["navy"]};
+  display: block;
   font-family: {font_stack("display")};
   font-size: 14pt;
   line-height: 1.1;
@@ -451,14 +455,15 @@ figcaption.numbered {{
 .cover-band {{
   background: {c["navy"]};
   color: {c["white"]};
-  margin: -{PAGE.top_in}in -{PAGE.side_in}in 0.3in;
-  height: 3.6in;
+  margin: 0 0 0.3in;
+  min-height: 3.6in;
   padding: 0.5in {PAGE.side_in}in 0.4in;
   text-align: left;
 }}
 .cover-band h1 {{
   border-bottom: 0;
   color: {c["white"]};
+  text-align: left;
   {_type_css("title")}
   margin: 0.1in 0 0.08in;
 }}
@@ -473,11 +478,11 @@ figcaption.numbered {{
   color: rgba(255, 255, 255, 0.78);
   margin-top: 6pt;
 }}
-.cover-band.with-art {{ height: 2.6in; }}
+.cover-band.with-art {{ min-height: 2.6in; }}
+.cover-body, .cover-foot {{ margin-left: {PAGE.side_in}in; margin-right: {PAGE.side_in}in; }}
 .cover-band.with-art img.logo {{ width: 2.4in; margin-bottom: 0.3in; }}
-.cover-band .eyebrow::after {{
+.cover-band .accent {{
   background: {c["orange"]};
-  content: "";
   display: block;
   height: 3pt;
   margin: 6pt 0 10pt;
@@ -495,7 +500,6 @@ figcaption.numbered {{
 .cover {{
   text-align: center;
   page-break-after: always;
-  padding-top: 0.28in;
 }}
 .cover h1 {{
   margin-top: 0.22in;
@@ -579,8 +583,10 @@ body {{
 .cover {{
   border-top: 0;
   margin-top: 0;
-  padding-top: 0.1in;
+  padding-top: 0;
 }}
+.cover-band {{ margin: -{PAGE.top_in}in -{PAGE.side_in}in 0.3in; }}
+.cover-body, .cover-foot {{ margin-left: 0; margin-right: 0; }}
 .preview-band {{
   border-bottom: 0.75pt solid {COLORS["navy"]};
   color: {COLORS["grey"]};

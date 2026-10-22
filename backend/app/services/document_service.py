@@ -24,7 +24,7 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
-from app.services import engagement_binding
+from app.services import design_tokens, engagement_binding
 from app.services.engagement import GLANCE_HEADING, glance_markdown
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
@@ -73,22 +73,11 @@ EXPERIENCE_SECTION_HEADING = "Relevant Experience"
 EXHIBITS_SECTION_HEADING = "Appendices"
 # A chart figure (about 3 in tall with its caption) counts as roughly a third of a printed page.
 CHART_PRINT_UNITS = 1100
-CHART_FIGURE_CSS = """
-figure.chart { margin: 10px 0 14px; page-break-inside: avoid; break-inside: avoid; }
-figure.chart svg { display: block; width: 100%; height: auto; }
-figure.chart figcaption { font-size: 9pt; color: #6B7280; }
-"""
-# WS5 visuals: full-width art. With a cover band the Hoyack logo shrinks so the cover stays on one page.
-VISUAL_CSS = """
-img.cover-art { display: block; width: 100%; max-width: 6.5in; height: auto; margin: 0.06in auto 0.04in; }
-img.logo:has(+ img.cover-art) { max-width: 3.4in; margin: 0.06in auto 0.12in; }
-img.cover-art + section.cover { padding-top: 0.04in; }
-img.cover-art + section.cover h1 { margin-top: 0.08in; }
-figure.visual { margin: 0.04in 0 0.16in; page-break-inside: avoid; break-inside: avoid; }
-figure.visual img { display: block; width: 100%; height: auto; }
-figure.visual-concept figcaption { font-size: 9pt; color: #6B7280; margin-top: 0.04in; }
-h1 + figure.visual-banner { break-before: avoid; page-break-before: avoid; }
-"""
+# A table with more body rows than this may break across pages (its header row repeats).
+LONG_TABLE_ROWS = 12
+CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
+VISUAL_CSS = design_tokens.VISUAL_CSS
+FOOTER_LEFT = "Hoyack, LLC · Confidential"
 
 
 def _scope_hidden(proposal: Proposal | None) -> bool:
@@ -307,7 +296,8 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     output_dir.mkdir(parents=True, exist_ok=True)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True,
-                                        charts=_draft_charts(draft), visuals=visuals)
+                                        charts=_draft_charts(draft), visuals=visuals, header=_print_header(proposal, client),
+                                        fonts=design_tokens.font_face_css("url"))
 
 
 def _markdown_export_path(proposal: Proposal, output_dir: Path, document_id: UUID) -> Path:
@@ -377,11 +367,14 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     with discarded_on_failure(markdown_target, pdf_path, html_path, draft_pdf_path):
         proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory, document_id)
         charts = _draft_charts(draft)
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title), encoding="utf-8")
+        header, fonts = _print_header(proposal, client), design_tokens.font_face_css("data")
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title, header=header,
+                                                     fonts=fonts), encoding="utf-8")
         _render_html_to_pdf(html_path, draft_pdf_path)
         toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
         draft_pdf_path.unlink(missing_ok=True)
-        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title)
+        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title,
+                                             header=header, fonts=fonts)
         html_path.write_text(print_html, encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
 
@@ -681,11 +674,18 @@ def _build_toc_pages_from_pdf_layout(
 
 
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
-                            visuals=None, title: str | None = None) -> str:
+                            visuals=None, title: str | None = None, *, header: tuple[str, str] | None = None,
+                            fonts: str = "") -> str:
     """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
     return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
-                                        charts=charts, visuals=visuals)
+                                        charts=charts, visuals=visuals, header=header, fonts=fonts)
+
+
+def _print_header(proposal: Proposal, client: Client | None) -> tuple[str, str]:
+    """The running header's (proposal title, client name), Upwork-safe like every other client string."""
+    return (_upwork_safe_text(proposal.title, proposal, client),
+            _upwork_safe_text(client.company_name if client else "Client", proposal, client))
 
 
 def _draft_charts(draft) -> dict | None:
@@ -703,15 +703,26 @@ def _export_visuals(session: Session, proposal: Proposal, client: Client | None,
     return replace(visuals, placed=placed)
 
 
-def _visual_html(placed, base_dir: Path) -> str:
-    """An approved visual (WS5): the cover band, a decorative banner, or a captioned concept figure."""
+def _is_concept_visual(placed) -> bool:
+    """A captioned concept figure (numbered); the cover art and the banners are decorative and unnumbered."""
+    return placed.slot != "cover" and not placed.slot.startswith("banner_")
+
+
+def _figure_number_html(figure: str | None) -> str:
+    return f'<span class="fig-num">Figure {figure}</span> — ' if figure else ""
+
+
+def _visual_html(placed, base_dir: Path, figure: str | None = None) -> str:
+    """An approved visual (WS5): the cover band, a decorative banner, or a captioned concept figure (numbered per
+    section when figure is given, e.g. "3.1")."""
     src = _asset_uri(str(placed.print_path), base_dir)
     if placed.slot == "cover":
         return f'<img class="cover-art" src="{src}" alt="">'
     if placed.slot.startswith("banner_"):
         return f'<figure class="visual visual-banner"><img src="{src}" alt="" role="presentation"></figure>'
     caption = html.escape(placed.caption or "")
-    figcaption = f"<figcaption>Concept: {caption}</figcaption>" if placed.caption else ""
+    text = f"Concept: {caption}" if placed.caption else ""
+    figcaption = f"<figcaption>{_figure_number_html(figure)}{text}</figcaption>" if text or figure else ""
     return f'<figure class="visual visual-concept"><img src="{src}" alt="{caption}">{figcaption}</figure>'
 
 
@@ -723,8 +734,9 @@ def _chart_image(charts: dict | None, line: str):
     return (charts.get("images") or {}).get(match.group(1))
 
 
-def _chart_figure_html(image) -> str:
-    return f'<figure class="chart">{image.svg}<figcaption>{html.escape(image.caption)}</figcaption></figure>'
+def _chart_figure_html(image, figure: str | None = None) -> str:
+    return (f'<figure class="chart">{image.svg}<figcaption>{_figure_number_html(figure)}'
+            f"{html.escape(image.caption)}</figcaption></figure>")
 
 
 def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path | None = None) -> str:
@@ -753,264 +765,27 @@ def _markdown_text_to_print_html(
     preview: bool = False,
     charts: dict | None = None,
     visuals=None,
+    *,
+    header: tuple[str, str] | None = None,
+    fonts: str = "",
 ) -> str:
+    """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
+    Upwork-safe, fills the running header; fonts is the @font-face CSS (data URIs to print, route URLs to preview)."""
+    header_left, header_right = (header[0], f"Confidential · Prepared for {header[1]}") if header else ("", "")
     compact_headings = _compact_headings_for_markdown(markdown)
+    preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
-                           visuals=visuals)
-    chart_css = CHART_FIGURE_CSS if charts and charts.get("images") else ""
-    chart_css += VISUAL_CSS if visuals and visuals.placed else ""
-    preview_css = """
-html {
-  background: #eef2f7;
-}
-body {
-  background: #fff;
-  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
-  margin: 24px auto;
-  max-width: 8.5in;
-  min-height: 11in;
-  padding: 0.65in 0.72in 0.82in;
-}
-.cover, .version-history, .section, .msa {
-  border-top: 1px solid #e5e7eb;
-  margin-top: 0.32in;
-  padding-top: 0.22in;
-}
-.cover {
-  border-top: 0;
-  margin-top: 0;
-  padding-top: 0.1in;
-}
-""" if preview else ""
+                           visuals=visuals, preview_band=preview_band)
+    css = design_tokens.print_css(preview=preview, charts=bool(charts and charts.get("images")),
+                                  visuals=bool(visuals and visuals.placed), header_left=header_left,
+                                  header_right=header_right, footer_left=FOOTER_LEFT, fonts=fonts)
     return f"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <title>{html.escape(title)}</title>
 <style>
-@page {{
-  size: Letter;
-  margin: 0.65in 0.72in 0.82in 0.72in;
-  @bottom-center {{
-    color: #6b7280;
-    content: "- page " counter(page) " of " counter(pages) " -";
-    font-family: Arial, Helvetica, sans-serif;
-    font-size: 9pt;
-  }}
-}}
-@page:first {{
-  @bottom-center {{
-    content: "";
-  }}
-}}
-* {{ box-sizing: border-box; }}
-body {{
-  color: #1f2937;
-  font-family: Arial, Helvetica, sans-serif;
-  font-size: 12pt;
-  line-height: 1.24;
-}}
-h1 {{
-  color: #4463f4;
-  font-size: 20pt;
-  line-height: 1.12;
-  margin: 0 0 0.16in;
-  page-break-after: avoid;
-}}
-h2, h3 {{
-  color: #1f2937;
-  page-break-after: avoid;
-}}
-p {{
-  margin: 0 0 0.095in;
-  orphans: 3;
-  widows: 3;
-}}
-ul, ol {{
-  margin: 0 0 0.11in 0.24in;
-  padding-left: 0.2in;
-}}
-li {{
-  margin: 0 0 0.055in;
-}}
-table {{
-  border-collapse: collapse;
-  width: 100%;
-  margin: 0.08in 0 0.18in;
-  page-break-inside: avoid;
-}}
-th, td {{
-  border: 1px solid #d1d5db;
-  padding: 6px 8px;
-  vertical-align: top;
-}}
-th {{
-  background: #eef2ff;
-  color: #1f2937;
-  font-weight: 700;
-}}
-.msa table td {{
-  padding: 12px 10px;
-}}
-.msa table tr:nth-last-child(-n+2) td {{
-  padding-bottom: 20px;
-}}
-.toc-table {{
-  border-collapse: collapse;
-  margin-bottom: 0.22in;
-  margin-top: 0.12in;
-  width: 100%;
-}}
-.toc-table td {{
-  border: 0;
-  border-bottom: 1px dotted #cbd5e1;
-  padding: 5px 0;
-}}
-.toc-table td:last-child {{
-  text-align: right;
-  width: 0.7in;
-}}
-a {{ color: #3152d9; }}
-hr {{
-  border: 0;
-  border-top: 1px solid #d1d5db;
-  margin: 0.2in 0;
-}}
-.brand-line {{
-  color: #4463f4;
-  font-size: 18pt;
-  font-weight: 700;
-  text-align: center;
-  margin-top: 0.15in;
-}}
-.logo {{
-  display: block;
-  height: auto;
-  margin: 0.16in auto 0.28in;
-  max-width: 5.2in;
-}}
-.client-logo {{
-  display: block;
-  height: auto;
-  margin: 0 auto 0.16in;
-  max-height: 1.1in;
-  max-width: 3.25in;
-  object-fit: contain;
-}}
-.page-break {{
-  break-before: page;
-  page-break-before: always;
-}}
-.proposal-title {{
-  color: #111827;
-  font-size: 24pt;
-  text-align: center;
-  margin-top: 0.2in;
-}}
-.cover {{
-  text-align: center;
-  page-break-after: always;
-  padding-top: 0.28in;
-}}
-.cover h1 {{
-  margin-top: 0.22in;
-}}
-.cover p {{
-  margin-bottom: 0.08in;
-}}
-.cover-prepared {{
-  font-weight: 700;
-  margin: 0.2in 0 0.16in;
-}}
-.cover-contact {{
-  margin: 0 0 0.02in;
-}}
-.cover-url {{
-  margin: 0.16in 0 0.18in;
-}}
-.signature-block {{
-  margin-top: 0.18in;
-}}
-.signature-block p {{
-  margin: 0 0 0.025in;
-}}
-.signature-block .signature-spacer {{
-  height: 0.13in;
-}}
-.version-history {{
-  page-break-after: always;
-}}
-.toc {{
-  page-break-after: auto;
-}}
-.section {{
-  break-before: page;
-  page-break-before: always;
-}}
-.section.compact {{
-  break-before: auto;
-  page-break-before: auto;
-  margin-top: 0.16in;
-}}
-.section h1 {{
-  margin-top: 0;
-}}
-.section.issues {{
-  font-size: 10.7pt;
-  line-height: 1.13;
-}}
-.section.issues p {{
-  margin-bottom: 0.062in;
-}}
-.section.scope {{
-  font-size: 9.8pt;
-  line-height: 1.15;
-}}
-.section.scope.compact {{
-  break-before: auto;
-  page-break-before: auto;
-}}
-.section.scope h1 {{
-  font-size: 18pt;
-}}
-.section.scope li {{
-  margin-bottom: 0.035in;
-}}
-.section.pricing {{
-  font-size: 11.6pt;
-  line-height: 1.16;
-}}
-.section.pricing p {{
-  margin-bottom: 0.062in;
-}}
-.section.glance {{
-  font-size: 10.6pt;
-  line-height: 1.16;
-}}
-.section.glance p {{
-  margin-bottom: 0.062in;
-}}
-.section.glance table {{
-  margin: 0.04in 0 0.1in;
-}}
-.section.appendices {{
-  font-size: 10.6pt;
-  line-height: 1.16;
-}}
-.section.appendices h2 {{
-  break-after: avoid;
-  page-break-after: avoid;
-}}
-.msa {{
-  break-before: page;
-  page-break-before: always;
-  font-size: 9.4pt;
-  line-height: 1.18;
-}}
-.msa h1 {{
-  font-size: 16pt;
-}}
-{chart_css}{preview_css}
+{css}
 </style>
 </head>
 <body>
@@ -1027,32 +802,51 @@ def _parse_markdown(
     compact_headings: set[str] | None = None,
     charts: dict | None = None,
     visuals=None,
+    *,
+    preview_band: str | None = None,
 ) -> str:
     lines = markdown.splitlines()
     # Build the printed TOC from the headings this document actually contains, so a
     # suppressed section (e.g. Scope Limitations) never leaves an orphan TOC row.
-    present_headings = {
+    top_level_headings = [
         _clean_markdown(match.group(1))
         for match in (re.match(r"^#\s+(.+?)\s*$", line) for line in lines)
         if match
-    }
+    ]
+    present_headings = set(top_level_headings)
     toc_items = [item for item in TOC_ITEMS if item in present_headings]
+    # Section numbers are rendered here, never written into the Markdown (WS13).
+    numbers = design_tokens.section_number_rules(top_level_headings, glance_heading=GLANCE_HEADING,
+                                                 msa_heading=MSA_SECTION_HEADING)
+    version = _version_history_version(lines)
     output: list[str] = []
     paragraph: list[str] = []
     list_type: str | None = None
     table_rows: list[list[str]] = []
     in_msa = False
     section_open = False
+    cover_open = False
     signature_open = False
     in_toc = False
     in_glance = False
     toc_written = False
     top_level_heading_index = 0
+    figure_section: int | None = None  # the number of the section figures are counted in (None: not numbered)
+    figure_count = 0
+
+    def next_figure() -> str | None:
+        nonlocal figure_count
+        if figure_section is None:
+            return None
+        figure_count += 1
+        return f"{figure_section}.{figure_count}"
 
     def flush_paragraph() -> None:
         nonlocal paragraph
         if paragraph:
-            output.append(f"<p>{_inline_markdown(' '.join(paragraph).rstrip(), base_dir)}</p>")
+            text = " ".join(paragraph).rstrip()
+            callout = design_tokens.classify_paragraph(text)
+            output.append(_callout_html(callout, base_dir) if callout else f"<p>{_inline_markdown(text, base_dir)}</p>")
             paragraph = []
 
     def flush_list() -> None:
@@ -1069,14 +863,23 @@ def _parse_markdown(
         table_rows = []
         if len(rows) >= 2 and all(re.fullmatch(r"\s*:?-{3,}:?\s*", cell) for cell in rows[1]):
             header, body_rows = rows[0], rows[2:]
+            # `---:` right-aligns a column (numbers); `:---` and `:---:` keep the default.
+            right = [cell.strip().endswith(":") and not cell.strip().startswith(":") for cell in rows[1]]
         else:
-            header, body_rows = None, rows
-        output.append("<table>")
+            header, body_rows, right = None, rows, []
+
+        def cell(tag: str, index: int, value: str) -> str:
+            align = ' class="r"' if index < len(right) and right[index] else ""
+            return f"<{tag}{align}>{_inline_markdown(value, base_dir)}</{tag}>"
+
+        # A long table (the milestone table can run a page) may break across pages; its header row repeats.
+        output.append('<table class="long">' if len(body_rows) > LONG_TABLE_ROWS else "<table>")
         if header:
-            output.append("<thead><tr>" + "".join(f"<th>{_inline_markdown(cell, base_dir)}</th>" for cell in header) + "</tr></thead>")
+            output.append("<thead><tr>" + "".join(cell("th", index, value) for index, value in enumerate(header)) + "</tr></thead>")
         output.append("<tbody>")
         for row in body_rows:
-            output.append("<tr>" + "".join(f"<td>{_inline_markdown(cell, base_dir)}</td>" for cell in row) + "</tr>")
+            row_class = ' class="total"' if row and row[0] == "Total" else ""
+            output.append(f"<tr{row_class}>" + "".join(cell("td", index, value) for index, value in enumerate(row)) + "</tr>")
         output.append("</tbody></table>")
 
     def flush_all() -> None:
@@ -1085,7 +888,11 @@ def _parse_markdown(
         flush_table()
 
     def close_section() -> None:
-        nonlocal section_open
+        nonlocal section_open, cover_open
+        if cover_open:
+            # Everything emitted so far is the cover (the logo and art lines come before its title heading).
+            output[:] = [_cover_html(output, version)]
+            cover_open = False
         if section_open:
             output.append("</section>")
             section_open = False
@@ -1103,7 +910,9 @@ def _parse_markdown(
         output.append('<table class="toc-table">')
         for item in toc_items:
             page = toc_pages.get(item, "") if toc_pages else ""
-            output.append(f"<tr><td>{html.escape(item)}</td><td>{html.escape(str(page))}</td></tr>")
+            number = numbers.get(item)
+            label = f"{number}  {item}" if number else item
+            output.append(f"<tr><td>{html.escape(label)}</td><td>{html.escape(str(page))}</td></tr>")
         output.append("</table>")
         toc_written = True
 
@@ -1139,6 +948,8 @@ def _parse_markdown(
             flush_all()
             src, alt, _width = image_match.groups()
             logo_class = "client-logo" if "client" in alt.lower() else "logo"
+            if logo_class == "logo":
+                src = _band_logo_src(src, base_dir)
             output.append(f'<img class="{logo_class}" src="{_asset_uri(src, base_dir)}" alt="{html.escape(alt)}">')
             continue
 
@@ -1146,12 +957,12 @@ def _parse_markdown(
             placed = visual_placement.placed_for_line(visuals, line)
             if placed is not None:
                 flush_all()
-                output.append(_visual_html(placed, base_dir))
+                output.append(_visual_html(placed, base_dir, figure=next_figure() if _is_concept_visual(placed) else None))
                 continue
             image = _chart_image(charts, line)
             if image is not None:
                 flush_all()
-                output.append(_chart_figure_html(image))
+                output.append(_chart_figure_html(image, figure=next_figure()))
             continue
 
         raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())
@@ -1187,11 +998,23 @@ def _parse_markdown(
             if text == "Master Services Agreement":
                 in_msa = True
                 class_name = "msa"
-            if level == 1 and class_name:
+            number = numbers.get(text) if level == 1 and not in_msa else None
+            if level == 1:
+                figure_section, figure_count = number, 0
+            if level == 1 and class_name == "cover":
                 close_section()
-                output.append(f'<section class="{class_name}">')
+                cover_open = True
+                output.append(f'<h1 class="proposal-title">{html.escape(text)}</h1>')
+            elif level == 1 and class_name:
+                close_section()
+                output.append(f'<section class="{class_name}{_density_class(class_name)}">')
+                if preview_band is not None:
+                    # @page margin boxes do not exist on screen; the preview shows the running header in the page.
+                    output.append(f'<div class="preview-band">{html.escape(preview_band)}</div>')
                 section_open = True
-                output.append(f"<h1>{html.escape(text)}</h1>")
+                output.append(_h1_html(text, number))
+            elif level == 1:
+                output.append(_h1_html(text, number))
             else:
                 output.append(f"<h{level}>{html.escape(text)}</h{level}>")
             if text == "Table of Contents":
@@ -1204,12 +1027,18 @@ def _parse_markdown(
             continue
         if bullet or numbered:
             flush_paragraph()
+            item = bullet.group(1) if bullet else numbered.group(1)
+            callout = design_tokens.classify_paragraph(item)
+            if callout:
+                # The callout card replaces the bullet (the engine Pricing emits `- Payment terms: ...`).
+                flush_list()
+                output.append(_callout_html(callout, base_dir))
+                continue
             tag = "ul" if bullet else "ol"
             if list_type != tag:
                 flush_list()
                 output.append(f"<{tag}>")
                 list_type = tag
-            item = bullet.group(1) if bullet else numbered.group(1)
             output.append(f"<li>{_inline_markdown(item, base_dir)}</li>")
             continue
 
@@ -1234,6 +1063,83 @@ def _parse_markdown(
     close_signature()
     close_section()
     return "\n".join(output)
+
+
+def _h1_html(text: str, number: int | None) -> str:
+    """A top-level heading; a numbered section's number sits in its own span, with no space before the text."""
+    prefix = f'<span class="num">{number}</span>' if number is not None else ""
+    return f"<h1>{prefix}{html.escape(text)}</h1>"
+
+
+def _density_class(class_name: str) -> str:
+    """The type density of a section: legal for the MSA, dense for the glance, Appendices and Scope, body for the rest."""
+    classes = set(class_name.split())
+    if "msa" in classes:
+        return " density-legal"
+    if "section" not in classes:
+        return ""
+    return " density-dense" if classes & {"glance", "appendices", "scope"} else " density-body"
+
+
+def _callout_html(callout, base_dir: Path) -> str:
+    """A callout card; its text reads exactly as the paragraph did ("Payment terms: ..."), so extract sees no change."""
+    return (f'<div class="callout"><p><span class="callout-label">{html.escape(callout.label)}</span> '
+            f"{_inline_markdown(callout.body, base_dir)}</p></div>")
+
+
+def _version_history_version(lines: list[str]) -> str | None:
+    """The version in the first body row of the version-history table (the cover's sub-line), or None."""
+    for index, line in enumerate(lines[:-2]):
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")] if line.strip().startswith("|") else []
+        row = lines[index + 2].strip()
+        if "Version" in cells and row.startswith("|"):
+            values = [cell.strip() for cell in row.strip("|").split("|")]
+            position = cells.index("Version")
+            return values[position] if position < len(values) and values[position] else None
+    return None
+
+
+def _band_logo_src(src: str, base_dir: Path) -> str:
+    """The cover band is navy, so it takes the white-text logo (logo-dark.png) when it sits beside the light one."""
+    dark = Path(src).with_name("logo-dark.png")
+    if Path(src).name == "logo-light.png" and (base_dir / dark).exists():
+        return dark.as_posix()
+    return src
+
+
+def _cover_html(parts: list[str], version: str | None) -> str:
+    """Re-arrange the cover's rendered lines (logo, art, title, "Proposal For:", brand line, prepared-by block, date)
+    into the navy band, the prepared-for block and the foot. The Markdown lines themselves are unchanged."""
+    logo = client_logo = art = title = date = url = client = ""
+    body: list[str] = []
+    for part in parts:
+        if part.startswith('<img class="logo"'):
+            logo = part
+        elif part.startswith('<img class="client-logo"'):
+            client_logo = part
+        elif part.startswith('<img class="cover-art"'):
+            art = part
+        elif part.startswith('<h1 class="proposal-title">'):
+            title = part
+        elif part == "<p>Proposal For:</p>":
+            continue  # it becomes the band's eyebrow
+        elif part.startswith("<p>Prepared "):
+            date = '<p class="cover-date">' + part[len("<p>"):]
+        else:
+            body.append(part)
+            if part.startswith('<p class="cover-url">'):
+                url = re.sub(r"<[^>]+>", "", part)
+            elif part.startswith('<p class="brand-line">'):
+                client = re.sub(r"<[^>]+>", "", part)
+    band_class = "cover-band with-art" if art else "cover-band"
+    sub = f'<p class="cover-sub">Version {html.escape(version)}</p>' if version else ""
+    band = (f'<div class="{band_class}">{logo}<p class="eyebrow">Proposal for</p><div class="accent"></div>'
+            f"{title}{sub}</div>")
+    prepared_for = (f'<div class="cover-body"><p class="eyebrow muted">Prepared for</p>{client_logo}{"".join(body)}'
+                    f"{date}</div>")
+    confidential = f"Confidential · Prepared for {client}" if client else "Confidential"
+    foot = f'<div class="cover-foot"><span>{url}</span><span>{confidential}</span></div>'
+    return f'<section class="cover">{band}{art}{prepared_for}{foot}</section>'
 
 
 def _section_class(text: str, in_msa: bool, heading_index: int, compact_headings: set[str]) -> str:

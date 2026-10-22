@@ -96,3 +96,9 @@ def test_pdf_helpers_on_a_real_render() -> None:
         assert art.print_html_chart_count(html.read_text(encoding="utf-8")) == 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def test_toc_lines_with_section_numbers() -> None:
+    text = "Table of Contents\nDocument Version History 2\n1 Overview & Objectives 3\n2 Pricing 9\nMaster Services Agreement 12\n1 Overview & Objectives\n"
+    assert art.pdf_toc_matches_headings(text, ["Overview & Objectives", "Pricing", "Master Services Agreement"]) == []
+    assert art.pdf_toc_matches_headings(text, ["Pricing", "Exhibit A"]) == ["Exhibit A"]

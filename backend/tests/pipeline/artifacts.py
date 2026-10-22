@@ -25,11 +25,12 @@ def pdf_text(path: Path) -> str:
 
 
 TOC_PAGE_RE = re.compile(r"[\s.\u2026]*\d+$")
+TOC_NUMBER_RE = re.compile(r"^\d+\s+")  # the rendered section number (WS13): "6  Pricing"
 
 
 def _toc_entry(line: str) -> str:
-    """A TOC line without its dot leader and page number ("Pricing ..... 6" -> "Pricing")."""
-    return TOC_PAGE_RE.sub("", line.strip()).strip()
+    """A TOC line without its section number, dot leader and page number ("6 Pricing ..... 9" -> "Pricing")."""
+    return TOC_NUMBER_RE.sub("", TOC_PAGE_RE.sub("", line.strip()).strip())
 
 
 def pdf_toc_matches_headings(text: str, headings: list[str]) -> list[str]:

@@ -25,9 +25,10 @@ def test_preview_places_the_cover_banners_and_concepts(visual_db) -> None:
     assert html.count('<figure class="visual visual-banner">') == 3
     assert html.count('<figure class="visual visual-concept">') == 2
     for heading in ("Overview &amp; Objectives", "Issues You Face", "Solutions That Define Success"):
-        assert re.search(rf"<h1>{heading}</h1>\s*<figure class=\"visual visual-banner\">", html)
-    assert "<figcaption>Concept: Caption for concept_1</figcaption>" in html and 'alt="Caption for concept_2"' in html
-    assert "img.logo:has(+ img.cover-art)" in html and "data:image/jpeg;base64," in html
+        assert re.search(rf"<h1><span class=\"num\">\d+</span>{heading}</h1>\s*<figure class=\"visual visual-banner\">", html)
+    assert re.search(r'<figcaption><span class="fig-num">Figure \d+\.1</span> — Concept: Caption for concept_1</figcaption>', html)
+    assert 'alt="Caption for concept_2"' in html
+    assert ".cover-band.with-art" in html and '<div class="cover-band with-art">' in html and "data:image/jpeg;base64," in html
     assert "visual:" not in html
     assert "<figure" not in html.split("Master Services Agreement")[-1]
 
@@ -120,7 +121,7 @@ def test_cover_stays_on_one_page(visual_db, monkeypatch) -> None:
         record = docs.generate_pdf(s, p.id, force=True, output_dir=out)
         pages = [page.extract_text() or "" for page in PdfReader(out / record.storage_key).pages]
         # The whole cover (title through "Prepared by") is page 1, and the Table of Contents starts page 2.
-        assert "LMI Automation" in pages[0] and "Prepared by" in pages[0]
+        assert "LMI AUTOMATION" in pages[0].upper() and "Prepared by" in pages[0]  # the band sets the title in capitals
         assert "Prepared by" not in pages[1] and "Table of Contents" not in pages[0]
         assert "Table of Contents" in pages[1]
     finally:

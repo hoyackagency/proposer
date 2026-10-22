@@ -176,8 +176,9 @@ def test_print_html_toc_renders_page_numbers(tmp_path) -> None:
     html = _markdown_to_print_html(source, toc_pages={"Overview & Objectives": 4, "Pricing": 8})
 
     assert '<table class="toc-table">' in html
-    assert "<td>Overview &amp; Objectives</td><td>4</td>" in html
-    assert "<td>Pricing</td><td>8</td>" in html
+    # The rows carry the rendered section numbers (WS13); the page numbers are the ones passed in.
+    assert "<td>1  Overview &amp; Objectives</td><td>4</td>" in html
+    assert "<td>2  Pricing</td><td>8</td>" in html
 
 
 def test_msa_customer_fields_are_populated_without_entity_type() -> None:
