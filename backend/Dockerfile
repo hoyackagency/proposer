@@ -23,6 +23,8 @@ EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM runtime AS test
+# REPO_ROOT / "assets" resolves to /assets in-image (the runtime stage gets it from the compose mount).
+COPY assets /assets
 COPY mcp-server ./mcp-server
 RUN pip install --no-cache-dir -e ".[dev]" -e "./mcp-server[dev]"
 COPY backend/tests ./tests

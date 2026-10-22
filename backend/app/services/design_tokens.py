@@ -1,0 +1,595 @@
+"""Document design tokens: the one place colours, type, fonts and page geometry are defined.
+
+Both renderers read from here: the HTML/PDF path through ``print_css`` and ``font_face_css``, the DOCX path through
+``rgb``, ``fill`` and ``pt``. The charts take their palette from ``chart_theme``.
+"""
+
+import base64
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from docx.shared import Pt, RGBColor
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+Theme = Literal["hoyack", "plain"]
+HOYACK: Theme = "hoyack"
+PLAIN: Theme = "plain"
+
+COLORS: dict[str, str] = {
+    "navy": "#0F1B3D",
+    "blue": "#4465FB",
+    "orange": "#F76A0C",
+    "ink": "#111827",
+    "ink_soft": "#374151",
+    "grey": "#6B7280",
+    "rule": "#D8DCE6",
+    "zebra": "#F4F6FC",
+    "callout_bg": "#EEF2FF",
+    "white": "#FFFFFF",
+}
+# Chart axis lines are the one colour outside the palette (a lighter grey than the table rule).
+CHART_AXIS = "#D1D5DB"
+
+FONT_DISPLAY = "Teko"
+FONT_DISPLAY_FALLBACK = ("Arial Narrow", "Arial")
+FONT_BODY = "Open Sans"
+FONT_BODY_FALLBACK = ("Arial",)
+
+
+def font_stack(kind: Literal["display", "body"]) -> str:
+    if kind == "display":
+        names = (FONT_DISPLAY, *FONT_DISPLAY_FALLBACK)
+    else:
+        names = (FONT_BODY, *FONT_BODY_FALLBACK)
+    return ", ".join(f'"{name}"' if " " in name else name for name in names) + ", sans-serif"
+
+
+@dataclass(frozen=True)
+class TypeStyle:
+    size_pt: float
+    line_height: float
+    family: str
+    weight: int
+    uppercase: bool = False
+    tracking_em: float = 0.0
+
+
+TYPE: dict[str, TypeStyle] = {
+    "title": TypeStyle(40, 1.0, FONT_DISPLAY, 500, uppercase=True),
+    "h1": TypeStyle(26, 1.1, FONT_DISPLAY, 500),
+    "h2": TypeStyle(15, 1.2, FONT_DISPLAY, 500),
+    "h3": TypeStyle(11.5, 1.3, FONT_BODY, 700),
+    "body": TypeStyle(10.5, 1.45, FONT_BODY, 400),
+    "dense": TypeStyle(9.5, 1.35, FONT_BODY, 400),
+    "legal": TypeStyle(9, 1.3, FONT_BODY, 400),
+    "small": TypeStyle(8, 1.3, FONT_BODY, 400),
+    "eyebrow": TypeStyle(15, 1.2, FONT_DISPLAY, 500, uppercase=True, tracking_em=0.18),
+    "table": TypeStyle(9, 1.35, FONT_BODY, 400),
+    "table_head": TypeStyle(8, 1.3, FONT_BODY, 700, uppercase=True, tracking_em=0.06),
+}
+
+
+@dataclass(frozen=True)
+class Page:
+    size: str
+    top_in: float
+    side_in: float
+    bottom_in: float
+    header_in: float
+    footer_in: float
+
+
+PAGE = Page(size="Letter", top_in=0.75, side_in=0.72, bottom_in=0.85, header_in=0.3, footer_in=0.35)
+RADIUS_PT = 8
+SPACE_PT = (4, 8, 12, 18, 24)
+
+FONTS_DIR = REPO_ROOT / "assets" / "fonts"
+FONT_FILES: dict[tuple[str, int, str], str] = {
+    (FONT_DISPLAY, 500, "normal"): "Teko-Medium.ttf",
+    (FONT_BODY, 400, "normal"): "OpenSans-Regular.ttf",
+    (FONT_BODY, 400, "italic"): "OpenSans-Italic.ttf",
+    (FONT_BODY, 600, "normal"): "OpenSans-SemiBold.ttf",
+    (FONT_BODY, 700, "normal"): "OpenSans-Bold.ttf",
+}
+
+for _file in FONT_FILES.values():
+    if not (FONTS_DIR / _file).is_file():
+        raise RuntimeError(f"design_tokens: missing font file {FONTS_DIR / _file}")
+
+
+@lru_cache(maxsize=None)
+def _font_data_uri(file: str) -> str:
+    encoded = base64.b64encode((FONTS_DIR / file).read_bytes()).decode("ascii")
+    return f"data:font/ttf;base64,{encoded}"
+
+
+def font_face_css(mode: Literal["data", "url"], url_prefix: str = "/api/v1/assets/fonts/") -> str:
+    """The @font-face rules: base64 data URIs for the print HTML, route URLs for the preview."""
+    rules = []
+    for (family, weight, style), file in FONT_FILES.items():
+        source = _font_data_uri(file) if mode == "data" else f"{url_prefix}{file}"
+        rules.append(
+            f'@font-face {{ font-family: "{family}"; font-style: {style}; font-weight: {weight}; '
+            f'src: url("{source}") format("truetype"); }}'
+        )
+    return "\n".join(rules) + "\n"
+
+
+def css_string(value: str) -> str:
+    """Escape text for use inside a double-quoted CSS ``content:`` string."""
+    cleaned = re.sub(r"<[^>]*>", "", value)  # whole tags go (so "</style>" cannot leave "/style" behind)
+    cleaned = cleaned.replace("<", "").replace(">", "")
+    cleaned = cleaned.replace("\\", "\\\\").replace('"', '\\"')
+    return re.sub(r"[\r\n]+", " ", cleaned)
+
+
+CHART_FIGURE_CSS = """
+figure.chart { margin: 10px 0 14px; page-break-inside: avoid; break-inside: avoid; }
+figure.chart svg { display: block; width: 100%; height: auto; }
+figure.chart figcaption { font-size: 9pt; color: #6B7280; }
+"""
+# WS5 visuals: full-width art. With a cover band the Hoyack logo shrinks so the cover stays on one page.
+VISUAL_CSS = """
+img.cover-art { display: block; width: 100%; max-width: 6.5in; height: auto; margin: 0.06in auto 0.04in; }
+img.logo:has(+ img.cover-art) { max-width: 3.4in; margin: 0.06in auto 0.12in; }
+img.cover-art + section.cover { padding-top: 0.04in; }
+img.cover-art + section.cover h1 { margin-top: 0.08in; }
+figure.visual { margin: 0.04in 0 0.16in; page-break-inside: avoid; break-inside: avoid; }
+figure.visual img { display: block; width: 100%; height: auto; }
+figure.visual-concept figcaption { font-size: 9pt; color: #6B7280; margin-top: 0.04in; }
+h1 + figure.visual-banner { break-before: avoid; page-break-before: avoid; }
+"""
+
+CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
+
+
+@dataclass(frozen=True)
+class Callout:
+    label: str
+    body: str
+
+
+def classify_paragraph(text: str) -> Callout | None:
+    """A paragraph (or bullet) that starts with a recognised label is a callout; anything else is not."""
+    stripped = text.strip()
+    if stripped.startswith("- "):
+        stripped = stripped[2:].lstrip()
+    for label in CALLOUT_LABELS:
+        if stripped.startswith(label):
+            return Callout(label, stripped[len(label):].strip())
+    return None
+
+
+_UNNUMBERED_FRONT_MATTER = ("Table of Contents", "Document Version History")
+
+
+def section_number_rules(headings: list[str], *, glance_heading: str, msa_heading: str) -> dict[str, int | None]:
+    """Number the top-level sections 1..n in reading order.
+
+    The first heading is the cover title, front matter is unnumbered, and the MSA and anything after it are
+    attachments with their own numbering. The glance page (``glance_heading``) is numbered like any other section.
+    """
+    numbers: dict[str, int | None] = {}
+    counter = 0
+    after_msa = False
+    for index, heading in enumerate(headings):
+        if heading == msa_heading:
+            after_msa = True
+        if index == 0 or after_msa or heading in _UNNUMBERED_FRONT_MATTER:
+            numbers[heading] = None
+            continue
+        counter += 1
+        numbers[heading] = counter
+    return numbers
+
+
+def chart_theme() -> dict:
+    return {
+        "font": font_stack("body"),
+        "title": COLORS["ink"],
+        "label": COLORS["ink_soft"],
+        "axis": CHART_AXIS,
+        "source": COLORS["grey"],
+        "series": [COLORS["blue"], COLORS["navy"], "#8FA3FF", COLORS["grey"], COLORS["orange"]],
+    }
+
+
+def rgb(name: str) -> RGBColor:
+    return RGBColor.from_string(COLORS[name].lstrip("#"))
+
+
+def fill(name: str) -> str:
+    return COLORS[name].lstrip("#")
+
+
+def pt(key: str) -> Pt:
+    return Pt(TYPE[key].size_pt)
+
+
+def _type_css(key: str) -> str:
+    style = TYPE[key]
+    family = font_stack("display" if style.family == FONT_DISPLAY else "body")
+    rules = f"font-family: {family}; font-size: {style.size_pt}pt; line-height: {style.line_height}; font-weight: {style.weight};"
+    if style.uppercase:
+        rules += " text-transform: uppercase;"
+    if style.tracking_em:
+        rules += f" letter-spacing: {style.tracking_em}em;"
+    return rules
+
+
+def _root_css() -> str:
+    lines = [f"  --color-{name.replace('_', '-')}: {value};" for name, value in COLORS.items()]
+    lines.append(f"  --font-display: {font_stack('display')};")
+    lines.append(f"  --font-body: {font_stack('body')};")
+    lines.append(f"  --radius-card: {RADIUS_PT}pt;")
+    lines.extend(f"  --space-{index + 1}: {value}pt;" for index, value in enumerate(SPACE_PT))
+    return ":root {\n" + "\n".join(lines) + "\n}\n"
+
+
+def _page_css(header_left: str, header_right: str, footer_left: str) -> str:
+    box = f'font: {TYPE["small"].size_pt}pt "Open Sans", Arial, sans-serif; color: {COLORS["grey"]};'
+    top_pad = f"vertical-align: top; padding-top: {PAGE.header_in}in;"
+    bottom_pad = f"vertical-align: bottom; padding-bottom: {PAGE.footer_in}in;"
+    return f"""@page {{
+  size: {PAGE.size};
+  margin: {PAGE.top_in}in {PAGE.side_in}in {PAGE.bottom_in}in {PAGE.side_in}in;
+  @top-left {{ content: "{css_string(header_left)}"; {box} {top_pad} }}
+  @top-right {{ content: "{css_string(header_right)}"; {box} {top_pad} }}
+  @bottom-left {{ content: "{css_string(footer_left)}"; {box} {bottom_pad} }}
+  @bottom-right {{ content: "Page " counter(page) " of " counter(pages); {box} {bottom_pad} }}
+}}
+@page :first {{
+  @top-left {{ content: ""; }}
+  @top-right {{ content: ""; }}
+  @bottom-left {{ content: ""; }}
+  @bottom-right {{ content: ""; }}
+}}
+"""
+
+
+def _component_css() -> str:
+    c = COLORS
+    return f"""
+* {{ box-sizing: border-box; }}
+body {{
+  color: {c["ink"]};
+  {_type_css("body")}
+}}
+.density-body {{ {_type_css("body")} }}
+.density-dense {{ {_type_css("dense")} }}
+.density-legal {{ {_type_css("legal")} }}
+h1 {{
+  color: {c["blue"]};
+  {_type_css("h1")}
+  border-bottom: 1pt solid {c["navy"]};
+  padding-bottom: 4pt;
+  margin: 0 0 12pt;
+  page-break-after: avoid;
+  break-after: avoid;
+}}
+h1 .num {{
+  opacity: 0.55;
+  margin-right: 6pt;
+}}
+h2 {{
+  color: {c["navy"]};
+  {_type_css("h2")}
+  margin: 12pt 0 4pt;
+  page-break-after: avoid;
+  break-after: avoid;
+}}
+h3 {{
+  color: {c["navy"]};
+  {_type_css("h3")}
+  margin: 8pt 0 4pt;
+  page-break-after: avoid;
+  break-after: avoid;
+}}
+p {{
+  margin: 0 0 {SPACE_PT[1]}pt;
+  orphans: 3;
+  widows: 3;
+}}
+ul, ol {{
+  margin: 0 0 {SPACE_PT[1]}pt 0.24in;
+  padding-left: 0.2in;
+}}
+li {{
+  margin: 0 0 {SPACE_PT[0]}pt;
+}}
+table {{
+  border-collapse: collapse;
+  width: 100%;
+  margin: {SPACE_PT[1]}pt 0 {SPACE_PT[2]}pt;
+  page-break-inside: avoid;
+  {_type_css("table")}
+}}
+thead {{ display: table-header-group; }}
+tr {{ page-break-inside: avoid; }}
+th, td {{
+  border: 0;
+  border-bottom: 0.5pt solid {c["rule"]};
+  padding: 5pt 6pt;
+  vertical-align: top;
+  text-align: left;
+}}
+th {{
+  background: {c["navy"]};
+  color: {c["white"]};
+  {_type_css("table_head")}
+}}
+tbody tr:nth-child(even) td {{ background: {c["zebra"]}; }}
+tr.total td {{
+  border-top: 1pt solid {c["navy"]};
+  color: {c["blue"]};
+  font-weight: 700;
+}}
+.msa table td {{
+  padding: 12px 10px;
+}}
+.msa table tr:nth-last-child(-n+2) td {{
+  padding-bottom: 20px;
+}}
+.toc-table {{
+  border-collapse: collapse;
+  margin-bottom: 0.22in;
+  margin-top: 0.12in;
+  width: 100%;
+}}
+.toc-table td {{
+  background: transparent;
+  border: 0;
+  border-bottom: 1px dotted {c["rule"]};
+  padding: 5px 0;
+}}
+.toc-table td:last-child {{
+  text-align: right;
+  width: 0.7in;
+}}
+a {{ color: {c["blue"]}; text-decoration: none; }}
+hr {{
+  border: 0;
+  border-top: 1px solid {c["rule"]};
+  margin: 0.2in 0;
+}}
+.callout {{
+  background: {c["callout_bg"]};
+  border-left: 3pt solid {c["orange"]};
+  border-radius: 0 {RADIUS_PT}pt {RADIUS_PT}pt 0;
+  margin: {SPACE_PT[1]}pt 0 {SPACE_PT[2]}pt;
+  padding: {SPACE_PT[1]}pt {SPACE_PT[2]}pt;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}}
+.callout .callout-title {{
+  color: {c["navy"]};
+  font-family: {font_stack("display")};
+  font-size: 14pt;
+  line-height: 1.1;
+  margin: 0 0 2pt;
+}}
+.callout p {{
+  font-size: {TYPE["dense"].size_pt}pt;
+  margin: 0;
+}}
+.tiles {{
+  display: flex;
+  gap: {SPACE_PT[1]}pt;
+  margin: {SPACE_PT[1]}pt 0 {SPACE_PT[2]}pt;
+}}
+.tile {{
+  border: 1pt solid {c["blue"]};
+  border-radius: {RADIUS_PT}pt;
+  flex: 1;
+  padding: {SPACE_PT[1]}pt {SPACE_PT[2]}pt;
+  text-align: center;
+}}
+.tile .tile-value {{
+  color: {c["blue"]};
+  font-family: {font_stack("display")};
+  font-size: 24pt;
+  line-height: 1.1;
+}}
+.tile .tile-label {{
+  color: {c["ink_soft"]};
+  font-size: {TYPE["small"].size_pt}pt;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}}
+figcaption.numbered {{
+  color: {c["grey"]};
+  font-size: {TYPE["small"].size_pt}pt;
+  font-style: italic;
+}}
+.eyebrow {{
+  color: {c["blue"]};
+  {_type_css("eyebrow")}
+  margin: 0;
+}}
+.brand-line {{
+  color: {c["navy"]};
+  font-family: {font_stack("display")};
+  font-size: 30pt;
+  line-height: 1.1;
+  text-align: center;
+  margin-top: 0.15in;
+}}
+.logo {{
+  display: block;
+  height: auto;
+  margin: 0.16in auto 0.28in;
+  max-width: 5.2in;
+}}
+.client-logo {{
+  display: block;
+  height: auto;
+  margin: 0 auto 0.16in;
+  max-height: 1.1in;
+  max-width: 3.25in;
+  object-fit: contain;
+}}
+.page-break {{
+  break-before: page;
+  page-break-before: always;
+}}
+.proposal-title {{
+  color: {c["ink"]};
+  {_type_css("title")}
+  text-align: center;
+  margin-top: 0.2in;
+}}
+.cover-band {{
+  background: {c["navy"]};
+  color: {c["white"]};
+  margin: -{PAGE.top_in}in -{PAGE.side_in}in 0.3in;
+  min-height: 3.6in;
+  padding: 0.5in {PAGE.side_in}in 0.4in;
+  text-align: left;
+}}
+.cover-band h1 {{
+  border-bottom: 0;
+  color: {c["white"]};
+  {_type_css("title")}
+  margin: 0.1in 0 0.08in;
+}}
+.cover-band .eyebrow::after {{
+  background: {c["orange"]};
+  content: "";
+  display: block;
+  height: 3pt;
+  margin: 6pt 0 10pt;
+  width: 40pt;
+}}
+.cover-foot {{
+  border-top: 1pt solid {c["blue"]};
+  color: {c["grey"]};
+  display: flex;
+  font-size: {TYPE["small"].size_pt}pt;
+  justify-content: space-between;
+  margin-top: 0.3in;
+  padding-top: 4pt;
+}}
+.cover {{
+  text-align: center;
+  page-break-after: always;
+  padding-top: 0.28in;
+}}
+.cover h1 {{
+  margin-top: 0.22in;
+}}
+.cover p {{
+  margin-bottom: 0.08in;
+}}
+.cover-prepared {{
+  font-weight: 700;
+  margin: 0.2in 0 0.16in;
+}}
+.cover-contact {{
+  margin: 0 0 0.02in;
+}}
+.cover-url {{
+  margin: 0.16in 0 0.18in;
+}}
+.signature-block {{
+  margin-top: 0.18in;
+}}
+.signature-block p {{
+  margin: 0 0 0.025in;
+}}
+.signature-block .signature-spacer {{
+  height: 0.13in;
+}}
+.version-history {{
+  page-break-after: always;
+}}
+.toc {{
+  page-break-after: auto;
+}}
+.section {{
+  break-before: page;
+  page-break-before: always;
+}}
+.section.compact {{
+  break-before: auto;
+  page-break-before: auto;
+  margin-top: 0.16in;
+}}
+.section h1 {{
+  margin-top: 0;
+}}
+.section.glance table {{
+  margin: 0.04in 0 0.1in;
+}}
+.section.appendices h2 {{
+  break-after: avoid;
+  page-break-after: avoid;
+}}
+.msa {{
+  break-before: page;
+  page-break-before: always;
+  {_type_css("legal")}
+}}
+.msa h1 {{
+  border-bottom: 0;
+  font-size: 16pt;
+}}
+"""
+
+
+_PREVIEW_CSS = f"""
+html {{
+  background: {COLORS["zebra"]};
+}}
+body {{
+  background: {COLORS["white"]};
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
+  margin: 24px auto;
+  max-width: 8.5in;
+  min-height: 11in;
+  padding: {PAGE.top_in}in {PAGE.side_in}in {PAGE.bottom_in}in;
+}}
+.cover, .version-history, .section, .msa {{
+  border-top: 1px solid {COLORS["rule"]};
+  margin-top: 0.32in;
+  padding-top: 0.22in;
+}}
+.cover {{
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 0.1in;
+}}
+.preview-band {{
+  border-bottom: 0.75pt solid {COLORS["navy"]};
+  color: {COLORS["grey"]};
+  display: flex;
+  font-size: {TYPE["small"].size_pt}pt;
+  justify-content: space-between;
+  margin-bottom: 0.2in;
+  padding-bottom: 4pt;
+}}
+"""
+
+
+def print_css(
+    *,
+    preview: bool,
+    charts: bool,
+    visuals: bool,
+    header_left: str,
+    header_right: str,
+    footer_left: str,
+    fonts: str,
+) -> str:
+    """The full stylesheet for the print HTML (and the preview, with ``preview=True``)."""
+    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css()]
+    if charts:
+        parts.append(CHART_FIGURE_CSS)
+    if visuals:
+        parts.append(VISUAL_CSS)
+    if preview:
+        parts.append(_PREVIEW_CSS)
+    return "".join(parts)

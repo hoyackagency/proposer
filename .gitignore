@@ -15,7 +15,8 @@ dist/
 
 # Sensitive/non-source project materials
 docs/
-assets/
+assets/*
+!assets/fonts/
 inputs/
 backend/generated_documents/
 backend/client_assets/
