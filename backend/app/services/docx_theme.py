@@ -24,7 +24,8 @@ from docx.shared import Inches, Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from lxml import etree
 
-from app.services.design_tokens import COLORS, FONT_BODY, FONT_DISPLAY, HOYACK, PAGE, PLAIN, TYPE, Theme, fill, rgb
+from app.services.design_tokens import (COLORS, FONT_BODY, FONT_DISPLAY, HOYACK, NUMBER_ALPHA, PAGE, PLAIN,
+                                        TILE_LONG_VALUE, TILE_LONG_WEIGHT, TYPE, Theme, fill, rgb, split_callout, tint, Callout)
 
 LOGGER = logging.getLogger("app.docx_theme")
 
@@ -45,8 +46,8 @@ DENSE_STYLE = "Dense"  # the glance page, Appendices and Scope Limitations (type
 # as 1.05 in Word, 1.35 as 0.98 and 1.3 as 0.94.
 WORD_LINE_SPACING = {"body": 1.05, "dense": 0.98, "legal": 0.94}
 TOC_INSTRUCTION = 'TOC \\t "Section Heading,1" \\h \\z'
-# The section number in a heading is the heading blue at 55 % over white, as the print HTML's .num (opacity 0.55).
-NUMBER_COLOR = "98AAFD"
+# The section number in a heading is the heading blue at 55 % over white, as the print HTML's .num (rgba, alpha 0.55).
+NUMBER_COLOR = tint(COLORS["blue"], NUMBER_ALPHA).lstrip("#")
 # Font table entries: Word substitutes the alternate (never Calibri) on a machine without the vendored fonts.
 FONT_SUBSTITUTES = {
     FONT_DISPLAY: {"altName": "Arial Narrow", "panose1": None},
@@ -622,10 +623,10 @@ def add_toc_field(doc: Document, items: list[tuple[int | None, str]]) -> None:
 
 # --- tables, callouts, tiles, captions ---------------------------------------------------------------------------------
 
-def format_table(table, *, theme: Theme, header: bool = True, total_row: bool = False,
+def format_table(table, *, theme: Theme, header: bool = True, total_rows: frozenset[int] = frozenset(),
                  right_columns: frozenset[int] = frozenset()) -> None:
-    """HOYACK: the "Hoyack Table" style with direct header fill, zebra rows and an optional bold-blue totals row under
-    a 1 pt navy rule; the header row repeats on a page break; right_columns (the Markdown `---:` columns) are
+    """HOYACK: the "Hoyack Table" style with direct header fill, zebra rows and bold-blue totals rows (total_rows, by
+    row index) under a 1 pt navy rule; the header row repeats on a page break; right_columns (the Markdown `---:` columns) are
     right-aligned. header=False turns the style's first-row look off. PLAIN: the pre-WS13 table formatting, unchanged."""
     if theme == PLAIN:
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -659,12 +660,11 @@ def format_table(table, *, theme: Theme, header: bool = True, total_row: bool = 
         look.set(qn("w:val"), format(int(look.get(qn("w:val"), "04A0"), 16) & ~0x0020, "04X"))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.autofit = True
-    last = len(table.rows) - 1
     for row_index, row in enumerate(table.rows):
         row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
         row.height = Inches(0.26)
         is_header = header and row_index == 0
-        is_total = total_row and row_index == last and row_index > 0
+        is_total = row_index in total_rows and row_index > 0
         if is_header:
             flag = OxmlElement("w:tblHeader")
             row._tr.get_or_add_trPr().append(flag)
@@ -696,40 +696,52 @@ def format_table(table, *, theme: Theme, header: bool = True, total_row: bool = 
 
 
 def add_callout(doc: Document, label: str, body: str) -> None:
-    """A callout card: one cell on the callout background with a 3 pt orange left edge, the label in Teko 14 pt navy and
-    the body after it in the same paragraph, so the cell reads exactly as the paragraph did ("Payment terms: ...")."""
-    table = doc.add_table(rows=1, cols=1)
-    table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    _no_table_borders(table)
-    _table_width(table, TEXT_WIDTH_IN)
-    cell = table.rows[0].cells[0]
-    _shade(cell, fill("callout_bg"))
-    cell_borders(cell, {"top": None, "left": (3, COLORS["orange"]), "bottom": None, "right": None})
-    set_cell_margins(cell, top=120, bottom=120, start=180, end=180)
-    paragraph = _tight(cell.paragraphs[0])
-    _run(paragraph, label, font=FONT_DISPLAY, size=14, color="navy")
-    _run(paragraph, f" {body}" if body else "", size=TYPE["dense"].size_pt, color="ink")
-    gap(doc)  # keeps two cards from merging into one table
+    """A callout card per recognised label (a paragraph joining "Payment terms: ..." and "Ongoing support (optional):
+    ..." becomes two cards, as in the print HTML): one cell on the callout background with a 3 pt orange left edge, the
+    label in Teko 14 pt navy and the body after it in the same paragraph, so each cell reads exactly as its part of the
+    paragraph did ("Payment terms: ...")."""
+    for part in split_callout(Callout(label, body)):
+        table = doc.add_table(rows=1, cols=1)
+        table.alignment = WD_TABLE_ALIGNMENT.CENTER
+        _no_table_borders(table)
+        _table_width(table, TEXT_WIDTH_IN)
+        cell = table.rows[0].cells[0]
+        _shade(cell, fill("callout_bg"))
+        cell_borders(cell, {"top": None, "left": (3, COLORS["orange"]), "bottom": None, "right": None})
+        set_cell_margins(cell, top=120, bottom=120, start=180, end=180)
+        paragraph = _tight(cell.paragraphs[0])
+        _run(paragraph, part.label, font=FONT_DISPLAY, size=14, color="navy")
+        _run(paragraph, f" {part.body}" if part.body else "", size=TYPE["dense"].size_pt, color="ink")
+        gap(doc)  # keeps two cards from merging into one table
 
 
 def add_tiles(doc: Document, tiles: list[tuple[str, str]]) -> None:
     """The glance page's tile strip: one borderless row whose cells carry a 1 pt blue border (square corners: Word has
-    no radius), a Teko 20 pt blue value over an 8 pt uppercase grey label."""
+    no radius), a Teko 20 pt blue value over an 8 pt uppercase grey label. A value over TILE_LONG_VALUE characters
+    sets at 15 pt in a cell TILE_LONG_WEIGHT times as wide as the others (the row keeps the text width), as the print
+    HTML's .tile-value.long."""
     if not tiles:
         return
     table = doc.add_table(rows=1, cols=len(tiles))
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     _no_table_borders(table)
     _table_width(table, TEXT_WIDTH_IN)
+    long = [len(value) > TILE_LONG_VALUE for _label, value in tiles]
+    weights = [TILE_LONG_WEIGHT if is_long else 1.0 for is_long in long]
+    widths = [TEXT_WIDTH_IN * weight / sum(weights) for weight in weights]
+    table.autofit = False
+    for grid_col, inches in zip(table._tbl.tblGrid.gridCol_lst, widths, strict=True):
+        grid_col.w = Inches(inches)
     spacing = OxmlElement("w:tblCellSpacing")
     spacing.set(qn("w:w"), "80")
     spacing.set(qn("w:type"), "dxa")
     _insert_tbl_cell_spacing(table, spacing)
     blue = (1, COLORS["blue"])
-    for cell, (label, value) in zip(table.rows[0].cells, tiles, strict=True):
+    for cell, (label, value), is_long, inches in zip(table.rows[0].cells, tiles, long, widths, strict=True):
+        cell.width = Inches(inches)
         cell_borders(cell, {"top": blue, "left": blue, "bottom": blue, "right": blue})
         set_cell_margins(cell, top=100, bottom=100, start=140, end=140)
-        _run(_tight(cell.paragraphs[0], after=2), value, font=FONT_DISPLAY, size=20, color="blue")
+        _run(_tight(cell.paragraphs[0], after=2), value, font=FONT_DISPLAY, size=15 if is_long else 20, color="blue")
         _run(_tight(cell.add_paragraph()), label, size=TYPE["small"].size_pt, color="grey", caps=True, tracking_em=0.06)
     gap(doc, 10)
 

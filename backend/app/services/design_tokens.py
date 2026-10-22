@@ -34,6 +34,22 @@ COLORS: dict[str, str] = {
 # Chart axis lines are the one colour outside the palette (a lighter grey than the table rule).
 CHART_AXIS = "#D1D5DB"
 
+
+def tint(hex_colour: str, strength: float) -> str:
+    """A token colour laid over white at ``strength`` (0..1), as an opaque hex: what CSS draws for that colour at that
+    alpha on a white page. Word has no translucent text, so the DOCX takes the tint."""
+    channels = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(c * strength + 255 * (1 - strength)):02X}" for c in channels)
+
+
+# The section number in a heading: the heading blue at 55 % (the HTML draws rgba(blue, 0.55), Word this opaque tint).
+NUMBER_ALPHA = 0.55
+# The third chart series: a light tint of the brand blue.
+CHART_BLUE_TINT = tint(COLORS["blue"], 0.6)
+# A glance tile value longer than this many characters sets smaller (15 pt, not 20) in a wider tile, in both renderers.
+TILE_LONG_VALUE = 14
+TILE_LONG_WEIGHT = 1.7  # the long tile's width relative to the others
+
 FONT_DISPLAY = "Teko"
 FONT_DISPLAY_FALLBACK = ("Arial Narrow", "Arial")
 FONT_BODY = "Open Sans"
@@ -162,6 +178,21 @@ class Callout:
     body: str
 
 
+def split_callout(callout: Callout) -> list[Callout]:
+    """One callout per recognised label: the frozen Markdown can join "Payment terms: ..." and "Ongoing support
+    (optional): ..." into one paragraph, which renders as two consecutive cards (each still reads "Label: body")."""
+    parts = [callout]
+    while True:
+        last = parts[-1]
+        hits = [(last.body.find(label), label) for label in CALLOUT_LABELS]
+        hits = [(index, label) for index, label in hits if index > 0 and last.body[index - 1].isspace()]
+        if not hits:
+            return parts
+        index, label = min(hits)
+        parts[-1] = Callout(last.label, last.body[:index].rstrip())
+        parts.append(Callout(label, last.body[index + len(label):].strip()))
+
+
 def classify_paragraph(text: str) -> Callout | None:
     """A paragraph (or bullet) that starts with a recognised label is a callout; anything else is not."""
     stripped = text.strip()
@@ -176,19 +207,20 @@ def classify_paragraph(text: str) -> Callout | None:
 _UNNUMBERED_FRONT_MATTER = ("Table of Contents", "Document Version History")
 
 
-def section_number_rules(headings: list[str], *, glance_heading: str, msa_heading: str) -> dict[str, int | None]:
-    """Number the top-level sections 1..n in reading order.
+def numbered_sections(toc_items: list[str], *, msa_heading: str) -> dict[str, int | None]:
+    """The section numbers both renderers print: the table-of-contents sections this document contains, 1..n in order.
 
-    The first heading is the cover title, front matter is unnumbered, and the MSA and anything after it are
-    attachments with their own numbering. The glance page (``glance_heading``) is numbered like any other section.
+    Only TOC sections are numbered (an authored ``# `` line in a draft body, the cover title and an MSA's own articles
+    never are, whatever the MSA template calls its title). Front matter and the MSA itself map to None. The glance page
+    is numbered like any other section. A heading absent from the result is not a section.
     """
     numbers: dict[str, int | None] = {}
     counter = 0
-    after_msa = False
-    for index, heading in enumerate(headings):
+    for heading in toc_items:
         if heading == msa_heading:
-            after_msa = True
-        if index == 0 or after_msa or heading in _UNNUMBERED_FRONT_MATTER:
+            numbers[heading] = None
+            break
+        if heading in _UNNUMBERED_FRONT_MATTER:
             numbers[heading] = None
             continue
         counter += 1
@@ -204,7 +236,7 @@ def chart_theme() -> dict:
         "axis": CHART_AXIS,
         "source": COLORS["grey"],
         "series_light": COLORS["callout_bg"],
-        "series": [COLORS["blue"], COLORS["navy"], "#8FA3FF", COLORS["grey"], COLORS["orange"]],
+        "series": [COLORS["blue"], COLORS["navy"], CHART_BLUE_TINT, COLORS["grey"], COLORS["orange"]],
     }
 
 
@@ -246,10 +278,15 @@ def _root_css() -> str:
     return ":root {\n" + "\n".join(lines) + "\n}\n"
 
 
+HEADER_GAP_PT = 6
+
+
 def _page_css(header_left: str, header_right: str, footer_left: str) -> str:
     box = f'font: {TYPE["small"].size_pt}pt {font_stack("body")}; color: {COLORS["grey"]};'
-    # The three abutting boxes on each side draw one continuous rule.
-    top = f'vertical-align: bottom; padding-bottom: 4pt; border-bottom: 0.75pt solid {COLORS["navy"]};'
+    # The three abutting boxes on each side draw one continuous rule; HEADER_GAP_PT (the boxes' bottom margin) keeps
+    # the body (a chart title, a section heading) off it.
+    top = (f'vertical-align: bottom; padding-bottom: 4pt; margin-bottom: {HEADER_GAP_PT}pt; '
+           f'border-bottom: 0.75pt solid {COLORS["navy"]};')
     bottom = f'vertical-align: top; padding-top: 4pt; border-top: 0.5pt solid {COLORS["rule"]};'
     return f"""@page {{
   size: {PAGE.size};
@@ -300,7 +337,7 @@ h1 {{
 h1 .num {{
   /* A translucent colour, not opacity: an opacity span is drawn in its own transparency group, which the PDF text
      layer reads after the rest of the page, so the heading would lose its number there. */
-  color: {_rgba(c["blue"], 0.55)};
+  color: {_rgba(c["blue"], NUMBER_ALPHA)};
   margin-right: 6pt;
 }}
 h2 {{
@@ -395,6 +432,19 @@ hr {{
   page-break-inside: avoid;
   break-inside: avoid;
 }}
+/* Consecutive cards (payment terms, then ongoing support) stack as one panel split by a white hairline: no gap and
+   tighter inner padding where they meet, so the glance page keeps its one-page fit with two cards. */
+.callout:has(+ .callout) {{
+  border-bottom-right-radius: 0;
+  margin-bottom: 0;
+  padding-bottom: {SPACE_PT[0]}pt;
+}}
+.callout + .callout {{
+  border-top: 1pt solid {c["white"]};
+  border-top-right-radius: 0;
+  margin-top: 0;
+  padding-top: {SPACE_PT[0]}pt;
+}}
 .callout .callout-label {{
   color: {c["navy"]};
   display: block;
@@ -429,7 +479,7 @@ hr {{
 }}
 /* A long value (the engine Team tile, "6 specialists at 34 hours/week") sets smaller in a wider tile instead of
    wrapping to three lines in a quarter of the row. */
-.tile:has(.tile-value.long) {{ flex-grow: 1.7; }}
+.tile:has(.tile-value.long) {{ flex-grow: {TILE_LONG_WEIGHT}; }}
 .tile .tile-value.long {{
   font-size: 15pt;
   line-height: 1.1;
@@ -506,7 +556,7 @@ section figure figcaption.numbered, figcaption.numbered {{
 }}
 .cover-band .cover-sub {{
   font-size: 13pt;
-  color: rgba(255, 255, 255, 0.78);
+  color: {_rgba(c["white"], 0.78)};
   margin-top: 6pt;
 }}
 .cover-band.with-art {{ min-height: 2.6in; }}
@@ -612,7 +662,7 @@ html {{
 }}
 body {{
   background: {COLORS["white"]};
-  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.18);
+  box-shadow: 0 18px 48px {_rgba(COLORS["navy"], 0.18)};
   margin: 24px auto;
   max-width: 8.5in;
   min-height: 11in;

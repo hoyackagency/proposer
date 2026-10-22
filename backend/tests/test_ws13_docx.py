@@ -10,11 +10,12 @@ import pytest
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
-from docx.shared import Pt
+from docx.shared import Inches, Pt
 from lxml import etree
 
 import app.services.document_service as docs
-from app.services import document_storage
+from app.services import document_storage, docx_theme
+from app.services.design_tokens import HOYACK
 from app.services.export_check import extract
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
@@ -256,10 +257,10 @@ def test_concept_figures_are_numbered(visual_db) -> None:
 
 
 # Gov: the plain theme. Hashes taken on BASE 084e66c (before this task) with python-docx 1.2.0, same fixture inputs.
+# pyproject pins python-docx==1.2.0, so the hashes are checked unconditionally (an upgrade fails here, never skips).
 GOV_DOCUMENT_SHA = "2c0e4a1960aac54d727376e60ed011f8bfe9197bdaf4aee39066eb086f77fdc8"
 GOV_STYLES_SHA = "ff6fe2b8a99a02a50e45e23f7f1adf2952483996705b6fd99901caba26e9297b"
 GOV_MSA_DOCUMENT_SHA = "f48779e05f04cf2b48fecfe953816316df903d0767e78456b50bfe803e834e8d"
-SAME_DOCX = version("python-docx") == "1.2.0"
 
 
 def _gov_docx(session, proposal):
@@ -273,9 +274,9 @@ def test_gov_docx_is_unchanged(session) -> None:
     xml, styles = _xml(path), _xml(path, "word/styles.xml")
     assert "Section Heading" not in xml and 'w:fill="EEF2FF"' in xml and "Teko" not in styles and "Open Sans" not in styles
     assert "Hoyack Table" not in styles and "Figure " not in xml
-    if SAME_DOCX:
-        assert hashlib.sha256(xml.encode()).hexdigest() == GOV_DOCUMENT_SHA
-        assert hashlib.sha256(styles.encode()).hexdigest() == GOV_STYLES_SHA
+    assert version("python-docx") == "1.2.0"
+    assert hashlib.sha256(xml.encode()).hexdigest() == GOV_DOCUMENT_SHA
+    assert hashlib.sha256(styles.encode()).hexdigest() == GOV_STYLES_SHA
 
 
 def test_gov_docx_with_msa_is_unchanged(session, monkeypatch, tmp_path) -> None:
@@ -290,8 +291,7 @@ def test_gov_docx_with_msa_is_unchanged(session, monkeypatch, tmp_path) -> None:
     session.add(proposal); session.commit()
     xml = _xml(_gov_docx(session, proposal))
     assert "Section Heading" not in xml and "Payment terms: net 15." in xml
-    if SAME_DOCX:
-        assert hashlib.sha256(xml.encode()).hexdigest() == GOV_MSA_DOCUMENT_SHA
+    assert hashlib.sha256(xml.encode()).hexdigest() == GOV_MSA_DOCUMENT_SHA
 
 
 def test_declare_fonts_creates_a_missing_font_table(tmp_path) -> None:
@@ -309,3 +309,49 @@ def test_declare_fonts_creates_a_missing_font_table(tmp_path) -> None:
     fonts = _xml(tmp_path / "f.docx", "word/fontTable.xml")
     assert fonts.count('w:name="Teko"') == 1 and fonts.count('w:name="Open Sans"') == 1
     assert "fontTable.xml" in _xml(tmp_path / "f.docx", "word/_rels/document.xml.rels")
+
+
+def test_long_tile_sets_smaller_in_a_wider_cell(fake_render, offered) -> None:
+    """As the print HTML's .tile-value.long: the engine Team tile ("N specialists at H hours/week") sets at 15 pt in a
+    cell wider than the others, and the row keeps the text width."""
+    s, p, _run, tmp_path = offered
+    d = Document(_docx(s, p, tmp_path))
+    tiles = next(t for t in d.tables if len(t.rows) == 1 and len(t.columns) == 4)
+    cells = tiles.rows[0].cells
+    labels = [c.paragraphs[1].text for c in cells]
+    team = labels.index("Team")
+    assert len(cells[team].paragraphs[0].text) > docs.design_tokens.TILE_LONG_VALUE
+    sizes = [c.paragraphs[0].runs[0].font.size.pt for c in cells]
+    assert sizes[team] == 15 and all(size == 20 for i, size in enumerate(sizes) if i != team)
+    widths = [c.width for c in cells]
+    assert all(widths[team] > w for i, w in enumerate(widths) if i != team)
+    grid = [int(col.w) for col in tiles._tbl.tblGrid.gridCol_lst]
+    assert grid[team] > max(w for i, w in enumerate(grid) if i != team)
+    assert abs(sum(widths) - Inches(docx_theme.TEXT_WIDTH_IN)) < Inches(0.01)
+
+
+def test_every_total_row_is_styled() -> None:
+    """Word styles every row whose first cell is exactly "Total", as the print HTML does (not only the last row)."""
+    doc = Document()
+    docx_theme.apply_styles(doc, HOYACK)
+    docs._add_multiline_text(doc, "| Item | Hours |\n| --- | ---: |\n| A | 1 |\n| Total | 1 |\n| B | 2 |\n| Total | 3 |\n"
+                                  "| Totals | 4 |\n")
+    table = doc.tables[0]
+    styled = [i for i, row in enumerate(table.rows)
+              if all(run.bold for p in row.cells[0].paragraphs for run in p.runs) and "0F1B3D" in row.cells[0]._tc.xml
+              and i > 0]
+    assert styled == [2, 4]
+
+
+def test_section_numbers_match_the_print_html_with_authored_headings(fake_render, standard_bound, monkeypatch) -> None:
+    """An authored `# ` line in a draft body is unnumbered in both renderers and shifts no number in either."""
+    from tests.test_ws13_print_html import _with_authored_headings
+    from tests.test_ws13_tiles import _html
+
+    s, p, tmp_path = standard_bound
+    _with_authored_headings(monkeypatch)
+    printed = re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', _html(s, p, tmp_path))
+    d = Document(_docx(s, p, tmp_path))
+    word = [tuple(p.text.split("\t")) for p in d.paragraphs if p.style.name == "Section Heading" and "\t" in p.text]
+    assert word == [(n, docs.html.unescape(t)) for n, t in printed]
+    assert ("Pricing" in dict((t, n) for n, t in word)) and "Foo" not in [t for _n, t in word]

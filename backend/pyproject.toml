@@ -18,7 +18,7 @@ dependencies = [
   "pydantic-settings==2.16.0",
   "python-dotenv>=1.0.0",
   "python-multipart>=0.0.9",
-  "python-docx>=1.1.2",
+  "python-docx==1.2.0",  # pinned: the Gov DOCX hash tests (tests/test_ws13_docx.py) assume this exact writer
   "pypdf>=6.11.0",
   # Converts logos python-docx cannot embed (e.g. WEBP) into PNG for export.
   "pillow>=10.0.0",

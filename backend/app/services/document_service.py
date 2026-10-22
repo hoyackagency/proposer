@@ -205,9 +205,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         charts = _draft_charts(draft)
         title, client_label = _print_header(proposal, client)
         toc_items = _toc_items(proposal, draft)
-        # The same numbering the print HTML gives its <h1>s (cover title first, then the TOC and the printed sections).
-        numbers = design_tokens.section_number_rules([proposal.title, "Table of Contents", *toc_items],
-                                                     glance_heading=GLANCE_HEADING, msa_heading=MSA_SECTION_HEADING)
+        # The same numbering the print HTML gives its <h1>s: the TOC sections, through the one shared helper.
+        numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
 
         def heading(text: str, page_break_before: bool = True) -> Paragraph:
             return _add_section_heading(doc, text, page_break_before=page_break_before, number=numbers.get(text))
@@ -712,7 +711,7 @@ def _first_heading_page(pages: list[str], marker: str) -> int | None:
 
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
                             visuals=None, title: str | None = None, *, header: tuple[str, str] | None = None,
-                            fonts: str = "", tiles: list[tuple[str, str]] | None = None) -> str:
+                            fonts: str | None = None, tiles: list[tuple[str, str]] | None = None) -> str:
     """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
     return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
@@ -734,7 +733,7 @@ def _print_tiles(proposal: Proposal | None, client: Client | None, draft) -> lis
     return [(label, _upwork_safe_text(value, proposal, client)) for label, value in engagement.glance_tiles(schedule)]
 
 
-TILE_LONG_VALUE = 14  # characters; a longer tile value sets smaller in a wider tile (design_tokens .tile-value.long)
+TILE_LONG_VALUE = design_tokens.TILE_LONG_VALUE  # a longer tile value sets smaller in a wider tile (both renderers)
 
 
 def _tiles_html(tiles: list[tuple[str, str]]) -> str:
@@ -828,11 +827,14 @@ def _markdown_text_to_print_html(
     visuals=None,
     *,
     header: tuple[str, str] | None = None,
-    fonts: str = "",
+    fonts: str | None = None,
     tiles: list[tuple[str, str]] | None = None,
 ) -> str:
     """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
-    Upwork-safe, fills the running header; fonts is the @font-face CSS (data URIs to print, route URLs to preview)."""
+    Upwork-safe, fills the running header; fonts is the @font-face CSS: the embedded data URIs unless the caller passes
+    another (the preview passes the route URLs), so a print never falls back to Arial silently."""
+    if fonts is None:
+        fonts = design_tokens.font_face_css("data")
     header_left, header_right = (header[0], f"Confidential · Prepared for {header[1]}") if header else ("", "")
     compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
@@ -878,9 +880,9 @@ def _parse_markdown(
     ]
     present_headings = set(top_level_headings)
     toc_items = [item for item in TOC_ITEMS if item in present_headings]
-    # Section numbers are rendered here, never written into the Markdown (WS13).
-    numbers = design_tokens.section_number_rules(top_level_headings, glance_heading=GLANCE_HEADING,
-                                                 msa_heading=MSA_SECTION_HEADING)
+    # Section numbers are rendered here, never written into the Markdown (WS13): only the TOC sections, as Word numbers
+    # them, so an authored `# ` line in a draft body or an MSA article never takes (or shifts) a number.
+    numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
     version = _version_history_version(lines)
     output: list[str] = []
     paragraph: list[str] = []
@@ -1014,6 +1016,8 @@ def _parse_markdown(
             logo_class = "client-logo" if "client" in alt.lower() else "logo"
             if logo_class == "logo":
                 src = _band_logo_src(src, base_dir)
+                if src is None:
+                    continue
             output.append(f'<img class="{logo_class}" src="{_asset_uri(src, base_dir)}" alt="{html.escape(alt)}">')
             continue
 
@@ -1063,7 +1067,9 @@ def _parse_markdown(
                 in_msa = True
                 class_name = "msa"
             number = numbers.get(text) if level == 1 and not in_msa else None
-            if level == 1:
+            if level == 1 and (text in numbers or in_msa):
+                # A section of the TOC (numbered or front matter) or the MSA opens: figures count afresh in it. An
+                # authored heading inside a section keeps that section's figure numbers running.
                 figure_section, figure_count = number, 0
             if level == 1 and class_name == "cover":
                 close_section()
@@ -1149,9 +1155,11 @@ def _density_class(class_name: str) -> str:
 
 
 def _callout_html(callout, base_dir: Path) -> str:
-    """A callout card; its text reads exactly as the paragraph did ("Payment terms: ..."), so extract sees no change."""
-    return (f'<div class="callout"><p><span class="callout-label">{html.escape(callout.label)}</span> '
-            f"{_inline_markdown(callout.body, base_dir)}</p></div>")
+    """A callout card per recognised label (a paragraph joining two labels becomes two cards); each reads exactly as
+    its part of the paragraph did ("Payment terms: ..."), so extract sees the same text."""
+    return "\n".join(f'<div class="callout"><p><span class="callout-label">{html.escape(part.label)}</span> '
+                     f"{_inline_markdown(part.body, base_dir)}</p></div>"
+                     for part in design_tokens.split_callout(callout))
 
 
 def _version_history_version(lines: list[str]) -> str | None:
@@ -1166,12 +1174,13 @@ def _version_history_version(lines: list[str]) -> str | None:
     return None
 
 
-def _band_logo_src(src: str, base_dir: Path) -> str:
-    """The cover band is navy, so it takes the white-text logo (logo-dark.png) when it sits beside the light one."""
+def _band_logo_src(src: str, base_dir: Path) -> str | None:
+    """The cover band is navy, so it takes the white-text logo (logo-dark.png) when it sits beside the light one.
+    Without it the band carries no logo (None), as in Word, rather than black text on navy."""
     dark = Path(src).with_name("logo-dark.png")
     if Path(src).name == "logo-light.png" and (base_dir / dark).exists():
         return dark.as_posix()
-    return src
+    return None
 
 
 def _cover_html(parts: list[str], version: str | None) -> str:
@@ -1205,7 +1214,8 @@ def _cover_html(parts: list[str], version: str | None) -> str:
     prepared_for = (f'<div class="cover-body"><p class="eyebrow muted">Prepared for</p>{client_logo}{"".join(body)}'
                     f"{date}</div>")
     confidential = f"Confidential · Prepared for {client}" if client else "Confidential"
-    foot = f'<div class="cover-foot"><span>{url}</span><span>{confidential}</span></div>'
+    # Divs, not spans: the text layer reads the two ends of the foot as separate lines.
+    foot = f'<div class="cover-foot"><div>{url}</div><div>{confidential}</div></div>'
     return f'<section class="cover">{band}{art}{prepared_for}{foot}</section>'
 
 
@@ -1678,9 +1688,10 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
 
 def _format_docx_table(table, header: bool = True, *, theme: Theme = HOYACK,
                        right_columns: frozenset[int] = frozenset()) -> None:
-    """Token tables (HOYACK; a last row whose first cell is exactly "Total" is the totals row) or the Gov PLAIN look."""
-    total = len(table.rows) > 1 and table.rows[-1].cells[0].text.strip() == "Total"
-    docx_theme.format_table(table, theme=theme, header=header, total_row=total, right_columns=right_columns)
+    """Token tables (HOYACK: every body row whose first cell is exactly "Total" is a totals row, as the print HTML styles
+    it) or the Gov PLAIN look (which has no totals styling)."""
+    totals = frozenset(index for index, row in enumerate(table.rows) if index > 0 and row.cells[0].text.strip() == "Total")
+    docx_theme.format_table(table, theme=theme, header=header, total_rows=totals, right_columns=right_columns)
 
 
 def _right_columns(alignment_row: list[str]) -> frozenset[int]:

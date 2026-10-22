@@ -40,8 +40,9 @@ def _offered_session_and_proposal(offered):
 
 def test_cover_band_structure(standard_bound) -> None:
     s, p, tmp_path = standard_bound
+    (docs.LOGO_PATH.parent / "logo-dark.png").write_bytes(docs.LOGO_PATH.read_bytes())
     html = _html(s, p, tmp_path)
-    assert '<div class="cover-band">' in html and "logo-dark" not in html
+    assert '<div class="cover-band">' in html
     assert re.search(r'<img class="logo" src="data:image/png;base64,[^"]+" alt="Hoyack">', html)
     assert html.count('class="eyebrow') == 2 and "Proposal for" in html and "Prepared for" in html
     assert '<div class="cover-foot">' in html and "Confidential · Prepared for" in html
@@ -54,8 +55,21 @@ def test_cover_band_structure(standard_bound) -> None:
                            '<p class="brand-line">Lighting Maintenance Inc.</p>')
     assert '<p class="cover-prepared">' in body and '<p class="cover-url">' in body and "Proposal For" not in cover
     assert re.search(r'<p class="cover-date">Prepared [A-Z][a-z]+ \d+, \d{4}</p></div>$', body)
-    assert cover.endswith('<div class="cover-foot"><span>www.hoyack.com</span>'
-                          '<span>Confidential · Prepared for Lighting Maintenance Inc.</span></div>')
+    assert cover.endswith('<div class="cover-foot"><div>www.hoyack.com</div>'
+                          '<div>Confidential · Prepared for Lighting Maintenance Inc.</div></div>')
+    # The extractor reads the foot's two ends as separate lines, not "www.hoyack.comConfidential".
+    lines = [line for section in extract.from_print_html(html).sections for line in section.text.splitlines()]
+    assert "www.hoyack.com" in lines and "Confidential · Prepared for Lighting Maintenance Inc." in lines
+    assert not any("hoyack.comConfidential" in line for line in lines)
+
+
+def test_band_has_no_logo_without_the_dark_one(standard_bound) -> None:
+    """As in Word: without logo-dark.png beside the light logo the navy band carries no logo (never black on navy)."""
+    s, p, tmp_path = standard_bound
+    assert not docs.LOGO_PATH.with_name("logo-dark.png").exists() and docs.LOGO_PATH.exists()
+    html = _html(s, p, tmp_path)
+    band = html[html.index('<div class="cover-band">'):html.index('<div class="cover-body">')]
+    assert '<img class="logo"' not in band and band.startswith('<div class="cover-band"><p class="eyebrow">Proposal for</p>')
 
 
 def test_cover_band_uses_the_dark_logo_when_it_sits_beside_the_light_one(standard_bound) -> None:
@@ -199,3 +213,92 @@ def test_no_callouts_inside_the_msa(standard_bound) -> None:
     contract = html[html.index("<h1>Master Services Agreement</h1>"):]
     assert "Payment terms:" in contract and '<div class="callout">' not in contract
     assert '<div class="callout">' in html[:html.index("<h1>Master Services Agreement</h1>")]
+
+
+def _glance(html: str) -> str:
+    glance = html[html.index('<section class="section glance'):]
+    return glance[:glance.index("</section>")]
+
+
+def test_glance_terms_and_support_are_two_callouts(standard_bound) -> None:
+    """The frozen Markdown joins "Payment terms: ..." and "Ongoing support (optional): ..." into one glance paragraph;
+    it prints as two consecutive cards after the glance tables, each reading "Label: body"."""
+    s, p, tmp_path = standard_bound
+    glance = _glance(_html(s, p, tmp_path))
+    after_tables = glance[glance.rindex("</table>") + len("</table>"):].lstrip()
+    assert re.match(r'<div class="callout"><p><span class="callout-label">Payment terms:</span> Hoyack will invoice [^<]+'
+                    r'</p></div>\n<div class="callout"><p><span class="callout-label">Ongoing support \(optional\):</span> '
+                    r'Hoyack provides [^<]+</p></div>', after_tables)
+    terms = after_tables[:after_tables.index("</div>")]
+    assert "Ongoing support" not in terms
+    text = extract.from_print_html(glance).sections[0].text
+    assert re.search(r"^Payment terms: Hoyack will invoice .*Invoices are due within 15 days\.$", text, re.M)
+    assert re.search(r"^Ongoing support \(optional\): Hoyack provides ", text, re.M)
+
+
+def test_split_callout() -> None:
+    joined = dt.Callout("Payment terms:", "Net 15. Ongoing support (optional): 15% a year.")
+    assert dt.split_callout(joined) == [dt.Callout("Payment terms:", "Net 15."),
+                                        dt.Callout("Ongoing support (optional):", "15% a year.")]
+    assert dt.split_callout(dt.Callout("Payment terms:", "Net 15.")) == [dt.Callout("Payment terms:", "Net 15.")]
+    glued = dt.Callout("Payment terms:", "Net 15 (see SupportOngoing support (optional): x).")  # not at a word start
+    assert dt.split_callout(glued) == [glued]
+
+
+def _with_authored_headings(monkeypatch) -> None:
+    """The latest draft's Solutions body carries two authored top-level headings (`# Foo` first, `# Bar` last)."""
+    real = docs.latest_proposal_draft
+
+    def latest(session, proposal_id):
+        draft = real(session, proposal_id)
+        body = f"# Foo\n\n{draft.solutions_that_define_success}\n\n# Bar\n\nMore.\n"
+        return draft.model_copy(update={"solutions_that_define_success": body})
+
+    monkeypatch.setattr(docs, "latest_proposal_draft", latest)
+
+
+def test_authored_heading_in_a_body_takes_no_number(standard_bound, fake_render, monkeypatch) -> None:
+    """Only TOC sections are numbered: an authored `# ` line inside Solutions prints unnumbered, Pricing keeps its
+    number, and the Solutions figures keep counting in Solutions (the heading does not reset them)."""
+    s, p, tmp_path = standard_bound
+    place_all(s, p)
+    before = re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', _html(s, p, tmp_path))
+    _with_authored_headings(monkeypatch)
+    html = _html(s, p, tmp_path)
+    assert "<h1>Foo</h1>" in html and "<h1>Bar</h1>" in html
+    assert re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', html) == before
+    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "4.1", "4.2", "6.1", "6.2"]
+
+
+def test_msa_with_a_non_standard_title_keeps_its_articles_unnumbered(standard_bound) -> None:
+    from tests.test_msa_2026 import TEMPLATE
+
+    s, p, tmp_path = standard_bound
+    (tmp_path / "MSA-2026.md").write_text(TEMPLATE.replace(
+        "# **Master Services Agreement**", "# **Master Services Agreement (2026)**\n\n# **1  Definitions**\n\nTerms."))
+    html = _html(s, p, tmp_path)
+    assert "<h1>Master Services Agreement (2026)</h1>" in html and "<h1>1  Definitions</h1>" in html
+    assert "<h1>Exhibit A Statement of Work</h1>" in html
+    numbered = re.findall(r'<h1><span class="num">\d+</span>([^<]+)</h1>', html)
+    assert numbered[-1] == "Executive Summary" and len(numbered) == 7
+
+
+def test_print_html_embeds_fonts_by_default() -> None:
+    """A caller that forgets fonts still embeds them (never a silent Arial fallback); the preview passes the routes."""
+    html = docs._markdown_text_to_print_html("# T\n\n# Pricing\n\nx", Path("/tmp"), "t")
+    assert html.count("data:font/ttf;base64,") == 5
+    assert "data:font/" not in docs._markdown_text_to_print_html("# T\n\nx", Path("/tmp"), "t",
+                                                                   fonts=dt.font_face_css("url"))
+
+
+def test_running_header_rule_has_a_gap_above_the_body() -> None:
+    css = dt.print_css(preview=False, charts=False, visuals=False, header_left="T", header_right="C", footer_left="F", fonts="")
+    top_left = css[css.index("@top-left {"):css.index("}", css.index("@top-left {"))]
+    assert f"margin-bottom: {dt.HEADER_GAP_PT}pt;" in top_left and dt.HEADER_GAP_PT >= 6
+    assert "border-bottom: 0.75pt solid" in top_left
+
+
+def test_mid_table_total_rows_are_styled() -> None:
+    html = docs._parse_markdown("# T\n\n# Pricing\n\n| Item | Hours |\n| --- | ---: |\n| A | 1 |\n| Total | 1 |\n"
+                                "| B | 2 |\n| Total | 3 |\n", Path("/tmp"))
+    assert html.count('<tr class="total">') == 2

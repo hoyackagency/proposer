@@ -39,11 +39,13 @@ def test_classify_paragraph():
     assert dt.classify_paragraph("The payment terms: are") is None and dt.classify_paragraph("Payment terms are") is None
 
 
-def test_section_number_rules():
-    heads = ["My Title", "Table of Contents", "Document Version History", "Engagement at a Glance", "Overview & Objectives",
-             "Pricing", "Executive Summary", "Master Services Agreement", "1 Definitions"]
-    nums = dt.section_number_rules(heads, glance_heading="Engagement at a Glance", msa_heading="Master Services Agreement")
-    assert [nums[h] for h in heads] == [None, None, None, 1, 2, 3, 4, None, None]
+def test_numbered_sections():
+    toc = ["Document Version History", "Engagement at a Glance", "Overview & Objectives", "Pricing", "Executive Summary",
+           "Master Services Agreement"]
+    nums = dt.numbered_sections(toc, msa_heading="Master Services Agreement")
+    assert nums == {"Document Version History": None, "Engagement at a Glance": 1, "Overview & Objectives": 2,
+                    "Pricing": 3, "Executive Summary": 4, "Master Services Agreement": None}
+    assert "Table of Contents" not in nums and "1 Definitions" not in nums  # not TOC sections: never numbered
 
 
 def test_chart_theme_series_leads_with_blue_and_navy():
@@ -86,3 +88,24 @@ def test_heading_number_is_tinted_not_translucent():
     rule = css[css.index("h1 .num {"):]
     rule = rule[:rule.index("}")]
     assert "opacity" not in rule.split("*/")[-1] and "rgba(68, 101, 251, 0.55)" in rule
+
+
+def _token_rgb() -> set[tuple[int, int, int]]:
+    return {tuple(int(v[i:i + 2], 16) for i in (1, 3, 5)) for v in dt.COLORS.values()}
+
+
+def test_every_rgba_in_the_css_is_a_token_colour() -> None:
+    css = dt.print_css(preview=True, charts=True, visuals=True, header_left="T", header_right="C", footer_left="F", fonts="")
+    found = re.findall(r"rgba\((\d+), (\d+), (\d+), [\d.]+\)", css)
+    assert len(found) >= 3  # the section number, the cover sub-line and the preview shadow
+    assert {tuple(map(int, rgb)) for rgb in found} <= _token_rgb()
+
+
+def test_derived_colours_come_from_the_tokens() -> None:
+    from app.services import docx_theme
+
+    assert dt.tint(dt.COLORS["blue"], 1) == dt.COLORS["blue"] and dt.tint(dt.COLORS["blue"], 0) == dt.COLORS["white"]
+    assert "#" + docx_theme.NUMBER_COLOR == dt.tint(dt.COLORS["blue"], dt.NUMBER_ALPHA) == "#98AAFD"
+    series = dt.chart_theme()["series"]
+    assert series[2] == dt.CHART_BLUE_TINT == dt.tint(dt.COLORS["blue"], 0.6)
+    assert set(series) - {dt.CHART_BLUE_TINT} <= set(dt.COLORS.values())
