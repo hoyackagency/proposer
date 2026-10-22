@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from app.services import design_tokens
 from app.services.charts import render
 from app.services.charts.data import ChartOmitted, cone_spec, heatmap_spec, timeline_spec
 from tests.test_charts_data import build
@@ -91,7 +92,9 @@ def test_svg_carries_its_own_scoped_style() -> None:
         svg = render.render_chart(spec, cache_dir=cache).svg
         assert 'class="hoyack-chart' in svg.split(">", 1)[0]
         assert "<style>" in svg and "svg.hoyack-chart text.title{" in svg
-        assert "svg.hoyack-chart .grid line{stroke:#D1D5DB" in svg
+        theme = design_tokens.chart_theme()
+        assert f"svg.hoyack-chart .grid line{{stroke:{theme['axis']}" in svg
+        assert f"svg.hoyack-chart text{{font-family:{theme['font']}" in svg
         rules = svg.split("<style>", 1)[1].split("</style>", 1)[0]
         selectors = [sel for rule in rules.split("}") if rule.strip() for sel in rule.split("{", 1)[0].split(",")]
         assert selectors and all(sel.strip().startswith("svg.hoyack-chart") for sel in selectors)
@@ -246,3 +249,14 @@ def test_long_milestone_names_show_in_full(kind) -> None:
     for n in names:
         assert f">{n[:40].replace('&', '&amp;')}</text>" in image.svg
     assert ">10000 h</text>" in image.svg  # the model-basis Pricing table's own {hours:g} format
+
+
+def test_chart_page_carries_theme_and_fonts(monkeypatch) -> None:
+    spec = {"kind": "phases", "title": "t", "alt": "a", "width": 624, "height": 200, "rows": []}
+    html = render._page(spec)
+    assert html.index("window.CHART_THEME=") < html.index("window.CHART_SPEC=")
+    assert '"Open Sans"' in html and html.count("@font-face") == 5
+    before = render._key(spec)
+    theme = design_tokens.chart_theme()
+    monkeypatch.setattr(render, "chart_theme", lambda: {**theme, "series": ["#123456", *theme["series"][1:]]})
+    assert render._key(spec) != before

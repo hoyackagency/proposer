@@ -191,6 +191,7 @@ def chart_theme() -> dict:
         "label": COLORS["ink_soft"],
         "axis": CHART_AXIS,
         "source": COLORS["grey"],
+        "series_light": COLORS["callout_bg"],
         "series": [COLORS["blue"], COLORS["navy"], "#8FA3FF", COLORS["grey"], COLORS["orange"]],
     }
 

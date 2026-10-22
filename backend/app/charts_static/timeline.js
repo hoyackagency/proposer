@@ -1,4 +1,5 @@
 (function () {
+  const P = window.hoyackPalette;
   const s = window.CHART_SPEC, m = { top: 34, right: 16, bottom: 36, left: 200 }, rowH = 30;
   const parse = d3.utcParse("%Y-%m-%d"), fmt = d3.utcFormat("%b %Y");
   const svg = window.hoyackChart(s);
@@ -19,7 +20,7 @@
     svg.append("text").attr("class", "label").attr("x", m.left - 8).attr("y", y + rowH / 2 + 3)
       .attr("text-anchor", "end").text(b.label.length > 34 ? b.label.slice(0, 33) + "…" : b.label);
     svg.append("rect").attr("class", "bar").attr("x", x0).attr("y", y + 6).attr("width", Math.max(2, x1 - x0))
-      .attr("height", rowH - 12).attr("rx", 2).attr("fill", "#4463F4");
+      .attr("height", rowH - 12).attr("rx", 2).attr("fill", P.blue);
   });
   const marks = [{ date: final, label: "Completion", dashed: false }];
   if (target) marks.push({ date: target, label: "Target", dashed: true });
@@ -28,12 +29,12 @@
   marks.forEach(mk => {
     const lx = x(mk.date);
     svg.append("line").attr("x1", lx).attr("x2", lx).attr("y1", m.top - 6).attr("y2", plotBottom)
-      .attr("stroke", "#111827").attr("stroke-width", 1.5).attr("stroke-dasharray", mk.dashed ? "4 3" : null);
+      .attr("stroke", P.navy).attr("stroke-width", 1.5).attr("stroke-dasharray", mk.dashed ? "4 3" : null);
     // Each label carries a sample of its line, so it stays readable when shifted left to clear the other label.
     const g = svg.append("g").attr("class", "marker-label");
     const t = g.append("text").attr("class", "label").attr("x", 18).attr("y", m.top - 9).text(mk.label);
     g.append("line").attr("x1", 0).attr("x2", 14).attr("y1", m.top - 12.5).attr("y2", m.top - 12.5)
-      .attr("stroke", "#111827").attr("stroke-width", 1.5).attr("stroke-dasharray", mk.dashed ? "3 2" : null);
+      .attr("stroke", P.navy).attr("stroke-width", 1.5).attr("stroke-dasharray", mk.dashed ? "3 2" : null);
     const width = 18 + t.node().getComputedTextLength();
     const right = Math.max(m.left + width, Math.min(lx - 4, limit));
     g.attr("transform", `translate(${right - width},0)`);
