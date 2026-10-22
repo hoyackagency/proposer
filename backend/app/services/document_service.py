@@ -662,7 +662,10 @@ def _build_toc_pages_from_pdf_layout(
     pdf_path = output_dir / f"{stem}.docx-toc.pdf"
     try:
         markdown_path.write_text(_render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals), encoding="utf-8")
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=_draft_charts(draft), visuals=visuals), encoding="utf-8")
+        # Measured in the same fonts and header as the real PDF, so the page numbers do not drift.
+        html_path.write_text(_markdown_to_print_html(markdown_path, charts=_draft_charts(draft), visuals=visuals,
+                                                     header=_print_header(proposal, client),
+                                                     fonts=design_tokens.font_face_css("data")), encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
         return _extract_pdf_toc_pages(pdf_path)
     except Exception:
@@ -708,6 +711,11 @@ def _is_concept_visual(placed) -> bool:
     return placed.slot != "cover" and not placed.slot.startswith("banner_")
 
 
+def _numbered(figure: str | None) -> str:
+    """The figcaption class of a numbered figure (italic type.small, from the tokens)."""
+    return ' class="numbered"' if figure else ""
+
+
 def _figure_number_html(figure: str | None) -> str:
     return f'<span class="fig-num">Figure {figure}</span> — ' if figure else ""
 
@@ -722,7 +730,7 @@ def _visual_html(placed, base_dir: Path, figure: str | None = None) -> str:
         return f'<figure class="visual visual-banner"><img src="{src}" alt="" role="presentation"></figure>'
     caption = html.escape(placed.caption or "")
     text = f"Concept: {caption}" if placed.caption else ""
-    figcaption = f"<figcaption>{_figure_number_html(figure)}{text}</figcaption>" if text or figure else ""
+    figcaption = f"<figcaption{_numbered(figure)}>{_figure_number_html(figure)}{text}</figcaption>" if text or figure else ""
     return f'<figure class="visual visual-concept"><img src="{src}" alt="{caption}">{figcaption}</figure>'
 
 
@@ -735,7 +743,7 @@ def _chart_image(charts: dict | None, line: str):
 
 
 def _chart_figure_html(image, figure: str | None = None) -> str:
-    return (f'<figure class="chart">{image.svg}<figcaption>{_figure_number_html(figure)}'
+    return (f'<figure class="chart">{image.svg}<figcaption{_numbered(figure)}>{_figure_number_html(figure)}'
             f"{html.escape(image.caption)}</figcaption></figure>")
 
 
@@ -845,7 +853,7 @@ def _parse_markdown(
         nonlocal paragraph
         if paragraph:
             text = " ".join(paragraph).rstrip()
-            callout = design_tokens.classify_paragraph(text)
+            callout = None if in_msa else design_tokens.classify_paragraph(text)  # the contract stays plain (R7)
             output.append(_callout_html(callout, base_dir) if callout else f"<p>{_inline_markdown(text, base_dir)}</p>")
             paragraph = []
 
@@ -1028,7 +1036,7 @@ def _parse_markdown(
         if bullet or numbered:
             flush_paragraph()
             item = bullet.group(1) if bullet else numbered.group(1)
-            callout = design_tokens.classify_paragraph(item)
+            callout = None if in_msa else design_tokens.classify_paragraph(item)
             if callout:
                 # The callout card replaces the bullet (the engine Pricing emits `- Payment terms: ...`).
                 flush_list()

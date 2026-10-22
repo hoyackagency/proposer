@@ -26,7 +26,7 @@ def test_preview_places_the_cover_banners_and_concepts(visual_db) -> None:
     assert html.count('<figure class="visual visual-concept">') == 2
     for heading in ("Overview &amp; Objectives", "Issues You Face", "Solutions That Define Success"):
         assert re.search(rf"<h1><span class=\"num\">\d+</span>{heading}</h1>\s*<figure class=\"visual visual-banner\">", html)
-    assert re.search(r'<figcaption><span class="fig-num">Figure \d+\.1</span> — Concept: Caption for concept_1</figcaption>', html)
+    assert re.search(r'<figcaption class="numbered"><span class="fig-num">Figure \d+\.1</span> — Concept: Caption for concept_1</figcaption>', html)
     assert 'alt="Caption for concept_2"' in html
     assert ".cover-band.with-art" in html and '<div class="cover-band with-art">' in html and "data:image/jpeg;base64," in html
     assert "visual:" not in html

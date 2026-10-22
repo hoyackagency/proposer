@@ -124,7 +124,7 @@ def test_tables_alignment_total_and_repeating_header(offered) -> None:
 
 def test_table_markup_from_alignment_rows() -> None:
     rows = "\n".join(f"| M{i} | {i} |" for i in range(13))
-    html = docs._parse_markdown(f"# Pricing\n\n| Item | Hours |\n| --- | ---: |\n| A | 1 |\n| Total | 1 |\n\n"
+    html = docs._parse_markdown(f"# T\n\n# Pricing\n\n| Item | Hours |\n| --- | ---: |\n| A | 1 |\n| Total | 1 |\n\n"
                                 f"| Item | Hours |\n| :--- | ---: |\n{rows}\n", Path("/tmp"))
     assert ('<table>\n<thead><tr><th>Item</th><th class="r">Hours</th></tr></thead>\n<tbody>\n'
             '<tr><td>A</td><td class="r">1</td></tr>\n<tr class="total"><td>Total</td><td class="r">1</td></tr>\n'
@@ -145,7 +145,7 @@ def test_callouts_wrap_terms_and_support_but_text_is_unchanged(standard_bound) -
 
 
 def test_callout_bullet_replaces_the_bullet() -> None:
-    html = docs._parse_markdown("# Pricing\n\n- One\n- Payment terms: **net** 15.\n- Two\n", Path("/tmp"))
+    html = docs._parse_markdown("# T\n\n# Pricing\n\n- One\n- Payment terms: **net** 15.\n- Two\n", Path("/tmp"))
     assert ('<ul>\n<li>One</li>\n</ul>\n<div class="callout"><p><span class="callout-label">Payment terms:</span> '
             '<strong>net</strong> 15.</p></div>\n<ul>\n<li>Two</li>\n</ul>') in html
 
@@ -155,7 +155,9 @@ def test_figure_numbers_restart_per_section(standard_bound, fake_render) -> None
     place_all(s, p)
     html = _html(s, p, tmp_path)
     assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "4.1", "4.2", "6.1", "6.2"]
-    assert '<figcaption><span class="fig-num">Figure 4.1</span> — Concept: Caption for concept_1</figcaption>' in html
+    assert '<figcaption class="numbered"><span class="fig-num">Figure 4.1</span> — Concept: Caption for concept_1</figcaption>' in html
+    assert re.search(r'<figure class="chart"><svg[^>]*>.*?</svg><figcaption class="numbered"><span class="fig-num">Figure 6\.1</span> — ', html)
+    assert html.count('<figcaption class="numbered"><span class="fig-num">') == 5
     for banner in re.finditer(r'<figure class="visual visual-banner">.*?</figure>', html):
         assert "Figure" not in banner.group(0)
     assert "Figure" not in html[html.index('<img class="cover-art"'):html.index('<div class="cover-body">')]
@@ -189,3 +191,28 @@ def test_print_html_embeds_fonts(standard_bound, tmp_path, monkeypatch) -> None:
         assert html.count("data:font/ttf;base64,") == 5 and "/api/v1/assets/fonts/" not in html
         assert '@top-left { content: "LMI Automation"' in html
         assert '@top-right { content: "Confidential · Prepared for Lighting Maintenance Inc."' in html
+
+
+def test_no_callouts_inside_the_msa(standard_bound) -> None:
+    s, p, tmp_path = standard_bound
+    html = _html(s, p, tmp_path)
+    contract = html[html.index("<h1>Master Services Agreement</h1>"):]
+    assert "Payment terms:" in contract and '<div class="callout">' not in contract
+    assert '<div class="callout">' in html[:html.index("<h1>Master Services Agreement</h1>")]
+
+
+def test_docx_toc_layout_print_uses_the_real_fonts(standard_bound, monkeypatch) -> None:
+    s, p, tmp_path = standard_bound
+    calls: list[dict] = []
+    real = docs._markdown_to_print_html
+
+    def recording(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(docs, "_markdown_to_print_html", recording)
+    monkeypatch.setattr(docs, "_render_html_to_pdf", lambda html_path, pdf_path: None)
+    client = s.get(Client, p.client_id)
+    docs._build_toc_pages_from_pdf_layout(p, client, [], None, docs.latest_proposal_draft(s, p.id), tmp_path, "toc")
+    assert len(calls) == 1 and "data:font/ttf;base64," in calls[0]["fonts"]
+    assert calls[0]["header"] == ("LMI Automation", "Lighting Maintenance Inc.")
