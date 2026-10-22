@@ -199,20 +199,3 @@ def test_no_callouts_inside_the_msa(standard_bound) -> None:
     contract = html[html.index("<h1>Master Services Agreement</h1>"):]
     assert "Payment terms:" in contract and '<div class="callout">' not in contract
     assert '<div class="callout">' in html[:html.index("<h1>Master Services Agreement</h1>")]
-
-
-def test_docx_toc_layout_print_uses_the_real_fonts(standard_bound, monkeypatch) -> None:
-    s, p, tmp_path = standard_bound
-    calls: list[dict] = []
-    real = docs._markdown_to_print_html
-
-    def recording(*args, **kwargs):
-        calls.append(kwargs)
-        return real(*args, **kwargs)
-
-    monkeypatch.setattr(docs, "_markdown_to_print_html", recording)
-    monkeypatch.setattr(docs, "_render_html_to_pdf", lambda html_path, pdf_path: None)
-    client = s.get(Client, p.client_id)
-    docs._build_toc_pages_from_pdf_layout(p, client, [], None, docs.latest_proposal_draft(s, p.id), tmp_path, "toc")
-    assert len(calls) == 1 and "data:font/ttf;base64," in calls[0]["fonts"]
-    assert calls[0]["header"] == ("LMI Automation", "Lighting Maintenance Inc.")

@@ -6,6 +6,7 @@ from docx import Document as DocxDocument
 from docx.shared import Inches
 
 import app.services.document_service as docs
+from app.services import docx_theme
 from app.services.visuals import placement
 from tests.visual_fixtures import place_all, visual_db  # noqa: F401
 
@@ -31,17 +32,17 @@ def test_docx_has_six_pictures_with_descriptions(visual_db) -> None:
 
 def test_cover_shrinks_the_hoyack_logo_only_with_cover_art(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
-    assert DocxDocument(_export(visual_db, "plain")).inline_shapes[0].width == Inches(4.9)
+    assert DocxDocument(_export(visual_db, "plain")).inline_shapes[0].width == Inches(docx_theme.COVER_LOGO_IN) == Inches(3.0)
     place_all(s, p)
     shapes = DocxDocument(_export(visual_db, "art")).inline_shapes
-    assert shapes[0].width == Inches(3.4) and shapes[1].width == Inches(6.5)
+    assert shapes[0].width == Inches(docx_theme.COVER_LOGO_WITH_ART_IN) == Inches(2.4) and shapes[1].width == Inches(6.5)
 
 
 def test_banner_headings_keep_with_the_picture(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     place_all(s, p)
     document = DocxDocument(_export(visual_db, "keep"))
-    headings = {para.text: para for para in document.paragraphs if para.style.name == "Heading 1"}
+    headings = {para.text.split("\t")[-1]: para for para in document.paragraphs if para.style.name == "Section Heading"}
     for name in ("Overview & Objectives", "Issues You Face", "Solutions That Define Success"):
         assert headings[name].paragraph_format.keep_with_next is True
     assert headings["Pricing"].paragraph_format.keep_with_next is not True
