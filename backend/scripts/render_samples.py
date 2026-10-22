@@ -8,6 +8,8 @@ to --out (GENERATED_DOCUMENTS_DIR is pointed there). --raster writes one PNG per
 importable. Settings come from the environment as for the app: DATABASE_URL, and CLIENT_ASSETS_DIR for the visuals and
 the chart cache (the chart cache is written to, so point it at a copy when the folder belongs to a running system).
 Snap Chromium reads only files under the home directory: keep --out and CLIENT_ASSETS_DIR there, not in /tmp.
+The MSA templates and the Hoyack logos are git-ignored, so a worktree has neither: pass --docs and --logos with the
+main checkout's docs/ and assets/ (the container mounts them at /docs and /assets).
 """
 
 from __future__ import annotations
@@ -55,6 +57,8 @@ def main(argv=None) -> int:
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--raster", action="store_true", help="one PNG per PDF page (needs --pdf and pypdfium2)")
     parser.add_argument("--scale", type=float, default=1.5, help="raster scale; 1.0 is 72 dpi")
+    parser.add_argument("--docs", type=Path, help="folder with the MSA templates (default: <repo>/docs)")
+    parser.add_argument("--logos", type=Path, help="folder with logo-light.png and logo-dark.png (default: <repo>/assets)")
     args = parser.parse_args(argv)
     if not (args.pdf or args.docx or args.preview):
         args.pdf = args.docx = args.preview = True
@@ -68,7 +72,12 @@ def main(argv=None) -> int:
 
     from app.core.config import get_settings
     from app.core.db import make_engine
-    from app.services import document_service
+    from app.services import document_service, msa_template_service
+
+    if args.docs:
+        msa_template_service.DOCS_DIR = args.docs.resolve()
+    if args.logos:
+        document_service.LOGO_PATH = args.logos.resolve() / "logo-light.png"
 
     url = get_settings().database_url
     connect_args = {"options": "-c default_transaction_read_only=on"} if make_url(url).get_backend_name() == "postgresql" else {}
