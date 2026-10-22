@@ -401,7 +401,7 @@ hr {{
 .tile .tile-value {{
   color: {c["blue"]};
   font-family: {font_stack("display")};
-  font-size: 24pt;
+  font-size: 20pt;
   line-height: 1.1;
 }}
 .tile .tile-label {{

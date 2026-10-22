@@ -25,6 +25,7 @@ from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
 from app.services import design_tokens, engagement_binding
+from app.services import engagement
 from app.services.engagement import GLANCE_HEADING, glance_markdown
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
@@ -73,6 +74,8 @@ EXPERIENCE_SECTION_HEADING = "Relevant Experience"
 EXHIBITS_SECTION_HEADING = "Appendices"
 # A chart figure (about 3 in tall with its caption) counts as roughly a third of a printed page.
 CHART_PRINT_UNITS = 1100
+# The tile strip above the glance summary (about 1.3 in tall); the renderer's estimate only, never the Markdown ladder.
+TILES_PRINT_UNITS = 350
 # A table with more body rows than this may break across pages (its header row repeats).
 LONG_TABLE_ROWS = 12
 CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
@@ -297,7 +300,7 @@ def render_preview_html(session: Session, proposal_id: UUID) -> str:
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     return _markdown_text_to_print_html(markdown, output_dir, f"{_slug(proposal.title)}-{proposal.version}", preview=True,
                                         charts=_draft_charts(draft), visuals=visuals, header=_print_header(proposal, client),
-                                        fonts=design_tokens.font_face_css("url"))
+                                        fonts=design_tokens.font_face_css("url"), tiles=_print_tiles(proposal, client, draft))
 
 
 def _markdown_export_path(proposal: Proposal, output_dir: Path, document_id: UUID) -> Path:
@@ -368,13 +371,14 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory, document_id)
         charts = _draft_charts(draft)
         header, fonts = _print_header(proposal, client), design_tokens.font_face_css("data")
+        tiles = _print_tiles(proposal, client, draft)
         html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title, header=header,
-                                                     fonts=fonts), encoding="utf-8")
+                                                     fonts=fonts, tiles=tiles), encoding="utf-8")
         _render_html_to_pdf(html_path, draft_pdf_path)
         toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
         draft_pdf_path.unlink(missing_ok=True)
         print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title,
-                                             header=header, fonts=fonts)
+                                             header=header, fonts=fonts, tiles=tiles)
         html_path.write_text(print_html, encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
 
@@ -613,13 +617,14 @@ def _compact_headings_for_sections(sections: list[tuple[str, str]]) -> set[str]:
     return compact
 
 
-def _estimate_print_units(heading: str, body: str) -> int:
+def _estimate_print_units(heading: str, body: str, *, tiles: bool = False) -> int:
     table_rows = sum(1 for line in body.splitlines() if line.strip().startswith("|") and line.strip().endswith("|"))
     list_rows = sum(1 for line in body.splitlines() if re.match(r"^\s*[-*]\s+", line))
     paragraph_text = _plain_text_for_layout(body)
     chart_rows = sum(1 for line in body.splitlines() if CHART_MARKER_RE.match(line.strip()))
     return (SECTION_HEADING_UNITS + len(paragraph_text) + (table_rows * 150) + (list_rows * 70) + (120 if heading == "Pricing" else 0)
-            + chart_rows * CHART_PRINT_UNITS + visual_placement.marker_units(body))
+            + chart_rows * CHART_PRINT_UNITS + visual_placement.marker_units(body)
+            + (TILES_PRINT_UNITS if tiles and heading == GLANCE_HEADING else 0))
 
 
 def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
@@ -665,7 +670,8 @@ def _build_toc_pages_from_pdf_layout(
         # Measured in the same fonts and header as the real PDF, so the page numbers do not drift.
         html_path.write_text(_markdown_to_print_html(markdown_path, charts=_draft_charts(draft), visuals=visuals,
                                                      header=_print_header(proposal, client),
-                                                     fonts=design_tokens.font_face_css("data")), encoding="utf-8")
+                                                     fonts=design_tokens.font_face_css("data"),
+                                                     tiles=_print_tiles(proposal, client, draft)), encoding="utf-8")
         _render_html_to_pdf(html_path, pdf_path)
         return _extract_pdf_toc_pages(pdf_path)
     except Exception:
@@ -678,17 +684,32 @@ def _build_toc_pages_from_pdf_layout(
 
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
                             visuals=None, title: str | None = None, *, header: tuple[str, str] | None = None,
-                            fonts: str = "") -> str:
+                            fonts: str = "", tiles: list[tuple[str, str]] | None = None) -> str:
     """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
     return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
-                                        charts=charts, visuals=visuals, header=header, fonts=fonts)
+                                        charts=charts, visuals=visuals, header=header, fonts=fonts,
+                                        tiles=tiles)
 
 
 def _print_header(proposal: Proposal, client: Client | None) -> tuple[str, str]:
     """The running header's (proposal title, client name), Upwork-safe like every other client string."""
     return (_upwork_safe_text(proposal.title, proposal, client),
             _upwork_safe_text(client.company_name if client else "Client", proposal, client))
+
+
+def _print_tiles(proposal: Proposal | None, client: Client | None, draft) -> list[tuple[str, str]] | None:
+    """The glance tiles when this render prints the glance page, else None. Values are Upwork-safe like every client string."""
+    schedule = _glance_schedule(proposal, draft)
+    if schedule is None:
+        return None
+    return [(label, _upwork_safe_text(value, proposal, client)) for label, value in engagement.glance_tiles(schedule)]
+
+
+def _tiles_html(tiles: list[tuple[str, str]]) -> str:
+    cells = "".join(f'<div class="tile"><div class="tile-value">{html.escape(value)}</div>'
+                    f'<div class="tile-label">{html.escape(label)}</div></div>' for label, value in tiles)
+    return f'<div class="tiles">{cells}</div>'
 
 
 def _draft_charts(draft) -> dict | None:
@@ -776,6 +797,7 @@ def _markdown_text_to_print_html(
     *,
     header: tuple[str, str] | None = None,
     fonts: str = "",
+    tiles: list[tuple[str, str]] | None = None,
 ) -> str:
     """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
     Upwork-safe, fills the running header; fonts is the @font-face CSS (data URIs to print, route URLs to preview)."""
@@ -783,7 +805,7 @@ def _markdown_text_to_print_html(
     compact_headings = _compact_headings_for_markdown(markdown)
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
-                           visuals=visuals, preview_band=preview_band)
+                           visuals=visuals, preview_band=preview_band, tiles=tiles)
     css = design_tokens.print_css(preview=preview, charts=bool(charts and charts.get("images")),
                                   visuals=bool(visuals and visuals.placed), header_left=header_left,
                                   header_right=header_right, footer_left=FOOTER_LEFT, fonts=fonts)
@@ -812,6 +834,7 @@ def _parse_markdown(
     visuals=None,
     *,
     preview_band: str | None = None,
+    tiles: list[tuple[str, str]] | None = None,
 ) -> str:
     lines = markdown.splitlines()
     # Build the printed TOC from the headings this document actually contains, so a
@@ -1025,6 +1048,8 @@ def _parse_markdown(
                 output.append(_h1_html(text, number))
             else:
                 output.append(f"<h{level}>{html.escape(text)}</h{level}>")
+            if level == 1 and text == GLANCE_HEADING and not in_msa and tiles:
+                output.append(_tiles_html(tiles))
             if text == "Table of Contents":
                 in_toc = True
             continue

@@ -376,6 +376,26 @@ def _summary(schedule: EngagementSchedule) -> str:
     return line
 
 
+def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
+    """The (label, value) tiles the print renderer shows above the glance summary. Rendering only: the Markdown never
+    carries them. Values come from the helpers the summary sentence uses, so the formats match; a tile with no value is
+    dropped. Engine basis: price, duration, team, estimated completion. Model basis: price, duration, pace, milestones."""
+    from app.services.engine_pricing_render import day
+
+    weeks = max(round(schedule.timeline_weeks), 1)
+    tiles: list[tuple[str, str]] = [("Total price", _price(schedule, schedule.total_price)), ("Duration", f"{weeks} weeks")]
+    if schedule.basis == "engine":
+        if schedule.team:
+            tiles.append(("Team", schedule.team))
+        if schedule.phases and schedule.phases[-1].end_date:
+            tiles.append(("Estimated completion", day(schedule.phases[-1].end_date.isoformat())))
+    else:
+        if _finite_positive(schedule.weekly_hours):
+            tiles.append(("Pace", f"{schedule.weekly_hours:g} hrs/week"))
+        tiles.append(("Milestones", str(len(schedule.phases))))
+    return tiles
+
+
 def _phase_scope(schedule: EngagementSchedule, draft) -> dict[str, str]:
     model = getattr(draft, "pricing_model", None)
     by_name = {m.milestone: m.scope for m in model.milestones} if model else {}
