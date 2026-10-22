@@ -81,8 +81,8 @@ def from_docx(path: Path) -> ExportText:
             paragraph = Paragraph(child, document)
             style = paragraph.style.name if paragraph.style is not None else ""
             match = DOCX_HEADING_RE.match(style or "")
-            if match and paragraph.text.strip():
-                text = paragraph.text if match.group(1) else DOCX_SECTION_NUMBER_RE.sub("", paragraph.text)
+            text = paragraph.text if not match or match.group(1) else DOCX_SECTION_NUMBER_RE.sub("", paragraph.text)
+            if match and text.strip():
                 builder.heading_line(int(match.group(1)) if match.group(1) else 1, text)
             else:
                 builder.add(paragraph.text)
@@ -106,7 +106,7 @@ class _HtmlText(HTMLParser):
         self.hidden = 0
         self.figures: list[bool] = []  # one flag per open <figure>: True for a chart figure
         self.heading_level: int | None = None
-        self.num_depth = 0  # >0 while inside a heading's <span class="num">: the section number is not heading text
+        self.heading_spans: list[bool] = []  # one flag per open <span> inside a heading: True for the section number
         self.buffer: list[str] = []
 
     def handle_starttag(self, tag, attrs):
@@ -119,8 +119,9 @@ class _HtmlText(HTMLParser):
             self.hidden += 1
         elif tag in self.HIDDEN:
             self.hidden += 1
-        elif tag == "span" and self.heading_level and "num" in (dict(attrs).get("class") or "").split():
-            self.num_depth += 1
+        elif tag == "span" and self.heading_level:
+            in_num = any(self.heading_spans) or "num" in (dict(attrs).get("class") or "").split()
+            self.heading_spans.append(in_num)  # a span inside the number is part of the number
         elif re.fullmatch(r"h[1-6]", tag):
             self._line()
             self.heading_level = int(tag[1])
@@ -138,19 +139,20 @@ class _HtmlText(HTMLParser):
             self.hidden = max(0, self.hidden - 1)
         elif tag in self.HIDDEN:
             self.hidden = max(0, self.hidden - 1)
-        elif tag == "span" and self.num_depth:
-            self.num_depth -= 1
+        elif tag == "span" and self.heading_spans:
+            self.heading_spans.pop()
         elif self.heading_level and tag == f"h{self.heading_level}":
             heading = "".join(self.buffer).strip()
             self.buffer = []
             level, self.heading_level = self.heading_level, None
+            self.heading_spans = []  # an unclosed number span must not swallow what follows the heading
             if heading:
                 self.builder.heading_line(level, heading)
         elif tag in self.BLOCK:
             self._line()
 
     def handle_data(self, data):
-        if not self.hidden and not self.num_depth:
+        if not self.hidden and not any(self.heading_spans):
             self.buffer.append(data)
 
     def _line(self) -> None:

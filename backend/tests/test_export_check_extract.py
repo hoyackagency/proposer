@@ -139,3 +139,29 @@ def test_docx_section_heading_style_is_level_one(tmp_path) -> None:
     sections = from_docx(tmp_path / "x.docx").sections
     assert sections[0].top == "Issues You Face"
     assert [s.heading for s in sections] == ["Issues You Face", "1 Definitions"]
+
+
+def test_html_nested_span_inside_the_number_is_still_the_number() -> None:
+    text = from_print_html('<h1><span class="num"><span>3</span>4</span>Pricing</h1><p>x</p>')
+    assert [s.heading for s in text.sections] == ["Pricing"]
+
+
+def test_html_unclosed_number_span_does_not_swallow_the_rest() -> None:
+    text = from_print_html('<h1><span class="num">3</h1><p>after the heading</p>')
+    assert [s.text for s in text.sections] == ["after the heading"]
+
+
+def test_html_number_span_outside_a_heading_keeps_its_text() -> None:
+    text = from_print_html('<h1>A</h1><p><span class="num">3</span> widgets</p>')
+    assert text.sections[0].text == "3 widgets"
+
+
+def test_docx_section_heading_with_only_a_number_is_body_text(tmp_path) -> None:
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph("2\t").style = _ensure_style(doc, "Section Heading")
+    doc.add_paragraph("body")
+    doc.save(tmp_path / "x.docx")
+    sections = from_docx(tmp_path / "x.docx").sections
+    assert [s.heading for s in sections] == ["Front matter"]

@@ -47,14 +47,13 @@ def test_upwork_safe_html_has_no_contact_details_anywhere(standard_bound) -> Non
     assert patterns.UPWORK_PLACEHOLDER in html[html.index('class="cover-foot"'):]
 
 
-def test_upwork_safe_export_check_hits_unchanged(fake_render, standard_bound, monkeypatch) -> None:
+def test_upwork_safe_export_check_hits_unchanged(fake_render, standard_bound, monkeypatch, request) -> None:
     s, proposal, _ = _upwork_safe(standard_bound)
+    # Snap Chromium cannot see pytest's private /tmp, so the PDF renders under tests/ and is removed afterwards.
     directory = Path(tempfile.mkdtemp(prefix="pdf-out-", dir=Path(__file__).resolve().parent))
+    request.addfinalizer(lambda: shutil.rmtree(directory, ignore_errors=True))
     monkeypatch.setattr(docs, "get_settings", lambda: SimpleNamespace(generated_documents_dir=str(directory)))
-    try:
-        record = docs.generate_pdf(s, proposal.id, force=True, persist=False)
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
+    record = docs.generate_pdf(s, proposal.id, force=True, persist=False)
     report = json.loads(record.check_report_json)
     hits = sorted(f"{f['id']}:{f['section']}:{f['message']}" for f in report["findings"])
     assert hits == GOLDEN_HITS
