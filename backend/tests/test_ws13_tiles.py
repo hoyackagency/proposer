@@ -134,7 +134,7 @@ def test_tiles_add_print_units_for_the_glance_heading_only() -> None:
     assert docs._estimate_print_units("Pricing", "body", tiles=True) == docs._estimate_print_units("Pricing", "body")
 
 
-@pytest.mark.xfail(strict=True, reason="Task 5 finding: on the engine `offered` fixture the glance page has about 26 pt of slack without tiles "
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Task 5 finding: on the engine `offered` fixture the glance page has about 26 pt of slack without tiles "
                    "(none with the real chart renderer) and the 20 pt tile strip needs about 70 pt, so the chart moves to a second "
                    "page. No tile-only shrink fits; Task 9 recalibrates. The model-basis page is pinned by test_glance_documents.")
 def test_glance_page_is_one_page_in_pdf(fake_render, offered, monkeypatch, request) -> None:
@@ -149,3 +149,41 @@ def test_glance_page_is_one_page_in_pdf(fake_render, offered, monkeypatch, reque
     g = next(i for i, t in enumerate(pages) if i >= 2 and GLANCE_HEADING in t)
     assert "Total price" in pages[g].title() or "TOTAL PRICE" in pages[g].upper()
     assert "Overview & Objectives" in pages[g + 1], pages[g:g + 2]
+
+
+def test_tiles_reach_the_packing_estimate_for_the_glance_heading(monkeypatch) -> None:
+    """The packing estimate is told about the tile strip for the glance section (and only then); Overview still starts
+    its own page, so the glance never lets a following section pack onto it."""
+    seen: list[tuple[str, bool]] = []
+    real = docs._estimate_print_units
+
+    def spy(heading, body, *, tiles=False):
+        seen.append((heading, tiles))
+        return real(heading, body, tiles=tiles)
+
+    monkeypatch.setattr(docs, "_estimate_print_units", spy)
+    md = f"# Proposal\n\n# {GLANCE_HEADING}\n\n{'x' * 3200}\n\n# Overview & Objectives\n\nshort\n\n# Issues You Face\n\nshort\n"
+    with_tiles = docs._compact_headings_for_markdown(md, tiles=True)
+    assert (GLANCE_HEADING, True) in seen and ("Overview & Objectives", True) in seen
+    seen.clear()
+    without = docs._compact_headings_for_markdown(md)
+    assert (GLANCE_HEADING, False) in seen and (GLANCE_HEADING, True) not in seen
+    assert "Overview & Objectives" not in with_tiles and with_tiles == without
+    monkeypatch.undo()
+    assert docs._estimate_print_units(GLANCE_HEADING, "x" * 3200, tiles=True) > docs.PAGE_UNIT_CAPACITY >= docs._estimate_print_units(GLANCE_HEADING, "x" * 2700)
+
+
+def test_print_html_passes_tiles_to_the_packing_estimate(monkeypatch, tmp_path) -> None:
+    calls = []
+    monkeypatch.setattr(docs, "_compact_headings_for_markdown", lambda md, *, tiles=False: calls.append(tiles) or set())
+    docs._markdown_text_to_print_html(f"# P\n\n# {GLANCE_HEADING}\n\nx\n", tmp_path, "t", tiles=[("A", "1")])
+    docs._markdown_text_to_print_html(f"# P\n\n# {GLANCE_HEADING}\n\nx\n", tmp_path, "t")
+    assert calls == [True, False]
+
+
+def test_one_week_is_singular() -> None:
+    from datetime import date
+    from app.services.engagement import EngagementSchedule
+    sched = EngagementSchedule(basis="model", start_date=None, total_hours=10, total_price=1000, weekly_hours=10, weekly_burn=1,
+                               timeline_weeks=0.6, phases=[], invoices=[], terms=None, target_date=None)
+    assert dict(glance_tiles(sched))["Duration"] == "1 week"

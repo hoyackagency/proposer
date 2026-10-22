@@ -577,12 +577,13 @@ def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing
     return sections
 
 
-def _compact_headings_for_markdown(markdown: str) -> set[str]:
+def _compact_headings_for_markdown(markdown: str, *, tiles: bool = False) -> set[str]:
     sections = _extract_markdown_sections(markdown)
     # Only score headings the document actually contains; a suppressed section must not
     # consume phantom page units and push its neighbours onto the wrong page.
     present = [heading for heading in PACKABLE_EXPORT_SECTIONS if heading in sections]
-    return _compact_headings_for_sections([(heading, sections[heading]) for heading in present])
+    glance = [GLANCE_HEADING] if GLANCE_HEADING in sections else []
+    return _compact_headings_for_sections([(heading, sections[heading]) for heading in glance + present], tiles=tiles)
 
 
 def _extract_markdown_sections(markdown: str) -> dict[str, str]:
@@ -592,7 +593,7 @@ def _extract_markdown_sections(markdown: str) -> dict[str, str]:
         match = re.match(r"^#\s+(.+?)\s*$", line)
         if match:
             heading = _clean_markdown(match.group(1))
-            current = heading if heading in PACKABLE_EXPORT_SECTIONS else None
+            current = heading if heading in PACKABLE_EXPORT_SECTIONS or heading == GLANCE_HEADING else None
             if current:
                 sections.setdefault(current, [])
             continue
@@ -601,11 +602,15 @@ def _extract_markdown_sections(markdown: str) -> dict[str, str]:
     return {heading: "\n".join(lines).strip() for heading, lines in sections.items()}
 
 
-def _compact_headings_for_sections(sections: list[tuple[str, str]]) -> set[str]:
+def _compact_headings_for_sections(sections: list[tuple[str, str]], *, tiles: bool = False) -> set[str]:
     compact: set[str] = set()
     used_units = 0
     for index, (heading, body) in enumerate(sections):
-        units = _estimate_print_units(heading, body)
+        units = _estimate_print_units(heading, body, tiles=tiles)
+        if heading == GLANCE_HEADING:
+            # The glance owns its page(s) and Overview starts the next one, so nothing packs onto it.
+            used_units = PAGE_UNIT_CAPACITY + 1
+            continue
         if index == 0:
             used_units = units
             continue
@@ -802,7 +807,7 @@ def _markdown_text_to_print_html(
     """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
     Upwork-safe, fills the running header; fonts is the @font-face CSS (data URIs to print, route URLs to preview)."""
     header_left, header_right = (header[0], f"Confidential · Prepared for {header[1]}") if header else ("", "")
-    compact_headings = _compact_headings_for_markdown(markdown)
+    compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
                            visuals=visuals, preview_band=preview_band, tiles=tiles)
@@ -859,6 +864,7 @@ def _parse_markdown(
     cover_open = False
     signature_open = False
     in_toc = False
+    tiles_written = False
     in_glance = False
     toc_written = False
     top_level_heading_index = 0
@@ -1048,8 +1054,9 @@ def _parse_markdown(
                 output.append(_h1_html(text, number))
             else:
                 output.append(f"<h{level}>{html.escape(text)}</h{level}>")
-            if level == 1 and text == GLANCE_HEADING and not in_msa and tiles:
+            if level == 1 and text == GLANCE_HEADING and not in_msa and tiles and not tiles_written:
                 output.append(_tiles_html(tiles))
+                tiles_written = True
             if text == "Table of Contents":
                 in_toc = True
             continue

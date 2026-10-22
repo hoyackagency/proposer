@@ -383,7 +383,7 @@ def glance_tiles(schedule: EngagementSchedule) -> list[tuple[str, str]]:
     from app.services.engine_pricing_render import day
 
     weeks = max(round(schedule.timeline_weeks), 1)
-    tiles: list[tuple[str, str]] = [("Total price", _price(schedule, schedule.total_price)), ("Duration", f"{weeks} weeks")]
+    tiles: list[tuple[str, str]] = [("Total price", _price(schedule, schedule.total_price)), ("Duration", f"{weeks} {'week' if weeks == 1 else 'weeks'}")]
     if schedule.basis == "engine":
         if schedule.team:
             tiles.append(("Team", schedule.team))
