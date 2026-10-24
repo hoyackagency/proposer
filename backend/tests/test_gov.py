@@ -11,7 +11,10 @@ from sqlmodel import Session, SQLModel, create_engine, select
 from sqlalchemy.pool import StaticPool
 
 from app.models import AgentRun, Client, Proposal, PricingModel, QARecord, Campaign
-from app.schemas.gov import BidContext, GovDraftUpdate, GovNarrative, GovSection, GovTable
+from app.schemas.gov import (
+    BidContext, GovDraftUpdate, GovNarrative, GovOutline, GovSection, GovTable, OutlineDeliverable, OutlineMilestone, OutlineRole,
+    OutlineWorkPackage,
+)
 from app.schemas.proposal_writer import ProposalWriterRequest, ProposalSectionRegenerateRequest, PricingCostModel
 from app.services import gov_writer_service as gov, proposal_writer_service as pws, document_service as docs
 from app.services import document_storage
@@ -60,6 +63,25 @@ def acme_narrative(*args, **kwargs):
     if kwargs.get("section_id"):
         sections = [s for s in sections if s.id == kwargs["section_id"]]
     return GovNarrative(sections=sections, assumptions=["Buyer supplies access and test data"])
+
+
+def acme_outline():
+    """The shared plan for Acme's RFP: the deliverables, milestones and roles of acme_narrative's schedule table."""
+    return GovOutline(
+        deliverables=[
+            OutlineDeliverable(id="D1", name="Intake and review pilot", requirement_ids=["ACME-R1", "ACME-R2", "ACME-R3", "ACME-R4"], milestone="M1"),
+            OutlineDeliverable(id="D2", name="Handover and training", requirement_ids=["ACME-R5"], milestone="M2"),
+        ],
+        work_packages=[
+            OutlineWorkPackage(name="Intake and review", summary="Read the shared mailbox, extract PO fields into a review queue, require human approval and export the audit trail.", requirement_ids=["ACME-R1", "ACME-R2", "ACME-R3", "ACME-R4"]),
+            OutlineWorkPackage(name="Handover", summary="Handover guide and one training session.", requirement_ids=["ACME-R5"]),
+        ],
+        roles=[OutlineRole(role="Delivery lead", responsibility="Schedule, weekly reporting and handover"),
+               OutlineRole(role="Automation engineer", responsibility="Intake, extraction and the review queue")],
+        milestones=[OutlineMilestone(id="M1", name="Pilot accepted", timing="Week 6, proposed"),
+                    OutlineMilestone(id="M2", name="Handover complete", timing="Week 8, proposed")],
+        key_assumptions=["Acme provides mailbox access, test data and acceptance decisions."],
+    )
 
 
 @pytest.fixture

@@ -5,6 +5,7 @@ HermesTransport.review); the review worker's seams (FakeTransport, the reviser, 
 the real clients do, so the worker's attribution is what lands on it."""
 
 import json
+import re
 from uuid import uuid4
 
 import httpx
@@ -61,6 +62,10 @@ def gateway(monkeypatch):
 
     monkeypatch.setattr(httpx, "Client", Client_)
     monkeypatch.setattr(hermes_client, "preflight", lambda profile, **_: profile)
+    # Gov sections one at a time: this suite's in-memory database is one SQLite connection shared by every thread, and
+    # concurrent ledger writes collide on it. Each section still runs on a worker thread; the pipeline suite runs four
+    # at once on a file database, as production runs them on pooled connections.
+    monkeypatch.setattr(get_settings(), "gov_section_workers", 1)
     return state
 
 
@@ -180,7 +185,7 @@ def test_thunderstaff_rows_and_tokens(gateway, monkeypatch):
 
 
 def gov_reply(system, user):
-    from tests.test_gov import acme_narrative
+    from tests.test_gov import acme_narrative, acme_outline
 
     if "Estimate the supplied scope" in user:
         return json.dumps({"billing_rate": 150, "recommended_weekly_hours": 20, "total_hours": 40, "total_budget": 6000,
@@ -188,8 +193,11 @@ def gov_reply(system, user):
                                            "tasks": [{"task": "Build", "hours": 40}]}]})
     if "Select only connectors" in user:
         return json.dumps({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]})
-    if "Section definitions" in user:
-        return acme_narrative().model_dump_json()
+    if "Write the shared plan" in user:
+        return acme_outline().model_dump_json()
+    section = re.search(r"\nSection: (\S+)\n", user)  # one call per section, named on the prompt's marker line
+    if section:
+        return acme_narrative(section_id=section.group(1)).model_dump_json()
     return "{}"
 
 
@@ -206,10 +214,12 @@ def test_gov_cost_and_narrative_rows(gateway):
         run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
     assert run.status in {"completed", "needs_review"}, run.error_message
     rows = ledger()
-    assert [r.caller for r in rows] == ["gov.cost", "gov.narrative"]
+    assert [r.caller for r in rows] == ["gov.cost", "gov.outline"] + ["gov.narrative"] * 8
     assert_rows(rows[:1], "gov.cost", proposal_id=proposal.id, agent_run_id=run.id)
-    assert_rows(rows[1:], "gov.narrative", proposal_id=proposal.id, agent_run_id=run.id)
-    assert run.tokens_used == 4
+    assert_rows(rows[1:2], "gov.outline", proposal_id=proposal.id, agent_run_id=run.id)
+    # The section calls run on worker threads; their rows still carry the run, so the run counts their tokens.
+    assert_rows(rows[2:], "gov.narrative", proposal_id=proposal.id, agent_run_id=run.id)
+    assert run.tokens_used == 20 == sum(r.total_tokens for r in rows)
 
 
 def test_gov_connectors_rows(gateway, monkeypatch):

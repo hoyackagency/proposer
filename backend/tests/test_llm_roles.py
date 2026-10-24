@@ -129,7 +129,7 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monke
         before = {r.id for r in ledger()}
         proposal = gov_proposal(session)
         run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
-        assert _rows(before) == [("gov.cost", ROLES["pricing"]), ("gov.narrative", ROLES["gov"])]
+        assert _rows(before) == [("gov.cost", ROLES["pricing"]), ("gov.outline", ROLES["gov"])] + [("gov.narrative", ROLES["gov"])] * 8
         assert run.model_used == f"hermes/{ROLES['gov']}"
         before = {r.id for r in ledger()}
         regenerated = pws.regenerate_proposal_section(
@@ -143,7 +143,7 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monke
         proposal = gov_proposal(session)
         run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
         assert run.status in {"completed", "needs_review"}, run.error_message
-        assert _rows(before) == [("gov.connectors", ROLES["gov"]), ("gov.narrative", ROLES["gov"])]
+        assert _rows(before) == [("gov.connectors", ROLES["gov"]), ("gov.outline", ROLES["gov"])] + [("gov.narrative", ROLES["gov"])] * 8
 
     gateway["respond"] = lambda system, user: json.dumps({"items": [{"id": "M1", "scope": "Builds intake."}]})
     view = engine_pricing.OfferView(run_id="r", row={}, milestones=[{"id": "M1", "titles": ["Intake"]}], hours={},
