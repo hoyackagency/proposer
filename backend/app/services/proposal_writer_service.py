@@ -1387,8 +1387,9 @@ def _validated_pricing(
 ) -> tuple[PricingCostModel, str]:
     """The pricing task's reply (outputs[task.name]) as a priced cost model and its JSON text.
 
-    An unusable reply gets exactly one corrective follow-up in the same conversation; a second unusable reply fails
-    the step with WriterOutputError (the write routes answer 502).
+    An unusable reply gets exactly one corrective follow-up, one self-contained call that carries the task, the reply
+    and the correction (llm_tasks.follow_up); a second unusable reply fails the step with WriterOutputError (the write
+    routes answer 502).
     """
     reply = outputs[task.name]
     cost_model, text, problems = _priced_cost_model(reply)

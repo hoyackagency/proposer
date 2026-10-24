@@ -76,13 +76,21 @@ def run_sequence(
 
 
 def follow_up(profile: str, task: TaskSpec, outputs: dict[str, str], reply: str, message: str, *, timeout: float) -> str:
-    """One more turn of a task already run: its system and user messages, its reply, then `message`; the new reply.
+    """One more turn of a task already run, as one self-contained call; the new reply.
+
+    The call is the task's system message and one user message: the task's own user text, its reply, then `message`
+    (last). The earlier turns are folded into that message, not sent as assistant and user turns, because this call
+    runs in a gateway session of its own and the gateway ignores earlier turns in the request (the history of a
+    session comes from its store): only the system prompt and the last message would reach the model.
 
     `outputs` are the replies its context reads, as they were when the task ran. The turn goes to the profile that
     answered the task (its own, else `profile`).
     """
-    messages = _messages(task, outputs) + [
-        {"role": "assistant", "content": reply},
-        {"role": "user", "content": message},
-    ]
-    return hermes_client.chat_text(task.profile or profile, messages, timeout=timeout)
+    system, user = _messages(task, outputs)
+    folded = (
+        f"{user['content']}\n\nYour previous reply to the task above:\n{reply}"
+        f"\n\nFollow-up on that reply:\n{message}"
+    )
+    return hermes_client.chat_text(
+        task.profile or profile, [system, {"role": "user", "content": folded}], timeout=timeout
+    )

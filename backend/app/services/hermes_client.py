@@ -277,7 +277,9 @@ def chat_text(profile: str, messages: list[dict], *, timeout: float,
               transport: httpx.BaseTransport | None = None, reasoning_effort: str | None = None) -> str:
     """One chat call to a Hermes profile; the reply's text. No retry: the gateway keeps running an abandoned request.
 
-    The call runs in its own gateway session. reasoning_effort, when set, overrides the profile's effort for it."""
+    The call runs in its own gateway session. reasoning_effort, when set, overrides the profile's effort for it.
+    That session is new and the gateway takes history from its store, not from `messages`: only the system prompt and
+    the last message reach the model, so fold any earlier context into the last message."""
     key = _gateway_key()
     url = profile_url(profile)
     session_id = new_session_id()
@@ -338,7 +340,9 @@ def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], prof
     """One POST, recorded as one llm_call row (WS14). The handle is always closed, whatever the outcome.
 
     session_id goes on every POST, so the gateway continues that session (history from its store; an unknown id is a
-    new, empty session). reasoning_effort, when set, overrides the profile's configured effort for this request."""
+    new, empty session). reasoning_effort, when set, overrides the profile's configured effort for this request.
+    Because history comes from that store, earlier turns in `messages` are ignored: a caller that needs prior context
+    continues the same session (as chat_json's correction does) or folds the context into the last message."""
     from app.services import llm_ledger  # llm_ledger imports this module
 
     requested = get_settings().hermes_model_alias
