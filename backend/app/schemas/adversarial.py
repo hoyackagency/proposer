@@ -104,16 +104,17 @@ class PanelConfig(Contract):
     # Owner switch: false reviews only (revision_status "skipped").
     master_revision: bool = True
     revision_timeout_seconds: int = Field(
-        default=900,
+        default=1800,
         ge=30,
-        le=1800,
+        le=3600,
         description="Longest wait for the writer's master revision. The effective wait is the "
         "smallest of this value, the panel's remaining max_duration_seconds and, when the writer "
-        "provider is hermes, HERMES_TIMEOUT_SECONDS (the Hermes call itself gives up then).",
+        "provider is hermes, HERMES_TIMEOUT_SECONDS (the Hermes call itself gives up then). The commitment audit "
+        "that follows shares whatever time remains in max_duration_seconds.",
     )
     max_attempts_per_job: int = Field(default=2, ge=1, le=2)
     job_timeout_seconds: int = Field(default=600, ge=5, le=900)
-    max_duration_seconds: int = Field(default=3600, ge=30, le=10800)
+    max_duration_seconds: int = Field(default=5400, ge=30, le=10800)
     token_budget: int = Field(default=1500000, ge=1000, le=3000000)
     max_packet_bytes: int = Field(default=100000, ge=1000, le=500000)
     context_window_tokens: int = Field(default=32768, ge=4096, le=1000000)

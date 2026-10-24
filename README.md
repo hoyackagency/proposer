@@ -261,7 +261,8 @@ Other backend settings (`backend/app/core/config.py`, set as env vars):
 |---|---|
 | `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
 | `PROPOSAL_WRITER_MODEL`, `PROPOSAL_WRITER_REASONING_EFFORT` | `gpt-5.6-sol`, `medium` |
-| `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `600` |
+| `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
+| `GOV_SECTION_WORKERS`, `GOV_SECTION_REASONING_EFFORT` | `4`, `high` |
 | `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |
 | `ADVERSARIAL_WORKER_ENABLED` | `true` (set `false` for API-only processes) |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |

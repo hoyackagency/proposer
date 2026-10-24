@@ -41,7 +41,7 @@ def test_the_writer_tools_pass_the_write_timeout_and_other_tools_keep_the_defaul
     call(mcp, "run_cross_examination", {"proposal_id": "p1"})
     call(mcp, "run_engines", {"proposal_id": "p1", "inputs": {}})
     assert [path for _, path, _, _ in fake.calls[:3]] == [path for _, path in WRITES.values()]
-    assert fake.timeouts == [1500, 1500, 1500, None, None, None, None]
+    assert fake.timeouts == [1800, 1800, 1800, None, None, None, None]
 
 
 @pytest.mark.parametrize("name", WRITES)
@@ -51,9 +51,9 @@ def test_a_write_that_times_out_is_reported_as_still_running(name) -> None:
     with pytest.raises(ToolError) as raised:
         call(build_server(client), name, args)
     message = str(raised.value)
-    assert f"POST {path} did not answer within 1500 seconds." in message and STILL_RUNNING in message
+    assert f"POST {path} did not answer within 1800 seconds." in message and STILL_RUNNING in message
     assert "Is the backend running?" not in message
-    assert len(sent) == 1 and sent[0].extensions["timeout"]["read"] == 1500
+    assert len(sent) == 1 and sent[0].extensions["timeout"]["read"] == 1800
 
 
 def test_a_write_that_never_reached_the_server_is_not_reported_as_running() -> None:

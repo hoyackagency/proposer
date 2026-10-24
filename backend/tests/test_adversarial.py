@@ -641,7 +641,8 @@ def _backdate(env, panel, field, seconds):
 def test_queue_wait_does_not_consume_the_panel_time_budget(env):
     """C04: max_duration_seconds counts from when the worker starts the panel, not creation."""
     panel = launch(env)
-    _backdate(env, panel, "created_at", 3601)  # An hour behind other panels in the queue.
+    # Behind other panels in the queue for longer than the whole time budget.
+    _backdate(env, panel, "created_at", PanelConfig().max_duration_seconds + 1)
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
     assert len(FakeTransport.calls) == 16 and data["status"] == "completed", data["error"]
@@ -650,8 +651,8 @@ def test_queue_wait_does_not_consume_the_panel_time_budget(env):
 
 def test_time_exhausted_with_no_reviews_says_so_and_allows_a_manual_restart(env):
     panel = launch(env)
-    # A worker claimed this panel an hour ago and died; the budget is gone.
-    _backdate(env, panel, "started_at", 3601)
+    # A worker claimed this panel longer ago than the whole time budget and died; the budget is gone.
+    _backdate(env, panel, "started_at", PanelConfig().max_duration_seconds + 1)
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
     assert not FakeTransport.calls and data["status"] == "failed"
@@ -712,7 +713,7 @@ def test_hung_writer_times_out_and_export_is_released(env, monkeypatch):
     FakeTransport.behavior = "negative"
     panel = launch(env)
     # Leave about two seconds of panel time once the review round completes.
-    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", 3598)
+    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", PanelConfig().max_duration_seconds - 2)
     reviser = hung_writer()
     try:
         thread = threading.Thread(
@@ -804,7 +805,7 @@ def test_time_limit_after_full_coverage_reports_why_no_revision_ran(env):
     """C15: a panel out of time before the master revision says so instead of a silent skip."""
     FakeTransport.behavior = "negative"
     panel = launch(env)
-    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", 3601)
+    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", PanelConfig().max_duration_seconds + 1)
     reviser = writer([("executive_summary", "Proposed approach.")])
     try:
         process_panel(env[0], panel, LastCallHook, reviser)
@@ -3948,10 +3949,10 @@ def test_config_backward_compatibility_and_single_round(env):
         s.commit()
         cfg = store.config(s)
         assert cfg.max_rounds == 3 and cfg.master_revision is True
-        assert cfg.revision_timeout_seconds == 900
+        assert cfg.revision_timeout_seconds == 1800
     with pytest.raises(ValidationError):
         PanelConfig(max_rounds=4)
-    for bad in (29, 1801):
+    for bad in (29, 3601):
         with pytest.raises(ValidationError):
             PanelConfig(revision_timeout_seconds=bad)
     for legacy_option in (
@@ -5664,9 +5665,10 @@ def test_r7_a4_the_audit_wait_never_exceeds_the_panels_remaining_time(env, monke
     FakeTransport.behavior = "multi"
     real_elapsed, real_wait = worker_module.elapsed, worker_module._call_waiting
     written, waits, called = threading.Event(), [], []
+    budget = PanelConfig().max_duration_seconds
 
     def elapsed(panel):
-        return 3600 - left if written.is_set() else real_elapsed(panel)
+        return budget - left if written.is_set() else real_elapsed(panel)
 
     def call_waiting(engine, panel_id, call, timeout, lease_lost, name, attribute=None):
         waits.append((name, timeout))

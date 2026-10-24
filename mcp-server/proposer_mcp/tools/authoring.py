@@ -9,7 +9,7 @@ from ._util import compact
 
 # Writes and section regenerations run the writer crew on the server, which may take 20 minutes; wait past that
 # rather than the client's 600-second default.
-WRITE_TIMEOUT_SECONDS = 1500
+WRITE_TIMEOUT_SECONDS = 1800
 
 
 def _writer_options(

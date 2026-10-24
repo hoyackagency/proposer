@@ -106,7 +106,7 @@ def test_the_resolver_knows_only_hermes(no_agent_config, db_session) -> None:
     cfg = pws._resolve_llm_config(ProposalWriterRequest(), session=db_session)
     assert cfg["provider"] == "hermes" and cfg["hermes_profile"] == "proposal-writer"
     assert cfg["base_url"] == "http://gateway.test:8643/p/proposal-writer/v1"
-    assert cfg["model_used"] == "hermes/proposal-writer" and cfg["timeout"] == 900.0
+    assert cfg["model_used"] == "hermes/proposal-writer" and cfg["timeout"] == 1800.0
     assert set(cfg) == {"provider", "hermes_profile", "model_name", "model_string", "base_url", "api_key", "timeout", "model_used"}
 
 
@@ -240,7 +240,7 @@ def test_direct_provider_helpers_are_gone(name) -> None:
 
 def test_writer_settings_carry_no_direct_model() -> None:
     settings = config.Settings(_env_file=None)
-    assert settings.hermes_profile == "proposal-writer" and settings.hermes_timeout_seconds == 900.0
+    assert settings.hermes_profile == "proposal-writer" and settings.hermes_timeout_seconds == 1800.0
     assert not hasattr(settings, "proposal_writer_model") and not hasattr(settings, "proposal_writer_reasoning_effort")
 
 
