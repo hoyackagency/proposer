@@ -44,7 +44,7 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
      start a review manually in the Proposer UI). If the review failed with no valid reviews
      (valid_reviews 0, for example a gateway outage), the draft stays final and unrevised, and its
      one-time review can be started again manually by the owner. If it is still not terminal
-     after about 30 minutes, stop polling and report the status to the owner.
+     after about 90 minutes, stop polling and report the status to the owner.
    - Then get_latest_draft returns the finalized draft. owner_needed in the status lists
      findings that need a human decision or evidence; get_review_report(proposal_id, panel_id)
      returns the Markdown report with every finding and the master revision decisions. The

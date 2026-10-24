@@ -174,7 +174,7 @@ curl -s -X PUT "$API/adversarial/config" -H 'Content-Type: application/json' -d 
 Drafts written while the panel is off are settled as `disabled` and are never reviewed later; the owner
 can start one manually. The deployed configuration (2026-10-12) is `enabled: true`,
 `context_window_tokens: 262144`, `max_packet_bytes: 300000`, `token_budget: 3000000` and
-`concurrency: 8`, with defaults elsewhere (`master_revision: true`, `revision_timeout_seconds: 900`, one
+`concurrency: 8`, with defaults elsewhere (`master_revision: true`, `revision_timeout_seconds: 1800`, one
 shot per reviewer). `max_rounds` is legacy and ignored.
 
 ### Monitoring and operations
