@@ -710,6 +710,17 @@ def packet_evidence(round) -> list[str]:
     ]
 
 
+def preflighted_config(prepared: RevisionInput, role: str) -> dict:
+    """`role`'s config, resolved in prepare(), with the gateway preflighted for it: _call_json leaves the preflight to a
+    caller that passes config, and prepare() makes no network calls, so each call function runs it right before its one
+    call. A gateway that is not configured or not tool-less fails before anything is sent."""
+    from app.services import proposal_writer_service as pws
+
+    config = prepared.llm_configs.get(role)
+    pws._prepare_hermes(config)
+    return config
+
+
 def call_writer(prepared: RevisionInput) -> MasterRevision:
     """One structured call through the revision role's Hermes profile (default reviser)."""
     from app.services import gov_writer_service
@@ -717,7 +728,7 @@ def call_writer(prepared: RevisionInput) -> MasterRevision:
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
     return gov_writer_service._call_json(
         prepared.prompt, MasterRevision, prepared.request, role="revision",
-        config=prepared.llm_configs.get("revision"), retries=0,
+        config=preflighted_config(prepared, "revision"), retries=0,
     )
 
 
@@ -727,7 +738,7 @@ def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
 
     return gov_writer_service._call_json(
         prepared.prompt, OwnerAnswersRevision, prepared.request, role="revision",
-        config=prepared.llm_configs.get("revision"), retries=0,
+        config=preflighted_config(prepared, "revision"), retries=0,
     )
 
 
@@ -2614,7 +2625,7 @@ def call_auditor(prepared: RevisionInput, request: AuditRequest) -> CommitmentAu
     # Looked up on the module so callers that patch gov_writer_service._call_json still apply.
     return gov_writer_service._call_json(
         request.prompt, CommitmentAudit, prepared.request, role="auditor",
-        config=prepared.llm_configs.get("auditor"), retries=0,
+        config=preflighted_config(prepared, "auditor"), retries=0,
     )
 
 

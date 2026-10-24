@@ -27,7 +27,7 @@ from app.services.document_profiles import (
 )
 from app.services.gov_writer_service import outline_prompt, section_tail, shared_prefix, write_outline
 from app.services.hermes_client import HermesError
-from tests.test_gov import acme_narrative, generate, seed
+from tests.test_gov import acme_narrative, acme_outline, generate, seed
 
 # The inputs of the prompt builders and the section calls, in the shapes the writer passes them.
 EVIDENCE = {
@@ -472,3 +472,27 @@ def test_a_single_section_write_with_a_stored_outline_is_one_call_the_shared_pre
     assert call.prompt.split("Return only section ", 1)[1].split(".", 1)[0].strip() == "technical_approach"
     assert (call.caller, call.model, call.kw["role"]) == ("gov.narrative", GovNarrative, "gov") and "session" not in call.kw
     assert [s.id for s in narrative.sections] == ["technical_approach"] and narrative.outline == OUTLINE
+
+
+def test_a_write_and_a_section_regeneration_each_preflight_the_gateway_once_through_the_real_call_json(session, monkeypatch):
+    """Only the gateway's answer is faked: _call_json is the real one, so a preflight it ran per call would be counted."""
+    preflights, sent = [], []
+    monkeypatch.setattr(pws, "_prepare_hermes", preflights.append)
+
+    def chat_json(profile, system, user, model_cls, **kw):
+        sent.append((profile, model_cls))
+        if model_cls is GovOutline:
+            return acme_outline()
+        return acme_narrative(section_id=re.findall(r"\nSection: (\S+)\n", user)[-1])
+
+    monkeypatch.setattr(hermes_client, "chat_json", chat_json)
+    assert [s.id for s in _write(session).sections] == list(GOV_MODEL_SECTION_IDS)
+    assert sent == [("gov-writer", GovOutline)] + [("gov-writer", GovNarrative)] * 8
+    assert [c["hermes_profile"] for c in preflights] == ["gov-writer"]  # once for the write, never per call
+    proposal = seed(session)
+    generate(session, proposal)
+    preflights.clear(), sent.clear()
+    pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="technical_approach"))
+    assert sent == [("gov-writer", GovNarrative)]  # the stored outline is reused
+    assert [c["hermes_profile"] for c in preflights] == ["gov-writer"]
+

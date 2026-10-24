@@ -31,8 +31,10 @@ def _call_json(prompt, model, request, *, role: str, session=None, config=None, 
 
     The profile is resolved through `session`, the caller's own, unless `config` is that role's config already resolved
     (the review worker resolves in prepare(), while its session is open, and calls after it closed). One of the two is
-    required: nothing is resolved on an ad-hoc session (WS15). reasoning_effort, when set, overrides the profile's effort
-    for this call.
+    required: nothing is resolved on an ad-hoc session (WS15). Who preflights the gateway follows from that: a config
+    resolved here is preflighted here, before the call; a caller that passes `config` owns the preflight (the gov writer
+    runs it once per write, not per section call; each review-worker call function runs it before its one call).
+    reasoning_effort, when set, overrides the profile's effort for this call.
     """
     from app.core.config import get_settings
     from app.services import proposal_writer_service as pws
@@ -40,7 +42,7 @@ def _call_json(prompt, model, request, *, role: str, session=None, config=None, 
         if session is None:
             raise TypeError("_call_json needs the caller's session or the role's resolved config")
         config = pws._resolve_llm_config(request, role=role, session=session)
-    pws._prepare_hermes(config)
+        pws._prepare_hermes(config)
     return hermes_client.chat_json(
         str(config["hermes_profile"]), GOV_JSON_SYSTEM, prompt + "\nJSON schema:\n" + json.dumps(model.model_json_schema()),
         model, timeout=get_settings().hermes_timeout_seconds, retries=retries, reasoning_effort=reasoning_effort,

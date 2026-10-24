@@ -248,6 +248,7 @@ def reset(monkeypatch):
     WRITER_CALLS.clear()
     AUDITOR_CALLS.clear()
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)  # the call functions preflight before the offline call
     from app.services import gov_writer_service
 
     def offline_call_json(prompt, schema, request, **_options):
@@ -6398,3 +6399,24 @@ def test_report_says_so_when_claims_cannot_be_derived(env):
         category = report["findings"][0]["category"]
     assert "Claims could not be derived for this round; findings follow." in text
     assert category in text
+
+
+def test_each_revision_worker_call_preflights_its_own_profile_before_the_call(monkeypatch):
+    """The worker resolves its configs in prepare() (no network calls) and passes config= to _call_json, which leaves the
+    preflight to such a caller: each call function preflights its profile once, before its one call."""
+    from types import SimpleNamespace
+
+    from app.services import gov_writer_service
+
+    events = []
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda config: events.append(("preflight", config["hermes_profile"])))
+    monkeypatch.setattr(gov_writer_service, "_call_json", lambda prompt, schema, request, **kw: (
+        events.append(("call", kw["role"], kw["config"]["hermes_profile"])), schema.model_construct())[1])
+    prepared = SimpleNamespace(prompt="Revise.", request=None,
+                               llm_configs={"revision": {"hermes_profile": "reviser"}, "auditor": {"hermes_profile": "auditor"}})
+    revision_module.call_writer(prepared)
+    revision_module.call_answers_writer(prepared)
+    revision_module.call_auditor(prepared, SimpleNamespace(prompt="Audit."))
+    assert events == [("preflight", "reviser"), ("call", "revision", "reviser"), ("preflight", "reviser"),
+                      ("call", "revision", "reviser"), ("preflight", "auditor"), ("call", "auditor", "auditor")]
+
