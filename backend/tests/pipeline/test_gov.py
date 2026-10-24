@@ -40,7 +40,9 @@ def test_gov_proposal_with_msa_runs_end_to_end(pipeline) -> None:
 
     assert result.review["status"] == "completed" and result.review["valid_reviews"] == 16, result.review
     assert result.review["revision_status"] in {"applied", "no_applicable_changes"}, result.review
-    assert len(pipeline.gateway.calls_of("gov_narrative")) >= 1 and len(pipeline.gateway.calls_of("pricing_cost_model")) == 1
+    # One outline call, then one call per model-written section.
+    assert len(pipeline.gateway.calls_of("gov_outline")) == 1 and len(pipeline.gateway.calls_of("gov_narrative")) == 8
+    assert len(pipeline.gateway.calls_of("pricing_cost_model")) == 1
     assert pipeline.gateway.calls_of("unknown") == [], [c.user_text[:200] for c in pipeline.gateway.calls_of("unknown")]
     assert pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/visuals").json()["applies"] is False
     for fmt, check in result.checks.items():
@@ -52,4 +54,4 @@ def test_gov_proposal_with_msa_runs_end_to_end(pipeline) -> None:
     assert "Master Services Agreement" in text  # the attached contract's own heading, in the body
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert "Acme Manufacturing Inc., a Delaware corporation" in art.msa_preamble(result.markdown)
-    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "gov.narrative", "gov.cost"})
+    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "gov.outline", "gov.narrative", "gov.cost"})

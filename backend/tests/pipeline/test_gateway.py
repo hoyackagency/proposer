@@ -3,7 +3,11 @@ import json
 import httpx
 
 from app.schemas.adversarial import PanelConfig
-from tests.pipeline.gateway import ScriptedGateway, completion, kind_of
+from app.schemas.gov import GovNarrative, GovOutline
+from app.services.gov_writer_service import section_tail
+from tests.pipeline.gateway import Call, ScriptedGateway, completion, kind_of
+from tests.pipeline.scripts import gov_narrative, gov_outline
+from tests.test_gov import acme_context, acme_narrative
 
 REVIEWERS = {r.profile: r.expected_model for r in PanelConfig().reviewers}
 
@@ -21,7 +25,8 @@ def test_kinds_are_derived_from_profile_then_schema_title() -> None:
     assert kind_of("adversary-cfo-astra", {"messages": [{"role": "user", "content": "x"}]}, REVIEWERS) == "review"
     assert kind_of("art-director", {"messages": [{"role": "user", "content": "x"}]}, REVIEWERS) == "scenes"
     for title, kind in [("MasterRevision", "master_revision"), ("CommitmentAudit", "commitment_audit"), ("GovNarrative", "gov_narrative"),
-                        ("MilestoneScopes", "milestone_scopes"), ("PricingCostModel", "pricing_cost_model"), ("Selection", "selection")]:
+                        ("GovOutline", "gov_outline"), ("MilestoneScopes", "milestone_scopes"), ("PricingCostModel", "pricing_cost_model"),
+                        ("Selection", "selection")]:
         assert kind_of("proposal-writer", {"messages": [{"role": "user", "content": schema_prompt(title)}]}, REVIEWERS) == kind
     assert kind_of("proposal-writer", {"messages": [{"role": "user", "content": "no schema"}]}, REVIEWERS) == "unknown"
 
@@ -64,3 +69,27 @@ def test_unknown_kind_is_a_loud_500() -> None:
         assert "unscripted call kind 'unknown'" in response.json()["error"] and "a prompt nobody scripted" in response.json()["error"]
     finally:
         gateway.close()
+
+
+def _call(kind: str, user_text: str) -> Call:
+    return Call(profile="gov-writer", kind=kind, body={}, headers={}, user_text=user_text + "\nJSON schema:\n{}")
+
+
+def test_the_gov_narrative_script_answers_only_the_section_on_the_marker_line() -> None:
+    def answered(user_text: str) -> list[str]:
+        return [s.id for s in GovNarrative.model_validate_json(gov_narrative(_call("gov_narrative", user_text))).sections]
+
+    assert answered("Shared prefix." + section_tail("quality_risk", None)) == ["quality_risk"]
+    assert answered("\nSection: schedule_deliverables\nReturn only section executive_summary.") == ["schedule_deliverables"]  # the marker decides
+    assert answered("Return only section technical_approach. Preserve the supplied scope.") == ["technical_approach"]  # no marker: the phrase
+
+
+def test_the_gov_outline_script_answers_the_plan_of_the_acme_fixture() -> None:
+    outline = GovOutline.model_validate_json(gov_outline(_call("gov_outline", "Write the shared plan for this proposal.")))
+    schedule = next(s for s in acme_narrative().sections if s.id == "schedule_deliverables").table.rows
+    assert [d.id for d in outline.deliverables] == [row["ID"] for row in schedule] == ["D1", "D2"]
+    assert [d.name for d in outline.deliverables] == [row["Deliverable"] for row in schedule]
+    known = {r.id for r in acme_context().requirements}
+    assert {i for d in outline.deliverables for i in d.requirement_ids} == known
+    assert {i for w in outline.work_packages for i in w.requirement_ids} <= known
+
