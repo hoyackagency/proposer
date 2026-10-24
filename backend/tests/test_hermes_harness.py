@@ -1,6 +1,8 @@
 """WS18: the declarative Hermes profile set (hermes/profiles.yaml, hermes/souls/) and its loader/renderer."""
 
 import copy
+import dataclasses
+import json
 import re
 import sys
 from pathlib import Path
@@ -106,7 +108,8 @@ def test_render_keeps_unknown_keys_and_hardens(spec):
     assert cfg["memory"] == {"memory_enabled": False, "user_profile_enabled": False, "provider": "builtin"}
     assert cfg["terminal"] == {"cwd": "/somewhere"}
     assert cfg["custom"] == {"kept": True}
-    assert list(cfg) == list(existing)  # key order follows the existing file
+    assert cfg["providers"] == {"openai-codex": {"models": {"gpt-6-astra": {"stale_timeout_seconds": 1500}}}}
+    assert list(cfg) == [*existing, "providers"]  # key order follows the existing file; the budget appends providers
 
 
 def test_render_without_existing_builds_a_hardened_minimal_config(spec):
@@ -117,6 +120,7 @@ def test_render_without_existing_builds_a_hardened_minimal_config(spec):
         "platform_toolsets": {"cli": [], "api_server": []},
         "memory": {"memory_enabled": False, "user_profile_enabled": False},
         "display": {"interface": "cli"},
+        "providers": {"openai-codex": {"models": {"gpt-6-astra": {"stale_timeout_seconds": 1500}}}},
     }
 
 
@@ -243,3 +247,95 @@ def test_writer_soul_is_narrowed_to_section_writing(spec):
     assert "estimator" not in text and "pricing modeler" not in text
     for duty in ("section", "planning", "thunderstaff", "milestone"):
         assert duty in text, duty
+
+
+# Phase A: a specialist declares the gateway's per-attempt stale budget; render_config writes it per provider and model.
+def _one_profile_declaration(tmp_path, extra=""):
+    path = tmp_path / "profiles.yaml"
+    path.write_text(
+        "hermes_version: '1'\nroot: {config: {}, api_server: {env: [API_SERVER_KEY]}, message_cap: 1048576}\nprofiles:\n"
+        "  one: {kind: specialist, roles: [], model: m, provider: p, base_url: b, reasoning_effort: max, max_turns: 4,"
+        f" soul: souls/one.md, extra_env: []{extra}}}\n"
+    )
+    return path
+
+
+def test_render_emits_the_per_model_stale_budget_for_a_profile_that_declares_one(spec):
+    profile = spec.profiles["gov-writer"]
+    existing = {"providers": {"openai-codex": {"models": {"other": {"x": 1}}}}, "custom": {"kept": True}}
+    before = copy.deepcopy(existing)
+    cfg = harness.render_config(profile, existing)
+    assert existing == before  # the input is not mutated
+    assert cfg["providers"] == {
+        "openai-codex": {"models": {"other": {"x": 1}, "gpt-6-astra": {"stale_timeout_seconds": 1500}}},
+    }
+    assert cfg["custom"] == {"kept": True}
+
+
+def test_render_merges_the_budget_over_the_providers_tree_and_the_declared_value_wins(spec):
+    existing = {
+        "providers": {
+            "openai-codex": {
+                "request_timeout_seconds": 120,
+                "models": {"gpt-6-astra": {"timeout_seconds": 90, "stale_timeout_seconds": 600}},
+            },
+            "ollama-cloud": {"models": {"deepseek-v4.1-flash": {"stale_timeout_seconds": 300}}},
+        },
+    }
+    cfg = harness.render_config(spec.profiles["gov-writer"], existing)
+    assert cfg["providers"] == {
+        "openai-codex": {
+            "request_timeout_seconds": 120,
+            "models": {"gpt-6-astra": {"timeout_seconds": 90, "stale_timeout_seconds": 1500}},
+        },
+        "ollama-cloud": {"models": {"deepseek-v4.1-flash": {"stale_timeout_seconds": 300}}},
+    }
+
+
+@pytest.mark.parametrize("providers", [
+    None,
+    {},
+    {"openai-codex": None},
+    {"openai-codex": {"models": None}},
+    {"openai-codex": {"models": {"gpt-6-astra": None}}},
+], ids=["null", "empty", "null-provider", "null-models", "null-model"])
+def test_render_treats_an_empty_level_of_the_providers_tree_as_absent(spec, providers):
+    cfg = harness.render_config(spec.profiles["gov-writer"], {"providers": providers})
+    assert cfg["providers"] == {"openai-codex": {"models": {"gpt-6-astra": {"stale_timeout_seconds": 1500}}}}
+
+
+def test_render_keys_the_budget_by_the_profiles_own_provider_and_model(spec):
+    profile = dataclasses.replace(spec.profiles["gov-writer"], provider="some-provider", model="some-model",
+                                  stale_timeout_seconds=7)
+    assert harness.render_config(profile, None)["providers"] == {
+        "some-provider": {"models": {"some-model": {"stale_timeout_seconds": 7}}},
+    }
+
+
+def test_render_leaves_providers_alone_without_a_declared_budget(spec):
+    reviewer = spec.profiles["adversary-cfo-sol"]
+    assert "providers" not in harness.render_config(reviewer, None)
+    existing = {"providers": {"p": {"stale_timeout_seconds": 7}}}
+    assert harness.render_config(reviewer, existing)["providers"] == {"p": {"stale_timeout_seconds": 7}}
+
+
+def test_the_real_declaration_gives_every_specialist_a_1500s_budget_and_nobody_else(spec):
+    for name, profile in spec.profiles.items():
+        assert profile.stale_timeout_seconds == (1500 if profile.kind == "specialist" else None), name
+
+
+@pytest.mark.parametrize("value", [0, -5, "1500", True, 1.5, 1500.0])
+def test_load_refuses_a_stale_budget_that_is_not_a_positive_integer(tmp_path, value):
+    path = _one_profile_declaration(tmp_path, f", stale_timeout_seconds: {json.dumps(value)}")
+    with pytest.raises(ValueError, match="profile one stale_timeout_seconds must be a positive integer"):
+        harness.load(path)
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ("", None),
+    (", stale_timeout_seconds: null", None),
+    (", stale_timeout_seconds: 1234", 1234),
+], ids=["absent", "null", "positive-integer"])
+def test_load_reads_a_declared_stale_budget_and_none_when_absent_or_null(tmp_path, extra, expected):
+    profile = harness.load(_one_profile_declaration(tmp_path, extra)).profiles["one"]
+    assert profile.stale_timeout_seconds == expected

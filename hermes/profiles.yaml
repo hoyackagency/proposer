@@ -23,7 +23,11 @@ root:
   message_cap: 1048576
 
 profiles:
-  # Specialists: one per Proposer job.
+  # Specialists: one per Proposer job. Each declares stale_timeout_seconds, the gateway's per-attempt budget for one
+  # model call; harness.py renders it as providers.<provider>.models.<model>.stale_timeout_seconds. Left out, the
+  # gpt-6 floor (600 s) applies: an attempt not finished by then is killed and restarted, however healthy it is.
+  # 1500 s is the hard cap (the HERMES_CODEX_HARD_TIMEOUT_SECONDS default), the most the gateway gives a Codex
+  # call. Only the specialists declare it; the reviewers and the art director keep the gateway's own default.
   proposal-estimator:
     kind: specialist
     roles: [estimator]
@@ -34,6 +38,7 @@ profiles:
     max_turns: 4
     soul: souls/proposal-estimator.md
     extra_env: []
+    stale_timeout_seconds: 1500
   proposal-pricing:
     kind: specialist
     roles: [pricing]
@@ -44,6 +49,7 @@ profiles:
     max_turns: 4
     soul: souls/proposal-pricing.md
     extra_env: []
+    stale_timeout_seconds: 1500
   proposal-writer:
     kind: specialist
     roles: [writer]
@@ -54,6 +60,7 @@ profiles:
     max_turns: 4
     soul: souls/proposal-writer.md
     extra_env: []
+    stale_timeout_seconds: 1500
   planning-sizer:
     kind: specialist
     roles: [sizer]
@@ -64,6 +71,7 @@ profiles:
     max_turns: 4
     soul: souls/planning-sizer.md
     extra_env: []
+    stale_timeout_seconds: 1500
   gov-writer:
     kind: specialist
     roles: [gov]
@@ -74,6 +82,7 @@ profiles:
     max_turns: 4
     soul: souls/gov-writer.md
     extra_env: []
+    stale_timeout_seconds: 1500
   revision-editor:
     kind: specialist
     roles: [revision]
@@ -84,6 +93,7 @@ profiles:
     max_turns: 4
     soul: souls/revision-editor.md
     extra_env: []
+    stale_timeout_seconds: 1500
   commitment-auditor:
     kind: specialist
     roles: [auditor]
@@ -94,6 +104,7 @@ profiles:
     max_turns: 4
     soul: souls/commitment-auditor.md
     extra_env: []
+    stale_timeout_seconds: 1500
   # Visual scenes (as live).
   art-director:
     kind: art

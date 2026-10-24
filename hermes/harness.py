@@ -30,6 +30,8 @@ class ProfileSpec:
     extra_env: tuple[str, ...]
     roles: tuple[str, ...]
     kind: str
+    # The gateway's per-attempt budget for one model call; None declares none and leaves the providers block alone.
+    stale_timeout_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,9 @@ def load(path: Path = DEFAULT) -> HarnessSpec:
             # A bare string would iterate as characters, and null as nothing: both are typos, not values.
             if not isinstance(entry[field], list) or not all(isinstance(item, str) for item in entry[field]):
                 raise ValueError(f"profile {name} {field} must be a list of strings, not {entry[field]!r}")
+        budget = entry.get("stale_timeout_seconds")
+        if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0):
+            raise ValueError(f"profile {name} stale_timeout_seconds must be a positive integer, not {budget!r}")
         for role in entry["roles"]:
             if role in claimed:
                 raise ValueError(f"role {role} is claimed by both {claimed[role]} and {name}")
@@ -78,6 +83,7 @@ def load(path: Path = DEFAULT) -> HarnessSpec:
             extra_env=tuple(entry["extra_env"]),
             roles=tuple(entry["roles"]),
             kind=entry["kind"],
+            stale_timeout_seconds=budget,
         )
     root = data.get("root") or {}
     api_env = (root.get("api_server") or {}).get("env") if isinstance(root.get("api_server"), dict) else None
@@ -119,6 +125,13 @@ def render_config(spec: ProfileSpec, existing: dict | None) -> dict:
     agent["disabled_toolsets"] = disabled
     cfg["platform_toolsets"] = {**(cfg.get("platform_toolsets") or {}), "cli": [], "api_server": []}
     cfg["memory"] = {**(cfg.get("memory") or {}), "memory_enabled": False, "user_profile_enabled": False}
+    if spec.stale_timeout_seconds is not None:
+        # The gateway resolves a call's stale budget per provider and model (hermes_cli.timeouts). The rest of the
+        # providers tree is kept; a profile that declares no budget leaves the block as it found it.
+        providers = cfg["providers"] = dict(cfg.get("providers") or {})
+        provider = providers[spec.provider] = dict(providers.get(spec.provider) or {})
+        models = provider["models"] = dict(provider.get("models") or {})
+        models[spec.model] = {**(models.get(spec.model) or {}), "stale_timeout_seconds": spec.stale_timeout_seconds}
     # No MCP server: the gateway's /toolsets never lists one, so Proposer's preflight could not see it.
     cfg.pop("mcp_servers", None)
     for section in (cfg, model, agent):
