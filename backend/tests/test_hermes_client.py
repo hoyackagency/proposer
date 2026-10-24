@@ -462,3 +462,261 @@ def test_the_requested_effort_is_what_the_ledger_row_shows(gateway, tmp_path, mo
     with Session(db.engine) as session:  # the conftest's autouse in-memory engine takes the rows
         rows = session.exec(select(LlmCall).order_by(LlmCall.started_at)).all()
     assert [row.reasoning_effort for row in rows] == ["high", "max"]
+
+
+# --- gateway failures by their own flags; a 429 as a concurrency limit (Phase A) ----------------------------------
+
+USAGE = {"prompt_tokens": 5, "completion_tokens": 7, "total_tokens": 12}
+WRITER = [{"role": "user", "content": "hi"}]
+
+
+def failed_turn(error: str | None = "Provider has been unresponsive") -> dict:
+    """The gateway's answer (HTTP 200) to a run that failed: its failure copy as the message, finish_reason "error",
+    and its own account of what went wrong under `hermes`."""
+    return {**completion("Provider said: unresponsive", finish="error"), "usage": USAGE, "hermes": {
+        "completed": False, "partial": False, "failed": True, "error": error, "error_code": "agent_error"}}
+
+
+def truncated_turn(error: str | None = "Response truncated: the output limit was reached") -> dict:
+    """A turn cut short by the output limit: some text, finish_reason "length", and `hermes.partial`. `completed` is
+    left True and no header is sent, so only the length + partial pair says it is a failure."""
+    return {**completion('{"answer": "cut of', finish="length"), "usage": USAGE, "hermes": {
+        "completed": True, "partial": True, "failed": False, "error": error, "error_code": "output_truncated"}}
+
+
+def incomplete_502() -> httpx.Response:
+    """An empty failed run has nothing to return: the gateway answers 502 with an OpenAI-style error envelope."""
+    return httpx.Response(502, headers={"X-Hermes-Completed": "false"}, json={"error": {
+        "message": "Agent run did not produce a response.", "type": "server_error", "code": "agent_incomplete",
+        "hermes": {"completed": False, "partial": False, "failed": True}}})
+
+
+def limited(retry_after: str | None = "1") -> httpx.Response:
+    """The gateway's concurrency reject: HTTP 429 with a Retry-After in whole seconds."""
+    return httpx.Response(429, headers={} if retry_after is None else {"Retry-After": retry_after},
+                          json={"error": {"message": "Too many concurrent runs", "code": "rate_limit_exceeded"}})
+
+
+@pytest.fixture
+def sleeps(monkeypatch) -> list:
+    """The waits the client asked for; nothing sleeps."""
+    waited: list = []
+    monkeypatch.setattr(hermes_client.time, "sleep", lambda seconds: waited.append(seconds))
+    return waited
+
+
+def ledger_rows() -> list[LlmCall]:
+    with Session(db.engine) as session:  # the conftest's autouse in-memory engine takes the rows
+        return list(session.exec(select(LlmCall).order_by(LlmCall.started_at)).all())
+
+
+def test_a_failed_turn_is_reported_with_the_gateways_message_and_never_json_retried(gateway) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError, match="gave up on this call: Provider has been unresponsive") as e:
+        chat_json("writer", "s", "u", Reply, timeout=5, transport=serve([failed_turn(), completion('{"answer": "x"}')]))
+    assert e.value.outcome == "gateway_error" and len(calls) == 1
+
+
+@pytest.mark.parametrize("reply, said", [
+    (completion('{"answer": "x"}', finish="error"), "the run did not complete"),
+    ({**completion('{"answer": "x"}'), "hermes": {"failed": True, "error": "provider down"}}, "provider down"),
+    ({**completion('{"answer": "x"}'), "hermes": {"completed": False, "error": "run stalled"}}, "run stalled"),
+    (httpx.Response(200, json=completion('{"answer": "x"}'), headers={"X-Hermes-Completed": "false"}),
+     "the run did not complete"),
+], ids=["finish_reason", "failed", "not-completed", "header"])
+def test_each_of_the_gateways_flags_alone_marks_a_turn_failed(gateway, reply, said) -> None:
+    # Each reply would validate as a Reply, and each carries exactly one flag: the flags decide, not the text.
+    serve, calls = gateway
+    with pytest.raises(HermesError, match=f"gave up on this call: {said}") as e:
+        chat_json("writer", "s", "u", Reply, timeout=5, transport=serve([reply, completion('{"answer": "x"}')]))
+    assert e.value.outcome == "gateway_error" and len(calls) == 1
+
+
+def test_flags_that_say_the_turn_completed_are_not_a_failure(gateway) -> None:
+    serve, _ = gateway
+    reply = httpx.Response(200, headers={"X-Hermes-Completed": "true"}, json={
+        **completion('{"answer": "ok"}'), "hermes": {"completed": True, "partial": False, "failed": False}})
+    assert chat_json("writer", "s", "u", Reply, timeout=5, transport=serve([reply])).answer == "ok"
+
+
+def test_an_incomplete_502_is_a_gateway_error(gateway) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError, match="gave up on this call: Agent run did not produce a response") as e:
+        chat_json("writer", "s", "u", Reply, timeout=5,
+                  transport=serve([incomplete_502(), completion('{"answer": "x"}')]))
+    assert e.value.outcome == "gateway_error" and len(calls) == 1
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.Response(401, text="nope"),
+    httpx.Response(500, text="boom"),
+    httpx.Response(502, text="<html>Bad Gateway</html>"),  # a proxy in front of the gateway
+    httpx.Response(502, json={"error": {"message": "upstream down", "code": "bad_gateway"}}),
+    httpx.Response(502, json=["not", "an", "object"]),
+], ids=["401", "500", "502-html", "502-other-code", "502-list"])
+def test_any_other_non_200_keeps_its_message_and_is_an_http_error(gateway, reply) -> None:
+    serve, _ = gateway
+    with pytest.raises(HermesError, match=f"HTTP {reply.status_code}; check the profile") as e:
+        chat_text("writer", WRITER, timeout=5, transport=serve([reply]))
+    assert e.value.outcome == "http_error"
+
+
+@pytest.mark.parametrize("error, said", [
+    ("Response truncated: the output limit was reached", "Response truncated: the output limit was reached"),
+    ("", "output truncated"),
+    (None, "output truncated"),
+])
+def test_a_truncated_turn_is_a_gateway_error_not_a_json_problem(gateway, error, said) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError, match=f"gave up on this call: {said}") as e:
+        chat_json("writer", "s", "u", Reply, timeout=5,
+                  transport=serve([truncated_turn(error), completion('{"answer": "x"}')]))
+    assert e.value.outcome == "gateway_error" and len(calls) == 1  # not "invalid JSON", and no corrective re-post
+
+
+def test_a_429_is_retried_after_the_retry_after_and_then_reported_as_a_concurrency_limit(gateway, sleeps) -> None:
+    serve, calls = gateway
+    result = chat_json("writer", "s", "u", Reply, timeout=5,
+                       transport=serve([limited("2"), completion('{"answer": "x"}')]))
+    assert result.answer == "x" and sleeps == [2] and len(calls) == 2
+    first, again = calls
+    assert again.content == first.content and again.headers["authorization"] == first.headers["authorization"]
+    assert again.headers["X-Hermes-Session-Id"] == first.headers["X-Hermes-Session-Id"]  # the same gateway session
+    assert len(ledger_rows()) == 1  # the waits are inside the one call
+
+    sleeps.clear()
+    earlier = len(calls)
+    with pytest.raises(HermesError, match="The gateway is at its concurrency limit for writer") as e:
+        chat_json("writer", "s", "u", Reply, timeout=5, transport=serve([limited("1") for _ in range(20)]))
+    assert e.value.outcome == "rate_limited"
+    assert sleeps == [1, 2, 4, 8, 16] and sum(sleeps) <= 60  # doubling; the next wait (32 s) would pass the 60 s budget
+    posts = calls[earlier:]
+    assert len(posts) == len(sleeps) + 1
+    assert len({c.headers["X-Hermes-Session-Id"] for c in posts}) == 1 and len({c.content for c in posts}) == 1
+
+
+@pytest.mark.parametrize("header, first_wait", [
+    (None, 1), ("3", 3), ("0", 1), ("-4", 1), ("soon", 1), ("2.5", 1), ("Wed, 21 Oct 2026 07:28:00 GMT", 1),
+])
+def test_retry_after_is_whole_seconds_of_at_least_one(gateway, sleeps, header, first_wait) -> None:
+    # Absent or unreadable is one second; a zero or negative one would make the doubling wait loop spin.
+    serve, _ = gateway
+    chat_json("writer", "s", "u", Reply, timeout=5, transport=serve([limited(header), completion('{"answer": "x"}')]))
+    assert sleeps == [first_wait]
+
+
+@pytest.mark.parametrize("header, waited, posts", [("61", [], 1), ("30", [30], 2)])
+def test_a_wait_that_does_not_fit_the_sixty_second_budget_is_not_taken(gateway, sleeps, header, waited, posts) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError, match="concurrency limit") as e:
+        chat_json("writer", "s", "u", Reply, timeout=5, transport=serve([limited(header) for _ in range(5)]))
+    assert e.value.outcome == "rate_limited" and sleeps == waited and len(calls) == posts
+
+
+def test_a_failure_on_the_re_post_is_reported_as_what_it_is(gateway, sleeps) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError) as e:
+        chat_text("writer", WRITER, timeout=5, transport=serve([limited("1"), httpx.ReadTimeout("slow")]))
+    assert e.value.outcome == "timeout" and sleeps == [1] and len(calls) == 2
+
+
+@pytest.mark.parametrize("reply, outcome", [
+    (httpx.ReadTimeout("slow"), "timeout"),
+    (httpx.ConnectError("down"), "unreachable"),
+    (httpx.Response(401, text="nope"), "http_error"),
+    ({"unexpected": True}, "bad_shape"),
+    (httpx.Response(200, text="not json"), "bad_shape"),
+    (completion("x", finish="length"), "bad_shape"),  # a stop reason the gateway gave no flags for
+    (completion("   "), "empty"),
+    (failed_turn(), "gateway_error"),
+    (incomplete_502(), "gateway_error"),
+])
+def test_every_failure_carries_its_outcome(gateway, reply, outcome) -> None:
+    serve, _ = gateway
+    with pytest.raises(HermesError) as e:
+        chat_text("writer", WRITER, timeout=5, transport=serve([reply]))
+    assert e.value.outcome == outcome
+
+
+def test_the_outcome_vocabulary_and_what_a_later_attempt_may_retry() -> None:
+    assert hermes_client.RETRYABLE_OUTCOMES == frozenset({"gateway_error", "rate_limited", "unreachable"})
+    assert [hermes_client.OUTCOME_GATEWAY_ERROR, hermes_client.OUTCOME_RATE_LIMITED,
+            hermes_client.OUTCOME_UNREACHABLE] == ["gateway_error", "rate_limited", "unreachable"]
+    assert HermesError("plain").outcome == "error"  # an error raised outside _complete keeps working
+    assert HermesError("typed", outcome="empty").outcome == "empty"
+    with pytest.raises(HermesMessageTooLarge) as e:
+        check_message_sizes([{"role": "user", "content": "x" * 101}], cap=100)
+    assert e.value.outcome == "refused"
+
+
+def test_a_refused_message_carries_the_refused_outcome_through_the_call(gateway, monkeypatch) -> None:
+    serve, calls = gateway
+    monkeypatch.setattr(hermes_client, "message_cap", lambda: (50, "override"))
+    with pytest.raises(HermesMessageTooLarge) as e:
+        chat_text("writer", [{"role": "user", "content": "u" * 51}], timeout=5, transport=serve([]))
+    assert e.value.outcome == "refused" and calls == []
+
+
+@pytest.mark.parametrize("status, data, headers, expected", [
+    (200, completion("fine"), {}, None),
+    (200, completion("cut", finish="length"), {}, None),  # a bare "length" carries none of the gateway's flags
+    (200, {**completion("fine"), "hermes": {"completed": True, "partial": False, "failed": False}},
+     {"X-Hermes-Completed": "true"}, None),
+    (200, {"unexpected": True}, {}, None),
+    (200, ["not", "an", "object"], {}, None),
+    (200, completion("x"), {"x-hermes-completed": "FALSE"}, "the run did not complete"),  # a header, in any case
+    (200, completion("x"), httpx.Headers({"X-Hermes-Completed": "false"}), "the run did not complete"),
+    (200, failed_turn(), {}, "Provider has been unresponsive"),
+    (200, failed_turn("  "), {}, "the run did not complete"),
+    (200, truncated_turn(None), {}, "output truncated"),
+    (502, {"error": {"message": "Agent run did not produce a response.", "code": "agent_incomplete"}}, {},
+     "Agent run did not produce a response."),
+    (502, {"error": {"message": "", "code": "agent_incomplete"}}, {}, "the run did not produce a response"),
+    (502, {"error": {"message": "upstream down", "code": "bad_gateway"}}, {}, None),
+    (502, {"error": "agent_incomplete"}, {}, None),
+    (500, {"error": {"message": "m", "code": "agent_incomplete"}}, {}, None),  # the gateway sends that code with 502
+    (500, failed_turn(), {"X-Hermes-Completed": "false"}, None),  # the 200 shapes mean something only in a 200
+    (429, {"error": {"message": "Too many concurrent runs"}}, {"Retry-After": "1"}, None),
+])
+def test_gateway_failure_reads_only_the_gateways_own_flags(status, data, headers, expected) -> None:
+    assert hermes_client.gateway_failure(status, data, headers) == expected
+
+
+def test_the_gateways_words_are_redacted_and_shortened_before_they_reach_an_error(gateway) -> None:
+    serve, _ = gateway
+    said = "Error code: 401 - Bearer secret-key rejected; api_key=sk-live-1\nretry later " + "x" * 2000
+    with pytest.raises(HermesError) as e:
+        chat_text("writer", WRITER, timeout=5, transport=serve([failed_turn(said)]))
+    text = str(e.value)
+    assert text.startswith("The gateway gave up on this call: Error code: 401 - Bearer [REDACTED]")
+    assert "secret-key" not in text and "sk-live-1" not in text and "\n" not in text and len(text) < 600
+    (row,) = ledger_rows()
+    assert "secret-key" not in row.error and "sk-live-1" not in row.error
+
+
+def test_the_ledger_rows_carry_the_new_outcomes(gateway, sleeps) -> None:
+    serve, _ = gateway
+    attempts = [
+        [failed_turn()],
+        [incomplete_502()],
+        [truncated_turn()],
+        [limited("1") for _ in range(20)],
+        [limited("1"), completion("fine")],
+        [httpx.ConnectError("down")],
+        [httpx.Response(500, text="boom")],
+        [{"unexpected": True}],
+        [completion("   ")],
+    ]
+    for replies in attempts:
+        try:
+            chat_text("writer", WRITER, timeout=5, transport=serve(replies))
+        except HermesError:
+            pass
+    rows = ledger_rows()
+    assert [(row.outcome, row.http_status) for row in rows] == [
+        ("gateway_error", 200), ("gateway_error", 502), ("gateway_error", 200), ("rate_limited", 429), ("ok", 200),
+        ("unreachable", None), ("http_error", 500), ("bad_shape", 200), ("empty", 200)]  # a row per call, waits inside
+    said = [row.error for row in rows]
+    assert "Provider has been unresponsive" in said[0] and "did not produce a response" in said[1]
+    assert "output limit was reached" in said[2] and "concurrency limit for writer" in said[3] and said[4] is None
+    assert rows[0].total_tokens == 12  # the tokens a failed turn spent are still recorded

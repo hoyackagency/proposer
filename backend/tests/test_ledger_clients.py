@@ -143,7 +143,8 @@ def test_handle_closed_on_every_path(gateway, ledger_db, monkeypatch):
         chat_text("proposal-writer", msg, timeout=5, transport=gateway([]))
     assert llm_ledger.current_handle() is None
     outcomes = [r.outcome for r in rows(ledger_db)]
-    assert outcomes == ["ok", "error", "timeout", "error", "error", "error", "refused"]
+    # ok; HTTP 500; timeout; a body that is not JSON; no choices; a "length" stop with none of the gateway's flags; refused
+    assert outcomes == ["ok", "http_error", "timeout", "bad_shape", "bad_shape", "bad_shape", "refused"]
     assert rows(ledger_db)[1].http_status == 500
 
 
