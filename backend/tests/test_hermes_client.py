@@ -7,14 +7,18 @@ from pathlib import Path
 import httpx
 import pytest
 from pydantic import BaseModel
+from sqlmodel import Session, select
 
+from app.core import db
 from app.core.config import get_settings
+from app.models.llm_call import LlmCall
 from app.services import hermes_client
 from app.services.hermes_client import (
     UPSTREAM_MESSAGE_CAP,
     HermesError,
     HermesMessageTooLarge,
     chat_json,
+    chat_text,
     check_message_sizes,
     manifest_cap,
     message_cap,
@@ -393,3 +397,68 @@ def test_redact_camel_case_and_suffix_names(secret) -> None:
 def test_redact_leaves_benign_key_names(name) -> None:
     text = f"{name}=value-1"
     assert hermes_client.redact(text) == text
+
+
+# --- one gateway session per call, and a per-call reasoning effort (Phase A) -------
+
+
+def test_every_call_gets_a_fresh_session_id_and_the_json_retry_reuses_it(gateway) -> None:
+    serve, calls = gateway
+    transport = serve([completion("not json"), completion('{"answer": "ok"}')])
+    chat_json("writer", "sys", "user", Reply, timeout=5, transport=transport)
+    chat_json("writer", "sys", "user", Reply, timeout=5, transport=serve([completion('{"answer": "ok"}')]))
+    assert len(calls) == 3
+    ids = [c.headers["X-Hermes-Session-Id"] for c in calls]
+    # the correction continues the first call's conversation; an identical prompt sent again must not rejoin it
+    assert ids[0] == ids[1] and ids[2] != ids[0] and all(len(i) == 32 for i in ids)
+
+
+def test_chat_text_gets_a_fresh_session_id_per_call(gateway) -> None:
+    serve, calls = gateway
+    messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "the same prompt"}]
+    chat_text("writer", messages, timeout=5, transport=serve([completion("one")]))
+    chat_text("writer", messages, timeout=5, transport=serve([completion("two")]))
+    first, second = (c.headers["X-Hermes-Session-Id"] for c in calls)
+    assert first != second and len(first) == len(second) == 32
+
+
+def test_reasoning_effort_is_sent_as_model_options_only_when_set(gateway) -> None:
+    serve, calls = gateway
+    chat_json("writer", "s", "u", Reply, timeout=5, transport=serve([completion('{"answer": "x"}')]))
+    chat_json("writer", "s", "u", Reply, timeout=5, reasoning_effort="high",
+              transport=serve([completion('{"answer": "x"}')]))
+    plain, asked = (json.loads(c.content) for c in calls)
+    assert "model_options" not in plain  # the profile's configured effort applies
+    assert asked["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
+
+
+def test_chat_text_passes_the_effort_and_an_empty_one_is_no_override(gateway) -> None:
+    serve, calls = gateway
+    chat_text("writer", [{"role": "user", "content": "u"}], timeout=5, reasoning_effort="low",
+              transport=serve([completion("t")]))
+    chat_text("writer", [{"role": "user", "content": "u"}], timeout=5, reasoning_effort="",
+              transport=serve([completion("t")]))
+    asked, blank = (json.loads(c.content) for c in calls)
+    assert asked["model_options"] == {"reasoning": {"enabled": True, "effort": "low"}}
+    assert "model_options" not in blank
+
+
+def test_the_json_correction_re_post_carries_the_same_effort(gateway) -> None:
+    serve, calls = gateway
+    chat_json("writer", "s", "u", Reply, timeout=5, reasoning_effort="high",
+              transport=serve([completion("not json"), completion('{"answer": "x"}')]))
+    wanted = {"reasoning": {"enabled": True, "effort": "high"}}
+    assert [json.loads(c.content)["model_options"] for c in calls] == [wanted, wanted]
+
+
+def test_the_requested_effort_is_what_the_ledger_row_shows(gateway, tmp_path, monkeypatch) -> None:
+    serve, _ = gateway
+    path = tmp_path / "manifest.json"  # the profile's attested effort: "max"
+    path.write_text(json.dumps({"verified_at": time.time(), "profiles": {"writer": {"reasoning_effort": "max"}}}))
+    monkeypatch.setattr(get_settings(), "hermes_review_manifest_file", str(path))
+    chat_json("writer", "s", "u", Reply, timeout=5, reasoning_effort="high",
+              transport=serve([completion('{"answer": "x"}')]))
+    chat_text("writer", [{"role": "user", "content": "u"}], timeout=5, transport=serve([completion("t")]))
+    with Session(db.engine) as session:  # the conftest's autouse in-memory engine takes the rows
+        rows = session.exec(select(LlmCall).order_by(LlmCall.started_at)).all()
+    assert [row.reasoning_effort for row in rows] == ["high", "max"]

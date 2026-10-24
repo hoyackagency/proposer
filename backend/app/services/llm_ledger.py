@@ -51,6 +51,7 @@ class CallHandle:
     effective_model: str | None = None
     session_id: str | None = None
     response_chars: int = 0
+    reasoning_effort: str | None = None  # the effort requested for this call; None = the profile's own applied
 
 
 _attribution: ContextVar[Attribution] = ContextVar("llm_ledger_attribution", default=Attribution())
@@ -92,8 +93,10 @@ def current() -> Attribution:
     return _attribution.get()
 
 
-def open_call(*, profile: str, requested_model: str, request_chars: int) -> CallHandle:
-    handle = CallHandle(profile=profile, requested_model=requested_model, request_chars=request_chars)
+def open_call(*, profile: str, requested_model: str, request_chars: int,
+              reasoning_effort: str | None = None) -> CallHandle:
+    handle = CallHandle(profile=profile, requested_model=requested_model, request_chars=request_chars,
+                        reasoning_effort=reasoning_effort)
     _handles.set(_handles.get() + (handle,))
     return handle
 
@@ -128,7 +131,8 @@ def close_call(handle: CallHandle, *, outcome: str, error: str | None = None,
             setattr(handle, name, value)
         attr = current()
         manifest = hermes_client.manifest_profile(handle.profile)
-        effort = manifest.get("reasoning_effort") if manifest else None
+        # The effort asked for in this request when there was one, else the profile's attested effort.
+        effort = handle.reasoning_effort or (manifest.get("reasoning_effort") if manifest else None)
         row = LlmCall(
             started_at=handle.started_at,
             completed_at=datetime.now(timezone.utc),

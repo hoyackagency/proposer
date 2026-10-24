@@ -100,6 +100,19 @@ def test_reasoning_effort_null_when_manifest_stale(ledger_db, tmp_path, monkeypa
     assert get(ledger_db, close_call(new_call(), outcome="ok")).reasoning_effort is None
 
 
+def test_the_ledger_records_the_requested_effort_over_the_profiles(ledger_db, tmp_path, monkeypatch):
+    write_manifest(tmp_path, monkeypatch)  # the profile's attested effort: "max"
+    asked = get(ledger_db, close_call(new_call(reasoning_effort="high"), outcome="ok"))
+    unasked = get(ledger_db, close_call(new_call(), outcome="ok"))
+    blank = get(ledger_db, close_call(new_call(reasoning_effort=""), outcome="ok"))  # "" is no override
+    assert (asked.reasoning_effort, unasked.reasoning_effort, blank.reasoning_effort) == ("high", "max", "max")
+
+
+def test_the_requested_effort_is_recorded_without_a_usable_manifest(ledger_db, tmp_path, monkeypatch):
+    write_manifest(tmp_path, monkeypatch, age=10**7)  # stale: the profile's effort is unknown
+    assert get(ledger_db, close_call(new_call(reasoning_effort="high"), outcome="ok")).reasoning_effort == "high"
+
+
 def test_usage_fields_reasoning_tokens():
     assert usage_fields({"total_tokens": 3, "completion_tokens_details": {"reasoning_tokens": 2}})["reasoning_tokens"] == 2
     assert usage_fields(None) == {"usage_source": "none"}

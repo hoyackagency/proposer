@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
@@ -265,29 +266,45 @@ def _gateway_key() -> str:
     return key
 
 
+def new_session_id() -> str:
+    """A fresh gateway session id, one per chat call. Without a session header the gateway derives the session from a
+    fingerprint of the system prompt and first user message, so an identical re-sent prompt would land in the earlier
+    conversation: wait for its turn lease and even run as a follow-up turn with the earlier answer as history."""
+    return uuid.uuid4().hex
+
+
 def chat_text(profile: str, messages: list[dict], *, timeout: float,
-              transport: httpx.BaseTransport | None = None) -> str:
-    """One chat call to a Hermes profile; the reply's text. No retry: the gateway keeps running an abandoned request."""
+              transport: httpx.BaseTransport | None = None, reasoning_effort: str | None = None) -> str:
+    """One chat call to a Hermes profile; the reply's text. No retry: the gateway keeps running an abandoned request.
+
+    The call runs in its own gateway session. reasoning_effort, when set, overrides the profile's effort for it."""
     key = _gateway_key()
     url = profile_url(profile)
+    session_id = new_session_id()
     with httpx.Client(timeout=timeout, transport=transport) as http:
-        return _complete(http, url, key, messages, profile).content
+        return _complete(http, url, key, messages, profile, session_id=session_id,
+                         reasoning_effort=reasoning_effort).content
 
 
 def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
-              transport: httpx.BaseTransport | None = None, retries: int = 1) -> M:
+              transport: httpx.BaseTransport | None = None, retries: int = 1,
+              reasoning_effort: str | None = None) -> M:
     """Ask a Hermes profile for one JSON object that validates as model_cls.
 
     By default one retry sends the validation problem back; a second invalid reply raises HermesError.
     retries=0 makes a single attempt: the first invalid reply raises (the review path must not resend a prompt).
+    The call runs in one gateway session, so the retry's correction continues the same conversation. reasoning_effort,
+    when set, overrides the profile's effort on every post of the call.
     """
     key = _gateway_key()
     url = profile_url(profile)
+    session_id = new_session_id()
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     with httpx.Client(timeout=timeout, transport=transport) as http:
         attempts = 1 + max(0, retries)
         for attempt in range(1, attempts + 1):
-            raw = _complete(http, url, key, messages, profile).content
+            raw = _complete(http, url, key, messages, profile, session_id=session_id,
+                            reasoning_effort=reasoning_effort).content
             try:
                 return model_cls.model_validate_json(extract_json(raw))
             except (ValueError, ValidationError) as exc:
@@ -316,13 +333,17 @@ def _runtime_model(body: dict) -> str | None:
     return model if isinstance(model, str) and model else None
 
 
-def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], profile: str) -> Completion:
-    """One POST, recorded as one llm_call row (WS14). The handle is always closed, whatever the outcome."""
+def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], profile: str, *,
+              session_id: str, reasoning_effort: str | None = None) -> Completion:
+    """One POST, recorded as one llm_call row (WS14). The handle is always closed, whatever the outcome.
+
+    session_id goes on every POST, so the gateway continues that session (history from its store; an unknown id is a
+    new, empty session). reasoning_effort, when set, overrides the profile's configured effort for this request."""
     from app.services import llm_ledger  # llm_ledger imports this module
 
     requested = get_settings().hermes_model_alias
     handle = llm_ledger.open_call(
-        profile=profile, requested_model=requested,
+        profile=profile, requested_model=requested, reasoning_effort=reasoning_effort,
         request_chars=sum(message_text_length(m.get("content")) for m in messages if isinstance(m, dict)),
     )
     outcome, error = "error", None
@@ -332,9 +353,12 @@ def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], prof
         except HermesMessageTooLarge as exc:
             outcome, error = "refused", str(exc)
             raise
+        headers = {"Authorization": f"Bearer {key}", "X-Hermes-Session-Id": session_id}
         body = {"model": requested, "messages": messages, "tools": [], "tool_choice": "none"}
+        if reasoning_effort:
+            body["model_options"] = {"reasoning": {"enabled": True, "effort": reasoning_effort}}
         try:
-            response = http.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
+            response = http.post(url, json=body, headers=headers)
         except httpx.TimeoutException as exc:
             outcome, error = "timeout", "Hermes did not answer before the timeout."
             raise HermesError(error) from exc
