@@ -116,10 +116,44 @@ class ReviewItem(StrictModel):
     resolution: str = ""
 
 
+class OutlineDeliverable(StrictModel):
+    id: str
+    name: str
+    requirement_ids: list[str] = Field(default_factory=list)
+    milestone: str = ""
+
+
+class OutlineWorkPackage(StrictModel):
+    name: str
+    summary: str
+    requirement_ids: list[str] = Field(default_factory=list)
+
+
+class OutlineRole(StrictModel):
+    role: str
+    responsibility: str
+
+
+class OutlineMilestone(StrictModel):
+    id: str
+    name: str
+    timing: str = ""
+
+
+class GovOutline(StrictModel):
+    deliverables: list[OutlineDeliverable]
+    work_packages: list[OutlineWorkPackage]
+    roles: list[OutlineRole] = Field(default_factory=list)
+    milestones: list[OutlineMilestone] = Field(default_factory=list)
+    key_assumptions: list[str] = Field(default_factory=list)
+
+
 class GovNarrative(StrictModel):
     sections: list[GovSection]
     assumptions: list[str] = Field(default_factory=list)
     review_items: list[ReviewItem] = Field(default_factory=list)
+    # The plan the outline call fixed for the section calls. Stored with the draft but left out of the schema the model is asked to return; drafts written before it have none.
+    outline: SkipJsonSchema[GovOutline | None] = Field(default=None)
 
 
 class GovProposalDraft(GovNarrative):
