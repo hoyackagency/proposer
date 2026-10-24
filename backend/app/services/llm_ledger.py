@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 CALLERS = (
     "writer.draft", "writer.pricing", "writer.section", "planning.sizing", "planning.narrative",
-    "thunderstaff.stage_one", "gov.narrative", "gov.connectors", "gov.cost", "engine.milestones",
+    "thunderstaff.stage_one", "gov.narrative", "gov.outline", "gov.connectors", "gov.cost", "engine.milestones",
     "review.attempt", "review.revision", "review.audit", "review.answers", "visuals.scenes",
 )
 UNATTRIBUTED = "unattributed"

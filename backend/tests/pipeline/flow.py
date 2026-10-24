@@ -148,6 +148,7 @@ KIND_CALLERS = {
     "commitment_audit": "review.audit",
     "scenes": "visuals.scenes",
     "gov_narrative": "gov.narrative",
+    "gov_outline": "gov.outline",
     "pricing_cost_model": "gov.cost",
     "milestone_scopes": "engine.milestones",
 }
