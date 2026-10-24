@@ -88,8 +88,9 @@ truth; the table is a copy and a test keeps every profile name here.
    ```
 
    `--apply` creates the profiles, writes the root config and the message-cap patch, installs the systemd units,
-   restarts `hermes-gateway.service` if anything changed, writes the review manifest, starts the manifest timer
-   and checks `GET /p/<profile>/v1/models` for every profile. Run it when no review panel or pass is running,
+   restarts `hermes-gateway.service` if anything changed, writes the review manifest, starts the manifest timer,
+   checks `GET /p/<profile>/v1/models` for every profile and checks that the running gateway resolves each declared
+   stale budget (section 6). Run it when no review panel or pass is running,
    because the gateway restarts. The restart also interrupts every other profile the same gateway serves
    (phonebot, jyoder, atlas and the rest in `docs/hermes-single-gateway-operations.md`), not only Proposer's:
    pick a quiet moment for them too. Flags:
@@ -101,8 +102,8 @@ truth; the table is a copy and a test keeps every profile name here.
    | `--api-key-file PATH` | gateway key file (default `<hermes-root>/secrets/proposer-ceo-api.env`) |
    | `--secrets-file PATH` | profile extra keys (default `<hermes-root>/secrets/hermes-profiles.env`) |
    | `--only NAME...` | limit the run to these profiles |
-   | `--no-systemd` | no units and no gateway restart (containers) |
-   | `--no-gateway-check` | skip the `/p/<profile>/v1/models` check |
+   | `--no-systemd` | no units and no gateway restart (containers); also skips the stale-budget check, which needs the systemd gateway's process |
+   | `--no-gateway-check` | skip the `/p/<profile>/v1/models` check and the stale-budget check |
    | `--gateway-url URL` | gateway to check (default `http://127.0.0.1:8642`) |
    | `--unit-dir PATH` | where units go (default `~/.config/systemd/user`) |
    | `--python PATH` | the Python with PyYAML that the manifest unit runs (default the current one) |
@@ -112,7 +113,8 @@ truth; the table is a copy and a test keeps every profile name here.
 
    Exit codes: 0 nothing to do or applied and healthy; 1 `--check` found changes pending; 2 blocked (an unreadable
    secret file, a profile's declared key missing from the secrets file, an undeclared `--only` name, no gateway source, a cap line that changed
-   upstream, a systemctl failure, a manifest failure, or an unreachable or unhealthy gateway). A run blocked
+   upstream, a systemctl failure, a manifest failure, an unreachable or unhealthy gateway, or a declared stale budget
+   the gateway does not resolve). A run blocked
    while planning applies nothing. The manifest and the gateway check run after the apply, so a failure there
    exits 2 and keeps what was applied. With `--only`, the manifest still attests every declared profile, so a
    profile outside `--only` that cannot be attested fails it: fix that profile and re-run.
@@ -209,6 +211,16 @@ python hermes/bootstrap.py --apply --only <profile>
 new model. A persona edit under `hermes/souls/` works the same way. If the new provider needs a key, add its name to
 the profile's `extra_env` and its value to the secrets file. In containers, rebuild the image and `up -d` again.
 
+`stale_timeout_seconds` is a declared field too: optional, a positive integer, the gateway's per-attempt budget in
+seconds for one model call under that profile. The harness renders it as
+`providers.<provider>.models.<model>.stale_timeout_seconds` in the profile's `config.yaml` (other keys under
+`providers` are kept; a profile that declares none leaves the block alone). The seven specialists declare 1500, the
+gateway's hard ceiling for a Codex call. Without it the gateway kills a gpt-6 call that has not finished in 600 s and
+starts it again from the beginning. Once the gateway answers, the bootstrap checks the budget the way the gateway
+resolves it: it runs Hermes's own resolver with the gateway process's Python and virtualenv and `HERMES_HOME` at the
+profile, and compares the answer with the declaration. The line is `ok       stale budget <profile>`, or
+`blocked` with what was resolved. It runs only when nothing is pending, so after `--apply` and on a clean `--check`.
+
 ## 7. Update Hermes
 
 1. Update the Hermes install to the new release.
@@ -232,6 +244,16 @@ the profile's `extra_env` and its value to the secrets file. In containers, rebu
   `journalctl --user -u hermes-gateway.service -e`. Port 8642 must be free and the API key file must hold a usable
   `API_SERVER_KEY`. Use `--gateway-url` if the gateway listens elsewhere, or `--no-gateway-check` to skip the probe
   while you fix it. In a container: `docker compose ... logs hermes`.
+- **`blocked  stale budget <profile>`.** The gateway did not resolve the `stale_timeout_seconds` that profile
+  declares, so its long calls would be killed at the gateway's own default (600 s for gpt-6) and retried. The reason
+  says why. `resolved None, declared 1500` means Hermes found no
+  `providers.<provider>.models.<model>.stale_timeout_seconds` for the profile's model: the profile's `config.yaml`
+  was edited by hand or never updated, so run `--apply`. Another number means something else sets that key: read the
+  profile's `providers` block. A reason that is not a pair of numbers (`no running gateway to resolve against`,
+  `cannot read the gateway process`, `the gateway's Python exited 1: ...`) means the check could not ask Hermes at
+  all. That is never read as "no budget": start the gateway (`systemctl --user status hermes-gateway.service`) or
+  restart it after a Hermes update, then re-run `--check`. The check is skipped with `--no-systemd` and
+  `--no-gateway-check`, and while changes are pending.
 - **Stale manifest (older than 24 hours).** Preflight and every attested step reject it, and the message cap drops
   to 65,536 characters. Check `systemctl --user list-timers proposer-review-manifest.timer`; refresh by hand with
   `systemctl --user start proposer-review-manifest.service`. In a container the manifest service refreshes it
