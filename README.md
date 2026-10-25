@@ -172,10 +172,12 @@ curl -s -X PUT "$API/adversarial/config" -H 'Content-Type: application/json' -d 
 `PUT` stores the whole object: omitted fields revert to their defaults, so GET, edit and PUT back.
 `schema_version` must be `"2.0"`. `PUT` does not run preflight, so run preflight before enabling.
 Drafts written while the panel is off are settled as `disabled` and are never reviewed later; the owner
-can start one manually. The deployed configuration (2026-10-12) is `enabled: true`,
-`context_window_tokens: 262144`, `max_packet_bytes: 300000`, `token_budget: 3000000` and
-`concurrency: 8`, with defaults elsewhere (`master_revision: true`, `revision_timeout_seconds: 1800`, one
-shot per reviewer). `max_rounds` is legacy and ignored.
+can start one manually. The deployed configuration is `enabled: true`, `context_window_tokens: 262144`,
+`max_packet_bytes: 300000`, `token_budget: 3000000` and `concurrency: 8`, with `master_revision: true` and
+one shot per reviewer. Its time budgets are stored in the row: `revision_timeout_seconds: 1800` (at most
+3600) and `max_duration_seconds: 5400` are the defaults for a fresh install, and the deployed row is set
+to them at the Phase A deploy (GET, edit, PUT); before that it holds 900 and 3600. A changed default never
+changes a stored row. `max_rounds` is legacy and ignored.
 
 ### Monitoring and operations
 
@@ -187,9 +189,10 @@ curl -s "$API/proposals/<proposal_id>/adversarial-reviews/<panel_id>/report"   #
 The status endpoint returns `status`/`terminal` (`draft_running`, `queued`, `running` and `revising` are
 in progress), the informational `verdict`/`score`, coverage, `revision_status` (`not_needed`, `applied`,
 `no_applicable_changes`, `failed`, `skipped`), `finalized_run_id`, decision counts and the `owner_needed`
-list. A review plus revision usually takes 5–10 minutes at concurrency 8. When a panel gets zero valid
-reviews (gateway down, stale manifest), it ends `failed`, the base draft stays final and export is not
-blocked; the owner can start the review again manually.
+list. A review plus revision usually takes 15–30 minutes at concurrency 8 (17–26 minutes in the
+2026-10-23 test pool); the master revision alone may take up to 30 minutes, inside the panel's 90-minute
+budget. When a panel gets zero valid reviews (gateway down, stale manifest), it ends `failed`, the base
+draft stays final and export is not blocked; the owner can start the review again manually.
 
 **Never rebuild or restart the backend while a panel is `queued`, `running` or `revising`.** Interrupted
 calls quarantine their reviewer profiles. Check first:
@@ -262,7 +265,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars):
 | `DATABASE_URL` | `sqlite:///./proposer.db`; compose sets Postgres |
 | `PROPOSAL_WRITER_MODEL`, `PROPOSAL_WRITER_REASONING_EFFORT` | `gpt-5.6-sol`, `medium` |
 | `HERMES_API_KEY_FILE`, `HERMES_MODEL_ALIAS`, `HERMES_TIMEOUT_SECONDS` | `/run/secrets/hermes.env`, `hermes-agent`, `1800` |
-| `GOV_SECTION_WORKERS`, `GOV_SECTION_REASONING_EFFORT` | `4`, `high` |
+| `GOV_SECTION_WORKERS`, `GOV_SECTION_REASONING_EFFORT` | `4` (1-8 sections written at once), `high` (sent to the gateway for the Gov outline and section calls; empty = each profile's own effort) |
 | `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |
 | `ADVERSARIAL_WORKER_ENABLED` | `true` (set `false` for API-only processes) |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |

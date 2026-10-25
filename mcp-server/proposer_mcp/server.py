@@ -36,15 +36,17 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    The writer then makes one master revision within what Hoyack offers, and that revision
    becomes the final draft. There is no second review.
    - Poll get_review_status(proposal_id) until terminal is true (one review plus one master
-     revision, usually 5-10 minutes once the panel starts, not counting time queued behind other
-     reviews; poll every 30-60 seconds). The panel's time budget counts from when the panel starts,
-     not from when the draft was queued. If status is disabled or not_requested there is no review
+     revision, usually 15-30 minutes once the panel starts, though the master revision alone may
+     take up to 30 minutes; not counting time queued behind other reviews; poll every 30-60
+     seconds). The panel's 90-minute time budget counts from when the panel starts, not from when
+     the draft was queued. If status is disabled or not_requested there is no review
      and the draft is already final: a draft written while automatic review is off is settled as
      disabled and never reviewed later, even after review is switched back on (the owner can
      start a review manually in the Proposer UI). If the review failed with no valid reviews
      (valid_reviews 0, for example a gateway outage), the draft stays final and unrevised, and its
      one-time review can be started again manually by the owner. If it is still not terminal
-     after about 90 minutes, stop polling and report the status to the owner.
+     about 100 minutes after the status first showed running (the panel's budget plus slack), stop
+     polling and report the status to the owner.
    - Then get_latest_draft returns the finalized draft. owner_needed in the status lists
      findings that need a human decision or evidence; get_review_report(proposal_id, panel_id)
      returns the Markdown report with every finding and the master revision decisions. The

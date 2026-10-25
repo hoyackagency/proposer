@@ -33,6 +33,10 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 API = "/api/v1"
+# How long the smoke waits for the review panel to finish, and each API call's HTTP timeout (the write included): the
+# panel's own budget (PanelConfig.max_duration_seconds, 5400 s since Phase A) plus a margin, so a healthy panel that
+# uses all of it is not reported as a timeout (exit 3).
+DEFAULT_TIMEOUT_SECONDS = 5700
 HEADER = "# Live smoke log\n\n| when | proposal | write | model | reviews | verdict | authored | export |\n|---|---|---|---|---|---|---|---|\n"
 
 
@@ -116,7 +120,9 @@ def main(argv=None) -> int:
     parser.add_argument("--base-url", default="http://localhost:8000")
     parser.add_argument("--client", default=CLIENT)
     parser.add_argument("--skip-review", action="store_true")
-    parser.add_argument("--timeout", type=float, default=1800)
+    parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS,
+                        help="seconds to wait for the review panel to reach a terminal state (default %(default)s: the "
+                             "panel's 5400 s budget plus a margin); also each API call's HTTP timeout")
     parser.add_argument("--log", type=Path, default=None)
     args = parser.parse_args(argv)
     log = args.log

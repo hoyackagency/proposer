@@ -49,6 +49,8 @@ class CallHandle:
     http_status: int | None = None
     usage: dict | None = None
     effective_model: str | None = None
+    # The gateway session the call ran in: the id the client sent (known before the POST, so a call that got no answer
+    # can still be found in the gateway's own records), or the one the gateway answered with.
     session_id: str | None = None
     response_chars: int = 0
     reasoning_effort: str | None = None  # the effort requested for this call; None = the profile's own applied
@@ -94,9 +96,9 @@ def current() -> Attribution:
 
 
 def open_call(*, profile: str, requested_model: str, request_chars: int,
-              reasoning_effort: str | None = None) -> CallHandle:
+              reasoning_effort: str | None = None, session_id: str | None = None) -> CallHandle:
     handle = CallHandle(profile=profile, requested_model=requested_model, request_chars=request_chars,
-                        reasoning_effort=reasoning_effort)
+                        reasoning_effort=reasoning_effort, session_id=session_id)
     _handles.set(_handles.get() + (handle,))
     return handle
 

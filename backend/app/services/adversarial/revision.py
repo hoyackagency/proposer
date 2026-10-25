@@ -785,9 +785,13 @@ def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
 # authored sentence of an applied edit is listed for the owner to read before sending (record
 # "authored_sentences").
 
-# Draft keys whose text is not the client-facing proposal (or not Hoyack's own words).
+# Draft keys whose text is not the client-facing proposal (or not Hoyack's own words). A Gov
+# draft's `outline` is the plan its section calls were written to, never rendered or reviewed: it
+# licenses no figure, wording or commercial term for the master revision or an owner-answer pass
+# (client_texts skips these keys at any depth; no standard-draft key is named outline).
 UNLICENSED_KEYS = frozenset(
-    {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders"}
+    {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders",
+     "outline"}
 )
 CHARACTERS_REASON = "Unsupported characters in revised text"
 COMMERCIAL_REASON = "Would author a commercial commitment"

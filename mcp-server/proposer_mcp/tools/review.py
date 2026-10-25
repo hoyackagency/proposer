@@ -20,9 +20,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Return the state of the one-time automatic review of the latest draft (or of run_id).
 
         Poll this after write_proposal / write_proposal_from_input until terminal is true. One review
-        plus one master revision usually takes 5-10 minutes once the panel starts, not counting time
-        queued behind other reviews; polling every 30-60 seconds is enough. The panel's time budget
-        counts from when the panel starts, not from when the draft was queued.
+        plus one master revision usually takes 15-30 minutes once the panel starts (the master revision
+        alone may take up to 30), not counting time queued behind other reviews; polling every 30-60
+        seconds is enough. The panel's 90-minute time budget counts from when the panel starts, not
+        from when the draft was queued; stop about 100 minutes after the status first showed running.
         status is queued (waiting, possibly behind other reviews), running or revising while in
         progress (draft_running while the writer is still writing). Terminal statuses: completed,
         failed, cancelled, blocked, superseded (a newer draft replaced this one), disabled,

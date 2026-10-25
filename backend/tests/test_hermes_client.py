@@ -720,3 +720,20 @@ def test_the_ledger_rows_carry_the_new_outcomes(gateway, sleeps) -> None:
     assert "Provider has been unresponsive" in said[0] and "did not produce a response" in said[1]
     assert "output limit was reached" in said[2] and "concurrency limit for writer" in said[3] and said[4] is None
     assert rows[0].total_tokens == 12  # the tokens a failed turn spent are still recorded
+
+
+def test_a_ledger_row_names_its_gateway_session_even_when_no_answer_arrived(gateway, sleeps) -> None:
+    """The session id is minted before the POST, so the row of a call that timed out, could not connect, met the
+    concurrency limit (the gateway's 429 echoes no session) or that the gateway gave up on still names the session to
+    look for in the profile's state.db and logs. A session id the gateway answers with is the one recorded."""
+    serve, calls = gateway
+    gave_up = httpx.Response(502, headers={"X-Hermes-Session-Id": "gateway-session-7"}, json=incomplete_502().json())
+    for replies in ([httpx.ReadTimeout("slow")], [httpx.ConnectError("down")], [limited("1") for _ in range(20)],
+                    [incomplete_502()], [gave_up]):
+        with pytest.raises(HermesError):
+            chat_text("writer", WRITER, timeout=5, transport=serve(replies))
+    sent = list(dict.fromkeys(c.headers["X-Hermes-Session-Id"] for c in calls))  # one id per call; a 429 re-post keeps it
+    rows = ledger_rows()
+    assert [row.outcome for row in rows] == ["timeout", "unreachable", "rate_limited", "gateway_error", "gateway_error"]
+    assert len(sent) == 5 and all(len(session) == 32 for session in sent)
+    assert [row.session_id for row in rows] == sent[:4] + ["gateway-session-7"]

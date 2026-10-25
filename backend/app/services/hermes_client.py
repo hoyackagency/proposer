@@ -452,12 +452,13 @@ def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], prof
 
     A failure is a HermesError whose `outcome` the ledger row repeats. Whether the gateway failed a turn is read from
     its own flags (gateway_failure), not from the reply's text, and a 429 is waited out first (the waits are inside this
-    one call and one row; see _post_waiting_out_429)."""
+    one call and one row; see _post_waiting_out_429). The row carries the session id from the start, so a call that
+    timed out or failed can still be found in the gateway's records; a session id the gateway answers with replaces it."""
     from app.services import llm_ledger  # llm_ledger imports this module
 
     requested = get_settings().hermes_model_alias
     handle = llm_ledger.open_call(
-        profile=profile, requested_model=requested, reasoning_effort=reasoning_effort,
+        profile=profile, requested_model=requested, reasoning_effort=reasoning_effort, session_id=session_id,
         request_chars=sum(message_text_length(m.get("content")) for m in messages if isinstance(m, dict)),
     )
     outcome, error = OUTCOME_ERROR, None
@@ -474,6 +475,8 @@ def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], prof
         except httpx.HTTPError as exc:
             raise HermesError(f"Hermes is unreachable ({type(exc).__name__}).", outcome=OUTCOME_UNREACHABLE) from exc
         handle.http_status = response.status_code
+        # The gateway echoes the session on a 200 and a 502; its 429 sends none, so the row keeps the id that was sent.
+        handle.session_id = response.headers.get("X-Hermes-Session-Id") or session_id
         if response.status_code == 429:
             raise HermesError(f"The gateway is at its concurrency limit for {profile}", outcome=OUTCOME_RATE_LIMITED)
         if response.status_code != 200:
@@ -492,7 +495,6 @@ def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], prof
         usage = data.get("usage") if isinstance(data, dict) else None
         handle.usage = usage if isinstance(usage, dict) else None  # a failed turn still spent its tokens
         handle.effective_model = _runtime_model(data)
-        handle.session_id = response.headers.get("X-Hermes-Session-Id")
         handle.response_chars = len(content) if isinstance(content, str) else 0
         failure = gateway_failure(response.status_code, data, response.headers)
         if failure is not None:

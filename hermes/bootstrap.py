@@ -25,7 +25,8 @@ Steps, each planned first and applied only when nothing is blocked:
   6. The gateway check: GET /p/<profile>/v1/models for each profile, when nothing is pending. Then, for each profile
      that declares stale_timeout_seconds, the budget the running gateway resolves must be the declared one: Hermes's own
      resolver is run by the gateway process's interpreter and venv with HERMES_HOME at the profile (a failure to run it
-     blocks; it is never read as "no budget"). That needs the gateway's pid from systemd, so --no-systemd skips it.
+     blocks; it is never read as "no budget"). That needs the gateway's pid from systemd, so --no-systemd skips it, and
+     so does a blocked gateway check (one note; the gateway lines already exit 2).
      Hermes's config loader keeps its own last-known-good copy of each profile's config.yaml when it loads it (as it
      does for the gateway), so this step is not quite write-free even under --check.
 
@@ -890,6 +891,10 @@ def main(argv: list[str] | None = None) -> int:
     budgets = []
     if args.no_systemd:  # no systemd names the gateway's process, so there is nothing to resolve against
         print("stale budget  check skipped: --no-systemd (no gateway process to resolve against)")
+    elif any(change.kind == "blocked" for change in gateway):
+        # A gateway that does not answer, or does not serve every profile, has nothing trustworthy to resolve against:
+        # one note instead of a derivative "blocked" line per declared budget. The run still exits 2 on the gateway lines.
+        print("stale budget  check skipped: the gateway check is blocked (fix it and re-run --check)")
     else:  # the pid read before an apply is the old process once the gateway restarted: ask again, now that it answers
         budgets = check_stale_budgets(args.hermes_root, spec, _gateway_pid())
         _report(budgets, show_diff=False)

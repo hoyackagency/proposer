@@ -191,3 +191,30 @@ def test_the_caller_check_uses_llm_roles_caller_map() -> None:
 def test_exit_codes_are_documented() -> None:
     for code in range(8):
         assert f"{code} " in live_smoke.__doc__
+
+
+def test_by_default_the_smoke_waits_out_a_healthy_panel_that_uses_its_whole_budget(monkeypatch, tmp_path) -> None:
+    """The panel may run for its whole max_duration_seconds (5400 s since Phase A, the master revision alone up to
+    1800 s): the default review wait covers it plus a margin, so such a panel is not reported as a timeout (exit 3)."""
+    from app.schemas.adversarial import PanelConfig
+
+    budget = PanelConfig().max_duration_seconds
+    assert live_smoke.DEFAULT_TIMEOUT_SECONDS > budget
+    clock = [0.0]
+
+    def handler(r):
+        if r.url.path.endswith("/automatic-review"):
+            done = clock[0] >= budget  # still running until the panel's budget has gone by
+            return httpx.Response(200, json={"terminal": done, "status": "completed" if done else "running",
+                                             "valid_reviews": 16, "expected_reviews": 16, "verdict": "CONCERNS",
+                                             "authored_count": 0})
+        return _api(r)
+
+    _install(monkeypatch, handler)
+    monkeypatch.setattr(live_smoke.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(live_smoke.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    log = tmp_path / "log.md"
+    assert live_smoke.main(["--log", str(log)]) == 0
+    assert "TIMEOUT" not in log.read_text(encoding="utf-8")
+    clock[0] = 0.0  # the wait before Phase A: the same healthy panel read as a timeout
+    assert live_smoke.main(["--timeout", "1800", "--log", str(log)]) == 3

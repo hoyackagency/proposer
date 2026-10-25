@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import re
+import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -112,15 +113,25 @@ def write_outline(evidence: dict, pricing_section: GovSection, request: Proposal
 
 def _with_one_retry(label: str, call):
     """call(), made once more only after a failure a later attempt may get past (RETRYABLE_OUTCOMES); never after a
-    timeout, whose first run may still be alive on the gateway. A failure that stands is a HermesError led by `label`."""
+    timeout, whose first run may still be alive on the gateway. A failure that stands is a HermesError led by `label`.
+
+    Each attempt logs one INFO line (label, attempt, outcome, seconds) to the backend log: the eight section calls'
+    ledger rows share one caller (gov.narrative) and no section field, so this line is what tells which section a row
+    belongs to (match it by time and latency; an attempt is one _call_json, which may post twice for an invalid-JSON
+    correction)."""
     for attempt in (1, 2):
+        started = time.monotonic()
         try:
-            return call()
+            result = call()
         except Exception as exc:
+            outcome = exc.outcome if isinstance(exc, hermes_client.HermesError) else type(exc).__name__
+            LOGGER.info("%s: attempt %d %s after %.1f s", label, attempt, outcome, time.monotonic() - started)
             if attempt == 1 and isinstance(exc, hermes_client.HermesError) and getattr(exc, "outcome", None) in hermes_client.RETRYABLE_OUTCOMES:
                 LOGGER.warning("%s: retrying once after %s: %s", label, exc.outcome, exc)
                 continue
             raise hermes_client.HermesError(f"{label}: {exc}") from exc
+        LOGGER.info("%s: attempt %d ok in %.1f s", label, attempt, time.monotonic() - started)
+        return result
 
 
 def _write_one(section_id: str, prefix: str, request, config: dict, reasoning_effort: str | None, instruction: str | None) -> GovNarrative:

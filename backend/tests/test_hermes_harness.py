@@ -339,3 +339,19 @@ def test_load_refuses_a_stale_budget_that_is_not_a_positive_integer(tmp_path, va
 def test_load_reads_a_declared_stale_budget_and_none_when_absent_or_null(tmp_path, extra, expected):
     profile = harness.load(_one_profile_declaration(tmp_path, extra)).profiles["one"]
     assert profile.stale_timeout_seconds == expected
+
+
+SPECIALISTS = sorted(name for name, profile in harness.load().profiles.items() if profile.kind == "specialist")
+
+
+def test_the_real_declaration_has_seven_specialists():
+    assert len(SPECIALISTS) == 7
+
+
+@pytest.mark.parametrize("name", SPECIALISTS)
+def test_rendering_a_specialists_own_rendered_config_again_changes_nothing(spec, name):
+    # A clean bootstrap --check after --apply depends on it: the second render is what --check compares with the file.
+    profile = spec.profiles[name]
+    once = harness.render_config(profile, None)
+    assert harness.render_config(profile, copy.deepcopy(once)) == once
+    assert once["providers"][profile.provider]["models"][profile.model] == {"stale_timeout_seconds": 1500}

@@ -215,7 +215,10 @@ the profile's `extra_env` and its value to the secrets file. In containers, rebu
 seconds for one model call under that profile. The harness renders it as
 `providers.<provider>.models.<model>.stale_timeout_seconds` in the profile's `config.yaml` (other keys under
 `providers` are kept; a profile that declares none leaves the block alone). The seven specialists declare 1500, the
-gateway's hard ceiling for a Codex call. Without it the gateway kills a gpt-6 call that has not finished in 600 s and
+gateway's hard ceiling for a Codex call: for an `openai-codex` profile the gateway clamps the budget at
+`HERMES_CODEX_HARD_TIMEOUT_SECONDS` (1500 s by default in the pinned 0.21.6), so declare at most 1500 unless that
+gateway environment variable is raised; a larger declaration still checks `ok` (the check compares the configured
+value) but runs at 1500. Without it the gateway kills a gpt-6 call that has not finished in 600 s and
 starts it again from the beginning. Once the gateway answers, the bootstrap checks the budget the way the gateway
 resolves it: it runs Hermes's own resolver with the gateway process's Python and virtualenv and `HERMES_HOME` at the
 profile, and compares the answer with the declaration. The line is `ok       stale budget <profile>`, or
@@ -250,15 +253,21 @@ profile, and compares the answer with the declaration. The line is `ok       sta
   `providers` block the harness renders and `--apply` would change nothing. `resolved None, declared 1500` therefore
   means Hermes looked up `providers.<provider>.models.<model>.stale_timeout_seconds` for that profile's provider and
   model and found nothing: Hermes does not key the profile's `providers` block by the provider and model that
-  `hermes/profiles.yaml` declares (the lookup compares them exactly), or a Hermes update moved the lookup. Read
+  `hermes/profiles.yaml` declares (the lookup compares them exactly), or a Hermes update moved the lookup, or Hermes
+  could not load the profile's `config.yaml` (the lookup answers None on a load error) or served its last-known-good
+  copy (for a `config.yaml` it cannot parse, a fresh Hermes process such as this check reads the newest
+  `backups/config/config.yaml.good.*` under the profile and a running gateway keeps the copy it last loaded; Hermes
+  saves a `config.yaml.corrupt.*` copy beside the good ones and warns on stderr and in its `errors.log`). Read
   `get_provider_stale_timeout` in `<hermes-root>/hermes-agent/hermes_cli/timeouts.py`, compare it with the profile's
   `providers` block, and correct the declared `provider` and `model` or the harness's rendering; when an update moved
-  the lookup, `_RESOLVE_STALE_BUDGET` in `hermes/bootstrap.py` has to follow it. Another number means something else
+  the lookup, `_RESOLVE_STALE_BUDGET` in `hermes/bootstrap.py` has to follow it; for a load error, read that warning
+  and the profile's `backups/config/`, then make its `config.yaml` load again. Another number means something else
   sets that key: read the profile's `providers` block. A reason that is not a pair of numbers
   (`no running gateway to resolve against`, `cannot read the gateway process`, `the gateway's Python exited 1: ...`)
   means the check could not ask Hermes at all. That is never read as "no budget": start the gateway
   (`systemctl --user status hermes-gateway.service`) or restart it after a Hermes update, then re-run `--check`. The
-  check is skipped with `--no-systemd` and `--no-gateway-check`, and while changes are pending.
+  check is skipped with `--no-systemd` and `--no-gateway-check`, while changes are pending, and when the gateway check
+  itself is blocked (one `stale budget  check skipped` note; fix the gateway line first).
 - **Stale manifest (older than 24 hours).** Preflight and every attested step reject it, and the message cap drops
   to 65,536 characters. Check `systemctl --user list-timers proposer-review-manifest.timer`; refresh by hand with
   `systemctl --user start proposer-review-manifest.service`. In a container the manifest service refreshes it

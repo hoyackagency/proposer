@@ -120,13 +120,14 @@ def test_instructions_and_status_docstring_cover_queue_disabled_budget_and_manua
     status_doc = descriptions["get_review_status"]
     for raw in (INSTRUCTIONS, status_doc):
         text = " ".join(raw.split())
-        # The 5-10 minute estimate starts when the panel starts; waiting behind other panels is extra.
+        # The duration estimate starts when the panel starts; waiting behind other panels is extra.
         assert "not counting time queued behind other reviews" in text
         # Drafts written while automatic review is off are settled as disabled and never reviewed later.
         assert "never reviewed later" in text
         assert "start a review manually" in text
-        # The panel time budget counts from when the worker starts the panel.
+        # The panel time budget counts from when the worker starts the panel, and so does the time to give up.
         assert "time budget counts from when the panel starts" in text
+        assert "100 minutes after the status first showed running" in text
         # A panel with zero valid reviews leaves the draft unreviewed; it may be started again.
         assert "no valid reviews" in text
         assert "started again manually" in text

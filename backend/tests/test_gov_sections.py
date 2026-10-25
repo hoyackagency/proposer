@@ -5,6 +5,7 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from os.path import commonprefix
 from uuid import uuid4
@@ -15,12 +16,12 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.core.config import get_settings
-from app.models import AgentRun
+from app.models import AgentRun, Campaign, Client
 from app.schemas.gov import (
-    GovNarrative, GovOutline, GovProposalDraft, GovSection, GovTable, OutlineDeliverable, OutlineMilestone, OutlineRole,
-    OutlineWorkPackage, ReviewItem,
+    GovDraftUpdate, GovNarrative, GovOutline, GovProposalDraft, GovSection, GovTable, OutlineDeliverable, OutlineMilestone,
+    OutlineRole, OutlineWorkPackage, ReviewItem,
 )
-from app.schemas.proposal_writer import ProposalSectionRegenerateRequest, ProposalWriterRequest
+from app.schemas.proposal_writer import PricingCostModel, ProposalSectionRegenerateRequest, ProposalWriterRequest
 from app.services import gov_writer_service as gov, hermes_client, llm_ledger, proposal_writer_service as pws
 from app.services.document_profiles import (
     GOV_BY_ID, GOV_MODEL_SECTION_IDS, GOV_RULES, GOV_SECTIONS, TABLE_CELL_BUDGET_CHARS, parse_draft,
@@ -334,9 +335,12 @@ def test_one_worker_and_four_workers_produce_the_same_narrative(fake_calls, sess
     for workers in (1, 4):
         monkeypatch.setattr(get_settings(), "gov_section_workers", workers)
         fake_calls.clear()
+        # With four workers each section call waits until four are in flight at once, so the write itself proves the
+        # four ran concurrently (a broken barrier fails the write).
+        fake_calls.gate = threading.Barrier(4, timeout=10) if workers == 4 else None
         narratives[workers] = _write(session)
         threads[workers] = {c.thread for c in fake_calls[1:]}
-    assert narratives[1] == narratives[4] and len(threads[1]) == 1
+    assert narratives[1] == narratives[4] and len(threads[1]) == 1 and len(threads[4]) == 4
     assert [s.id for s in narratives[4].sections] == list(GOV_MODEL_SECTION_IDS)
     assert [(r.id, r.explanation) for r in narratives[4].review_items] == [
         ("r1", "Confirm the 25-document test set"), ("requirements_matrix-r1", "Confirm the ACME-R4 export format")]
@@ -414,8 +418,10 @@ def test_the_outline_call_has_the_same_retry_policy_and_its_failure_fails_the_wr
     assert [c.caller for c in fake_calls] == ["gov.outline"] * 3  # two, then one; no section was asked for
 
 
-def test_a_reply_without_the_section_fails_naming_it(fake_calls, session):
-    fake_calls.replies["quality_risk"] = acme_narrative(section_id="executive_summary")
+@pytest.mark.parametrize("reply", [acme_narrative(section_id="executive_summary"), GovNarrative(sections=[])],
+                         ids=["another-section", "no-section"])
+def test_a_reply_without_the_section_fails_naming_it(fake_calls, session, reply):
+    fake_calls.replies["quality_risk"] = reply  # Review Focus 1: a reply that lacks the requested id, or is empty
     proposal = seed(session)
     with pytest.raises(HermesError, match=r"^Section quality_risk: the writer did not return the requested section$"):
         generate(session, proposal)
@@ -496,3 +502,89 @@ def test_a_write_and_a_section_regeneration_each_preflight_the_gateway_once_thro
     assert sent == [("gov-writer", GovNarrative)]  # the stored outline is reused
     assert [c["hermes_profile"] for c in preflights] == ["gov-writer"]
 
+
+def test_a_section_failure_cancels_the_sections_not_yet_started(session, monkeypatch):
+    """Four workers, eight sections: the first section fails at once while the other calls in flight hold until the pool
+    has cancelled what was queued. Four workers can hold at most five sections by then (the failed one, and one each),
+    so no section past the first five is ever asked for, and the write fails naming the section."""
+    asked, release = [], threading.Event()
+    real_shutdown = ThreadPoolExecutor.shutdown
+
+    def shutdown(self, wait=True, *, cancel_futures=False):
+        real_shutdown(self, wait=False, cancel_futures=cancel_futures)  # the queued sections are cancelled here
+        release.set()  # only then do the calls in flight answer
+        real_shutdown(self, wait=wait)
+
+    def fake(prompt, model, request, **kw):
+        if model is GovOutline:
+            return OUTLINE
+        section = re.findall(r"\nSection: (\S+)\n", prompt)[-1]
+        asked.append(section)
+        if section == GOV_MODEL_SECTION_IDS[0]:
+            raise HermesError("Refused.", outcome="refused")
+        release.wait(10)
+        return acme_narrative(section_id=section)
+
+    monkeypatch.setattr(ThreadPoolExecutor, "shutdown", shutdown)
+    monkeypatch.setattr(get_settings(), "gov_section_workers", 4)
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda config: None)
+    monkeypatch.setattr(gov, "_call_json", fake)
+    with pytest.raises(HermesError, match=rf"^Section {GOV_MODEL_SECTION_IDS[0]}: Refused\.$"):
+        _write(session)
+    assert GOV_MODEL_SECTION_IDS[0] in asked and set(asked) <= set(GOV_MODEL_SECTION_IDS[:5])
+    assert not set(GOV_MODEL_SECTION_IDS[5:]) & set(asked)  # cancelled before they started
+
+
+def test_the_price_steps_keep_the_profiles_effort_whatever_the_section_setting(session, monkeypatch):
+    """Spec D5.5: the section effort reaches the outline and section calls only; gov.cost and gov.connectors run at
+    their profiles' own effort (owner decision O3 asks whether gov.cost should change; until then this pins it)."""
+    monkeypatch.setattr(get_settings(), "gov_section_reasoning_effort", "max")
+    seen = []
+    estimate = PricingCostModel.model_validate({"billing_rate": 150, "recommended_weekly_hours": 20,
+                                                "milestones": [{"milestone": "M1", "scope": "All", "hours": 120, "estimate": 0}]})
+
+    def fake(prompt, model, request, **kw):
+        seen.append((llm_ledger.current().caller, kw.get("reasoning_effort")))
+        if model is PricingCostModel:
+            return estimate
+        return model.model_validate({"connectors": [{"label": "Mailbox", "category": "email", "complexity": "low"}]})
+
+    monkeypatch.setattr(gov, "_call_json", fake)
+    proposal = seed(session)
+    client = session.get(Client, proposal.client_id)
+    gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="fixed_price"), {})
+    subscription = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
+    gov._price(session, proposal, client, [], [subscription], None, ProposalWriterRequest(), {})
+    assert seen == [("gov.cost", None), ("gov.connectors", None)]
+
+
+def test_each_outline_and_section_attempt_logs_its_section_attempt_outcome_and_seconds(fake_calls, session, caplog):
+    """The eight section calls' ledger rows share one caller (gov.narrative) and carry no section: the backend log line
+    of each attempt is what tells them apart."""
+    fake_calls.fail["technical_approach"] = [HermesError("The gateway gave up.", outcome="gateway_error")]
+    with caplog.at_level(logging.INFO, logger="app.gov_writer"):
+        _write(session)
+    lines = [r.getMessage() for r in caplog.records if r.name == "app.gov_writer" and r.levelno == logging.INFO]
+    assert len(lines) == 1 + 8 + 1 and re.fullmatch(r"Outline: attempt 1 ok in \d+\.\d s", lines[0])
+    assert any(re.fullmatch(r"Section technical_approach: attempt 1 gateway_error after \d+\.\d s", line) for line in lines)
+    assert any(re.fullmatch(r"Section technical_approach: attempt 2 ok in \d+\.\d s", line) for line in lines)
+    done = sorted(line.split(":")[0] for line in lines if line.startswith("Section ") and " ok in " in line)
+    assert done == sorted(f"Section {sid}" for sid in GOV_MODEL_SECTION_IDS)
+
+
+def test_a_draft_without_an_outline_is_stored_without_the_key_and_one_with_an_outline_keeps_it(session, fake_calls):
+    """R10 (final review G3): the image before Phase A reads a Gov draft with a GovNarrative that forbids an `outline`
+    key, even a null one. So a draft with no outline (written before Phase A, then edited) is stored without the key,
+    and a rollback to that image only has to clean the drafts that really carry an outline."""
+    proposal = seed(session)
+    run, draft = generate(session, proposal)
+    assert json.loads(run.output_json)["outline"] == json.loads(OUTLINE.model_dump_json())  # a new write stores its plan
+    stored = json.loads(run.output_json)
+    stored.pop("outline")  # as a draft from before Phase A
+    run.output_json = json.dumps(stored)
+    session.add(run)
+    session.commit()
+    edited = pws.update_latest_proposal_draft(session, proposal.id, GovDraftUpdate(template_key="gov", sections=draft.sections))
+    assert "outline" not in json.loads(edited.output_json) and parse_draft(json.loads(edited.output_json)).outline is None
+    old = parse_draft(json.loads(old_draft_json()))
+    assert "outline" not in old.model_dump() and "outline" not in json.loads(old.model_dump_json())

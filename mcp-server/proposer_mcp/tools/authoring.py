@@ -7,8 +7,10 @@ from typing import Any
 from ..client import ProposerClient
 from ._util import compact
 
-# Writes and section regenerations run the writer crew on the server, which may take 20 minutes; wait past that
-# rather than the client's 600-second default.
+# A write or a section regeneration runs on the server as several Hermes calls in a row (a government write at the
+# defaults takes about 15-20 minutes). The tool waits as long as one such call may: 1800 s, mirroring Proposer's
+# hermes_timeout_seconds (one 1500 s gateway attempt plus a short retry), not the client's 600-second default. A write
+# still running then is reported as still running (poll), never retried.
 WRITE_TIMEOUT_SECONDS = 1800
 
 

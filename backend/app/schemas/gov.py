@@ -153,7 +153,8 @@ class GovNarrative(StrictModel):
     assumptions: list[str] = Field(default_factory=list)
     review_items: list[ReviewItem] = Field(default_factory=list)
     # The plan the outline call fixed for the section calls. Stored with the draft but left out of the schema the model is asked to return; drafts written before it have none.
-    outline: SkipJsonSchema[GovOutline | None] = Field(default=None)
+    # A draft without one is dumped without the key (not "outline": null), so a draft saved or edited without an outline stays readable by an image whose GovNarrative forbids the key (the rollback image before Phase A).
+    outline: SkipJsonSchema[GovOutline | None] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class GovProposalDraft(GovNarrative):

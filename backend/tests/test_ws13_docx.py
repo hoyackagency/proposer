@@ -273,7 +273,7 @@ GOV_HASHES_TAKEN_ON = datetime(2026, 10, 22, 12, 0, tzinfo=timezone.utc)
 class _FrozenClock(datetime):
     @classmethod
     def now(cls, tz=None):
-        return GOV_HASHES_TAKEN_ON.astimezone(tz) if tz else GOV_HASHES_TAKEN_ON.replace(tzinfo=None)
+        return GOV_HASHES_TAKEN_ON.astimezone(tz) if tz is not None else GOV_HASHES_TAKEN_ON.replace(tzinfo=None)
 
 
 @pytest.fixture

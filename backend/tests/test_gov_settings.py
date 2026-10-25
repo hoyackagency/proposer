@@ -28,3 +28,13 @@ def test_panel_config_reserves_time_for_reviews_revision_and_audit():
     assert PanelConfig(revision_timeout_seconds=3600).revision_timeout_seconds == 3600
     with pytest.raises(ValidationError):
         PanelConfig(revision_timeout_seconds=3601)
+
+
+def test_the_gov_section_effort_travels_without_whitespace_and_a_blank_one_means_the_profiles_own(monkeypatch):
+    # The value is sent to the gateway and recorded in the ledger as given: " high " would travel as is.
+    assert Settings(_env_file=None, gov_section_reasoning_effort=" max ").gov_section_reasoning_effort == "max"
+    assert Settings(_env_file=None, gov_section_reasoning_effort="   ").gov_section_reasoning_effort == ""
+    monkeypatch.setenv("GOV_SECTION_REASONING_EFFORT", "\txhigh  ")
+    assert Settings(_env_file=None).gov_section_reasoning_effort == "xhigh"
+    # The values themselves are the gateway's to accept: nothing is listed or refused here.
+    assert Settings(_env_file=None, gov_section_reasoning_effort="ultra").gov_section_reasoning_effort == "ultra"

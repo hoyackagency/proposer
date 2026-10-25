@@ -1472,3 +1472,53 @@ def test_the_budget_check_is_skipped_without_systemd_and_says_so(env, capsys, mo
         assert "ok       gateway /p/alpha" in out and "stale budget  check skipped: --no-systemd" in out
     finally:
         gateway.close()
+
+
+def test_a_profile_applied_before_its_stale_budget_was_declared_updates_by_the_providers_block_alone(env, capsys):
+    """The deploy migration path (spec D6): the live specialists' config.yaml files were written before
+    stale_timeout_seconds existed. --check reports exactly the providers block as the update, --apply writes it (and keeps
+    the file it replaced as config.yaml.bak-<stamp>, the exact pre-deploy state), and --check is then clean."""
+    declared = env["spec"].read_text()
+    env["spec"].write_text(declared.replace("    stale_timeout_seconds: 1500\n", ""))
+    assert run(env, "--apply") == 0
+    env["spec"].write_text(declared)
+    capsys.readouterr()
+    assert run(env, "--check") == 1
+    out = capsys.readouterr().out
+    assert "update   alpha" in out and "ok       beta" in out
+    lines = plan(env)["alpha"].diff.splitlines()
+    assert [line for line in lines if line.startswith("+") and not line.startswith("+++")] == [
+        "+providers:", "+  openai-codex:", "+    models:", "+      gpt-6-astra:", "+        stale_timeout_seconds: 1500"]
+    assert not [line for line in lines if line.startswith("-") and not line.startswith("---")]
+    assert lines[0] == "--- a/config.yaml" and not any(name in line for line in lines for name in ("SOUL.md", ".env"))
+    assert run(env, "--apply") == 0
+    (backup,) = (env["root"] / "profiles" / "alpha").glob("config.yaml.bak-*")
+    assert "providers" not in yaml.safe_load(backup.read_text())
+    assert run(env, "--check") == 0 and {c.kind for c in plan(env).values()} == {"ok"}
+
+
+def test_a_blocked_gateway_check_skips_the_budget_check_with_one_note(env, capsys, monkeypatch):
+    """With a gateway that does not serve every profile, or does not answer, there is nothing trustworthy to resolve
+    against: the budgets are not asked, and one note replaces a derivative blocked line per declared budget. The run still
+    exits 2 on the gateway's own lines."""
+    monkeypatch.setattr(bootstrap, "_gateway_pid", lambda: 4242)
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *args: 1500.0)
+    served = Gateway({"alpha", "beta"}, API_KEY)
+    try:
+        assert bootstrap.main(host_argv(env, "--apply", gateway=served)) == 0
+    finally:
+        served.close()
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *args: pytest.fail("a blocked gateway is not asked"))
+    half = Gateway({"beta"}, API_KEY)  # alpha is not served
+    try:
+        capsys.readouterr()
+        assert bootstrap.main(host_argv(env, "--check", gateway=half)) == 2
+        out = capsys.readouterr().out
+        assert "blocked  gateway /p/alpha  (HTTP 404 from /p/alpha/v1/models)" in out
+        assert out.count("stale budget") == 1 and "stale budget  check skipped: the gateway check is blocked" in out
+    finally:
+        half.close()
+    assert bootstrap.main(host_argv(env, "--check", gateway=half)) == 2  # nothing listens on its port any more
+    out = capsys.readouterr().out
+    assert "blocked  gateway  (gateway not reachable at" in out
+    assert out.count("stale budget") == 1 and "stale budget  check skipped: the gateway check is blocked" in out
