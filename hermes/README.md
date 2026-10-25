@@ -246,14 +246,19 @@ profile, and compares the answer with the declaration. The line is `ok       sta
   while you fix it. In a container: `docker compose ... logs hermes`.
 - **`blocked  stale budget <profile>`.** The gateway did not resolve the `stale_timeout_seconds` that profile
   declares, so its long calls would be killed at the gateway's own default (600 s for gpt-6) and retried. The reason
-  says why. `resolved None, declared 1500` means Hermes found no
-  `providers.<provider>.models.<model>.stale_timeout_seconds` for the profile's model: the profile's `config.yaml`
-  was edited by hand or never updated, so run `--apply`. Another number means something else sets that key: read the
-  profile's `providers` block. A reason that is not a pair of numbers (`no running gateway to resolve against`,
-  `cannot read the gateway process`, `the gateway's Python exited 1: ...`) means the check could not ask Hermes at
-  all. That is never read as "no budget": start the gateway (`systemctl --user status hermes-gateway.service`) or
-  restart it after a Hermes update, then re-run `--check`. The check is skipped with `--no-systemd` and
-  `--no-gateway-check`, and while changes are pending.
+  says why. The check runs only when nothing is pending, so by then the profile's `config.yaml` already holds the
+  `providers` block the harness renders and `--apply` would change nothing. `resolved None, declared 1500` therefore
+  means Hermes looked up `providers.<provider>.models.<model>.stale_timeout_seconds` for that profile's provider and
+  model and found nothing: Hermes does not key the profile's `providers` block by the provider and model that
+  `hermes/profiles.yaml` declares (the lookup compares them exactly), or a Hermes update moved the lookup. Read
+  `get_provider_stale_timeout` in `<hermes-root>/hermes-agent/hermes_cli/timeouts.py`, compare it with the profile's
+  `providers` block, and correct the declared `provider` and `model` or the harness's rendering; when an update moved
+  the lookup, `_RESOLVE_STALE_BUDGET` in `hermes/bootstrap.py` has to follow it. Another number means something else
+  sets that key: read the profile's `providers` block. A reason that is not a pair of numbers
+  (`no running gateway to resolve against`, `cannot read the gateway process`, `the gateway's Python exited 1: ...`)
+  means the check could not ask Hermes at all. That is never read as "no budget": start the gateway
+  (`systemctl --user status hermes-gateway.service`) or restart it after a Hermes update, then re-run `--check`. The
+  check is skipped with `--no-systemd` and `--no-gateway-check`, and while changes are pending.
 - **Stale manifest (older than 24 hours).** Preflight and every attested step reject it, and the message cap drops
   to 65,536 characters. Check `systemctl --user list-timers proposer-review-manifest.timer`; refresh by hand with
   `systemctl --user start proposer-review-manifest.service`. In a container the manifest service refreshes it
