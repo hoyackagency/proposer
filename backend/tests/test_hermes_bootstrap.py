@@ -34,6 +34,7 @@ profiles:
     max_turns: 4
     soul: souls/alpha.md
     extra_env: []
+    stale_timeout_seconds: 1500
   beta:
     kind: reviewer
     roles: []
@@ -1151,3 +1152,373 @@ def test_repo_names_the_checkout_the_manifest_unit_runs_from(env, tmp_path):
     units = bootstrap.render_units(env["root"], env["units"], "/py", repo=other)
     assert f"/py {other}/backend/scripts/verify_adversarial_profiles.py" in units["proposer-review-manifest.service"]
     assert run(env, "--check", "--repo", str(tmp_path / "not-a-checkout"), systemd=True) == 2
+
+
+# Phase A: after the gateway check the bootstrap resolves each declared stale budget the way the running gateway does
+# (its own interpreter, its venv, Hermes's own resolver, HERMES_HOME at the profile) and blocks on a mismatch.
+
+REAL_RUN_COMMAND = bootstrap.run_command  # the autouse `runner` replaces it per test; one test below wants the real one
+GATEWAY_PYTHON = "/opt/hermes/tools/bin/python3.14"
+GATEWAY_SITE_PACKAGES = "/opt/hermes/installs/abc/venv/lib/python3.14/site-packages"
+
+
+def fake_gateway_process(tmp_path, monkeypatch, pid=4242, interpreter=GATEWAY_PYTHON, site_packages=GATEWAY_SITE_PACKAGES):
+    """/proc/<pid> of a gateway as a directory: exe links to the interpreter, maps names the venv's packages after
+    lines that name no venv, and then a user site: the first site-packages in the maps is the one that counts."""
+    proc = tmp_path / "proc"
+    (proc / str(pid)).mkdir(parents=True)
+    (proc / str(pid) / "exe").symlink_to(interpreter)
+    (proc / str(pid) / "maps").write_text(
+        f"00400000-00401000 r--p 00000000 08:20 100                              {interpreter}\n"
+        "7f1c29000000-7f1c29021000 r--p 00000000 08:20 200                       /usr/lib/x86_64-linux-gnu/libc.so.6\n"
+        f"7f1c2a000000-7f1c2a021000 r-xp 00000000 08:20 5253                      {site_packages}/pydantic_core/_core.so\n"
+        f"7f1c2b000000-7f1c2b021000 r-xp 00000000 08:20 5254                      {site_packages}/yaml/_yaml.so (deleted)\n"
+        "7f1c2c000000-7f1c2c021000 r-xp 00000000 08:20 5255                      /home/u/.local/lib/python3.14/site-packages/x/_x.so\n")
+    monkeypatch.setattr(bootstrap, "PROC", proc)
+    return proc
+
+
+def test_the_budget_check_is_ok_when_resolved_equals_declared(env, monkeypatch):
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda root, profile, provider, model, pid: 1500.0)
+    changes = bootstrap.check_stale_budgets(env["root"], harness.load(env["spec"]), pid=4242)
+    assert [(c.profile, c.kind) for c in changes] == [("stale budget alpha", "ok")]  # beta declares none
+    assert changes[0].reasons == []
+
+
+def test_the_budget_check_reports_a_mismatch_as_blocked(env, monkeypatch):
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *a, **k: None)
+    (change,) = bootstrap.check_stale_budgets(env["root"], harness.load(env["spec"]), pid=4242)
+    assert change.kind == "blocked" and change.reasons == ["resolved None, declared 1500"]
+
+
+@pytest.mark.parametrize("resolved", [600.0, 1499.5, float("inf")])
+def test_the_budget_check_blocks_any_other_resolved_value_and_names_it(env, monkeypatch, resolved):
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *a, **k: resolved)
+    (change,) = bootstrap.check_stale_budgets(env["root"], harness.load(env["spec"]), pid=4242)
+    assert change.kind == "blocked" and change.reasons == [f"resolved {resolved}, declared 1500"]
+
+
+def test_the_budget_check_asks_for_each_declaring_profile_with_its_own_provider_and_model(env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *args: calls.append(args) or 1500.0)
+    declaration = env["spec"].read_text().replace("    extra_env: [OLLAMA_API_KEY]\n",
+                                                  "    extra_env: [OLLAMA_API_KEY]\n    stale_timeout_seconds: 900\n")
+    env["spec"].write_text(declaration)
+    changes = bootstrap.check_stale_budgets(env["root"], harness.load(env["spec"]), pid=4242)
+    assert calls == [(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242),
+                     (env["root"], "beta", "ollama-cloud", "deepseek-v4.1-flash", 4242)]
+    # beta declares 900 and the stand-in resolves 1500: one profile ok, the other blocked, each on its own number.
+    assert [(c.profile, c.kind) for c in changes] == [("stale budget alpha", "ok"), ("stale budget beta", "blocked")]
+    assert changes[1].reasons == ["resolved 1500.0, declared 900"]
+
+
+def test_the_budget_check_blocks_every_declaring_profile_when_no_gateway_runs(env, monkeypatch):
+    def never(*args):
+        raise AssertionError("there is no process to resolve against")
+
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", never)
+    (change,) = bootstrap.check_stale_budgets(env["root"], harness.load(env["spec"]), pid=None)
+    assert (change.profile, change.kind) == ("stale budget alpha", "blocked")
+    assert change.reasons == ["no running gateway to resolve against"]
+
+
+def test_a_budget_resolver_that_cannot_run_blocks_with_its_own_reason_not_as_a_resolved_none(env, monkeypatch):
+    reason = "the gateway's Python exited 1: ModuleNotFoundError: No module named 'ruamel'"
+
+    def broken(*args):
+        raise bootstrap.Blocked(reason)
+
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", broken)
+    (change,) = bootstrap.check_stale_budgets(env["root"], harness.load(env["spec"]), pid=4242)
+    assert (change.profile, change.kind, change.reasons) == ("stale budget alpha", "blocked", [reason])
+
+
+def test_the_budget_check_has_nothing_to_resolve_when_no_profile_declares_a_budget(env, monkeypatch):
+    env["spec"].write_text(env["spec"].read_text().replace("    stale_timeout_seconds: 1500\n", ""))
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *a: pytest.fail("nothing declared, nothing resolved"))
+    assert bootstrap.check_stale_budgets(env["root"], harness.load(env["spec"]), pid=None) == []
+
+
+def test_resolve_stale_budget_runs_the_gateways_own_python_isolated_at_the_profile(env, tmp_path, monkeypatch):
+    fake_gateway_process(tmp_path, monkeypatch)
+    monkeypatch.setenv("PATH", "/synthetic/bin:/usr/bin")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("HERMES_HOME", "/somewhere/else")  # nothing the operator's shell exports may redirect Hermes
+    monkeypatch.setenv("PYTHONPATH", "/somewhere/else")
+    seen = []
+
+    def fake(argv, env=None):
+        seen.append((list(argv), env))
+        return subprocess.CompletedProcess(argv, 0, "1500.0\n", "")
+
+    monkeypatch.setattr(bootstrap, "run_command", fake)
+    assert bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242) == 1500.0
+    ((argv, environment),) = seen
+    assert argv[0] == GATEWAY_PYTHON and argv[1] == "-I"  # the process's own interpreter, isolated from PYTHON* and cwd
+    # The values ride as arguments, never spliced into the code: the Hermes checkout, the venv's packages, the question.
+    assert argv[-4:] == [str(env["root"] / "hermes-agent"), GATEWAY_SITE_PACKAGES, "openai-codex", "gpt-6-astra"]
+    assert environment == {"PATH": "/synthetic/bin:/usr/bin", "HOME": str(tmp_path / "home"),
+                           "HERMES_HOME": str(env["root"] / "profiles" / "alpha")}
+    assert "openai-codex" not in argv[argv.index("-c") + 1] and "gpt-6-astra" not in argv[argv.index("-c") + 1]
+
+
+@pytest.mark.parametrize(
+    ("stdout", "expected"),
+    [("1500.0\n", 1500.0), ("None\n", None), ("600.0", 600.0), ("a line Hermes printed on import\n1500.0\n", 1500.0)],
+    ids=["float", "none", "no-newline", "noise-before-the-answer"],
+)
+def test_resolve_stale_budget_reads_the_answer_the_resolver_prints(env, tmp_path, monkeypatch, stdout, expected):
+    fake_gateway_process(tmp_path, monkeypatch)
+    monkeypatch.setattr(bootstrap, "run_command", lambda argv, env=None: subprocess.CompletedProcess(argv, 0, stdout, ""))
+    assert bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242) == expected
+
+
+@pytest.mark.parametrize(
+    ("completed", "reason"),
+    [
+        (subprocess.CompletedProcess([], 1, "", "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n"
+                                               "ModuleNotFoundError: No module named 'ruamel'\n"),
+         "the gateway's Python exited 1: ModuleNotFoundError: No module named 'ruamel'"),
+        (subprocess.CompletedProcess([], 2, "", ""), "the gateway's Python exited 2"),
+        (subprocess.CompletedProcess([], 0, "<Response 200>\n", ""), "unreadable answer"),
+        (subprocess.CompletedProcess([], 0, "", ""), "unreadable answer"),
+    ],
+    ids=["import-error", "silent-failure", "not-a-number", "no-answer"],
+)
+def test_resolve_stale_budget_blocks_on_a_run_that_did_not_answer(env, tmp_path, monkeypatch, completed, reason):
+    fake_gateway_process(tmp_path, monkeypatch)
+    monkeypatch.setattr(bootstrap, "run_command", lambda argv, env=None: completed)
+    with pytest.raises(bootstrap.Blocked) as caught:
+        bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242)
+    assert reason in str(caught.value)
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError(2, "No such file or directory"),
+                                     subprocess.TimeoutExpired(["python"], 300)], ids=["no-interpreter", "hung"])
+def test_resolve_stale_budget_blocks_when_the_gateways_python_cannot_run(env, tmp_path, monkeypatch, failure):
+    fake_gateway_process(tmp_path, monkeypatch)
+
+    def failing(argv, env=None):
+        raise failure
+
+    monkeypatch.setattr(bootstrap, "run_command", failing)
+    with pytest.raises(bootstrap.Blocked, match="cannot run the gateway's Python"):
+        bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242)
+
+
+def test_resolve_stale_budget_reads_a_memory_map_that_is_not_all_utf8(env, tmp_path, monkeypatch):
+    fake_gateway_process(tmp_path, monkeypatch)
+    maps = bootstrap.PROC / "4242" / "maps"
+    maps.write_bytes(b"7f00-7f01 r--p 0 08:20 1  /opt/odd\xff\xfename.so\n" + maps.read_bytes())
+    seen = []
+    monkeypatch.setattr(bootstrap, "run_command",
+                        lambda argv, env=None: seen.append(argv) or subprocess.CompletedProcess(argv, 0, "1500.0\n", ""))
+    assert bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242) == 1500.0
+    assert seen[0][-3] == GATEWAY_SITE_PACKAGES
+
+
+def test_resolve_stale_budget_blocks_when_the_process_or_its_venv_cannot_be_found(env, tmp_path, monkeypatch):
+    fake_gateway_process(tmp_path, monkeypatch)
+    monkeypatch.setattr(bootstrap, "run_command", lambda *a, **k: pytest.fail("nothing to run without a venv"))
+    with pytest.raises(bootstrap.Blocked, match="cannot read the gateway process 9999"):  # no such pid under /proc
+        bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 9999)
+    (bootstrap.PROC / "4242" / "maps").write_text("00400000-00401000 r--p 00000000 08:20 100  /usr/bin/python3.14\n")
+    with pytest.raises(bootstrap.Blocked, match="no site-packages in the gateway's memory map"):
+        bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242)
+    (bootstrap.PROC / "4242" / "exe").unlink()
+    with pytest.raises(bootstrap.Blocked, match="cannot read the gateway process 4242"):
+        bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242)
+
+
+def stub_hermes(root: Path, site_packages: Path) -> None:
+    """A hermes-agent whose resolver behaves as Hermes's does: it imports its config loader inside a try and answers
+    None when that fails (so a venv without the loader's dependency reads as "no budget"), else reads the profile's
+    budget.txt. The loader needs a package only the venv carries."""
+    package = root / "hermes-agent" / "hermes_cli"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "config.py").write_text("import a_package_only_the_venv_has\n")
+    (package / "timeouts.py").write_text(
+        "import os\n"
+        "from pathlib import Path\n\n\n"
+        "def get_provider_stale_timeout(provider, model=None):\n"
+        "    try:\n"
+        "        from hermes_cli import config  # noqa: F401\n"
+        "    except Exception:\n"
+        "        return None\n"
+        "    budget = Path(os.environ['HERMES_HOME']) / 'budget.txt'\n"
+        "    ok = (provider, model) == ('openai-codex', 'gpt-6-astra') and budget.is_file()\n"
+        "    return float(budget.read_text()) if ok else None\n")
+    site_packages.mkdir(parents=True)
+    (site_packages / "a_package_only_the_venv_has.py").write_text("")
+
+
+def test_resolve_stale_budget_end_to_end_against_a_stand_in_hermes(env, tmp_path, monkeypatch):
+    # The real command line, run for real (the interpreter is this one): the checkout and the venv reach sys.path, the
+    # profile reaches HERMES_HOME, and the answer comes back as a float or None.
+    venv = tmp_path / "venv" / "lib" / "python3.14" / "site-packages"
+    stub_hermes(env["root"], venv)
+    fake_gateway_process(tmp_path, monkeypatch, interpreter=sys.executable, site_packages=str(venv))
+    monkeypatch.setattr(bootstrap, "run_command", REAL_RUN_COMMAND)
+    profile = env["root"] / "profiles" / "alpha"
+    profile.mkdir(parents=True)
+    assert bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242) is None  # no budget yet
+    (profile / "budget.txt").write_text("1500")
+    assert bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242) == 1500.0
+    assert bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "another-model", 4242) is None
+
+
+def test_resolve_stale_budget_never_reads_a_venv_that_cannot_load_hermes_as_no_budget(env, tmp_path, monkeypatch):
+    # The false negative this check exists to avoid: Hermes's resolver swallows the failed import and says None, which
+    # would read as "the profile declares no budget". A venv that lacks the loader's dependency must block, loudly.
+    stub_hermes(env["root"], tmp_path / "the-right-venv" / "site-packages")
+    wrong = tmp_path / "another-venv" / "site-packages"
+    wrong.mkdir(parents=True)
+    fake_gateway_process(tmp_path, monkeypatch, interpreter=sys.executable, site_packages=str(wrong))
+    monkeypatch.setattr(bootstrap, "run_command", REAL_RUN_COMMAND)
+    (env["root"] / "profiles" / "alpha").mkdir(parents=True)
+    (env["root"] / "profiles" / "alpha" / "budget.txt").write_text("1500")
+    with pytest.raises(bootstrap.Blocked, match="No module named 'a_package_only_the_venv_has'"):
+        bootstrap.resolve_stale_budget(env["root"], "alpha", "openai-codex", "gpt-6-astra", 4242)
+
+
+def host_argv(env, *flags, gateway=None):
+    """The bootstrap's command line as on the host: systemd mode (so there is a pid to resolve against) with the
+    gateway check on (`gateway` is the fake) or off. The pid is a stand-in and /proc has no launcher to read, so the
+    gateway source is named."""
+    source = env["root"] / "hermes-agent" / "gateway" / "platforms" / "api_server.py"
+    check = ["--gateway-url", gateway.url] if gateway else ["--no-gateway-check"]
+    return [*flags, *check, "--unit-dir", str(env["units"]), "--python", "/opt/py/bin/python",
+            "--gateway-source", str(source), "--spec", str(env["spec"]), "--hermes-root", str(env["root"]),
+            "--api-key-file", str(env["key"]), "--secrets-file", str(env["secrets"])]
+
+
+def test_the_budget_check_runs_in_the_gateway_check_and_only_when_nothing_is_pending(env, runner, capsys, monkeypatch):
+    resolved = []
+    monkeypatch.setattr(bootstrap, "_gateway_pid", lambda: 4242)
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget",
+                        lambda root, profile, provider, model, pid: resolved.append((profile, pid)) or 1500.0)
+    gateway = Gateway({"alpha", "beta"}, API_KEY)
+    try:
+        # Changes pending (nothing is built yet): the gateway is not asked and no budget is resolved.
+        assert bootstrap.main(host_argv(env, "--check", gateway=gateway)) == 1
+        out = capsys.readouterr().out
+        assert "gateway  check skipped: changes pending" in out and "stale budget" not in out
+        assert gateway.paths == [] and resolved == []
+        # After --apply the gateway is asked, then each profile that declares a budget is resolved (beta declares none).
+        assert bootstrap.main(host_argv(env, "--apply", gateway=gateway)) == 0
+        out = capsys.readouterr().out
+        assert "ok       gateway /p/alpha" in out and "ok       gateway /p/beta" in out
+        assert "ok       stale budget alpha\n" in out and "stale budget beta" not in out
+        assert out.index("gateway /p/beta") < out.index("stale budget alpha")  # the budgets follow the gateway check
+        assert resolved == [("alpha", 4242)]
+        # A clean --check does the same; with --no-gateway-check neither the gateway nor the budgets are asked.
+        assert bootstrap.main(host_argv(env, "--check", gateway=gateway)) == 0
+        assert "ok       stale budget alpha\n" in capsys.readouterr().out and len(resolved) == 2
+        gateway.paths.clear()
+        assert bootstrap.main(host_argv(env, "--check")) == 0
+        assert "stale budget" not in capsys.readouterr().out and len(resolved) == 2 and gateway.paths == []
+    finally:
+        gateway.close()
+
+
+def test_a_stale_budget_the_gateway_does_not_resolve_fails_the_run_with_exit_2(env, capsys, monkeypatch):
+    monkeypatch.setattr(bootstrap, "_gateway_pid", lambda: 4242)
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *args: 1500.0)
+    gateway = Gateway({"alpha", "beta"}, API_KEY)
+    try:
+        assert bootstrap.main(host_argv(env, "--apply", gateway=gateway)) == 0
+        capsys.readouterr()
+        monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *args: None)  # the live profile lost its block
+        assert bootstrap.main(host_argv(env, "--check", gateway=gateway)) == 2
+        out = capsys.readouterr().out
+        assert "ok       gateway /p/alpha" in out
+        assert "blocked  stale budget alpha  (resolved None, declared 1500)" in out
+        monkeypatch.setattr(bootstrap, "_gateway_pid", lambda: None)  # no gateway process to read
+        assert bootstrap.main(host_argv(env, "--check", gateway=gateway)) == 2
+        assert "blocked  stale budget alpha  (no running gateway to resolve against)" in capsys.readouterr().out
+    finally:
+        gateway.close()
+
+
+def test_the_budget_check_resolves_against_the_gateway_the_apply_restarted(env, runner, capsys, monkeypatch):
+    # The pid read before the apply is the old process; a restart replaces it, so the budgets are resolved against the
+    # pid the gateway has once it answers.
+    restarted = ["systemctl", "--user", "restart", "hermes-gateway.service"]
+    monkeypatch.setattr(bootstrap, "_gateway_pid", lambda: 222 if restarted in runner.calls else 111)
+    pids = []
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda root, profile, provider, model, pid: pids.append(pid) or 1500.0)
+    gateway = Gateway({"alpha", "beta"}, API_KEY)
+    try:
+        assert bootstrap.main(host_argv(env, "--apply", gateway=gateway)) == 0
+        assert restarted in runner.calls and pids == [222]
+    finally:
+        gateway.close()
+
+
+def test_the_budget_check_is_skipped_without_systemd_and_says_so(env, capsys, monkeypatch):
+    # A container has no systemd to name the gateway's process (and the gateway starts after the bootstrap): nothing to
+    # resolve against, so the check is skipped aloud rather than blocked, and no process lookup is made.
+    monkeypatch.setattr(bootstrap, "_gateway_pid", lambda: pytest.fail("no systemd, no process lookup"))
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *args: pytest.fail("nothing to resolve against"))
+    assert run(env, "--apply") == 0
+    gateway = Gateway({"alpha", "beta"}, API_KEY)
+    try:
+        argv = ["--check", "--no-systemd", "--gateway-url", gateway.url, "--spec", str(env["spec"]),
+                "--hermes-root", str(env["root"]), "--api-key-file", str(env["key"]), "--secrets-file", str(env["secrets"])]
+        capsys.readouterr()
+        assert bootstrap.main(argv) == 0
+        out = capsys.readouterr().out
+        assert "ok       gateway /p/alpha" in out and "stale budget  check skipped: --no-systemd" in out
+    finally:
+        gateway.close()
+
+
+def test_a_profile_applied_before_its_stale_budget_was_declared_updates_by_the_providers_block_alone(env, capsys):
+    """The deploy migration path (spec D6): the live specialists' config.yaml files were written before
+    stale_timeout_seconds existed. --check reports exactly the providers block as the update, --apply writes it (and keeps
+    the file it replaced as config.yaml.bak-<stamp>, the exact pre-deploy state), and --check is then clean."""
+    declared = env["spec"].read_text()
+    env["spec"].write_text(declared.replace("    stale_timeout_seconds: 1500\n", ""))
+    assert run(env, "--apply") == 0
+    env["spec"].write_text(declared)
+    capsys.readouterr()
+    assert run(env, "--check") == 1
+    out = capsys.readouterr().out
+    assert "update   alpha" in out and "ok       beta" in out
+    lines = plan(env)["alpha"].diff.splitlines()
+    assert [line for line in lines if line.startswith("+") and not line.startswith("+++")] == [
+        "+providers:", "+  openai-codex:", "+    models:", "+      gpt-6-astra:", "+        stale_timeout_seconds: 1500"]
+    assert not [line for line in lines if line.startswith("-") and not line.startswith("---")]
+    assert lines[0] == "--- a/config.yaml" and not any(name in line for line in lines for name in ("SOUL.md", ".env"))
+    assert run(env, "--apply") == 0
+    (backup,) = (env["root"] / "profiles" / "alpha").glob("config.yaml.bak-*")
+    assert "providers" not in yaml.safe_load(backup.read_text())
+    assert run(env, "--check") == 0 and {c.kind for c in plan(env).values()} == {"ok"}
+
+
+def test_a_blocked_gateway_check_skips_the_budget_check_with_one_note(env, capsys, monkeypatch):
+    """With a gateway that does not serve every profile, or does not answer, there is nothing trustworthy to resolve
+    against: the budgets are not asked, and one note replaces a derivative blocked line per declared budget. The run still
+    exits 2 on the gateway's own lines."""
+    monkeypatch.setattr(bootstrap, "_gateway_pid", lambda: 4242)
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *args: 1500.0)
+    served = Gateway({"alpha", "beta"}, API_KEY)
+    try:
+        assert bootstrap.main(host_argv(env, "--apply", gateway=served)) == 0
+    finally:
+        served.close()
+    monkeypatch.setattr(bootstrap, "resolve_stale_budget", lambda *args: pytest.fail("a blocked gateway is not asked"))
+    half = Gateway({"beta"}, API_KEY)  # alpha is not served
+    try:
+        capsys.readouterr()
+        assert bootstrap.main(host_argv(env, "--check", gateway=half)) == 2
+        out = capsys.readouterr().out
+        assert "blocked  gateway /p/alpha  (HTTP 404 from /p/alpha/v1/models)" in out
+        assert out.count("stale budget") == 1 and "stale budget  check skipped: the gateway check is blocked" in out
+    finally:
+        half.close()
+    assert bootstrap.main(host_argv(env, "--check", gateway=half)) == 2  # nothing listens on its port any more
+    out = capsys.readouterr().out
+    assert "blocked  gateway  (gateway not reachable at" in out
+    assert out.count("stale budget") == 1 and "stale budget  check skipped: the gateway check is blocked" in out

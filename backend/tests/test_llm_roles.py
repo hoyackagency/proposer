@@ -58,6 +58,12 @@ def test_the_pinned_non_writer_profiles_match_the_yaml():
 def test_every_caller_but_the_reviewers_has_roles():
     assert set(llm_roles.CALLER_ROLES) == set(llm_ledger.CALLERS) - {"review.attempt"}
     assert {role for roles in llm_roles.CALLER_ROLES.values() for role in roles} == set(ROLES)
+    assert "gov.outline" in llm_ledger.CALLERS and llm_roles.CALLER_ROLES["gov.outline"] == ("gov",)
+
+
+def test_every_caller_has_a_role():
+    """Each ledger caller is answered by a role; review.attempt is the one exemption (the reviewers answer it)."""
+    assert set(llm_ledger.CALLERS) - set(llm_roles.CALLER_ROLES) == {"review.attempt"}
 
 
 def test_an_unknown_role_is_refused(no_agent_config, db_session):
@@ -123,7 +129,7 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monke
         before = {r.id for r in ledger()}
         proposal = gov_proposal(session)
         run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
-        assert _rows(before) == [("gov.cost", ROLES["pricing"]), ("gov.narrative", ROLES["gov"])]
+        assert _rows(before) == [("gov.cost", ROLES["pricing"]), ("gov.outline", ROLES["gov"])] + [("gov.narrative", ROLES["gov"])] * 8
         assert run.model_used == f"hermes/{ROLES['gov']}"
         before = {r.id for r in ledger()}
         regenerated = pws.regenerate_proposal_section(
@@ -137,7 +143,7 @@ def test_every_caller_routes_to_its_role_profile(gateway, no_agent_config, monke
         proposal = gov_proposal(session)
         run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest())
         assert run.status in {"completed", "needs_review"}, run.error_message
-        assert _rows(before) == [("gov.connectors", ROLES["gov"]), ("gov.narrative", ROLES["gov"])]
+        assert _rows(before) == [("gov.connectors", ROLES["gov"]), ("gov.outline", ROLES["gov"])] + [("gov.narrative", ROLES["gov"])] * 8
 
     gateway["respond"] = lambda system, user: json.dumps({"items": [{"id": "M1", "scope": "Builds intake."}]})
     view = engine_pricing.OfferView(run_id="r", row={}, milestones=[{"id": "M1", "titles": ["Intake"]}], hours={},

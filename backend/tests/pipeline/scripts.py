@@ -130,10 +130,19 @@ def standard_script(models: dict[str, str]) -> dict:
             "commitment_audit": commitment_audit, "scenes": scenes, "milestone_scopes": milestone_scopes}
 
 
+def gov_outline(call: Call) -> str:
+    """The shared plan the section calls cite: Acme's deliverables D1 and D2, as in the narrative's schedule table."""
+    from tests.test_gov import acme_outline
+    return acme_outline().model_dump_json()
+
+
 def gov_narrative(call: Call) -> str:
+    """The one section the call names on its "Section: <id>" marker line (or, in a prompt without one, after "Return only
+    section "); the whole narrative when it names none."""
     from tests.test_gov import acme_narrative
-    section_id = None
-    if "Return only section " in call.user_text:
+    marker = re.findall(r"^Section: (\S+)$", call.user_text, re.M)
+    section_id = marker[-1] if marker else None
+    if section_id is None and "Return only section " in call.user_text:
         section_id = call.user_text.split("Return only section ", 1)[1].split(".", 1)[0].strip()
     narrative = acme_narrative(section_id=section_id)
     for section in narrative.sections:  # the shared fixture leaves one "[Input needed: ...]" gap, which blocks every export
@@ -146,4 +155,4 @@ def pricing_cost_model(call: Call) -> str:
 
 
 def gov_script(models: dict[str, str]) -> dict:
-    return {**standard_script(models), "gov_narrative": gov_narrative, "pricing_cost_model": pricing_cost_model}
+    return {**standard_script(models), "gov_outline": gov_outline, "gov_narrative": gov_narrative, "pricing_cost_model": pricing_cost_model}

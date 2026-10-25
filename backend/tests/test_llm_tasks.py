@@ -70,6 +70,13 @@ def _messages(request: dict) -> list[dict]:
     return request["body"]["messages"]
 
 
+def _gateway_view(messages: list[dict]) -> list[dict]:
+    """What the gateway hands the model for a call that carries a session id (api_server_openai_routes.py): history
+    comes from that session's own store, not the request, so of the request's turns only the system prompt and the last
+    message survive. Every call here gets a session of its own, so nothing earlier is ever in the store."""
+    return [m for m in messages if m["role"] == "system"] + messages[-1:]
+
+
 def _three_tasks() -> list[TaskSpec]:
     return [
         TaskSpec("one", Persona("First", "g1", "b1"), "Task one.", "Memo."),
@@ -136,6 +143,35 @@ def test_chat_text_without_a_key_sends_nothing(fake_gateway, monkeypatch) -> Non
     with pytest.raises(hermes_client.HermesError, match="credential is not configured"):
         hermes_client.chat_text("ceo", [{"role": "user", "content": "x"}], timeout=5)
     assert fake_gateway.requests == []
+
+
+def test_follow_up_is_one_self_contained_call(fake_gateway) -> None:
+    task = TaskSpec("two", Persona("Second", "g2", "b2"), "Task two.", "Memo.", context=("one",), profile="pricing")
+    outputs = {"one": "reply one"}
+    reply = 'Here is {not a template} at 100%:\n```json\n{"a": 1}\n```\n  '
+    fake_gateway.replies.append("fixed")
+    assert llm_tasks.follow_up("ceo", task, outputs, reply, "Please fix it.", timeout=5) == "fixed"
+    (request,) = fake_gateway.requests
+    assert request["path"] == "/p/pricing/v1/chat/completions"  # the profile that answered the task
+    messages = _messages(request)
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert messages[0]["content"] == system_message(task.persona)
+    assert _gateway_view(messages) == messages  # nothing in the request is left for the gateway to drop
+    folded = messages[1]["content"]
+    original = user_message(task, outputs)
+    # the task text as it was first sent, then the reply verbatim, then the correction last
+    assert folded.startswith(original) and folded.endswith("Please fix it.")
+    assert len(original) <= folded.index(reply) < folded.index("Please fix it.") and folded.count(reply) == 1
+
+
+@pytest.mark.parametrize("task_profile, sent_to", [(None, "ceo"), ("pricing", "pricing")])
+def test_follow_up_passes_the_timeout_and_no_effort_override(monkeypatch, task_profile, sent_to) -> None:
+    calls = []
+    monkeypatch.setattr(hermes_client, "chat_text", lambda *args, **kwargs: calls.append((args, kwargs)) or "again")
+    task = TaskSpec("t", P, "Do X.", "JSON.", profile=task_profile)
+    assert llm_tasks.follow_up("ceo", task, {}, "R", "M", timeout=12.5) == "again"
+    ((args, kwargs),) = calls
+    assert args[0] == sent_to and kwargs == {"timeout": 12.5}  # no reasoning_effort: the profile's own applies
 
 
 # --- the writer, the pricing modeler and the Gov calls through the gateway -----------------------------------
@@ -452,9 +488,14 @@ def test_unpriced_pricing_reply_gets_one_corrective_call(writer_env) -> None:
         "You are Hoyack Proposal Writer",
     ]
     first, follow_up = _messages(writer_env.requests[1]), _messages(writer_env.requests[2])
-    assert [m["role"] for m in follow_up] == ["system", "user", "assistant", "user"]
-    assert follow_up[:2] == first and follow_up[2]["content"] == "Here: " + _unpriced_json()
-    ask = follow_up[3]["content"]
+    # One self-contained turn: the gateway keeps only the system prompt and the last message of a call in a session
+    # of its own, so the task text, the reply to correct and the correction travel together in that one user message.
+    assert [m["role"] for m in follow_up] == ["system", "user"] and follow_up[0] == first[0]
+    assert _gateway_view(follow_up) == follow_up
+    folded = follow_up[1]["content"]
+    reply, ask_at = "Here: " + _unpriced_json(), folded.index("That pricing model is not usable: ")
+    assert folded.startswith(first[1]["content"]) and len(first[1]["content"]) <= folded.index(reply) < ask_at
+    ask = folded[ask_at:]
     assert ask.startswith("That pricing model is not usable: ")
     for problem in ("timeline_weeks is null", "total_hours is null", "total_budget is null", "milestone 1 hours is null",
                     "milestone 1 estimate is null", "milestone 1 task 1 hours is null"):
@@ -513,8 +554,10 @@ def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
     _pricing_responder(writer_env, [_unpriced_json(), regenerated.model_dump_json()])
     run = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
     sent = writer_env.requests[sent_before:]
-    assert len(sent) == 2 and [m["role"] for m in _messages(sent[1])] == ["system", "user", "assistant", "user"]
-    assert _messages(sent[1])[3]["content"].startswith("That pricing model is not usable: ")
+    assert len(sent) == 2 and [m["role"] for m in _messages(sent[1])] == ["system", "user"]  # one self-contained turn
+    follow_up = _messages(sent[1])[1]["content"]
+    assert _unpriced_json() in follow_up and "That pricing model is not usable: " in follow_up
+    assert follow_up.endswith("do not leave figures null.")
     draft = json.loads(run.output_json)
     assert draft["pricing_model"] == json.loads(regenerated.model_dump_json())
     assert "Regenerated pilot" in draft["pricing"]

@@ -22,7 +22,13 @@ Steps, each planned first and applied only when nothing is blocked:
      --no-systemd. The gateway restarts only when a profile, the root config, the patch or a unit changed; with
      --no-systemd (a container, whose gateway starts after the bootstrap) nothing is restarted.
   5. The manifest: verify_adversarial_profiles.py attests every declared profile (after the restart).
-  6. The gateway check: GET /p/<profile>/v1/models for each profile, when nothing is pending.
+  6. The gateway check: GET /p/<profile>/v1/models for each profile, when nothing is pending. Then, for each profile
+     that declares stale_timeout_seconds, the budget the running gateway resolves must be the declared one: Hermes's own
+     resolver is run by the gateway process's interpreter and venv with HERMES_HOME at the profile (a failure to run it
+     blocks; it is never read as "no budget"). That needs the gateway's pid from systemd, so --no-systemd skips it, and
+     so does a blocked gateway check (one note; the gateway lines already exit 2).
+     Hermes's config loader keeps its own last-known-good copy of each profile's config.yaml when it loads it (as it
+     does for the gateway), so this step is not quite write-free even under --check.
 
 Each profile's .env (mode 0600) holds API_SERVER_KEY from --api-key-file (else, with --no-systemd, from the process
 environment: a container's secret) plus the profile's declared extra keys, each taken from --secrets-file, else from
@@ -33,7 +39,8 @@ for existence.
 
 Exit codes: 0 nothing to do or the apply succeeded; 1 changes pending (--check); 2 blocked (missing keys, a
 placeholder soul, a missing soul file, an unreadable key file, a config.yaml that does not parse, an unknown --only
-name, no Hermes root, a changed cap line, an incomplete manifest or a gateway that does not serve a profile).
+name, no Hermes root, a changed cap line, an incomplete manifest, a gateway that does not serve a profile or does not
+resolve a declared stale budget).
 A run blocked while planning (steps 1-4) applies nothing. The manifest and gateway steps run after the apply, so a
 failure there exits 2 with the applied changes kept: with --only, the manifest still attests every declared profile,
 and one outside --only that cannot be attested fails it. Fix that profile and re-run.
@@ -470,9 +477,10 @@ def patch_cap(source: Path, cap: int = 1_048_576, backup_dir: Path | None = None
                   backup_dir=backup_dir)
 
 
-def run_command(argv: list[str]) -> subprocess.CompletedProcess:
-    """Every subprocess the bootstrap starts goes through here (the tests replace it)."""
-    return subprocess.run(argv, capture_output=True, text=True, timeout=300, check=False)
+def run_command(argv: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Every subprocess the bootstrap starts goes through here (the tests replace it). `env`, when given, is the whole
+    environment of the command (None: this process's)."""
+    return subprocess.run(argv, capture_output=True, text=True, timeout=300, check=False, env=env)
 
 
 def _systemctl(*args: str) -> subprocess.CompletedProcess:
@@ -653,6 +661,84 @@ def check_gateway(base: str, key: str | None, profiles, wait: float = 0, timeout
     return changes
 
 
+PROC = Path("/proc")
+_SITE_PACKAGES = re.compile(r"/\S*site-packages")
+# What the gateway's own Python runs (-I: no PYTHON* variables, no working directory on sys.path). The checkout and
+# the venv go on sys.path, so Hermes's resolver sees the modules the gateway sees. That resolver swallows every
+# exception and answers None, so a venv that cannot load Hermes's config would read as "no budget": importing
+# hermes_cli.config first turns that into a traceback and a non-zero exit. The values arrive as arguments, never
+# spliced into the code.
+_RESOLVE_STALE_BUDGET = (
+    "import sys; hermes_agent, site_packages, provider, model = sys.argv[1:5]; "
+    "sys.path[:0] = [hermes_agent, site_packages]; import hermes_cli.config; "
+    "from hermes_cli.timeouts import get_provider_stale_timeout; "
+    "print(repr(get_provider_stale_timeout(provider, model)))")
+
+
+def resolve_stale_budget(hermes_root: Path, profile: str, provider: str, model: str, pid: int) -> float | None:
+    """The stale budget in seconds the running gateway resolves for `provider` and `model` under `profile`, or None
+    when Hermes resolves none. It is Hermes's own hermes_cli.timeouts.get_provider_stale_timeout, run by the
+    interpreter of process `pid` (the gateway) with that process's venv on sys.path and HERMES_HOME at the profile.
+    The environment is PATH, HOME and HERMES_HOME only, so nothing exported to this shell can redirect Hermes (its
+    loader keeps its own last-known-good copy of the profile's config.yaml, as it does for the gateway). Whatever
+    stops it from answering (no such process, no venv, a failed run, an answer that is not a number) raises Blocked:
+    None must only ever mean "no budget"."""
+    process = PROC / str(pid)
+    try:
+        interpreter = os.readlink(process / "exe")
+        maps = (process / "maps").read_bytes().decode("utf-8", "replace")  # a mapped file's name need not be UTF-8
+    except OSError as error:
+        raise Blocked(f"cannot read the gateway process {pid} under {PROC}: {error.strerror or error}") from None
+    site_packages = _SITE_PACKAGES.search(maps)
+    if site_packages is None:
+        raise Blocked(f"no site-packages in the gateway's memory map ({process / 'maps'}): "
+                      "its Python environment is unknown")
+    root = Path(hermes_root)
+    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(Path.home()),
+           "HERMES_HOME": str(root / "profiles" / profile)}
+    # -B: the check must not write .pyc files into the Hermes checkout.
+    argv = [interpreter, "-I", "-B", "-c", _RESOLVE_STALE_BUDGET, str(root / "hermes-agent"), site_packages.group(),
+            provider, model]
+    try:
+        result = run_command(argv, env)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Blocked(f"cannot run the gateway's Python {interpreter}: "
+                      f"{getattr(error, 'strerror', None) or type(error).__name__}") from None
+    if result.returncode != 0:
+        tail = (result.stderr.strip().splitlines() or [""])[-1].strip()[:300]
+        raise Blocked(f"the gateway's Python exited {result.returncode}" + (f": {tail}" if tail else ""))
+    answer = (result.stdout.strip().splitlines() or [""])[-1].strip()  # the last line: Hermes may print before it
+    if answer == "None":
+        return None
+    try:
+        return float(answer)
+    except ValueError:
+        raise Blocked(f"unreadable answer from the gateway's Python: {answer[:80]!r}") from None
+
+
+def check_stale_budgets(hermes_root: Path, spec: harness.HarnessSpec, pid: int | None) -> list[Change]:
+    """One Change per profile that declares a stale budget: ok when the gateway (process `pid`) resolves exactly the
+    declared value, else blocked with what it resolved. Without a process every declaring profile is blocked, and a
+    resolver that cannot answer blocks with its own reason: an inability to look is never read as "resolved None"."""
+    changes = []
+    for name, profile in spec.profiles.items():
+        want = profile.stale_timeout_seconds
+        if want is None:
+            continue
+        label = f"stale budget {name}"
+        if pid is None:
+            changes.append(Change(label, "blocked", reasons=["no running gateway to resolve against"]))
+            continue
+        try:
+            got = resolve_stale_budget(hermes_root, name, profile.provider, profile.model, pid)
+        except Blocked as error:
+            changes.append(Change(label, "blocked", reasons=[str(error)]))
+            continue
+        changes.append(Change(label, "ok") if got == want
+                       else Change(label, "blocked", reasons=[f"resolved {got}, declared {want}"]))
+    return changes
+
+
 def _hermes_version(root: Path) -> str | None:
     """The running gateway's code_version from <root>/gateway_state.json, or None."""
     try:
@@ -802,7 +888,17 @@ def main(argv: list[str] | None = None) -> int:
     wait = args.gateway_wait if args.apply and changed else 0
     gateway = check_gateway(args.gateway_url, api_key, spec.profiles, wait=wait)
     _report(gateway, show_diff=False)
-    return 2 if any(change.kind == "blocked" for change in gateway) else code
+    budgets = []
+    if args.no_systemd:  # no systemd names the gateway's process, so there is nothing to resolve against
+        print("stale budget  check skipped: --no-systemd (no gateway process to resolve against)")
+    elif any(change.kind == "blocked" for change in gateway):
+        # A gateway that does not answer, or does not serve every profile, has nothing trustworthy to resolve against:
+        # one note instead of a derivative "blocked" line per declared budget. The run still exits 2 on the gateway lines.
+        print("stale budget  check skipped: the gateway check is blocked (fix it and re-run --check)")
+    else:  # the pid read before an apply is the old process once the gateway restarted: ask again, now that it answers
+        budgets = check_stale_budgets(args.hermes_root, spec, _gateway_pid())
+        _report(budgets, show_diff=False)
+    return 2 if any(change.kind == "blocked" for change in gateway + budgets) else code
 
 
 if __name__ == "__main__":

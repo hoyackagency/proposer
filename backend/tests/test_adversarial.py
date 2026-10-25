@@ -248,6 +248,7 @@ def reset(monkeypatch):
     WRITER_CALLS.clear()
     AUDITOR_CALLS.clear()
     monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)  # the call functions preflight before the offline call
     from app.services import gov_writer_service
 
     def offline_call_json(prompt, schema, request, **_options):
@@ -641,7 +642,8 @@ def _backdate(env, panel, field, seconds):
 def test_queue_wait_does_not_consume_the_panel_time_budget(env):
     """C04: max_duration_seconds counts from when the worker starts the panel, not creation."""
     panel = launch(env)
-    _backdate(env, panel, "created_at", 3601)  # An hour behind other panels in the queue.
+    # Behind other panels in the queue for longer than the whole time budget.
+    _backdate(env, panel, "created_at", PanelConfig().max_duration_seconds + 1)
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
     assert len(FakeTransport.calls) == 16 and data["status"] == "completed", data["error"]
@@ -650,8 +652,8 @@ def test_queue_wait_does_not_consume_the_panel_time_budget(env):
 
 def test_time_exhausted_with_no_reviews_says_so_and_allows_a_manual_restart(env):
     panel = launch(env)
-    # A worker claimed this panel an hour ago and died; the budget is gone.
-    _backdate(env, panel, "started_at", 3601)
+    # A worker claimed this panel longer ago than the whole time budget and died; the budget is gone.
+    _backdate(env, panel, "started_at", PanelConfig().max_duration_seconds + 1)
     process_panel(env[0], panel, FakeTransport)
     data = result(env, panel)
     assert not FakeTransport.calls and data["status"] == "failed"
@@ -712,7 +714,7 @@ def test_hung_writer_times_out_and_export_is_released(env, monkeypatch):
     FakeTransport.behavior = "negative"
     panel = launch(env)
     # Leave about two seconds of panel time once the review round completes.
-    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", 3598)
+    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", PanelConfig().max_duration_seconds - 2)
     reviser = hung_writer()
     try:
         thread = threading.Thread(
@@ -804,7 +806,7 @@ def test_time_limit_after_full_coverage_reports_why_no_revision_ran(env):
     """C15: a panel out of time before the master revision says so instead of a silent skip."""
     FakeTransport.behavior = "negative"
     panel = launch(env)
-    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", 3601)
+    LastCallHook.hook = lambda: _backdate(env, panel, "started_at", PanelConfig().max_duration_seconds + 1)
     reviser = writer([("executive_summary", "Proposed approach.")])
     try:
         process_panel(env[0], panel, LastCallHook, reviser)
@@ -3948,10 +3950,10 @@ def test_config_backward_compatibility_and_single_round(env):
         s.commit()
         cfg = store.config(s)
         assert cfg.max_rounds == 3 and cfg.master_revision is True
-        assert cfg.revision_timeout_seconds == 900
+        assert cfg.revision_timeout_seconds == 1800
     with pytest.raises(ValidationError):
         PanelConfig(max_rounds=4)
-    for bad in (29, 1801):
+    for bad in (29, 3601):
         with pytest.raises(ValidationError):
             PanelConfig(revision_timeout_seconds=bad)
     for legacy_option in (
@@ -5664,9 +5666,10 @@ def test_r7_a4_the_audit_wait_never_exceeds_the_panels_remaining_time(env, monke
     FakeTransport.behavior = "multi"
     real_elapsed, real_wait = worker_module.elapsed, worker_module._call_waiting
     written, waits, called = threading.Event(), [], []
+    budget = PanelConfig().max_duration_seconds
 
     def elapsed(panel):
-        return 3600 - left if written.is_set() else real_elapsed(panel)
+        return budget - left if written.is_set() else real_elapsed(panel)
 
     def call_waiting(engine, panel_id, call, timeout, lease_lost, name, attribute=None):
         waits.append((name, timeout))
@@ -6396,3 +6399,60 @@ def test_report_says_so_when_claims_cannot_be_derived(env):
         category = report["findings"][0]["category"]
     assert "Claims could not be derived for this round; findings follow." in text
     assert category in text
+
+
+def test_each_revision_worker_call_preflights_its_own_profile_before_the_call(monkeypatch):
+    """The worker resolves its configs in prepare() (no network calls) and passes config= to _call_json, which leaves the
+    preflight to such a caller: each call function preflights its profile once, before its one call."""
+    from types import SimpleNamespace
+
+    from app.services import gov_writer_service
+
+    events = []
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda config: events.append(("preflight", config["hermes_profile"])))
+    monkeypatch.setattr(gov_writer_service, "_call_json", lambda prompt, schema, request, **kw: (
+        events.append(("call", kw["role"], kw["config"]["hermes_profile"])), schema.model_construct())[1])
+    prepared = SimpleNamespace(prompt="Revise.", request=None,
+                               llm_configs={"revision": {"hermes_profile": "reviser"}, "auditor": {"hermes_profile": "auditor"}})
+    revision_module.call_writer(prepared)
+    revision_module.call_answers_writer(prepared)
+    revision_module.call_auditor(prepared, SimpleNamespace(prompt="Audit."))
+    assert events == [("preflight", "reviser"), ("call", "revision", "reviser"), ("preflight", "reviser"),
+                      ("call", "revision", "reviser"), ("preflight", "auditor"), ("call", "auditor", "auditor")]
+
+
+
+def test_a_gov_outline_licenses_no_figure_wording_or_term_for_the_master_revision_or_an_owner_answer_pass():
+    """Phase A final review (G1): a Gov draft's outline is the plan its section calls were written to, never rendered
+    and never reviewed, so it is not the reviewed draft's text. apply_edits, which the master revision and every
+    owner-answer pass share, checks each edit against original_text scoped to the edited section, and the commitment
+    auditor reads the original commercial terms from _commercial_terms: none of them may take a figure, an identifier,
+    wording or a term from the outline alone."""
+    from app.schemas.gov import GovOutline, GovProposalDraft, GovSection, OutlineDeliverable, OutlineMilestone, OutlineWorkPackage
+    from app.services.document_profiles import GOV_SECTIONS
+
+    outline = GovOutline(
+        deliverables=[OutlineDeliverable(id="D7", name="Permit intake portal", milestone="M1")],
+        work_packages=[OutlineWorkPackage(name="Intake", summary="Build the permit intake portal")],
+        milestones=[OutlineMilestone(id="M1", name="Portal live", timing="Month 14")],
+        key_assumptions=["The pilot runs 14 months from award."],
+    )
+    raw = GovProposalDraft(
+        sections=[GovSection(id=d.id, title=d.title, content="$15,000 authoritative total." if d.id == "price_cost"
+                             else f"Proposed Acme approach for {d.title}.") for d in GOV_SECTIONS],
+        commercial_variant="t_and_m", engagement_kind="implementation", cover={"title": "Acme (synthetic)"}, outline=outline,
+    ).model_dump()
+    assert raw["outline"]["key_assumptions"] == ["The pilot runs 14 months from award."]
+    original = revision_module.original_text(raw)
+    local = revision_module.scoped(original, raw, "technical_approach")
+    assert revision_module.figure_problems("The pilot runs for 14 months.", local) == ([], ["14 month"])
+    assert revision_module.figure_problems("Deliverable D7 ships first.", local) == ([], ["D7"])
+    terms = revision_module._commercial_terms(raw)
+    assert "14 months" not in terms and "Month 14" not in terms
+    assert "permit intake" not in original.vocabulary
+    # The control: the same sentence in a section of the draft licenses the figure and is a commercial term.
+    staffing = next(s for s in raw["sections"] if s["id"] == "management_staffing")
+    staffing["content"] += " The pilot runs 14 months from award."
+    local = revision_module.scoped(revision_module.original_text(raw), raw, "technical_approach")
+    assert revision_module.figure_problems("The pilot runs for 14 months.", local) == ([], [])
+    assert "- The pilot runs 14 months from award." in revision_module._commercial_terms(raw)

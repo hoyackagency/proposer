@@ -32,7 +32,7 @@ class LlmCall(SQLModel, table=True):
     error: str | None = None
     request_chars: int = 0
     response_chars: int = 0
-    session_id: str | None = None
+    session_id: str | None = None  # the gateway session the call ran in: the id sent, or the one the gateway answered with
     idempotency_key: str | None = None
     proposal_id: UUID | None = Field(default=None, index=True)
     agent_run_id: UUID | None = Field(default=None, index=True)

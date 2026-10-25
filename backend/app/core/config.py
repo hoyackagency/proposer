@@ -44,7 +44,19 @@ class Settings(BaseSettings):
     # a profile tool-less.
     hermes_writer_profiles: str = "proposal-writer"
     hermes_model_alias: str = "hermes-agent"
-    hermes_timeout_seconds: float = 900.0
+    hermes_timeout_seconds: float = 1800.0
+    # Gov proposals write their sections in parallel: how many run at once, and the reasoning effort each section asks
+    # of the writer (empty keeps the profile's own default).
+    gov_section_workers: int = Field(default=4, ge=1, le=8)
+    gov_section_reasoning_effort: str = "high"
+
+    @field_validator("gov_section_reasoning_effort", mode="before")
+    @classmethod
+    def _effort_without_whitespace(cls, value):
+        # Sent to the gateway and recorded in the ledger as given, so " high" or a blank value must not travel as is: a
+        # blank one is "" (the profile's own effort). The values themselves are the gateway's to accept, not listed here.
+        return value.strip() if isinstance(value, str) else value
+
     hermes_review_manifest_file: str = "/run/hermes-manifest/review-profiles.json"
     # WS18: every model step's profile must be attested by that (fresh) host manifest before its first call
     # (hermes_client.require_attested). Off by default (tests, the fake gateway); the live compose turns it on.

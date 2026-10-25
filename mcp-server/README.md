@@ -99,10 +99,11 @@ Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposa
    for a fixed-price planning engagement; the draft then carries `planning_table` and no
    implementation price).
 6. Poll `get_review_status` until `terminal` is true (one review plus one master revision, usually
-   5-10 minutes once the panel starts, not counting time queued behind other reviews; the panel's
-   time budget also counts from when the panel starts). Do not call `update_draft` /
-   `update_gov_draft` / `regenerate_section` before then: an edit becomes the latest draft and the
-   review stops without its master revision.
+   15-30 minutes once the panel starts, though the master revision alone may take up to 30; not
+   counting time queued behind other reviews). The panel's 90-minute time budget also counts from
+   when the panel starts: stop polling about 100 minutes after the status first shows running and
+   report it. Do not call `update_draft` / `update_gov_draft` / `regenerate_section` before then: an
+   edit becomes the latest draft and the review stops without its master revision.
    If the status is `disabled` or `not_requested`, there is no review and the draft is already final.
    A draft written while automatic review is off is settled as `disabled` and never reviewed later,
    even after review is switched back on; the owner can start a review manually in the Proposer UI.

@@ -111,7 +111,8 @@ def hermes_test_gateway(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_API_KEY", "test-hermes-key")
     monkeypatch.setenv("HERMES_API_KEY_FILE", str(tmp_path / "missing-hermes.env"))
     monkeypatch.setenv("HERMES_WRITER_PROFILES", TEST_WRITER_PROFILES)
-    for name in ("HERMES_PROFILE", "HERMES_MODEL_ALIAS", "HERMES_TIMEOUT_SECONDS", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+    for name in ("HERMES_PROFILE", "HERMES_MODEL_ALIAS", "HERMES_TIMEOUT_SECONDS", "GOV_SECTION_WORKERS",
+                 "GOV_SECTION_REASONING_EFFORT", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
     settings = get_settings()

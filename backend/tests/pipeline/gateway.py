@@ -19,6 +19,7 @@ SCHEMA_KINDS = {
     "OwnerAnswersRevision": "owner_answers",
     "CommitmentAudit": "commitment_audit",
     "GovNarrative": "gov_narrative",
+    "GovOutline": "gov_outline",
     "MilestoneScopes": "milestone_scopes",
     "PricingCostModel": "pricing_cost_model",
     "Selection": "selection",

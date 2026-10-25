@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import re
 import time
+import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypeVar
@@ -29,13 +31,40 @@ MESSAGE_CAP_REMEDY = (
 )
 _TEXT_PART_TYPES = {"text", "input_text", "output_text"}
 
+# The llm_call ledger's outcome strings for a failed call; a HermesError carries the same string in `outcome`, so the
+# row and the exception cannot disagree. ("ok" is the ledger's word for a good call.) OUTCOME_ERROR is the catch-all for
+# a failure with no kind of its own: an unexpected exception, or a HermesError raised outside _complete.
+OUTCOME_TIMEOUT = "timeout"
+OUTCOME_UNREACHABLE = "unreachable"
+OUTCOME_RATE_LIMITED = "rate_limited"
+OUTCOME_GATEWAY_ERROR = "gateway_error"
+OUTCOME_HTTP_ERROR = "http_error"
+OUTCOME_BAD_SHAPE = "bad_shape"
+OUTCOME_EMPTY = "empty"
+OUTCOME_REFUSED = "refused"
+OUTCOME_ERROR = "error"
+# The outcomes a later attempt may get past: the gateway gave up on the run, was at its concurrency limit, or could not
+# be reached. A timeout is not one of them (the gateway keeps running a request the client abandoned) and the rest
+# would fail the same way again.
+RETRYABLE_OUTCOMES = frozenset({OUTCOME_GATEWAY_ERROR, OUTCOME_RATE_LIMITED, OUTCOME_UNREACHABLE})
+# The most seconds one call spends waiting out the gateway's concurrency limit (HTTP 429) before reporting it.
+RATE_LIMIT_WAIT_BUDGET_SECONDS = 60
+
 
 class HermesError(RuntimeError):
-    """A Hermes call failed. The message is safe to show to the owner."""
+    """A Hermes call failed. The message is safe to show to the owner. `outcome` names the kind of failure (an
+    OUTCOME_* string, also the ledger row's); RETRYABLE_OUTCOMES holds the kinds worth another attempt."""
+
+    def __init__(self, *args: object, outcome: str = OUTCOME_ERROR) -> None:
+        super().__init__(*args)
+        self.outcome = outcome
 
 
 class HermesMessageTooLarge(HermesError):
     """A chat message longer than the gateway passes through whole. Raised before anything is sent."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(*args, outcome=OUTCOME_REFUSED)
 
 
 def message_text_length(content) -> int:
@@ -265,29 +294,50 @@ def _gateway_key() -> str:
     return key
 
 
+def new_session_id() -> str:
+    """A fresh gateway session id, one per chat call. Without a session header the gateway derives the session from a
+    fingerprint of the system prompt and first user message, so an identical re-sent prompt would land in the earlier
+    conversation: wait for its turn lease and even run as a follow-up turn with the earlier answer as history."""
+    return uuid.uuid4().hex
+
+
 def chat_text(profile: str, messages: list[dict], *, timeout: float,
-              transport: httpx.BaseTransport | None = None) -> str:
-    """One chat call to a Hermes profile; the reply's text. No retry: the gateway keeps running an abandoned request."""
+              transport: httpx.BaseTransport | None = None, reasoning_effort: str | None = None) -> str:
+    """One chat call to a Hermes profile; the reply's text. No retry: the gateway keeps running an abandoned request.
+    (A 429 is the one wait: the gateway refused to start that run, so _complete waits and posts it again.)
+
+    The call runs in its own gateway session. reasoning_effort, when set, overrides the profile's effort for it.
+    That session is new and the gateway takes history from its store, not from `messages`: only the system prompt and
+    the last message reach the model, so fold any earlier context into the last message."""
     key = _gateway_key()
     url = profile_url(profile)
+    session_id = new_session_id()
     with httpx.Client(timeout=timeout, transport=transport) as http:
-        return _complete(http, url, key, messages, profile).content
+        return _complete(http, url, key, messages, profile, session_id=session_id,
+                         reasoning_effort=reasoning_effort).content
 
 
 def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
-              transport: httpx.BaseTransport | None = None, retries: int = 1) -> M:
+              transport: httpx.BaseTransport | None = None, retries: int = 1,
+              reasoning_effort: str | None = None) -> M:
     """Ask a Hermes profile for one JSON object that validates as model_cls.
 
     By default one retry sends the validation problem back; a second invalid reply raises HermesError.
     retries=0 makes a single attempt: the first invalid reply raises (the review path must not resend a prompt).
+    Only an invalid reply is sent back: a HermesError from the call itself (the gateway gave up, a timeout, ...) ends
+    the call at once.
+    The call runs in one gateway session, so the retry's correction continues the same conversation. reasoning_effort,
+    when set, overrides the profile's effort on every post of the call.
     """
     key = _gateway_key()
     url = profile_url(profile)
+    session_id = new_session_id()
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     with httpx.Client(timeout=timeout, transport=transport) as http:
         attempts = 1 + max(0, retries)
         for attempt in range(1, attempts + 1):
-            raw = _complete(http, url, key, messages, profile).content
+            raw = _complete(http, url, key, messages, profile, session_id=session_id,
+                            reasoning_effort=reasoning_effort).content
             try:
                 return model_cls.model_validate_json(extract_json(raw))
             except (ValueError, ValidationError) as exc:
@@ -316,58 +366,151 @@ def _runtime_model(body: dict) -> str | None:
     return model if isinstance(model, str) and model else None
 
 
-def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], profile: str) -> Completion:
-    """One POST, recorded as one llm_call row (WS14). The handle is always closed, whatever the outcome."""
+def _said(value: object) -> str:
+    """A message the gateway supplied, as one short redacted line ("" when it said nothing): it comes from a provider
+    and ends up in a ledger row and in front of the owner."""
+    return " ".join(redact(value).split())[:500] if isinstance(value, str) else ""
+
+
+def gateway_failure(status: int, data: object, headers: Mapping[str, str]) -> str | None:
+    """The gateway's own account of a turn that did not finish, or None when the response is an ordinary one.
+
+    The gateway reports a failed run inside an HTTP 200 (its failure copy as the reply, finish_reason "error" and a
+    `hermes` object of flags) and an empty failed run as a 502 whose error.code is "agent_incomplete". Its flags decide,
+    never the reply's text: any one of finish_reason "error", hermes.failed, hermes.completed false or the
+    X-Hermes-Completed header makes a 200 a failure, and so does a "length" stop that hermes.partial marks (output
+    truncated). A bare "length" with none of those is an unexpected stop, not the gateway's failure. `headers` is
+    anything with items() (httpx.Headers or a dict); names match in any case. The message is redacted and one line."""
+    if not isinstance(data, dict):
+        return None
+    if status == 502:
+        error = data.get("error")
+        if isinstance(error, dict) and error.get("code") == "agent_incomplete":
+            return _said(error.get("message")) or "the run did not produce a response"
+        return None
+    if status != 200:
+        return None
+    choices, hermes = data.get("choices"), data.get("hermes")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    hermes = hermes if isinstance(hermes, dict) else {}
+    header = next((str(v) for k, v in dict(headers or {}).items() if str(k).lower() == "x-hermes-completed"), "")
+    finish = choice.get("finish_reason")
+    truncated = finish == "length" and hermes.get("partial") is True
+    failed = (finish == "error" or hermes.get("failed") is True or hermes.get("completed") is False
+              or header.strip().lower() == "false" or truncated)
+    if not failed:
+        return None
+    return _said(hermes.get("error")) or ("output truncated" if truncated else "the run did not complete")
+
+
+def _retry_after_seconds(response: httpx.Response) -> int:
+    """The gateway's Retry-After in whole seconds, never less than one. It sends an integer; anything else (absent, a
+    date, junk) is one second, and zero or less is raised to one so that doubling the wait always grows it."""
+    try:
+        return max(1, int(response.headers.get("Retry-After", "")))
+    except ValueError:
+        return 1
+
+
+def _post_waiting_out_429(http: httpx.Client, url: str, body: dict, headers: dict[str, str]) -> httpx.Response:
+    """http.post that waits out the gateway's concurrency limit: on a 429 it sleeps Retry-After seconds (doubling on
+    each repeat) and posts the same body with the same headers again, so the run starts in the same gateway session.
+
+    The waits never total more than RATE_LIMIT_WAIT_BUDGET_SECONDS: a wait that would pass it is not taken, and the
+    last 429 comes back for the caller to report. Any other response, whatever its status, comes back at once."""
+    waited = repeats = 0
+    while True:
+        response = http.post(url, json=body, headers=headers)
+        if response.status_code != 429:
+            return response
+        delay = _retry_after_seconds(response) * 2**repeats
+        if waited + delay > RATE_LIMIT_WAIT_BUDGET_SECONDS:
+            return response
+        time.sleep(delay)
+        waited, repeats = waited + delay, repeats + 1
+
+
+def _json_body(response: httpx.Response) -> object:
+    try:
+        return response.json()
+    except ValueError:
+        return None
+
+
+def _gave_up(failure: str) -> HermesError:
+    return HermesError(f"The gateway gave up on this call: {failure}", outcome=OUTCOME_GATEWAY_ERROR)
+
+
+def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], profile: str, *,
+              session_id: str, reasoning_effort: str | None = None) -> Completion:
+    """One POST, recorded as one llm_call row (WS14). The handle is always closed, whatever the outcome.
+
+    session_id goes on every POST, so the gateway continues that session (history from its store; an unknown id is a
+    new, empty session). reasoning_effort, when set, overrides the profile's configured effort for this request.
+    Because history comes from that store, earlier turns in `messages` are ignored: a caller that needs prior context
+    continues the same session (as chat_json's correction does) or folds the context into the last message.
+
+    A failure is a HermesError whose `outcome` the ledger row repeats. Whether the gateway failed a turn is read from
+    its own flags (gateway_failure), not from the reply's text, and a 429 is waited out first (the waits are inside this
+    one call and one row; see _post_waiting_out_429). The row carries the session id from the start, so a call that
+    timed out or failed can still be found in the gateway's records; a session id the gateway answers with replaces it."""
     from app.services import llm_ledger  # llm_ledger imports this module
 
     requested = get_settings().hermes_model_alias
     handle = llm_ledger.open_call(
-        profile=profile, requested_model=requested,
+        profile=profile, requested_model=requested, reasoning_effort=reasoning_effort, session_id=session_id,
         request_chars=sum(message_text_length(m.get("content")) for m in messages if isinstance(m, dict)),
     )
-    outcome, error = "error", None
+    outcome, error = OUTCOME_ERROR, None
     try:
-        try:
-            check_message_sizes(messages)
-        except HermesMessageTooLarge as exc:
-            outcome, error = "refused", str(exc)
-            raise
+        check_message_sizes(messages)
+        headers = {"Authorization": f"Bearer {key}", "X-Hermes-Session-Id": session_id}
         body = {"model": requested, "messages": messages, "tools": [], "tool_choice": "none"}
+        if reasoning_effort:
+            body["model_options"] = {"reasoning": {"enabled": True, "effort": reasoning_effort}}
         try:
-            response = http.post(url, json=body, headers={"Authorization": f"Bearer {key}"})
+            response = _post_waiting_out_429(http, url, body, headers)
         except httpx.TimeoutException as exc:
-            outcome, error = "timeout", "Hermes did not answer before the timeout."
-            raise HermesError(error) from exc
+            raise HermesError("Hermes did not answer before the timeout.", outcome=OUTCOME_TIMEOUT) from exc
         except httpx.HTTPError as exc:
-            error = f"Hermes is unreachable ({type(exc).__name__})."
-            raise HermesError(error) from exc
+            raise HermesError(f"Hermes is unreachable ({type(exc).__name__}).", outcome=OUTCOME_UNREACHABLE) from exc
         handle.http_status = response.status_code
+        # The gateway echoes the session on a 200 and a 502; its 429 sends none, so the row keeps the id that was sent.
+        handle.session_id = response.headers.get("X-Hermes-Session-Id") or session_id
+        if response.status_code == 429:
+            raise HermesError(f"The gateway is at its concurrency limit for {profile}", outcome=OUTCOME_RATE_LIMITED)
         if response.status_code != 200:
-            error = f"Hermes returned HTTP {response.status_code}; check the profile and the gateway credential."
-            raise HermesError(error)
+            failure = gateway_failure(response.status_code, _json_body(response), response.headers)
+            if failure is not None:
+                raise _gave_up(failure)
+            raise HermesError(
+                f"Hermes returned HTTP {response.status_code}; check the profile and the gateway credential.",
+                outcome=OUTCOME_HTTP_ERROR)
         try:
             data = response.json()
             choice = data["choices"][0]
             content = choice["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError) as exc:
-            error = "Hermes returned an unexpected response shape."
-            raise HermesError(error) from exc
+            raise HermesError("Hermes returned an unexpected response shape.", outcome=OUTCOME_BAD_SHAPE) from exc
         usage = data.get("usage") if isinstance(data, dict) else None
-        handle.usage = usage if isinstance(usage, dict) else None
+        handle.usage = usage if isinstance(usage, dict) else None  # a failed turn still spent its tokens
         handle.effective_model = _runtime_model(data)
-        handle.session_id = response.headers.get("X-Hermes-Session-Id")
         handle.response_chars = len(content) if isinstance(content, str) else 0
-        if choice.get("finish_reason") != "stop":
-            error = f"Hermes stopped early (finish_reason={choice.get('finish_reason')!r})."
-            raise HermesError(error)
+        failure = gateway_failure(response.status_code, data, response.headers)
+        if failure is not None:
+            raise _gave_up(failure)
+        if choice.get("finish_reason") != "stop":  # a stop reason the gateway gave none of its flags for
+            raise HermesError(f"Hermes stopped early (finish_reason={choice.get('finish_reason')!r}).",
+                              outcome=OUTCOME_BAD_SHAPE)
         if not isinstance(content, str) or not content.strip():
-            error = "Hermes returned an empty reply."
-            raise HermesError(error)
+            raise HermesError("Hermes returned an empty reply.", outcome=OUTCOME_EMPTY)
         outcome = "ok"
         return Completion(content, handle.usage, handle.effective_model, handle.session_id, response.status_code)
+    except HermesError as exc:  # the row repeats what the exception says
+        outcome, error = exc.outcome, str(exc)
+        raise
     except BaseException as exc:
-        if error is None:
-            error = f"{type(exc).__name__}: {exc}"
+        error = f"{type(exc).__name__}: {exc}"
         raise
     finally:
         llm_ledger.close_call(handle, outcome=outcome, error=error)
