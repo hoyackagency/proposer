@@ -5,7 +5,9 @@ followed by a second client without the key, so it never reaches the storage hos
 
 A submit is the one call that costs money, so its failures are told apart: only one that cannot have queued a job
 is a plain ComfyError (the worker retries it); every other is a ComfySubmitFailed (the worker never retries it).
-status and fetch_image are idempotent reads, so all their failures are plain ComfyErrors.
+The exception is HTTP 402 (Comfy wants a subscription or credits): it queued nothing, but a retry would be refused the
+same way, so it is a ComfyCreditsExhausted and the worker stops submitting.
+status and fetch_image are idempotent reads, so all their failures are plain ComfyErrors (a 402 on a read included).
 """
 
 from __future__ import annotations
@@ -22,6 +24,8 @@ MAX_REDIRECTS = 5
 SAVE_NODE = "2"  # graph() puts the SaveImage node here; its output is the image
 # A submit that fails one of these ways cannot have queued a job, so it is safe to try again.
 NEVER_REACHED = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)
+# Statuses that mean "busy, try again": the submit is a plain, retryable ComfyError. A 402 is deliberately not one of
+# them: a retry is refused the same way, so a submit classifies it as ComfyCreditsExhausted instead.
 REFUSED_STATUSES = {429, 503}
 
 
@@ -36,6 +40,13 @@ class ComfySubmitFailed(ComfyError):
     """A submit that may have reached Comfy and queued a paid job, or that Comfy answered without a job id.
 
     Never retry it: another submit could queue and charge a second job.
+    """
+
+
+class ComfyCreditsExhausted(ComfyError):
+    """HTTP 402 on a submit ("Subscription or credits required to queue workflows").
+
+    No job was queued, and a retry would be refused the same way, so the worker stops submitting instead of retrying.
     """
 
 
@@ -94,10 +105,11 @@ class ComfyClient:
 
     def submit(self, prompt: str, *, model: str, seed: int, aspect_ratio: str, resolution: str) -> str:
         """The new job's prompt id. A plain ComfyError means the job surely never reached Comfy (safe to retry);
+        ComfyCreditsExhausted means Comfy refused it for credits (HTTP 402; no job, and a retry is refused too);
         every other failure is a ComfySubmitFailed, because the job may be queued and charged."""
         body = {"prompt": graph(prompt, model=model, seed=seed, aspect_ratio=aspect_ratio, resolution=resolution),
                 "extra_data": {"api_key_comfy_org": self._key}}
-        data = self._json("POST", "/api/prompt", uncertain=ComfySubmitFailed, json=body)
+        data = self._json("POST", "/api/prompt", uncertain=ComfySubmitFailed, refused=ComfyCreditsExhausted, json=body)
         if data.get("error"):
             raise ComfySubmitFailed(f"Comfy rejected the workflow: {self._brief(data['error'])}")
         prompt_id = data.get("prompt_id")
@@ -153,11 +165,17 @@ class ComfyClient:
                 raise error("Comfy Cloud did not answer before the timeout") from exc
             raise error(f"Comfy Cloud is unreachable ({type(exc).__name__})") from exc
 
-    def _json(self, method: str, path: str, *, uncertain: type[ComfyError] = ComfyError, **kwargs) -> dict:
+    def _json(self, method: str, path: str, *, uncertain: type[ComfyError] = ComfyError,
+              refused: type[ComfyError] | None = None, **kwargs) -> dict:
+        """`refused` is the error for an HTTP 402 (a submit passes ComfyCreditsExhausted); without it a 402 is any other
+        failed status."""
         response = self._send(self._api, method, path, uncertain=uncertain, **kwargs)
         if response.status_code >= 400:
+            message = f"Comfy Cloud returned HTTP {response.status_code}: {self._brief(response.text)}"
+            if response.status_code == 402 and refused is not None:
+                raise refused(message)
             error = ComfyError if response.status_code in REFUSED_STATUSES else uncertain
-            raise error(f"Comfy Cloud returned HTTP {response.status_code}: {self._brief(response.text)}")
+            raise error(message)
         try:
             data = response.json()
         except ValueError as exc:

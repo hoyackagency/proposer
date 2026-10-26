@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from app.services.visuals import comfy
-from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed
+from app.services.visuals.comfy import ComfyClient, ComfyCreditsExhausted, ComfyError, ComfySubmitFailed
 from tests.visual_fixtures import gradient_png
 
 BASE = "https://cloud.test"
@@ -361,3 +361,34 @@ def test_output_type_images_are_preferred_and_the_lowest_node_id_is_the_fallback
 def test_the_graph_and_the_image_choice_share_the_save_node_id() -> None:
     graph = comfy.graph("draw", model="m", seed=1, aspect_ratio="16:9", resolution="2K")
     assert graph[comfy.SAVE_NODE]["class_type"] == "SaveImage"
+
+
+# --- Spec §5.9: an HTTP 402 on a submit is "credits exhausted": no job was queued, and a retry is refused the same way ---
+
+LIVE_402 = '{"error":{"message":"Subscription or credits required to queue workflows","type":"PAYMENT_REQUIRED"}}'  # the 2026-10-25 outage body
+
+
+def test_402_raises_credits_exhausted_not_submit_failed() -> None:
+    def refused(request):
+        return httpx.Response(402, text=LIVE_402)
+
+    with pytest.raises(ComfyCreditsExhausted) as info:
+        client_with(refused).submit("x", **JOB)
+    assert isinstance(info.value, ComfyError) and not isinstance(info.value, ComfySubmitFailed)  # no job was queued; never retried
+    assert "HTTP 402" in str(info.value) and "PAYMENT_REQUIRED" in str(info.value)
+    # the reads keep their plain, retryable error: the poll loop must not read a 402 as "stop"
+    with pytest.raises(ComfyError) as read:
+        client_with(refused).status("p-1")
+    assert not isinstance(read.value, ComfyCreditsExhausted)
+    with pytest.raises(ComfyError) as fetch:
+        client_with(refused).fetch_image("p-1")
+    assert not isinstance(fetch.value, ComfyCreditsExhausted)
+
+
+def test_402_body_key_not_leaked() -> None:
+    def echo(request):
+        return httpx.Response(402, text=echoed_body(request))  # a refusal that quotes the request, extra_data (the key) first
+
+    with pytest.raises(ComfyCreditsExhausted) as info:
+        keyed_client(echo).submit("draw", **JOB)
+    assert "api_key_comfy_org" in str(info.value) and KEY not in str(info.value)
