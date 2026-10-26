@@ -1,4 +1,5 @@
 import hashlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -260,3 +261,31 @@ def test_chart_page_carries_theme_and_fonts(monkeypatch) -> None:
     theme = design_tokens.chart_theme()
     monkeypatch.setattr(render, "chart_theme", lambda: {**theme, "series": ["#123456", *theme["series"][1:]]})
     assert render._key(spec) != before
+
+
+def test_chart_labels_at_least_10px() -> None:
+    """A4: no printed chart label below 7 pt. Charts print at 1 SVG px = 0.75 pt, so every font size a kind script or
+    common.js sets is at least 10 px (7.5 pt): the source line and the heatmap percentages move up from 9 px."""
+    for script in STATIC.glob("*.js"):
+        if script.name == "d3.min.js":
+            continue
+        text = script.read_text(encoding="utf-8")
+        sizes = [float(v) for v in re.findall(r"font-size:\s*([\d.]+)px", text)]
+        sizes += [float(v) for v in re.findall(r'"font-size",\s*([\d.]+)', text)]
+        assert all(size >= 10 for size in sizes), (script.name, sizes)
+    common = (STATIC / "common.js").read_text(encoding="utf-8")
+    assert "text.source{font-size:10px" in common and "text.pct{font-size:10px" in common and "9px" not in common
+
+
+@needs_chromium
+def test_rendered_chart_labels_at_least_10px() -> None:
+    from app.services.charts import data
+    from tests.test_charts_data import _schedule
+
+    cache = Path.home() / ".cache" / "proposer-chart-tests" / "labels"
+    specs = _all_specs() + [getattr(data, f"{kind}_spec")(_schedule()) for kind in ("phases", "hours", "investment")]
+    for spec in specs:
+        svg = render.render_chart(spec, cache_dir=cache).svg
+        sizes = [float(v) for v in re.findall(r"font-size:\s*([\d.]+)px", svg)]
+        sizes += [float(v) for v in re.findall(r'font-size="([\d.]+)"', svg)]
+        assert sizes and min(sizes) >= 10, (spec["kind"], sorted(set(sizes)))

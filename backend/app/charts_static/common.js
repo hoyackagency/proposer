@@ -20,8 +20,8 @@ window.hoyackChart = function (s) {
     `${S} text.title{font-size:13px;font-weight:700;fill:${TITLE}}`,
     `${S} .axis text,${S} text.label{font-size:10px;fill:${LABEL}}`,
     `${S} .axis path,${S} .axis line,${S} .grid line{stroke:${AXIS};stroke-width:1}`,
-    `${S} text.source{font-size:9px;fill:${SOURCE}}`,
-    `${S} text.pct{font-size:9px}`,
+    `${S} text.source{font-size:10px;fill:${SOURCE}}`,
+    `${S} text.pct{font-size:10px}`,
   ].join(""));
   svg.append("text").attr("class", "title").attr("x", 0).attr("y", 14).text(s.title);
   return svg;
