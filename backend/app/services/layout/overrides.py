@@ -2,19 +2,21 @@
 the stored Markdown are never touched, and a default LayoutOverrides leaves the render exactly as it was.
 
 sentinels switches on the invisible page-measurement marks of a measuring render (never in a final HTML); the other
-fields are the levers the pass pulls. Imports stdlib only, so the document renderer can import it without a cycle."""
+fields are the levers the pass pulls. Imports stdlib only, so the document renderer can import it without a cycle (prose_html
+reaches the renderer's inline transform inside the function, when it is called)."""
 
 import re
 from dataclasses import dataclass, field
-from html import escape
+from pathlib import Path
 
 
 @dataclass
 class SectionInsert:
-    """Appended at the end of a section's content. With a kind, html is the figure BODY (an <svg> or a <table>, never a
-    <figure>): the renderer wraps it in <figure class="chart"> (class="chart table-figure" for a table), numbers it like the
-    section's other figures and prints wording as its caption. With kind None the html prints as it is, takes no number
-    (a pull line)."""
+    """Added at the end of a section's content: after its last prose and above the template blocks that end it (the
+    signature block, a kept block, a closing rule), never below the signatures. With a kind, html is the figure BODY (an
+    <svg> or a <table>, never a <figure>): the renderer wraps it in <figure class="chart"> (class="chart table-figure" for a
+    table), numbers it like the section's other figures and prints wording as its caption. With kind None the html prints as
+    it is, takes no number (a pull line)."""
 
     heading: str
     html: str
@@ -27,7 +29,8 @@ class SectionReplace:
     """Replaces the section's prose with html; the heading stays. What the template put in the section stays too and prints
     after the replacement, in its original order: the chart and picture markers, the signature block, any other kept block
     (the glance tail; the contract's Signatures and Approval) and the rule that ends the Executive Summary. So html is the
-    prose alone, never a signature."""
+    prose alone, never a signature. It may be several blocks (prose_html gives one per paragraph or list): the first joins
+    the heading in its keep-with-next unit, and the rest flows after the unit."""
 
     heading: str
     html: str
@@ -36,7 +39,9 @@ class SectionReplace:
 
 @dataclass
 class FillerInsert:
-    """A new numbered section printed right after after_heading's section, on the same page when it fits: no page break."""
+    """A new numbered section printed right after after_heading's section, on the same page when it fits: no page break.
+    Its html is split like a replacement's: the first block (a paragraph, or a list) joins the heading in the keep-with-next
+    unit, the rest flows after it."""
 
     after_heading: str
     heading: str
@@ -59,15 +64,17 @@ _BULLET = re.compile(r"^[-*]\s+(.*)$")
 _NUMBERED = re.compile(r"^\d+\.\s+(.*)$")
 
 
-def _inline(value: str) -> str:
-    return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escape(value))
-
-
 def prose_html(text: str) -> str:
     """The renderer's own markup for plain prose (the layout kit's wording): blank lines separate blocks, a run of `- `/`* `
-    lines is a <ul>, of `1. ` lines an <ol>, any other lines make one <p> joined by spaces, `**x**` is <strong>. Lines are
-    told apart one by one, as the renderer reads Markdown, and blocks are joined by newlines with the list tags on lines
-    of their own. A text line right after list items starts a new paragraph."""
+    lines is a <ul>, of `1. ` lines an <ol>, any other lines make one <p> joined by spaces. Lines are told apart one by one,
+    as the renderer reads Markdown, and blocks are joined by newlines with the list tags on lines of their own. The inline
+    markup goes through the renderer's own transform, so it cannot drift from it: backslash escapes (`snake\\_case`), `**bold**`,
+    links, and a trailing double space as a line break. A text line right after list items starts a new paragraph."""
+    from app.services.document_service import _inline_markdown  # the renderer imports this module: reached when called
+
+    def inline(value: str) -> str:
+        return _inline_markdown(value, Path("."))
+
     blocks: list[str] = []
     paragraph: list[str] = []
     items: list[str] = []
@@ -75,7 +82,7 @@ def prose_html(text: str) -> str:
 
     def flush_paragraph() -> None:
         if paragraph:
-            blocks.append(f"<p>{_inline(' '.join(paragraph))}</p>")
+            blocks.append(f"<p>{inline(' '.join(paragraph).rstrip())}</p>")
             paragraph.clear()
 
     def flush_list() -> None:
@@ -98,10 +105,10 @@ def prose_html(text: str) -> str:
             if list_tag != tag:
                 flush_list()
                 list_tag = tag
-            items.append(f"<li>{_inline((bullet or numbered).group(1))}</li>")
+            items.append(f"<li>{inline((bullet or numbered).group(1))}</li>")
         else:
             flush_list()
-            paragraph.append(line)
+            paragraph.append(line + ("  " if raw.endswith("  ") else ""))  # a trailing double space is a hard line break
     flush_paragraph()
     flush_list()
     return "\n".join(blocks)

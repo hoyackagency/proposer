@@ -92,6 +92,19 @@ def test_prose_html_matches_the_parser_markup() -> None:
     assert prose_html("**Bold** is not a bullet.\nSecond line.") == "<p><strong>Bold</strong> is not a bullet. Second line.</p>"
 
 
+def test_prose_html_prints_inline_markup_as_the_parser_does() -> None:
+    """Kit prose carries what drafts carry: a backslash escape prints as its character, a Markdown link is a link, a trailing
+    double space is a line break. prose_html reuses the parser's own inline transform, so the two cannot drift apart."""
+    text = ("Keep snake\\_case and C\\# as written, see [the site](https://x.test/a_b).\n\n"
+            "- an item with [a link](https://y.test) and **bold** snake\\_case\n\n"
+            "Line one.  \nLine two.")
+    html = prose_html(text)
+    assert html == _parsed(text).replace("\n</div>", "", 1)
+    assert "snake_case" in html and "C#" in html and "\\" not in html
+    assert '<a href="https://x.test/a_b">the site</a>' in html and '<a href="https://y.test">a link</a>' in html
+    assert "<strong>bold</strong>" in html and "Line one.<br> Line two." in html
+
+
 def _with_many_exclusions(monkeypatch) -> None:
     """Seven exclusions: the glance ladder prints them cut, with its own pointer line (engagement._out_of_scope)."""
     real = docs.latest_proposal_draft
@@ -169,9 +182,10 @@ def test_glance_fit_level_3_redraws_investment_at_the_fit_height(standard_bound,
     assert docs._glance_fit_charts({"images": {}, "omitted": []}, draft, 3) == {"images": {}, "omitted": []}
 
 
-def test_glance_fit_level_3_answers_none_when_the_redraw_fails(standard_bound, fake_render, monkeypatch) -> None:
-    """A redraw the renderer refuses (or that fails any other way) never fails the export: the caller gets None, keeps the
-    chart it has, and the layout pass reports the page left."""
+def test_glance_fit_level_3_keeps_the_charts_when_the_redraw_fails(standard_bound, fake_render, monkeypatch) -> None:
+    """A redraw the renderer refuses (or that fails any other way) never fails the export and never costs a chart: the caller
+    gets the charts it passed, so the level-3 render equals the level-2 render and the layout pass reports the page left.
+    Only a call without charts answers None."""
     s, p, _ = standard_bound
     draft = _bound_draft(s, p)
     charts = docs._draft_charts(draft)
@@ -184,8 +198,9 @@ def test_glance_fit_level_3_answers_none_when_the_redraw_fails(standard_bound, f
 
     for failing in (refuse, crash):
         monkeypatch.setattr(chart_service.render, "render_chart", failing)
-        assert docs._glance_fit_charts(charts, draft, 3) is None
+        assert docs._glance_fit_charts(charts, draft, 3) is charts
         assert docs._glance_fit_charts(charts, draft, 2) is charts  # below level 3 nothing is drawn, so nothing can fail
+        assert docs._glance_fit_charts(None, draft, 3) is None
     unscheduled = draft.model_copy(update={"engagement": {**draft.engagement, "schedule": None}})
     assert docs._glance_fit_charts(charts, unscheduled, 3) is charts  # no schedule to draw from: the chart stays
 
@@ -217,15 +232,57 @@ def test_insert_appended_after_section_content_and_numbered(standard_bound, fake
     assert _html(s, p, tmp_path, layout=LayoutOverrides(inserts=[SectionInsert("Appendices", table, "t", "x")])) == _html(s, p, tmp_path)  # absent section: ignored
 
 
-def test_insert_in_the_glance_tail_follows_the_closed_keep_unit(standard_bound, fake_render) -> None:
-    """A section that ends inside a kept block (the glance tail) closes the wrapper before the insert: the figure is
-    never part of the unbreakable unit, and the wrapper stays balanced."""
+def test_insert_in_the_glance_lands_above_the_kept_tail(standard_bound, fake_render) -> None:
+    """The glance's tail (Assumptions and Out of scope) is a kept block that ends the section: what the layout pass adds to
+    the glance goes at the end of its content, after the investment chart and above the tail, outside the unbreakable
+    unit, and the wrappers stay balanced."""
     s, p, tmp_path = standard_bound
+    plain = _glance(_html(s, p, tmp_path))
     insert = SectionInsert(GLANCE_HEADING, "<table></table>", "Cadence", "cadence")
     glance = _glance(_html(s, p, tmp_path, layout=LayoutOverrides(inserts=[insert])))
-    assert re.search(r'</ul>\n</div>\n<figure class="chart table-figure"><table></table><figcaption class="numbered">'
-                     r'<span class="fig-num">Figure 1\.2</span> — Cadence</figcaption></figure>\n</section>$', glance)
+    added = ('<figure class="chart table-figure"><table></table><figcaption class="numbered">'
+             '<span class="fig-num">Figure 1.2</span> — Cadence</figcaption></figure>')
+    tail = plain[plain.index('<div class="keep-together">'):]
+    assert glance == plain.replace(tail, f"{added}\n{tail}")  # nothing but the insert is added, just above the tail
+    assert glance.index("Figure 1.1") < glance.index("Figure 1.2") < glance.index('<div class="keep-together">')
     assert glance.count("<div") == glance.count("</div>")
+
+
+def test_inserts_land_above_the_executive_summary_signature_block() -> None:
+    """An insert goes at the end of the section's content: after its last prose paragraph and above the trailing template
+    blocks (the signature block, the rule that closes the section), never below the signatures. A figure and a pull line
+    keep the order they were given."""
+    md = (f"# T\n\n# Executive Summary\n\nFirst.\n\nLast prose paragraph.\n\n{EXECUTIVE_SIGNATURE_BLOCK}\n\n---\n\n"
+          "# Master Services Agreement\n\nTerms.\n")
+    plain = docs._markdown_text_to_print_html(md, TMP, "t")
+    layout = LayoutOverrides(inserts=[SectionInsert("Executive Summary", "<table></table>", "Commitments", "commitments"),
+                                      SectionInsert("Executive Summary", '<div class="pull-line">Close it out.</div>', "Close it out.", None)])
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=layout)
+    figure = ('<figure class="chart table-figure"><table></table><figcaption class="numbered">'
+              '<span class="fig-num">Figure 1.1</span> — Commitments</figcaption></figure>')
+    assert _section(html, "Executive Summary").endswith(
+        f'<p>Last prose paragraph.</p>\n{figure}\n<div class="pull-line">Close it out.</div>\n{_signature(plain)}\n<hr>\n</section>')
+    body, plain_body = (page[page.index("<body>"):] for page in (html, plain))  # the figure also brings its CSS into the head
+    assert body.replace(_section(html, "Executive Summary"), "") == plain_body.replace(_section(plain, "Executive Summary"), "")
+
+
+def test_inserts_land_above_the_closing_rule(standard_bound, fake_render) -> None:
+    """The export's Executive Summary here has no signature block, only the rule the Markdown closes it with: the insert
+    goes above that rule."""
+    s, p, tmp_path = standard_bound
+    html = _html(s, p, tmp_path, layout=LayoutOverrides(inserts=[SectionInsert("Executive Summary", "<svg></svg>", "Timeline", "timeline")]))
+    assert _section(html, "Executive Summary").endswith(
+        '<p>e</p>\n</div>\n<figure class="chart"><svg></svg><figcaption class="numbered"><span class="fig-num">Figure 7.1</span>'
+        ' — Timeline</figcaption></figure>\n<hr>\n</section>')
+
+
+def test_a_rule_inside_the_prose_is_not_a_trailing_block() -> None:
+    """Only the template blocks that end a section hold the insert back: a rule with prose after it does not."""
+    md = "# T\n\n# Overview & Objectives\n\nBefore.\n\n---\n\nAfter.\n"
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(
+        inserts=[SectionInsert("Overview & Objectives", "<svg></svg>", "Cap", "k")]))
+    overview = _section(html, "Overview & Objectives")
+    assert overview.index("<hr>") < overview.index("<p>After.</p>") < overview.index("<figure") and overview.endswith("</figure>\n</section>")
 
 
 def test_figure_inserts_bring_the_chart_css_when_no_chart_was_drawn() -> None:
@@ -255,6 +312,53 @@ def test_replace_swaps_body_keeps_heading(standard_bound, fake_render) -> None:
     assert _figures(html) == ["1.1", "6.1", "6.2"]
     assert _section(html, "Issues You Face") == _section(_html(s, p, tmp_path), "Issues You Face")
     assert "<p>o</p>" not in html
+
+
+def test_split_first_block() -> None:
+    """The one split a replacement and a filler share: a leading paragraph, or a leading list through its closing tag, then the
+    rest without the newline between the blocks; anything else is a single block."""
+    split = docs._split_first_block
+    assert split("<p>a</p>") == ("<p>a</p>", "") and split("") == ("", "")
+    assert split("\n<p>a</p>\n<p>b</p>") == ("<p>a</p>", "<p>b</p>")
+    assert split('<p class="x">a <b>b</b></p><p>c</p>') == ('<p class="x">a <b>b</b></p>', "<p>c</p>")
+    assert split("<ul>\n<li>a</li>\n</ul>\n<ol>\n<li>b</li>\n</ol>") == ("<ul>\n<li>a</li>\n</ul>", "<ol>\n<li>b</li>\n</ol>")
+    assert split("<ol><li>a</li></ol><p>b</p>") == ("<ol><li>a</li></ol>", "<p>b</p>")
+    for whole in ("<pre>a</pre>\n<p>b</p>", "<table></table>\n<p>b</p>", "text first<p>b</p>", "<p>no close"):
+        assert split(whole) == (whole, "")
+
+
+def test_replace_closes_the_keep_unit_after_its_first_block() -> None:
+    """The heading and the replacement's first block (a paragraph, or a whole list) are one keep-with-next unit, as for any
+    section (§5.2); the rest of a multi-block replacement flows after the unit, so a tightened section that starts mid-page is
+    not carried whole to the next page. Replacing a section's prose with prose_html(text) prints what the section prints
+    with text as its body."""
+    md = "# T\n\n# Overview & Objectives\n\nOld text.\n"
+    head = ('<section class="section density-body">\n<div class="keep-with-next">\n'
+            '<h1><span class="num">1</span>Overview &amp; Objectives</h1>\n')
+    expected = {"a\n\nb\n\n- c": "<p>a</p>\n</div>\n<p>b</p>\n<ul>\n<li>c</li>\n</ul>",
+                "- a\n- b\n\nc": "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</div>\n<p>c</p>",
+                "1. a\n2. b": "<ol>\n<li>a</li>\n<li>b</li>\n</ol>\n</div>",
+                "only one": "<p>only one</p>\n</div>"}
+    for text, printed in expected.items():
+        html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(
+            replaces=[SectionReplace("Overview & Objectives", prose_html(text), text)]))
+        assert _section(html, "Overview & Objectives") == head + printed + "\n</section>"
+        as_body = docs._markdown_text_to_print_html(f"# T\n\n# Overview & Objectives\n\n{text}\n", TMP, "t")
+        assert _section(html, "Overview & Objectives") == _section(as_body, "Overview & Objectives")
+
+
+def test_replaced_executive_summary_orders_prose_insert_and_signature() -> None:
+    """A multi-block replacement, an insert and the signature block together: the unit, the rest of the prose, the insert, then
+    the signature block and the closing rule."""
+    md = f"# T\n\n# Executive Summary\n\nOld.\n\n{EXECUTIVE_SIGNATURE_BLOCK}\n\n---\n\n# Master Services Agreement\n\nTerms.\n"
+    plain = docs._markdown_text_to_print_html(md, TMP, "t")
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(
+        replaces=[SectionReplace("Executive Summary", prose_html("a\n\nb"), "a b")],
+        inserts=[SectionInsert("Executive Summary", "<svg></svg>", "Cap", "k")]))
+    assert _section(html, "Executive Summary") == (
+        '<section class="section density-body">\n<div class="keep-with-next">\n<h1><span class="num">1</span>Executive Summary</h1>\n'
+        f'<p>a</p>\n</div>\n<p>b</p>\n<figure class="chart"><svg></svg><figcaption class="numbered"><span class="fig-num">Figure 1.1</span>'
+        f' — Cap</figcaption></figure>\n{_signature(plain)}\n<hr>\n</section>')
 
 
 def test_replace_drops_sub_headings_and_the_whole_body_up_to_the_next_section() -> None:
@@ -355,16 +459,29 @@ def test_filler_is_numbered_section_without_page_break(standard_bound, fake_rend
     assert _html(s, p, tmp_path, layout=LayoutOverrides(filler=replace(filler, after_heading="Appendices"))) == _html(s, p, tmp_path)
 
 
-def test_filler_without_a_leading_paragraph_is_one_keep_unit() -> None:
-    """With no label paragraph to pair with its heading, the whole html is the heading's unit, closed before the filler's own figure."""
+def _filler_section(filler_html: str, *inserts: SectionInsert) -> str:
+    """The filler section of a small synthetic document, printed with filler_html (and inserts on its heading)."""
     md = "# T\n\n# Solutions That Define Success\n\ntext\n\n# Pricing\n\np\n"
-    filler = FillerInsert("Solutions That Define Success", "Phase gates", "<ul>\n<li>a</li>\n</ul>", "a")
-    layout = LayoutOverrides(filler=filler, inserts=[SectionInsert("Phase gates", "<table></table>", "Gates", "phase_gate")])
-    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=layout)
-    assert ('</section>\n<section class="section filler compact density-body">\n<div class="keep-with-next">\n<h1><span class="num">2</span>Phase gates</h1>\n'
-            '<ul>\n<li>a</li>\n</ul>\n</div>\n<figure class="chart table-figure"><table></table><figcaption class="numbered">'
-            '<span class="fig-num">Figure 2.1</span> — Gates</figcaption></figure>\n</section>\n<section class="section pricing') in html
-    assert '<h1><span class="num">3</span>Pricing</h1>' in html and _figures(html) == ["2.1"]  # Pricing is renumbered
+    filler = FillerInsert("Solutions That Define Success", "Phase gates", filler_html, "x")
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(filler=filler, inserts=list(inserts)))
+    return _section(html, "Phase gates")
+
+
+FILLER_HEAD = ('<section class="section filler compact density-body">\n<div class="keep-with-next">\n'
+               '<h1><span class="num">2</span>Phase gates</h1>\n')
+
+
+def test_filler_html_splits_after_its_first_block() -> None:
+    """The filler's heading pairs with the first block of its html: a paragraph, or a whole list (§5.2). The rest flows after
+    the unit; html that starts with anything else is the heading's one unit. Its own figure follows the unit either way."""
+    assert _filler_section("<ul>\n<li>a</li>\n</ul>\n<p>b</p>") == FILLER_HEAD + "<ul>\n<li>a</li>\n</ul>\n</div>\n<p>b</p>\n</section>"
+    assert _filler_section(f'<p class="proposed-label">L</p>\n{prose_html("x" + chr(10) * 2 + "y")}') == (
+        FILLER_HEAD + '<p class="proposed-label">L</p>\n</div>\n<p>x</p>\n<p>y</p>\n</section>')
+    assert _filler_section("<table></table>\n<p>b</p>") == FILLER_HEAD + "<table></table>\n<p>b</p>\n</div>\n</section>"
+    table = SectionInsert("Phase gates", "<table></table>", "Gates", "phase_gate")
+    assert _filler_section("<ul>\n<li>a</li>\n</ul>", table) == (
+        FILLER_HEAD + '<ul>\n<li>a</li>\n</ul>\n</div>\n<figure class="chart table-figure"><table></table><figcaption class="numbered">'
+        '<span class="fig-num">Figure 2.1</span> — Gates</figcaption></figure>\n</section>')
 
 
 def test_filler_ignored_when_it_cannot_be_numbered(standard_bound, fake_render) -> None:
@@ -428,7 +545,8 @@ def test_levers_keep_the_measurement_marks_where_the_pass_reads_them(standard_bo
                           '<p class="proposed-label">Label.</p><p>A weekly call.</p>', "A weekly call.")
     levers = dict(filler=filler, glance_fit_level=2, inserts=[
         SectionInsert("Pricing", "<svg></svg>", "Share by phase", "pricing_bar"),
-        SectionInsert("How we run the engagement", "<table></table>", "Cadence", "cadence")],
+        SectionInsert("How we run the engagement", "<table></table>", "Cadence", "cadence"),
+        SectionInsert("Executive Summary", "<svg></svg>", "Timeline", "timeline")],
         replaces=[SectionReplace("Overview & Objectives", "<p>Short.</p>", "Short.")])
     plain = _html(s, p, tmp_path, layout=LayoutOverrides(**levers))
     marked = _html(s, p, tmp_path, layout=LayoutOverrides(sentinels=True, **levers))
@@ -438,6 +556,9 @@ def test_levers_keep_the_measurement_marks_where_the_pass_reads_them(standard_bo
     assert slugs.index("how-we-run-the-engagement-fig1") < slugs.index("how-we-run-the-engagement") < slugs.index("scope-limitations-phase-1")
     assert slugs[slugs.index("pricing-fig2") + 1] == "pricing-fig3" and "overview-objectives" in slugs
     assert re.search(r'Share by phase</figcaption>\n<div class="layout-sentinel"[^<]*>LAYOUTMARK-pricing-fig3</div></figure>', marked)
+    # An insert placed above the section's closing rule keeps its figure sentinel last in its figure and the section's sentinel last.
+    assert re.search(r'Timeline</figcaption>\n<div class="layout-sentinel"[^<]*>LAYOUTMARK-executive-summary-fig1</div></figure>\n<hr>\n'
+                     r'<div class="layout-sentinel"[^<]*>LAYOUTMARK-executive-summary</div>\n</section>', marked)
     assert marked.count("<div") == marked.count("</div>") and marked.count("<section") == marked.count("</section>")
 
 

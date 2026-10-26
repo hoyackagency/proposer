@@ -768,8 +768,9 @@ def _glance_fit_charts(charts: dict | None, draft, level: int) -> dict | None:
     """The charts for a render at glance-fit `level` (spec §5.3a). Below level 3 the charts as they are. At level 3 the
     glance investment chart is drawn again at design_tokens.GLANCE_CHART_FIT_HEIGHT_PX (a chart-cache render, not one of the
     export's Chromium renders) and replaces the taller one; every other chart and the omissions are carried over. Without an
-    investment chart or a schedule there is nothing to redraw. A redraw that fails answers None, never an exception: the
-    caller (who passed charts) keeps the charts it has, and the layout pass reports the page left."""
+    investment chart or a schedule there is nothing to redraw. A redraw that fails (the renderer refuses, or anything else
+    goes wrong) answers the charts it was given, never an exception and never fewer charts: the level-3 render then equals
+    the level-2 render and the layout pass reports the glance page left. Only a call without charts answers None."""
     schedule = (getattr(draft, "engagement", None) or {}).get("schedule")
     if level < 3 or not charts or "investment" not in (charts.get("images") or {}) or schedule is None:
         return charts
@@ -777,10 +778,10 @@ def _glance_fit_charts(charts: dict | None, draft, level: int) -> dict | None:
         spec = chart_service.data.investment_spec(schedule, height=design_tokens.GLANCE_CHART_FIT_HEIGHT_PX)
         image = chart_service.render.render_chart(spec)
     except chart_service.data.ChartOmitted:
-        return None
+        return charts
     except Exception:
         LOGGER.warning("the glance chart could not be redrawn at %d px", design_tokens.GLANCE_CHART_FIT_HEIGHT_PX, exc_info=True)
-        return None
+        return charts
     return {"images": {**charts["images"], "investment": image}, "omitted": charts["omitted"]}
 
 
@@ -943,6 +944,19 @@ def _apply_remove_spans(markdown: str, remove_spans: dict[str, list[str]]) -> st
     return "\n".join(lines)
 
 
+_FIRST_BLOCK = re.compile(r"\s*(<p[\s>].*?</p>|<(ul|ol)[\s>].*?</\2>)", re.S)
+
+
+def _split_first_block(markup: str) -> tuple[str, str]:
+    """A replacement's or a filler's html as (its first block, the rest). The first block is a paragraph, or a list through
+    its closing tag; the heading and that block are one keep-with-next unit (spec §5.2) and the rest flows after the unit.
+    html that starts with anything else is one block."""
+    match = _FIRST_BLOCK.match(markup)
+    if match is None:
+        return markup, ""
+    return match.group(1), markup[match.end():].lstrip()
+
+
 def _parse_markdown(
     markdown: str,
     base_dir: Path,
@@ -1023,6 +1037,10 @@ def _parse_markdown(
     # stays, printing after the replacement in its original order: the <!-- markers, the signature block, a kept block and
     # the rule that ends the Executive Summary.
     skip_body = False
+    # Where the template's own blocks sit in the output (a signature block, a kept block, a rule): (start, end) of each. What
+    # the layout pass adds to a section goes above the run of them that ends it, never below the signatures.
+    template_spans: list[tuple[int, int]] = []
+    signature_start = block_start = 0
 
     def next_figure() -> str | None:
         nonlocal figure_count
@@ -1032,7 +1050,9 @@ def _parse_markdown(
         return f"{figure_section}.{figure_count}"
 
     def open_keep(kind: str) -> None:
-        nonlocal keep_open
+        nonlocal keep_open, block_start
+        if kind == "block":
+            block_start = len(output)
         output.append('<div class="keep-with-next">' if kind == "next" else '<div class="keep-together">')
         keep_open = kind
 
@@ -1040,6 +1060,8 @@ def _parse_markdown(
         nonlocal keep_open
         if keep_open is not None:
             output.append("</div>")
+            if keep_open == "block":
+                template_spans.append((block_start, len(output)))
             keep_open = None
 
     def block_landed() -> None:
@@ -1133,15 +1155,42 @@ def _parse_markdown(
         section_figures += 1
         return "\n" + sentinel_html(f"{_section_slug(section_heading)}-fig{section_figures}")
 
+    def trailing_blocks_start() -> int:
+        """Where the run of template blocks that ends the open section begins in the output (its signature block, a kept
+        block, the rule that closes it), or the output's end when it has none. A block the template put there earlier in the
+        section, with prose after it, does not count."""
+        starts: dict[int, int] = {}
+        for start, end in template_spans:
+            starts[end] = min(start, starts.get(end, start))
+        at = len(output)
+        while at in starts:
+            at = starts[at]
+        return at
+
     def emit_inserts(heading: str) -> None:
         """What the layout pass adds at the end of a section's content: a figure, numbered with the section's other
-        figures (the section still holds the count), or, with no kind, a block that prints as it is and takes no number."""
+        figures (the section still holds the count), or, with no kind, a block that prints as it is and takes no number.
+        It goes after the last prose and above the section's trailing template blocks, never below the signatures."""
+        added: list[str] = []
         for insert in inserts.get(heading, ()):
             if insert.kind is None:
-                output.append(insert.html)
+                added.append(insert.html)
             else:
-                output.append(_figure_html(insert.html, insert.wording, next_figure(), figure_sentinel(),
-                                           "chart table-figure" if "<table" in insert.html else "chart"))
+                added.append(_figure_html(insert.html, insert.wording, next_figure(), figure_sentinel(),
+                                          "chart table-figure" if "<table" in insert.html else "chart"))
+        if added:
+            at = trailing_blocks_start()
+            output[at:at] = added
+
+    def emit_after_heading(markup: str) -> None:
+        """A replacement's or a filler's html, printed right after the heading that opened a keep-with-next unit: the first
+        block joins the heading in the unit, which closes after it, and the rest flows after the unit (spec §5.2)."""
+        first, rest = _split_first_block(markup)
+        if first:
+            output.append(first)
+        block_landed()
+        if rest:
+            output.append(rest)
 
     def close_section() -> None:
         nonlocal section_open, cover_open
@@ -1149,6 +1198,7 @@ def _parse_markdown(
             # Everything emitted so far is the cover (the logo and art lines come before its title heading).
             output[:] = [_cover_html(output, version)]
             cover_open = False
+            template_spans.clear()
         if section_open:
             close_keep()
             emit_inserts(section_heading)
@@ -1156,6 +1206,7 @@ def _parse_markdown(
                 output.append(sentinel_html(_section_slug(section_heading)))
             output.append("</section>")
             section_open = False
+            template_spans.clear()
             if filler is not None and section_heading == filler.after_heading:
                 write_filler()
 
@@ -1171,16 +1222,7 @@ def _parse_markdown(
         figure_section, figure_count = number, 0
         open_keep("next")
         output.append(_h1_html(filler.heading, number))
-        first, closing, rest = filler.html.partition("</p>")
-        if closing and re.match(r"\s*<p[\s>]", filler.html):
-            output.append(first + closing)
-            close_keep()
-            if rest:
-                output.append(rest)
-        else:  # no leading paragraph to pair with the heading: the whole html is the unit
-            if filler.html:
-                output.append(filler.html)
-            close_keep()
+        emit_after_heading(filler.html)
         emit_inserts(filler.heading)
         if sentinels_on:
             output.append(sentinel_html(_section_slug(filler.heading)))
@@ -1191,6 +1233,7 @@ def _parse_markdown(
         nonlocal signature_open
         if signature_open:
             output.append("</div>")
+            template_spans.append((signature_start, len(output)))
             signature_open = False
             block_landed()
 
@@ -1344,10 +1387,7 @@ def _parse_markdown(
                 output.append(_h1_html(text, number))
                 swap = replacements.get(text)
                 if swap is not None:
-                    # The replacement is the section's first block, so the heading's keep-with-next unit closes after it.
-                    if swap.html:
-                        output.append(swap.html)
-                    block_landed()
+                    emit_after_heading(swap.html)
                     skip_body = True
             elif level == 1:
                 keep_heading(text, level)
@@ -1390,11 +1430,13 @@ def _parse_markdown(
         if line.strip() == "---":
             flush_all()
             output.append("<hr>")
+            template_spans.append((len(output) - 1, len(output)))
             block_landed()
             continue
 
         if line.strip() == "-Brandon Cross":
             flush_all()
+            signature_start = len(output)
             output.append('<div class="signature-block keep-together">')
             output.append("<p>-Brandon Cross</p>")
             signature_open = True
