@@ -13,9 +13,11 @@ from app.models import Client
 from app.services import engagement_binding
 from app.services.engine_pricing import bind_standard
 from app.services.export_check import extract
+from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.test_engine_pricing_standard import offered  # noqa: F401
+from tests.test_gov import generate, seed, session  # noqa: F401
 from tests.test_msa_2026 import api, bound  # noqa: F401
 from tests.visual_fixtures import place_all, visual_db  # noqa: F401
 
@@ -109,7 +111,7 @@ def test_sections_carry_their_density(standard_bound) -> None:
     assert '<section class="section glance density-dense">' in html
     assert '<section class="section pricing density-body">' in html
     assert re.search(r'<section class="section scope( compact)? density-dense">', html)
-    assert re.search(r'<section class="section( compact)? density-body">\n<h1><span class="num">2</span>Overview', html)
+    assert re.search(r'<section class="section( compact)? density-body">\n<div class="keep-with-next">\n<h1><span class="num">2</span>Overview', html)
     assert '<section class="msa density-legal">' in html
     assert '<section class="toc">' in html and '<section class="version-history">' in html
 
@@ -160,7 +162,7 @@ def test_callouts_wrap_terms_and_support_but_text_is_unchanged(standard_bound) -
 
 def test_callout_bullet_replaces_the_bullet() -> None:
     html = docs._parse_markdown("# T\n\n# Pricing\n\n- One\n- Payment terms: **net** 15.\n- Two\n", Path("/tmp"))
-    assert ('<ul>\n<li>One</li>\n</ul>\n<div class="callout"><p><span class="callout-label">Payment terms:</span> '
+    assert ('<ul>\n<li>One</li>\n</ul>\n</div>\n<div class="callout"><p><span class="callout-label">Payment terms:</span> '
             '<strong>net</strong> 15.</p></div>\n<ul>\n<li>Two</li>\n</ul>') in html
 
 
@@ -181,7 +183,7 @@ def test_preview_uses_font_route_and_static_band(standard_bound) -> None:
     band = '<div class="preview-band">LMI Automation · Confidential · Prepared for Lighting Maintenance Inc.</div>'
     assert html.count(band) == html.count("<section ") - 1
     assert band not in html[:html.index('<section class="toc">')]
-    assert '<section class="section pricing density-body">\n' + band + '\n<h1><span class="num">' in html
+    assert '<section class="section pricing density-body">\n' + band + '\n<div class="keep-with-next">\n<h1><span class="num">' in html
 
 
 def test_print_html_embeds_fonts(standard_bound, tmp_path, monkeypatch) -> None:
@@ -299,3 +301,63 @@ def test_mid_table_total_rows_are_styled() -> None:
     html = docs._parse_markdown("# T\n\n# Pricing\n\n| Item | Hours |\n| --- | ---: |\n| A | 1 |\n| Total | 1 |\n"
                                 "| B | 2 |\n| Total | 3 |\n", Path("/tmp"))
     assert html.count('<tr class="total">') == 2
+
+
+def test_heading_and_first_block_share_keep_class() -> None:
+    """A heading and its first block (paragraph, list or table) print as one unit: one keep-with-next wrapper that
+    closes after the first block; a sub-heading stays inside its parent's unit; the cover and the TOC get none."""
+    html = docs._parse_markdown("# T\n\n# Pricing\n\nIntro.\n\nMore.\n\n## Sub\n\n- a\n- b\n\nAfter.\n", Path("/tmp"))
+    assert ('<section class="section pricing density-body">\n<div class="keep-with-next">\n'
+            '<h1><span class="num">1</span>Pricing</h1>\n<p>Intro.</p>\n</div>\n<p>More.</p>\n'
+            '<div class="keep-with-next">\n<h2>Sub</h2>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</div>\n<p>After.</p>') in html
+    assert '<div class="keep-with-next">' not in html[:html.index('<section class="section pricing')]
+    nested = docs._parse_markdown("# T\n\n# Pricing\n\n## Sub\n\nText.\n", Path("/tmp"))
+    assert '<div class="keep-with-next">\n<h1><span class="num">1</span>Pricing</h1>\n<h2>Sub</h2>\n<p>Text.</p>\n</div>' in nested
+    assert nested.count('<div class="keep-with-next">') == 1
+    css = dt.print_css(preview=False, charts=False, visuals=False, header_left="T", header_right="C", footer_left="F", fonts="")
+    assert dt.KEEP_RULES_CSS in css
+    assert ".keep-with-next, .keep-together { break-inside: avoid; page-break-inside: avoid; }" in css
+    assert "h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 + p, h3 + ul, h3 + ol, h3 + table" in css
+
+
+def test_signature_block_kept_together() -> None:
+    """The Executive Summary's signature block, the MSA's Signatures block (both parties through their Date lines) and
+    the Statement of Work's Approval block never split across pages."""
+    html = docs._parse_markdown("# T\n\n# Executive Summary\n\nThanks.\n\n" + EXECUTIVE_SIGNATURE_BLOCK + "\n", Path("/tmp"))
+    assert '<div class="signature-block keep-together">\n<p>-Brandon Cross</p>' in html
+    msa = ("# T\n\n# Master Services Agreement\n\nTerms.\n\n# Signatures\n\nIN WITNESS WHEREOF.\n\n## Client\n\nBy: ____\n\n"
+           "Date: ____\n\n## Hoyack LLC\n\nBy: ____\n\nDate: ____\n\n# Exhibit A Statement of Work\n\nProject: X\n\n"
+           "## Approval\n\nClient signature: ____ Date: ____\n\nHoyack signature: ____ Date: ____\n")
+    html = docs._parse_markdown(msa, Path("/tmp"))
+    assert ('<div class="keep-together">\n<h1>Signatures</h1>\n<p>IN WITNESS WHEREOF.</p>\n<h2>Client</h2>\n<p>By: ____</p>\n'
+            '<p>Date: ____</p>\n<h2>Hoyack LLC</h2>\n<p>By: ____</p>\n<p>Date: ____</p>\n</div>\n'
+            '<div class="keep-with-next">\n<h1>Exhibit A Statement of Work</h1>\n<p>Project: X</p>\n</div>') in html
+    assert ('<div class="keep-together">\n<h2>Approval</h2>\n<p>Client signature: ____ Date: ____</p>\n'
+            '<p>Hoyack signature: ____ Date: ____</p>\n</div>\n</section>') in html
+    assert docs.KEPT_BLOCK_HEADINGS == {"Signatures": 1, "Approval": 2}
+
+
+def test_glance_tail_kept_together(standard_bound) -> None:
+    """The glance tail (Assumptions and Out of scope) is one kept unit that closes with the section."""
+    s, p, tmp_path = standard_bound
+    glance = _glance(_html(s, p, tmp_path))
+    tail = glance[glance.index('<div class="keep-together">'):]
+    assert tail.startswith('<div class="keep-together">\n<p><strong>Assumptions</strong></p>\n<ul>')
+    assert "<strong>Out of scope</strong>" in tail and tail.rstrip().endswith("</div>")
+    assert glance.count('<div class="keep-together">') == 1
+
+
+def test_schedule_heading_kept_with_table(offered) -> None:
+    """Engine Pricing: "### Schedule and key dates" and its key-dates table are one unit."""
+    s, p, tmp_path = _offered_session_and_proposal(offered)
+    html = _html(s, p, tmp_path)
+    assert re.search(r'<div class="keep-with-next">\n<h3>Schedule and key dates</h3>\n<table[^>]*>\n<thead>.*?</tbody></table>\n</div>',
+                     html, re.S)
+
+
+def test_gov_css_has_keep_rules(session, fake_render) -> None:
+    """Gov documents get the same break rules; their renderer emits no classes, so the adjacency rules do the work."""
+    proposal = seed(session)
+    generate(session, proposal)
+    html = docs.render_preview_html(session, proposal.id)
+    assert dt.KEEP_RULES_CSS.strip() in html and "h2 + p, h2 + ul, h2 + ol, h2 + table" in html

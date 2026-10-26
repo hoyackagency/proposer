@@ -107,6 +107,10 @@ CHART_PRINT_UNITS = 1100
 TILES_PRINT_UNITS = 350
 # A table with more body rows than this may break across pages (its header row repeats).
 LONG_TABLE_ROWS = 12
+# Blocks that print as one unit (spec §5.2): heading text -> the level whose next heading closes the block (the MSA's
+# Signatures article, the Statement of Work's Approval block). The glance tail starts at its first run-in label.
+KEPT_BLOCK_HEADINGS: dict[str, int] = {"Signatures": 1, "Approval": 2}
+GLANCE_TAIL_LABELS = ("Assumptions", "Out of scope")
 CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
 VISUAL_CSS = design_tokens.VISUAL_CSS
 FOOTER_LEFT = "Hoyack, LLC · Confidential"
@@ -881,6 +885,13 @@ def _parse_markdown(
     top_level_heading_index = 0
     figure_section: int | None = None  # the number of the section figures are counted in (None: not numbered)
     figure_count = 0
+    # Always-on break rules (spec §5.2): a heading and its first block share a keep-with-next wrapper ("next": waiting for
+    # that block), and the kept blocks (KEPT_BLOCK_HEADINGS, the glance tail) a keep-together one ("block"). A kept block
+    # closes at the next heading of keep_level or higher (level 0: only with its section). Wrappers exist only inside the
+    # standard sections and the MSA: the cover is rebuilt from the raw output and the TOC shares page 2 with the history.
+    keep_open: str | None = None
+    keep_level = 0
+    wrappers_allowed = False
 
     def next_figure() -> str | None:
         nonlocal figure_count
@@ -889,6 +900,37 @@ def _parse_markdown(
         figure_count += 1
         return f"{figure_section}.{figure_count}"
 
+    def open_keep(kind: str) -> None:
+        nonlocal keep_open
+        output.append('<div class="keep-with-next">' if kind == "next" else '<div class="keep-together">')
+        keep_open = kind
+
+    def close_keep() -> None:
+        nonlocal keep_open
+        if keep_open is not None:
+            output.append("</div>")
+            keep_open = None
+
+    def block_landed() -> None:
+        """A block (paragraph, list, table, callout, figure, tiles, rule) has landed: the heading's unit is complete."""
+        if keep_open == "next":
+            close_keep()
+
+    def keep_heading(text: str, level: int) -> None:
+        nonlocal keep_level
+        if not wrappers_allowed:
+            return
+        if KEPT_BLOCK_HEADINGS.get(text) == level:
+            close_keep()
+            open_keep("block")
+            keep_level = level
+        elif keep_open == "block" and level <= keep_level:
+            close_keep()
+            open_keep("next")
+        elif keep_open is None:
+            open_keep("next")
+        # otherwise a "next" wrapper or a kept block is open: a sub-heading stays inside its parent's unit
+
     def flush_paragraph() -> None:
         nonlocal paragraph
         if paragraph:
@@ -896,12 +938,14 @@ def _parse_markdown(
             callout = None if in_msa else design_tokens.classify_paragraph(text)  # the contract stays plain (R7)
             output.append(_callout_html(callout, base_dir) if callout else f"<p>{_inline_markdown(text, base_dir)}</p>")
             paragraph = []
+            block_landed()
 
     def flush_list() -> None:
         nonlocal list_type
         if list_type:
             output.append(f"</{list_type}>")
             list_type = None
+            block_landed()
 
     def flush_table() -> None:
         nonlocal table_rows
@@ -929,6 +973,7 @@ def _parse_markdown(
             row_class = ' class="total"' if row and row[0] == "Total" else ""
             output.append(f"<tr{row_class}>" + "".join(cell("td", index, value) for index, value in enumerate(row)) + "</tr>")
         output.append("</tbody></table>")
+        block_landed()
 
     def flush_all() -> None:
         flush_paragraph()
@@ -942,6 +987,7 @@ def _parse_markdown(
             output[:] = [_cover_html(output, version)]
             cover_open = False
         if section_open:
+            close_keep()
             output.append("</section>")
             section_open = False
 
@@ -950,6 +996,7 @@ def _parse_markdown(
         if signature_open:
             output.append("</div>")
             signature_open = False
+            block_landed()
 
     def write_toc() -> None:
         nonlocal toc_written
@@ -1008,11 +1055,13 @@ def _parse_markdown(
             if placed is not None:
                 flush_all()
                 output.append(_visual_html(placed, base_dir))
+                block_landed()
                 continue
             image = _chart_image(charts, line)
             if image is not None:
                 flush_all()
                 output.append(_chart_figure_html(image, figure=next_figure()))
+                block_landed()
             continue
 
         raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())
@@ -1020,17 +1069,25 @@ def _parse_markdown(
             flush_all()
             class_name, content = raw_paragraph.groups()
             output.append(f'<p class="{html.escape(class_name)}">{content}</p>')
+            block_landed()
             continue
 
         brand_match = re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
         if brand_match and in_glance:
             # The glance page's bold sub-headings (Assumptions, Out of scope) are run-in labels, not cover brand lines.
+            # The first tail label opens the kept block that runs to the end of the section.
             flush_all()
+            if brand_match.group(1) in GLANCE_TAIL_LABELS and keep_open != "block":
+                close_keep()
+                open_keep("block")
+                keep_level = 0
             output.append(f"<p><strong>{html.escape(brand_match.group(1))}</strong></p>")
+            block_landed()
             continue
         if brand_match:
             flush_all()
             output.append(f'<p class="brand-line">{html.escape(brand_match.group(1))}</p>')
+            block_landed()
             continue
 
         if line.startswith("#"):
@@ -1056,6 +1113,7 @@ def _parse_markdown(
             if level == 1 and class_name == "cover":
                 close_section()
                 cover_open = True
+                wrappers_allowed = False
                 output.append(f'<h1 class="proposal-title">{html.escape(text)}</h1>')
             elif level == 1 and class_name:
                 close_section()
@@ -1064,14 +1122,19 @@ def _parse_markdown(
                     # @page margin boxes do not exist on screen; the preview shows the running header in the page.
                     output.append(f'<div class="preview-band">{html.escape(preview_band)}</div>')
                 section_open = True
+                wrappers_allowed = bool({"section", "msa"} & set(class_name.split()))
+                keep_heading(text, level)
                 output.append(_h1_html(text, number))
             elif level == 1:
+                keep_heading(text, level)
                 output.append(_h1_html(text, number))
             else:
+                keep_heading(text, level)
                 output.append(f"<h{level}>{html.escape(text)}</h{level}>")
             if level == 1 and text == GLANCE_HEADING and not in_msa and tiles and not tiles_written:
                 output.append(_tiles_html(tiles))
                 tiles_written = True
+                block_landed()
             if text == "Table of Contents":
                 in_toc = True
             continue
@@ -1088,6 +1151,7 @@ def _parse_markdown(
                 # The callout card replaces the bullet (the engine Pricing emits `- Payment terms: ...`).
                 flush_list()
                 output.append(_callout_html(callout, base_dir))
+                block_landed()
                 continue
             tag = "ul" if bullet else "ol"
             if list_type != tag:
@@ -1100,11 +1164,12 @@ def _parse_markdown(
         if line.strip() == "---":
             flush_all()
             output.append("<hr>")
+            block_landed()
             continue
 
         if line.strip() == "-Brandon Cross":
             flush_all()
-            output.append('<div class="signature-block">')
+            output.append('<div class="signature-block keep-together">')
             output.append("<p>-Brandon Cross</p>")
             signature_open = True
             continue

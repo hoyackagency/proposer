@@ -169,6 +169,15 @@ TOKEN_CHART_CSS = f"""
 figure.chart figcaption.numbered {{ font-size: {TYPE["small"].size_pt}pt; }}
 """
 
+# Always-on break rules (spec §5.2). The classes are emitted by document_service._parse_markdown around a heading and
+# its first block (keep-with-next) and around the kept blocks (keep-together: the glance tail, the signature and
+# approval blocks). The adjacency rules act on their own in the Gov renderer, which emits no classes.
+KEEP_RULES_CSS = """
+.keep-with-next, .keep-together { break-inside: avoid; page-break-inside: avoid; }
+h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 + p, h3 + ul, h3 + ol, h3 + table { break-before: avoid; page-break-before: avoid; }
+p { orphans: 3; widows: 3; }
+"""
+
 CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
 
 
@@ -703,7 +712,7 @@ def print_css(
     fonts: str,
 ) -> str:
     """The full stylesheet for the print HTML (and the preview, with ``preview=True``)."""
-    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css()]
+    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css(), KEEP_RULES_CSS]
     if charts:
         parts += [CHART_FIGURE_CSS, TOKEN_CHART_CSS]
     if visuals:

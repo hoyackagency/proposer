@@ -128,6 +128,7 @@ def preview(draft, proposal, client, pages=None):
     toc = "".join(f'<li><a href="#{k}">{html.escape(t)}</a><span>{(pages or {}).get(k, "")}</span></li>' for k, t, _ in parts)
     charts = _charts(draft)
     sections = "".join(f'<section><h2 id="{k}">{html.escape(t)}</h2>{_body_html(b, charts)}</section>' for k, t, b in parts)
+    from app.services.design_tokens import KEEP_RULES_CSS
     from app.services.document_service import CHART_FIGURE_CSS
     chart_css = CHART_FIGURE_CSS if charts and charts.get("images") else ""
     identity = html.escape(re.sub(r"[^\w .-]", "", cover[0])[:75])
@@ -142,6 +143,7 @@ th,td {{ border:1px solid #aab2bc; padding:5pt; vertical-align:top; overflow-wra
 thead {{ display:table-header-group; }} tr {{ break-inside:avoid; }} .cover,.toc {{ break-after:page; }}
 .cover {{ padding-top:1in; }} .toc li {{ margin:8pt 0; }} .toc span {{ float:right; }} a {{ color:inherit; text-decoration:none; }}
 @media screen {{ body {{ padding:36px; }} .cover,.toc {{ margin-bottom:40px; }} }}
+{KEEP_RULES_CSS}
 {chart_css}</style></head><body><div class="cover"><h1>{html.escape(cover[0])}</h1>{''.join('<p>' + html.escape(v) + '</p>' for v in cover[1:])}</div>
 <nav class="toc"><h2>Table of Contents</h2><ul>{toc}</ul></nav>{sections}</body></html>'''
 
