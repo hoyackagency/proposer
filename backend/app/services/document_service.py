@@ -38,6 +38,8 @@ from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
+from app.services.layout.measure import sentinel_html
+from app.services.layout.overrides import LayoutOverrides
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from app.services.proposal_writer_service import latest_proposal_draft
@@ -571,6 +573,18 @@ def _anchor_for_heading(value: str) -> str:
     return re.sub(r"\s+", "-", anchor).strip("-")
 
 
+def _section_slug(heading: str) -> str:
+    """The slug a section's layout sentinel carries: the heading's TOC anchor ("Overview & Objectives" -> overview-objectives)."""
+    return _anchor_for_heading(heading)
+
+
+def _sentinel_map(markdown: str) -> dict[str, str]:
+    """slug -> heading for every section the pass-1 render ends with a sentinel: the Table of Contents and each TOC item
+    that is a `# ` heading of this Markdown (read as _parse_markdown reads them). The cover gets none."""
+    present = {_clean_markdown(match.group(1)) for match in (re.match(r"^#\s+(.+?)\s*$", line) for line in markdown.splitlines()) if match}
+    return {_section_slug(heading): heading for heading in ("Table of Contents", *TOC_ITEMS) if heading in present}
+
+
 def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing: PricingModel | None, draft: ProposalDraft | None,
                           visuals=None) -> list[tuple[str, str]]:
     if draft:
@@ -711,12 +725,13 @@ def _first_heading_page(pages: list[str], marker: str) -> int | None:
 
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
                             visuals=None, title: str | None = None, *, header: tuple[str, str] | None = None,
-                            fonts: str | None = None, tiles: list[tuple[str, str]] | None = None) -> str:
+                            fonts: str | None = None, tiles: list[tuple[str, str]] | None = None,
+                            layout: LayoutOverrides | None = None) -> str:
     """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
     return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
                                         charts=charts, visuals=visuals, header=header, fonts=fonts,
-                                        tiles=tiles)
+                                        tiles=tiles, layout=layout)
 
 
 def _print_header(proposal: Proposal, client: Client | None) -> tuple[str, str]:
@@ -815,17 +830,19 @@ def _markdown_text_to_print_html(
     header: tuple[str, str] | None = None,
     fonts: str | None = None,
     tiles: list[tuple[str, str]] | None = None,
+    layout: LayoutOverrides | None = None,
 ) -> str:
     """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
     Upwork-safe, fills the running header; fonts is the @font-face CSS: the embedded data URIs unless the caller passes
-    another (the preview passes the route URLs), so a print never falls back to Arial silently."""
+    another (the preview passes the route URLs), so a print never falls back to Arial silently. layout carries the layout
+    pass's changes to this render (layout.sentinels: the invisible page-measurement marks of pass 1, never in a final HTML)."""
     if fonts is None:
         fonts = design_tokens.font_face_css("data")
     header_left, header_right = (header[0], f"Confidential · Prepared for {header[1]}") if header else ("", "")
     compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
-                           visuals=visuals, preview_band=preview_band, tiles=tiles)
+                           visuals=visuals, preview_band=preview_band, tiles=tiles, layout=layout)
     css = design_tokens.print_css(preview=preview, charts=bool(charts and charts.get("images")),
                                   visuals=bool(visuals and visuals.placed), header_left=header_left,
                                   header_right=header_right, footer_left=FOOTER_LEFT, fonts=fonts)
@@ -855,6 +872,7 @@ def _parse_markdown(
     *,
     preview_band: str | None = None,
     tiles: list[tuple[str, str]] | None = None,
+    layout: LayoutOverrides | None = None,
 ) -> str:
     lines = markdown.splitlines()
     # Build the printed TOC from the headings this document actually contains, so a
@@ -892,6 +910,11 @@ def _parse_markdown(
     keep_open: str | None = None
     keep_level = 0
     wrappers_allowed = False
+    # Pass-1 page measurement (layout.sentinels): an invisible sentinel closes every <section> but the cover (after any open
+    # wrapper has closed) and follows every figure, numbered per section; the final render never carries them.
+    sentinels_on = bool(layout and layout.sentinels)
+    section_heading = ""  # the open <section>'s heading
+    section_figures = 0  # the figures it has printed so far
 
     def next_figure() -> str | None:
         nonlocal figure_count
@@ -981,6 +1004,13 @@ def _parse_markdown(
         flush_list()
         flush_table()
 
+    def figure_sentinel() -> None:
+        """A figure has landed in the open section: its sentinel (`<section slug>-fig<k>`) is ink for the measurement, not an end."""
+        nonlocal section_figures
+        if sentinels_on and section_open:
+            section_figures += 1
+            output.append(sentinel_html(f"{_section_slug(section_heading)}-fig{section_figures}"))
+
     def close_section() -> None:
         nonlocal section_open, cover_open
         if cover_open:
@@ -989,6 +1019,8 @@ def _parse_markdown(
             cover_open = False
         if section_open:
             close_keep()
+            if sentinels_on:
+                output.append(sentinel_html(_section_slug(section_heading)))
             output.append("</section>")
             section_open = False
 
@@ -1057,12 +1089,14 @@ def _parse_markdown(
                 flush_all()
                 output.append(_visual_html(placed, base_dir))
                 block_landed()
+                figure_sentinel()
                 continue
             image = _chart_image(charts, line)
             if image is not None:
                 flush_all()
                 output.append(_chart_figure_html(image, figure=next_figure()))
                 block_landed()
+                figure_sentinel()
             continue
 
         raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())
@@ -1123,6 +1157,7 @@ def _parse_markdown(
                     # @page margin boxes do not exist on screen; the preview shows the running header in the page.
                     output.append(f'<div class="preview-band">{html.escape(preview_band)}</div>')
                 section_open = True
+                section_heading, section_figures = text, 0
                 wrappers_allowed = bool({"section", "msa"} & set(class_name.split()))
                 keep_heading(text, level)
                 output.append(_h1_html(text, number))

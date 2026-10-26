@@ -11,8 +11,16 @@ from pypdf.generic import ContentStream, DictionaryObject, NameObject
 
 import app.services.design_tokens as dt
 import app.services.document_service as docs
+from app.models import Client
+from app.services import engagement_binding
 from app.services.charts import render
+from app.services.engagement import GLANCE_HEADING
+from app.services.engine_pricing import bind_standard
 from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, SENTINEL_PREFIX, LayoutMeasure, PageFill, SectionEnd, measure_pdf, sentinel_html
+from app.services.layout.overrides import LayoutOverrides
+from tests.test_charts_binding import fake_render  # noqa: F401
+from tests.test_engagement_binding import standard_bound  # noqa: F401
+from tests.visual_fixtures import visual_db  # noqa: F401
 
 needs_chromium = pytest.mark.skipif(render.find_chromium() is None, reason="no Chromium")
 BODY_IN = PAGE_BODY_BOTTOM_IN - PAGE_BODY_TOP_IN  # 9.40
@@ -126,3 +134,46 @@ def test_measure_real_render_matches_expected_within_0_02in(pdf_dir) -> None:
     assert measure.pages[0].fill == pytest.approx((4.25 - 0.75) / BODY_IN, abs=0.02 / BODY_IN)
     assert measure.pages[1].fill == pytest.approx((1.75 - 0.75) / BODY_IN, abs=0.02 / BODY_IN)
     assert [p.sections for p in measure.pages] == [("A",), ("B",)]
+
+
+SENTINEL_LINE = re.compile(r'\n<div class="layout-sentinel"[^<]*</div>')
+
+
+def test_final_html_has_no_sentinels(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
+    """Sentinels exist only in a render that asks for them (pass 1): one per closed <section> but the cover, one after
+    every figure, each resolvable through _sentinel_map, and nothing else changes; the default HTML, the preview and the
+    HTML the final PDF is printed from carry none (extract.from_print_html reads every text node of the final HTML)."""
+    s, p, base_dir = standard_bound
+    client = s.get(Client, p.client_id)
+    draft = engagement_binding.bind(s, p, bind_standard(s, p, docs.latest_proposal_draft(s, p.id), charts=True), charts=True)
+    markdown = docs._render_markdown(p, client, [], None, draft, base_dir, visuals=None)
+    charts = docs._draft_charts(draft)
+    plain = docs._markdown_text_to_print_html(markdown, base_dir, "t", charts=charts)
+    assert SENTINEL_PREFIX not in plain and SENTINEL_PREFIX not in docs.render_preview_html(s, p.id)
+    assert docs._markdown_text_to_print_html(markdown, base_dir, "t", charts=charts, layout=LayoutOverrides()) == plain
+    marked = docs._markdown_text_to_print_html(markdown, base_dir, "t", charts=charts, layout=LayoutOverrides(sentinels=True))
+    assert SENTINEL_LINE.sub("", marked) == plain  # the sentinel lines are the only difference
+    slugs = re.findall(rf"{SENTINEL_PREFIX}-([a-z0-9-]+)</div>", marked)
+    mapping = docs._sentinel_map(markdown)
+    assert sorted(slug for slug in slugs if "-fig" not in slug) == sorted(mapping)
+    assert set(mapping.values()) >= {"Table of Contents", "Document Version History", GLANCE_HEADING, "Overview & Objectives",
+                                     "Scope Limitations (Phase 1)", "Pricing", "Executive Summary", "Master Services Agreement"}
+    assert mapping["overview-objectives"] == "Overview & Objectives" and mapping["scope-limitations-phase-1"] == "Scope Limitations (Phase 1)"
+    assert docs._section_slug("Overview & Objectives") == "overview-objectives" and docs._section_slug(GLANCE_HEADING) == "engagement-at-a-glance"
+    assert [slug for slug in slugs if "-fig" in slug] == ["engagement-at-a-glance-fig1", "pricing-fig1", "pricing-fig2"]
+    assert marked.count('<figure class="chart"') == 3
+    for match in SENTINEL_LINE.finditer(marked):  # every sentinel sits inside its section, before </section>
+        close, following = marked.index("</section>", match.end()), marked.find("<section", match.end())
+        assert following == -1 or close < following
+    printed: list[str] = []
+
+    def fake_print(html_path: Path, pdf_path: Path) -> None:
+        printed.append(html_path.read_text(encoding="utf-8"))
+        writer = PdfWriter()
+        writer.add_blank_page(612, 792)
+        with open(pdf_path, "wb") as handle:
+            writer.write(handle)
+
+    monkeypatch.setattr(docs, "_render_html_to_pdf", fake_print)
+    docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False)
+    assert printed and SENTINEL_PREFIX not in printed[-1]
