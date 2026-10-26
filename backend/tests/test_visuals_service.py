@@ -1,6 +1,7 @@
 """Visual service: derived slot status, the state payload and the owner's actions with their 400/404/409 rules."""
 
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -163,6 +164,22 @@ def test_regenerate_conflicts_while_the_slot_has_candidates_in_flight(visual_db)
     s.commit()
     assert len(service.regenerate(s, p, "cover", SCENE)) == 2
     assert len(service.candidates_by_slot(s, p.id)["cover"]) == 4
+
+
+def test_generate_409_while_credits_marker_set(visual_db, monkeypatch) -> None:
+    """Spec §5.9: after a Comfy 402, Generate and Regenerate are refused for ten minutes, before any art-director call."""
+    s, p = visual_db.session, visual_db.proposal
+    assert service.CREDITS_MESSAGE == "Comfy Cloud refused the job: subscription or credits required"  # byte for byte: the MCP generate_visuals text quotes it
+    service.mark_credits_exhausted()
+    with pytest.raises(VisualConflict, match="subscription or credits required"):
+        service.start_generation(s, p)
+    with pytest.raises(VisualConflict, match="subscription or credits required"):
+        service.regenerate(s, p, "cover", SCENE)
+    assert service.latest_request(s, p.id) is None and service.candidates_by_slot(s, p.id)["cover"] == []  # no art-director call, nothing queued
+    later = service._now() + timedelta(minutes=10, seconds=1)
+    monkeypatch.setattr(service, "_now", lambda: later)
+    assert service.credits_exhausted() is False
+    assert service.start_generation(s, p).slots == ["cover"]  # ten minutes on, Generate is accepted again
 
 
 def test_regenerate_retired_key_409(visual_db) -> None:

@@ -268,6 +268,8 @@ def start_generation(session, proposal) -> ProposalVisualRequest:
     lock_proposal_drafts(session, proposal.id)  # simultaneous Generates queue here; the second then sees the first's request
     if active_request(session, proposal.id) is not None:
         raise VisualConflict("Visuals are already being generated for this proposal")
+    if credits_exhausted():  # before any config, attestation or scene write: a refused account costs no art-director call
+        raise VisualConflict(CREDITS_MESSAGE)
     _config(session)
     wanted = [key for key, status in statuses(session, proposal.id).items() if status not in ("approved", "skipped", "generating")]
     if not wanted:
@@ -288,6 +290,8 @@ def regenerate(session, proposal, key: str, scene: str | None = None) -> list[Pr
         raise VisualConflict("The art director is writing this slot's scene; wait for it to finish")
     if _in_flight(session, proposal.id, key):  # the panel locks its button, but an MCP client could stack paid jobs
         raise VisualConflict("New images for this slot are still being generated; wait for them to finish")
+    if credits_exhausted():  # likewise before any config or scene write: nothing is queued for an account Comfy just refused
+        raise VisualConflict(CREDITS_MESSAGE)
     cfg = _config(session)
     row = slot_row(session, proposal.id, key)
     if scene is not None:
