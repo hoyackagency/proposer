@@ -3,6 +3,7 @@ import zipfile
 
 import pytest
 
+import app.services.design_tokens as dt
 import app.services.document_service as docs
 from app.services import charts  # noqa: F401
 from app.services.charts import render as chart_render
@@ -55,7 +56,8 @@ def test_no_charts_when_switched_off(offered, fake_render) -> None:
     proposal.include_charts = False
     s.add(proposal); s.commit()
     html = docs.render_preview_html(s, proposal.id)
-    assert "<figure class=\"chart\">" not in html and "figure.chart" not in html
+    # The layout rules every print stylesheet carries select figure.chart too, so the chart CSS blocks are what is looked for.
+    assert '<figure class="chart">' not in html and dt.CHART_FIGURE_CSS not in html and dt.TOKEN_CHART_CSS not in html
 
 
 def test_missing_chart_marker_writes_nothing(offered, fake_render, monkeypatch) -> None:

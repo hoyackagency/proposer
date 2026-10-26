@@ -24,10 +24,11 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
+from app.services import charts as chart_service
 from app.services import design_tokens, docx_theme, engagement_binding
 from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement
-from app.services.engagement import GLANCE_HEADING, glance_markdown
+from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
 from app.services.export_check import extract
@@ -763,6 +764,26 @@ def _draft_charts(draft) -> dict | None:
     return getattr(draft, "engine_charts", None)
 
 
+def _glance_fit_charts(charts: dict | None, draft, level: int) -> dict | None:
+    """The charts for a render at glance-fit `level` (spec §5.3a). Below level 3 the charts as they are. At level 3 the
+    glance investment chart is drawn again at design_tokens.GLANCE_CHART_FIT_HEIGHT_PX (a chart-cache render, not one of the
+    export's Chromium renders) and replaces the taller one; every other chart and the omissions are carried over. Without an
+    investment chart or a schedule there is nothing to redraw. A redraw that fails answers None, never an exception: the
+    glance keeps the chart it has and the layout pass reports the page left."""
+    schedule = (getattr(draft, "engagement", None) or {}).get("schedule")
+    if level < 3 or not charts or "investment" not in (charts.get("images") or {}) or schedule is None:
+        return charts
+    try:
+        spec = chart_service.data.investment_spec(schedule, height=design_tokens.GLANCE_CHART_FIT_HEIGHT_PX)
+        image = chart_service.render.render_chart(spec)
+    except chart_service.data.ChartOmitted:
+        return None
+    except Exception:
+        LOGGER.warning("the glance chart could not be redrawn at %d px", design_tokens.GLANCE_CHART_FIT_HEIGHT_PX, exc_info=True)
+        return None
+    return {"images": {**charts["images"], "investment": image}, "omitted": charts["omitted"]}
+
+
 def _export_visuals(session: Session, proposal: Proposal, client: Client | None, draft):
     """Approved visuals for this export with Upwork-safe captions (WS5), or None when visuals do not apply."""
     visuals = visual_placement.for_export(session, proposal, draft)
@@ -920,6 +941,12 @@ def _parse_markdown(
     sentinels_on = bool(layout and layout.sentinels)
     section_heading = ""  # the open <section>'s heading
     section_figures = 0  # the figures it has printed so far
+    # Glance fit (spec §5.3a): from level 1 the Out of scope bullets give way to the pointer line. glance_block is "out"
+    # from the **Out of scope** label to the next label, heading or the end; pointer_written says the glance ladder's own
+    # pointer paragraph came through inside it.
+    glance_fit = layout.glance_fit_level if layout is not None else 0
+    glance_block: str | None = None
+    pointer_written = False
 
     def next_figure() -> str | None:
         nonlocal figure_count
@@ -960,9 +987,11 @@ def _parse_markdown(
         # otherwise a "next" wrapper or a kept block is open: a sub-heading stays inside its parent's unit
 
     def flush_paragraph() -> None:
-        nonlocal paragraph
+        nonlocal paragraph, pointer_written
         if paragraph:
             text = " ".join(paragraph).rstrip()
+            if glance_block == "out" and text == OUT_OF_SCOPE_POINTER:
+                pointer_written = True
             callout = None if in_msa else design_tokens.classify_paragraph(text)  # the contract stays plain (R7)
             output.append(_callout_html(callout, base_dir) if callout else f"<p>{_inline_markdown(text, base_dir)}</p>")
             paragraph = []
@@ -1008,6 +1037,15 @@ def _parse_markdown(
         flush_paragraph()
         flush_list()
         flush_table()
+
+    def end_glance_block() -> None:
+        """The Out of scope block ends (the caller has flushed what it held). At glance-fit level 1 its bullets are not
+        printed; when the ladder's own pointer line did not come through, the pointer takes their place, but only if the
+        document prints Scope Limitations: with that section hidden the pointer would point nowhere."""
+        nonlocal glance_block, pointer_written
+        if glance_block == "out" and glance_fit >= 1 and not pointer_written and SCOPE_SECTION_HEADING in present_headings:
+            output.append(f"<p>{html.escape(OUT_OF_SCOPE_POINTER)}</p>")
+        glance_block, pointer_written = None, False
 
     def figure_sentinel() -> str:
         """The sentinel (`<section slug>-fig<k>`) that ends the figure being printed in the open section: ink for the
@@ -1118,12 +1156,15 @@ def _parse_markdown(
             # The glance page's bold sub-headings (Assumptions, Out of scope) are run-in labels, not cover brand lines.
             # The first tail label opens the kept block that runs to the end of the section.
             flush_all()
+            end_glance_block()
             if brand_match.group(1) in GLANCE_TAIL_LABELS and keep_open != "block":
                 close_keep()
                 open_keep("block")
                 keep_level = 0
             output.append(f"<p><strong>{html.escape(brand_match.group(1))}</strong></p>")
             block_landed()
+            if brand_match.group(1) == "Out of scope":
+                glance_block = "out"
             continue
         if brand_match:
             flush_all()
@@ -1133,6 +1174,7 @@ def _parse_markdown(
 
         if line.startswith("#"):
             flush_all()
+            end_glance_block()
             level = min(len(line) - len(line.lstrip("#")), 3)
             if level == 1:
                 top_level_heading_index += 1
@@ -1146,6 +1188,8 @@ def _parse_markdown(
             if text == "Master Services Agreement":
                 in_msa = True
                 class_name = "msa"
+            if glance_fit >= 2 and level == 1 and class_name == "section glance":
+                class_name += " glance-compact"  # the fit's second step: tighter spacing (design_tokens.LAYOUT_CSS)
             number = numbers.get(text) if level == 1 and not in_msa else None
             if level == 1 and (text in numbers or in_msa):
                 # A section of the TOC (numbered or front matter) or the MSA opens: figures count afresh in it. An
@@ -1185,6 +1229,8 @@ def _parse_markdown(
         numbered = re.match(r"^\d+\.\s+(.*)$", line.strip())
         if in_toc and (bullet or numbered):
             continue
+        if (bullet or numbered) and glance_block == "out" and glance_fit >= 1:
+            continue  # the fit's first step: the exclusions print in full in Scope Limitations, here only the pointer
         if bullet or numbered:
             flush_paragraph()
             item = bullet.group(1) if bullet else numbered.group(1)
@@ -1220,6 +1266,7 @@ def _parse_markdown(
         paragraph.append(line.strip() + ("  " if raw_line.endswith("  ") else ""))
 
     flush_all()
+    end_glance_block()
     if in_toc:
         write_toc()
     close_signature()

@@ -171,6 +171,9 @@ figure.chart figcaption.numbered {{ font-size: {TYPE["small"].size_pt}pt; }}
 # on (2026-10-22). charts.BUILDERS["investment"] passes it to data.investment_spec, so the SVG is drawn at this height
 # and never scaled by CSS: a CSS cap on the 300 px drawing shrank its 10 px labels to 4.6 pt in print.
 GLANCE_CHART_HEIGHT_PX = 182
+# The glance fit's last step (spec §5.3a) draws the same chart this tall instead: drawn at this height, never scaled by
+# CSS, so its 10 px labels stay 10 px and the plot area is what gets shorter.
+GLANCE_CHART_FIT_HEIGHT_PX = 140
 
 # Always-on break rules (spec §5.2). The classes are emitted by document_service._parse_markdown around a heading and
 # its first block (keep-with-next) and around the kept blocks (keep-together: the glance tail, the signature and
@@ -179,6 +182,18 @@ KEEP_RULES_CSS = """
 .keep-with-next, .keep-together { break-inside: avoid; page-break-inside: avoid; }
 h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 + p, h3 + ul, h3 + ol, h3 + table { break-before: avoid; page-break-before: avoid; }
 p { orphans: 3; widows: 3; }
+"""
+
+# The layout pass's rules (spec §5.3, §5.6), part of every print stylesheet: inert until the pass prints the classes they
+# select. The glance rules are the fit's second step: the same page with its table, paragraph, list, tile and chart
+# spacing tightened (the .section.glance values in _component_css, a notch down). Token colours and sizes only.
+LAYOUT_CSS = f"""
+.section.glance.glance-compact table {{ margin: 0.02in 0 0.06in; }}
+.section.glance.glance-compact th, .section.glance.glance-compact td {{ padding: 2pt 5pt; }}
+.section.glance.glance-compact p {{ margin-bottom: {SPACE_PT[0]}pt; }}
+.section.glance.glance-compact li {{ margin-bottom: 1pt; }}
+.section.glance.glance-compact .tiles {{ margin: {SPACE_PT[0] - 2}pt 0 {SPACE_PT[0]}pt; }}
+.section.glance.glance-compact figure.chart {{ margin: {SPACE_PT[0] - 2}pt 0 {SPACE_PT[0]}pt; }}
 """
 
 CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
@@ -715,7 +730,7 @@ def print_css(
     fonts: str,
 ) -> str:
     """The full stylesheet for the print HTML (and the preview, with ``preview=True``)."""
-    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css(), KEEP_RULES_CSS]
+    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css(), KEEP_RULES_CSS, LAYOUT_CSS]
     if charts:
         parts += [CHART_FIGURE_CSS, TOKEN_CHART_CSS]
     if visuals:
