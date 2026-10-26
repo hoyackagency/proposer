@@ -1,4 +1,6 @@
-"""Where approved visuals go in a document: marker lines in the markdown, and the export's VisualSet."""
+"""Where the approved cover picture goes in a document: its marker line in the markdown, and the export's VisualSet.
+
+Only active slots are placed. A banner or concept pick an older proposal still holds is read, never placed."""
 
 from __future__ import annotations
 
@@ -10,7 +12,8 @@ from app.services.visuals import service, slots, storage
 
 MARKER_RE = re.compile(r"^<!-- visual:([a-z0-9_]+) -->$")
 SOLUTIONS_HEADING = "Solutions That Define Success"
-# document_service page packing: a 1.6 in banner, and a 3.7 in concept with its caption.
+# document_service page packing: what a 1.6 in banner and a 3.7 in concept with its caption used to weigh. The table
+# stays per key, but marker_units counts active keys only, so a retired key weighs nothing for the packer.
 PRINT_UNITS = {"banner_overview": 650, "banner_issues": 650, "banner_solutions": 650, "concept_1": 1450, "concept_2": 1450}
 
 
@@ -32,7 +35,7 @@ def marker(key: str) -> str:
 
 
 def for_export(session, proposal, draft) -> VisualSet | None:
-    """The approved visuals that have a print file, and the slots still generating or waiting for a pick.
+    """The approved active-slot visuals that have a print file, and the active slots still generating or waiting for a pick.
 
     None when visuals do not apply (switch off, no draft, or not a standard template).
     """
@@ -43,7 +46,7 @@ def for_export(session, proposal, draft) -> VisualSet | None:
     requested = set(request.slots) if request else set()
     placed: dict[str, PlacedVisual] = {}
     pending: list[str] = []
-    for slot in slots.SLOTS:
+    for slot in slots.active_slots():
         row = rows.get(slot.key)
         status = service.slot_status(slot.key, row, grouped[slot.key], requested)
         if status in ("generating", "choose"):
@@ -100,4 +103,6 @@ def markdown_export_lines(markdown: str, visuals: VisualSet | None) -> str:
 
 
 def marker_units(body: str) -> int:
-    return sum(PRINT_UNITS.get(m.group(1), 0) for m in (MARKER_RE.match(line.strip()) for line in body.splitlines()) if m)
+    """The packer's weight of the visual markers in a body; a marker of a retired key counts for nothing."""
+    matches = (MARKER_RE.match(line.strip()) for line in body.splitlines())
+    return sum(PRINT_UNITS.get(m.group(1), 0) for m in matches if m and m.group(1) in slots.ACTIVE_KEYS)

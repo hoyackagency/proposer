@@ -1,4 +1,4 @@
-"""The art director: one Hermes call writes a scene per requested slot (and captions for concepts)."""
+"""The art director: one Hermes call writes a scene for the requested slot (the cover)."""
 
 from __future__ import annotations
 
@@ -13,23 +13,19 @@ SECTION_CAP = 3000
 CONTEXT_CAP = 1500
 
 SYSTEM = """You are the art director for illustrations in Hoyack's client proposals.
-For each requested slot, write one scene: a concrete description of a single picture (two to four sentences)
-in the client's world. The app adds the house style, the composition and the negatives, so describe only what
-is in the picture: objects, places, vehicles, light, motion and simple abstract shapes.
+For the requested slot — the cover — write one scene: a concrete description of a single picture (two to four
+sentences) in the client's world. The app adds the house style, the composition and the negatives, so describe
+only what is in the picture: objects, places, vehicles, light, motion and simple abstract shapes.
 
-Rules for every scene:
+Rules for the scene:
 - No names of companies, products, people or places; no brands or logos.
 - No text, words, letters, numbers, digits or quotation marks, and nothing that would carry writing
   (signs, screens with writing, documents with legible text, labels).
 - No people, faces, hands or human silhouettes.
-- Concept slots: one clear visual metaphor for one solution idea from the draft.
-
-Captions: only concept slots get one. A caption is one plain sentence of at most 90 characters that states the
-point of the picture for the client. No dollar amounts and no markdown.
 
 Return only a JSON object:
-{"slots": [{"slot": "<slot key>", "scene": "<scene>", "caption": "<caption or null>"}]}
-Include every requested slot exactly once."""
+{"slots": [{"slot": "<slot key>", "scene": "<scene>", "caption": null}]}
+Include the requested slot exactly once."""
 
 
 class SceneOut(BaseModel):

@@ -1,4 +1,4 @@
-"""Visuals in the Word export: six pictures, decorative descriptions, captions, a smaller cover logo."""
+"""Visuals in the Word export: the cover picture with a decorative description, a smaller cover logo, no visual markers."""
 
 import zipfile
 
@@ -7,8 +7,7 @@ from docx.shared import Inches
 
 import app.services.document_service as docs
 from app.services import docx_theme
-from app.services.visuals import placement
-from tests.visual_fixtures import place_all, visual_db  # noqa: F401
+from tests.visual_fixtures import place_all, place_legacy, visual_db  # noqa: F401
 
 
 def _export(env, folder: str):
@@ -16,18 +15,18 @@ def _export(env, folder: str):
     return env.tmp_path / folder / record.storage_key
 
 
-def test_docx_has_six_pictures_with_descriptions(visual_db) -> None:
+def test_docx_has_one_picture_with_description(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     place_all(s, p)
+    place_legacy(s, p)  # picks an older proposal holds in the retired slots are not exported
     on = zipfile.ZipFile(_export(visual_db, "on")).read("word/document.xml").decode()
     p.include_visuals = False
     s.add(p)
     s.commit()
     off = zipfile.ZipFile(_export(visual_db, "off")).read("word/document.xml").decode()
-    assert on.count("<pic:pic") - off.count("<pic:pic") == 6
-    assert on.count('descr="Decorative illustration"') == 4
-    assert on.count('descr="Caption for concept_1"') == 1 and on.count('descr="Caption for concept_2"') == 1
-    assert "Concept: Caption for concept_1" in on and "Concept:" not in off
+    assert on.count("<pic:pic") - off.count("<pic:pic") == 1
+    assert on.count('descr="Decorative illustration"') == 1
+    assert "Concept:" not in on and "Concept:" not in off
 
 
 def test_cover_shrinks_the_hoyack_logo_only_with_cover_art(visual_db) -> None:
@@ -40,25 +39,15 @@ def test_cover_shrinks_the_hoyack_logo_only_with_cover_art(visual_db) -> None:
     assert shapes[0].width == Inches(docx_theme.COVER_LOGO_WITH_ART_IN) == Inches(2.4) and shapes[1].width == Inches(6.5)
 
 
-def test_banner_headings_keep_with_the_picture(visual_db) -> None:
+def test_docx_sections_carry_no_visual_markers(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     place_all(s, p)
-    document = DocxDocument(_export(visual_db, "keep"))
-    headings = {para.text.split("\t")[-1]: para for para in document.paragraphs if para.style.name == "Section Heading"}
-    for name in ("Overview & Objectives", "Issues You Face", "Solutions That Define Success"):
-        assert headings[name].paragraph_format.keep_with_next is True
-    assert headings["Pricing"].paragraph_format.keep_with_next is not True
-
-
-def test_docx_sections_count_the_visual_markers(visual_db) -> None:
-    s, p = visual_db.session, visual_db.proposal
-    place_all(s, p)
+    place_legacy(s, p)
     draft = docs.latest_proposal_draft(s, p.id)
     visuals = docs._export_visuals(s, p, None, draft)
     sections = dict(docs._docx_export_sections(p, [], None, draft, visuals=visuals))
-    assert sections["Overview & Objectives"].startswith(placement.marker("banner_overview"))
-    assert sections["Solutions That Define Success"].endswith(placement.marker("concept_2"))
-    assert dict(docs._docx_export_sections(p, [], None, draft)) != sections
+    assert sections == dict(docs._docx_export_sections(p, [], None, draft))
+    assert not any("<!-- visual:" in body for body in sections.values())
 
 
 def test_standard_section_body_markdown_headings_become_word_headings(visual_db) -> None:

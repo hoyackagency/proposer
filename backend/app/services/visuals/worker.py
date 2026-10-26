@@ -151,12 +151,17 @@ def _process_request(engine, deps: Deps) -> None:
         request = session.exec(select(Request).where(Request.status == "queued").order_by(Request.created_at)).first()
         if request is None:
             return
-        request_id, proposal_id, requested = request.id, request.proposal_id, request.slots
+        # A request the six-slot build left queued may still name retired keys; they are dropped, never written or paid for.
+        request_id, proposal_id = request.id, request.proposal_id
+        requested = [key for key in request.slots if key in slots.ACTIVE_KEYS]
         claimed = session.execute(update(Request).where(Request.id == request_id, Request.status == "queued")
                                   .values(status="writing", attempts=Request.attempts + 1, started_at=now))
         session.commit()
         if claimed.rowcount != 1:
             return
+    if not requested:  # only retired keys: nothing to write
+        _finish_request(engine, request_id, None, deps.now())
+        return
     try:
         _write_scenes(engine, deps, request_id, proposal_id, requested)
     except Exception:

@@ -120,13 +120,25 @@ def add_candidate(session, proposal_id, slot: str = "cover", status: str = "read
 
 
 def place_all(session, proposal) -> None:
-    """Approve a ready candidate in every slot; concept slots get captions."""
+    """Approve a ready candidate in every active slot (the cover)."""
     from app.services.visuals import service, slots
 
-    for key in slots.SLOT_KEYS:
+    for key in slots.ACTIVE_KEYS:
         service.pick(session, proposal, key, add_candidate(session, proposal.id, key).id)
+
+
+def place_legacy(session, proposal) -> None:
+    """The rows a six-slot proposal left behind: a picked, ready candidate per retired key (concepts with captions).
+    Written directly, because the service refuses picks and captions on retired keys."""
+    from app.services.visuals import service, slots
+
+    for key in slots.LEGACY_KEYS:
+        row = service.slot_row(session, proposal.id, key)
+        row.approved_candidate_id = add_candidate(session, proposal.id, key).id
         if key in slots.CONCEPT_KEYS:
-            service.update_slot(session, proposal, key, caption=f"Caption for {key}")
+            row.caption = f"Caption for {key}"
+        session.add(row)
+    session.commit()
 
 
 class FakeComfy:

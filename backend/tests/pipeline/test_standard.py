@@ -12,13 +12,12 @@ HEADINGS = ["Engagement at a Glance", "Overview & Objectives", "Issues You Face"
 
 
 def test_standard_proposal_runs_end_to_end(pipeline) -> None:
-    """Write → one review (16 reviewers over HTTP) → one master revision → six visuals → check → PDF, DOCX, Markdown,
+    """Write → one review (16 reviewers over HTTP) → one master revision → the cover visual → check → PDF, DOCX, Markdown,
     then one owner answer → one answer pass → check → PDF and DOCX of the pass's draft.
 
-    Visuals: after the six picks every slot is "approved" (counts only tally choose/generating/failed, so all are 0).
-    The DOCX shows six visual pictures: the cover (embedded as a picture after the logo, not a word/media PNG but the
-    slot's .print.jpg), three section banners and two concepts. FakeComfy returns one image, so Word stores only three
-    JPEG media files (one per aspect ratio); docx_visual_count counts picture references, hence six.
+    Visuals: the cover is the one slot. After its pick it is "approved" (counts only tally choose/generating/failed, so
+    all are 0). The DOCX shows one visual picture: the cover (embedded as a picture after the logo, not a word/media PNG
+    but the slot's .print.jpg); docx_visual_count counts picture references, hence one.
     The three warns are the client details the record leaves blank (entity type, formation jurisdiction, address),
     printed as generic words.
     """
@@ -58,8 +57,8 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert pipeline.gateway.calls_of("unknown") == [], [c.user_text[:200] for c in pipeline.gateway.calls_of("unknown")]
 
     assert result.visuals["counts"] == {"choose": 0, "generating": 0, "failed": 0}, result.visuals["counts"]
-    assert [s["status"] for s in result.visuals["slots"]] == ["approved"] * 6 and all(s["approved_candidate_id"] for s in result.visuals["slots"])
-    assert len(pipeline.gateway.calls_of("scenes")) >= 1 and len(pipeline.comfy.submitted) == 12
+    assert [s["status"] for s in result.visuals["slots"]] == ["approved"] and all(s["approved_candidate_id"] for s in result.visuals["slots"])
+    assert len(pipeline.gateway.calls_of("scenes")) >= 1 and len(pipeline.comfy.submitted) == 2
 
     for fmt, check in result.checks.items():
         assert flow.block_names(check) == [], (fmt, check)
@@ -74,7 +73,7 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert art.pdf_first_figure_ok(text, art.print_html_chart_count(result.print_html)), text[:3000]
     assert art.print_html_chart_count(result.print_html) == 3 and art.docx_chart_count(docx) == 3 and len(art.markdown_figures(md)) == 3
     assert "Engagement at a Glance" in result.markdown
-    assert art.docx_visual_count(docx) == 6
+    assert art.docx_visual_count(docx) == 1
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert scripts.GUARANTEE not in result.markdown and scripts.FIXED_SUMMARY in result.markdown and scripts.NEW_LIMITATION in result.markdown
     preamble = art.msa_preamble(result.markdown)

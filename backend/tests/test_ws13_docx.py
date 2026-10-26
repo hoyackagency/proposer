@@ -244,19 +244,6 @@ def test_extract_sections_match_pdf_sections(standard_docx) -> None:
     assert tops[:3] == ["Engagement at a Glance", "Overview & Objectives", "Issues You Face"]
 
 
-def test_concept_figures_are_numbered(visual_db) -> None:
-    from tests.visual_fixtures import place_all
-
-    s, p = visual_db.session, visual_db.proposal
-    place_all(s, p)
-    d = Document(_docx(s, p, visual_db.tmp_path))
-    solutions = next(p.text.split("\t")[0] for p in d.paragraphs if p.style.name == "Section Heading"
-                     and p.text.endswith("\tSolutions That Define Success"))
-    captions = [p.text for p in d.paragraphs if p.style.name == "Caption"]
-    assert f"Figure {solutions}.1 — Concept: Caption for concept_1" in captions
-    assert f"Figure {solutions}.2 — Concept: Caption for concept_2" in captions
-
-
 # Gov: the plain theme. Hashes taken on BASE 084e66c (before this task) with python-docx 1.2.0, same fixture inputs.
 # pyproject pins python-docx==1.2.0, so the hashes are checked unconditionally (an upgrade fails here, never skips).
 GOV_DOCUMENT_SHA = "2c0e4a1960aac54d727376e60ed011f8bfe9197bdaf4aee39066eb086f77fdc8"

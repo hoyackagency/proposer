@@ -236,8 +236,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         docx_sections = _docx_export_sections(proposal, qa, pricing, draft, visuals=visuals)
         compact_headings = _compact_headings_for_sections(docx_sections)
 
-        overview = heading("Overview & Objectives")
-        _add_banner(doc, overview, visuals, "banner_overview")
+        heading("Overview & Objectives")
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.overview_objectives, proposal, client),
                                 figures=figures("Overview & Objectives"))
@@ -246,16 +245,14 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _add_answer(doc, qa, "what_using_today")
             _add_answer(doc, qa, "why_need_this")
 
-        issues = heading("Issues You Face", "Issues You Face" not in compact_headings)
-        _add_banner(doc, issues, visuals, "banner_issues")
+        heading("Issues You Face", "Issues You Face" not in compact_headings)
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.issues_you_face, proposal, client), figures=figures("Issues You Face"))
         else:
             _add_answer(doc, qa, "what_is_your_pain")
             _add_answer(doc, qa, "where_are_the_problems")
 
-        solutions = heading("Solutions That Define Success", "Solutions That Define Success" not in compact_headings)
-        _add_banner(doc, solutions, visuals, "banner_solutions")
+        heading("Solutions That Define Success", "Solutions That Define Success" not in compact_headings)
         solution_figures = figures("Solutions That Define Success")
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.solutions_that_define_success, proposal, client),
@@ -264,7 +261,6 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _add_answer(doc, qa, "what_will_it_take")
             _add_answer(doc, qa, "how_will_this_solve")
             _add_answer(doc, qa, "alternatives_tradeoffs")
-        _add_concepts(doc, visuals, figures=solution_figures)
 
         experience_text = _experience_markdown(draft)
         if experience_text:
@@ -758,11 +754,6 @@ def _export_visuals(session: Session, proposal: Proposal, client: Client | None,
     return replace(visuals, placed=placed)
 
 
-def _is_concept_visual(placed) -> bool:
-    """A captioned concept figure (numbered); the cover art and the banners are decorative and unnumbered."""
-    return placed.slot != "cover" and not placed.slot.startswith("banner_")
-
-
 def _numbered(figure: str | None) -> str:
     """The figcaption class of a numbered figure (italic type.small, from the tokens)."""
     return ' class="numbered"' if figure else ""
@@ -772,18 +763,9 @@ def _figure_number_html(figure: str | None) -> str:
     return f'<span class="fig-num">Figure {figure}</span> — ' if figure else ""
 
 
-def _visual_html(placed, base_dir: Path, figure: str | None = None) -> str:
-    """An approved visual (WS5): the cover band, a decorative banner, or a captioned concept figure (numbered per
-    section when figure is given, e.g. "3.1")."""
-    src = _asset_uri(str(placed.print_path), base_dir)
-    if placed.slot == "cover":
-        return f'<img class="cover-art" src="{src}" alt="">'
-    if placed.slot.startswith("banner_"):
-        return f'<figure class="visual visual-banner"><img src="{src}" alt="" role="presentation"></figure>'
-    caption = html.escape(placed.caption or "")
-    text = f"Concept: {caption}" if placed.caption else ""
-    figcaption = f"<figcaption{_numbered(figure)}>{_figure_number_html(figure)}{text}</figcaption>" if text or figure else ""
-    return f'<figure class="visual visual-concept"><img src="{src}" alt="{caption}">{figcaption}</figure>'
+def _visual_html(placed, base_dir: Path) -> str:
+    """The approved cover picture (WS5), the one visual a document carries; it is decorative, so it has no alt text."""
+    return f'<img class="cover-art" src="{_asset_uri(str(placed.print_path), base_dir)}" alt="">'
 
 
 def _chart_image(charts: dict | None, line: str):
@@ -1025,7 +1007,7 @@ def _parse_markdown(
             placed = visual_placement.placed_for_line(visuals, line)
             if placed is not None:
                 flush_all()
-                output.append(_visual_html(placed, base_dir, figure=next_figure() if _is_concept_visual(placed) else None))
+                output.append(_visual_html(placed, base_dir))
                 continue
             image = _chart_image(charts, line)
             if image is not None:
@@ -1782,32 +1764,6 @@ def _add_visual_picture(doc: Document, placed, description: str):
     if picture is not None:
         picture._inline.docPr.set("descr", description)
     return picture
-
-
-def _add_banner(doc: Document, heading, visuals, key: str) -> None:
-    placed = visuals.placed.get(key) if visuals else None
-    if placed is None:
-        return
-    heading.paragraph_format.keep_with_next = True
-    _add_visual_picture(doc, placed, DECORATIVE)
-
-
-def _add_concepts(doc: Document, visuals, figures: FigureCounter | None = None) -> None:
-    """The WS5 concept figures, numbered in their section's figure sequence like the print HTML's."""
-    from app.services.visuals.slots import CONCEPT_KEYS
-
-    for key in CONCEPT_KEYS:
-        placed = visuals.placed.get(key) if visuals else None
-        if placed is None:
-            continue
-        picture = _add_visual_picture(doc, placed, placed.caption or DECORATIVE)
-        if picture is None:
-            continue
-        number = figures.next() if figures else None
-        if not placed.caption and number is None:
-            continue
-        doc.paragraphs[-1].paragraph_format.keep_with_next = True
-        docx_theme.caption(doc, f"Concept: {placed.caption}" if placed.caption else "", number=number)
 
 
 def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bold_labels: bool = False, *,

@@ -226,4 +226,4 @@ def test_visuals_scenes_and_images_lines(world, caplog) -> None:
     assert len(scenes) == 1 and re.fullmatch(rf"visuals\.scenes request={request.id} ms=\d+", scenes[0])
     images = lines(caplog, "visuals.images ")
     assert len(images) == 1
-    assert re.fullmatch(rf"visuals\.images request={request.id} count=12 ms=11000", images[0])
+    assert re.fullmatch(rf"visuals\.images request={request.id} count=2 ms=11000", images[0])

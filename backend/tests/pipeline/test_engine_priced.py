@@ -24,7 +24,7 @@ def adopt_offer(p: flow.Pipeline, pid: str) -> None:
 
 
 def test_engine_priced_proposal_carries_the_charts(pipeline) -> None:
-    """Engine run -> adopt -> offer -> write -> review -> six visuals -> check -> exports, with the four charts everywhere.
+    """Engine run -> adopt -> offer -> write -> review -> the cover visual -> check -> exports, with the four charts everywhere.
 
     Visual and chart counting follow test_standard. A complete client record leaves no msa_placeholder warn.
     """
@@ -48,7 +48,7 @@ def test_engine_priced_proposal_carries_the_charts(pipeline) -> None:
     assert art.pdf_toc_matches_headings(art.pdf_text(pdf), HEADINGS) == []
     assert art.print_html_chart_count(result.print_html) == 4 and art.docx_chart_count(docx) == 4 and len(art.markdown_figures(md)) == 4
     assert "Engagement at a Glance" in result.markdown
-    assert art.docx_visual_count(docx) == 6
+    assert art.docx_visual_count(docx) == 1
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert "Acme Build LLC, a Texas limited liability company with offices located at 1 Main St, Austin, TX 78701" in art.msa_preamble(result.markdown)
     assert "{{" not in result.markdown
