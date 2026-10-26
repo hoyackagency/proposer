@@ -795,9 +795,10 @@ def _chart_image(charts: dict | None, line: str):
     return (charts.get("images") or {}).get(match.group(1))
 
 
-def _chart_figure_html(image, figure: str | None = None) -> str:
+def _chart_figure_html(image, figure: str | None = None, sentinel: str = "") -> str:
+    """The numbered chart figure; sentinel (pass 1) is the figure's last child, never a sibling after it."""
     return (f'<figure class="chart">{image.svg}<figcaption{_numbered(figure)}>{_figure_number_html(figure)}'
-            f"{html.escape(image.caption)}</figcaption></figure>")
+            f"{html.escape(image.caption)}</figcaption>{sentinel}</figure>")
 
 
 def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path | None = None) -> str:
@@ -911,7 +912,7 @@ def _parse_markdown(
     keep_level = 0
     wrappers_allowed = False
     # Pass-1 page measurement (layout.sentinels): an invisible sentinel closes every <section> but the cover (after any open
-    # wrapper has closed) and follows every figure, numbered per section; the final render never carries them.
+    # wrapper has closed) and ends every figure, numbered per section; the final render never carries them.
     sentinels_on = bool(layout and layout.sentinels)
     section_heading = ""  # the open <section>'s heading
     section_figures = 0  # the figures it has printed so far
@@ -1004,12 +1005,15 @@ def _parse_markdown(
         flush_list()
         flush_table()
 
-    def figure_sentinel() -> None:
-        """A figure has landed in the open section: its sentinel (`<section slug>-fig<k>`) is ink for the measurement, not an end."""
+    def figure_sentinel() -> str:
+        """The sentinel (`<section slug>-fig<k>`) that ends the figure being printed in the open section: ink for the
+        measurement, not a section end. It goes inside the figure, as its last child: between a figure and the next block it
+        would stop the figure's bottom margin collapsing with that block's top margin and move everything below it."""
         nonlocal section_figures
-        if sentinels_on and section_open:
-            section_figures += 1
-            output.append(sentinel_html(f"{_section_slug(section_heading)}-fig{section_figures}"))
+        if not (sentinels_on and section_open):
+            return ""
+        section_figures += 1
+        return "\n" + sentinel_html(f"{_section_slug(section_heading)}-fig{section_figures}")
 
     def close_section() -> None:
         nonlocal section_open, cover_open
@@ -1089,14 +1093,12 @@ def _parse_markdown(
                 flush_all()
                 output.append(_visual_html(placed, base_dir))
                 block_landed()
-                figure_sentinel()
                 continue
             image = _chart_image(charts, line)
             if image is not None:
                 flush_all()
-                output.append(_chart_figure_html(image, figure=next_figure()))
+                output.append(_chart_figure_html(image, figure=next_figure(), sentinel=figure_sentinel()))
                 block_landed()
-                figure_sentinel()
             continue
 
         raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())

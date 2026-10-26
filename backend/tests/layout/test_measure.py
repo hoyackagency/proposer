@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import ContentStream, DictionaryObject, NameObject
 
 import app.services.design_tokens as dt
@@ -14,6 +14,7 @@ import app.services.document_service as docs
 from app.models import Client
 from app.services import engagement_binding
 from app.services.charts import render
+from app.services.charts.render import ChartImage
 from app.services.engagement import GLANCE_HEADING
 from app.services.engine_pricing import bind_standard
 from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, SENTINEL_PREFIX, LayoutMeasure, PageFill, SectionEnd, measure_pdf, sentinel_html
@@ -154,8 +155,8 @@ SENTINEL_LINE = re.compile(r'\n<div class="layout-sentinel"[^<]*</div>')
 
 
 def test_final_html_has_no_sentinels(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
-    """Sentinels exist only in a render that asks for them (pass 1): one per closed <section> but the cover, one after
-    every figure, each resolvable through _sentinel_map, and nothing else changes; the default HTML, the preview and the
+    """Sentinels exist only in a render that asks for them (pass 1): one per closed <section> but the cover, one at the end
+    of every figure, each resolvable through _sentinel_map, and nothing else changes; the default HTML, the preview and the
     HTML the final PDF is printed from carry none (extract.from_print_html reads every text node of the final HTML)."""
     s, p, base_dir = standard_bound
     client = s.get(Client, p.client_id)
@@ -193,3 +194,36 @@ def test_final_html_has_no_sentinels(standard_bound, fake_render, tmp_path, monk
     assert printed and SENTINEL_PREFIX not in printed[-1]
 
 
+def test_figure_sentinel_is_the_last_child_of_its_figure() -> None:
+    """A sentinel between a figure and the next block would stop the figure's bottom margin collapsing with that block's
+    top margin, and the content below it would move (a pass-1 render of the standard_bound fixture grew from 8 to 9 pages).
+    As the figure's last child it moves nothing; the sentinel line is still the only difference from the plain HTML."""
+    image = ChartImage("timeline", "<svg></svg>", Path("timeline.png"), "Timeline", "Hours by phase.", "Hours by phase.")
+    markdown = "# Test\n\n# Pricing\n\nIntro.\n\n<!-- chart:timeline -->\n\nAfter the figure.\n"
+    charts = {"images": {"timeline": image}}
+    plain = docs._parse_markdown(markdown, Path("."), charts=charts)
+    marked = docs._parse_markdown(markdown, Path("."), charts=charts, layout=LayoutOverrides(sentinels=True))
+    assert f"</figcaption>\n{sentinel_html('pricing-fig1')}</figure>\n<p>After the figure.</p>" in marked
+    assert SENTINEL_LINE.sub("", marked) == plain
+
+
+@needs_chromium
+def test_real_render_with_sentinels_keeps_the_pages_and_finds_every_section_end(standard_bound, fake_render, pdf_dir) -> None:
+    """The invariant the layout loop stands on, through the production printer: the pass-1 render has the pages of the
+    plain one (sentinels move no content) and measure_pdf finds the end of every section in the map, in document order,
+    Pricing included (its last callout ends at the page bottom, where a sentinel is clamped to the edge)."""
+    s, p, base_dir = standard_bound
+    client = s.get(Client, p.client_id)
+    draft = engagement_binding.bind(s, p, bind_standard(s, p, docs.latest_proposal_draft(s, p.id), charts=True), charts=True)
+    markdown = docs._render_markdown(p, client, [], None, draft, base_dir, visuals=None)
+    options = dict(charts=docs._draft_charts(draft), header=docs._print_header(p, client), tiles=docs._print_tiles(p, client, draft))
+    pages = {}
+    for name, layout in (("plain", None), ("marked", LayoutOverrides(sentinels=True))):
+        (pdf_dir / f"{name}.html").write_text(docs._markdown_text_to_print_html(markdown, base_dir, "t", layout=layout, **options), encoding="utf-8")
+        docs._render_html_to_pdf(pdf_dir / f"{name}.html", pdf_dir / f"{name}.pdf")
+        pages[name] = len(PdfReader(str(pdf_dir / f"{name}.pdf")).pages)
+    mapping = docs._sentinel_map(markdown)
+    measure = measure_pdf(pdf_dir / "marked.pdf", mapping)
+    assert pages["marked"] == pages["plain"] == measure.page_count
+    assert [e.heading for e in measure.sections] == list(mapping.values())  # all found, in document order
+    assert all(page.sections for page in measure.pages[1:]) and measure.pages[0].sections == ()  # every page after the cover is in a section
