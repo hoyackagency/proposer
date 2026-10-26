@@ -79,6 +79,8 @@ export type VisualSlot = {
   caption?: string | null;
   approved_candidate_id?: string | null;
   skipped: boolean;
+  /** A retired slot an older proposal still holds: shown read-only, never placed, only its pick can be cleared. */
+  legacy?: boolean;
   candidates: VisualCandidate[];
 };
 
