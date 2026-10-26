@@ -44,11 +44,16 @@ class LayoutMeasure:
     page_count: int
     pages: tuple[PageFill, ...]
     sections: tuple[SectionEnd, ...]
+    dropped_pages: tuple[int, ...] = ()  # the physical PDF pages measure_pdf left out of the three fields above
 
 
 def sentinel_html(slug: str) -> str:
-    """The invisible div that marks the end of one section or figure: zero height, 1 pt white text, so it moves no
-    content (the page count is unchanged) but reaches the PDF text layer with its position."""
+    """The invisible div that marks the end of one section or figure: zero height, 1 pt white text, so it reaches the PDF
+    text layer with its position. It belongs to the pass-1 HTML only; the final render carries none.
+
+    It moves no content across pages, apart from the empty page it can add (measure_pdf drops that page). It does hold a
+    line box, so it blocks the margin collapse of the block before it: in pass 1 a packed (compact) section sits up to
+    about 0.11 in lower per packed boundary, and a page's fill reads up to about 0.05 high. That bias is accepted."""
     return ('<div class="layout-sentinel" aria-hidden="true" style="margin:0;padding:0;height:0;overflow:visible;'
             f'line-height:0;font-size:1pt;color:#fff">{SENTINEL_PREFIX}-{html.escape(slug)}</div>')
 
@@ -86,22 +91,38 @@ def measure_pdf(pdf_path: Path, sentinels: Mapping[str, str]) -> LayoutMeasure:
     sentinel (a figure's `<key>-fig<k>`, or a section the caller left out of the map) is ink only, like body text.
     fill = (lowest body ink - 0.75) / 9.40, with sentinels counting as ink.
 
-    Known limit: a section whose last block ends within its trailing margin of the page bottom (8 pt after a paragraph
-    or a callout; the Executive Summary ends with a rule) has its sentinel clamped to the bottom edge, and Chromium may
-    add an empty page after it (no body run at all, fill 0.0, listed under the following section). The final render,
-    without sentinels, has no such page."""
+    The numbers describe the document as the final render (no sentinels) prints it. A section whose last block ends
+    within its trailing margin of the page bottom (8 pt after a paragraph or a callout; the Executive Summary ends with a
+    rule) has its sentinel clamped to the bottom edge, so its section end can read up to 10.17 in, and Chromium may add an
+    empty page after it. A page with no body-band run at all (the running header and footer are outside the band and do
+    not count) that directly follows a page whose last section end lies past 10.15 in is that page: it is left out, the
+    later pages and section ends are numbered down by one, page_count does not count it, and dropped_pages lists the
+    physical PDF page numbers left out (a caller that reads page numbers from the sentinel render's own text, such as the
+    table-of-contents digits, corrects them by it).
+
+    Pass 1 differs from the final layout in one more way: a section sentinel stops its section's last trailing margin
+    collapsing into a packed (compact) next section, so the text after each packed boundary sits up to about 0.11 in lower
+    and a page's fill reads up to about 0.05 high on a page with several packed boundaries. That bias is accepted, not
+    corrected."""
     reader = PdfReader(str(pdf_path))
-    page_count = len(reader.pages)
+    physical_count = len(reader.pages)
     heading_of = {_NOT_ALNUM.sub("", slug): heading for slug, heading in sentinels.items()}
-    lowest: dict[int, float] = {}
+    with_body: set[int] = set()
+    lowest_on: dict[int, float] = {}
     last_end: dict[str, SectionEnd] = {}
     for number, page in enumerate(reader.pages, start=1):
         for text, y_in in _body_runs(page):
-            lowest[number] = max(lowest.get(number, PAGE_BODY_TOP_IN), y_in)
+            with_body.add(number)
+            lowest_on[number] = max(lowest_on.get(number, PAGE_BODY_TOP_IN), y_in)
             heading = heading_of.get(_NOT_ALNUM.sub("", text[len(SENTINEL_PREFIX):])) if text.startswith(SENTINEL_PREFIX) else None
             if heading is not None and (heading not in last_end or (number, y_in) >= (last_end[heading].page, last_end[heading].y_in)):
                 last_end[heading] = SectionEnd(heading, number, y_in)
-    ends = sorted(last_end.values(), key=lambda e: (e.page, e.y_in))
+    clamped_pages = {e.page for e in last_end.values() if e.y_in > PAGE_BODY_BOTTOM_IN}
+    dropped = tuple(number for number in range(2, physical_count + 1) if number not in with_body and number - 1 in clamped_pages)
+    renumbered = {old: new for new, old in enumerate((n for n in range(1, physical_count + 1) if n not in dropped), start=1)}
+    page_count = len(renumbered)
+    lowest = {renumbered[number]: y_in for number, y_in in lowest_on.items()}
+    ends = sorted((SectionEnd(e.heading, renumbered[e.page], e.y_in) for e in last_end.values()), key=lambda e: (e.page, e.y_in))
     pages = []
     for number in range(1, page_count + 1):
         here = [e for e in ends if e.page == number]
@@ -113,4 +134,4 @@ def measure_pdf(pdf_path: Path, sentinels: Mapping[str, str]) -> LayoutMeasure:
             headings.append(ends[first + len(here)].heading)  # ink below the page's last sentinel: the next section started here
         fill = (lowest.get(number, PAGE_BODY_TOP_IN) - PAGE_BODY_TOP_IN) / (PAGE_BODY_BOTTOM_IN - PAGE_BODY_TOP_IN)
         pages.append(PageFill(number, min(max(fill, 0.0), 1.0), tuple(headings)))
-    return LayoutMeasure(page_count, tuple(pages), tuple(ends))
+    return LayoutMeasure(page_count, tuple(pages), tuple(ends), dropped)
