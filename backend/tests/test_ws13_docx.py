@@ -18,6 +18,7 @@ import app.services.document_service as docs
 from app.services import document_storage, docx_theme
 from app.services.design_tokens import HOYACK
 from app.services.export_check import extract
+from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.test_engine_pricing_standard import offered  # noqa: F401
@@ -362,3 +363,55 @@ def test_section_numbers_match_the_print_html_with_authored_headings(fake_render
     word = [tuple(p.text.split("\t")) for p in d.paragraphs if p.style.name == "Section Heading" and "\t" in p.text]
     assert word == [(n, docs.html.unescape(t)) for n, t in printed]
     assert ("Pricing" in dict((t, n) for n, t in word)) and "Foo" not in [t for _n, t in word]
+
+
+def test_docx_headings_keep_with_next_and_rows_cant_split(standard_docx) -> None:
+    """Word twins of the CSS: every heading style keeps with the next paragraph; no content table row splits."""
+    d = Document(standard_docx)
+    for name in ("Section Heading", "Heading 1", "Heading 2", "Heading 3"):
+        assert d.styles[name].paragraph_format.keep_with_next is True, name
+    content = [t for t in d.tables if t.style is not None and t.style.name == "Hoyack Table"]
+    assert content and all(row._tr.xpath("./w:trPr/w:cantSplit") for t in content for row in t.rows)
+
+
+def test_docx_kept_blocks_chain_keep_with_next() -> None:
+    """The glance tail and the Executive Summary signature block chain keep_with_next (every paragraph but the last,
+    so the block never drags itself onto the next section's page) and keep_together on each paragraph."""
+    doc = Document()
+    docx_theme.apply_styles(doc, HOYACK)
+    docs._add_multiline_text(doc, "Summary.\n\n**Assumptions**\n\n- Rate.\n\n**Out of scope**\n\n- Hosting.\n- Data.\n",
+                             bold_labels=True, dense=True)
+    texts = [x.text for x in doc.paragraphs]
+    start = texts.index("Assumptions")
+    tail = doc.paragraphs[start:]
+    assert [x.text for x in tail] == ["Assumptions", "Rate.", "Out of scope", "Hosting.", "Data."]
+    assert all(x.paragraph_format.keep_with_next for x in tail[:-1]) and tail[-1].paragraph_format.keep_with_next is not True
+    assert all(x.paragraph_format.keep_together for x in tail)
+    assert doc.paragraphs[start - 1].paragraph_format.keep_with_next is not True  # "Summary." is not part of the tail
+    doc = Document()
+    docx_theme.apply_styles(doc, HOYACK)
+    docs._add_multiline_text(doc, "Thanks.\n\n" + EXECUTIVE_SIGNATURE_BLOCK + "\n")
+    texts = [x.text for x in doc.paragraphs]
+    block = doc.paragraphs[texts.index("-Brandon Cross"):]
+    assert block[-1].text == "https://calendly.com/hoyack" and len(block) == 8
+    assert all(x.paragraph_format.keep_with_next for x in block[:-1]) and block[-1].paragraph_format.keep_with_next is not True
+
+
+def test_docx_msa_signature_and_approval_blocks_chain(fake_render, standard_bound) -> None:
+    from tests.test_msa_2026 import TEMPLATE
+
+    s, p, tmp_path = standard_bound
+    signatures = ("# **Signatures**\n\nIN WITNESS WHEREOF.\n\n## **Client**\n\nBy: ____\n\nDate: ____\n\n## **Hoyack LLC**\n\n"
+                  "By: ____\n\nDate: ____\n\n")
+    (tmp_path / "MSA-2026.md").write_text(
+        TEMPLATE.replace("# **Exhibit A Statement of Work**", signatures + "# **Exhibit A Statement of Work**")
+        + "\n## **Approval**\n\nClient signature: ____ Date: ____\n\nHoyack signature: ____ Date: ____\n")
+    paragraphs = Document(_docx(s, p, tmp_path)).paragraphs
+    texts = [x.text for x in paragraphs]
+    block = paragraphs[texts.index("Signatures"):texts.index("Exhibit A Statement of Work")]
+    assert [x.text for x in block] == ["Signatures", "IN WITNESS WHEREOF.", "Client", "By: ____", "Date: ____", "Hoyack LLC", "By: ____", "Date: ____"]
+    assert all(x.paragraph_format.keep_with_next for x in block[:-1]) and block[-1].paragraph_format.keep_with_next is not True
+    first = texts.index("Approval")
+    approval = paragraphs[first:first + 3]
+    assert [x.text for x in approval] == ["Approval", "Client signature: ____ Date: ____", "Hoyack signature: ____ Date: ____"]
+    assert all(x.paragraph_format.keep_with_next for x in approval[:-1]) and approval[-1].paragraph_format.keep_with_next is not True

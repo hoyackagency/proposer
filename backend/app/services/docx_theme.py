@@ -232,6 +232,15 @@ def set_density(paragraph, key: str) -> None:
         run.font.size = Pt(TYPE[key].size_pt)
 
 
+def keep_block(paragraphs: list[Paragraph]) -> None:
+    """Keep consecutive paragraphs on one page: each keeps its lines together and, but the last, stays with the next one
+    (the last never drags the block onto the following section's page)."""
+    for index, paragraph in enumerate(paragraphs):
+        paragraph.paragraph_format.keep_together = True
+        if index < len(paragraphs) - 1:
+            paragraph.paragraph_format.keep_with_next = True
+
+
 def add_field(paragraph, field_name: str) -> None:
     """A simple field (PAGE, NUMPAGES) whose cached result is "1" until Word or LibreOffice lays the document out."""
     run = paragraph.add_run()
@@ -339,6 +348,8 @@ def apply_styles(doc: Document, theme: Theme) -> None:
     _tight(styles["Heading 2"], before=12, after=4)
     _style_font(styles["Heading 3"], FONT_BODY, TYPE["h3"].size_pt, "navy", bold=True)
     _tight(styles["Heading 3"], before=10, after=3)
+    for name in ("Heading 1", "Heading 2", "Heading 3"):
+        styles[name].paragraph_format.keep_with_next = True  # what the default template gives, pinned (break rules, §5.2)
     _style_font(styles["Title"], FONT_DISPLAY, TYPE["title"].size_pt, "navy", bold=False, caps=True)
     _style_font(styles["Caption"], FONT_BODY, TYPE["small"].size_pt, "grey", bold=False, italic=True)
     _tight(styles["Caption"], before=2, after=10)
@@ -661,6 +672,7 @@ def format_table(table, *, theme: Theme, header: bool = True, total_rows: frozen
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
     table.autofit = True
     for row_index, row in enumerate(table.rows):
+        row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))  # a content row never splits across pages
         row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
         row.height = Inches(0.26)
         is_header = header and row_index == 0

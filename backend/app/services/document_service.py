@@ -1672,6 +1672,8 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
     _add_section_heading(doc, "Master Services Agreement")
     seen_msa_heading = False
     pending_table: list[list[str]] = []
+    kept_start: int | None = None  # the paragraph count where the open kept block (KEPT_BLOCK_HEADINGS) began
+    kept_level = 0
 
     def flush_table() -> None:
         nonlocal pending_table
@@ -1699,6 +1701,23 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             _format_docx_table(table, right_columns=right)
         docx_theme.gap(doc)
 
+    def close_kept() -> None:
+        nonlocal kept_start
+        if kept_start is not None:
+            docx_theme.keep_block(doc.paragraphs[kept_start:])
+            kept_start = None
+
+    def add_heading(text: str, level: int, *, toc: bool = True) -> None:
+        """The Signatures and Approval blocks keep together: one opens at its heading and closes at the next heading of
+        its level or higher (or of another kept block)."""
+        nonlocal kept_start, kept_level
+        opens = KEPT_BLOCK_HEADINGS.get(text) == level
+        if kept_start is not None and (opens or level <= kept_level):
+            close_kept()
+        if opens:
+            kept_start, kept_level = len(doc.paragraphs), level
+        _add_section_heading(doc, text, level=level, toc=toc)
+
     msa_path = resolve_msa_path(msa_template)
     if not msa_path.exists():
         doc.add_paragraph("MSA template not found.")
@@ -1719,11 +1738,11 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             if heading == "Master Services Agreement" and not seen_msa_heading:
                 seen_msa_heading = True
                 continue
-            _add_section_heading(doc, heading, level=1, toc=False)  # articles keep "Heading 1" and their own numbers
+            add_heading(heading, 1, toc=False)  # articles keep "Heading 1" and their own numbers
         elif line.startswith("## "):
-            _add_section_heading(doc, _clean_markdown(line[3:]), level=2)
+            add_heading(_clean_markdown(line[3:]), 2)
         elif line.startswith("### "):
-            _add_section_heading(doc, _clean_markdown(line[4:]), level=3)
+            add_heading(_clean_markdown(line[4:]), 3)
         elif line.lstrip().startswith(("- ", "* ")):
             docx_theme.set_density(doc.add_paragraph(_clean_markdown(line.lstrip()[2:]), style="List Bullet"), "legal")
         elif line.lstrip()[:2].replace(".", "").isdigit() and "." in line.lstrip()[:4]:
@@ -1731,6 +1750,7 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
         else:
             doc.add_paragraph(line, style=docx_theme.LEGAL_STYLE)  # the contract is set in type.legal
     flush_table()
+    close_kept()
 
 
 def _format_docx_table(table, header: bool = True, *, theme: Theme = HOYACK,
@@ -1839,6 +1859,10 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
     PLAIN (Gov) renders exactly as before WS13."""
     pending_table: list[list[str]] = []
     in_signature = False
+    # HOYACK keeps two blocks on one page (spec §5.2): the glance tail from its first run-in label to the end of the
+    # body, and the signature from "-Brandon Cross" to its last line. Each start is the paragraph count at that point.
+    tail_start: int | None = None
+    signature_start: int | None = None
 
     def flush_table() -> None:
         nonlocal pending_table
@@ -1874,6 +1898,8 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             continue
         if stripped == "-Brandon Cross":
             flush_table()
+            if theme == HOYACK:
+                signature_start = len(doc.paragraphs)
             doc.add_paragraph(stripped)
             in_signature = True
             continue
@@ -1904,11 +1930,16 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
         elif numbered:
             _dense_item(doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number"), dense)
         elif bold_labels and re.fullmatch(r"\*\*(.+?)\*\*", stripped):
+            if theme == HOYACK and tail_start is None and _clean_markdown(stripped) in GLANCE_TAIL_LABELS:
+                tail_start = len(doc.paragraphs)
             paragraph = doc.add_paragraph(style=docx_theme.DENSE_STYLE if dense else None)
             paragraph.add_run(_clean_markdown(stripped)).bold = True
         elif stripped:
             doc.add_paragraph(_clean_markdown(stripped), style=docx_theme.DENSE_STYLE if dense else None)
     flush_table()
+    for start in (tail_start, signature_start):
+        if start is not None:
+            docx_theme.keep_block(doc.paragraphs[start:])
 
 
 def _dense_item(paragraph: Paragraph, dense: bool) -> None:
