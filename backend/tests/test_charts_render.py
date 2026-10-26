@@ -212,7 +212,7 @@ def _numbers(path_d: str) -> list[tuple[float, float]]:
 
 
 @needs_chromium
-@pytest.mark.parametrize("height", [300, design_tokens.GLANCE_CHART_HEIGHT_PX])
+@pytest.mark.parametrize("height", [300, design_tokens.GLANCE_CHART_HEIGHT_PX, design_tokens.GLANCE_CHART_FIT_HEIGHT_PX])
 def test_investment_last_label_clears_the_steps(height) -> None:
     from app.services.charts import data
 
@@ -230,6 +230,21 @@ def test_investment_last_label_clears_the_steps(height) -> None:
     for box in boxes:
         assert not [s for s in segments if touches(box, s)], box
     assert not any(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3] for i, a in enumerate(boxes) for b in boxes[i + 1:])
+
+
+@needs_chromium
+@pytest.mark.parametrize("height, labels", [(300, 5), (design_tokens.GLANCE_CHART_HEIGHT_PX, 5), (design_tokens.GLANCE_CHART_FIT_HEIGHT_PX, 3)])
+def test_investment_y_axis_labels_do_not_overlap(height, labels) -> None:
+    """The y axis asks for four ticks from 160 px up (the 300 px and the 182 px glance drawings keep their five labels) and
+    for two below it: the glance fit's 140 px chart has a 44 px plot, where five 10 px labels printed over one another."""
+    from app.services.charts import data
+
+    spec = data.investment_spec(_small_final_schedule(), height=height)
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"investment-ticks-{height}")
+    ys = sorted(float(y) for y in re.findall(r'class="tick"[^>]*transform="translate\(0,(-?[\d.]+)\)"', image.svg))
+    assert all(low - high >= 12 for high, low in zip(ys, ys[1:])), ys  # a 10 px label needs a 12 px line of its own
+    assert len(ys) == labels
+    assert {float(v) for v in re.findall(r'font-size="([\d.]+)"', image.svg)} == {10.0}  # drawn at 10 px, not scaled down
 
 
 @needs_chromium
