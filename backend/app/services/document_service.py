@@ -836,11 +836,15 @@ def _markdown_text_to_print_html(
     """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
     Upwork-safe, fills the running header; fonts is the @font-face CSS: the embedded data URIs unless the caller passes
     another (the preview passes the route URLs), so a print never falls back to Arial silently. layout carries the layout
-    pass's changes to this render (layout.sentinels: the invisible page-measurement marks of pass 1, never in a final HTML)."""
+    pass's changes to this render: the invisible page-measurement marks of pass 1 (never in a final HTML) and the levers
+    (packed sections, glance fit, figures and wording added, a section replaced, a filler section, prose spans removed)."""
     if fonts is None:
         fonts = design_tokens.font_face_css("data")
     header_left, header_right = (header[0], f"Confidential · Prepared for {header[1]}") if header else ("", "")
-    compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
+    if layout is not None and layout.compact_headings is not None:
+        compact_headings = layout.compact_headings  # the pass's own decision wins over the renderer's page-unit estimate
+    else:
+        compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
                            visuals=visuals, preview_band=preview_band, tiles=tiles, layout=layout)
