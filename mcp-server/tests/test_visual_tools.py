@@ -157,3 +157,21 @@ def test_legacy_slots_do_not_drive_the_hint() -> None:
     cover, legacy = summary["slots"]
     assert cover["legacy"] is False and legacy["legacy"] is True and legacy["newer_ready_candidates"] == 1
     assert summary["hint"] == "No visual work is in progress."  # a retired row's newer candidate is not a reason to act
+
+
+CREDITS_MESSAGE = "Comfy Cloud refused the job: subscription or credits required"  # worker.CREDITS_MESSAGE, relayed as request.error
+CREDITS_FAILED = {
+    "proposal_id": "p1", "include_visuals": True, "applies": True, "review_in_progress": False,
+    "request": {"id": "r3", "status": "failed", "slots": ["cover"], "error": CREDITS_MESSAGE, "active": False},
+    "counts": {"choose": 0, "generating": 0, "failed": 1},
+    "slots": [{"slot": "cover", "label": "Cover", "status": "failed", "scene": "s", "caption": None, "skipped": False,
+               "approved_candidate_id": None, "legacy": False,
+               "candidates": [{"id": "c5", "status": "failed", "error": CREDITS_MESSAGE}, {"id": "c6", "status": "failed", "error": CREDITS_MESSAGE}]}],
+}
+
+
+def test_hint_shows_credits_message() -> None:
+    summary = _tool_json(call(build_server(FixedStateClient(CREDITS_FAILED)), "get_visuals", {"proposal_id": PID}))
+    assert summary["hint"] == f"The last generation failed: {CREDITS_MESSAGE}"
+    assert summary["slots"][0]["failed_candidates"] == 2 and summary["slots"][0]["last_error"] == CREDITS_MESSAGE
+    assert "No visual work" not in summary["hint"]
