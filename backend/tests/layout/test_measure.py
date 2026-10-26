@@ -207,23 +207,31 @@ def test_figure_sentinel_is_the_last_child_of_its_figure() -> None:
     assert SENTINEL_LINE.sub("", marked) == plain
 
 
+def _page_texts(pdf: Path) -> list[str]:
+    """The text of every page that has any, sentinel text taken out. A page with no text of its own (a blank page, or an
+    empty page a sentinel at the page bottom makes) is left out."""
+    texts = (re.sub(r"\s+", " ", re.sub(rf"{SENTINEL_PREFIX}\S*", " ", page.extract_text() or "")).strip() for page in PdfReader(str(pdf)).pages)
+    return [text for text in texts if text]
+
+
 @needs_chromium
-def test_real_render_with_sentinels_keeps_the_pages_and_finds_every_section_end(standard_bound, fake_render, pdf_dir) -> None:
-    """The invariant the layout loop stands on, through the production printer: the pass-1 render has the pages of the
-    plain one (sentinels move no content) and measure_pdf finds the end of every section in the map, in document order,
-    Pricing included (its last callout ends at the page bottom, where a sentinel is clamped to the edge)."""
+def test_real_render_with_sentinels_moves_no_content_and_finds_every_section_end(standard_bound, fake_render, pdf_dir) -> None:
+    """The invariant the layout loop stands on, through the production printer: every page of the pass-1 render carries
+    the text it carries in the plain render (a sentinel moves no content across a page break; the one thing it can add is
+    an empty page, see measure_pdf), and measure_pdf finds the end of every section in the map, in document order, Pricing
+    included (its last callout ends at the page bottom, where a sentinel is clamped to the edge)."""
     s, p, base_dir = standard_bound
     client = s.get(Client, p.client_id)
     draft = engagement_binding.bind(s, p, bind_standard(s, p, docs.latest_proposal_draft(s, p.id), charts=True), charts=True)
     markdown = docs._render_markdown(p, client, [], None, draft, base_dir, visuals=None)
     options = dict(charts=docs._draft_charts(draft), header=docs._print_header(p, client), tiles=docs._print_tiles(p, client, draft))
-    pages = {}
     for name, layout in (("plain", None), ("marked", LayoutOverrides(sentinels=True))):
         (pdf_dir / f"{name}.html").write_text(docs._markdown_text_to_print_html(markdown, base_dir, "t", layout=layout, **options), encoding="utf-8")
         docs._render_html_to_pdf(pdf_dir / f"{name}.html", pdf_dir / f"{name}.pdf")
-        pages[name] = len(PdfReader(str(pdf_dir / f"{name}.pdf")).pages)
+    assert len(_page_texts(pdf_dir / "plain.pdf")) > 4  # the text really was read
+    assert _page_texts(pdf_dir / "marked.pdf") == _page_texts(pdf_dir / "plain.pdf")
     mapping = docs._sentinel_map(markdown)
     measure = measure_pdf(pdf_dir / "marked.pdf", mapping)
-    assert pages["marked"] == pages["plain"] == measure.page_count
+    assert measure.page_count == len(PdfReader(str(pdf_dir / "marked.pdf")).pages)
     assert [e.heading for e in measure.sections] == list(mapping.values())  # all found, in document order
-    assert all(page.sections for page in measure.pages[1:]) and measure.pages[0].sections == ()  # every page after the cover is in a section
+    assert measure.pages[0].sections == () and all(page.sections for page in measure.pages[1:measure.sections[-1].page])  # none on the cover, every page up to the last end in a section

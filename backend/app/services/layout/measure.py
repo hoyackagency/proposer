@@ -19,9 +19,9 @@ _SAME_LINE_IN = 0.02  # ink this far below a section's sentinel belongs to the n
 # A sentinel after a block that ends at the page bottom is clamped to the bottom edge, its baseline 0.006 in below it
 # (probed); the running footer sits 0.18 in below the band, so a hair of slack keeps that sentinel and nothing else.
 _BOTTOM_SLACK_IN = 0.02
-# Chromium does not paint a glyph that lies wholly outside the page's content area, and a clamped sentinel's hyphens sit
-# below its edge: the text layer then reads LAYOUTMARKpricing for LAYOUTMARK-pricing. Slugs are matched without
-# punctuation and spaces (a letter or a digit rises above the baseline and is always painted).
+# Chromium leaves out a glyph that lies wholly below the page's content area, and a clamped sentinel's hyphens do: the
+# text layer reads LAYOUTMARKpricing for LAYOUTMARK-pricing (probed: hyphens, dots, underscores and spaces vanish there,
+# letters and digits, which rise above the baseline, stay). Slugs are matched without punctuation and spaces.
 _NOT_ALNUM = re.compile(r"[\W_]+")
 
 
@@ -84,7 +84,12 @@ def measure_pdf(pdf_path: Path, sentinels: Mapping[str, str]) -> LayoutMeasure:
     """Each page's fill and the page -> section map of a PDF printed from the pass-1 HTML. sentinels maps a slug to its
     section heading: only a slug that is a key ends a section (the last such sentinel per heading wins); any other
     sentinel (a figure's `<key>-fig<k>`, or a section the caller left out of the map) is ink only, like body text.
-    fill = (lowest body ink - 0.75) / 9.40, with sentinels counting as ink."""
+    fill = (lowest body ink - 0.75) / 9.40, with sentinels counting as ink.
+
+    Known limit: a section whose last block ends within its trailing margin of the page bottom (8 pt after a paragraph
+    or a callout; the Executive Summary ends with a rule) has its sentinel clamped to the bottom edge, and Chromium may
+    add an empty page after it (no body run at all, fill 0.0, listed under the following section). The final render,
+    without sentinels, has no such page."""
     reader = PdfReader(str(pdf_path))
     page_count = len(reader.pages)
     heading_of = {_NOT_ALNUM.sub("", slug): heading for slug, heading in sentinels.items()}
