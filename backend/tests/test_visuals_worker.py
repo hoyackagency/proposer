@@ -15,7 +15,7 @@ from app.services.hermes_client import HermesError
 from app.services.visuals import service, slots, storage, worker
 from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed, map_status
 from app.services.visuals.config import VisualConfig
-from tests.visual_fixtures import FakeComfy, gradient_png, visual_db  # noqa: F401
+from tests.visual_fixtures import FakeComfy, gradient_png, seed_standard, visual_db  # noqa: F401
 
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
 
@@ -454,3 +454,44 @@ def test_a_candidate_deleted_between_the_read_and_the_write_is_not_an_error(worl
     assert survivors[0].status == "ready"  # the other candidate was still polled in the same tick
     left = sorted(path.name for path in storage.proposal_dir(db.proposal.id).iterdir())
     assert left and all(name.startswith(str(survivors[0].id)) for name in left)  # nothing is left for the deleted one
+
+
+# --- Spec §5.9: a Comfy 402 stops submissions and says "credits" on every surface ---
+
+
+def test_worker_stops_after_402_and_fails_queued_without_submit(world, caplog) -> None:
+    db, comfy, clock, deps = world
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)  # two paid jobs are at Comfy
+    paid = {c.id for c in rows(db.engine, Candidate)}
+    assert len(paid) == 2 and comfy.submit_calls == 2
+    service.queue_candidates(db.session, db.proposal.id, "cover", SCENE, VisualConfig())  # two more, not yet submitted
+    db.session.commit()
+    comfy.credits_exhausted = True
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    fresh = [c for c in rows(db.engine, Candidate) if c.id not in paid]
+    assert len(fresh) == 2
+    assert all(c.status == "failed" and c.error == worker.CREDITS_MESSAGE and c.comfy_prompt_id is None for c in fresh)
+    assert comfy.submit_calls == 3  # one refused call; the second queued candidate was never offered to Comfy
+    assert all(c.status == "ready" for c in rows(db.engine, Candidate) if c.id in paid)  # paid jobs were still polled in the same tick
+    assert logged_failures(caplog) == []  # a refusal is a warning, not a traceback
+    assert service.credits_exhausted() is True
+
+
+def test_request_marked_failed_with_credits_message(world) -> None:
+    db, comfy, clock, deps = world
+    other = seed_standard(db.session)
+    service.regenerate(db.session, other, "cover", SCENE)  # another proposal's two queued candidates, same account
+    comfy.credits_exhausted = True
+    request = service.start_generation(db.session, db.proposal)
+    worker.tick(db.engine, deps)  # scenes written, two candidates queued, the first submit of the tick is refused
+    stored = rows(db.engine, Request, id=request.id)[0]
+    assert (stored.status, stored.error) == ("failed", worker.CREDITS_MESSAGE) and stored.finished_at is not None
+    assert len(rows(db.engine, Candidate)) == 4
+    assert all(c.status == "failed" and c.error == worker.CREDITS_MESSAGE and c.comfy_prompt_id is None for c in rows(db.engine, Candidate))
+    assert comfy.submit_calls == 1
+    assert service.latest_request(db.session, other.id) is None  # nothing to flip for a regenerate-only proposal
+    db.session.expire_all()
+    assert service.active_request(db.session, db.proposal.id) is None
+    assert service.state(db.session, db.proposal)["request"]["error"] == worker.CREDITS_MESSAGE  # what the panel's status line, the MCP hint and the pool runner print

@@ -16,7 +16,7 @@ from app.core.db import get_session, make_engine as db_make_engine
 from app.main import app
 from app.models import AgentRun, Client, Proposal
 from app.schemas.proposal_writer import ProposalDraft
-from app.services.visuals.comfy import ComfyError, map_status
+from app.services.visuals.comfy import ComfyCreditsExhausted, ComfyError, map_status
 
 DRAFT = ProposalDraft(
     overview_objectives="LMI runs five service locations and wants routine follow-up off the CEO's desk.",
@@ -144,12 +144,18 @@ def place_legacy(session, proposal) -> None:
 class FakeComfy:
     def __init__(self) -> None:
         self.submitted: list[str] = []
+        self.submit_calls = 0  # every submit offered to Comfy, refused ones included (submitted holds only the accepted)
         self.default = "success"
         self.fail_submit = 0
+        self.credits_exhausted = False  # every submit is refused with HTTP 402
         self.image = gradient_png(320, 136)
         self.on_fetch = None
 
     def submit(self, prompt, *, model, seed, aspect_ratio, resolution):
+        self.submit_calls += 1
+        if self.credits_exhausted:  # the 2026-10-25 outage reply
+            raise ComfyCreditsExhausted('Comfy Cloud returned HTTP 402: {"error":{"message":"Subscription or credits required '
+                                        'to queue workflows","type":"PAYMENT_REQUIRED"}}')
         if self.fail_submit:
             self.fail_submit -= 1
             raise ComfyError("network down")

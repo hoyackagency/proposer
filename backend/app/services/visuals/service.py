@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlmodel import select
@@ -32,6 +32,33 @@ class VisualRejected(ValueError):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+# Comfy credits (design §5.9). A Comfy 402 fails the queued candidates and the request with CREDITS_MESSAGE (worker.py), and
+# for CREDITS_HOLD after the refusal Generate and Regenerate answer 409 with the same message, so a known-empty account does
+# not spend an art-director call per click. The message lives here because worker.py imports this module, not the reverse.
+# The marker is process memory (the worker runs in the API process); a restart clears it.
+CREDITS_MESSAGE = "Comfy Cloud refused the job: subscription or credits required"
+CREDITS_HOLD = timedelta(minutes=10)
+credits_exhausted_since: datetime | None = None
+
+
+def mark_credits_exhausted() -> None:
+    """Record a Comfy credits refusal now; the worker calls it after a 402."""
+    global credits_exhausted_since
+    credits_exhausted_since = _now()
+
+
+def clear_credits_marker() -> None:
+    """Forget the refusal (the tests start every test clear; a restart does the same)."""
+    global credits_exhausted_since
+    credits_exhausted_since = None
+
+
+def credits_exhausted() -> bool:
+    """Whether Comfy refused a job for credits less than CREDITS_HOLD ago."""
+    since = credits_exhausted_since  # read once: the worker may set or clear it meanwhile
+    return since is not None and _now() - since < CREDITS_HOLD
 
 
 def standard_draft(session, proposal):

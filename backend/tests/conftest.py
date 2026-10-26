@@ -49,6 +49,19 @@ def db_session(isolated_global_engine):
 
 
 @pytest.fixture(autouse=True)
+def no_comfy_credits_hold():
+    """The ten-minute hold after a Comfy 402 (visuals.service.credits_exhausted) is process-wide state.
+
+    A test that provokes a 402 would otherwise leave Generate and Regenerate answering 409 for every test after it,
+    including the pipeline scenarios, which call Generate over HTTP without the visual_db fixture. So every test starts
+    with the marker clear.
+    """
+    from app.services.visuals import service
+
+    service.clear_credits_marker()
+
+
+@pytest.fixture(autouse=True)
 def writer_event_log_in_tmp(monkeypatch, tmp_path):
     """The writer's JSONL event log goes under tmp_path, never backend/logs/proposal_writer.jsonl.
 

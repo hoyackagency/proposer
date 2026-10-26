@@ -5,6 +5,8 @@ comfy_prompt_id is only ever polled, never resubmitted. A failed submit is retri
 when the job surely never reached Comfy; an unconfirmed one fails the candidate at once, and the owner can
 regenerate it. Known limitation: if the process dies in the milliseconds between Comfy accepting a job and the
 prompt id commit, that one job is submitted again; apart from that crash window an unconfirmed submit is never retried.
+A submit Comfy refuses for credits (HTTP 402) is not retried either: submitting stops, every queued candidate that has no
+job yet fails with CREDITS_MESSAGE, and so does the latest request of each proposal that held one (design §5.9).
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisu
 from app.services import llm_ledger
 from app.services.hermes_client import HermesError
 from app.services.visuals import art_direction, images, service, slots, storage
-from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed
+from app.services.visuals.comfy import ComfyClient, ComfyCreditsExhausted, ComfyError, ComfySubmitFailed
 from app.services.visuals.config import load_config
 
 LOG = logging.getLogger(__name__)
@@ -38,6 +40,7 @@ MAX_SUBMIT_ATTEMPTS = 3
 MAX_REQUEST_ATTEMPTS = 2
 NO_KEY = "COMFY_CLOUD_API_KEY is not configured"
 UNEXPECTED = "The visuals request failed unexpectedly"
+CREDITS_MESSAGE = service.CREDITS_MESSAGE  # the literal lives in service.py: a service -> worker import would be circular
 CLIENT_FIELDS = ("company_name", "legal_name", "contact_name", "website", "industry", "location", "known_context")
 
 
@@ -248,7 +251,31 @@ def _submit_queued(engine, deps: Deps, comfy) -> None:
                                                       or_(Candidate.next_poll_at.is_(None), Candidate.next_poll_at <= now))
                            .order_by(Candidate.created_at).limit(room)).all()
     for candidate_id in due:
-        _submit_one(engine, deps, comfy, candidate_id)
+        if not _submit_one(engine, deps, comfy, candidate_id):
+            break  # Comfy refused for credits and the queued candidates have failed: nothing more is offered to it
+
+
+def _stop_for_credits(engine, deps: Deps) -> None:
+    """Comfy refused a submit for credits (design §5.9): fail every queued candidate that has no job yet, flip each affected
+    proposal's latest request, and hold Generate and Regenerate for CREDITS_HOLD.
+
+    The account is shared, so the sweep covers every proposal. It touches only candidates that hold no paid job: a
+    submitted one keeps polling, and nothing with a comfy_prompt_id is ever submitted again. The stored error is the
+    fixed message, so no Comfy text reaches a row."""
+    now = deps.now()
+    with Session(engine) as session:
+        queued = session.exec(select(Candidate).where(Candidate.status == "queued", Candidate.comfy_prompt_id.is_(None))).all()
+        proposals = {candidate.proposal_id for candidate in queued}
+        for candidate in queued:
+            _fail(candidate, CREDITS_MESSAGE, now)
+            session.add(candidate)
+        for proposal_id in proposals:
+            request = service.latest_request(session, proposal_id)
+            if request is not None:  # done in practice; a queued one is spared its art-director call
+                request.status, request.error, request.finished_at = "failed", CREDITS_MESSAGE, now
+                session.add(request)
+        session.commit()
+    service.mark_credits_exhausted()
 
 
 def _record_failed_submit(engine, deps: Deps, candidate_id, exc: Exception, *, retry: bool) -> None:
@@ -268,45 +295,52 @@ def _record_failed_submit(engine, deps: Deps, candidate_id, exc: Exception, *, r
         session.commit()
 
 
-def _submit_one(engine, deps: Deps, comfy, candidate_id) -> None:
+def _submit_one(engine, deps: Deps, comfy, candidate_id) -> bool:
+    """Submit one queued candidate. False when Comfy refused it for credits: the caller stops submitting."""
     with Session(engine) as session:
         candidate = session.get(Candidate, candidate_id)
         if candidate is None or candidate.status != "queued" or candidate.comfy_prompt_id:
-            return
+            return True
         if comfy is None:
             _fail(candidate, NO_KEY, deps.now())
             session.add(candidate)
             session.commit()
-            return
+            return True
         prompt = candidate.prompt
         job = {"model": candidate.model, "seed": candidate.seed, "aspect_ratio": candidate.aspect_ratio,
                "resolution": candidate.resolution}
     try:
         prompt_id = comfy.submit(prompt, **job)
+    except ComfyCreditsExhausted as exc:
+        # No job was queued, and every other submit would be refused the same way: stop, rather than retry or go on.
+        LOG.warning("Comfy Cloud refused visual candidate %s (%s); submissions stop", candidate_id, exc)
+        _stop_for_credits(engine, deps)
+        return False
     except ComfySubmitFailed as exc:
         # Comfy may have queued (and charged) the job, so a retry could charge a second one. Fail it now.
         LOG.warning("submit for visual candidate %s failed and is not retried: %s", candidate_id, exc)
         _record_failed_submit(engine, deps, candidate_id, exc, retry=False)
-        return
+        return True
     except ComfyError as exc:  # the job surely never reached Comfy, so trying again is safe
         _record_failed_submit(engine, deps, candidate_id, exc, retry=True)
-        return
+        return True
     except Exception as exc:
         # Unexpected, so it is not retried either: Comfy may already have accepted the job, and a second submission
         # would be charged twice. Failing this one candidate also keeps the error from escaping tick, which would
         # leave the candidate queued and due and stall submission and polling for every proposal.
         LOG.exception("unexpected error submitting visual candidate %s", candidate_id)
         _record_failed_submit(engine, deps, candidate_id, exc, retry=False)
-        return
+        return True
     with Session(engine) as session:
         candidate = session.get(Candidate, candidate_id)
         if candidate is None:
-            return  # the proposal was deleted; the paid job finishes unclaimed
+            return True  # the proposal was deleted; the paid job finishes unclaimed
         now = deps.now()
         candidate.comfy_prompt_id, candidate.status, candidate.error = prompt_id, "submitted", None
         candidate.submitted_at, candidate.next_poll_at = now, now + timedelta(seconds=POLL_SECONDS)
         session.add(candidate)
         session.commit()
+    return True
 
 
 def _update(engine, candidate_id, **changes) -> bool:
