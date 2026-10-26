@@ -1,6 +1,8 @@
 """The HTML-stage layout levers. Rendering only: the stored Markdown never changes."""
 
 import html as html_mod
+import re
+from dataclasses import replace
 from pathlib import Path
 
 import app.services.design_tokens as dt
@@ -10,7 +12,9 @@ from app.services import charts as chart_service
 from app.services import engagement_binding
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER
 from app.services.engine_pricing import bind_standard
-from app.services.layout.overrides import LayoutOverrides, prose_html
+from app.services.export_check import extract
+from app.services.layout.measure import SENTINEL_PREFIX
+from app.services.layout.overrides import FillerInsert, LayoutOverrides, SectionInsert, SectionReplace, prose_html
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.visual_fixtures import visual_db  # noqa: F401
@@ -44,6 +48,10 @@ def _section(html: str, heading: str) -> str:
 def _glance(html: str) -> str:
     glance = html[html.index('<section class="section glance'):]
     return glance[:glance.index("</section>") + len("</section>")]
+
+
+def _figures(html: str) -> list[str]:
+    return re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html)
 
 
 def test_compact_override_wins_over_estimate() -> None:
@@ -179,3 +187,209 @@ def test_glance_fit_level_3_answers_none_when_the_redraw_fails(standard_bound, f
         assert docs._glance_fit_charts(charts, draft, 2) is charts  # below level 3 nothing is drawn, so nothing can fail
     unscheduled = draft.model_copy(update={"engagement": {**draft.engagement, "schedule": None}})
     assert docs._glance_fit_charts(charts, unscheduled, 3) is charts  # no schedule to draw from: the chart stays
+
+
+def test_insert_appended_after_section_content_and_numbered(standard_bound, fake_render) -> None:
+    s, p, tmp_path = standard_bound
+    table = "<table><tbody><tr><td>Unbilled work</td><td>One customer record</td></tr></tbody></table>"
+    layout = LayoutOverrides(inserts=[
+        SectionInsert(heading="Issues You Face", html=table, wording="Three issues, one record", kind="current_future"),
+        SectionInsert(heading="Pricing", html='<svg class="pricing_bar"><title>Share by phase</title></svg>',
+                      wording="Build is 58% of the total", kind="pricing_bar"),
+        SectionInsert(heading="Overview & Objectives", html='<div class="pull-line">Build once, run everywhere.</div>',
+                      wording="Build once, run everywhere.", kind=None),
+    ])
+    html = _html(s, p, tmp_path, layout=layout)
+    # "i" and "o" are each section's one paragraph, so the keep-with-next wrapper closes right after them (the "\n</div>\n").
+    assert re.search(r'<p[^>]*>i</p>\n</div>\n<figure class="chart table-figure">' + re.escape(table)
+                     + r'<figcaption class="numbered"><span class="fig-num">Figure 3\.1</span> — Three issues, one record</figcaption>'
+                     r'</figure>\n</section>$', _section(html, "Issues You Face"))
+    assert _section(html, "Pricing").endswith(
+        '<figure class="chart"><svg class="pricing_bar"><title>Share by phase</title></svg><figcaption class="numbered">'
+        '<span class="fig-num">Figure 6.3</span> — Build is 58% of the total</figcaption></figure>\n</section>')
+    assert re.search(r'<p[^>]*>o</p>\n</div>\n<div class="pull-line">Build once, run everywhere\.</div>\n</section>$', _section(html, "Overview & Objectives"))
+    assert _figures(html) == ["1.1", "3.1", "6.1", "6.2", "6.3"]  # a pull line takes no number
+    text = extract.from_print_html(html)
+    assert any("Build once, run everywhere." in sec.text for sec in text.sections)  # a pull line is checked text
+    assert not any("Unbilled work" in sec.text or "58%" in sec.text for sec in text.sections)  # figure text is hidden, as charts today
+    assert ".pull-line {" in html and "figure.chart.table-figure" in html
+    assert _html(s, p, tmp_path, layout=LayoutOverrides(inserts=[SectionInsert("Appendices", table, "t", "x")])) == _html(s, p, tmp_path)  # absent section: ignored
+
+
+def test_insert_in_the_glance_tail_follows_the_closed_keep_unit(standard_bound, fake_render) -> None:
+    """A section that ends inside a kept block (the glance tail) closes the wrapper before the insert: the figure is
+    never part of the unbreakable unit, and the wrapper stays balanced."""
+    s, p, tmp_path = standard_bound
+    insert = SectionInsert(GLANCE_HEADING, "<table></table>", "Cadence", "cadence")
+    glance = _glance(_html(s, p, tmp_path, layout=LayoutOverrides(inserts=[insert])))
+    assert re.search(r'</ul>\n</div>\n<figure class="chart table-figure"><table></table><figcaption class="numbered">'
+                     r'<span class="fig-num">Figure 1\.2</span> — Cadence</figcaption></figure>\n</section>$', glance)
+    assert glance.count("<div") == glance.count("</div>")
+
+
+def test_figure_inserts_bring_the_chart_css_when_no_chart_was_drawn() -> None:
+    """The chart CSS blocks (break rules, caption type) are part of a print only when it carries a chart; a figure the
+    layout pass inserts is a chart figure too, a pull line is not."""
+    md = "# T\n\n# Pricing\n\nIntro.\n"
+    assert dt.CHART_FIGURE_CSS not in docs._markdown_text_to_print_html(md, TMP, "t")
+    figure = LayoutOverrides(inserts=[SectionInsert("Pricing", "<svg></svg>", "Cap", "k")])
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=figure)
+    assert dt.CHART_FIGURE_CSS in html and dt.TOKEN_CHART_CSS in html
+    pull = LayoutOverrides(inserts=[SectionInsert("Pricing", '<div class="pull-line">x</div>', "x", None)])
+    assert dt.CHART_FIGURE_CSS not in docs._markdown_text_to_print_html(md, TMP, "t", layout=pull)
+
+
+def test_replace_swaps_body_keeps_heading(standard_bound, fake_render) -> None:
+    s, p, tmp_path = standard_bound
+    layout = LayoutOverrides(replaces=[
+        SectionReplace(heading="Overview & Objectives", html=prose_html("Shorter overview."), wording="Shorter overview."),
+        SectionReplace(heading="Pricing", html="<p>Pricing, tightened.</p>", wording="Pricing, tightened.")])
+    html = _html(s, p, tmp_path, layout=layout)
+    # The replacement html is the section's first block: it sits inside the keep-with-next wrapper, which closes after it.
+    assert re.fullmatch(r'<section class="section density-body">\n<div class="keep-with-next">\n<h1[^>]*><span class="num">2</span>Overview &amp; Objectives</h1>\n'
+                        r"<p>Shorter overview\.</p>\n</div>\n</section>", _section(html, "Overview & Objectives"))
+    pricing = _section(html, "Pricing")
+    assert "<p>Pricing, tightened.</p>" in pricing and "<table" not in pricing
+    assert pricing.count('<figure class="chart">') == 2  # marker lines survive a swap: the figures stay
+    assert _figures(html) == ["1.1", "6.1", "6.2"]
+    assert _section(html, "Issues You Face") == _section(_html(s, p, tmp_path), "Issues You Face")
+    assert "<p>o</p>" not in html
+
+
+def test_replace_drops_sub_headings_and_the_whole_body_up_to_the_next_section() -> None:
+    md = ("# T\n\n# Overview & Objectives\n\nOld text.\n\n## A sub-heading\n\n- an item\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n"
+          "# An authored heading\n\nMore old text.\n\n# Issues You Face\n\nKept.\n")
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(
+        replaces=[SectionReplace("Overview & Objectives", "<p>New text.</p>", "New text.")]))
+    overview = _section(html, "Overview & Objectives")
+    assert "<p>New text.</p>" in overview
+    for gone in ("Old text.", "A sub-heading", "an item", "<table", "An authored heading", "More old text."):
+        assert gone not in overview
+    assert "<p>Kept.</p>" in _section(html, "Issues You Face") and overview.count("<div") == overview.count("</div>")
+
+
+def test_filler_is_numbered_section_without_page_break(standard_bound, fake_render) -> None:
+    s, p, tmp_path = standard_bound
+    label = "Hoyack's proposed approach for this engagement; confirmed at kickoff"
+    filler = FillerInsert(after_heading="Solutions That Define Success", heading="How we run the engagement",
+                          html=f'<p class="proposed-label">{label}</p>{prose_html("A weekly call and a written status note.")}',
+                          wording="A weekly call and a written status note.")
+    cadence = SectionInsert(heading="How we run the engagement", html="<table><tbody><tr><td>Weekly</td></tr></tbody></table>",
+                            wording="Cadence", kind="cadence")
+    html = _html(s, p, tmp_path, layout=LayoutOverrides(filler=filler, inserts=[cadence]))
+    # The filler heading and its label line (the first paragraph of filler.html) are one keep-with-next unit, like every other heading (§5.2).
+    assert re.search(r'</section>\n<section class="section filler compact density-body">\n<div class="keep-with-next">\n<h1[^>]*><span class="num">5</span>'
+                     r'How we run the engagement</h1>\n<p class="proposed-label">' + re.escape(label) + r'</p>\n</div>\n<p>A weekly call', html)
+    assert html.index("Solutions That Define Success</h1>") < html.index("How we run the engagement</h1>") < html.index("Scope Limitations (Phase 1)</h1>")
+    assert "<td>5  How we run the engagement</td>" in html and "<td>6  Scope Limitations (Phase 1)</td>" in html
+    assert "<td>7  Pricing</td>" in html and "<td>8  Executive Summary</td>" in html
+    assert _figures(html) == ["1.1", "5.1", "7.1", "7.2"]  # the filler's own figure, then Pricing renumbered
+    assert ".proposed-label {" in html
+    assert ".section.filler {" not in html  # no rule of its own: `.section.compact` (the component CSS) removes the page break
+    # An anchor the document does not have: the filler is ignored, nothing else changes.
+    assert _html(s, p, tmp_path, layout=LayoutOverrides(filler=replace(filler, after_heading="Appendices"))) == _html(s, p, tmp_path)
+
+
+def test_filler_without_a_leading_paragraph_is_one_keep_unit() -> None:
+    """With no label paragraph to pair with its heading, the whole html is the heading's unit, closed before the filler's own figure."""
+    md = "# T\n\n# Solutions That Define Success\n\ntext\n\n# Pricing\n\np\n"
+    filler = FillerInsert("Solutions That Define Success", "Phase gates", "<ul>\n<li>a</li>\n</ul>", "a")
+    layout = LayoutOverrides(filler=filler, inserts=[SectionInsert("Phase gates", "<table></table>", "Gates", "phase_gate")])
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=layout)
+    assert ('</section>\n<section class="section filler compact density-body">\n<div class="keep-with-next">\n<h1><span class="num">2</span>Phase gates</h1>\n'
+            '<ul>\n<li>a</li>\n</ul>\n</div>\n<figure class="chart table-figure"><table></table><figcaption class="numbered">'
+            '<span class="fig-num">Figure 2.1</span> — Gates</figcaption></figure>\n</section>\n<section class="section pricing') in html
+    assert '<h1><span class="num">3</span>Pricing</h1>' in html and _figures(html) == ["2.1"]  # Pricing is renumbered
+
+
+def test_filler_ignored_when_it_cannot_be_numbered(standard_bound, fake_render) -> None:
+    """A filler needs a numbered section to follow and a heading the document does not already have: after the contract or
+    the front matter, or under an existing section's name, it is ignored."""
+    s, p, tmp_path = standard_bound
+    plain = _html(s, p, tmp_path)
+    for after, heading in (("Master Services Agreement", "Phase gates"), ("Document Version History", "Phase gates"),
+                           ("Solutions That Define Success", "Pricing")):
+        filler = FillerInsert(after, heading, "<p>g</p>", "g")
+        assert _html(s, p, tmp_path, layout=LayoutOverrides(filler=filler)) == plain
+
+
+def test_remove_spans_only_when_exact_match() -> None:
+    md = ("# T\n\n# Overview & Objectives\n\nFirst sentence. Second sentence.\n\nThird paragraph.\n\n"
+          "# Issues You Face\n\nSecond sentence.\n")
+    layout = LayoutOverrides(remove_spans={"Overview & Objectives": ["Second sentence.", "second sentence.", "Not present."]})
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=layout)
+    overview = _section(html, "Overview & Objectives")
+    assert "<p>First sentence.</p>" in overview and "<p>Third paragraph.</p>" in overview and "Second sentence." not in overview
+    assert "<p>Second sentence.</p>" in _section(html, "Issues You Face")  # the same words in another section stay
+    assert docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(remove_spans={"Pricing": ["First sentence."]})) == docs._markdown_text_to_print_html(md, TMP, "t")
+
+
+def _spans(md: str, section: str, *spans: str) -> str:
+    return docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(remove_spans={section: list(spans)}))
+
+
+def test_remove_spans_leaves_no_double_space_and_keeps_authored_hard_breaks() -> None:
+    """A span taken out of the middle of a line goes with one of the spaces that joined it, never both: two spaces in a row
+    print as a forced line break. An authored trailing double space is a hard break and stays."""
+    head = "# T\n\n# Overview & Objectives\n\n"
+    html = _spans(head + "First sentence. Second sentence. Third sentence.\n", "Overview & Objectives", "Second sentence.")
+    assert "<p>First sentence. Third sentence.</p>" in html and "<br>" not in html
+    html = _spans(head + "Second sentence. Third sentence.\n", "Overview & Objectives", "Second sentence.")
+    assert "<p>Third sentence.</p>" in html and "<br>" not in html
+    html = _spans(head + "Line one.  \nLine two. Second sentence.\n", "Overview & Objectives", "Second sentence.")
+    assert "<p>Line one.<br> Line two.</p>" in html  # the hard break after "Line one." is the author's and is kept
+    html = _spans(head + "A span.\n\nSecond sentence.\n\nAfter.\n", "Overview & Objectives", "Second sentence.")
+    assert "<p>A span.</p>" in html and "<p>After.</p>" in html and "Second sentence." not in html
+
+
+def test_remove_spans_takes_an_emptied_list_item_with_its_text() -> None:
+    """A span that is a whole bullet's text removes the bullet: no bare marker is left to print as a paragraph."""
+    md = "# T\n\n# Overview & Objectives\n\n- First item.\n- Second sentence.\n- Third item.\n\n1. One.\n2. Another sentence.\n"
+    html = _spans(md, "Overview & Objectives", "Second sentence.", "Another sentence.")
+    overview = _section(html, "Overview & Objectives")
+    assert "<ul>\n<li>First item.</li>\n<li>Third item.</li>\n</ul>" in overview
+    assert "<ol>\n<li>One.</li>\n</ol>" in overview and "<p>-</p>" not in overview and "<p>2.</p>" not in overview
+
+
+SENTINEL_LINE = re.compile(r'\n<div class="layout-sentinel"[^<]*</div>')
+
+
+def test_levers_keep_the_measurement_marks_where_the_pass_reads_them(standard_bound, fake_render) -> None:
+    """With every lever pulled, a measuring render differs from the final one by its sentinel lines alone: a section ends
+    with its sentinel (a replaced section, the filler section too) and an inserted figure ends with its own, as its last
+    child, numbered after the section's other figures; the wrappers stay balanced."""
+    s, p, tmp_path = standard_bound
+    filler = FillerInsert("Solutions That Define Success", "How we run the engagement",
+                          '<p class="proposed-label">Label.</p><p>A weekly call.</p>', "A weekly call.")
+    levers = dict(filler=filler, glance_fit_level=2, inserts=[
+        SectionInsert("Pricing", "<svg></svg>", "Share by phase", "pricing_bar"),
+        SectionInsert("How we run the engagement", "<table></table>", "Cadence", "cadence")],
+        replaces=[SectionReplace("Overview & Objectives", "<p>Short.</p>", "Short.")])
+    plain = _html(s, p, tmp_path, layout=LayoutOverrides(**levers))
+    marked = _html(s, p, tmp_path, layout=LayoutOverrides(sentinels=True, **levers))
+    assert SENTINEL_LINE.sub("", marked) == plain
+    slugs = re.findall(rf"{SENTINEL_PREFIX}-([a-z0-9-]+)</div>", marked)
+    assert slugs.count("how-we-run-the-engagement") == 1 and "how-we-run-the-engagement-fig1" in slugs
+    assert slugs.index("how-we-run-the-engagement-fig1") < slugs.index("how-we-run-the-engagement") < slugs.index("scope-limitations-phase-1")
+    assert slugs[slugs.index("pricing-fig2") + 1] == "pricing-fig3" and "overview-objectives" in slugs
+    assert re.search(r'Share by phase</figcaption>\n<div class="layout-sentinel"[^<]*>LAYOUTMARK-pricing-fig3</div></figure>', marked)
+    assert marked.count("<div") == marked.count("</div>") and marked.count("<section") == marked.count("</section>")
+
+
+def test_markdown_file_unchanged_by_overrides(standard_bound, fake_render) -> None:
+    s, p, tmp_path = standard_bound
+    client = s.get(Client, p.client_id)
+    draft = _bound_draft(s, p)
+    before = docs._render_markdown(p, client, [], None, draft, tmp_path)
+    path = tmp_path / "unchanged.md"
+    path.write_text(before, encoding="utf-8")
+    stamp = path.stat().st_mtime_ns
+    layout = LayoutOverrides(compact_headings={"Issues You Face"}, glance_fit_level=2,
+                             inserts=[SectionInsert("Issues You Face", "<table></table>", "t", "current_future")],
+                             replaces=[SectionReplace("Overview & Objectives", "<p>x</p>", "x")],
+                             filler=FillerInsert("Solutions That Define Success", "Phase gates", "<p>g</p>", "g"),
+                             remove_spans={"Executive Summary": ["Not in the draft."]})
+    html = docs._markdown_to_print_html(path, charts=docs._draft_charts(draft), header=HEADER, layout=layout)
+    assert "Phase gates</h1>" in html and '<section class="section glance glance-compact density-dense">' in html
+    assert path.read_text(encoding="utf-8") == before and path.stat().st_mtime_ns == stamp
+    assert docs._render_markdown(p, client, [], None, draft, tmp_path) == before

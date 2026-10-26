@@ -40,7 +40,7 @@ from app.services.document_storage import _slug, artifact_name, claim, discarded
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
 from app.services.layout.measure import sentinel_html
-from app.services.layout.overrides import LayoutOverrides
+from app.services.layout.overrides import LayoutOverrides, SectionInsert, SectionReplace
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from app.services.proposal_writer_service import latest_proposal_draft
@@ -769,7 +769,7 @@ def _glance_fit_charts(charts: dict | None, draft, level: int) -> dict | None:
     glance investment chart is drawn again at design_tokens.GLANCE_CHART_FIT_HEIGHT_PX (a chart-cache render, not one of the
     export's Chromium renders) and replaces the taller one; every other chart and the omissions are carried over. Without an
     investment chart or a schedule there is nothing to redraw. A redraw that fails answers None, never an exception: the
-    glance keeps the chart it has and the layout pass reports the page left."""
+    caller (who passed charts) keeps the charts it has, and the layout pass reports the page left."""
     schedule = (getattr(draft, "engagement", None) or {}).get("schedule")
     if level < 3 or not charts or "investment" not in (charts.get("images") or {}) or schedule is None:
         return charts
@@ -816,10 +816,16 @@ def _chart_image(charts: dict | None, line: str):
     return (charts.get("images") or {}).get(match.group(1))
 
 
+def _figure_html(body: str, caption: str, figure: str | None = None, sentinel: str = "", css_class: str = "chart") -> str:
+    """A numbered figure: its body (a chart's SVG, a table) and caption. sentinel (pass 1) is the figure's last child,
+    never a sibling after it."""
+    return (f'<figure class="{css_class}">{body}<figcaption{_numbered(figure)}>{_figure_number_html(figure)}'
+            f"{html.escape(caption)}</figcaption>{sentinel}</figure>")
+
+
 def _chart_figure_html(image, figure: str | None = None, sentinel: str = "") -> str:
     """The numbered chart figure; sentinel (pass 1) is the figure's last child, never a sibling after it."""
-    return (f'<figure class="chart">{image.svg}<figcaption{_numbered(figure)}>{_figure_number_html(figure)}'
-            f"{html.escape(image.caption)}</figcaption>{sentinel}</figure>")
+    return _figure_html(image.svg, image.caption, figure, sentinel)
 
 
 def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path | None = None) -> str:
@@ -869,7 +875,9 @@ def _markdown_text_to_print_html(
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
                            visuals=visuals, preview_band=preview_band, tiles=tiles, layout=layout)
-    css = design_tokens.print_css(preview=preview, charts=bool(charts and charts.get("images")),
+    # A figure the layout pass adds is a chart figure too: it brings the chart CSS even when the document drew no chart.
+    figures = bool(charts and charts.get("images")) or bool(layout is not None and any(insert.kind for insert in layout.inserts))
+    css = design_tokens.print_css(preview=preview, charts=figures,
                                   visuals=bool(visuals and visuals.placed), header_left=header_left,
                                   header_right=header_right, footer_left=FOOTER_LEFT, fonts=fonts)
     return f"""<!doctype html>
@@ -888,6 +896,53 @@ def _markdown_text_to_print_html(
 """
 
 
+_EMPTY_LIST_ITEM = re.compile(r"\s*(?:[-*]|\d+\.)\s*")
+
+
+def _without_spans(body: list[str], spans: list[str]) -> list[str]:
+    """One section's lines with each span's first occurrence taken out of the section's text, when it is still there.
+    The space that joined the span to its neighbour goes with it (the one after it, else the one before): two spaces in a
+    row would print as a forced line break. Lines are not right-stripped, since a trailing double space is an authored hard
+    break; a line left blank is empty, and a list item left with its marker alone goes."""
+    text = "\n".join(body)
+    changed = False
+    for span in spans:
+        start = text.find(span) if span.strip() else -1
+        if start < 0:
+            continue
+        end = start + len(span)
+        if text[end:end + 1] == " ":
+            end += 1
+        elif start > 0 and text[start - 1] == " ":
+            start -= 1
+        text = text[:start] + text[end:]
+        changed = True
+    if not changed:
+        return body
+    kept = [line for line in text.split("\n") if not _EMPTY_LIST_ITEM.fullmatch(line)]
+    return ["" if not line.strip() else line for line in kept]
+
+
+def _apply_remove_spans(markdown: str, remove_spans: dict[str, list[str]]) -> str:
+    """The Markdown with each listed section's prose spans taken out, for one render only (the stored Markdown is never
+    rewritten). A section's text runs from its heading line to the next top-level heading, as _extract_markdown_sections
+    reads it; a span goes only while it still occurs in that text exactly, so a stale list can never half-edit a section."""
+    sections: list[tuple[str | None, list[str]]] = [(None, [])]
+    for line in markdown.splitlines():
+        match = re.match(r"^#\s+(.+?)\s*$", line)
+        if match:
+            sections.append((_clean_markdown(match.group(1)), [line]))
+        else:
+            sections[-1][1].append(line)
+    lines: list[str] = []
+    for heading, chunk in sections:
+        spans = remove_spans.get(heading) if heading is not None else None
+        if spans:
+            chunk = chunk[:1] + _without_spans(chunk[1:], spans)  # the heading line stays as it is
+        lines.extend(chunk)
+    return "\n".join(lines)
+
+
 def _parse_markdown(
     markdown: str,
     base_dir: Path,
@@ -900,6 +955,8 @@ def _parse_markdown(
     tiles: list[tuple[str, str]] | None = None,
     layout: LayoutOverrides | None = None,
 ) -> str:
+    if layout is not None and layout.remove_spans:
+        markdown = _apply_remove_spans(markdown, layout.remove_spans)
     lines = markdown.splitlines()
     # Build the printed TOC from the headings this document actually contains, so a
     # suppressed section (e.g. Scope Limitations) never leaves an orphan TOC row.
@@ -913,6 +970,21 @@ def _parse_markdown(
     # Section numbers are rendered here, never written into the Markdown (WS13): only the TOC sections, as Word numbers
     # them, so an authored `# ` line in a draft body or an MSA article never takes (or shifts) a number.
     numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
+    # The layout pass's filler is a section of its own: it takes a number and a TOC row right after the section it follows,
+    # and everything after it is renumbered. It is ignored when that section is not a numbered one of this document, or
+    # when the document already has a heading of that name.
+    filler = layout.filler if layout is not None else None
+    if filler is not None and (numbers.get(filler.after_heading) is None or filler.heading in present_headings):
+        filler = None
+    if filler is not None:
+        toc_items.insert(toc_items.index(filler.after_heading) + 1, filler.heading)
+        numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
+    inserts: dict[str, list[SectionInsert]] = {}
+    replacements: dict[str, SectionReplace] = {}
+    if layout is not None:
+        for insert in layout.inserts:
+            inserts.setdefault(insert.heading, []).append(insert)
+        replacements = {swap.heading: swap for swap in layout.replaces}
     version = _version_history_version(lines)
     output: list[str] = []
     paragraph: list[str] = []
@@ -947,6 +1019,7 @@ def _parse_markdown(
     glance_fit = layout.glance_fit_level if layout is not None else 0
     glance_block: str | None = None
     pointer_written = False
+    skip_body = False  # the open section's body was replaced: its lines are dropped, only the <!-- markers print
 
     def next_figure() -> str | None:
         nonlocal figure_count
@@ -1057,6 +1130,16 @@ def _parse_markdown(
         section_figures += 1
         return "\n" + sentinel_html(f"{_section_slug(section_heading)}-fig{section_figures}")
 
+    def emit_inserts(heading: str) -> None:
+        """What the layout pass adds at the end of a section's content: a figure, numbered with the section's other
+        figures (the section still holds the count), or, with no kind, a block that prints as it is and takes no number."""
+        for insert in inserts.get(heading, ()):
+            if insert.kind is None:
+                output.append(insert.html)
+            else:
+                output.append(_figure_html(insert.html, insert.wording, next_figure(), figure_sentinel(),
+                                           "chart table-figure" if "<table" in insert.html else "chart"))
+
     def close_section() -> None:
         nonlocal section_open, cover_open
         if cover_open:
@@ -1065,10 +1148,41 @@ def _parse_markdown(
             cover_open = False
         if section_open:
             close_keep()
+            emit_inserts(section_heading)
             if sentinels_on:
                 output.append(sentinel_html(_section_slug(section_heading)))
             output.append("</section>")
             section_open = False
+            if filler is not None and section_heading == filler.after_heading:
+                write_filler()
+
+    def write_filler() -> None:
+        """The layout pass's filler section, printed where the section it follows ends. `compact` takes away the page
+        break, so it starts on that section's last page when it fits there; its heading and its first block (the label
+        line) are one keep-with-next unit, like every heading's, and the rest of its html follows the unit."""
+        nonlocal section_open, section_heading, section_figures, figure_section, figure_count
+        number = numbers[filler.heading]
+        output.append('<section class="section filler compact density-body">')
+        section_open = True
+        section_heading, section_figures = filler.heading, 0
+        figure_section, figure_count = number, 0
+        open_keep("next")
+        output.append(_h1_html(filler.heading, number))
+        first, closing, rest = filler.html.partition("</p>")
+        if closing and re.match(r"\s*<p[\s>]", filler.html):
+            output.append(first + closing)
+            close_keep()
+            if rest:
+                output.append(rest)
+        else:  # no leading paragraph to pair with the heading: the whole html is the unit
+            if filler.html:
+                output.append(filler.html)
+            close_keep()
+        emit_inserts(filler.heading)
+        if sentinels_on:
+            output.append(sentinel_html(_section_slug(filler.heading)))
+        output.append("</section>")
+        section_open = False
 
     def close_signature() -> None:
         nonlocal signature_open
@@ -1104,6 +1218,9 @@ def _parse_markdown(
             else:
                 output.append('<div class="signature-spacer"></div>')
             continue
+
+        if skip_body and not line.startswith("#") and not line.strip().startswith("<!--"):
+            continue  # the layout pass replaced this section's body; the markers stay, so its charts and picture still print
 
         if line.strip().startswith("|") and line.strip().endswith("|"):
             flush_paragraph()
@@ -1188,20 +1305,26 @@ def _parse_markdown(
             if text == "Master Services Agreement":
                 in_msa = True
                 class_name = "msa"
+            if skip_body:
+                if not (level == 1 and class_name):
+                    continue  # a sub-heading, or an authored heading, inside a body the layout pass replaced
+                skip_body = False
             if glance_fit >= 2 and level == 1 and class_name == "section glance":
                 class_name += " glance-compact"  # the fit's second step: tighter spacing (design_tokens.LAYOUT_CSS)
             number = numbers.get(text) if level == 1 and not in_msa else None
+            if level == 1 and class_name:
+                # A section (or the cover) opens: the one closing is finished first, so the figures the layout pass adds to
+                # it are numbered in it, and only then do figures count afresh.
+                close_section()
             if level == 1 and (text in numbers or in_msa):
                 # A section of the TOC (numbered or front matter) or the MSA opens: figures count afresh in it. An
                 # authored heading inside a section keeps that section's figure numbers running.
                 figure_section, figure_count = number, 0
             if level == 1 and class_name == "cover":
-                close_section()
                 cover_open = True
                 wrappers_allowed = False
                 output.append(f'<h1 class="proposal-title">{html.escape(text)}</h1>')
             elif level == 1 and class_name:
-                close_section()
                 output.append(f'<section class="{class_name}{_density_class(class_name)}">')
                 if preview_band is not None:
                     # @page margin boxes do not exist on screen; the preview shows the running header in the page.
@@ -1211,6 +1334,13 @@ def _parse_markdown(
                 wrappers_allowed = bool({"section", "msa"} & set(class_name.split()))
                 keep_heading(text, level)
                 output.append(_h1_html(text, number))
+                swap = replacements.get(text)
+                if swap is not None:
+                    # The replacement is the section's first block, so the heading's keep-with-next unit closes after it.
+                    if swap.html:
+                        output.append(swap.html)
+                    block_landed()
+                    skip_body = True
             elif level == 1:
                 keep_heading(text, level)
                 output.append(_h1_html(text, number))

@@ -186,7 +186,10 @@ p { orphans: 3; widows: 3; }
 
 # The layout pass's rules (spec §5.3, §5.6), part of every print stylesheet: inert until the pass prints the classes they
 # select. The glance rules are the fit's second step: the same page with its table, paragraph, list, tile and chart
-# spacing tightened (the .section.glance values in _component_css, a notch down). Token colours and sizes only.
+# spacing tightened (the .section.glance values in _component_css, a notch down). A pull line is a callout in the display
+# face; a table placed as a figure sits in the figure's frame; the label under a filler section's heading says the
+# section is Hoyack's proposal. A filler section has no rule of its own: the `compact` class already removes the page
+# break. Token colours and sizes only.
 LAYOUT_CSS = f"""
 .section.glance.glance-compact table {{ margin: 0.02in 0 0.06in; }}
 .section.glance.glance-compact th, .section.glance.glance-compact td {{ padding: 2pt 5pt; }}
@@ -194,6 +197,32 @@ LAYOUT_CSS = f"""
 .section.glance.glance-compact li {{ margin-bottom: 1pt; }}
 .section.glance.glance-compact .tiles {{ margin: {SPACE_PT[0] - 2}pt 0 {SPACE_PT[0]}pt; }}
 .section.glance.glance-compact figure.chart {{ margin: {SPACE_PT[0] - 2}pt 0 {SPACE_PT[0]}pt; }}
+.pull-line {{
+  background: {COLORS["callout_bg"]};
+  border-left: 3pt solid {COLORS["orange"]};
+  border-radius: 0 {RADIUS_PT}pt {RADIUS_PT}pt 0;
+  margin: {SPACE_PT[2]}pt 0;
+  padding: {SPACE_PT[1]}pt {SPACE_PT[2]}pt;
+  font-family: {font_stack("display")};
+  font-size: 15pt;
+  line-height: 1.15;
+  color: {COLORS["navy"]};
+  break-inside: avoid;
+  page-break-inside: avoid;
+}}
+figure.chart.table-figure table {{ margin: 0 0 {SPACE_PT[0]}pt; }}
+figure.chart.table-figure .fig-title {{
+  font-family: {font_stack("display")};
+  font-size: 13pt;
+  color: {COLORS["navy"]};
+  margin: 0 0 2pt;
+}}
+.proposed-label {{
+  font-size: {TYPE["small"].size_pt}pt;
+  font-style: italic;
+  color: {COLORS["grey"]};
+  margin: -{SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt;
+}}
 """
 
 CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
