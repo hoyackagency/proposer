@@ -11,6 +11,7 @@ from sqlmodel import Session
 from app.models import GeneratedDocument
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText
 from app.services.export_check.runner import run
+from app.services.layout.report import LayoutReport
 
 # The export route sets a list here and reads the check's duration and finding count back for its timing line.
 check_timing: ContextVar[list | None] = ContextVar("check_timing", default=None)
@@ -18,12 +19,13 @@ check_timing: ContextVar[list | None] = ContextVar("check_timing", default=None)
 
 def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: Path, filename: str, version: str,
            text: ExportText, facts: ExportFacts, force: bool, persist: bool,
-           cleanup: tuple[Path, ...] = ()) -> GeneratedDocument:
+           cleanup: tuple[Path, ...] = (), layout: LayoutReport | None = None) -> GeneratedDocument:
     """Check the rendered file at path and save its row (id document_id, storage_key the bare file name).
 
     persist=False is the dry run: the unsaved row comes back with its report. A blocked export that is not forced
     removes its file and raises ExportBlocked. The cleanup files (an export's intermediate by-products) go on every
-    outcome, and the file itself goes with any failure before its row is saved.
+    outcome, and the file itself goes with any failure before its row is saved. layout (a PDF export's layout report) is
+    attached to the report as data: it is never a finding, so it neither blocks nor changes the checks.
     """
     from app.services.company_profile import get_profile
 
@@ -31,6 +33,8 @@ def finish(session: Session, *, proposal_id, document_id: UUID, fmt: str, path: 
     try:
         check_started = time.perf_counter()
         report = run(text, facts, get_profile(session).check_severities)
+        if layout is not None:
+            report = report.model_copy(update={"layout": layout})
         if (sink := check_timing.get()) is not None:
             sink[:] = [round((time.perf_counter() - check_started) * 1000), len(report.findings)]
         fields = dict(id=document_id, proposal_id=proposal_id, format=fmt, storage_key=path.name, filename=filename,

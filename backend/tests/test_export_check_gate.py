@@ -1,13 +1,16 @@
 # backend/tests/test_export_check_gate.py
 import json
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlmodel import select
 
 import app.services.document_service as docs_module
 from app.models import Client, GeneratedDocument
-from app.services.export_check.model import ExportBlocked
+from app.services.export_check import gate
+from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText, Section
+from app.services.layout.report import LayoutReport
 
 from tests.test_msa_2026 import TEMPLATE, add_unfillable_field, api, bound  # noqa: F401  (fixtures)
 
@@ -43,6 +46,20 @@ def complete(s, proposal) -> None:
     client.entity_type, client.formation_jurisdiction, client.contact_title = "corporation", "Ohio", "President"
     s.add(client)
     s.commit()
+
+
+def test_finish_attaches_the_layout_report(out) -> None:
+    s, proposal, draft, directory = out
+    complete(s, proposal)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "x.pdf"
+    path.write_bytes(b"%PDF")
+    layout = LayoutReport(kit_state="absent", renders=2, pages=[], repairs=[], declined=[], kinds_used=[], left=[], wording=[])
+    kw = dict(proposal_id=proposal.id, fmt="pdf", path=path, filename="x.pdf", version="1.0",
+              text=ExportText(sections=[Section("Pricing", "Pricing", "x")]), facts=ExportFacts(format="pdf"), force=False, persist=False)
+    with_layout = gate.finish(s, document_id=uuid4(), layout=layout, **kw)
+    assert json.loads(with_layout.check_report_json)["layout"] == layout.model_dump(mode="json")
+    assert json.loads(gate.finish(s, document_id=uuid4(), **kw).check_report_json)["layout"] is None  # DOCX and Markdown exports
 
 
 @pytest.mark.parametrize("generate", [docs_module.generate_markdown, docs_module.generate_docx])
