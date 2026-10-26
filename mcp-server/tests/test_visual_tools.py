@@ -2,6 +2,7 @@
 """Visual tools proxy the visuals API, summarise the state, and never offer a pick."""
 
 import json
+import re
 
 from proposer_mcp.server import INSTRUCTIONS, build_server
 
@@ -36,14 +37,14 @@ def test_tools_proxy_the_visuals_endpoints() -> None:
     call(mcp, "get_visuals", {"proposal_id": PID})
     call(mcp, "generate_visuals", {"proposal_id": PID})
     call(mcp, "regenerate_visual", {"proposal_id": PID, "slot": "cover", "scene": "new scene"})
-    call(mcp, "update_visual_slot", {"proposal_id": PID, "slot": "concept_1", "caption": "One record"})
-    call(mcp, "update_visual_slot", {"proposal_id": PID, "slot": "banner_issues", "skipped": True})
+    call(mcp, "update_visual_slot", {"proposal_id": PID, "slot": "cover", "scene": "new scene"})
+    call(mcp, "update_visual_slot", {"proposal_id": PID, "slot": "cover", "skipped": True})
     assert fake.calls == [
         ("GET", f"/proposals/{PID}/visuals", None, None),
         ("POST", f"/proposals/{PID}/visuals/generate", None, None),
         ("POST", f"/proposals/{PID}/visuals/cover/regenerate", None, {"scene": "new scene"}),
-        ("PUT", f"/proposals/{PID}/visuals/concept_1", None, {"caption": "One record"}),
-        ("PUT", f"/proposals/{PID}/visuals/banner_issues", None, {"skipped": True}),
+        ("PUT", f"/proposals/{PID}/visuals/cover", None, {"scene": "new scene"}),
+        ("PUT", f"/proposals/{PID}/visuals/cover", None, {"skipped": True}),
     ]
 
 
@@ -122,3 +123,37 @@ def test_regenerate_visual_says_the_candidate_count_varies_and_that_it_can_confl
     description = tools["regenerate_visual"].description
     assert "new candidates for one slot (two by default)" in description and "two new candidates" not in description
     assert "409" in description and "still being generated" in description
+
+
+def _descriptions() -> dict[str, str]:
+    import asyncio
+
+    return {tool.name: tool.description for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+
+
+def test_generate_visuals_description_says_one_slot() -> None:
+    described = _descriptions()
+    for name in ("get_visuals", "generate_visuals", "regenerate_visual", "update_visual_slot"):
+        assert "cover" in described[name], name
+        assert not re.search(r"banner|concept|six|full set|per slot", described[name]), (name, described[name])
+    assert "two candidates" in described["generate_visuals"] and "one slot" in described["get_visuals"]
+    assert "legacy" in described["get_visuals"]  # retired rows are explained, not hidden
+    assert "cover image" in INSTRUCTIONS and "per slot" not in INSTRUCTIONS and "Proposer UI" in INSTRUCTIONS
+
+
+LEGACY_NEWER = {
+    "proposal_id": "p1", "include_visuals": True, "applies": True, "review_in_progress": False, "request": None,
+    "counts": {"choose": 0, "generating": 0, "failed": 0},
+    "slots": [{"slot": "cover", "label": "Cover", "status": "approved", "scene": "s", "caption": None, "skipped": False,
+               "approved_candidate_id": "c1", "legacy": False, "candidates": [{"id": "c1", "status": "ready", "error": None}]},
+              {"slot": "concept_1", "label": "Concept 1", "status": "approved", "scene": "s", "caption": "Old caption",
+               "skipped": False, "approved_candidate_id": "c8", "legacy": True,
+               "candidates": [{"id": "c9", "status": "ready", "error": None}, {"id": "c8", "status": "ready", "error": None}]}],
+}
+
+
+def test_legacy_slots_do_not_drive_the_hint() -> None:
+    summary = _tool_json(call(build_server(FixedStateClient(LEGACY_NEWER)), "get_visuals", {"proposal_id": PID}))
+    cover, legacy = summary["slots"]
+    assert cover["legacy"] is False and legacy["legacy"] is True and legacy["newer_ready_candidates"] == 1
+    assert summary["hint"] == "No visual work is in progress."  # a retired row's newer candidate is not a reason to act

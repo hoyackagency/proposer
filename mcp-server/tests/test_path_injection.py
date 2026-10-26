@@ -17,7 +17,7 @@ from .test_planning_tools import call
 
 PROPOSAL = "11111111-1111-4111-8111-111111111111"
 CANDIDATE = "22222222-2222-4222-8222-222222222222"
-SLOTS = ["cover", "banner_overview", "banner_issues", "banner_solutions", "concept_1", "concept_2"]
+SLOTS = ["cover"]
 
 
 def recording_client() -> tuple[ProposerClient, list[tuple[str, str, bytes]]]:
@@ -83,7 +83,7 @@ def test_run_engines_cannot_reach_the_pick_route() -> None:
     assert sent == []
 
 
-# --- the visuals tools take a proposal UUID and one of the six slot keys -----------------------------------------
+# --- the visuals tools take a proposal UUID and the one slot key -------------------------------------------------
 
 VISUAL_CALLS = {
     "get_visuals": {},
@@ -107,8 +107,9 @@ def test_visual_tools_take_only_a_proposal_uuid(tool, proposal_id) -> None:
 @pytest.mark.parametrize("tool", ["regenerate_visual", "update_visual_slot"])
 @pytest.mark.parametrize("slot", [
     "cover/pick?", "cover/pick#", "cover/pick", "cover/", "pick", "../cover", "footer", "COVER", "",
+    "banner_overview", "banner_issues", "banner_solutions", "concept_1", "concept_2",  # retired: stopped here, the backend's 409 is the second guard
 ])
-def test_visual_tools_take_only_one_of_the_six_slot_keys(tool, slot) -> None:
+def test_visual_tools_take_only_the_cover_slot_key(tool, slot) -> None:
     client, sent = recording_client()
     with pytest.raises(ToolError, match="slot"):
         call(build_server(client), tool, {"proposal_id": PROPOSAL, **{**VISUAL_CALLS[tool], "slot": slot}})
