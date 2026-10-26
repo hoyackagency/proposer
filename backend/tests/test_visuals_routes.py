@@ -22,16 +22,16 @@ def base(env) -> str:
     return f"/api/v1/proposals/{env.proposal.id}/visuals"
 
 
-def test_state_has_six_slots(visual_api) -> None:
+def test_state_has_one_slot(visual_api) -> None:
     body = visual_api.http.get(base(visual_api)).json()
-    assert [s["slot"] for s in body["slots"]][0] == "cover" and len(body["slots"]) == 6
+    assert [s["slot"] for s in body["slots"]] == ["cover"]
     assert all(s["status"] == "empty" for s in body["slots"]) and body["applies"] is True
 
 
 def test_generate_creates_one_request(visual_api) -> None:
     body = visual_api.http.post(base(visual_api) + "/generate").json()
     assert body["request"]["status"] == "queued" and body["request"]["active"] is True
-    assert body["counts"]["generating"] == 6
+    assert body["counts"]["generating"] == 1
 
 
 def test_double_generate_conflicts(visual_api) -> None:
@@ -49,16 +49,16 @@ def test_generate_without_a_draft_is_rejected(visual_api) -> None:
     assert visual_api.http.post(f"/api/v1/proposals/{uuid4()}/visuals/generate").status_code == 404
 
 
-def test_scene_and_caption_edits_are_guarded(visual_api) -> None:
+def test_scene_edits_are_guarded_and_retired_keys_are_409(visual_api) -> None:
     url = base(visual_api)
     assert visual_api.http.put(url + "/cover", json={"scene": SCENE + " Five 24 hour depots."}).status_code == 400
     assert visual_api.http.put(url + "/cover", json={"caption": "Nope"}).status_code == 400
     assert visual_api.http.put(url + "/footer", json={"skipped": True}).status_code == 404
-    body = visual_api.http.put(url + "/concept_1", json={"scene": SCENE, "caption": "One record for every job"}).json()
-    concept = next(s for s in body["slots"] if s["slot"] == "concept_1")
-    assert concept["scene"] == SCENE and concept["caption"] == "One record for every job"
-    skipped = visual_api.http.put(url + "/banner_issues", json={"skipped": True}).json()
-    assert next(s for s in skipped["slots"] if s["slot"] == "banner_issues")["status"] == "skipped"
+    retired = visual_api.http.put(url + "/concept_1", json={"scene": SCENE})
+    assert retired.status_code == 409 and "slot retired" in retired.json()["detail"]
+    assert visual_api.http.put(url + "/banner_issues", json={"skipped": True}).status_code == 409
+    body = visual_api.http.put(url + "/cover", json={"scene": SCENE})
+    assert body.status_code == 200 and body.json()["slots"][0]["scene"] == SCENE
 
 
 def test_regenerate_route(visual_api) -> None:
@@ -75,7 +75,7 @@ def test_a_second_regenerate_conflicts_while_the_first_is_in_flight(visual_api) 
     second = visual_api.http.post(url + "/cover/regenerate", json={"scene": SCENE})
     assert second.status_code == 409 and "still being generated" in second.json()["detail"]
     assert len(visual_api.session.exec(select(ProposalVisualCandidate)).all()) == 2  # only the first call queued paid jobs
-    assert visual_api.http.post(url + "/banner_issues/regenerate", json={"scene": SCENE}).status_code == 200
+    assert visual_api.http.post(url + "/banner_issues/regenerate", json={"scene": SCENE}).status_code == 409
 
 
 def test_pick_and_image_routes(visual_api) -> None:
