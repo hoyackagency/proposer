@@ -110,6 +110,20 @@ def test_measure_ignores_identity_matrix_runs(tmp_path) -> None:
     assert blank.pages == (PageFill(1, 0.0, ()),) and blank.sections == ()
 
 
+def test_measure_keeps_a_sentinel_clamped_to_the_page_bottom(tmp_path) -> None:
+    """A zero-height sentinel after a block that ends at the page bottom is clamped to the bottom edge with its 1 pt
+    baseline a hair below it (Chromium: 10.156 in against the 10.15 in body bottom; the standard_bound fixture's Pricing
+    section ends there), and Chromium does not paint a glyph that lies wholly below the edge: the text layer reads
+    LAYOUTMARKoverviewobjectives for LAYOUTMARK-overview-objectives. It is still its section's end and still ink. The
+    footer box (10.33 in) stays out."""
+    pdf = _fake_pdf(tmp_path / "edge.pdf", [[("Body", 9.0), ("LAYOUTMARKoverviewobjectives", 10.156), ("Page 1 of 1", 10.33)]])
+    measure = measure_pdf(pdf, SENTINELS)
+    assert [(e.heading, e.page) for e in measure.sections] == [("Overview & Objectives", 1)]
+    assert measure.sections[0].y_in == pytest.approx(10.156, abs=1e-3) and measure.pages[0].fill == 1.0
+    assert measure_pdf(_fake_pdf(tmp_path / "footer.pdf", [[("Body", 9.0), ("Page 1 of 1", 10.33)]]), SENTINELS).pages[0].fill \
+        == pytest.approx((9.0 - 0.75) / BODY_IN, abs=1e-3)
+
+
 _BLOCKS_HTML = f"""<!doctype html><html><head><meta charset="utf-8"><style>
 @page {{ size: Letter; margin: {dt.PAGE.top_in}in {dt.PAGE.side_in}in {dt.PAGE.bottom_in}in {dt.PAGE.side_in}in; }}
 body {{ margin: 0; font: 10.5pt Arial; }}
@@ -177,3 +191,5 @@ def test_final_html_has_no_sentinels(standard_bound, fake_render, tmp_path, monk
     monkeypatch.setattr(docs, "_render_html_to_pdf", fake_print)
     docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False)
     assert printed and SENTINEL_PREFIX not in printed[-1]
+
+

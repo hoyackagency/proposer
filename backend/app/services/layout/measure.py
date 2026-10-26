@@ -3,6 +3,7 @@
 Imports stdlib and pypdf only, so document_service can import it without a cycle."""
 
 import html
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,13 @@ SENTINEL_PREFIX = "LAYOUTMARK"  # 1 pt white text, pass-1 HTML only; never in th
 _IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 _PT_PER_IN = 72.0
 _SAME_LINE_IN = 0.02  # ink this far below a section's sentinel belongs to the next section
+# A sentinel after a block that ends at the page bottom is clamped to the bottom edge, its baseline 0.006 in below it
+# (probed); the running footer sits 0.18 in below the band, so a hair of slack keeps that sentinel and nothing else.
+_BOTTOM_SLACK_IN = 0.02
+# Chromium does not paint a glyph that lies wholly outside the page's content area, and a clamped sentinel's hyphens sit
+# below its edge: the text layer then reads LAYOUTMARKpricing for LAYOUTMARK-pricing. Slugs are matched without
+# punctuation and spaces (a letter or a digit rises above the baseline and is always painted).
+_NOT_ALNUM = re.compile(r"[\W_]+")
 
 
 @dataclass(frozen=True)
@@ -53,10 +61,11 @@ def y_from_top_in(page_height_pt: float, cm: Sequence[float], tm: Sequence[float
     return (page_height_pt - y_user) / _PT_PER_IN
 
 
-def body_runs(page) -> list[tuple[str, float]]:
-    """(text, inches from the page top) of every text run inside the body band 0.75-10.15 in, in stream order. A blank
-    run is dropped, and so is a run with an identity text matrix (Chromium places the Teko headings and the right-aligned
-    header box that way, and their position cannot be read from tm and cm); the running header and footer sit outside the band."""
+def _body_runs(page) -> list[tuple[str, float]]:
+    """(text, inches from the page top) of every text run inside the body band 0.75-10.15 in (plus the bottom slack), in
+    stream order. A blank run is dropped, and so is a run with an identity text matrix (Chromium places the Teko headings
+    and the right-aligned header box that way, and their position cannot be read from tm and cm); the running header and
+    footer sit outside the band."""
     height = float(page.mediabox.height)
     runs: list[tuple[str, float]] = []
 
@@ -64,7 +73,7 @@ def body_runs(page) -> list[tuple[str, float]]:
         if not text.strip() or tuple(tm) == _IDENTITY:
             return
         y_in = y_from_top_in(height, cm, tm)
-        if PAGE_BODY_TOP_IN <= y_in <= PAGE_BODY_BOTTOM_IN:
+        if PAGE_BODY_TOP_IN <= y_in <= PAGE_BODY_BOTTOM_IN + _BOTTOM_SLACK_IN:
             runs.append((text.strip(), y_in))
 
     page.extract_text(visitor_text=visit)
@@ -78,12 +87,13 @@ def measure_pdf(pdf_path: Path, sentinels: Mapping[str, str]) -> LayoutMeasure:
     fill = (lowest body ink - 0.75) / 9.40, with sentinels counting as ink."""
     reader = PdfReader(str(pdf_path))
     page_count = len(reader.pages)
+    heading_of = {_NOT_ALNUM.sub("", slug): heading for slug, heading in sentinels.items()}
     lowest: dict[int, float] = {}
     last_end: dict[str, SectionEnd] = {}
     for number, page in enumerate(reader.pages, start=1):
-        for text, y_in in body_runs(page):
+        for text, y_in in _body_runs(page):
             lowest[number] = max(lowest.get(number, PAGE_BODY_TOP_IN), y_in)
-            heading = sentinels.get(text[len(SENTINEL_PREFIX) + 1:]) if text.startswith(f"{SENTINEL_PREFIX}-") else None
+            heading = heading_of.get(_NOT_ALNUM.sub("", text[len(SENTINEL_PREFIX):])) if text.startswith(SENTINEL_PREFIX) else None
             if heading is not None and (heading not in last_end or (number, y_in) >= (last_end[heading].page, last_end[heading].y_in)):
                 last_end[heading] = SectionEnd(heading, number, y_in)
     ends = sorted(last_end.values(), key=lambda e: (e.page, e.y_in))
