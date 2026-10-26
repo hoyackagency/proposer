@@ -15,6 +15,7 @@ from app.services.engine_pricing import bind_standard
 from app.services.export_check import extract
 from app.services.layout.measure import SENTINEL_PREFIX
 from app.services.layout.overrides import FillerInsert, LayoutOverrides, SectionInsert, SectionReplace, prose_html
+from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.visual_fixtures import visual_db  # noqa: F401
@@ -258,14 +259,78 @@ def test_replace_swaps_body_keeps_heading(standard_bound, fake_render) -> None:
 
 def test_replace_drops_sub_headings_and_the_whole_body_up_to_the_next_section() -> None:
     md = ("# T\n\n# Overview & Objectives\n\nOld text.\n\n## A sub-heading\n\n- an item\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n"
-          "# An authored heading\n\nMore old text.\n\n# Issues You Face\n\nKept.\n")
+          "# An authored heading\n\nMore old text.\n\n## Approval\n\nOld approval text.\n\n# Issues You Face\n\nKept.\n")
     html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(
         replaces=[SectionReplace("Overview & Objectives", "<p>New text.</p>", "New text.")]))
     overview = _section(html, "Overview & Objectives")
     assert "<p>New text.</p>" in overview
-    for gone in ("Old text.", "A sub-heading", "an item", "<table", "An authored heading", "More old text."):
+    # "Approval" is a kept block only inside the contract: in a draft's section it is replaced prose like the rest.
+    for gone in ("Old text.", "A sub-heading", "an item", "<table", "An authored heading", "More old text.", "Approval", "Old approval text."):
         assert gone not in overview
     assert "<p>Kept.</p>" in _section(html, "Issues You Face") and overview.count("<div") == overview.count("</div>")
+
+
+def _signature(html: str) -> str:
+    """The signature block as printed: from its opening div through the Calendly line and the div that closes it (a blank
+    line inside it prints a spacer div of its own)."""
+    start = html.index('<div class="signature-block keep-together">')
+    return html[start:html.index("</div>", html.index("https://calendly.com/hoyack", start)) + len("</div>")]
+
+
+def test_replace_keeps_the_signature_block_after_the_new_prose() -> None:
+    """SectionReplace swaps the prose and keeps what the template put in the section: the Executive Summary's signature block
+    prints verbatim, once, after the replacement, and nothing outside the section moves."""
+    md = (f"# T\n\n# Executive Summary\n\nOld summary.\n\nA second old paragraph.\n\n{EXECUTIVE_SIGNATURE_BLOCK}\n\n"
+          "# Master Services Agreement\n\nTerms.\n")
+    plain = docs._markdown_text_to_print_html(md, TMP, "t")
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(
+        replaces=[SectionReplace("Executive Summary", "<p>New summary.</p>", "New summary.")]))
+    signature = _signature(plain)
+    assert "-Brandon Cross" in signature and "(512) 967-3270 - Office" in signature and "https://calendly.com/hoyack" in signature
+    assert _section(html, "Executive Summary") == (
+        '<section class="section density-body">\n<div class="keep-with-next">\n<h1><span class="num">1</span>Executive Summary</h1>\n'
+        f"<p>New summary.</p>\n</div>\n{signature}\n</section>")
+    assert html.count('<div class="signature-block keep-together">') == 1
+    assert html.replace(_section(html, "Executive Summary"), "") == plain.replace(_section(plain, "Executive Summary"), "")
+
+
+def test_replacing_the_executive_summary_of_an_export_keeps_its_signature(standard_bound, fake_render, monkeypatch) -> None:
+    """The same through the export's own Markdown: the section differs from the unreplaced one by the swapped paragraph alone."""
+    s, p, tmp_path = standard_bound
+    real = docs.latest_proposal_draft
+
+    def latest(session, proposal_id):
+        return real(session, proposal_id).model_copy(update={"executive_summary": f"e\n\n{EXECUTIVE_SIGNATURE_BLOCK}"})
+
+    monkeypatch.setattr(docs, "latest_proposal_draft", latest)
+    plain = _html(s, p, tmp_path)
+    html = _html(s, p, tmp_path, layout=LayoutOverrides(replaces=[SectionReplace("Executive Summary", "<p>Short.</p>", "Short.")]))
+    assert _signature(plain) in _section(plain, "Executive Summary")
+    assert _section(html, "Executive Summary") == _section(plain, "Executive Summary").replace("<p>e</p>", "<p>Short.</p>")
+
+
+def test_replace_keeps_the_glance_tail_and_the_chart_in_their_order(standard_bound, fake_render) -> None:
+    """A kept block runs to the end of its section: the glance's tail (Assumptions and Out of scope) stays whole after the
+    replacement, behind the investment chart whose marker came before it."""
+    s, p, tmp_path = standard_bound
+    plain = _glance(_html(s, p, tmp_path))
+    glance = _glance(_html(s, p, tmp_path, layout=LayoutOverrides(replaces=[SectionReplace(GLANCE_HEADING, "<p>Short glance.</p>", "Short glance.")])))
+    tail = plain[plain.index('<div class="keep-together">'):]
+    figure = plain[plain.index('<figure class="chart">'):plain.index("</figure>") + len("</figure>")]
+    assert glance.endswith(f"{figure}\n{tail}") and glance.count('<div class="keep-together">') == 1
+    assert "<p>Short glance.</p>" in glance and "<table" not in glance and "Payment terms" not in glance
+
+
+def test_replace_keeps_the_contract_blocks() -> None:
+    """In the contract the Signatures and Approval blocks are kept blocks too: the replaced terms go, those blocks stay."""
+    md = ("# T\n\n# Master Services Agreement\n\nTerms.\n\n## 1. Scope\n\nMore terms.\n\n# Signatures\n\nIN WITNESS WHEREOF.\n\n## Client\n\n"
+          "By: ____\n\nDate: ____\n\n# Exhibit A Statement of Work\n\nProject: X\n\n## Approval\n\nClient signature: ____ Date: ____\n")
+    plain = docs._markdown_text_to_print_html(md, TMP, "t")
+    html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(
+        replaces=[SectionReplace("Master Services Agreement", "<p>Short terms.</p>", "Short terms.")]))
+    kept = plain[plain.index('<div class="keep-together">\n<h1>Signatures</h1>'):]
+    assert html.endswith(kept) and "<p>Short terms.</p>" in html
+    assert "Terms.</p>" not in html.replace("Short terms.</p>", "") and "More terms." not in html and html.count("<div") == html.count("</div>")
 
 
 def test_filler_is_numbered_section_without_page_break(standard_bound, fake_render) -> None:

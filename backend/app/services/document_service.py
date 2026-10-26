@@ -1019,7 +1019,10 @@ def _parse_markdown(
     glance_fit = layout.glance_fit_level if layout is not None else 0
     glance_block: str | None = None
     pointer_written = False
-    skip_body = False  # the open section's body was replaced: its lines are dropped, only the <!-- markers print
+    # The open section's prose was replaced (SectionReplace): its lines are dropped, and what the template put in the section
+    # stays, printing after the replacement in its original order: the <!-- markers, the signature block, a kept block and
+    # the rule that ends the Executive Summary.
+    skip_body = False
 
     def next_figure() -> str | None:
         nonlocal figure_count
@@ -1219,8 +1222,12 @@ def _parse_markdown(
                 output.append('<div class="signature-spacer"></div>')
             continue
 
-        if skip_body and not line.startswith("#") and not line.strip().startswith("<!--"):
-            continue  # the layout pass replaced this section's body; the markers stay, so its charts and picture still print
+        if skip_body:
+            stripped, tail_label = line.strip(), re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
+            if in_glance and tail_label and tail_label.group(1) in GLANCE_TAIL_LABELS:
+                skip_body = False  # the glance tail is a kept block that runs to the section's end: it stays whole
+            elif not (line.startswith("#") or stripped.startswith("<!--") or stripped in ("-Brandon Cross", "---")):
+                continue  # replaced prose; a marker, a heading (judged below), the signature block's first line or a rule goes on
 
         if line.strip().startswith("|") and line.strip().endswith("|"):
             flush_paragraph()
@@ -1306,9 +1313,10 @@ def _parse_markdown(
                 in_msa = True
                 class_name = "msa"
             if skip_body:
-                if not (level == 1 and class_name):
-                    continue  # a sub-heading, or an authored heading, inside a body the layout pass replaced
-                skip_body = False
+                if (in_msa and KEPT_BLOCK_HEADINGS.get(text) == level) or (level == 1 and class_name):
+                    skip_body = False  # the contract's Signatures or Approval block starts and stays; or the next section opens
+                else:
+                    continue  # a sub-heading, or an authored heading, inside the replaced prose
             if glance_fit >= 2 and level == 1 and class_name == "section glance":
                 class_name += " glance-compact"  # the fit's second step: tighter spacing (design_tokens.LAYOUT_CSS)
             number = numbers.get(text) if level == 1 and not in_msa else None

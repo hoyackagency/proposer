@@ -24,7 +24,10 @@ class SectionInsert:
 
 @dataclass
 class SectionReplace:
-    """Swaps the section's body for html; the heading stays, and so do the chart and picture markers in the old body."""
+    """Replaces the section's prose with html; the heading stays. What the template put in the section stays too and prints
+    after the replacement, in its original order: the chart and picture markers, the signature block, any other kept block
+    (the glance tail; the contract's Signatures and Approval) and the rule that ends the Executive Summary. So html is the
+    prose alone, never a signature."""
 
     heading: str
     html: str
