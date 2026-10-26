@@ -212,13 +212,12 @@ def _numbers(path_d: str) -> list[tuple[float, float]]:
 
 
 @needs_chromium
-def test_investment_last_label_clears_the_steps() -> None:
-    import re
-
+@pytest.mark.parametrize("height", [300, design_tokens.GLANCE_CHART_HEIGHT_PX])
+def test_investment_last_label_clears_the_steps(height) -> None:
     from app.services.charts import data
 
-    spec = data.investment_spec(_small_final_schedule())
-    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / "investment-small-final")
+    spec = data.investment_spec(_small_final_schedule(), height=height)
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"investment-small-final-{height}")
     boxes = [tuple(map(float, m.split(","))) for m in re.findall(r'data-bbox="([^"]+)"', image.svg)]
     assert len(boxes) == len(spec["points"])
     pts = _numbers(re.search(r'class="steps"[^>]* d="([^"]+)"', image.svg).group(1))

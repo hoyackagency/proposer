@@ -178,6 +178,30 @@ def test_investment_spec_points() -> None:
     assert spec["axis"] == "weeks"
 
 
+def test_glance_investment_spec_uses_glance_height(monkeypatch) -> None:
+    """The glance chart is drawn at the glance height instead of being scaled by CSS (A4): the spec takes a height
+    (default 300), the resolver asks for the glance height for `investment` (it prints only on the glance page,
+    engagement_binding.py:14,71), and the CSS cap that shrank its labels to 4.6 pt is gone."""
+    from app.services import design_tokens as dt
+    from app.services.charts import render
+
+    assert dt.GLANCE_CHART_HEIGHT_PX == 182  # 1.9 in at 96 dpi: the footprint the glance one-page tests were calibrated on
+    assert "max-height: 1.9in" not in dt.TOKEN_CHART_CSS
+    s = _schedule()
+    plain, glance = data.investment_spec(s), data.investment_spec(s, height=dt.GLANCE_CHART_HEIGHT_PX)
+    assert plain["height"] == 300 and glance["height"] == 182
+    assert {k: v for k, v in glance.items() if k != "height"} == {k: v for k, v in plain.items() if k != "height"}
+    seen: list[dict] = []
+
+    def spy(spec, cache_dir=None):
+        seen.append(spec)
+        raise data.ChartOmitted("spy")
+
+    monkeypatch.setattr(render, "render_chart", spy)
+    charts.resolve(schedule=s, kinds=("investment", "phases"))
+    assert [(spec["kind"], spec["height"]) for spec in seen] == [("investment", 182), ("phases", 70 + 30 * 3)]
+
+
 def test_investment_needs_two_invoices() -> None:
     with pytest.raises(data.ChartOmitted):
         data.investment_spec(_schedule("substantial_completion", advance=0))

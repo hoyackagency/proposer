@@ -214,7 +214,7 @@ def hours_spec(schedule: EngagementSchedule) -> dict:
     }
 
 
-def investment_spec(schedule: EngagementSchedule) -> dict:
+def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
     if len(schedule.invoices) < 2:
         raise ChartOmitted("the payment schedule has a single invoice")
     dated = schedule.basis == "engine"
@@ -228,7 +228,7 @@ def investment_spec(schedule: EngagementSchedule) -> dict:
         "caption": "Each step is an invoice; the dashed line is the total investment.",
         "alt": (f"{_plural(len(points), 'invoice')} totalling {_dollars(schedule.total_price)}, the first of "
                 f"{_dollars(points[0]['amount'])} and the last of {_dollars(points[-1]['amount'])}."),
-        "source": SOURCE, "width": WIDTH, "height": 300,
+        "source": SOURCE, "width": WIDTH, "height": height,
         "axis": "dates" if dated else "weeks", "total": schedule.total_price, "points": points,
         "total_weeks": round(max(schedule.timeline_weeks, last.week), 2),
     }

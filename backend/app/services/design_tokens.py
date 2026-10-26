@@ -159,15 +159,18 @@ h1 + figure.visual-banner {{ break-before: avoid; page-break-before: avoid; }}
 
 # The token-styled body's charts (print_css adds this after CHART_FIGURE_CSS only when charts print; the Gov renderer
 # keeps CHART_FIGURE_CSS alone). Calibrated 2026-10-22 (document_service page-unit comment): charts sit a little
-# narrower than the text column, centred, with tighter margins; the glance chart is capped at 1.9 in so the glance
-# page holds the tiles, both tables, the terms callout and the chart; numbered captions are type.small.
+# narrower than the text column, centred, with tighter margins; the glance chart is drawn at GLANCE_CHART_HEIGHT_PX so
+# the glance page holds the tiles, both tables, the terms callout and the chart; numbered captions are type.small.
 TOKEN_CHART_CSS = f"""
 .section figure.chart {{ margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt; }}
 .section figure.chart svg {{ margin: 0 auto; width: 92%; }}
 .section.glance figure.chart {{ margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1] - 2}pt; }}
-.section.glance figure.chart svg {{ max-height: 1.9in; }}
 figure.chart figcaption.numbered {{ font-size: {TYPE["small"].size_pt}pt; }}
 """
+# The glance investment chart's drawn height: 1.9 in at 96 dpi, the footprint the glance one-page tests were calibrated
+# on (2026-10-22). charts.BUILDERS["investment"] passes it to data.investment_spec, so the SVG is drawn at this height
+# and never scaled by CSS: a CSS cap on the 300 px drawing shrank its 10 px labels to 4.6 pt in print.
+GLANCE_CHART_HEIGHT_PX = 182
 
 # Always-on break rules (spec §5.2). The classes are emitted by document_service._parse_markdown around a heading and
 # its first block (keep-with-next) and around the kept blocks (keep-together: the glance tail, the signature and

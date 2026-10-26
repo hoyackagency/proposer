@@ -3,6 +3,7 @@
 import logging
 from typing import Literal
 
+from app.services import design_tokens
 from app.services.charts import data, render
 
 log = logging.getLogger("app.charts")
@@ -12,7 +13,8 @@ BUILDERS = {"heatmap": lambda view, run, schedule: data.heatmap_spec(view, run),
             "cone": lambda view, run, schedule: data.cone_spec(view, run),
             "phases": lambda view, run, schedule: data.phases_spec(schedule),
             "hours": lambda view, run, schedule: data.hours_spec(schedule),
-            "investment": lambda view, run, schedule: data.investment_spec(schedule)}
+            # It prints only on the glance page (engagement_binding): drawn at the glance height, never scaled by CSS.
+            "investment": lambda view, run, schedule: data.investment_spec(schedule, height=design_tokens.GLANCE_CHART_HEIGHT_PX)}
 
 
 def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data.ENGINE_KINDS) -> dict:
