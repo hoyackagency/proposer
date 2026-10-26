@@ -938,7 +938,8 @@ def _parse_markdown(
             callout = None if in_msa else design_tokens.classify_paragraph(text)  # the contract stays plain (R7)
             output.append(_callout_html(callout, base_dir) if callout else f"<p>{_inline_markdown(text, base_dir)}</p>")
             paragraph = []
-            block_landed()
+            if list_type is None:  # a line after list items with no blank line is emitted inside the open list: the list lands the block
+                block_landed()
 
     def flush_list() -> None:
         nonlocal list_type
