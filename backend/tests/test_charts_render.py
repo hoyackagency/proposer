@@ -346,3 +346,79 @@ def test_kit_charts_render(kind) -> None:
         assert image.svg.count('class="chevron"') == len(spec["phases"]) == image.svg.count('class="gate"')
     if kind == "milestone":
         assert image.svg.count('class="milestone"') == len(spec["points"]) and 'class="spine"' in image.svg
+
+
+def _dom_fake(monkeypatch, dom: bytes, seen: list) -> None:
+    def run(args):
+        seen.append(args)
+        if "--dump-dom" in args:
+            return subprocess.CompletedProcess(args, 0, dom, b"")
+        shot = next(a for a in args if a.startswith("--screenshot=")).split("=", 1)[1]
+        Path(shot).write_bytes(b"png")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+    monkeypatch.setattr(render, "_chromium", run)
+
+
+def test_render_without_data_ready_is_omitted(monkeypatch, tmp_path) -> None:
+    view, run = build()
+    seen: list = []
+    _dom_fake(monkeypatch, b'<html><body><div id="chart"><svg class="hoyack-chart"><title>t</title></svg></div></body></html>', seen)
+    with pytest.raises(ChartOmitted, match="the chart did not finish drawing"):
+        render.render_chart(timeline_spec(view), cache_dir=tmp_path)
+    assert len(seen) == 1 and not list(tmp_path.glob("*.svg"))  # no screenshot launched, nothing cached: never a half chart
+    seen.clear()
+    _dom_fake(monkeypatch, b'<html><body data-ready="1"><div id="chart"><svg class="hoyack-chart"><title>t</title></svg></div></body></html>', seen)
+    image = render.render_chart(timeline_spec(view), cache_dir=tmp_path)
+    assert len(seen) == 2 and image.svg.startswith("<svg")
+    assert image.width == 624 and image.height == timeline_spec(view)["height"]  # ChartImage now carries its size
+
+
+def test_long_title_wraps_to_two_lines_and_grows_the_height() -> None:
+    view, run = build()
+    base = timeline_spec(view)
+    short = render._prepare(base)
+    assert short["title_lines"] == [base["title"]] and short["height"] == base["height"]
+    long_title = "Phase 1 recovers the cost of the build by month four while the team keeps every existing integration running"  # 108 chars
+    spec = render._prepare({**base, "title": long_title})
+    assert spec["title"] == long_title and len(spec["title_lines"]) == 2 and all(len(line) <= 90 for line in spec["title_lines"])
+    assert spec["title_lines"][0].endswith("keeps every existing") and spec["title_lines"][1] == "integration running"
+    assert spec["height"] == base["height"] + render.TITLE_LINE_PX == base["height"] + 15
+    assert len(render._prepare({**base, "title": "x" * 300})["title_lines"]) == 2  # never more than two lines; the second is cut
+    assert render._key(spec) != render._key({**spec, "title_lines": [long_title]})  # the wrap is part of the cache key
+
+
+def test_cache_evicts_old_entries(monkeypatch, tmp_path) -> None:
+    import os
+    import time
+
+    from tests.test_app_logging import fake_chromium
+
+    root = tmp_path / "charts"
+    (root / "work").mkdir(parents=True)
+    (root / "work" / "a.html").write_text("x")
+    now = time.time()
+
+    def pair(stem, age_days):
+        for ext in ("svg", "png"):
+            path = root / f"{stem}.{ext}"
+            path.write_bytes(b"x")
+            os.utime(path, (now - age_days * 86400,) * 2)
+
+    for i in range(5):
+        pair(f"k{i}", i + 1)  # one to five days old
+    pair("old", 31)
+    monkeypatch.setattr(render, "CACHE_MAX_ENTRIES", 3)
+    assert render.CACHE_MAX_AGE_DAYS == 30
+    assert render._evict(root, now=now) == 3  # "old" is over 30 days; k3 and k4 are the oldest beyond the cap of 3
+    assert sorted(p.stem for p in root.glob("*.svg")) == ["k0", "k1", "k2"] and (root / "work" / "a.html").exists()
+    calls: list = []
+    monkeypatch.setattr(render, "_evict", lambda r, now=None: calls.append(r))
+    fake_chromium(monkeypatch)
+    view, _ = build()
+    spec = timeline_spec(view)
+    render.render_chart(spec, cache_dir=root)
+    assert calls == [root]  # a miss evicts after storing
+    key = render._key(render._prepare(spec))
+    os.utime(root / f"{key}.svg", (now - 86400,) * 2)
+    render.render_chart(spec, cache_dir=root)
+    assert len(calls) == 1 and (root / f"{key}.svg").stat().st_mtime > now - 60  # a hit only refreshes the pair's age

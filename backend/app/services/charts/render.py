@@ -23,6 +23,8 @@ STATIC_VERSION = (STATIC / "VERSION").read_text(encoding="utf-8").split()[2]
 SCRIPTS = ("d3.min.js", "common.js", "catalog.js")
 TIMEOUT = 20
 SVG_RE = re.compile(r"<svg[\s\S]*?</svg>")
+TITLE_MAX_CHARS, TITLE_LINE_PX = 90, 15   # a 13 px bold title fits about 90 characters (recon charts.md §4.7)
+CACHE_MAX_ENTRIES, CACHE_MAX_AGE_DAYS = 2000, 30
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,8 @@ class ChartImage:
     title: str
     caption: str
     alt: str
+    width: int | None = None
+    height: int | None = None
 
 
 def cache_dir() -> Path:
@@ -42,6 +46,54 @@ def cache_dir() -> Path:
 def find_chromium() -> str | None:
     """Same lookup order as document_service._render_html_to_pdf."""
     return shutil.which("chromium") or shutil.which("google-chrome") or shutil.which("chromium-browser")
+
+
+def _title_lines(title: str) -> list[str]:
+    """One line when the title fits, else two: break at the last space at or before the limit (a hard cut when there is none); a
+    second line over the limit is cut with an ellipsis. Never a third line."""
+    if len(title) <= TITLE_MAX_CHARS:
+        return [title]
+    cut = title.rfind(" ", 0, TITLE_MAX_CHARS + 1)
+    cut = cut if cut > 0 else TITLE_MAX_CHARS
+    first, rest = title[:cut].rstrip(), title[cut:].strip()
+    return [first, rest if len(rest) <= TITLE_MAX_CHARS else rest[:TITLE_MAX_CHARS - 1].rstrip() + "…"]
+
+
+def _prepare(spec: dict) -> dict:
+    """A copy of the spec with its title wrapped and the height grown by the extra title line (the key and the page see this one)."""
+    lines = _title_lines(spec["title"])
+    return {**spec, "title_lines": lines, "height": spec["height"] + TITLE_LINE_PX * (len(lines) - 1)}
+
+
+def _touch(*paths: Path) -> None:
+    for path in paths:
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+
+
+def _evict(root: Path, *, now: float | None = None) -> int:
+    """Bound the cache: drop the pairs unused for CACHE_MAX_AGE_DAYS, then the oldest beyond CACHE_MAX_ENTRIES (the work/ directory is
+    left alone). Returns how many pairs went; filesystem errors are ignored."""
+    now = time.time() if now is None else now
+    pairs: dict[str, list[Path]] = {}
+    for path in (*root.glob("*.svg"), *root.glob("*.png")):
+        pairs.setdefault(path.stem, []).append(path)
+    aged = []
+    for files in pairs.values():
+        try:
+            aged.append((max(f.stat().st_mtime for f in files), files))
+        except OSError:
+            continue
+    aged.sort(key=lambda entry: entry[0])   # oldest first
+    expired = [entry for entry in aged if now - entry[0] > CACHE_MAX_AGE_DAYS * 86400]
+    fresh = aged[len(expired):]
+    doomed = expired + fresh[:max(0, len(fresh) - CACHE_MAX_ENTRIES)]
+    for _, files in doomed:
+        for f in files:
+            f.unlink(missing_ok=True)
+    return len(doomed)
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -93,6 +145,7 @@ def render_chart(spec: dict, cache_dir: Path | None = None) -> ChartImage:
 
 def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
     # Absolute paths throughout: snap Chromium cannot read /tmp and resolves a relative --screenshot against its own cwd.
+    spec = _prepare(spec)
     root = (cache_dir if cache_dir is not None else _default_dir()).absolute()
     started = time.perf_counter()
     key = _key(spec)
@@ -108,6 +161,8 @@ def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
             match = SVG_RE.search(dom)
             if not match:
                 raise ChartOmitted("the chart did not draw")
+            if 'data-ready="1"' not in dom:   # a script that threw part way leaves a half chart: never ship or cache it
+                raise ChartOmitted("the chart did not finish drawing")
             _chromium(["--force-device-scale-factor=2", f"--window-size={spec['width']},{spec['height']}",
                        f"--screenshot={shot}", uri])
             if not shot.exists() or shot.stat().st_size == 0:
@@ -117,7 +172,10 @@ def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
         finally:
             shot.unlink(missing_ok=True)
             page.unlink(missing_ok=True)
+        _evict(root)
+    else:
+        _touch(svg_path, png_path)   # age means "unused for 30 days"
     image = ChartImage(kind=spec["kind"], svg=svg_path.read_text(encoding="utf-8"), png_path=png_path, title=spec["title"],
-                       caption=spec["caption"], alt=spec["alt"])
+                       caption=spec["caption"], alt=spec["alt"], width=spec["width"], height=spec["height"])
     LOGGER.info("charts.render kind=%s cache=%s ms=%d", spec["kind"], "hit" if hit else "miss", round((time.perf_counter() - started) * 1000))
     return image

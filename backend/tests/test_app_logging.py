@@ -120,7 +120,7 @@ def test_export_timing_line(bound, tmp_path, monkeypatch, caplog) -> None:
 def fake_chromium(monkeypatch):
     def run(args):
         if "--dump-dom" in args:
-            return subprocess.CompletedProcess(args, 0, b"<html><svg><title>t</title></svg></html>", b"")
+            return subprocess.CompletedProcess(args, 0, b'<html><body data-ready="1"><svg><title>t</title></svg></body></html>', b"")
         shot = next(a for a in args if a.startswith("--screenshot=")).split("=", 1)[1]
         open(shot, "wb").write(b"png")
         return subprocess.CompletedProcess(args, 0, b"", b"")

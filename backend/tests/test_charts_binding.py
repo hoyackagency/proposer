@@ -19,7 +19,8 @@ def fake_render(monkeypatch, tmp_path):
         return ChartImage(kind=spec["kind"],
                           svg=f'<svg class="{spec["kind"]}"><title>{spec["title"]}</title>'
                               f'<text x="1" y="2">$12,345</text><text x="1" y="9">40%</text></svg>',
-                          png_path=png, title=spec["title"], caption=spec["caption"], alt=spec["alt"])
+                          png_path=png, title=spec["title"], caption=spec["caption"], alt=spec["alt"],
+                          width=spec["width"], height=spec["height"])
 
     monkeypatch.setattr(charts.render, "render_chart", fake)
 
