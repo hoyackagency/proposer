@@ -184,9 +184,11 @@ GLANCE_CHART_FIT_HEIGHT_PX = 140
 
 # Always-on break rules (spec §5.2). The classes are emitted by document_service._parse_markdown around a heading and
 # its first block (keep-with-next) and around the kept blocks (keep-together: the glance tail, the signature and
-# approval blocks). The adjacency rules act on their own in the Gov renderer, which emits no classes.
+# approval blocks). A long table splits across pages with its header repeated, so a unit whose block is one never avoids a
+# break. The adjacency rules act on their own in the Gov renderer, which emits no classes.
 KEEP_RULES_CSS = """
 .keep-with-next, .keep-together { break-inside: avoid; page-break-inside: avoid; }
+.keep-with-next:has(table.long) { break-inside: auto; page-break-inside: auto; }
 h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 + p, h3 + ul, h3 + ol, h3 + table { break-before: avoid; page-break-before: avoid; }
 p { orphans: 3; widows: 3; }
 """

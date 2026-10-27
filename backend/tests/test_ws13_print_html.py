@@ -319,6 +319,9 @@ def test_heading_and_first_block_share_keep_class() -> None:
     assert dt.KEEP_RULES_CSS in css
     assert ".keep-with-next, .keep-together { break-inside: avoid; page-break-inside: avoid; }" in css
     assert "h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 + p, h3 + ul, h3 + ol, h3 + table" in css
+    # a heading whose first block is a long table must not be wrapped in an avoid-break unit: that would jump the whole table
+    # and leave a hole, overriding the long table's split with a repeated header (task-3 review A1)
+    assert ".keep-with-next:has(table.long) { break-inside: auto; page-break-inside: auto; }" in css
 
 
 def test_signature_block_kept_together() -> None:
