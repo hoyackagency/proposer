@@ -148,7 +148,7 @@ def test_the_shipped_allowlist_is_proposal_writer(monkeypatch) -> None:
 
 # The writer-family role profiles (Ruling W: never art-director or a reviewer).
 ROLE_PROFILES = frozenset({"proposal-estimator", "proposal-pricing", "proposal-writer", "planning-sizer", "gov-writer",
-                           "revision-editor", "commitment-auditor"})
+                           "revision-editor", "commitment-auditor", "layout-editor"})
 
 
 def test_a_profile_outside_the_allowlist_is_refused(strict_allowlist, db_session) -> None:
