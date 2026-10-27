@@ -35,7 +35,7 @@ def test_gov_proposal_with_msa_runs_end_to_end(pipeline) -> None:
                 "formation_jurisdiction": "Delaware", "address": "2 Plant Rd, Dayton, OH 45402", "contact_name": "Riley Chen", "contact_title": "Procurement Lead", "billing_rate": 150},
         proposal={"title": "ACME-2026-017 response", "project_name": "Purchase-order intake pilot", "proposal_template": "gov", "gov_attach_msa": True,
                   "pricing_method": "t_and_m", "msa_template": "MSA-2026.md", "bid_context": acme_context().model_dump(mode="json")},
-        draft=None, visuals=False, expected_warns=[], before_write=fill_sow)
+        draft=None, visuals=False, expected_warns=[], before_write=fill_sow, layout=False)
     result = flow.run_pipeline(pipeline, scenario)
 
     assert result.review["status"] == "completed" and result.review["valid_reviews"] == 16, result.review

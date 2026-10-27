@@ -50,6 +50,7 @@ class Scenario:
     visuals: bool
     expected_warns: list[str]
     before_write: Callable[["Pipeline", str], None] | None = None
+    layout: bool = True  # the worker prepares a layout kit for a standard proposal; a Gov proposal never gets one
     write_body: dict = field(default_factory=lambda: {"input_text": "Synthetic discovery notes for the pipeline scenario.", "force_llm": True,
                                                        "allow_research_plan": False, "research_mode": "off"})
 
@@ -58,6 +59,7 @@ class Scenario:
 class Result:
     proposal_id: str
     review: dict
+    layout: dict | None
     visuals: dict | None
     checks: dict[str, dict]
     exports: dict[str, Path]
@@ -93,6 +95,7 @@ def run_pipeline(p: Pipeline, scenario: Scenario) -> Result:
     assert run["status"] in ("completed", "needs_review"), run
     review = wait_until(lambda: _ok(http.get(f"{API}/proposals/{pid}/automatic-review", params={"run_id": run["id"]})),
                         lambda s: bool(s.get("terminal")), budget=90)
+    layout = wait_for_kit(http, pid) if scenario.layout else None
     visuals = None
     if scenario.visuals:
         _ok(http.post(f"{API}/proposals/{pid}/visuals/generate"))
@@ -114,13 +117,19 @@ def run_pipeline(p: Pipeline, scenario: Scenario) -> Result:
         exports[fmt] = stored
     preview = http.get(f"{API}/proposals/{pid}/documents/preview")
     assert preview.status_code == 200, preview.status_code
-    return Result(pid, review, visuals, checks, exports, exports["markdown"].read_text(encoding="utf-8"), preview.text)
+    return Result(pid, review, layout, visuals, checks, exports, exports["markdown"].read_text(encoding="utf-8"), preview.text)
 
 
 PASS_DONE = {"completed", "no_changes", "failed"}
+KIT_DONE = {"ready", "failed"}
 
 
-def answer_and_apply(http: TestClient, pid: str, panel_id: str, cluster_key: str, text: str) -> dict:
+def wait_for_kit(http: TestClient, pid: str, *, budget: float = 60.0) -> dict:
+    """Poll GET /proposals/{pid}/layout until the kit the worker prepares for the current draft is ready or failed."""
+    return wait_until(lambda: _ok(http.get(f"{API}/proposals/{pid}/layout")), lambda s: s["state"] in KIT_DONE, budget=budget)
+
+
+def answer_and_apply(http: TestClient, pid: str, panel_id: str, cluster_key: str, text: str, *, layout: bool = True) -> dict:
     """Answer one claim, queue the owner-answer pass, and poll the automatic-review status until that pass is settled."""
     _ok(http.post(f"{API}/proposals/{pid}/adversarial-reviews/{panel_id}/clusters/{cluster_key}/answer", json={"answer": text}))
     queued = _ok(http.post(f"{API}/proposals/{pid}/adversarial-reviews/{panel_id}/answers/apply"))
@@ -128,7 +137,10 @@ def answer_and_apply(http: TestClient, pid: str, panel_id: str, cluster_key: str
     def settled(status: dict) -> bool:
         last = status["answers"]["last_pass"]
         return bool(last) and last["id"] == queued["pass_id"] and last["status"] in PASS_DONE
-    return wait_until(lambda: _ok(http.get(f"{API}/proposals/{pid}/automatic-review")), settled, budget=60)
+    status = wait_until(lambda: _ok(http.get(f"{API}/proposals/{pid}/automatic-review")), settled, budget=60)
+    if layout and status["answers"]["last_pass"]["status"] == "completed":
+        wait_for_kit(http, pid)  # a completed pass re-queues the kit for its draft; the ledger parity at the end would race that call
+    return status
 
 
 def warn_names(check: dict) -> list[str]:
@@ -151,6 +163,7 @@ KIND_CALLERS = {
     "gov_outline": "gov.outline",
     "pricing_cost_model": "gov.cost",
     "milestone_scopes": "engine.milestones",
+    "layout_kit": "layout.kit",
 }
 
 

@@ -40,6 +40,7 @@ from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
+from app.services.layout import editor
 from app.services.layout.holes import LIMITS, Limits
 from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
 from app.services.layout.overrides import (CALENDLY_LINE, SIGNATURE_LINE, LayoutOverrides, SectionInsert, SectionReplace,
@@ -533,9 +534,9 @@ def _guard_chart_text(charts: dict | None) -> dict | None:
 
 
 def _layout_kit(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[LayoutKit | None, KitState]:
-    """The layout kit the pass may use and its state. No kit exists yet (the layout editor arrives in Task 10, which routes this
-    to layout.editor.latest_kit for a non-empty draft_raw): always (None, "absent"), and the pass repairs with rung 1 alone."""
-    return None, "absent"
+    """The layout kit the pass may use and its state: the newest completed kit bound to this very draft (layout.editor.latest_kit).
+    A stale, failed, running or absent kit reaches the pass as None with its state, and the pass repairs with rung 1 alone."""
+    return editor.latest_kit(session, proposal_id, draft_raw)
 
 
 def _upwork_safe_kit(kit: LayoutKit, proposal: Proposal, client: Client | None) -> LayoutKit:

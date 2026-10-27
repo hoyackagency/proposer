@@ -10,6 +10,7 @@ from app.schemas.adversarial import CommitmentAudit, FindingDecision, MasterRevi
 from app.services.adversarial import revision
 from app.services.adversarial.packet import canonical
 from app.services.engine_pricing import MilestoneScope, MilestoneScopes
+from app.services.layout.kit import ChartCandidate, LayoutKit, PullLine
 from app.services.visuals.slots import SLOT_KEYS
 from tests.pipeline.gateway import Call, completion
 
@@ -21,6 +22,7 @@ NEW_LIMITATION = "Delivery dates are proposed and become firm only after Acme ac
 # limitation that quotes the answer's own wording.
 OWNER_ANSWER = "Human approval stays on every ERP posting, and round-the-clock support is not part of this pilot."
 ANSWER_LIMITATION = "Round-the-clock support is not part of this pilot; human approval stays on every ERP posting."
+PULL_LINE = "Clear scope early makes every later decision easier."
 MILESTONE_SCOPE = "Delivers the agreed work for stage {id} of the Acme program."
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
 FINDING_PROFILE = "adversary-cfo-astra"
@@ -125,9 +127,16 @@ def milestone_scopes(call: Call) -> str:
     return MilestoneScopes(items=[MilestoneScope(id=i, scope=MILESTONE_SCOPE.format(id=i)) for i in ids]).model_dump_json()
 
 
+def layout_kit(call: Call) -> str:
+    """The layout editor's one structured answer: a numeric candidate for Pricing (no rows: registry code computes the
+    roadmap) and one pull line; draft_hash is a placeholder the app overwrites with the stored draft's hash."""
+    return LayoutKit(draft_hash="scripted", candidates=[ChartCandidate(section="Pricing", kind="phases")],
+                     pull_lines=[PullLine(section="Overview & Objectives", text=PULL_LINE)]).model_dump_json()
+
+
 def standard_script(models: dict[str, str]) -> dict:
     return {"review": review(models), "master_revision": master_revision, "owner_answers": owner_answers,
-            "commitment_audit": commitment_audit, "scenes": scenes, "milestone_scopes": milestone_scopes}
+            "commitment_audit": commitment_audit, "scenes": scenes, "milestone_scopes": milestone_scopes, "layout_kit": layout_kit}
 
 
 def gov_outline(call: Call) -> str:

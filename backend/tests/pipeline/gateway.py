@@ -23,6 +23,7 @@ SCHEMA_KINDS = {
     "MilestoneScopes": "milestone_scopes",
     "PricingCostModel": "pricing_cost_model",
     "Selection": "selection",
+    "LayoutKit": "layout_kit",
 }
 ART_PROFILES = {"art-director"}
 SCHEMA_MARKER = "\nJSON schema:\n"

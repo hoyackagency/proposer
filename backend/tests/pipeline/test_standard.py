@@ -118,5 +118,32 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     markdown = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/markdown"))
     answered_md = (pipeline.documents_dir / markdown["storage_key"]).read_text(encoding="utf-8")
     assert scripts.ANSWER_LIMITATION in answered_md and scripts.NEW_LIMITATION in answered_md and scripts.GUARANTEE not in answered_md
-    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "review.answers", "review.audit", "visuals.scenes"},
+    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "review.answers", "review.audit", "visuals.scenes", "layout.kit"},
                               answer_passes=1)
+
+
+def test_pipeline_exports_with_kit(pipeline) -> None:
+    """Write -> one review -> the worker prepares the layout kit (one layout-editor call at effort high) -> the PDF's check
+    report says the export used it. No MSA and no visuals: the kit is the only addition to the review-then-export path."""
+    scenario = flow.Scenario(
+        name="kit",
+        client={"company_name": "Acme Intake (synthetic)", "contact_name": "Jordan Lee", "contact_title": "Operations Lead", "billing_rate": 150},
+        proposal={"title": "Acme intake pilot", "project_name": "Acme intake pilot", "pricing_method": "t_and_m", "msa_template": "none",
+                  "payment_terms": {"type": "deposit_monthly", "advance_percent": 20}},
+        draft=DRAFT, visuals=False, expected_warns=[])
+    result = flow.run_pipeline(pipeline, scenario)
+    assert result.review["status"] == "completed" and result.review["revision_status"] == "applied", result.review
+    assert result.layout["state"] == "ready" and result.layout["declined"] == [], result.layout
+    assert result.layout["counts"]["pull_lines"] == 1 and result.layout["prepared_at"], result.layout
+    (kit_call,) = pipeline.gateway.calls_of("layout_kit")
+    assert kit_call.profile == "layout-editor" and kit_call.schema_title == "LayoutKit"
+    assert kit_call.body["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
+    assert "Set draft_hash" in kit_call.user_text and DRAFT["issues_you_face"][:60] in kit_call.user_text
+    layout = result.checks["pdf"]["layout"]
+    assert layout["kit_state"] == "ready" and layout["renders"] <= 4, layout
+    assert result.checks["docx"]["layout"] is None  # repairs are PDF-only
+    status = flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/automatic-review"))
+    assert status["finalized_is_current"] is True  # a layout_editor run is never the draft
+    for fmt, check in result.checks.items():
+        assert flow.block_names(check) == [] and flow.warn_names(check) == [], (fmt, check)
+    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "layout.kit"})

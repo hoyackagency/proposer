@@ -56,4 +56,4 @@ def test_engine_priced_proposal_carries_the_charts(pipeline) -> None:
     assert "{{" not in result.markdown
     assert len(pipeline.gateway.calls_of("milestone_scopes")) >= 1
     assert scripts.MILESTONE_SCOPE.format(id="M1") in result.markdown
-    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "visuals.scenes", "engine.milestones"})
+    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "visuals.scenes", "engine.milestones", "layout.kit"})
