@@ -1,6 +1,7 @@
 """Task 6: the render–measure–repair loop over a scripted render callable, and the export's layout report."""
 
 import json
+import re
 import shutil
 import tempfile
 from dataclasses import replace
@@ -8,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 import app.services.document_service as docs
 from app.services import charts
@@ -168,8 +169,8 @@ def test_report_names_why_each_page_was_left() -> None:
     assert reasons[6].startswith("Pricing continues onto page 7")  # the hole is inside Pricing: nothing follows it to move up
     assert reasons[7].startswith("Executive Summary (0.30 of a page) would move up; the render cap was reached")
     assert reasons[8].startswith("no section follows")
-    # Issues (0.30 of a page) fits under Overview's page. Not yet packed: it would move up; set to pack in the kept render
-    # and still starting page 5: the page says that instead.
+    # Issues (0.30 of a page) fits under Overview's page. Not packed in the kept render, it would move up if the cap allowed;
+    # set to pack in the kept render and still starting page 5, the page says that instead.
     stuck = _measure([(0.95, (GLANCE,)), (0.55, (OVERVIEW,)), (0.30, (ISSUES,)), (0.95, (SOLUTIONS,))],
                      {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.55)), ISSUES: (5, _y(0.30)), SOLUTIONS: (6, _y(0.95))}, first_page=3)
     hole = next(h for h in find_holes(stuck) if h.page == 4)
@@ -349,3 +350,29 @@ def test_extract_pdf_toc_pages_reads_the_headings_it_is_given(tmp_path) -> None:
     assert docs._extract_pdf_toc_pages(pdf) == {PRICING: 4}  # TOC_ITEMS by default
     assert docs._extract_pdf_toc_pages(pdf, ["Engagement cadence", PRICING]) == {"Engagement cadence": 3, PRICING: 4}
     assert docs._extract_pdf_toc_pages(pdf, ["Appendices"]) == {}  # a heading the document does not print is left out
+
+
+@needs_chromium
+def test_export_fits_a_spilled_glance_on_a_real_render(standard_bound, monkeypatch, request) -> None:
+    """The glance, with its chart drawn at the old 300 px, spills onto a second page. The export takes the glance fit on a real
+    render: level 2 first (a spill reads as a spill once the front matter is measured with the rest, and one Out of scope
+    bullet leaves level 1 nothing to gain), then level 3, the lower chart cap. The glance ships on one page, Overview starts
+    the next, and the table of contents says so."""
+    s, p, _ = standard_bound
+    monkeypatch.setattr(docs.design_tokens, "GLANCE_CHART_HEIGHT_PX", 300)
+    monkeypatch.setattr(charts.render, "_default_dir", lambda: Path.home() / ".cache" / "proposer-chart-tests" / "layout-loop")  # snap Chromium
+    directory = Path(tempfile.mkdtemp(prefix="layout-pdf-", dir=Path(__file__).resolve().parent))
+    request.addfinalizer(lambda: shutil.rmtree(directory, ignore_errors=True))
+    monkeypatch.setattr(docs, "get_settings", lambda: SimpleNamespace(generated_documents_dir=str(directory)))
+    record = docs.generate_pdf(s, p.id, force=True, persist=False)
+    layout = json.loads(record.check_report_json)["layout"]
+    pdf = directory / record.storage_key
+    pages = docs._pdf_page_text(pdf)
+    assert [(r["rung"], r["detail"]) for r in layout["repairs"] if r["rung"] == "glance_fit"] == [
+        ("glance_fit", "level 2: compact spacing"), ("glance_fit", "level 3: lower chart cap")]
+    assert not any("glance" in left["reason"] for left in layout["left"]) and layout["renders"] <= LIMITS.max_renders
+    glance = next(index for index, text in enumerate(pages) if index >= 2 and GLANCE_HEADING in text)
+    assert OVERVIEW in pages[glance + 1]  # the glance is one page
+    toc_lines = (PdfReader(str(pdf)).pages[1].extract_text() or "").splitlines()
+    printed = {match.group(1): int(match.group(2)) for match in (re.match(r"^(?:\d+\s+)?(.+?)\s+(\d+)$", line.strip()) for line in toc_lines) if match}
+    assert docs._extract_pdf_toc_pages(pdf).items() <= printed.items() and printed[GLANCE_HEADING] == glance + 1  # the digits are the PDF's own
