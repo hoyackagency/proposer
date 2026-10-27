@@ -42,6 +42,7 @@ from app.services.adversarial import revision as revision_module
 from app.services.adversarial.revision import call_answers_writer, call_auditor, call_writer
 from app.services.adversarial.report import consolidate
 from app.services.adversarial.service import ACTIVE, first_round, review_options
+from app.services.layout import editor
 from app.services.adversarial.transport import (
     HermesTransport,
     MessageTooLarge,
@@ -541,6 +542,9 @@ def finish(engine, panel_id, error=None):
                 s.add(job)
         panel.completed_at = now()
         s.add(panel)
+        # The kit follows the draft that is final now (the master revision or the reviewed draft), in this same transaction, so
+        # a status poll that sees the panel terminal also sees the queued job.
+        editor.try_enqueue(s, panel.proposal_id, reason="review_terminal")
         s.commit()
 
 
@@ -1034,6 +1038,7 @@ def run_worker(
                 process_panel(engine, panel_id, transport_factory, reviser, auditor)
             # Owner-answer passes run between panels.
             process_passes(engine, stop_event, answer_writer, auditor)
+            editor.process_layout_jobs(engine)
         except Exception:
             # DB outage or incomplete startup migration: queued work remains durable.
             logging.getLogger(__name__).exception(

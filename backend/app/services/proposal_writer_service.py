@@ -766,6 +766,7 @@ def regenerate_proposal_section(
         model_used=regenerated_run.model_used,
         extra_fields=extra_fields or None,
         error_message=error_message,
+        layout_reason="section_regenerated",
     )
 
 
@@ -856,6 +857,7 @@ def _save_draft_run(
     model_used: str,
     extra_fields: dict | None = None,
     error_message: str | None = None,
+    layout_reason: str | None = "owner_edit",
 ) -> AgentRun:
     output_json = (
         draft.model_dump_json()
@@ -875,6 +877,12 @@ def _save_draft_run(
     session.add(run)
     session.commit()
     session.refresh(run)
+    if layout_reason:
+        from app.services.layout import editor  # editor imports this module
+
+        # The kit follows the draft this save made the latest; a proposal that takes no kit (Gov) is refused quietly.
+        editor.try_enqueue(session, proposal_id, reason=layout_reason)
+        session.commit()
     return run
 
 
@@ -923,6 +931,7 @@ def _regenerate_pricing_section(
         },
         status="section-regenerated",
         model_used=model_used,
+        layout_reason="section_regenerated",
     )
 
 
