@@ -1,4 +1,6 @@
 # mcp-server/tests/test_document_tools.py
+import asyncio
+
 import httpx
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
@@ -40,3 +42,9 @@ def test_blocked_export_error_lists_findings() -> None:
         call(build_server(client), "generate_document", {"proposal_id": "p1", "format": "pdf"})
     message = str(caught.value)
     assert "export blocked" in message and "msa_missing" in message and "client_entity_type" in message and "force" in message
+
+
+def test_document_tool_descriptions_name_the_layout_report() -> None:
+    descriptions = {tool.name: tool.description for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    for name in ("generate_document", "check_document"):
+        assert "check_report.layout" in descriptions[name] and "placed wording" in descriptions[name], name

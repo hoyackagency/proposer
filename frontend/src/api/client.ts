@@ -307,7 +307,23 @@ export type GeneratedDocument = {
 };
 
 export type CheckFinding = { id: string; severity: "block" | "warn"; section: string; message: string; excerpt: string };
-export type CheckReport = { checked_at: string; format: string; forced: boolean; findings: CheckFinding[]; overridden: string[] };
+// The PDF export's layout report (spec §5.6): every page's fill, the repairs made, the pages left under 75% with the reason,
+// and the client-facing wording the layout pass placed. It is data on the check report, never a finding.
+export type LayoutPage = { page: number; fill: number; sections: string[] };
+export type LayoutRepair = { page: number; section: string; rung: string; detail: string; kind: string | null };
+export type LayoutLeft = { page: number; fill: number; reason: string };
+export type LayoutWording = { rung: string; section: string; text: string };
+export type LayoutReport = {
+  kit_state: "ready" | "stale" | "failed" | "absent" | "running";
+  renders: number;
+  pages: LayoutPage[];
+  repairs: LayoutRepair[];
+  declined: { item: string; reason: string }[];
+  kinds_used: string[];
+  left: LayoutLeft[];
+  wording: LayoutWording[];
+};
+export type CheckReport = { checked_at: string; format: string; forced: boolean; findings: CheckFinding[]; overridden: string[]; layout?: LayoutReport | null };
 export type ExportCheckInfo = { id: string; default: "block" | "warn"; description: string };
 export type CheckSeverity = "block" | "warn" | "off";
 
