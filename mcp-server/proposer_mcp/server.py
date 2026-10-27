@@ -14,6 +14,7 @@ from .tools import (
     engines,
     fireflies,
     interview,
+    layout,
     planning,
     proposals,
     reference,
@@ -65,6 +66,12 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    only while the automatic review is in progress; wait for get_review_status to be terminal
    and retry. Every export is checked; a blocked export lists its findings, so fix the draft and retry
    (check_document dry-runs the check).
+   Standard PDFs also use a layout kit (charts, a tightened section, a filler or a pull line prepared
+   by a layout editor). Proposer queues it itself when the review settles and whenever the final draft
+   changes; prepare_layout queues one on demand and get_layout_status reads it. The export never waits
+   for the kit, so a PDF exported before it is ready gets the cover, the break rules and the
+   deterministic fit only. The PDF's check report carries a layout block: show the owner its placed
+   wording before sending.
 To price from the engines (WS3a), call run_engines with requirements, three identification runs, classifications,
 the maturity state and capacity settings; adopt the complete run and set_engine_offer to the chosen row; quote only
 get_engine_client_view figures.
@@ -95,6 +102,7 @@ def build_server(client: ProposerClient | None = None) -> FastMCP:
         authoring,
         documents,
         review,
+        layout,
         engines,
         visuals,
         fireflies,

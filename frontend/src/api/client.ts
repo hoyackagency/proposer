@@ -804,6 +804,15 @@ export type DashboardSummary = {
   recent_proposals: DashboardRecentProposal[];
 };
 
+export type LayoutStatus = {
+  state: "ready" | "stale" | "failed" | "absent" | "running";
+  run_id: string | null;
+  prepared_at: string | null;
+  counts: { candidates: number; tightened: number; fillers: number; pull_lines: number };
+  declined: { item: string; reason: string }[];
+  error: string | null;
+};
+
 export const api = {
   dashboard: () => request<DashboardSummary>("/dashboard/summary"),
   clients: () => request<Client[]>("/clients"),
@@ -942,6 +951,9 @@ export const api = {
     return request<LlmCall[]>(`/llm/usage/calls${query ? `?${query}` : ""}`);
   },
   llmStatus: () => request<LlmStatus>("/llm/status"),
+  prepareLayout: (proposalId: string) =>
+    request<{ run_id: string; state: string }>(`/proposals/${proposalId}/layout/prepare`, { method: "POST" }),
+  layoutStatus: (proposalId: string) => request<LayoutStatus>(`/proposals/${proposalId}/layout`),
   automaticReview: (proposalId: string, runId?: string) =>
     request<AutomaticReview>(`/proposals/${proposalId}/automatic-review${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
   reviewPanels: (proposalId: string) => request<ReviewPanel[]>(`/proposals/${proposalId}/adversarial-reviews`),
