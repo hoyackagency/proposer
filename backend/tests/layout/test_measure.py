@@ -1,5 +1,8 @@
 """Page measurement for the layout pass: invisible sentinels in the pass-1 HTML, read back with pypdf."""
 
+import bisect
+import html as html_mod
+import itertools
 import re
 import shutil
 import tempfile
@@ -37,14 +40,15 @@ def pdf_dir():
 
 
 def test_sentinel_html_is_invisible_and_prefixed() -> None:
-    """One zero-height block of 1 pt white text, in the pass-1 HTML only: it reaches the PDF text layer with its position and
-    names its slug after the prefix. It moves no content across pages (the empty page it can add is measure_pdf's to drop),
-    but it holds a line box, so it blocks the margin collapse of the block before it (see measure_pdf)."""
+    """A zero-height in-flow wrapper (position: relative; height 0) holding an absolutely positioned span of 1 pt white text,
+    in the pass-1 HTML only: the span reaches the PDF text layer with its position and names its slug after the prefix. The
+    wrapper has no line box and nothing in flow, so the margins around it collapse through it as if it were not there."""
     assert SENTINEL_PREFIX == "LAYOUTMARK"
     assert sentinel_html("overview-objectives") == (
-        '<div class="layout-sentinel" aria-hidden="true" style="margin:0;padding:0;height:0;overflow:visible;'
-        'line-height:0;font-size:1pt;color:#fff">LAYOUTMARK-overview-objectives</div>')
+        '<div class="layout-sentinel" aria-hidden="true" style="position:relative;margin:0;padding:0;height:0">'
+        '<span style="position:absolute;left:0;top:0;font-size:1pt;line-height:0;color:#fff">LAYOUTMARK-overview-objectives</span></div>')
     assert "LAYOUTMARK-a&amp;b" in sentinel_html("a&b")
+    assert "\n" not in sentinel_html("a")  # one line: the tests strip a sentinel as a line
     assert PAGE_BODY_TOP_IN == dt.PAGE.top_in == 0.75
     assert PAGE_BODY_BOTTOM_IN == pytest.approx(11 - dt.PAGE.bottom_in) == 10.15
     assert PageFill(1, 0.5, ("Pricing",)).sections == ("Pricing",) and SectionEnd("Pricing", 1, 2.0).y_in == 2.0
@@ -207,7 +211,70 @@ def test_measure_real_render_matches_expected_within_0_02in(pdf_dir) -> None:
     assert [p.sections for p in measure.pages] == [("A",), ("B",)]
 
 
-SENTINEL_LINE = re.compile(r'\n<div class="layout-sentinel"[^<]*</div>')
+def _margins_html(mark) -> str:
+    """Blocks with real margins: a sentinel between two of them, one ending a section that a packed section follows, and
+    one ending the packed section."""
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+@page {{ size: Letter; margin: {dt.PAGE.top_in}in {dt.PAGE.side_in}in {dt.PAGE.bottom_in}in {dt.PAGE.side_in}in; }}
+body {{ margin: 0; font: 10.5pt Arial; }}
+p {{ margin: 0 0 8pt; }}
+.section {{ break-before: page; }}
+.section.compact {{ break-before: auto; margin-top: 0.16in; }}
+</style></head><body>
+<section class="section"><p>First block.</p>{mark("one")}<p>Second block.</p><p>Last block of the first section.</p>{mark("first")}</section>
+<section class="section compact"><p>Packed section text.</p><p>More packed text.</p>{mark("packed")}</section>
+</body></html>"""
+
+
+@needs_chromium
+def test_sentinels_do_not_move_the_blocks_around_them(pdf_dir) -> None:
+    """The margins on either side of a sentinel collapse through it: every other run of a measuring render sits exactly
+    where it does in the plain render, whether the sentinel is between two blocks or ends a section a packed one follows."""
+    ink = {}
+    for name, mark in (("plain", lambda slug: ""), ("marked", sentinel_html)):
+        (pdf_dir / f"{name}.html").write_text(_margins_html(mark), encoding="utf-8")
+        docs._render_html_to_pdf(pdf_dir / f"{name}.html", pdf_dir / f"{name}.pdf")
+        ink[name] = [[(text, round(y, 3)) for text, y in _body_runs(page) if not text.startswith(SENTINEL_PREFIX)]
+                     for page in PdfReader(str(pdf_dir / f"{name}.pdf")).pages]
+    assert len(ink["plain"]) == 1 and len(ink["plain"][0]) == 5 and ink["marked"] == ink["plain"]
+
+
+def _edge_html(mark, height_in: float) -> str:
+    """A section whose one block, with its 8 pt bottom margin, ends within `height_in` of the page top, then a second section."""
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+@page {{ size: Letter; margin: {dt.PAGE.top_in}in {dt.PAGE.side_in}in {dt.PAGE.bottom_in}in {dt.PAGE.side_in}in; }}
+body {{ margin: 0; font: 10.5pt Arial; }}
+p {{ margin: 0 0 8pt; }}
+.section {{ break-before: page; }}
+</style></head><body>
+<section class="section"><div style="height:{height_in}in;margin:0 0 8pt"></div>{mark("first")}</section>
+<section class="section"><p>Next section.</p>{mark("next")}</section>
+</body></html>"""
+
+
+@needs_chromium
+def test_a_section_end_at_the_page_bottom_keeps_the_plain_page_count(pdf_dir) -> None:
+    """A section whose last block ends within its 8 pt margin of the page bottom has its mark clamped to the edge, and
+    Chromium may add an empty page after it: however that goes, the measure of the marked render, after the fold, has the
+    plain render's page count and puts each section's end on the page of the plain render that holds its last block."""
+    for height in (9.20, 9.29, 9.33, 9.37, 9.40):
+        pages = {}
+        for name, mark in (("plain", lambda slug: ""), ("marked", sentinel_html)):
+            (pdf_dir / f"{name}.html").write_text(_edge_html(mark, height), encoding="utf-8")
+            docs._render_html_to_pdf(pdf_dir / f"{name}.html", pdf_dir / f"{name}.pdf")
+            pages[name] = len(PdfReader(str(pdf_dir / f"{name}.pdf")).pages)
+        measure = measure_pdf(pdf_dir / "marked.pdf", {"first": "First", "next": "Next"})
+        assert measure.page_count == pages["plain"] == 2, (height, pages, measure.dropped_pages)
+        assert pages["marked"] - len(measure.dropped_pages) == pages["plain"], (height, pages, measure.dropped_pages)
+        assert [(e.heading, e.page) for e in measure.sections] == [("First", 1), ("Next", 2)], height
+
+
+SENTINEL_LINE = re.compile(r'\n<div class="layout-sentinel"[^<]*><span[^<]*>[^<]*</span></div>')  # a sentinel on a line of its own
+
+
+def sentinel_slugs(markup: str) -> list[str]:
+    """The slugs of the sentinels in a measuring render's HTML, in document order."""
+    return re.findall(rf"{SENTINEL_PREFIX}-([a-z0-9-]+)</span>", markup)
 
 
 def test_final_html_has_no_sentinels(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
@@ -224,7 +291,7 @@ def test_final_html_has_no_sentinels(standard_bound, fake_render, tmp_path, monk
     assert docs._markdown_text_to_print_html(markdown, base_dir, "t", charts=charts, layout=LayoutOverrides()) == plain
     marked = docs._markdown_text_to_print_html(markdown, base_dir, "t", charts=charts, layout=LayoutOverrides(sentinels=True))
     assert SENTINEL_LINE.sub("", marked) == plain  # the sentinel lines are the only difference
-    slugs = re.findall(rf"{SENTINEL_PREFIX}-([a-z0-9-]+)</div>", marked)
+    slugs = sentinel_slugs(marked)
     mapping = docs._sentinel_map(markdown)
     assert sorted(slug for slug in slugs if "-fig" not in slug) == sorted(mapping)
     assert set(mapping.values()) >= {"Table of Contents", "Document Version History", GLANCE_HEADING, "Overview & Objectives",
@@ -251,9 +318,10 @@ def test_final_html_has_no_sentinels(standard_bound, fake_render, tmp_path, monk
 
 
 def test_figure_sentinel_is_the_last_child_of_its_figure() -> None:
-    """A sentinel between a figure and the next block would stop the figure's bottom margin collapsing with that block's
-    top margin, and the content below it would move (a pass-1 render of the standard_bound fixture grew from 8 to 9 pages).
-    As the figure's last child it moves nothing; the sentinel line is still the only difference from the plain HTML."""
+    """A figure is kept whole across a page break, so its sentinel goes inside it, after the caption, and the mark and the
+    figure it ends never part (the earlier line-box sentinel also stopped the figure's bottom margin collapsing with the next
+    block's top margin when it stood between them, and a pass-1 render of the standard_bound fixture grew from 8 to 9 pages).
+    The sentinel line is the only difference from the plain HTML."""
     image = ChartImage("timeline", "<svg></svg>", Path("timeline.png"), "Timeline", "Hours by phase.", "Hours by phase.")
     markdown = "# Test\n\n# Pricing\n\nIntro.\n\n<!-- chart:timeline -->\n\nAfter the figure.\n"
     charts = {"images": {"timeline": image}}
@@ -295,12 +363,49 @@ def _page_texts(pdf: Path, slugs: list[str]) -> list[str]:
     return [sentinel.sub("", "".join(re.sub(r"[\W_]+", "", text) for text, _ in _body_runs(page))) for page in PdfReader(str(pdf)).pages]
 
 
+_NOT_TEXT = re.compile(r"<(style|script|title|desc)\b.*?</\1>", re.S)
+_TAG = re.compile(r"<[^>]+>")
+_RUNNING_LINE = re.compile(r"Confidential · Prepared for|^Page \d+ of \d+|Hoyack, LLC · Confidential")
+
+
+def _alnum(value: str) -> str:
+    return re.sub(r"[\W_]+", "", value.replace("\ufb01", "fi").replace("\ufb02", "fl"))
+
+
+def plain_section_pages(plain_html: str, plain_pdf: Path, tail: int = 24) -> dict[str, int]:
+    """heading -> the page of the plain (sentinel-free) render that holds the section's last line, found without sentinels:
+    the last `tail` letters and digits of the section's text, from its HTML, searched for in the PDF's text (the running
+    header and footer lines left out, pages joined so a line can straddle a break) from where the section before it ended.
+    A closing rule (the Executive Summary ends with one) is the section's last line, and it can spill alone onto the page
+    after the text: a section whose HTML ends with <hr> and whose next page has no text of its own ends on that page."""
+    texts = []
+    for page in PdfReader(str(plain_pdf)).pages:
+        lines = (page.extract_text() or "").replace("\ufb01", "fi").replace("\ufb02", "fl").splitlines()
+        texts.append(_alnum("".join(line for line in lines if not _RUNNING_LINE.search(line))))
+    flat, ends = "".join(texts), list(itertools.accumulate(len(text) for text in texts))
+    found: dict[str, int] = {}
+    cursor = 0
+    for attrs, body in re.findall(r"<section\b([^>]*)>(.*?)</section>", plain_html, re.S):
+        if 'class="cover"' in attrs:
+            continue  # the cover is never measured
+        heading = html_mod.unescape(_TAG.sub("", re.sub(r'<span class="num">.*?</span>', "", re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S).group(1))))
+        last = _alnum(html_mod.unescape(_TAG.sub(" ", _NOT_TEXT.sub(" ", body))))[-tail:]
+        at = flat.find(last, cursor)
+        assert at >= 0, f"the end of {heading!r} is not in the plain render's text"
+        page = 1 + bisect.bisect_right(ends, at + len(last) - 1)
+        if re.search(r"<hr\s*/?>\s*$", body) and page < len(texts) and not texts[page]:
+            page += 1  # the closing rule spilled onto the text-less page that follows
+        found[heading] = page
+        cursor = at + len(last)
+    return found
+
+
 @needs_chromium
 def test_real_render_with_sentinels_moves_no_text_across_pages_and_finds_every_section_end(standard_bound, fake_render, pdf_dir) -> None:
     """The invariants the layout loop stands on, through the production printer: no page of the pass-1 render carries other
     body text than the same page of the plain render (a sentinel moves no text across a page break), the measure counts the
-    pages the plain render has, and it finds the end of every section in the map, in document order, Pricing included (its
-    last callout ends at the page bottom, where a sentinel is clamped to the edge)."""
+    pages the plain render has, and it finds the end of every section in the map, in document order, on the page of the plain
+    render that holds the section's last line, Pricing included (its last callout ends at the page bottom)."""
     s, p, base_dir = standard_bound
     client = s.get(Client, p.client_id)
     draft = engagement_binding.bind(s, p, bind_standard(s, p, docs.latest_proposal_draft(s, p.id), charts=True), charts=True)
@@ -311,7 +416,7 @@ def test_real_render_with_sentinels_moves_no_text_across_pages_and_finds_every_s
         html[name] = docs._markdown_text_to_print_html(markdown, base_dir, "t", layout=layout, **options)
         (pdf_dir / f"{name}.html").write_text(html[name], encoding="utf-8")
         docs._render_html_to_pdf(pdf_dir / f"{name}.html", pdf_dir / f"{name}.pdf")
-    slugs = sorted(set(re.findall(rf"{SENTINEL_PREFIX}-([a-z0-9-]+)</div>", html["marked"])))
+    slugs = sorted(set(sentinel_slugs(html["marked"])))
     plain_texts = _page_texts(pdf_dir / "plain.pdf", slugs)
     assert sum(1 for text in plain_texts if text) > 4  # the text really was read
     mapping = docs._sentinel_map(markdown)
@@ -320,4 +425,5 @@ def test_real_render_with_sentinels_moves_no_text_across_pages_and_finds_every_s
     assert marked_texts == plain_texts
     assert measure.page_count == len(plain_texts) == len(measure.pages)  # the pages of the document as it prints
     assert [e.heading for e in measure.sections] == list(mapping.values())  # all found, in document order
+    assert {e.heading: e.page for e in measure.sections} == plain_section_pages(html["plain"], pdf_dir / "plain.pdf")  # on the right pages
     assert measure.pages[0].sections == () and all(page.sections for page in measure.pages[1:measure.sections[-1].page])  # none on the cover, every page up to the last end in a section

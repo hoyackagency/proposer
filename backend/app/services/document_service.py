@@ -1221,8 +1221,8 @@ def _parse_markdown(
 
     def figure_sentinel() -> str:
         """The sentinel (`<section slug>-fig<k>`) that ends the figure being printed in the open section: ink for the
-        measurement, not a section end. It goes inside the figure, as its last child: between a figure and the next block it
-        would stop the figure's bottom margin collapsing with that block's top margin and move everything below it."""
+        measurement, not a section end. It goes inside the figure, as its last child: a figure is kept whole across a page
+        break, so the mark and the figure it ends never part."""
         nonlocal section_figures
         if not (sentinels_on and section_open):
             return ""

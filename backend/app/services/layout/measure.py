@@ -48,14 +48,20 @@ class LayoutMeasure:
 
 
 def sentinel_html(slug: str) -> str:
-    """The invisible div that marks the end of one section or figure: zero height, 1 pt white text, so it reaches the PDF
+    """The invisible mark that ends one section or figure in a measuring render: a zero-height wrapper in the flow
+    (position: relative; height 0) holding an absolutely positioned span of 1 pt white text, so the text reaches the PDF
     text layer with its position. It belongs to the pass-1 HTML only; the final render carries none.
 
-    It moves no content across pages, apart from the empty page it can add (measure_pdf drops that page). It does hold a
-    line box, so it blocks the margin collapse of the block before it: in pass 1 a packed (compact) section sits up to
-    about 0.11 in lower per packed boundary, and a page's fill reads up to about 0.05 high. That bias is accepted."""
-    return ('<div class="layout-sentinel" aria-hidden="true" style="margin:0;padding:0;height:0;overflow:visible;'
-            f'line-height:0;font-size:1pt;color:#fff">{SENTINEL_PREFIX}-{html.escape(slug)}</div>')
+    The wrapper has no line box and nothing in flow, so the margins on either side of it collapse through it as if it were
+    not there, and a measuring render paginates like the plain one: the same text on every page and the same page count.
+    The one exception is the empty page a section end clamped to the page bottom can add, which measure_pdf drops. What
+    stays is where the mark sits: after the last block's bottom margin, so a section's end and a page's fill read that much
+    high (an 8 pt margin is 0.012 of the body; against the lowest text on each page of the standard_bound fixture the fill
+    reads up to 0.025 high, and 0.05 on the Executive Summary page, whose signature block is not read as text). It replaced
+    a one-line div with a line box, which stopped the margin collapse and put a packed (compact) section up to 0.11 in
+    lower per boundary, enough to move a paragraph onto the next page."""
+    return ('<div class="layout-sentinel" aria-hidden="true" style="position:relative;margin:0;padding:0;height:0">'
+            f'<span style="position:absolute;left:0;top:0;font-size:1pt;line-height:0;color:#fff">{SENTINEL_PREFIX}-{html.escape(slug)}</span></div>')
 
 
 def y_from_top_in(page_height_pt: float, cm: Sequence[float], tm: Sequence[float]) -> float:
@@ -100,10 +106,11 @@ def measure_pdf(pdf_path: Path, sentinels: Mapping[str, str]) -> LayoutMeasure:
     physical PDF page numbers left out (a caller that reads page numbers from the sentinel render's own text, such as the
     table-of-contents digits, corrects them by it).
 
-    Pass 1 differs from the final layout in one more way: a section sentinel stops its section's last trailing margin
-    collapsing into a packed (compact) next section, so the text after each packed boundary sits up to about 0.11 in lower
-    and a page's fill reads up to about 0.05 high on a page with several packed boundaries. That bias is accepted, not
-    corrected."""
+    Apart from that page, a measuring render paginates like the plain one (see sentinel_html): the text on each page, the
+    page count after the fold and each section's end page are the plain render's. The bias left is in the fills: a section's
+    end is where its mark sits, after its last block's bottom margin, so a page's fill reads that much high (up to 0.025
+    against the lowest text on a page of the standard_bound fixture, 0.05 on its Executive Summary page). It is accepted,
+    not corrected."""
     reader = PdfReader(str(pdf_path))
     physical_count = len(reader.pages)
     heading_of = {_NOT_ALNUM.sub("", slug): heading for slug, heading in sentinels.items()}

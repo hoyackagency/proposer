@@ -13,9 +13,10 @@ from app.services import engagement_binding
 from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER
 from app.services.engine_pricing import bind_standard
 from app.services.export_check import extract
-from app.services.layout.measure import SENTINEL_PREFIX
+from app.services.layout.measure import sentinel_html
 from app.services.layout.overrides import FillerInsert, LayoutOverrides, SectionInsert, SectionReplace, prose_html
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+from tests.layout.test_measure import SENTINEL_LINE, sentinel_slugs
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.visual_fixtures import visual_db  # noqa: F401
@@ -533,9 +534,6 @@ def test_remove_spans_takes_an_emptied_list_item_with_its_text() -> None:
     assert "<ol>\n<li>One.</li>\n</ol>" in overview and "<p>-</p>" not in overview and "<p>2.</p>" not in overview
 
 
-SENTINEL_LINE = re.compile(r'\n<div class="layout-sentinel"[^<]*</div>')
-
-
 def test_levers_keep_the_measurement_marks_where_the_pass_reads_them(standard_bound, fake_render) -> None:
     """With every lever pulled, a measuring render differs from the final one by its sentinel lines alone: a section ends
     with its sentinel (a replaced section, the filler section too) and an inserted figure ends with its own, as its last
@@ -551,14 +549,14 @@ def test_levers_keep_the_measurement_marks_where_the_pass_reads_them(standard_bo
     plain = _html(s, p, tmp_path, layout=LayoutOverrides(**levers))
     marked = _html(s, p, tmp_path, layout=LayoutOverrides(sentinels=True, **levers))
     assert SENTINEL_LINE.sub("", marked) == plain
-    slugs = re.findall(rf"{SENTINEL_PREFIX}-([a-z0-9-]+)</div>", marked)
+    slugs = sentinel_slugs(marked)
     assert slugs.count("how-we-run-the-engagement") == 1 and "how-we-run-the-engagement-fig1" in slugs
     assert slugs.index("how-we-run-the-engagement-fig1") < slugs.index("how-we-run-the-engagement") < slugs.index("scope-limitations-phase-1")
     assert slugs[slugs.index("pricing-fig2") + 1] == "pricing-fig3" and "overview-objectives" in slugs
-    assert re.search(r'Share by phase</figcaption>\n<div class="layout-sentinel"[^<]*>LAYOUTMARK-pricing-fig3</div></figure>', marked)
+    assert f"Share by phase</figcaption>\n{sentinel_html('pricing-fig3')}</figure>" in marked
     # An insert placed above the section's closing rule keeps its figure sentinel last in its figure and the section's sentinel last.
-    assert re.search(r'Timeline</figcaption>\n<div class="layout-sentinel"[^<]*>LAYOUTMARK-executive-summary-fig1</div></figure>\n<hr>\n'
-                     r'<div class="layout-sentinel"[^<]*>LAYOUTMARK-executive-summary</div>\n</section>', marked)
+    assert (f"Timeline</figcaption>\n{sentinel_html('executive-summary-fig1')}</figure>\n<hr>\n"
+            f"{sentinel_html('executive-summary')}\n</section>") in marked
     assert marked.count("<div") == marked.count("</div>") and marked.count("<section") == marked.count("</section>")
 
 
