@@ -1,6 +1,7 @@
 import json
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -274,7 +275,6 @@ def test_chart_scripts_print_the_hours_label() -> None:
 
 # --- Task 7: kit kinds (pricing_bar, kpi_before_after, risk_heatmap, phase_gate, milestone) ------------------------
 
-from pathlib import Path  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "catalog_samples.json"
 SAMPLES = json.loads(FIXTURES.read_text(encoding="utf-8"))   # the catalog page's Ridgeline data: PH, MS, RISKS, PRICE, PAY, ROI, GATES, KPI
@@ -357,7 +357,7 @@ def test_riskmap_spec_positions_3x3() -> None:
     page = data.riskmap_spec(PAGE_RISKS)   # the page's seven risks: R1 and R3 are its "red zone" (l x i >= 15)
     assert len(page["points"]) == 7 and page["title"] == "2 of 7 risks in the high-likelihood, high-impact corner"
     assert [p["label"] for p in page["points"] if (p["x"], p["y"]) == (2, 2)] == ["NetSuite API rate limits", "Dirty customer master data"]
-    with pytest.raises(data.ChartOmitted, match="fewer than five"):   # the page's density (design §5.8 item 3; the register table serves 3-4)
+    with pytest.raises(data.ChartOmitted, match="fewer than five"):   # the register needs five risks too (P23): below five neither risk figure qualifies
         data.riskmap_spec(RISKS[:4])
     with pytest.raises(data.ChartOmitted, match="rating"):
         data.riskmap_spec([*RISKS[:4], {**RISKS[4], "impact": "Severe"}])
@@ -416,7 +416,6 @@ def test_registry_heights_match_the_spec_heights() -> None:
     assert registry.REGISTRY["investment"].height_px is None   # its drawn height is its caller's (glance 182 px, Pricing 300 px)
 
 
-# backend/tests/test_charts_data.py
 def test_max_charts_copy_says_five() -> None:
     import os
 

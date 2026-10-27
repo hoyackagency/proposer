@@ -111,7 +111,6 @@ def test_derived_colours_come_from_the_tokens() -> None:
     assert set(series) - {dt.CHART_BLUE_TINT} <= set(dt.COLORS.values())
 
 
-# appended to backend/tests/test_design_tokens.py
 def test_chart_theme_has_status_and_blue_ramps():
     """Design §5.11: chart_theme carries the page's status ramp and a five-step sequential blue ramp built from the house blue."""
     theme = dt.chart_theme()
@@ -120,7 +119,6 @@ def test_chart_theme_has_status_and_blue_ramps():
     assert len({c.lower() for c in dt.BLUE_RAMP}) == 5  # five distinct steps, light to dark
 
 
-# appended to backend/tests/test_design_tokens.py
 def test_print_css_styles_the_table_figure():
     css = _css()
     assert "figure.chart.table-figure table {" in css and "figure.chart.table-figure td.mark {" in css
