@@ -69,6 +69,5 @@
     });
     return g.attr("transform", `translate(${r1(o.a === "end" ? x - (at - gap) : x)},${r1(y)})`);
   }
-  window.hoyackCatalog = {rect: rect, bar: bar, text: text, textLines: textLines, line: line, circle: circle, path: path, legend: legend,
-    color: col};
+  window.hoyackCatalog = {rect: rect, bar: bar, text: text, textLines: textLines, line: line, circle: circle, path: path, legend: legend};
 })();
