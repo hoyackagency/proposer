@@ -66,7 +66,8 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
         assert flow.warn_names(check) == scenario.expected_warns, (fmt, check)
 
     pdf, docx, md = result.exports["pdf"], result.exports["docx"], result.exports["markdown"]
-    assert 16 <= art.pdf_pages(pdf) <= 22, art.pdf_pages(pdf)
+    # The layout pass packs the next section onto a short page (rung 1): 16 pages before it, 15 with it.
+    assert 15 <= art.pdf_pages(pdf) <= 22, art.pdf_pages(pdf)
     text = art.pdf_text(pdf)
     assert art.pdf_toc_matches_headings(text, HEADINGS) == []
     # WS13: numbered sections in the text layer, and the glance chart is Figure 1.1.
