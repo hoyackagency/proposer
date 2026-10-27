@@ -105,6 +105,17 @@ profiles:
     soul: souls/commitment-auditor.md
     extra_env: []
     stale_timeout_seconds: 1500
+  layout-editor:
+    kind: specialist
+    roles: [layout]
+    model: gpt-6-astra
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: max
+    max_turns: 4
+    soul: souls/layout-editor.md
+    extra_env: []
+    stale_timeout_seconds: 1500
   # Visual scenes (as live).
   art-director:
     kind: art

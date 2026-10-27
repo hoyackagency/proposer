@@ -26,6 +26,7 @@ FALLBACK_ROLES: dict[str, str] = {
     "gov": "gov-writer",
     "revision": "revision-editor",
     "auditor": "commitment-auditor",
+    "layout": "layout-editor",
     "art": "art-director",
 }
 # Ruling W: art and reviewer profiles are never writer-family profiles, so they never join the writer allowlist.
@@ -54,6 +55,7 @@ CALLER_ROLES: dict[str, tuple[str, ...]] = {
     "review.revision": ("revision",),
     "review.answers": ("revision",),
     "review.audit": ("auditor",),
+    "layout.kit": ("layout",),
     "visuals.scenes": ("art",),
 }
 

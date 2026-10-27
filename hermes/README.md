@@ -27,6 +27,7 @@ profile the fresh manifest does not attest.
 | gov | `gov-writer` | gpt-6-astra | openai-codex |
 | revision | `revision-editor` | gpt-6-astra | openai-codex |
 | auditor | `commitment-auditor` | gpt-6-astra | openai-codex |
+| layout | `layout-editor` | gpt-6-astra | openai-codex |
 | art | `art-director` | gpt-5.6-sol | openai-codex |
 | review panel | 16 `adversary-{ceo,cfo,coo,cto}-{sol,astra,deepseek,grok}` | per profile | openai-codex (sol, astra), ollama-cloud (deepseek), xai-oauth (grok) |
 

@@ -10,19 +10,14 @@ client's world. The app adds the house style (minimal editorial illustration in 
 touch of amber), the composition and the negatives, so describe only what is in the picture: objects, places,
 vehicles, light, motion and simple abstract shapes.
 
-Slots:
-- cover: the client's world, calm and aspirational.
-- banner_overview: the client's operation as it runs today.
-- banner_issues: the friction the client feels.
-- banner_solutions: the change the solution brings.
-- concept_1 and concept_2: one solution idea each, as a clear visual metaphor; each gets a short caption.
+Slot: cover, the client's world, calm and aspirational. It is the only slot.
 
 ## Hard rules
 
 - No names of companies, products, people or places. No brands or logos.
 - No text, words, letters, numbers, digits or quotation marks, and nothing that would carry writing.
 - No people, faces, hands or human silhouettes.
-- Captions (concept slots only): one plain sentence, at most 90 characters, no dollar amounts, no markdown.
+- Captions: none; the cover has no caption, so the caption is null.
 
 ## Output
 

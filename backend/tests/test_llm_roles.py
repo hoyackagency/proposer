@@ -66,6 +66,14 @@ def test_every_caller_has_a_role():
     assert set(llm_ledger.CALLERS) - set(llm_roles.CALLER_ROLES) == {"review.attempt"}
 
 
+def test_role_and_caller_registered():
+    """Task 10: the layout role, its pinned profile and the one ledger caller the kit call uses."""
+    assert ROLES["layout"] == "layout-editor" == llm_roles.FALLBACK_ROLES["layout"]
+    assert "layout.kit" in llm_ledger.CALLERS and llm_roles.CALLER_ROLES["layout.kit"] == ("layout",)
+    assert "layout-editor" in llm_roles.writer_family_profiles()
+    assert harness.load().profiles["layout-editor"].kind == "specialist"
+
+
 def test_an_unknown_role_is_refused(no_agent_config, db_session):
     with pytest.raises(ValueError, match="unknown model role 'drafter'"):
         llm_roles.profile_for("drafter", session=db_session)
