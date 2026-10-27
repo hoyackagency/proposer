@@ -1772,11 +1772,19 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   });
   const msaTemplates = useQuery({ queryKey: ["msa-templates"], queryFn: api.msaTemplates });
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
+  // Layout kits apply to standard proposals only: the backend refuses Gov, Planning and Thunderstaff (engine_pricing.standard_template),
+  // the same test the engine-offer status answers as `applies` for a non-Gov proposal.
+  const offerStatus = useQuery({
+    queryKey: ["engine-offer", proposalId],
+    queryFn: () => api.engineOfferStatus(proposalId),
+    enabled: Boolean(proposal.data) && proposal.data?.proposal_template !== "gov",
+  });
+  const layoutApplies = proposal.data?.proposal_template !== "gov" && offerStatus.data?.applies === true;
   // The layout kit the PDF export reads (standard proposals only); polled while the worker prepares it.
   const layout = useQuery({
     queryKey: ["layout", proposalId],
     queryFn: () => api.layoutStatus(proposalId),
-    enabled: proposal.data?.proposal_template !== "gov",
+    enabled: layoutApplies,
     refetchInterval: (query) => (query.state.data?.state === "running" ? 15000 : false),
   });
   const existingInput = useMemo(() => findQaAnswer(proposal.data?.qa_records, "meeting_notes"), [proposal.data?.qa_records]);
@@ -2466,11 +2474,11 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           <Button onClick={() => action(() => api.tAndM(proposalId, 1, billingRateOverride ? Number(billingRateOverride) : proposal.data?.client?.billing_rate ?? 125), "Pricing generated")}>T&M Pricing</Button>
           <Button colorScheme="blue" onClick={() => exportMutation.mutate({ format: "md" })}>Generate Markdown</Button>
           <Button colorScheme="blue" variant="outline" onClick={() => exportMutation.mutate({ format: "pdf" })}>Generate PDF</Button>
-          {proposal.data?.proposal_template !== "gov" && (
+          {layoutApplies && (
             <Button variant="outline" isDisabled={layout.data?.state === "running"} isLoading={prepareLayout.isPending} onClick={() => prepareLayout.mutate()}>Prepare layout</Button>
           )}
         </HStack>
-        {proposal.data?.proposal_template !== "gov" && layout.data && <LayoutStatusLine status={layout.data} />}
+        {layoutApplies && layout.data && <LayoutStatusLine status={layout.data} />}
       </Panel>
       <Panel title="Proposal Settings">
         <Stack spacing={4}>
