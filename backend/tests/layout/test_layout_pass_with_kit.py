@@ -204,3 +204,23 @@ def test_existing_chart_dropped_when_its_text_fails_the_rules(standard_bound, fa
     assert "Kickoff on TBD" not in printed[-1] and 'class="chart investment"' not in printed[-1]
     report = CheckReport.model_validate_json(record.check_report_json)
     assert any("Chart investment was left out" in f.message and TEXT_RULE in f.message for f in report.findings)
+
+
+def test_docx_drops_the_same_chart_the_pdf_drops(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
+    """F7: the DOCX runs today's charts through the same export-text-rule guard as the PDF (after masking), so both formats carry
+    the same charts (the failing chart's picture is not embedded) and the check report names the dropped one."""
+    from docx import Document
+
+    s, proposal, _ = standard_bound
+
+    def pictures(out: str) -> tuple[int, CheckReport]:
+        record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / out, persist=False)
+        return len(Document(str(tmp_path / out / record.filename)).inline_shapes), CheckReport.model_validate_json(record.check_report_json)
+
+    clean, _ = pictures("clean")
+    inner = charts.render.render_chart
+    monkeypatch.setattr(charts.render, "render_chart",
+                        lambda spec, cache_dir=None: inner({**spec, "title": "Kickoff on TBD"} if spec["kind"] == "investment" else spec, cache_dir))
+    guarded, report = pictures("guarded")
+    assert guarded == clean - 1
+    assert any("Chart investment was left out" in f.message and TEXT_RULE in f.message for f in report.findings)

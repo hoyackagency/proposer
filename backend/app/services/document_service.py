@@ -222,7 +222,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     filename = artifact_name(proposal.title, proposal.version, document_id, "docx")
     path = claim(output_dir / filename)
     with discarded_on_failure(path):
-        charts = _draft_charts(draft)
+        # The same export-text-rule guard the PDF runs (ruling P37), after masking, so both formats carry the same charts (F7).
+        charts = _guard_chart_text(_draft_charts(draft))
         title, client_label = _print_header(proposal, client)
         toc_items = _toc_items(proposal, draft)
         # The same numbering the print HTML gives its <h1>s: the TOC sections, through the one shared helper.
@@ -341,7 +342,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
         facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                              chart_omissions=(charts or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else ())
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="docx", path=path, filename=filename,
                       version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
