@@ -30,6 +30,11 @@ COLORS: dict[str, str] = {
     "zebra": "#F4F6FC",
     "callout_bg": "#EEF2FF",
     "white": "#FFFFFF",
+    # The catalog page's status colours (the heat map's zones). The house palette had no green, amber or red; retune them here.
+    "good": "#0CA30C",
+    "warn": "#FAB219",
+    "serious": "#EC835A",
+    "crit": "#D03B3B",
 }
 # Chart axis lines are the one colour outside the palette (a lighter grey than the table rule).
 CHART_AXIS = "#D1D5DB"
@@ -46,6 +51,8 @@ def tint(hex_colour: str, strength: float) -> str:
 NUMBER_ALPHA = 0.55
 # The third chart series: a light tint of the brand blue.
 CHART_BLUE_TINT = tint(COLORS["blue"], 0.6)
+# The page's sequential blue ramp q1-q5, light to dark, built from the house blue (design §5.11).
+BLUE_RAMP = (tint(COLORS["blue"], 0.25), tint(COLORS["blue"], 0.45), tint(COLORS["blue"], 0.7), COLORS["blue"], COLORS["navy"])
 # A glance tile value longer than this many characters sets smaller (15 pt, not 20) in a wider tile, in both renderers.
 TILE_LONG_VALUE = 14
 TILE_LONG_WEIGHT = 1.7  # the long tile's width relative to the others
@@ -293,6 +300,8 @@ def chart_theme() -> dict:
         "source": COLORS["grey"],
         "series_light": COLORS["callout_bg"],
         "series": [COLORS["blue"], COLORS["navy"], CHART_BLUE_TINT, COLORS["grey"], COLORS["orange"]],
+        "status": {k: COLORS[k] for k in ("good", "warn", "serious", "crit")},
+        "ramp": list(BLUE_RAMP),
     }
 
 

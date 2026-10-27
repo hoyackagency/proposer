@@ -303,3 +303,46 @@ def test_rendered_chart_labels_at_least_10px() -> None:
         sizes = [float(v) for v in re.findall(r"font-size:\s*([\d.]+)px", svg)]
         sizes += [float(v) for v in re.findall(r'font-size="([\d.]+)"', svg)]
         assert sizes and min(sizes) >= 10, (spec["kind"], sorted(set(sizes)))
+
+
+def test_kit_scripts_contract() -> None:
+    from app.services.charts import data
+
+    for kind in data.KIT_KINDS:   # pricing_bar, kpi_before_after, risk_heatmap, phase_gate, milestone: the page's ids are the file names
+        script = (STATIC / f"{kind}.js").read_text()
+        assert 'document.body.dataset.ready = "1"' in script and "window.hoyackChart(s)" in script and "window.hoyackCatalog" in script, kind
+    assert "s.assumption" in (STATIC / "kpi_before_after.js").read_text()  # the assumption line prints on the chart (design §5.8 item 2)
+    common, catalog = (STATIC / "common.js").read_text(), (STATIC / "catalog.js").read_text()
+    assert "P.series" in (STATIC / "pricing_bar.js").read_text() and "series:" in common  # every theme colour reachable
+    assert "status:" in common and "ramp:" in common and "P.status" in (STATIC / "risk_heatmap.js").read_text()  # §5.11: the status ramp tints the heat map
+    assert "P.ramp" in (STATIC / "phase_gate.js").read_text()  # the page's q1-q5 chevrons become the house blue ramp
+    assert "window.hoyackCatalog = " in catalog and all(f"{name}:" in catalog for name in ("rect", "bar", "text", "textLines", "line", "circle", "path", "legend"))
+    assert "data-tip" not in catalog and "hoverCols" not in catalog and "esc(" not in catalog  # hover tooltips and HTML escaping are the page's, not print's
+    assert render.SCRIPTS == ("d3.min.js", "common.js", "catalog.js")
+
+
+@needs_chromium
+@pytest.mark.parametrize("kind", ["pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone"])
+def test_kit_charts_render(kind) -> None:
+    """Drawn from the page's Ridgeline fixtures (A10: the owner compares them with the page by eye in round 3)."""
+    from app.services.charts import data
+    from tests.test_charts_data import ASSUMPTION, KPI_PAIRS, PAGE_RISKS, PHASE_GATES, _ridgeline_schedule
+
+    spec = {"pricing_bar": lambda: data.stacked_spec(_ridgeline_schedule()), "kpi_before_after": lambda: data.kpi_spec(KPI_PAIRS, ASSUMPTION),
+            "risk_heatmap": lambda: data.riskmap_spec(PAGE_RISKS), "phase_gate": lambda: data.phase_gate_spec(PHASE_GATES),
+            "milestone": lambda: data.milestone_spec(_ridgeline_schedule())}[kind]()
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / kind)
+    assert image.svg.startswith("<svg") and "<title>" in image.svg and "<desc>" in image.svg
+    assert Image.open(image.png_path).size == (1248, 2 * spec["height"])
+    if kind == "pricing_bar":
+        assert image.svg.count('class="segment"') == len(spec["parts"]) == image.svg.count('class="swatch"')
+    if kind == "kpi_before_after":
+        assert image.svg.count('class="bar target"') == len(spec["bars"]) == image.svg.count('class="bar now"')
+        assert f">{ASSUMPTION}</text>" in image.svg
+    if kind == "risk_heatmap":
+        assert image.svg.count('class="cell"') == 9 and image.svg.count('class="risk"') == len(spec["points"])
+        assert design_tokens.COLORS["crit"].lower() in image.svg.lower() and design_tokens.COLORS["good"].lower() in image.svg.lower()
+    if kind == "phase_gate":
+        assert image.svg.count('class="chevron"') == len(spec["phases"]) == image.svg.count('class="gate"')
+    if kind == "milestone":
+        assert image.svg.count('class="milestone"') == len(spec["points"]) and 'class="spine"' in image.svg

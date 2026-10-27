@@ -109,3 +109,12 @@ def test_derived_colours_come_from_the_tokens() -> None:
     series = dt.chart_theme()["series"]
     assert series[2] == dt.CHART_BLUE_TINT == dt.tint(dt.COLORS["blue"], 0.6)
     assert set(series) - {dt.CHART_BLUE_TINT} <= set(dt.COLORS.values())
+
+
+# appended to backend/tests/test_design_tokens.py
+def test_chart_theme_has_status_and_blue_ramps():
+    """Design §5.11: chart_theme carries the page's status ramp and a five-step sequential blue ramp built from the house blue."""
+    theme = dt.chart_theme()
+    assert theme["status"] == {k: dt.COLORS[k] for k in ("good", "warn", "serious", "crit")}
+    assert theme["ramp"] == list(dt.BLUE_RAMP) and len(dt.BLUE_RAMP) == 5 and dt.BLUE_RAMP[3] == dt.COLORS["blue"] and dt.BLUE_RAMP[4] == dt.COLORS["navy"]
+    assert len({c.lower() for c in dt.BLUE_RAMP}) == 5  # five distinct steps, light to dark

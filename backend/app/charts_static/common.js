@@ -5,7 +5,9 @@ const FONT = T.font || "Arial, 'Liberation Sans', Helvetica, sans-serif";
 const TITLE = T.title || "#111827", LABEL = T.label || "#374151", AXIS = T.axis || "#D1D5DB", SOURCE = T.source || "#6B7280";
 const SERIES = T.series || [];
 window.hoyackPalette = { blue: SERIES[0] || "#4463F4", navy: SERIES[1] || "#111827", light: T.series_light || "#EEF1FE",
-  axis: AXIS, source: SOURCE, ink: TITLE };
+  axis: AXIS, source: SOURCE, ink: TITLE,
+  // The theme's five series (only two were reachable before), the catalog page's status colours and its sequential blue ramp.
+  series: SERIES.length ? SERIES : ["#4463F4", "#111827"], status: T.status || {}, ramp: T.ramp || [] };
 window.hoyackChart = function (s) {
   const svg = d3.select("#chart").append("svg").attr("xmlns", "http://www.w3.org/2000/svg")
     .attr("class", "hoyack-chart hoyack-chart-" + s.kind)

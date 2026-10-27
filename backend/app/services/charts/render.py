@@ -20,7 +20,7 @@ from app.services.design_tokens import chart_theme, font_face_css
 LOGGER = logging.getLogger(__name__)
 STATIC = Path(__file__).resolve().parents[2] / "charts_static"
 STATIC_VERSION = (STATIC / "VERSION").read_text(encoding="utf-8").split()[2]
-SCRIPTS = ("d3.min.js", "common.js")
+SCRIPTS = ("d3.min.js", "common.js", "catalog.js")
 TIMEOUT = 20
 SVG_RE = re.compile(r"<svg[\s\S]*?</svg>")
 
@@ -57,7 +57,7 @@ def _read(name: str) -> str:
 
 def _key(spec: dict) -> str:
     blob = (json.dumps(spec, sort_keys=True, separators=(",", ":")) + STATIC_VERSION
-            + _read("common.js") + _read(f"{spec['kind']}.js") + _read("chart.css")
+            + _read("common.js") + _read("catalog.js") + _read(f"{spec['kind']}.js") + _read("chart.css")
             + json.dumps(chart_theme(), sort_keys=True))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
 
