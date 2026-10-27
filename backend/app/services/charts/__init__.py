@@ -1,6 +1,7 @@
 """WS4 charts: specs (data), Chromium rendering (render) and per-export resolution. WS12 adds schedule charts; the layout kit adds a
 third source (resolve_kit): kinds drawn from the kit's rows or the bound schedule."""
 
+import dataclasses
 import logging
 from typing import Literal
 
@@ -56,12 +57,32 @@ def _masked(spec: dict, mask) -> dict:
 masked_spec = _masked  # the public name: document_service masks the glance chart it redraws at the fit height
 
 
+def _masked_sources(view, schedule, mask):
+    """(view, schedule) with the labels the builders read masked at full length (F4): the builders cut a label to 40 characters, and
+    a cut email or address no longer matches the mask, so a mask that ran only over the built spec would print the fragment."""
+    if mask is None:
+        return view, schedule
+    if dataclasses.is_dataclass(schedule):
+        schedule = dataclasses.replace(schedule, phases=[dataclasses.replace(p, label=mask(p.label)) for p in schedule.phases])
+    if view is not None and getattr(view, "milestones", None):
+        def milestone(m: dict) -> dict:
+            out = dict(m)
+            if isinstance(out.get("label"), str):
+                out["label"] = mask(out["label"])
+            if isinstance(out.get("titles"), list):
+                out["titles"] = [mask(t) if isinstance(t, str) else t for t in out["titles"]]
+            return out
+        view = view.model_copy(update={"milestones": [milestone(m) for m in view.milestones]})
+    return view, schedule
+
+
 def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data.ENGINE_KINDS, mask=None) -> dict:
     """Build and render the requested charts; failures become omissions, never exceptions.
 
     Engine kinds need view and run, schedule kinds need schedule. `resolve(view, run)` keeps WS4's engine behaviour.
     """
     images, omitted = {}, []
+    view, schedule = _masked_sources(view, schedule, mask)
     for kind in kinds:
         try:
             if kind in data.SCHEDULE_KINDS and schedule is None:
@@ -83,6 +104,7 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
     tables and unrendered kinds are ignored (the HTML stage prints them); engine kinds print only with an adopted offer. `mask` runs
     over every printed string before the render (spec §5.6, A6). Failures become omissions, never exceptions."""
     images, rows, omitted, seen = {}, {}, [], set()
+    _, schedule = _masked_sources(None, schedule, mask)
     for candidate in candidates:
         kind = candidate.kind
         if kind in seen or not (kind in _KIT_BUILDERS or kind in data.SCHEDULE_KINDS or kind in data.ENGINE_KINDS):

@@ -428,3 +428,43 @@ def test_max_charts_copy_says_five() -> None:
         pytest.skip("no frontend source or built bundle to read")  # the gate image has the bundle at $FRONTEND_DIST
     joined = "\n".join(texts)
     assert "up to five charts" in joined and "up to four charts" not in joined
+
+
+def test_upwork_safe_mask_runs_before_the_40_character_cut(monkeypatch) -> None:
+    """F4: the builders cut labels to 40 characters; masking a cut label misses a split email (the regex needs the dot-TLD), so the
+    mask runs over the full label first. Schedule kinds through resolve and resolve_kit, and the Gov/engine timeline."""
+    from types import SimpleNamespace
+
+    from app.services.charts import render
+    from app.services.document_service import _upwork_safe_text
+
+    def mask(text):
+        return _upwork_safe_text(text, SimpleNamespace(upwork_safe=True), None)
+
+    email = "support@acmehealth.com"
+    label = f"Migrate shared inbox {email} to Zendesk"   # the cut at 40 ends inside the address: "...support@acmehealth."
+    assert len(label) > 40 and mask(label[:40]) == label[:40]
+    ms = [PricingMilestoneEstimate(milestone=label if i == 0 else f"M{i + 1}", scope="s", hours=80, estimate=12000) for i in range(3)]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
+                             total_hours=240, total_budget=36000, milestones=ms)
+    schedule = from_pricing_model(model, PaymentTerms(type="deposit_monthly", advance_percent=20))
+    assert any(email in p.label for p in schedule.phases)
+    seen: list[dict] = []
+
+    def spy(spec, cache_dir=None):
+        seen.append(spec)
+        raise data.ChartOmitted("spy")
+
+    monkeypatch.setattr(render, "render_chart", spy)
+    charts.resolve(schedule=schedule, kinds=("phases", "hours"), mask=mask)
+    charts.resolve_kit([SimpleNamespace(kind="pricing_bar", rows=None, assumption=None),
+                        SimpleNamespace(kind="milestone", rows=None, assumption=None)], schedule, mask=mask)
+    view, run = build()
+    first = view.milestones[0]
+    view = view.model_copy(update={"milestones": [{**first, "label": label}, *view.milestones[1:]]})
+    charts.resolve(view, run, kinds=("timeline",), mask=mask)
+    assert [spec["kind"] for spec in seen] == ["phases", "hours", "pricing_bar", "milestone", "timeline"]
+    for spec in seen:
+        printed = json.dumps(spec)
+        assert "acmehealth" not in printed and "support@" not in printed, spec["kind"]
+        assert "##########" in printed, spec["kind"]
