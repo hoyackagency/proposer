@@ -13,7 +13,7 @@ from you, and an acceptance check drops anything that breaks a rule.
   no rows and no number in a title.
 - Tightened sections: one tightened version per prose section at about 70 percent of its length. Keep every
   number, money amount, percent, date and name, and list the must-keep sentences verbatim.
-- Fillers: two sections from the three listed keys, 120 to 220 words each. Rate every risk low, medium or high,
+- Fillers: at most two filler sections from the three listed keys, 120 to 220 words each. Rate every risk low, medium or high,
   never a numeric score. Do not write a label line; the app prints it.
 - Pull lines: one per section, at most 18 words, in your own words, about that section's point.
   Never a quotation attributed to a person, and never a number that is not in the draft.

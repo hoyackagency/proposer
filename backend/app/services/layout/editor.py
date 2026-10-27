@@ -100,12 +100,20 @@ def enqueue_layout_kit(session: Session, proposal_id: UUID, *, reason: str) -> A
 
 
 def try_enqueue(session: Session, proposal_id: UUID, *, reason: str) -> AgentRun | None:
-    """The trigger sites' helper: a proposal that cannot take a kit (Gov, no draft) is answered with None, not an error."""
+    """The trigger sites' helper. The kit is optional and these sites run inside the panel-settle and answers-pass transactions,
+    so nothing here may abort them: a proposal that cannot take a kit (Gov, no draft) is answered with None at INFO, any other
+    failure with None at WARNING. The enqueue runs in a savepoint, so a failure leaves no half-flushed row in the transaction."""
+    if reason not in REASONS:
+        LOGGER.warning("no layout kit queued for %s: unknown reason %r", proposal_id, reason)
+        return None
     try:
-        return enqueue_layout_kit(session, proposal_id, reason=reason)
+        with session.begin_nested():
+            return enqueue_layout_kit(session, proposal_id, reason=reason)
     except ValueError as exc:
         LOGGER.info("no layout kit queued for %s (%s): %s", proposal_id, reason, exc)
-        return None
+    except Exception:
+        LOGGER.warning("layout kit trigger failed for %s (%s); no kit queued", proposal_id, reason, exc_info=True)
+    return None
 
 
 # -- reading it back -----------------------------------------------------------------------------------------------------------
@@ -167,7 +175,7 @@ def kit_prompt(section_texts: dict[str, str], kinds: list[dict], *, draft_hash: 
         "empty. For kinds marked needs_rows false give no rows and no number in the title: the app computes them.",
         "Tightened sections: for a prose section, one version at about 70 percent of its length that keeps every number, money amount, "
         "percent, date and name, with must_keep listing the sentences that must survive verbatim. The text shown is the section's prose.",
-        "Fillers: at most two sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each, risks rated "
+        "Fillers: at most two filler sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each, risks rated "
         "Low, Medium or High and never a numeric score. Write no label line; the app prints it.",
         "Pull lines: one per section, at most 18 words, unattributed, about that section's point, never a quotation of a person.",
         "Use only facts in the draft for prices, hours, dates and commitments.",

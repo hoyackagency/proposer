@@ -177,10 +177,62 @@ def test_process_job_stores_accepted_kit_and_declined(env, monkeypatch):
         assert editor.latest_kit(s, pid, raw)[1] == "ready"
         status = editor.kit_status(s, pid)
         assert status["state"] == "ready" and status["run_id"] == str(job_id) and status["error"] == editor.KIT_REJECTED
-    # When the failed run is the newest word on the draft (the earlier kit is for another draft), the status carries its declined list.
-    edited = {**raw, "issues_you_face": "Owner edit."}
+    # P41: when the rejected run is the state source for the STORED draft (the owner edits the draft; the kit job for the new draft
+    # is rejected), kit_status reports it failed with the declined reasons, not [].
     with Session(engine) as s:
-        assert editor.latest_kit(s, pid, edited) == (None, "failed")
+        edited = pws.update_latest_proposal_draft(s, pid, pws.ProposalDraftUpdate(issues_you_face="Owner edit."))
+        edited_raw = json.loads(edited.output_json)
+        assert editor.latest_kit(s, pid, edited_raw) == (None, "running")
+    assert editor.process_layout_jobs(engine) == 1
+    with Session(engine) as s:
+        rejected = jobs(engine, pid)[-1]
+        assert rejected.status == "failed" and json.loads(rejected.input_json)["base_run_id"] == str(edited.id)
+        status = editor.kit_status(s, pid)
+    assert status["state"] == "failed" and status["run_id"] == str(rejected.id)
+    assert status["error"] == editor.KIT_REJECTED and status["counts"] == {"candidates": 0, "tightened": 0, "fillers": 0, "pull_lines": 0}
+    assert status["declined"] == json.loads(rejected.output_json)["declined"] != []
+    assert "Issues You Face" in status["declined"][0]["item"] and status["declined"][0]["reason"]
+
+
+def test_try_enqueue_failure_never_aborts_the_panel_settle(env, monkeypatch):
+    """P88: the kit trigger runs inside the panel-settle transaction; an unexpected failure in it is logged and swallowed, the panel
+    still settles and commits, and no half-flushed layout_editor run is left."""
+    from app.models.adversarial import ReviewPanel
+    engine, pid = env
+    panel = launch(env)
+
+    def boom(session, proposal_id, *, reason):
+        session.add(AgentRun(proposal_id=proposal_id, agent_name=editor.AGENT_NAME, status="queued"))
+        session.flush()  # a half-flushed row the savepoint must take back
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(editor, "enqueue_layout_kit", boom)
+    process_panel(engine, panel, FakeTransport, writer([]))
+    with Session(engine) as s:
+        assert s.get(ReviewPanel, panel).status in ("completed", "failed", "cancelled")
+    assert jobs(engine, pid) == []
+    with Session(engine) as s:
+        assert editor.try_enqueue(s, pid, reason="bogus") is None
+        assert editor.try_enqueue(s, pid, reason="on_demand") is None
+        s.commit()
+    assert jobs(engine, pid) == []
+
+
+def test_kit_prompt_omits_template_blocks_and_keeps_prose():
+    """P72/P89: the editor is shown a section's prose only: the signature block and the chart marker lines are template."""
+    from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+    from app.services.layout.kit import SECTION_KEYS
+    from app.services.layout.overrides import split_prose_template
+
+    body = f"Prose that stays.\n\n<!-- chart:phases -->\n\nMore prose.\n\n{EXECUTIVE_SIGNATURE_BLOCK}\n\n---"
+    draft = type("D", (), {**{key: body for key in SECTION_KEYS.values()}, "scope_limitations": ["One."], "pricing": "P."})()
+    prompt = editor.kit_prompt(editor._section_texts(draft), editor.offered_kinds(), draft_hash="h")
+    assert "Prose that stays." in prompt and "More prose." in prompt
+    assert "<!-- chart:" not in prompt and "---" not in prompt
+    for line in split_prose_template(body)[1].splitlines():
+        if line.strip():
+            assert line.strip() not in prompt
+    assert "at most two filler sections" in prompt
 
 
 def test_layout_jobs_wait_while_a_panel_is_active(env, monkeypatch):
