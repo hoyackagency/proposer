@@ -55,6 +55,9 @@ from app.services.proposal_writer_service import _latest_writer_run, latest_prop
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LOGO_PATH = REPO_ROOT / "assets" / "logo-light.png"
+# Dev switch (scripts/render_samples.py --layout off, the "before" of the before/after render): off is today's two renders,
+# no sentinels and no layout pass. The API never turns it off.
+LAYOUT_PASS_ENABLED: bool = True
 TOC_ITEMS = [
     "Document Version History",
     GLANCE_HEADING,
@@ -471,32 +474,41 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
             toc_cache[key] = {heading: page - sum(1 for dropped in measure.dropped_pages if dropped < page) for heading, page in digits.items()}
             return target, _narrow_measure(measure, set(repaired.values()))
 
-        run = _latest_writer_run(session, proposal_id)
-        draft_raw = json.loads(run.output_json) if run is not None else {}  # no writer run (a draft held in memory): nothing to hash
-        kit, kit_state = _layout_kit(session, proposal_id, draft_raw)
-        include_charts = chart_service.wanted(session, proposal, draft)
-        if kit is not None:
-            kit = _upwork_safe_kit(kit, proposal, client)
-            if include_charts:
-                # The numeric kinds' rows are computed by registry code and arrive only here: without them registry.choose would
-                # validate empty rows and drop every numeric candidate for want of density.
-                resolved = chart_service.resolve_kit([*kit.candidates, *filler_candidates(kit)], (draft.engagement or {}).get("schedule"),
-                                                     cache_dir=chart_service.render.cache_dir(), mask=mask)
-                kit = kit.model_copy(update={"images": resolved["images"], "candidates": [
-                    c if c.rows is not None or c.kind not in resolved["rows"] else c.model_copy(update={"rows": resolved["rows"][c.kind]})
-                    for c in kit.candidates]})
-        section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}))
-        result = run_layout_pass(render, kit=kit, kit_state=kit_state, draft_raw=draft_raw, section_texts=section_texts,
-                                 include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id))
-        key = _layout_key(result.overrides)
-        if toc_cache[key] != printed[key]:
-            # The final render paginated differently from the measuring render it took its digits from: print its own.
-            if result.renders < limits.max_renders:
-                render(result.overrides)
-                result.renders += 1
-                result.report.renders = result.renders
-            else:
-                LOGGER.warning("export %s: the table of contents prints page numbers that differ from the final render's, and the render cap is spent", document_id)
+        if not LAYOUT_PASS_ENABLED:
+            # Dev switch off: today's two renders (the first prints no table-of-contents digits and yields them, the final prints them),
+            # no sentinels, no kit, no layout pass and no layout block, whatever `limits` says.
+            plain = LayoutOverrides()
+            render(plain)
+            render(plain)
+            layout_report = None
+        else:
+            run = _latest_writer_run(session, proposal_id)
+            draft_raw = json.loads(run.output_json) if run is not None else {}  # no writer run (a draft held in memory): nothing to hash
+            kit, kit_state = _layout_kit(session, proposal_id, draft_raw)
+            include_charts = chart_service.wanted(session, proposal, draft)
+            if kit is not None:
+                kit = _upwork_safe_kit(kit, proposal, client)
+                if include_charts:
+                    # The numeric kinds' rows are computed by registry code and arrive only here: without them registry.choose would
+                    # validate empty rows and drop every numeric candidate for want of density.
+                    resolved = chart_service.resolve_kit([*kit.candidates, *filler_candidates(kit)], (draft.engagement or {}).get("schedule"),
+                                                         cache_dir=chart_service.render.cache_dir(), mask=mask)
+                    kit = kit.model_copy(update={"images": resolved["images"], "candidates": [
+                        c if c.rows is not None or c.kind not in resolved["rows"] else c.model_copy(update={"rows": resolved["rows"][c.kind]})
+                        for c in kit.candidates]})
+            section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}))
+            result = run_layout_pass(render, kit=kit, kit_state=kit_state, draft_raw=draft_raw, section_texts=section_texts,
+                                     include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id))
+            key = _layout_key(result.overrides)
+            if toc_cache[key] != printed[key]:
+                # The final render paginated differently from the measuring render it took its digits from: print its own.
+                if result.renders < limits.max_renders:
+                    render(result.overrides)
+                    result.renders += 1
+                    result.report.renders = result.renders
+                else:
+                    LOGGER.warning("export %s: the table of contents prints page numbers that differ from the final render's, and the render cap is spent", document_id)
+            layout_report = result.report
         draft_pdf_path.unlink(missing_ok=True)
         print_html = html_path.read_text(encoding="utf-8")  # the last HTML written: the one the shipped PDF was printed from
 
@@ -507,7 +519,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
                       version=proposal.version, text=text, facts=facts, force=force, persist=persist,
-                      cleanup=(markdown_path, html_path), layout=result.report)
+                      cleanup=(markdown_path, html_path), layout=layout_report)
 
 
 def _chart_mask(proposal: Proposal, client: Client | None):

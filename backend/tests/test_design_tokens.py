@@ -122,3 +122,11 @@ def test_chart_theme_has_status_and_blue_ramps():
 def test_print_css_styles_the_table_figure():
     css = _css()
     assert "figure.chart.table-figure table {" in css and "figure.chart.table-figure td.mark {" in css
+
+
+def test_break_rules_switch_off_removes_the_keep_rules_from_the_print_css(monkeypatch):
+    kwargs = dict(preview=False, charts=False, visuals=False, header_left="T", header_right="C", footer_left="F", fonts="")
+    assert dt.BREAK_RULES_ENABLED is True and dt.break_rules_css() == dt.KEEP_RULES_CSS and dt.KEEP_RULES_CSS in dt.print_css(**kwargs)
+    monkeypatch.setattr(dt, "BREAK_RULES_ENABLED", False)  # read at every call: print_css is not cached
+    assert dt.break_rules_css() == "" and dt.KEEP_RULES_CSS.strip() not in dt.print_css(**kwargs)
+    assert ".keep-with-next" not in dt.print_css(**kwargs)

@@ -182,7 +182,10 @@ GLANCE_CHART_HEIGHT_PX = 182
 # CSS, so its 10 px labels stay 10 px and the plot area is what gets shorter.
 GLANCE_CHART_FIT_HEIGHT_PX = 140
 
-# Always-on break rules (spec §5.2). The classes are emitted by document_service._parse_markdown around a heading and
+# Dev switch (scripts/render_samples.py --break-rules off, the "before" of the before/after render): the API never turns it off.
+BREAK_RULES_ENABLED: bool = True
+
+# Break rules (spec §5.2). The classes are emitted by document_service._parse_markdown around a heading and
 # its first block (keep-with-next) and around the kept blocks (keep-together: the glance tail, the signature and
 # approval blocks). A long table splits across pages with its header repeated, so a unit whose block is one never avoids a
 # break. The adjacency rules act on their own in the Gov renderer, which emits no classes.
@@ -192,6 +195,11 @@ KEEP_RULES_CSS = """
 h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 + p, h3 + ul, h3 + ol, h3 + table { break-before: avoid; page-break-before: avoid; }
 p { orphans: 3; widows: 3; }
 """
+
+def break_rules_css() -> str:
+    """KEEP_RULES_CSS, or "" when BREAK_RULES_ENABLED is off; read at every call (print_css is not cached)."""
+    return KEEP_RULES_CSS if BREAK_RULES_ENABLED else ""
+
 
 # The layout pass's rules (spec §5.3, §5.6), part of every print stylesheet: inert until the pass prints the classes they
 # select. The glance rules are the fit's second step: the same page with its table, paragraph, list, tile and chart
@@ -771,7 +779,7 @@ def print_css(
     fonts: str,
 ) -> str:
     """The full stylesheet for the print HTML (and the preview, with ``preview=True``)."""
-    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css(), KEEP_RULES_CSS, LAYOUT_CSS]
+    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css(), break_rules_css(), LAYOUT_CSS]
     if charts:
         parts += [CHART_FIGURE_CSS, TOKEN_CHART_CSS]
     if visuals:

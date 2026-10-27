@@ -203,6 +203,22 @@ def test_pdf_render_failure_leaves_nothing(bound, pdf_dir, monkeypatch) -> None:
     assert list(pdf_dir.iterdir()) == [] and rows(s) == []
 
 
+def test_layout_pass_off_prints_two_renders_without_sentinels_and_no_layout_block(bound, pdf_dir, monkeypatch) -> None:
+    _, s, proposal, _, _ = bound
+    complete(s, proposal)
+    real, htmls = docs_module._render_html_to_pdf, []
+
+    def counting(html_path, pdf_path):
+        htmls.append(html_path.read_text(encoding="utf-8"))
+        real(html_path, pdf_path)
+
+    monkeypatch.setattr(docs_module, "_render_html_to_pdf", counting)
+    monkeypatch.setattr(docs_module, "LAYOUT_PASS_ENABLED", False)
+    document = docs_module.generate_pdf(s, proposal.id)
+    assert len(htmls) == 2 and all(SENTINEL_PREFIX not in html for html in htmls)
+    assert json.loads(document.check_report_json)["layout"] is None
+
+
 def test_markdown_failure_after_the_write_leaves_nothing(bound, pdf_dir, monkeypatch) -> None:
     _, s, proposal, _, _ = bound
     complete(s, proposal)

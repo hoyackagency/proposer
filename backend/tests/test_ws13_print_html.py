@@ -367,6 +367,14 @@ def test_gov_css_has_keep_rules(session, fake_render) -> None:
     assert dt.KEEP_RULES_CSS.strip() in html and "h2 + p, h2 + ul, h2 + ol, h2 + table" in html
 
 
+def test_gov_css_has_no_keep_rules_when_break_rules_are_off(session, fake_render, monkeypatch) -> None:
+    proposal = seed(session)
+    generate(session, proposal)
+    monkeypatch.setattr(dt, "BREAK_RULES_ENABLED", False)
+    html = docs.render_preview_html(session, proposal.id)
+    assert dt.KEEP_RULES_CSS.strip() not in html and "h2 + p, h2 + ul, h2 + ol, h2 + table" not in html
+
+
 def test_keep_unit_closes_after_a_list_that_swallowed_a_text_line() -> None:
     """The parser emits a line that follows list items with no blank line inside the open list: the heading's unit ends
     with the list, never in the middle of it (a stray </div> there would cut the remaining items out of the <ul>)."""
