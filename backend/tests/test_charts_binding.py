@@ -122,3 +122,35 @@ def test_resolve_charts_with_missing_run_omits(offered, monkeypatch) -> None:
     monkeypatch.setattr(s, "get", lambda *a, **k: None)
     result = engine_pricing._resolve_charts(s, proposal, latest(s, proposal), view)
     assert result["images"] == {} and len(result["omitted"]) == 3
+
+
+def test_resolve_kit_builds_kit_kinds_from_rows_and_schedule(fake_render, tmp_path) -> None:
+    from app.services.layout.kit import ChartCandidate
+    from tests.test_charts_data import ASSUMPTION, KPI_PAIRS, RISKS, _uneven_schedule
+
+    schedule = _uneven_schedule()
+    candidates = [ChartCandidate(section="Pricing", kind="pricing_bar"),
+                  ChartCandidate(section="Issues You Face", kind="kpi_before_after", rows=KPI_PAIRS, assumption=ASSUMPTION),
+                  ChartCandidate(section="How we manage risk", kind="risk_heatmap", rows=RISKS),
+                  ChartCandidate(section="Pricing", kind="pricing_bar"),  # a second nomination of a kind is ignored
+                  ChartCandidate(section="Pricing", kind="cone"),
+                  ChartCandidate(section="Executive Summary", kind="commitments", rows=[{"what": "w", "by_when": "b", "milestone": "M1"}]),
+                  ChartCandidate(section="Overview & Objectives", kind="phases"),
+                  ChartCandidate(section="Executive Summary", kind="milestone")]   # numeric: drawn from the schedule like phases
+    result = charts.resolve_kit(candidates, schedule, cache_dir=tmp_path)
+    assert set(result["images"]) == {"pricing_bar", "kpi_before_after", "risk_heatmap", "phases", "milestone"}
+    assert result["images"]["pricing_bar"].title == "M2 Build is 58% of the $36,000 investment"
+    assert [p["share"] for p in result["rows"]["pricing_bar"]] == [17, 58, 25] and len(result["rows"]["phases"]) == 3 == len(result["rows"]["milestone"])
+    assert result["images"]["kpi_before_after"].width == 624 and result["images"]["kpi_before_after"].height == 72 + 30 * 2
+    assert ("cone", "engine charts print only with an adopted offer") in result["omitted"]
+    assert "commitments" not in result["images"] and "commitments" not in {k for k, _ in result["omitted"]}  # tables are HTML-stage
+    thin = charts.resolve_kit([ChartCandidate(section="How we manage risk", kind="risk_heatmap", rows=RISKS[:4])], None, cache_dir=tmp_path)
+    assert thin["images"] == {} and thin["omitted"] == [("risk_heatmap", "fewer than five risks")]
+    no_schedule = charts.resolve_kit([ChartCandidate(section="Pricing", kind="pricing_bar")], None, cache_dir=tmp_path)
+    assert no_schedule["omitted"] == [("pricing_bar", "the engagement schedule is unavailable")]
+    # A6: a mask runs over every spec string before the render, so the SVG itself carries the masked text (Task 9 passes _upwork_safe_text).
+    masked = charts.resolve_kit([ChartCandidate(section="Issues You Face", kind="kpi_before_after", assumption="Mail brandon@hoyack.com for the study",
+                                                rows=[{**KPI_PAIRS[0], "metric": "Hours spent on www.hoyack.com forms"}, KPI_PAIRS[1]])],
+                                schedule, cache_dir=tmp_path, mask=lambda s: s.replace("brandon@hoyack.com", "##########").replace("www.hoyack.com", "##########"))
+    assert masked["images"]["kpi_before_after"].alt.endswith("Assumption: Mail ########## for the study") and "hoyack.com" not in masked["images"]["kpi_before_after"].svg
+    assert "Hours spent on ########## forms" in masked["images"]["kpi_before_after"].title and masked["rows"]["kpi_before_after"][0]["label"].startswith("Hours spent on ##########")
