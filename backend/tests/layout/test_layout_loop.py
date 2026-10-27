@@ -396,3 +396,26 @@ def test_export_fits_a_spilled_glance_on_a_real_render(standard_bound, monkeypat
     toc_lines = (PdfReader(str(pdf)).pages[1].extract_text() or "").splitlines()
     printed = {match.group(1): int(match.group(2)) for match in (re.match(r"^(?:\d+\s+)?(.+?)\s+(\d+)$", line.strip()) for line in toc_lines) if match}
     assert docs._extract_pdf_toc_pages(pdf).items() <= printed.items() and printed[GLANCE_HEADING] == glance + 1  # the digits are the PDF's own
+
+
+def test_left_reason_with_a_kit_follows_the_precedence() -> None:
+    """Ruling P80: reverted, then the render-cap residual, then the kit rungs' LEFT_* text, then the rung-1 verdicts."""
+    from app.services.layout.repair import LEFT_SMALL
+    from app.services.layout.report import Declined
+    stuck = _measure([(0.95, (GLANCE,)), (0.55, (OVERVIEW,)), (0.30, (ISSUES,)), (0.95, (SOLUTIONS,))],
+                     {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.55)), ISSUES: (5, _y(0.30)), SOLUTIONS: (6, _y(0.95))}, first_page=3)
+    hole = next(h for h in find_holes(stuck) if h.page == 4)
+    left = [Declined(item="page 4 (Overview & Objectives)", reason=LEFT_SMALL)]
+    options = dict(kit=SimpleNamespace(), tried_glance=0, planned=[], applied=[], declined=left)
+    # Issues would fit under Overview if the cap allowed: that residual outranks the kit's LEFT text.
+    assert _left_reason(hole, stuck, LayoutOverrides(), **options) == "Issues You Face (0.30 of a page) would move up; the render cap was reached"
+    # Set to pack and still starting page 5, rung 1 is not what stopped it: the kit rungs' own reason is the page's.
+    assert _left_reason(hole, stuck, LayoutOverrides(compact_headings={ISSUES}), **options) == LEFT_SMALL
+    # A hole inside a section: the delivered text names the continuation unless the kit rungs spoke.
+    middle = _measure([(0.95, (GLANCE,)), (0.90, (OVERVIEW,)), (0.98, (PRICING,)), (0.50, (PRICING,)), (0.60, (PRICING,))],
+                      {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.9)), PRICING: (7, _y(0.6))}, first_page=3)
+    inside = next(h for h in find_holes(middle) if h.page == 6)
+    quiet = dict(options, declined=[])
+    assert _left_reason(inside, middle, LayoutOverrides(), **quiet) == "Pricing continues onto page 7"
+    spoke = dict(options, declined=[Declined(item="page 6 (Pricing)", reason=LEFT_SMALL)])
+    assert _left_reason(inside, middle, LayoutOverrides(), **spoke) == LEFT_SMALL

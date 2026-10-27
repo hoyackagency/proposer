@@ -1,6 +1,5 @@
 import html
 import base64
-import hashlib
 import json
 import logging
 import mimetypes
@@ -45,7 +44,10 @@ from app.services.layout.holes import LIMITS, Limits
 from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
 from app.services.layout.overrides import (CALENDLY_LINE, SIGNATURE_LINE, LayoutOverrides, SectionInsert, SectionReplace,
                                            survives_replacement)
-from app.services.layout.repair import run_layout_pass
+from app.services.layout.kit import LayoutKit, RiskRow, _mapped, _text_rule_hits
+from app.services.layout.registry import variety_seed
+from app.services.layout.repair import TEXT_RULE, filler_candidates, run_layout_pass
+from app.services.layout.report import KitState
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from app.services.proposal_writer_service import _latest_writer_run, latest_proposal_draft
@@ -204,8 +206,9 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
-    draft = engagement_binding.bind(session, proposal, draft, charts=True)
+    mask = _chart_mask(proposal, client)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True, mask=mask)
+    draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)
     visuals = _export_visuals(session, proposal, client, draft)
 
     output_dir = Path(output_dir or settings.generated_documents_dir)
@@ -378,8 +381,9 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
-    draft = engagement_binding.bind(session, proposal, draft, charts=True)
+    mask = _chart_mask(proposal, client)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True, mask=mask)
+    draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = _markdown_export_path(proposal, output_dir, document_id)
     visuals = _export_visuals(session, proposal, client, draft)
@@ -430,7 +434,10 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     title = f"{_slug(proposal.title)}-{proposal.version}"
     with discarded_on_failure(markdown_target, pdf_path, html_path, draft_pdf_path):
         proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory, document_id)
-        charts = _draft_charts(draft)
+        mask = _chart_mask(proposal, client)
+        # Today's charts pass the export text rules before anything counts them (ruling P37): a chart dropped here has no marker line in
+        # the section texts and takes no part of the chart budget.
+        charts = _guard_chart_text(_draft_charts(draft))
         header, fonts = _print_header(proposal, client), design_tokens.font_face_css("data")
         tiles = _print_tiles(proposal, client, draft)
         markdown = markdown_path.read_text(encoding="utf-8")
@@ -447,7 +454,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
             key = _layout_key(overrides)
             printed[key] = toc_cache.get(key, {})
             html_path.write_text(_markdown_to_print_html(
-                markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level),
+                markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level, mask=mask),
                 visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides), encoding="utf-8")
             _render_html_to_pdf(html_path, target)
             digits = _extract_pdf_toc_pages(target, headings=_toc_headings(overrides))
@@ -464,9 +471,21 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
 
         run = _latest_writer_run(session, proposal_id)
         draft_raw = json.loads(run.output_json) if run is not None else {}  # no writer run (a draft held in memory): nothing to hash
-        result = run_layout_pass(render, kit=None, kit_state="absent", draft_raw=draft_raw, section_texts=_extract_markdown_sections(markdown),
-                                 include_charts=getattr(proposal, "include_charts", True), page_count_hint=0, limits=limits,
-                                 seed=int.from_bytes(hashlib.sha256(str(proposal.id).encode()).digest()[:4], "big"))
+        kit, kit_state = _layout_kit(session, proposal_id, draft_raw)
+        include_charts = chart_service.wanted(session, proposal, draft)
+        if kit is not None:
+            kit = _upwork_safe_kit(kit, proposal, client)
+            if include_charts:
+                # The numeric kinds' rows are computed by registry code and arrive only here: without them registry.choose would
+                # validate empty rows and drop every numeric candidate for want of density.
+                resolved = chart_service.resolve_kit([*kit.candidates, *filler_candidates(kit)], (draft.engagement or {}).get("schedule"),
+                                                     cache_dir=chart_service.render.cache_dir(), mask=mask)
+                kit = kit.model_copy(update={"images": resolved["images"], "candidates": [
+                    c if c.rows is not None or c.kind not in resolved["rows"] else c.model_copy(update={"rows": resolved["rows"][c.kind]})
+                    for c in kit.candidates]})
+        section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}))
+        result = run_layout_pass(render, kit=kit, kit_state=kit_state, draft_raw=draft_raw, section_texts=section_texts,
+                                 include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id))
         key = _layout_key(result.overrides)
         if toc_cache[key] != printed[key]:
             # The final render paginated differently from the measuring render it took its digits from: print its own.
@@ -481,12 +500,83 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
 
         facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                              chart_omissions=(charts or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else ())
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
                       version=proposal.version, text=text, facts=facts, force=force, persist=persist,
                       cleanup=(markdown_path, html_path), layout=result.report)
+
+
+def _chart_mask(proposal: Proposal, client: Client | None):
+    """The str -> str function that makes a chart spec's text Upwork-safe, or None when the export is not (spec §5.6, A6)."""
+    if not getattr(proposal, "upwork_safe", False):
+        return None
+    return lambda text: _upwork_safe_text(text, proposal, client)
+
+
+def _guard_chart_text(charts: dict | None) -> dict | None:
+    """The charts with every image whose printed text fails the export text rules taken out and named in the omissions with
+    TEXT_RULE (spec §5.6, A6): the marker then prints nothing, rather than text the checks would refuse. The glance chart is
+    read under the glance heading, every other one under Pricing (stray dollar amounts are allowed in both)."""
+    if not charts or not charts.get("images"):
+        return charts
+    images, omitted = {}, list(charts.get("omitted", []))
+    for kind, image in charts["images"].items():
+        texts = [image.title, image.caption, image.alt, *re.findall(r">([^<]+)</text>", image.svg)]
+        if _text_rule_hits(GLANCE_HEADING if kind == "investment" else "Pricing", "\n".join(texts)):
+            omitted.append((kind, TEXT_RULE))
+        else:
+            images[kind] = image
+    return {**charts, "images": images, "omitted": omitted}
+
+
+def _layout_kit(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[LayoutKit | None, KitState]:
+    """The layout kit the pass may use and its state. No kit exists yet (the layout editor arrives in Task 10, which routes this
+    to layout.editor.latest_kit for a non-empty draft_raw): always (None, "absent"), and the pass repairs with rung 1 alone."""
+    return None, "absent"
+
+
+def _upwork_safe_kit(kit: LayoutKit, proposal: Proposal, client: Client | None) -> LayoutKit:
+    """The kit with every client-facing string Upwork-safe (spec §5.6, A6): candidate titles, assumptions and row cells, tightened
+    text, filler headings, text, rows and risks, pull lines. Only strings are masked, numbers and None pass through (ruling P35);
+    source quotes and replaced spans stay as they are because they match the draft. The kit itself when the export is not Upwork-safe."""
+    if not proposal.upwork_safe:
+        return kit
+
+    def mask(value):
+        return _upwork_safe_text(value, proposal, client)
+
+    return kit.model_copy(update={
+        "candidates": [c.model_copy(update={"title": _mapped(c.title, mask), "assumption": _mapped(c.assumption, mask), "rows": _mapped(c.rows, mask)})
+                       for c in kit.candidates],
+        "tightened": [t.model_copy(update={"text": mask(t.text), "must_keep": [mask(sentence) for sentence in t.must_keep]}) for t in kit.tightened],
+        "fillers": [f.model_copy(update={"heading": mask(f.heading), "text": mask(f.text), "rows": _mapped(f.rows, mask),
+                                         "risks": [RiskRow.model_validate(_mapped(r.model_dump(), mask)) for r in f.risks]}) for f in kit.fillers],
+        "pull_lines": [p.model_copy(update={"text": mask(p.text)}) for p in kit.pull_lines]})
+
+
+def _section_texts(markdown: str, image_kinds: set[str]) -> dict[str, str]:
+    """The bound Markdown per top-level section (the TOC sections before the contract), chart marker lines kept except those of a
+    chart that has no image: its marker prints nothing (_parse_markdown), so it counts for nothing. The pass reads this to seed its
+    budget and to measure, and to match a replaced span exactly."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in markdown.splitlines():
+        match = re.match(r"^#\s+(.+?)\s*$", line)
+        if match:
+            heading = _clean_markdown(match.group(1))
+            if heading == MSA_SECTION_HEADING:
+                break
+            current = heading if heading in TOC_ITEMS else None
+            if current:
+                sections.setdefault(current, [])
+            continue
+        if current:
+            marker = CHART_MARKER_RE.match(line.strip())
+            if marker is None or marker.group(1) in image_kinds:
+                sections[current].append(line)
+    return {heading: "\n".join(lines).strip() for heading, lines in sections.items()}
 
 
 def _layout_key(overrides: LayoutOverrides) -> str:
@@ -839,7 +929,7 @@ def _draft_charts(draft) -> dict | None:
     return getattr(draft, "engine_charts", None)
 
 
-def _glance_fit_charts(charts: dict | None, draft, level: int) -> dict | None:
+def _glance_fit_charts(charts: dict | None, draft, level: int, mask=None) -> dict | None:
     """The charts for a render at glance-fit `level` (spec §5.3a). Below level 3 the charts as they are. At level 3 the
     glance investment chart is drawn again at design_tokens.GLANCE_CHART_FIT_HEIGHT_PX (a chart-cache render, not one of the
     export's Chromium renders) and replaces the taller one; every other chart and the omissions are carried over. Without an
@@ -851,7 +941,7 @@ def _glance_fit_charts(charts: dict | None, draft, level: int) -> dict | None:
         return charts
     try:
         spec = chart_service.data.investment_spec(schedule, height=design_tokens.GLANCE_CHART_FIT_HEIGHT_PX)
-        image = chart_service.render.render_chart(spec)
+        image = chart_service.render.render_chart(chart_service.masked_spec(spec, mask))
     except chart_service.data.ChartOmitted:
         return charts
     except Exception:

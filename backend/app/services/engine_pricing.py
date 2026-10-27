@@ -178,16 +178,17 @@ def payment_terms_text(session, proposal) -> str:
     return _structured_payment_terms(terms) if terms else PRICING_PAYMENT_TERMS
 
 
-def _resolve_charts(session, proposal, draft, view):
+def _resolve_charts(session, proposal, draft, view, mask=None):
     from app.services import charts as chart_service
 
     if not chart_service.wanted(session, proposal, draft):
         return None
-    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)), kinds=chart_service.data.ENGINE_KINDS)
+    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)), kinds=chart_service.data.ENGINE_KINDS, mask=mask)
 
 
-def bind_standard(session, proposal, draft, *, charts: bool = False):
-    """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed."""
+def bind_standard(session, proposal, draft, *, charts: bool = False, mask=None):
+    """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed. `mask` (a str -> str function)
+    runs over the chart specs' text before they are drawn: the Upwork-safe export's guard on every printed word."""
     from app.schemas.proposal_writer import PricingCostModel, ProposalDraft
     from app.services import engine_pricing_render as render
     from app.services.exhibits import TASK_BREAKDOWN_TITLE
@@ -198,7 +199,7 @@ def bind_standard(session, proposal, draft, *, charts: bool = False):
     if view is None:
         return draft
     terms = payment_terms_text(session, proposal)
-    engine_charts = _resolve_charts(session, proposal, draft, view) if charts else None
+    engine_charts = _resolve_charts(session, proposal, draft, view, mask) if charts else None
     kinds = tuple(engine_charts["images"]) if engine_charts else ()
     scope = draft.milestone_scope
     amounts = view.row["milestone_amounts"]

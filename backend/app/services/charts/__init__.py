@@ -53,6 +53,9 @@ def _masked(spec: dict, mask) -> dict:
     return out
 
 
+masked_spec = _masked  # the public name: document_service masks the glance chart it redraws at the fit height
+
+
 def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data.ENGINE_KINDS, mask=None) -> dict:
     """Build and render the requested charts; failures become omissions, never exceptions.
 
