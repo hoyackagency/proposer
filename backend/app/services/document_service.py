@@ -1,12 +1,13 @@
 import html
 import base64
+import json
 import logging
 import mimetypes
 import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from uuid import UUID, uuid4
 from datetime import datetime
@@ -24,10 +25,11 @@ from sqlmodel import Session, select
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument, PricingModel, Proposal, QARecord
 from app.schemas.proposal_writer import ProposalDraft
+from app.services import charts as chart_service
 from app.services import design_tokens, docx_theme, engagement_binding
 from app.services.design_tokens import HOYACK, PLAIN, Theme
 from app.services import engagement
-from app.services.engagement import GLANCE_HEADING, glance_markdown
+from app.services.engagement import GLANCE_HEADING, OUT_OF_SCOPE_POINTER, glance_markdown
 from app.services import exhibits as exhibits_service
 from app.services.company_profile import get_profile
 from app.services.export_check import extract
@@ -38,12 +40,24 @@ from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
+from app.services.layout import editor
+from app.services.layout.holes import LIMITS, Limits
+from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
+from app.services.layout.overrides import (CALENDLY_LINE, SIGNATURE_LINE, LayoutOverrides, SectionInsert, SectionReplace,
+                                           survives_replacement)
+from app.services.layout.kit import LayoutKit, RiskRow, _mapped, _text_rule_hits
+from app.services.layout.registry import variety_seed
+from app.services.layout.repair import TEXT_RULE, filler_candidates, run_layout_pass
+from app.services.layout.report import KitState
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
-from app.services.proposal_writer_service import latest_proposal_draft
+from app.services.proposal_writer_service import _latest_writer_run, latest_proposal_draft
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LOGO_PATH = REPO_ROOT / "assets" / "logo-light.png"
+# Dev switch (scripts/render_samples.py --layout off, the "before" of the before/after render): off is today's two renders,
+# no sentinels and no layout pass. The API never turns it off.
+LAYOUT_PASS_ENABLED: bool = True
 TOC_ITEMS = [
     "Document Version History",
     GLANCE_HEADING,
@@ -107,6 +121,10 @@ CHART_PRINT_UNITS = 1100
 TILES_PRINT_UNITS = 350
 # A table with more body rows than this may break across pages (its header row repeats).
 LONG_TABLE_ROWS = 12
+# Blocks that print as one unit (spec §5.2): heading text -> the level whose next heading closes the block (the MSA's
+# Signatures article, the Statement of Work's Approval block). The glance tail starts at its first run-in label.
+KEPT_BLOCK_HEADINGS: dict[str, int] = {"Signatures": 1, "Approval": 2}
+GLANCE_TAIL_LABELS = ("Assumptions", "Out of scope")
 CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
 VISUAL_CSS = design_tokens.VISUAL_CSS
 FOOTER_LEFT = "Hoyack, LLC · Confidential"
@@ -174,7 +192,8 @@ def _gov_export_context(session: Session, proposal_id: UUID):
     draft = latest_proposal_draft(session, proposal_id)
     if isinstance(draft, GovProposalDraft):
         from app.services.engine_pricing import bind_gov
-        return proposal, bind_gov(session, proposal, draft, charts=True)
+        mask = _chart_mask(proposal, session.get(Client, proposal.client_id))
+        return proposal, bind_gov(session, proposal, draft, charts=True, mask=mask)
     if draft is None and proposal.proposal_template == "gov":
         raise ValueError("Generate a valid Gov draft before preview or export")
     return None
@@ -192,8 +211,9 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
-    draft = engagement_binding.bind(session, proposal, draft, charts=True)
+    mask = _chart_mask(proposal, client)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True, mask=mask)
+    draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)
     visuals = _export_visuals(session, proposal, client, draft)
 
     output_dir = Path(output_dir or settings.generated_documents_dir)
@@ -202,7 +222,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
     filename = artifact_name(proposal.title, proposal.version, document_id, "docx")
     path = claim(output_dir / filename)
     with discarded_on_failure(path):
-        charts = _draft_charts(draft)
+        # The same export-text-rule guard the PDF runs (ruling P37), after masking, so both formats carry the same charts (F7).
+        charts = _guard_chart_text(_draft_charts(draft))
         title, client_label = _print_header(proposal, client)
         toc_items = _toc_items(proposal, draft)
         # The same numbering the print HTML gives its <h1>s: the TOC sections, through the one shared helper.
@@ -236,8 +257,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         docx_sections = _docx_export_sections(proposal, qa, pricing, draft, visuals=visuals)
         compact_headings = _compact_headings_for_sections(docx_sections)
 
-        overview = heading("Overview & Objectives")
-        _add_banner(doc, overview, visuals, "banner_overview")
+        heading("Overview & Objectives")
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.overview_objectives, proposal, client),
                                 figures=figures("Overview & Objectives"))
@@ -246,16 +266,14 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _add_answer(doc, qa, "what_using_today")
             _add_answer(doc, qa, "why_need_this")
 
-        issues = heading("Issues You Face", "Issues You Face" not in compact_headings)
-        _add_banner(doc, issues, visuals, "banner_issues")
+        heading("Issues You Face", "Issues You Face" not in compact_headings)
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.issues_you_face, proposal, client), figures=figures("Issues You Face"))
         else:
             _add_answer(doc, qa, "what_is_your_pain")
             _add_answer(doc, qa, "where_are_the_problems")
 
-        solutions = heading("Solutions That Define Success", "Solutions That Define Success" not in compact_headings)
-        _add_banner(doc, solutions, visuals, "banner_solutions")
+        heading("Solutions That Define Success", "Solutions That Define Success" not in compact_headings)
         solution_figures = figures("Solutions That Define Success")
         if draft:
             _add_multiline_text(doc, _upwork_safe_text(draft.solutions_that_define_success, proposal, client),
@@ -264,7 +282,6 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
             _add_answer(doc, qa, "what_will_it_take")
             _add_answer(doc, qa, "how_will_this_solve")
             _add_answer(doc, qa, "alternatives_tradeoffs")
-        _add_concepts(doc, visuals, figures=solution_figures)
 
         experience_text = _experience_markdown(draft)
         if experience_text:
@@ -325,7 +342,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
 
         facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                              chart_omissions=(charts or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else ())
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="docx", path=path, filename=filename,
                       version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
@@ -370,8 +387,9 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     client = session.get(Client, proposal.client_id)
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)).first()
-    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True)
-    draft = engagement_binding.bind(session, proposal, draft, charts=True)
+    mask = _chart_mask(proposal, client)
+    draft = bind_standard(session, proposal, latest_proposal_draft(session, proposal_id), charts=True, mask=mask)
+    draft = engagement_binding.bind(session, proposal, draft, charts=True, mask=mask)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = _markdown_export_path(proposal, output_dir, document_id)
     visuals = _export_visuals(session, proposal, client, draft)
@@ -401,7 +419,8 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
                       force=force, persist=persist)
 
 
-def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
+def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True,
+                 limits: Limits = LIMITS) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
     if gov:
         from app.services.gov_document_service import export
@@ -413,7 +432,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     document_id = uuid4()
     # The PDF and its intermediates share the Markdown's stem. All of them are claimed before anything is written, so
     # none replaces an existing file and a collision leaves nothing behind. Only the PDF stays: finish() removes the
-    # Markdown and the print HTML, the draft PDF goes once its TOC is read, and a failure removes them all.
+    # Markdown and the print HTML, the draft PDF goes once the layout pass is done, and a failure removes them all.
     stem = Path(artifact_name(proposal.title, proposal.version, document_id, "md")).stem
     markdown_target, pdf_path, html_path, draft_pdf_path = (
         claim(directory / f"{stem}{suffix}") for suffix in (".md", ".pdf", ".print.html", ".draft.pdf"))
@@ -421,27 +440,190 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     title = f"{_slug(proposal.title)}-{proposal.version}"
     with discarded_on_failure(markdown_target, pdf_path, html_path, draft_pdf_path):
         proposal, client, pricing, draft, markdown_path, visuals = _write_markdown_file(session, proposal_id, directory, document_id)
-        charts = _draft_charts(draft)
+        mask = _chart_mask(proposal, client)
+        # Today's charts pass the export text rules before anything counts them (ruling P37): a chart dropped here has no marker line in
+        # the section texts and takes no part of the chart budget.
+        charts = _guard_chart_text(_draft_charts(draft))
         header, fonts = _print_header(proposal, client), design_tokens.font_face_css("data")
         tiles = _print_tiles(proposal, client, draft)
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title, header=header,
-                                                     fonts=fonts, tiles=tiles), encoding="utf-8")
-        _render_html_to_pdf(html_path, draft_pdf_path)
-        toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
+        markdown = markdown_path.read_text(encoding="utf-8")
+        # The TOC digits come from a render of the same layout: toc_cache holds those read from the last render of a layout
+        # (by _layout_key), printed those its last render printed. The first render of a layout prints none; its final render
+        # prints the ones read from the measuring render; the check below compares the final's own with what it printed.
+        toc_cache: dict[str, dict[str, int]] = {}
+        printed: dict[str, dict[str, int]] = {}
+
+        def render(overrides: LayoutOverrides) -> tuple[Path, LayoutMeasure]:
+            """Print the document with these overrides, answering the PDF and its measure. A measuring render (sentinels)
+            goes to the draft PDF and is measured with every section's sentinel; the final render, which ships, has none."""
+            target = draft_pdf_path if overrides.sentinels else pdf_path
+            key = _layout_key(overrides)
+            printed[key] = toc_cache.get(key, {})
+            html_path.write_text(_markdown_to_print_html(
+                markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level, mask=mask),
+                visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides), encoding="utf-8")
+            _render_html_to_pdf(html_path, target)
+            digits = _extract_pdf_toc_pages(target, headings=_toc_headings(overrides))
+            if not overrides.sentinels:
+                toc_cache[key] = digits
+                return target, measure_pdf(target, {})
+            repaired = _layout_sentinels(markdown, overrides)
+            # Measured with the whole section map: the glance's first page then carries the glance, whatever comes before it,
+            # and a spill reads as a spill. The measure is narrowed to the sections the pass repairs afterwards.
+            measure = measure_pdf(target, _sentinel_map(markdown) | repaired)
+            # The digits count the physical pages of this render, the empty page a sentinel adds included; the final render has none.
+            toc_cache[key] = {heading: page - sum(1 for dropped in measure.dropped_pages if dropped < page) for heading, page in digits.items()}
+            return target, _narrow_measure(measure, set(repaired.values()))
+
+        if not LAYOUT_PASS_ENABLED:
+            # Dev switch off: today's two renders (the first prints no table-of-contents digits and yields them, the final prints them),
+            # no sentinels, no kit, no layout pass and no layout block, whatever `limits` says.
+            plain = LayoutOverrides()
+            render(plain)
+            render(plain)
+            layout_report = None
+        else:
+            run = _latest_writer_run(session, proposal_id)
+            draft_raw = json.loads(run.output_json) if run is not None else {}  # no writer run (a draft held in memory): nothing to hash
+            kit, kit_state = _layout_kit(session, proposal_id, draft_raw)
+            include_charts = chart_service.wanted(session, proposal, draft)
+            if kit is not None:
+                kit = _upwork_safe_kit(kit, proposal, client)
+                if include_charts:
+                    # The numeric kinds' rows are computed by registry code and arrive only here: without them registry.choose would
+                    # validate empty rows and drop every numeric candidate for want of density.
+                    resolved = chart_service.resolve_kit([*kit.candidates, *filler_candidates(kit)], (draft.engagement or {}).get("schedule"),
+                                                         cache_dir=chart_service.render.cache_dir(), mask=mask)
+                    kit = kit.model_copy(update={"images": resolved["images"], "candidates": [
+                        c if c.rows is not None or c.kind not in resolved["rows"] else c.model_copy(update={"rows": resolved["rows"][c.kind]})
+                        for c in kit.candidates]})
+            section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}))
+            result = run_layout_pass(render, kit=kit, kit_state=kit_state, draft_raw=draft_raw, section_texts=section_texts,
+                                     include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id))
+            key = _layout_key(result.overrides)
+            if toc_cache[key] != printed[key]:
+                # The final render paginated differently from the measuring render it took its digits from: print its own.
+                if result.renders < limits.max_renders:
+                    render(result.overrides)
+                    result.renders += 1
+                    result.report.renders = result.renders
+                else:
+                    LOGGER.warning("export %s: the table of contents prints page numbers that differ from the final render's, and the render cap is spent", document_id)
+            layout_report = result.report
         draft_pdf_path.unlink(missing_ok=True)
-        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title,
-                                             header=header, fonts=fonts, tiles=tiles)
-        html_path.write_text(print_html, encoding="utf-8")
-        _render_html_to_pdf(html_path, pdf_path)
+        print_html = html_path.read_text(encoding="utf-8")  # the last HTML written: the one the shipped PDF was printed from
 
         facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                              chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                              chart_omissions=(charts or {}).get("omitted", []),
                               visual_pending=visuals.pending if visuals else ())
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
                       version=proposal.version, text=text, facts=facts, force=force, persist=persist,
-                      cleanup=(markdown_path, html_path))
+                      cleanup=(markdown_path, html_path), layout=layout_report)
+
+
+def _chart_mask(proposal: Proposal, client: Client | None):
+    """The str -> str function that makes a chart spec's text Upwork-safe, or None when the export is not (spec §5.6, A6)."""
+    if not getattr(proposal, "upwork_safe", False):
+        return None
+    return lambda text: _upwork_safe_text(text, proposal, client)
+
+
+def _guard_chart_text(charts: dict | None) -> dict | None:
+    """The charts with every image whose printed text fails the export text rules taken out and named in the omissions with
+    TEXT_RULE (spec §5.6, A6): the marker then prints nothing, rather than text the checks would refuse. The glance chart is
+    read under the glance heading, every other one under Pricing (stray dollar amounts are allowed in both)."""
+    if not charts or not charts.get("images"):
+        return charts
+    images, omitted = {}, list(charts.get("omitted", []))
+    for kind, image in charts["images"].items():
+        texts = [image.title, image.caption, image.alt, *re.findall(r">([^<]+)</text>", image.svg)]
+        if _text_rule_hits(GLANCE_HEADING if kind == "investment" else "Pricing", "\n".join(texts)):
+            omitted.append((kind, TEXT_RULE))
+        else:
+            images[kind] = image
+    return {**charts, "images": images, "omitted": omitted}
+
+
+def _layout_kit(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[LayoutKit | None, KitState]:
+    """The layout kit the pass may use and its state: the newest completed kit bound to this very draft (layout.editor.latest_kit).
+    A stale, failed, running or absent kit reaches the pass as None with its state, and the pass repairs with rung 1 alone."""
+    return editor.latest_kit(session, proposal_id, draft_raw)
+
+
+def _upwork_safe_kit(kit: LayoutKit, proposal: Proposal, client: Client | None) -> LayoutKit:
+    """The kit with every client-facing string Upwork-safe (spec §5.6, A6): candidate titles, assumptions and row cells, tightened
+    text, filler headings, text, rows and risks, pull lines. Only strings are masked, numbers and None pass through (ruling P35);
+    source quotes and replaced spans stay as they are because they match the draft. The kit itself when the export is not Upwork-safe."""
+    if not proposal.upwork_safe:
+        return kit
+
+    def mask(value):
+        return _upwork_safe_text(value, proposal, client)
+
+    return kit.model_copy(update={
+        "candidates": [c.model_copy(update={"title": _mapped(c.title, mask), "assumption": _mapped(c.assumption, mask), "rows": _mapped(c.rows, mask)})
+                       for c in kit.candidates],
+        "tightened": [t.model_copy(update={"text": mask(t.text), "must_keep": [mask(sentence) for sentence in t.must_keep]}) for t in kit.tightened],
+        "fillers": [f.model_copy(update={"heading": mask(f.heading), "text": mask(f.text), "rows": _mapped(f.rows, mask),
+                                         "risks": [RiskRow.model_validate(_mapped(r.model_dump(), mask)) for r in f.risks]}) for f in kit.fillers],
+        "pull_lines": [p.model_copy(update={"text": mask(p.text)}) for p in kit.pull_lines]})
+
+
+def _section_texts(markdown: str, image_kinds: set[str]) -> dict[str, str]:
+    """The bound Markdown per top-level section (the TOC sections before the contract), chart marker lines kept except those of a
+    chart that has no image: its marker prints nothing (_parse_markdown), so it counts for nothing. The pass reads this to seed its
+    budget and to measure, and to match a replaced span exactly."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in markdown.splitlines():
+        match = re.match(r"^#\s+(.+?)\s*$", line)
+        if match:
+            heading = _clean_markdown(match.group(1))
+            if heading == MSA_SECTION_HEADING:
+                break
+            current = heading if heading in TOC_ITEMS else None
+            if current:
+                sections.setdefault(current, [])
+            continue
+        if current:
+            marker = CHART_MARKER_RE.match(line.strip())
+            if marker is None or marker.group(1) in image_kinds:
+                sections[current].append(line)
+    return {heading: "\n".join(lines).strip() for heading, lines in sections.items()}
+
+
+def _layout_key(overrides: LayoutOverrides) -> str:
+    """The layout a render prints, as one canonical string: every lever of the overrides but the measuring marks. A measuring
+    render and the final render of the same layout share a key, so the final can print the TOC digits the first one read."""
+    return json.dumps(asdict(replace(overrides, sentinels=False)), sort_keys=True, separators=(",", ":"), default=sorted)
+
+
+def _toc_headings(overrides: LayoutOverrides) -> list[str]:
+    """The headings the printed TOC gives a page for: TOC_ITEMS, and a filler section's heading right after its anchor."""
+    items = list(TOC_ITEMS)
+    filler = overrides.filler
+    if filler is not None and filler.after_heading in items:
+        items.insert(items.index(filler.after_heading) + 1, filler.heading)
+    return items
+
+
+def _layout_sentinels(markdown: str, overrides: LayoutOverrides) -> dict[str, str]:
+    """slug -> heading of the sections the layout pass repairs: the glance, the packable sections this Markdown has, and the
+    filler section the overrides add. Front matter and the contract are left out, so they never hold holes."""
+    repaired = {GLANCE_HEADING, *PACKABLE_EXPORT_SECTIONS}
+    sentinels = {slug: heading for slug, heading in _sentinel_map(markdown).items() if heading in repaired}
+    if overrides.filler is not None:
+        sentinels[_section_slug(overrides.filler.heading)] = overrides.filler.heading
+    return sentinels
+
+
+def _narrow_measure(measure: LayoutMeasure, headings: set[str]) -> LayoutMeasure:
+    """The measure with every section outside `headings` taken off its pages and its section ends. Every page stays, with its
+    fill, so the report lists the whole document; the cover, the contents and the contract simply carry no section."""
+    pages = tuple(PageFill(page.page, page.fill, tuple(section for section in page.sections if section in headings)) for page in measure.pages)
+    return LayoutMeasure(measure.page_count, pages, tuple(end for end in measure.sections if end.heading in headings), measure.dropped_pages)
 
 
 def _render_markdown(
@@ -571,6 +753,18 @@ def _anchor_for_heading(value: str) -> str:
     return re.sub(r"\s+", "-", anchor).strip("-")
 
 
+def _section_slug(heading: str) -> str:
+    """The slug a section's layout sentinel carries: the heading's TOC anchor ("Overview & Objectives" -> overview-objectives)."""
+    return _anchor_for_heading(heading)
+
+
+def _sentinel_map(markdown: str) -> dict[str, str]:
+    """slug -> heading for every section the pass-1 render ends with a sentinel: the Table of Contents and each TOC item
+    that is a `# ` heading of this Markdown (read as _parse_markdown reads them). The cover gets none."""
+    present = {_clean_markdown(match.group(1)) for match in (re.match(r"^#\s+(.+?)\s*$", line) for line in markdown.splitlines()) if match}
+    return {_section_slug(heading): heading for heading in ("Table of Contents", *TOC_ITEMS) if heading in present}
+
+
 def _docx_export_sections(proposal: Proposal | None, qa: list[QARecord], pricing: PricingModel | None, draft: ProposalDraft | None,
                           visuals=None) -> list[tuple[str, str]]:
     if draft:
@@ -684,11 +878,12 @@ def _estimate_print_units(heading: str, body: str, *, tiles: bool = False) -> in
             + (TILES_PRINT_UNITS if tiles and heading == GLANCE_HEADING else 0))
 
 
-def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
+def _extract_pdf_toc_pages(pdf_path: Path, headings: list[str] | None = None) -> dict[str, int]:
+    """The page each TOC heading first prints on (TOC_ITEMS, or `headings`: a layout filler section is a TOC row too)."""
     reader = PdfReader(str(pdf_path))
     pages = [page.extract_text() or "" for page in reader.pages]
     toc_pages: dict[str, int] = {}
-    for item in TOC_ITEMS:
+    for item in headings or TOC_ITEMS:
         page_number = _first_heading_page(pages, item)
         if page_number is not None:
             toc_pages[item] = page_number
@@ -711,12 +906,13 @@ def _first_heading_page(pages: list[str], marker: str) -> int | None:
 
 def _markdown_to_print_html(markdown_path: Path, toc_pages: dict[str, int] | None = None, charts: dict | None = None,
                             visuals=None, title: str | None = None, *, header: tuple[str, str] | None = None,
-                            fonts: str | None = None, tiles: list[tuple[str, str]] | None = None) -> str:
+                            fonts: str | None = None, tiles: list[tuple[str, str]] | None = None,
+                            layout: LayoutOverrides | None = None) -> str:
     """The print HTML for a Markdown file; its <title> is title, or the file's stem."""
     markdown = markdown_path.read_text(encoding="utf-8")
     return _markdown_text_to_print_html(markdown, markdown_path.parent, title or markdown_path.stem, toc_pages=toc_pages,
                                         charts=charts, visuals=visuals, header=header, fonts=fonts,
-                                        tiles=tiles)
+                                        tiles=tiles, layout=layout)
 
 
 def _print_header(proposal: Proposal, client: Client | None) -> tuple[str, str]:
@@ -748,6 +944,27 @@ def _draft_charts(draft) -> dict | None:
     return getattr(draft, "engine_charts", None)
 
 
+def _glance_fit_charts(charts: dict | None, draft, level: int, mask=None) -> dict | None:
+    """The charts for a render at glance-fit `level` (spec §5.3a). Below level 3 the charts as they are. At level 3 the
+    glance investment chart is drawn again at design_tokens.GLANCE_CHART_FIT_HEIGHT_PX (a chart-cache render, not one of the
+    export's Chromium renders) and replaces the taller one; every other chart and the omissions are carried over. Without an
+    investment chart or a schedule there is nothing to redraw. A redraw that fails (the renderer refuses, or anything else
+    goes wrong) answers the charts it was given, never an exception and never fewer charts: the level-3 render then equals
+    the level-2 render and the layout pass reports the glance page left. Only a call without charts answers None."""
+    schedule = (getattr(draft, "engagement", None) or {}).get("schedule")
+    if level < 3 or not charts or "investment" not in (charts.get("images") or {}) or schedule is None:
+        return charts
+    try:
+        spec = chart_service.data.investment_spec(schedule, height=design_tokens.GLANCE_CHART_FIT_HEIGHT_PX)
+        image = chart_service.render.render_chart(chart_service.masked_spec(spec, mask))
+    except chart_service.data.ChartOmitted:
+        return charts
+    except Exception:
+        LOGGER.warning("the glance chart could not be redrawn at %d px", design_tokens.GLANCE_CHART_FIT_HEIGHT_PX, exc_info=True)
+        return charts
+    return {"images": {**charts["images"], "investment": image}, "omitted": charts["omitted"]}
+
+
 def _export_visuals(session: Session, proposal: Proposal, client: Client | None, draft):
     """Approved visuals for this export with Upwork-safe captions (WS5), or None when visuals do not apply."""
     visuals = visual_placement.for_export(session, proposal, draft)
@@ -756,11 +973,6 @@ def _export_visuals(session: Session, proposal: Proposal, client: Client | None,
     placed = {key: replace(item, caption=_upwork_safe_text(item.caption, proposal, client) if item.caption else None)
               for key, item in visuals.placed.items()}
     return replace(visuals, placed=placed)
-
-
-def _is_concept_visual(placed) -> bool:
-    """A captioned concept figure (numbered); the cover art and the banners are decorative and unnumbered."""
-    return placed.slot != "cover" and not placed.slot.startswith("banner_")
 
 
 def _numbered(figure: str | None) -> str:
@@ -772,18 +984,9 @@ def _figure_number_html(figure: str | None) -> str:
     return f'<span class="fig-num">Figure {figure}</span> — ' if figure else ""
 
 
-def _visual_html(placed, base_dir: Path, figure: str | None = None) -> str:
-    """An approved visual (WS5): the cover band, a decorative banner, or a captioned concept figure (numbered per
-    section when figure is given, e.g. "3.1")."""
-    src = _asset_uri(str(placed.print_path), base_dir)
-    if placed.slot == "cover":
-        return f'<img class="cover-art" src="{src}" alt="">'
-    if placed.slot.startswith("banner_"):
-        return f'<figure class="visual visual-banner"><img src="{src}" alt="" role="presentation"></figure>'
-    caption = html.escape(placed.caption or "")
-    text = f"Concept: {caption}" if placed.caption else ""
-    figcaption = f"<figcaption{_numbered(figure)}>{_figure_number_html(figure)}{text}</figcaption>" if text or figure else ""
-    return f'<figure class="visual visual-concept"><img src="{src}" alt="{caption}">{figcaption}</figure>'
+def _visual_html(placed, base_dir: Path) -> str:
+    """The approved cover picture (WS5), the one visual a document carries; it is decorative, so it has no alt text."""
+    return f'<img class="cover-art" src="{_asset_uri(str(placed.print_path), base_dir)}" alt="">'
 
 
 def _chart_image(charts: dict | None, line: str):
@@ -794,9 +997,16 @@ def _chart_image(charts: dict | None, line: str):
     return (charts.get("images") or {}).get(match.group(1))
 
 
-def _chart_figure_html(image, figure: str | None = None) -> str:
-    return (f'<figure class="chart">{image.svg}<figcaption{_numbered(figure)}>{_figure_number_html(figure)}'
-            f"{html.escape(image.caption)}</figcaption></figure>")
+def _figure_html(body: str, caption: str, figure: str | None = None, sentinel: str = "", css_class: str = "chart") -> str:
+    """A numbered figure: its body (a chart's SVG, a table) and caption. sentinel (pass 1) is the figure's last child,
+    never a sibling after it."""
+    return (f'<figure class="{css_class}">{body}<figcaption{_numbered(figure)}>{_figure_number_html(figure)}'
+            f"{html.escape(caption)}</figcaption>{sentinel}</figure>")
+
+
+def _chart_figure_html(image, figure: str | None = None, sentinel: str = "") -> str:
+    """The numbered chart figure; sentinel (pass 1) is the figure's last child, never a sibling after it."""
+    return _figure_html(image.svg, image.caption, figure, sentinel)
 
 
 def _chart_markdown_links(markdown: str, charts: dict | None, output_dir: Path | None = None) -> str:
@@ -829,18 +1039,26 @@ def _markdown_text_to_print_html(
     header: tuple[str, str] | None = None,
     fonts: str | None = None,
     tiles: list[tuple[str, str]] | None = None,
+    layout: LayoutOverrides | None = None,
 ) -> str:
     """The print HTML (and, with preview=True, the in-app preview). header=(proposal title, client name), both already
     Upwork-safe, fills the running header; fonts is the @font-face CSS: the embedded data URIs unless the caller passes
-    another (the preview passes the route URLs), so a print never falls back to Arial silently."""
+    another (the preview passes the route URLs), so a print never falls back to Arial silently. layout carries the layout
+    pass's changes to this render: the invisible page-measurement marks of pass 1 (never in a final HTML) and the levers
+    (packed sections, glance fit, figures and wording added, a section replaced, a filler section, prose spans removed)."""
     if fonts is None:
         fonts = design_tokens.font_face_css("data")
     header_left, header_right = (header[0], f"Confidential · Prepared for {header[1]}") if header else ("", "")
-    compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
+    if layout is not None and layout.compact_headings is not None:
+        compact_headings = layout.compact_headings  # the pass's own decision wins over the renderer's page-unit estimate
+    else:
+        compact_headings = _compact_headings_for_markdown(markdown, tiles=bool(tiles))
     preview_band = " · ".join(part for part in (header_left, header_right) if part) if preview else None
     body = _parse_markdown(markdown, base_dir, toc_pages=toc_pages, compact_headings=compact_headings, charts=charts,
-                           visuals=visuals, preview_band=preview_band, tiles=tiles)
-    css = design_tokens.print_css(preview=preview, charts=bool(charts and charts.get("images")),
+                           visuals=visuals, preview_band=preview_band, tiles=tiles, layout=layout)
+    # A figure the layout pass adds is a chart figure too: it brings the chart CSS even when the document drew no chart.
+    figures = bool(charts and charts.get("images")) or bool(layout is not None and any(insert.kind for insert in layout.inserts))
+    css = design_tokens.print_css(preview=preview, charts=figures,
                                   visuals=bool(visuals and visuals.placed), header_left=header_left,
                                   header_right=header_right, footer_left=FOOTER_LEFT, fonts=fonts)
     return f"""<!doctype html>
@@ -859,6 +1077,66 @@ def _markdown_text_to_print_html(
 """
 
 
+_EMPTY_LIST_ITEM = re.compile(r"\s*(?:[-*]|\d+\.)\s*")
+
+
+def _without_spans(body: list[str], spans: list[str]) -> list[str]:
+    """One section's lines with each span's first occurrence taken out of the section's text, when it is still there.
+    The space that joined the span to its neighbour goes with it (the one after it, else the one before): two spaces in a
+    row would print as a forced line break. Lines are not right-stripped, since a trailing double space is an authored hard
+    break; a line left blank is empty, and a list item left with its marker alone goes."""
+    text = "\n".join(body)
+    changed = False
+    for span in spans:
+        start = text.find(span) if span.strip() else -1
+        if start < 0:
+            continue
+        end = start + len(span)
+        if text[end:end + 1] == " ":
+            end += 1
+        elif start > 0 and text[start - 1] == " ":
+            start -= 1
+        text = text[:start] + text[end:]
+        changed = True
+    if not changed:
+        return body
+    kept = [line for line in text.split("\n") if not _EMPTY_LIST_ITEM.fullmatch(line)]
+    return ["" if not line.strip() else line for line in kept]
+
+
+def _apply_remove_spans(markdown: str, remove_spans: dict[str, list[str]]) -> str:
+    """The Markdown with each listed section's prose spans taken out, for one render only (the stored Markdown is never
+    rewritten). A section's text runs from its heading line to the next top-level heading, as _extract_markdown_sections
+    reads it; a span goes only while it still occurs in that text exactly, so a stale list can never half-edit a section."""
+    sections: list[tuple[str | None, list[str]]] = [(None, [])]
+    for line in markdown.splitlines():
+        match = re.match(r"^#\s+(.+?)\s*$", line)
+        if match:
+            sections.append((_clean_markdown(match.group(1)), [line]))
+        else:
+            sections[-1][1].append(line)
+    lines: list[str] = []
+    for heading, chunk in sections:
+        spans = remove_spans.get(heading) if heading is not None else None
+        if spans:
+            chunk = chunk[:1] + _without_spans(chunk[1:], spans)  # the heading line stays as it is
+        lines.extend(chunk)
+    return "\n".join(lines)
+
+
+_FIRST_BLOCK = re.compile(r"\s*(<p[\s>].*?</p>|<(ul|ol)[\s>].*?</\2>)", re.S)
+
+
+def _split_first_block(markup: str) -> tuple[str, str]:
+    """A replacement's or a filler's html as (its first block, the rest). The first block is a paragraph, or a list through
+    its closing tag; the heading and that block are one keep-with-next unit (spec §5.2) and the rest flows after the unit.
+    html that starts with anything else is one block."""
+    match = _FIRST_BLOCK.match(markup)
+    if match is None:
+        return markup, ""
+    return match.group(1), markup[match.end():].lstrip()
+
+
 def _parse_markdown(
     markdown: str,
     base_dir: Path,
@@ -869,7 +1147,10 @@ def _parse_markdown(
     *,
     preview_band: str | None = None,
     tiles: list[tuple[str, str]] | None = None,
+    layout: LayoutOverrides | None = None,
 ) -> str:
+    if layout is not None and layout.remove_spans:
+        markdown = _apply_remove_spans(markdown, layout.remove_spans)
     lines = markdown.splitlines()
     # Build the printed TOC from the headings this document actually contains, so a
     # suppressed section (e.g. Scope Limitations) never leaves an orphan TOC row.
@@ -883,6 +1164,21 @@ def _parse_markdown(
     # Section numbers are rendered here, never written into the Markdown (WS13): only the TOC sections, as Word numbers
     # them, so an authored `# ` line in a draft body or an MSA article never takes (or shifts) a number.
     numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
+    # The layout pass's filler is a section of its own: it takes a number and a TOC row right after the section it follows,
+    # and everything after it is renumbered. It is ignored when that section is not a numbered one of this document, or
+    # when the document already has a heading of that name.
+    filler = layout.filler if layout is not None else None
+    if filler is not None and (numbers.get(filler.after_heading) is None or filler.heading in present_headings):
+        filler = None
+    if filler is not None:
+        toc_items.insert(toc_items.index(filler.after_heading) + 1, filler.heading)
+        numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
+    inserts: dict[str, list[SectionInsert]] = {}
+    replacements: dict[str, SectionReplace] = {}
+    if layout is not None:
+        for insert in layout.inserts:
+            inserts.setdefault(insert.heading, []).append(insert)
+        replacements = {swap.heading: swap for swap in layout.replaces}
     version = _version_history_version(lines)
     output: list[str] = []
     paragraph: list[str] = []
@@ -899,6 +1195,32 @@ def _parse_markdown(
     top_level_heading_index = 0
     figure_section: int | None = None  # the number of the section figures are counted in (None: not numbered)
     figure_count = 0
+    # Always-on break rules (spec §5.2): a heading and its first block share a keep-with-next wrapper ("next": waiting for
+    # that block), and the kept blocks (KEPT_BLOCK_HEADINGS, the glance tail) a keep-together one ("block"). A kept block
+    # closes at the next heading of keep_level or higher (level 0: only with its section). Wrappers exist only inside the
+    # standard sections and the MSA: the cover is rebuilt from the raw output and the TOC shares page 2 with the history.
+    keep_open: str | None = None
+    keep_level = 0
+    wrappers_allowed = False
+    # Pass-1 page measurement (layout.sentinels): an invisible sentinel closes every <section> but the cover (after any open
+    # wrapper has closed) and ends every figure, numbered per section; the final render never carries them.
+    sentinels_on = bool(layout and layout.sentinels)
+    section_heading = ""  # the open <section>'s heading
+    section_figures = 0  # the figures it has printed so far
+    # Glance fit (spec §5.3a): from level 1 the Out of scope bullets give way to the pointer line. glance_block is "out"
+    # from the **Out of scope** label to the next label, heading or the end; pointer_written says the glance ladder's own
+    # pointer paragraph came through inside it.
+    glance_fit = layout.glance_fit_level if layout is not None else 0
+    glance_block: str | None = None
+    pointer_written = False
+    # The open section's prose was replaced (SectionReplace): its lines are dropped, and what the template put in the section
+    # stays, printing after the replacement in its original order: the <!-- markers, the signature block, a kept block and
+    # the rule that ends the Executive Summary.
+    skip_body = False
+    # Where the template's own blocks sit in the output (a signature block, a kept block, a rule): (start, end) of each. What
+    # the layout pass adds to a section goes above the run of them that ends it, never below the signatures.
+    template_spans: list[tuple[int, int]] = []
+    signature_start = block_start = 0
 
     def next_figure() -> str | None:
         nonlocal figure_count
@@ -907,19 +1229,59 @@ def _parse_markdown(
         figure_count += 1
         return f"{figure_section}.{figure_count}"
 
+    def open_keep(kind: str) -> None:
+        nonlocal keep_open, block_start
+        if kind == "block":
+            block_start = len(output)
+        output.append('<div class="keep-with-next">' if kind == "next" else '<div class="keep-together">')
+        keep_open = kind
+
+    def close_keep() -> None:
+        nonlocal keep_open
+        if keep_open is not None:
+            output.append("</div>")
+            if keep_open == "block":
+                template_spans.append((block_start, len(output)))
+            keep_open = None
+
+    def block_landed() -> None:
+        """A block (paragraph, list, table, callout, figure, tiles, rule) has landed: the heading's unit is complete."""
+        if keep_open == "next":
+            close_keep()
+
+    def keep_heading(text: str, level: int) -> None:
+        nonlocal keep_level
+        if not wrappers_allowed:
+            return
+        if KEPT_BLOCK_HEADINGS.get(text) == level:
+            close_keep()
+            open_keep("block")
+            keep_level = level
+        elif keep_open == "block" and level <= keep_level:
+            close_keep()
+            open_keep("next")
+        elif keep_open is None:
+            open_keep("next")
+        # otherwise a "next" wrapper or a kept block is open: a sub-heading stays inside its parent's unit
+
     def flush_paragraph() -> None:
-        nonlocal paragraph
+        nonlocal paragraph, pointer_written
         if paragraph:
             text = " ".join(paragraph).rstrip()
+            if glance_block == "out" and text == OUT_OF_SCOPE_POINTER:
+                pointer_written = True
             callout = None if in_msa else design_tokens.classify_paragraph(text)  # the contract stays plain (R7)
             output.append(_callout_html(callout, base_dir) if callout else f"<p>{_inline_markdown(text, base_dir)}</p>")
             paragraph = []
+            if list_type is None:  # a line after list items with no blank line is emitted inside the open list: the list lands the block
+                block_landed()
 
     def flush_list() -> None:
         nonlocal list_type
         if list_type:
             output.append(f"</{list_type}>")
             list_type = None
+            block_landed()
 
     def flush_table() -> None:
         nonlocal table_rows
@@ -947,11 +1309,68 @@ def _parse_markdown(
             row_class = ' class="total"' if row and row[0] == "Total" else ""
             output.append(f"<tr{row_class}>" + "".join(cell("td", index, value) for index, value in enumerate(row)) + "</tr>")
         output.append("</tbody></table>")
+        block_landed()
 
     def flush_all() -> None:
         flush_paragraph()
         flush_list()
         flush_table()
+
+    def end_glance_block() -> None:
+        """The Out of scope block ends (the caller has flushed what it held). At glance-fit level 1 its bullets are not
+        printed; when the ladder's own pointer line did not come through, the pointer takes their place, but only if the
+        document prints Scope Limitations: with that section hidden the pointer would point nowhere."""
+        nonlocal glance_block, pointer_written
+        if glance_block == "out" and glance_fit >= 1 and not pointer_written and SCOPE_SECTION_HEADING in present_headings:
+            output.append(f"<p>{html.escape(OUT_OF_SCOPE_POINTER)}</p>")
+        glance_block, pointer_written = None, False
+
+    def figure_sentinel() -> str:
+        """The sentinel (`<section slug>-fig<k>`) that ends the figure being printed in the open section: ink for the
+        measurement, not a section end. It goes inside the figure, as its last child: a figure is kept whole across a page
+        break, so the mark and the figure it ends never part."""
+        nonlocal section_figures
+        if not (sentinels_on and section_open):
+            return ""
+        section_figures += 1
+        return "\n" + sentinel_html(f"{_section_slug(section_heading)}-fig{section_figures}")
+
+    def trailing_blocks_start() -> int:
+        """Where the run of template blocks that ends the open section begins in the output (its signature block, a kept
+        block, the rule that closes it), or the output's end when it has none. A block the template put there earlier in the
+        section, with prose after it, does not count."""
+        starts: dict[int, int] = {}
+        for start, end in template_spans:
+            starts[end] = min(start, starts.get(end, start))
+        at = len(output)
+        while at in starts:
+            at = starts[at]
+        return at
+
+    def emit_inserts(heading: str) -> None:
+        """What the layout pass adds at the end of a section's content: a figure, numbered with the section's other
+        figures (the section still holds the count), or, with no kind, a block that prints as it is and takes no number.
+        It goes after the last prose and above the section's trailing template blocks, never below the signatures."""
+        added: list[str] = []
+        for insert in inserts.get(heading, ()):
+            if insert.kind is None:
+                added.append(insert.html)
+            else:
+                added.append(_figure_html(insert.html, insert.wording, next_figure(), figure_sentinel(),
+                                          "chart table-figure" if "<table" in insert.html else "chart"))
+        if added:
+            at = trailing_blocks_start()
+            output[at:at] = added
+
+    def emit_after_heading(markup: str) -> None:
+        """A replacement's or a filler's html, printed right after the heading that opened a keep-with-next unit: the first
+        block joins the heading in the unit, which closes after it, and the rest flows after the unit (spec §5.2)."""
+        first, rest = _split_first_block(markup)
+        if first:
+            output.append(first)
+        block_landed()
+        if rest:
+            output.append(rest)
 
     def close_section() -> None:
         nonlocal section_open, cover_open
@@ -959,15 +1378,44 @@ def _parse_markdown(
             # Everything emitted so far is the cover (the logo and art lines come before its title heading).
             output[:] = [_cover_html(output, version)]
             cover_open = False
+            template_spans.clear()
         if section_open:
+            close_keep()
+            emit_inserts(section_heading)
+            if sentinels_on:
+                output.append(sentinel_html(_section_slug(section_heading)))
             output.append("</section>")
             section_open = False
+            template_spans.clear()
+            if filler is not None and section_heading == filler.after_heading:
+                write_filler()
+
+    def write_filler() -> None:
+        """The layout pass's filler section, printed where the section it follows ends. `compact` takes away the page
+        break, so it starts on that section's last page when it fits there; its heading and its first block (the label
+        line) are one keep-with-next unit, like every heading's, and the rest of its html follows the unit."""
+        nonlocal section_open, section_heading, section_figures, figure_section, figure_count
+        number = numbers[filler.heading]
+        output.append('<section class="section filler compact density-body">')
+        section_open = True
+        section_heading, section_figures = filler.heading, 0
+        figure_section, figure_count = number, 0
+        open_keep("next")
+        output.append(_h1_html(filler.heading, number))
+        emit_after_heading(filler.html)
+        emit_inserts(filler.heading)
+        if sentinels_on:
+            output.append(sentinel_html(_section_slug(filler.heading)))
+        output.append("</section>")
+        section_open = False
 
     def close_signature() -> None:
         nonlocal signature_open
         if signature_open:
             output.append("</div>")
+            template_spans.append((signature_start, len(output)))
             signature_open = False
+            block_landed()
 
     def write_toc() -> None:
         nonlocal toc_written
@@ -991,11 +1439,18 @@ def _parse_markdown(
         if signature_open:
             if line.strip():
                 output.append(f"<p>{_inline_markdown(line.strip(), base_dir)}</p>")
-                if line.strip() == "https://calendly.com/hoyack":
+                if line.strip() == CALENDLY_LINE:
                     close_signature()
             else:
                 output.append('<div class="signature-spacer"></div>')
             continue
+
+        if skip_body:
+            tail_label = re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
+            if in_glance and tail_label and tail_label.group(1) in GLANCE_TAIL_LABELS:
+                skip_body = False  # the glance tail is a kept block that runs to the section's end: it stays whole
+            elif not survives_replacement(line):
+                continue  # replaced prose; a marker, a heading (judged below), the signature block's first line or a rule goes on
 
         if line.strip().startswith("|") and line.strip().endswith("|"):
             flush_paragraph()
@@ -1025,12 +1480,14 @@ def _parse_markdown(
             placed = visual_placement.placed_for_line(visuals, line)
             if placed is not None:
                 flush_all()
-                output.append(_visual_html(placed, base_dir, figure=next_figure() if _is_concept_visual(placed) else None))
+                output.append(_visual_html(placed, base_dir))
+                block_landed()
                 continue
             image = _chart_image(charts, line)
             if image is not None:
                 flush_all()
-                output.append(_chart_figure_html(image, figure=next_figure()))
+                output.append(_chart_figure_html(image, figure=next_figure(), sentinel=figure_sentinel()))
+                block_landed()
             continue
 
         raw_paragraph = re.fullmatch(r'<p class="([a-z0-9-]+)">(.+)</p>', line.strip())
@@ -1038,21 +1495,33 @@ def _parse_markdown(
             flush_all()
             class_name, content = raw_paragraph.groups()
             output.append(f'<p class="{html.escape(class_name)}">{content}</p>')
+            block_landed()
             continue
 
         brand_match = re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
         if brand_match and in_glance:
             # The glance page's bold sub-headings (Assumptions, Out of scope) are run-in labels, not cover brand lines.
+            # The first tail label opens the kept block that runs to the end of the section.
             flush_all()
+            end_glance_block()
+            if brand_match.group(1) in GLANCE_TAIL_LABELS and keep_open != "block":
+                close_keep()
+                open_keep("block")
+                keep_level = 0
             output.append(f"<p><strong>{html.escape(brand_match.group(1))}</strong></p>")
+            block_landed()
+            if brand_match.group(1) == "Out of scope":
+                glance_block = "out"
             continue
         if brand_match:
             flush_all()
             output.append(f'<p class="brand-line">{html.escape(brand_match.group(1))}</p>')
+            block_landed()
             continue
 
         if line.startswith("#"):
             flush_all()
+            end_glance_block()
             level = min(len(line) - len(line.lstrip("#")), 3)
             if level == 1:
                 top_level_heading_index += 1
@@ -1066,30 +1535,50 @@ def _parse_markdown(
             if text == "Master Services Agreement":
                 in_msa = True
                 class_name = "msa"
+            if skip_body:
+                if (in_msa and KEPT_BLOCK_HEADINGS.get(text) == level) or (level == 1 and class_name):
+                    skip_body = False  # the contract's Signatures or Approval block starts and stays; or the next section opens
+                else:
+                    continue  # a sub-heading, or an authored heading, inside the replaced prose
+            if glance_fit >= 2 and level == 1 and class_name == "section glance":
+                class_name += " glance-compact"  # the fit's second step: tighter spacing (design_tokens.LAYOUT_CSS)
             number = numbers.get(text) if level == 1 and not in_msa else None
+            if level == 1 and class_name:
+                # A section (or the cover) opens: the one closing is finished first, so the figures the layout pass adds to
+                # it are numbered in it, and only then do figures count afresh.
+                close_section()
             if level == 1 and (text in numbers or in_msa):
                 # A section of the TOC (numbered or front matter) or the MSA opens: figures count afresh in it. An
                 # authored heading inside a section keeps that section's figure numbers running.
                 figure_section, figure_count = number, 0
             if level == 1 and class_name == "cover":
-                close_section()
                 cover_open = True
+                wrappers_allowed = False
                 output.append(f'<h1 class="proposal-title">{html.escape(text)}</h1>')
             elif level == 1 and class_name:
-                close_section()
                 output.append(f'<section class="{class_name}{_density_class(class_name)}">')
                 if preview_band is not None:
                     # @page margin boxes do not exist on screen; the preview shows the running header in the page.
                     output.append(f'<div class="preview-band">{html.escape(preview_band)}</div>')
                 section_open = True
+                section_heading, section_figures = text, 0
+                wrappers_allowed = bool({"section", "msa"} & set(class_name.split()))
+                keep_heading(text, level)
                 output.append(_h1_html(text, number))
+                swap = replacements.get(text)
+                if swap is not None:
+                    emit_after_heading(swap.html)
+                    skip_body = True
             elif level == 1:
+                keep_heading(text, level)
                 output.append(_h1_html(text, number))
             else:
+                keep_heading(text, level)
                 output.append(f"<h{level}>{html.escape(text)}</h{level}>")
             if level == 1 and text == GLANCE_HEADING and not in_msa and tiles and not tiles_written:
                 output.append(_tiles_html(tiles))
                 tiles_written = True
+                block_landed()
             if text == "Table of Contents":
                 in_toc = True
             continue
@@ -1098,6 +1587,8 @@ def _parse_markdown(
         numbered = re.match(r"^\d+\.\s+(.*)$", line.strip())
         if in_toc and (bullet or numbered):
             continue
+        if (bullet or numbered) and glance_block == "out" and glance_fit >= 1:
+            continue  # the fit's first step: the exclusions print in full in Scope Limitations, here only the pointer
         if bullet or numbered:
             flush_paragraph()
             item = bullet.group(1) if bullet else numbered.group(1)
@@ -1106,6 +1597,7 @@ def _parse_markdown(
                 # The callout card replaces the bullet (the engine Pricing emits `- Payment terms: ...`).
                 flush_list()
                 output.append(_callout_html(callout, base_dir))
+                block_landed()
                 continue
             tag = "ul" if bullet else "ol"
             if list_type != tag:
@@ -1118,11 +1610,14 @@ def _parse_markdown(
         if line.strip() == "---":
             flush_all()
             output.append("<hr>")
+            template_spans.append((len(output) - 1, len(output)))
+            block_landed()
             continue
 
-        if line.strip() == "-Brandon Cross":
+        if line.strip() == SIGNATURE_LINE:
             flush_all()
-            output.append('<div class="signature-block">')
+            signature_start = len(output)
+            output.append('<div class="signature-block keep-together">')
             output.append("<p>-Brandon Cross</p>")
             signature_open = True
             continue
@@ -1131,6 +1626,7 @@ def _parse_markdown(
         paragraph.append(line.strip() + ("  " if raw_line.endswith("  ") else ""))
 
     flush_all()
+    end_glance_block()
     if in_toc:
         write_toc()
     close_signature()
@@ -1625,6 +2121,8 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
     _add_section_heading(doc, "Master Services Agreement")
     seen_msa_heading = False
     pending_table: list[list[str]] = []
+    kept_start: int | None = None  # the paragraph count where the open kept block (KEPT_BLOCK_HEADINGS) began
+    kept_level = 0
 
     def flush_table() -> None:
         nonlocal pending_table
@@ -1652,6 +2150,23 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             _format_docx_table(table, right_columns=right)
         docx_theme.gap(doc)
 
+    def close_kept() -> None:
+        nonlocal kept_start
+        if kept_start is not None:
+            docx_theme.keep_block(doc.paragraphs[kept_start:])
+            kept_start = None
+
+    def add_heading(text: str, level: int, *, toc: bool = True) -> None:
+        """The Signatures and Approval blocks keep together: one opens at its heading and closes at the next heading of
+        its level or higher (or of another kept block)."""
+        nonlocal kept_start, kept_level
+        opens = KEPT_BLOCK_HEADINGS.get(text) == level
+        if kept_start is not None and (opens or level <= kept_level):
+            close_kept()
+        if opens:
+            kept_start, kept_level = len(doc.paragraphs), level
+        _add_section_heading(doc, text, level=level, toc=toc)
+
     msa_path = resolve_msa_path(msa_template)
     if not msa_path.exists():
         doc.add_paragraph("MSA template not found.")
@@ -1672,11 +2187,11 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             if heading == "Master Services Agreement" and not seen_msa_heading:
                 seen_msa_heading = True
                 continue
-            _add_section_heading(doc, heading, level=1, toc=False)  # articles keep "Heading 1" and their own numbers
+            add_heading(heading, 1, toc=False)  # articles keep "Heading 1" and their own numbers
         elif line.startswith("## "):
-            _add_section_heading(doc, _clean_markdown(line[3:]), level=2)
+            add_heading(_clean_markdown(line[3:]), 2)
         elif line.startswith("### "):
-            _add_section_heading(doc, _clean_markdown(line[4:]), level=3)
+            add_heading(_clean_markdown(line[4:]), 3)
         elif line.lstrip().startswith(("- ", "* ")):
             docx_theme.set_density(doc.add_paragraph(_clean_markdown(line.lstrip()[2:]), style="List Bullet"), "legal")
         elif line.lstrip()[:2].replace(".", "").isdigit() and "." in line.lstrip()[:4]:
@@ -1684,6 +2199,7 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
         else:
             doc.add_paragraph(line, style=docx_theme.LEGAL_STYLE)  # the contract is set in type.legal
     flush_table()
+    close_kept()
 
 
 def _format_docx_table(table, header: bool = True, *, theme: Theme = HOYACK,
@@ -1784,32 +2300,6 @@ def _add_visual_picture(doc: Document, placed, description: str):
     return picture
 
 
-def _add_banner(doc: Document, heading, visuals, key: str) -> None:
-    placed = visuals.placed.get(key) if visuals else None
-    if placed is None:
-        return
-    heading.paragraph_format.keep_with_next = True
-    _add_visual_picture(doc, placed, DECORATIVE)
-
-
-def _add_concepts(doc: Document, visuals, figures: FigureCounter | None = None) -> None:
-    """The WS5 concept figures, numbered in their section's figure sequence like the print HTML's."""
-    from app.services.visuals.slots import CONCEPT_KEYS
-
-    for key in CONCEPT_KEYS:
-        placed = visuals.placed.get(key) if visuals else None
-        if placed is None:
-            continue
-        picture = _add_visual_picture(doc, placed, placed.caption or DECORATIVE)
-        if picture is None:
-            continue
-        number = figures.next() if figures else None
-        if not placed.caption and number is None:
-            continue
-        doc.paragraphs[-1].paragraph_format.keep_with_next = True
-        docx_theme.caption(doc, f"Concept: {placed.caption}" if placed.caption else "", number=number)
-
-
 def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bold_labels: bool = False, *,
                         theme: Theme = HOYACK, figures: FigureCounter | None = None, dense: bool = False) -> None:
     """bold_labels (the glance page): a line that is only **bold** text becomes a bold run, as the print HTML shows it.
@@ -1818,6 +2308,10 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
     PLAIN (Gov) renders exactly as before WS13."""
     pending_table: list[list[str]] = []
     in_signature = False
+    # HOYACK keeps two blocks on one page (spec §5.2): the glance tail from its first run-in label to the end of the
+    # body, and the signature from "-Brandon Cross" to its last line. Each start is the paragraph count at that point.
+    tail_start: int | None = None
+    signature_start: int | None = None
 
     def flush_table() -> None:
         nonlocal pending_table
@@ -1853,6 +2347,8 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
             continue
         if stripped == "-Brandon Cross":
             flush_table()
+            if theme == HOYACK:
+                signature_start = len(doc.paragraphs)
             doc.add_paragraph(stripped)
             in_signature = True
             continue
@@ -1883,11 +2379,16 @@ def _add_multiline_text(doc: Document, text: str, charts: dict | None = None, bo
         elif numbered:
             _dense_item(doc.add_paragraph(_clean_markdown(numbered.group(1)), style="List Number"), dense)
         elif bold_labels and re.fullmatch(r"\*\*(.+?)\*\*", stripped):
+            if theme == HOYACK and tail_start is None and _clean_markdown(stripped) in GLANCE_TAIL_LABELS:
+                tail_start = len(doc.paragraphs)
             paragraph = doc.add_paragraph(style=docx_theme.DENSE_STYLE if dense else None)
             paragraph.add_run(_clean_markdown(stripped)).bold = True
         elif stripped:
             doc.add_paragraph(_clean_markdown(stripped), style=docx_theme.DENSE_STYLE if dense else None)
     flush_table()
+    for start in (tail_start, signature_start):
+        if start is not None:
+            docx_theme.keep_block(doc.paragraphs[start:])
 
 
 def _dense_item(paragraph: Paragraph, dense: bool) -> None:

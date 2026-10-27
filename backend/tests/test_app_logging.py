@@ -120,7 +120,7 @@ def test_export_timing_line(bound, tmp_path, monkeypatch, caplog) -> None:
 def fake_chromium(monkeypatch):
     def run(args):
         if "--dump-dom" in args:
-            return subprocess.CompletedProcess(args, 0, b"<html><svg><title>t</title></svg></html>", b"")
+            return subprocess.CompletedProcess(args, 0, b'<html><body data-ready="1"><svg><title>t</title></svg></body></html>', b"")
         shot = next(a for a in args if a.startswith("--screenshot=")).split("=", 1)[1]
         open(shot, "wb").write(b"png")
         return subprocess.CompletedProcess(args, 0, b"", b"")
@@ -226,4 +226,4 @@ def test_visuals_scenes_and_images_lines(world, caplog) -> None:
     assert len(scenes) == 1 and re.fullmatch(rf"visuals\.scenes request={request.id} ms=\d+", scenes[0])
     images = lines(caplog, "visuals.images ")
     assert len(images) == 1
-    assert re.fullmatch(rf"visuals\.images request={request.id} count=12 ms=11000", images[0])
+    assert re.fullmatch(rf"visuals\.images request={request.id} count=2 ms=11000", images[0])

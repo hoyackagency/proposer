@@ -1,0 +1,362 @@
+"""The layout editor: the sidecar run that prepares the layout kit for a finished draft (spec §5.5).
+
+A kit job is an AgentRun named `layout_editor` (never `proposal_writer`, so the latest-draft queries, the review outbox and the
+finalized-run check never see it): queued by a trigger, processed in the review worker's loop through the `layout-editor` Hermes
+profile, and read back by the export as the newest completed kit whose `draft_hash` equals the hash of the draft being exported.
+The export itself never waits for it and never calls a model.
+
+Import rules (Global Constraints): KitState is re-exported from layout.report; proposal_writer_service is imported at module
+level (it reaches neither document_service nor export_check); document_service is imported only inside the job function."""
+
+import json
+import logging
+import tempfile
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from sqlmodel import Session, select
+
+from app.models import AgentRun, Client, PricingModel, Proposal, QARecord
+from app.models.adversarial import ReviewAnswerPass, ReviewPanel
+from app.services import gov_writer_service, hermes_client, llm_ledger
+from app.services import proposal_writer_service as pws
+from app.services.adversarial import service, store
+from app.services.adversarial.packet import canonical
+from app.services.layout import registry
+from app.services.layout.kit import SECTION_KEYS, KitRejected, LayoutKit, accept_kit, draft_hash
+from app.services.layout.overrides import split_prose_template
+from app.services.layout.report import KitState  # noqa: F401  (re-exported: editor.KitState)
+
+LOGGER = logging.getLogger(__name__)
+
+AGENT_NAME = "layout_editor"
+ROLE = "layout"
+CALLER = "layout.kit"
+EFFORT = "high"
+LEASE_SECONDS = 60
+REASONS = ("review_terminal", "owner_edit", "answers_pass", "section_regenerated", "on_demand")
+NO_DRAFT = "No completed draft to lay out."
+NOT_STANDARD = "Layout kits apply to standard proposals only."
+LAYOUT_BUSY = "A review or owner-answer pass is running; prepare the layout once it is finished."
+INTERRUPTED = "Layout kit interrupted; prepare it again."
+KIT_REJECTED = "Layout kit rejected: no item passed acceptance."
+
+SCOPE_HEADING = "Scope Limitations (Phase 1)"
+PRICING_HEADING = "Pricing"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _runs(session: Session, proposal_id: UUID) -> list[AgentRun]:
+    """Every layout_editor run of the proposal, newest first."""
+    return list(session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal_id, AgentRun.agent_name == AGENT_NAME)
+                             .order_by(AgentRun.created_at.desc())).all())
+
+
+def _output(run: AgentRun) -> dict:
+    try:
+        value = json.loads(run.output_json or "{}")
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+# -- the run row ---------------------------------------------------------------------------------------------------------------
+
+def enqueue_layout_kit(session: Session, proposal_id: UUID, *, reason: str) -> AgentRun:
+    """Queue a kit job for the proposal's latest draft, superseding any job still queued. The caller commits, so a trigger lands
+    in the transaction of the draft it follows. ValueError: no completed draft, or not a standard proposal."""
+    from app.services import engine_pricing
+    from app.services.document_profiles import parse_draft
+
+    if reason not in REASONS:
+        raise ValueError(f"unknown layout reason {reason!r}")
+    latest = pws._latest_writer_run(session, proposal_id)
+    if latest is None or latest.status in ("running", "failed"):
+        raise ValueError(NO_DRAFT)
+    raw = json.loads(latest.output_json)
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise ValueError(NO_DRAFT)
+    if not engine_pricing.standard_template(session, proposal, parse_draft(raw)):
+        raise ValueError(NOT_STANDARD)
+    for queued in session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal_id, AgentRun.agent_name == AGENT_NAME,
+                                                      AgentRun.status == "queued")).all():
+        queued.status = "superseded"
+        session.add(queued)
+    run = AgentRun(proposal_id=proposal_id, agent_name=AGENT_NAME, status="queued", output_json="{}",
+                   model_used="hermes/layout-editor",
+                   input_json=canonical({"reason": reason, "base_run_id": str(latest.id), "draft_hash": draft_hash(raw)}))
+    session.add(run)
+    session.flush()
+    run.completed_at = None  # the column's insert default is "now"; a queued job has not completed
+    session.add(run)
+    session.flush()
+    return run
+
+
+def try_enqueue(session: Session, proposal_id: UUID, *, reason: str) -> AgentRun | None:
+    """The trigger sites' helper. The kit is optional and these sites run inside the panel-settle and answers-pass transactions,
+    so nothing here may abort them: a proposal that cannot take a kit (Gov, no draft) is answered with None at INFO, any other
+    failure with None at WARNING. The enqueue runs in a savepoint, so a failure leaves no half-flushed row in the transaction."""
+    if reason not in REASONS:
+        LOGGER.warning("no layout kit queued for %s: unknown reason %r", proposal_id, reason)
+        return None
+    try:
+        with session.begin_nested():
+            return enqueue_layout_kit(session, proposal_id, reason=reason)
+    except ValueError as exc:
+        LOGGER.info("no layout kit queued for %s (%s): %s", proposal_id, reason, exc)
+    except Exception:
+        LOGGER.warning("layout kit trigger failed for %s (%s); no kit queued", proposal_id, reason, exc_info=True)
+    return None
+
+
+# -- reading it back -----------------------------------------------------------------------------------------------------------
+
+def _resolve(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[LayoutKit | None, KitState, AgentRun | None, AgentRun | None]:
+    """(kit, state, the run the state came from, the newest run). Ready-first: the newest completed run bound to this very draft
+    wins whatever was queued or failed after it. A kit is bound to the draft's hash and to the Upwork-safe flag it was accepted
+    under (F8): acceptance stores masked text when the flag is on, so a kit accepted under the other flag is stale."""
+    if not draft_raw:
+        return None, "absent", None, None
+    runs = _runs(session, proposal_id)
+    newest = runs[0] if runs else None
+    expected = draft_hash(draft_raw)
+    proposal = session.get(Proposal, proposal_id)
+    upwork_safe = bool(proposal.upwork_safe) if proposal is not None else False
+    for run in runs:
+        output = _output(run)
+        if (run.status == "completed" and output.get("draft_hash") == expected
+                and bool(output.get("upwork_safe", False)) == upwork_safe):
+            try:
+                return LayoutKit.model_validate(output["kit"]), "ready", run, newest
+            except (KeyError, ValueError):
+                continue
+    if newest is None:
+        return None, "absent", None, None
+    state: KitState = "running" if newest.status in ("queued", "running") else "failed" if newest.status == "failed" else "stale"
+    return None, state, newest, newest
+
+
+def latest_kit(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[LayoutKit | None, KitState]:
+    kit, state, _, _ = _resolve(session, proposal_id, draft_raw)
+    return kit, state
+
+
+def kit_status(session: Session, proposal_id: UUID) -> dict:
+    latest = pws._latest_writer_run(session, proposal_id)
+    draft_raw = json.loads(latest.output_json) if latest is not None else {}
+    kit, state, source, newest = _resolve(session, proposal_id, draft_raw)
+    counts = ({"candidates": len(kit.candidates), "tightened": len(kit.tightened), "fillers": len(kit.fillers),
+               "pull_lines": len(kit.pull_lines)} if kit else {"candidates": 0, "tightened": 0, "fillers": 0, "pull_lines": 0})
+    return {"state": state, "run_id": str(source.id) if source else None,
+            "prepared_at": source.completed_at.isoformat() if source is not None and source.completed_at else None,
+            "counts": counts, "declined": _output(source).get("declined", []) if source else [],
+            "error": newest.error_message if newest is not None and newest.status == "failed" else None}
+
+
+# -- the prompt ----------------------------------------------------------------------------------------------------------------
+
+def offered_kinds() -> list[dict]:
+    """The kinds the editor may nominate: those with a renderer that fit at least one section. The numeric kinds are computed by
+    registry code, so only the authored-text kinds take rows."""
+    return [{"key": kind.key, "label": kind.label, "data_source": kind.data_source, "fits_sections": list(kind.fits_sections),
+             "needs_rows": not registry.computes_own_data(kind)}
+            for kind in registry.REGISTRY.values() if kind.renderer and kind.fits_sections]
+
+
+def kit_prompt(section_texts: dict[str, str], kinds: list[dict], *, draft_hash: str) -> str:
+    return "\n".join([
+        f"Set draft_hash to exactly {draft_hash} in your answer.",
+        "You prepare the layout kit for this finished proposal draft. Use only the listed kinds and the section texts below.",
+        "Chart and table candidates: name the section and a kind. Give rows only for kinds marked needs_rows true, each row with a "
+        "verbatim source quote from that section in source_quotes, and every row cell restating its quote or its section (a table "
+        "prints without the proposed-approach label, so it never adds detail the draft does not state); replaces holds prose spans "
+        "of that section quoted verbatim, or is empty. For kinds marked needs_rows false give no rows and no number in the title: "
+        "the app computes them.",
+        "Tightened sections: for a prose section, one version at about 70 percent of its length that keeps every number, money amount, "
+        "percent, date and name, with must_keep listing the sentences that must survive verbatim. The text shown is the section's prose.",
+        "Fillers: at most two filler sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each, risks rated "
+        "Low, Medium or High and never a numeric score. Write no label line; the app prints it.",
+        "Pull lines: one per section, at most 18 words, unattributed, about that section's point, never a quotation of a person.",
+        "Use only facts in the draft for prices, hours, dates and commitments.",
+        "Kinds:", json.dumps(kinds, ensure_ascii=False),
+        "Sections:", json.dumps(section_texts, ensure_ascii=False)])
+
+
+# -- processing ----------------------------------------------------------------------------------------------------------------
+
+def lease_key(proposal_id: UUID) -> str:
+    return f"layout:{proposal_id}"
+
+
+def _settle_interrupted(engine) -> None:
+    """A job left running by a dead worker (its lease expired) fails as interrupted; a job whose worker still holds the lease is left alone."""
+    with Session(engine) as s:
+        found = [(r.id, r.proposal_id) for r in s.exec(select(AgentRun).where(AgentRun.agent_name == AGENT_NAME,
+                                                                               AgentRun.status == "running")).all()]
+    for job_id, proposal_id in found:
+        owner, key = str(uuid4()), lease_key(proposal_id)
+        if not store.acquire(engine, key, owner, 30):
+            continue
+        try:
+            with Session(engine) as s:
+                run = s.get(AgentRun, job_id)
+                if run is not None and run.status == "running":
+                    run.status, run.error_message, run.completed_at = "failed", INTERRUPTED, _now()
+                    s.add(run)
+                    s.commit()
+        finally:
+            store.release(engine, key, owner)
+
+
+def process_layout_jobs(engine) -> int:
+    """Run the oldest queued kit job that may run, and answer how many it took off the queue (0 or 1). Spec §5.5: a kit never starts
+    while a panel or an owner-answer pass is active (the loop is one thread and a kit call is budgeted at 1500 s), nor for a proposal
+    whose own review is in progress; those jobs stay queued for a later iteration. One job per call (F2): the worker loop dispatches
+    reviews, runs panels and answer passes, and checks its stop event before the next kit, so a review that starts during a kit
+    call never waits behind the rest of the queue."""
+    _settle_interrupted(engine)
+    with Session(engine) as s:
+        panels = len(s.exec(select(ReviewPanel.id).where(ReviewPanel.status.in_(service.ACTIVE))).all())
+        passes = len(s.exec(select(ReviewAnswerPass.id).where(ReviewAnswerPass.status.in_(("queued", "running")))).all())
+        jobs = [(r.id, r.proposal_id) for r in s.exec(select(AgentRun).where(AgentRun.agent_name == AGENT_NAME, AgentRun.status == "queued")
+                                                      .order_by(AgentRun.created_at)).all()]
+    if panels or passes:
+        if jobs:
+            LOGGER.info("layout jobs wait: %d panel(s) active, %d answer pass(es) pending", panels, passes)
+        return 0
+    for job_id, proposal_id in jobs:
+        if _process(engine, job_id, proposal_id):
+            return 1
+    return 0
+
+
+def _process(engine, job_id: UUID, proposal_id: UUID) -> bool:
+    with Session(engine) as s:
+        run = s.get(AgentRun, job_id)
+        if run is None or run.status != "queued":
+            return False
+        if service.review_in_progress(s, proposal_id):
+            LOGGER.info("layout job %s waits: the proposal's review is in progress", job_id)
+            return False
+    key, owner = lease_key(proposal_id), str(uuid4())
+    if not store.acquire(engine, key, owner, LEASE_SECONDS):
+        return False
+    stop, lease_lost = threading.Event(), threading.Event()
+
+    def heartbeat() -> None:
+        while not stop.wait(15):
+            try:
+                if not store.renew(engine, key, owner, LEASE_SECONDS):
+                    lease_lost.set()
+                    return
+            except Exception:
+                lease_lost.set()
+                return
+
+    threading.Thread(target=heartbeat, daemon=True, name="layout-heartbeat").start()
+    try:
+        return _run_job(engine, job_id, lease_lost)
+    finally:
+        stop.set()
+        store.release(engine, key, owner)
+
+
+def _finish(engine, job_id: UUID, status: str, *, output: dict | None = None, error: str | None = None, model_used: str | None = None) -> None:
+    with Session(engine) as s:
+        run = s.get(AgentRun, job_id)
+        if run is None:  # F10: the proposal was deleted during the kit call and its runs went with it; nothing is left to settle
+            LOGGER.info("layout job %s no longer exists (its proposal was deleted); %s result dropped", job_id, status)
+            return
+        run.status, run.completed_at, run.error_message = status, _now(), error
+        if output is not None:
+            run.output_json = canonical(output)
+        if model_used:
+            run.model_used = model_used
+        if status in ("completed", "failed"):
+            run.tokens_used = llm_ledger.total_tokens(agent_run_id=job_id)[0]
+        s.add(run)
+        s.commit()
+
+
+def _section_texts(draft) -> dict[str, str]:
+    """The six sections as the editor reads them: prose only (ruling P72: template blocks are never shown), the scope bullets one
+    per line, Pricing as bound."""
+    texts = {heading: split_prose_template(getattr(draft, key) or "")[0] for heading, key in SECTION_KEYS.items()}
+    texts[SCOPE_HEADING] = "\n".join(draft.scope_limitations)
+    texts[PRICING_HEADING] = draft.pricing or ""
+    return texts
+
+
+def _run_job(engine, job_id: UUID, lease_lost: threading.Event) -> bool:
+    """One job; True when it left the queue (completed, failed or superseded), False when it was left queued."""
+    from app.services import document_service as docs
+    from app.services import engagement_binding, engine_pricing
+    from app.services.document_profiles import parse_draft
+
+    with Session(engine, expire_on_commit=False) as s:
+        run = s.get(AgentRun, job_id)
+        if service.review_in_progress(s, run.proposal_id):  # a panel may have started since the batch was chosen
+            return False
+        proposal_id = run.proposal_id
+        base_run_id = json.loads(run.input_json or "{}").get("base_run_id")
+        run.status = "running"
+        s.add(run)
+        s.commit()
+        latest = pws._latest_writer_run(s, proposal_id)
+        if latest is None or str(latest.id) != base_run_id:
+            run.status, run.completed_at = "superseded", _now()
+            s.add(run)
+            s.commit()
+            return True
+        try:
+            raw = json.loads(latest.output_json)
+            expected = draft_hash(raw)
+            proposal = s.get(Proposal, proposal_id)
+            client = s.get(Client, proposal.client_id) if proposal.client_id else None
+            qa = list(s.exec(select(QARecord).where(QARecord.proposal_id == proposal_id).order_by(QARecord.id)).all())
+            pricing = s.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)
+                             .order_by(PricingModel.created_at.desc())).first()
+            upwork_safe = bool(proposal.upwork_safe)
+            # The draft as the review packet binds it, and the Markdown the reviewers (and the export) read: the provenance corpus.
+            draft = engagement_binding.bind(s, proposal, engine_pricing.bind_standard(s, proposal, parse_draft(raw)), charts=False)
+            corpus = docs._render_markdown(proposal, client, qa, pricing, draft, Path(tempfile.gettempdir()),
+                                           prepared_at=latest.created_at, glance_always=True)
+            section_texts = _section_texts(draft)
+            request = pws._writer_request_from_run(pws._origin_writer_run(s, latest))
+            config = pws._resolve_llm_config(request, role=ROLE, session=s)
+        except Exception as exc:
+            return _fail(engine, job_id, exc)
+    try:
+        pws._prepare_hermes(config)
+        with llm_ledger.scope(caller=CALLER, proposal_id=proposal_id, agent_run_id=job_id):
+            kit = gov_writer_service._call_json(kit_prompt(section_texts, offered_kinds(), draft_hash=expected), LayoutKit, request,
+                                                role=ROLE, config=config, retries=0, reasoning_effort=EFFORT)
+        kit = kit.model_copy(update={"draft_hash": expected})  # the hash is the app's binding, whatever the model echoed
+        accepted, declined = accept_kit(kit, raw, corpus, upwork_safe=upwork_safe)
+    except KitRejected as exc:
+        if not lease_lost.is_set():
+            _finish(engine, job_id, "failed", error=KIT_REJECTED, model_used=pws._llm_model_used(config),
+                    output={"kit": None, "declined": [d.model_dump() for d in exc.declined], "draft_hash": expected,
+                            "upwork_safe": upwork_safe})
+        return True
+    except Exception as exc:
+        return _fail(engine, job_id, exc, lost=lease_lost)
+    if lease_lost.is_set():
+        return True  # nothing is saved: the next loop settles the run as interrupted
+    _finish(engine, job_id, "completed", model_used=pws._llm_model_used(config),
+            output={"kit": accepted.model_dump(mode="json"), "declined": [d.model_dump() for d in declined], "draft_hash": expected,
+                    "upwork_safe": upwork_safe})
+    return True
+
+
+def _fail(engine, job_id: UUID, exc: Exception, *, lost: threading.Event | None = None) -> bool:
+    if lost is None or not lost.is_set():
+        _finish(engine, job_id, "failed", error=f"{type(exc).__name__}: {hermes_client.redact(str(exc))[:300]}")
+    return True

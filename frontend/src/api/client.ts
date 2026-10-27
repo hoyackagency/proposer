@@ -79,6 +79,8 @@ export type VisualSlot = {
   caption?: string | null;
   approved_candidate_id?: string | null;
   skipped: boolean;
+  /** A retired slot an older proposal still holds: shown read-only, never placed, only its pick can be cleared. */
+  legacy?: boolean;
   candidates: VisualCandidate[];
 };
 
@@ -305,7 +307,23 @@ export type GeneratedDocument = {
 };
 
 export type CheckFinding = { id: string; severity: "block" | "warn"; section: string; message: string; excerpt: string };
-export type CheckReport = { checked_at: string; format: string; forced: boolean; findings: CheckFinding[]; overridden: string[] };
+// The PDF export's layout report (spec §5.6): every page's fill, the repairs made, the pages left under 75% with the reason,
+// and the client-facing wording the layout pass placed. It is data on the check report, never a finding.
+export type LayoutPage = { page: number; fill: number; sections: string[] };
+export type LayoutRepair = { page: number; section: string; rung: string; detail: string; kind: string | null };
+export type LayoutLeft = { page: number; fill: number; reason: string };
+export type LayoutWording = { rung: string; section: string; text: string };
+export type LayoutReport = {
+  kit_state: "ready" | "stale" | "failed" | "absent" | "running";
+  renders: number;
+  pages: LayoutPage[];
+  repairs: LayoutRepair[];
+  declined: { item: string; reason: string }[];
+  kinds_used: string[];
+  left: LayoutLeft[];
+  wording: LayoutWording[];
+};
+export type CheckReport = { checked_at: string; format: string; forced: boolean; findings: CheckFinding[]; overridden: string[]; layout?: LayoutReport | null };
 export type ExportCheckInfo = { id: string; default: "block" | "warn"; description: string };
 export type CheckSeverity = "block" | "warn" | "off";
 
@@ -786,6 +804,15 @@ export type DashboardSummary = {
   recent_proposals: DashboardRecentProposal[];
 };
 
+export type LayoutStatus = {
+  state: "ready" | "stale" | "failed" | "absent" | "running";
+  run_id: string | null;
+  prepared_at: string | null;
+  counts: { candidates: number; tightened: number; fillers: number; pull_lines: number };
+  declined: { item: string; reason: string }[];
+  error: string | null;
+};
+
 export const api = {
   dashboard: () => request<DashboardSummary>("/dashboard/summary"),
   clients: () => request<Client[]>("/clients"),
@@ -924,6 +951,9 @@ export const api = {
     return request<LlmCall[]>(`/llm/usage/calls${query ? `?${query}` : ""}`);
   },
   llmStatus: () => request<LlmStatus>("/llm/status"),
+  prepareLayout: (proposalId: string) =>
+    request<{ run_id: string; state: string }>(`/proposals/${proposalId}/layout/prepare`, { method: "POST" }),
+  layoutStatus: (proposalId: string) => request<LayoutStatus>(`/proposals/${proposalId}/layout`),
   automaticReview: (proposalId: string, runId?: string) =>
     request<AutomaticReview>(`/proposals/${proposalId}/automatic-review${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
   reviewPanels: (proposalId: string) => request<ReviewPanel[]>(`/proposals/${proposalId}/adversarial-reviews`),

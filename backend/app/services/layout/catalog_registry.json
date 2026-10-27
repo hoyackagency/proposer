@@ -1,0 +1,497 @@
+{
+ "source": "docs/Proposal Chart Catalog.html (owner, 2026-10-25), REG array; derived verbatim, render = the page's drawing function",
+ "entries": [
+  {
+   "id": "gantt",
+   "tier": 1,
+   "name": "Gantt / phase roadmap",
+   "sections": [
+    "Project Plan",
+    "Timeline"
+   ],
+   "fp": "full",
+   "schema": "phase, start, end, milestone[]",
+   "min": "≥ 3 phases",
+   "tpl": "{milestone} lands in week {week}; {final_phase} closes by week {end}",
+   "title": "Go-live lands in week 13; hypercare closes by week 16",
+   "render": "cGantt"
+  },
+  {
+   "id": "milestone",
+   "tier": 1,
+   "name": "Milestone timeline",
+   "sections": [
+    "Executive Summary"
+   ],
+   "fp": "quarter",
+   "schema": "milestone, date, is_key",
+   "min": "≥ 3 milestones",
+   "tpl": "{n} checkpoints take the work from {start} to {end} in {weeks} weeks",
+   "title": "Five checkpoints take the work from kickoff to handoff in 16 weeks",
+   "render": "cMilestone"
+  },
+  {
+   "id": "swimlane_roadmap",
+   "tier": 1,
+   "name": "Swimlane roadmap",
+   "sections": [
+    "Project Plan"
+   ],
+   "fp": "full",
+   "schema": "workstream, task, start, end",
+   "min": "≥ 3 workstreams",
+   "tpl": "{workstream} starts in week {w}, {n} weeks before {milestone}",
+   "title": "Training starts in week 9, four weeks before go-live",
+   "render": "cSwim"
+  },
+  {
+   "id": "phase_gate",
+   "tier": 1,
+   "name": "Phase-gate / chevron flow",
+   "sections": [
+    "Approach"
+   ],
+   "fp": "half",
+   "schema": "phase, weeks, exit_criteria[], gate",
+   "min": "3–6 phases, ≥ 2 criteria each",
+   "tpl": "Each of {n} phases ends at a gate the client signs",
+   "title": "Each of four phases ends at a gate the client signs",
+   "render": "cChevron"
+  },
+  {
+   "id": "scope_table",
+   "tier": 1,
+   "name": "In / out-of-scope table",
+   "sections": [
+    "Scope"
+   ],
+   "fp": "half",
+   "schema": "item, in_scope, note",
+   "min": "≥ 3 items per column",
+   "tpl": "Scope covers {in_summary}; {key_exclusion} is out",
+   "title": "Scope covers order-to-cash end to end; ERP replacement is out",
+   "render": "cScope"
+  },
+  {
+   "id": "wbs",
+   "tier": 1,
+   "name": "Work breakdown structure",
+   "sections": [
+    "Scope"
+   ],
+   "fp": "full",
+   "schema": "id, parent_id, name",
+   "min": "≥ 2 levels, ≥ 8 leaves",
+   "tpl": "{n} deliverables across {k} components",
+   "title": "Fourteen deliverables across four components",
+   "render": "cWBS"
+  },
+  {
+   "id": "capability_map",
+   "tier": 1,
+   "name": "Capability / module map",
+   "sections": [
+    "Solution"
+   ],
+   "fp": "half",
+   "schema": "domain, capability, phase",
+   "min": "≥ 3 domains, ≥ 8 capabilities",
+   "tpl": "Phase 1 delivers {p1} of {total} capabilities",
+   "title": "Phase 1 delivers 9 of 14 capabilities",
+   "render": "cCapMap"
+  },
+  {
+   "id": "current_future",
+   "tier": 1,
+   "name": "Current → future state",
+   "sections": [
+    "Situation",
+    "Solution"
+   ],
+   "fp": "full",
+   "schema": "state, step, mode(manual|auto|approval), metric",
+   "min": "≥ 4 steps per side",
+   "tpl": "{n_before} manual handoffs drop to {n_after} approval step",
+   "title": "Six manual handoffs drop to one approval step",
+   "render": "cCurFut"
+  },
+  {
+   "id": "architecture",
+   "tier": 1,
+   "name": "Architecture / integration diagram",
+   "sections": [
+    "Technical Approach"
+   ],
+   "fp": "half",
+   "schema": "system, role, edge(from, to, label, bidirectional)",
+   "min": "≥ 3 systems",
+   "tpl": "One {hub} connects {n} systems; {sor} stays the system of record",
+   "title": "One harness connects five systems; NetSuite stays the system of record",
+   "render": "cArch"
+  },
+  {
+   "id": "raci",
+   "tier": 1,
+   "name": "RACI matrix",
+   "sections": [
+    "Governance"
+   ],
+   "fp": "half",
+   "schema": "task, role, code(R|A|C|I)",
+   "min": "≥ 5 tasks × ≥ 3 roles",
+   "tpl": "The client is accountable for {n} decisions; {firm} owns delivery",
+   "title": "The client is accountable for three decisions; Hoyack owns delivery",
+   "render": "cRACI"
+  },
+  {
+   "id": "team_structure",
+   "tier": 1,
+   "name": "Team structure chart",
+   "sections": [
+    "Team"
+   ],
+   "fp": "half",
+   "schema": "our_role, client_role, focus",
+   "min": "≥ 3 pairs",
+   "tpl": "Each of {n} {firm} roles has a named client counterpart",
+   "title": "Each of five Hoyack roles has a named client counterpart",
+   "render": "cTeam"
+  },
+  {
+   "id": "cadence",
+   "tier": 1,
+   "name": "Communication cadence table",
+   "sections": [
+    "Governance"
+   ],
+   "fp": "quarter",
+   "schema": "meeting, frequency, attendees, touches_per_month",
+   "min": "≥ 3 meeting types",
+   "tpl": "{n} working sessions a week; steering meets {freq}",
+   "title": "Two working sessions a week; steering meets monthly",
+   "render": "cCadence"
+  },
+  {
+   "id": "risk_heatmap",
+   "tier": 1,
+   "name": "Risk heat map",
+   "sections": [
+    "Risks"
+   ],
+   "fp": "half",
+   "schema": "risk_id, name, likelihood(1–5), impact(1–5)",
+   "min": "≥ 5 risks",
+   "tpl": "{n_red} risks sit in the red zone; both have named owners",
+   "title": "Two risks sit in the red zone; both have named owners",
+   "render": "cHeat"
+  },
+  {
+   "id": "risk_register",
+   "tier": 1,
+   "name": "Risk register",
+   "sections": [
+    "Risks"
+   ],
+   "fp": "full",
+   "schema": "risk_id, name, likelihood, impact, owner, mitigation, status",
+   "min": "≥ 5 risks",
+   "tpl": "Mitigation is under way on {n} of {k} amber-and-red risks",
+   "title": "Mitigation is under way on three of five amber-and-red risks",
+   "render": "cRegister"
+  },
+  {
+   "id": "pricing_bar",
+   "tier": 1,
+   "name": "Pricing breakdown bar",
+   "sections": [
+    "Investment"
+   ],
+   "fp": "quarter",
+   "schema": "component, amount",
+   "min": "≥ 3 components",
+   "tpl": "{largest} is {pct}% of the {total} investment",
+   "title": "Build is 53% of the $120k investment",
+   "render": "cPricing"
+  },
+  {
+   "id": "payment_schedule",
+   "tier": 1,
+   "name": "Payment milestone schedule",
+   "sections": [
+    "Investment"
+   ],
+   "fp": "half",
+   "schema": "trigger, date, amount",
+   "min": "≥ 3 payments",
+   "tpl": "{holdback_pct}% of the fee is held until {final_milestone}",
+   "title": "20% of the fee is held until go-live acceptance",
+   "render": "cPayment"
+  },
+  {
+   "id": "good_better_best",
+   "tier": 1,
+   "name": "Good / Better / Best table",
+   "sections": [
+    "Options"
+   ],
+   "fp": "half",
+   "schema": "tier, price, timeline, feature[], recommended",
+   "min": "3 tiers, ≥ 5 features",
+   "tpl": "{recommended} covers {need} at {pct}% of {top}’s price",
+   "title": "Standard covers order-to-cash end to end at 62% of Complete’s price",
+   "render": "cGBB"
+  },
+  {
+   "id": "roi_payback",
+   "tier": 2,
+   "name": "ROI / payback curve",
+   "sections": [
+    "Investment",
+    "Business Case"
+   ],
+   "fp": "half",
+   "schema": "period, cost, value",
+   "min": "≥ 6 periods",
+   "tpl": "Cumulative value passes cost in month {m}, {k} months after go-live",
+   "title": "Cumulative value passes cost in month {m}, {m-3} months after go-live",
+   "assume": "Fee paid per the payment schedule; $3k/mo run cost from go-live; $19.6k/mo savings, ramping 50% → 75% → 100% over the first three months.",
+   "render": "cROI"
+  },
+  {
+   "id": "waterfall",
+   "tier": 2,
+   "name": "Waterfall chart",
+   "sections": [
+    "Business Case"
+   ],
+   "fp": "half",
+   "schema": "step, delta, is_total",
+   "min": "≥ 3 levers",
+   "tpl": "{n} levers cut annual {metric} from {baseline} to {future}",
+   "title": "Four levers cut annual process cost from $410k to $211k",
+   "assume": "Baseline from client-reported FTE hours at a $75 loaded rate; savings per lever estimated in Discover.",
+   "render": "cWaterfall"
+  },
+  {
+   "id": "kpi_before_after",
+   "tier": 2,
+   "name": "Before / after KPI bars",
+   "sections": [
+    "Executive Summary",
+    "Business Case"
+   ],
+   "fp": "quarter",
+   "schema": "kpi, current, target, unit",
+   "min": "≥ 2 KPIs",
+   "tpl": "{kpi} falls from {now} to {target}",
+   "title": "Order-to-invoice time falls from 6.5 days to 1.5",
+   "assume": "Current values from a two-week time study; targets from comparable deployments.",
+   "render": "cKPI"
+  },
+  {
+   "id": "effort_impact",
+   "tier": 2,
+   "name": "Effort vs. impact 2×2",
+   "sections": [
+    "Approach"
+   ],
+   "fp": "half",
+   "schema": "initiative, effort(0–10), impact(0–10), phase",
+   "min": "≥ 6 initiatives",
+   "tpl": "{n} quick wins open Phase 1 and fund the big bets",
+   "title": "Three quick wins open Phase 1 and fund the big bets",
+   "assume": "Effort and impact scored 0–10 by Hoyack and the Ops Manager in the Discover workshop.",
+   "render": "cEffort"
+  },
+  {
+   "id": "weighted_matrix",
+   "tier": 2,
+   "name": "Weighted prioritization matrix",
+   "sections": [
+    "Options"
+   ],
+   "fp": "half",
+   "schema": "option, criterion, weight, score(1–5)",
+   "min": "≥ 3 options × ≥ 4 criteria",
+   "tpl": "{option} leads at {score} of 5 once {criterion} is weighted",
+   "title": "Option B leads at 3.85 of 5 once integration risk is weighted",
+   "assume": "Weights agreed with the sponsor; scores are Hoyack estimates.",
+   "render": "cWeighted"
+  },
+  {
+   "id": "value_driver_tree",
+   "tier": 2,
+   "name": "Value driver tree",
+   "sections": [
+    "Business Case"
+   ],
+   "fp": "half",
+   "schema": "node, parent, value, operator",
+   "min": "≥ 2 levels, ≥ 3 drivers",
+   "tpl": "{driver} drives {pct}% of the {total} annual value",
+   "title": "Recovered labor hours drive two-thirds of the $235k annual value",
+   "assume": "Driver values are estimates from the time study and 12 months of AR aging.",
+   "render": "cDriver"
+  },
+  {
+   "id": "process_map",
+   "tier": 2,
+   "name": "Swimlane process map",
+   "sections": [
+    "Situation"
+   ],
+   "fp": "full",
+   "schema": "step, lane, next, wait_days, is_friction",
+   "min": "≥ 3 lanes, ≥ 6 steps",
+   "tpl": "{n} manual handoffs account for {x} of {y} days",
+   "title": "Three manual handoffs account for 4.6 of the 6.5 days to invoice",
+   "assume": "Wait times from a sample of 40 orders traced in Discover.",
+   "render": "cProcess"
+  },
+  {
+   "id": "maturity_model",
+   "tier": 2,
+   "name": "Maturity model",
+   "sections": [
+    "Situation"
+   ],
+   "fp": "half",
+   "schema": "dimension, current_level, target_level",
+   "min": "≥ 4 dimensions",
+   "tpl": "The biggest jump is in {dimension}, from level {from} to {to}",
+   "title": "The biggest jump is in data integration, from level 1 to 4",
+   "assume": "Self-assessed by the client leads; targets set for the end of Phase 1.",
+   "render": "cMaturity"
+  },
+  {
+   "id": "tornado",
+   "tier": 2,
+   "name": "Tornado / sensitivity chart",
+   "sections": [
+    "Investment",
+    "Business Case"
+   ],
+   "fp": "half",
+   "schema": "assumption, low, high, result_low, result_high",
+   "min": "≥ 3 assumptions",
+   "tpl": "{assumption} swings payback by {months} months, more than any other assumption",
+   "title": "Adoption rate swings payback by 7 months, more than any other assumption",
+   "assume": "Each assumption varied alone between its low and high case; all others held at base.",
+   "render": "cTornado"
+  },
+  {
+   "id": "market_sizing",
+   "tier": 3,
+   "name": "Market sizing (TAM / SAM / SOM)",
+   "sections": [
+    "Situation"
+   ],
+   "fp": "half",
+   "schema": "level, value, definition, source",
+   "min": "3 levels, cited source",
+   "tpl": "A realistic {years}-year capture is {som} of a {sam} serviceable market",
+   "title": "A realistic 3-year capture is $18M of a $610M serviceable market",
+   "render": "cTAM"
+  },
+  {
+   "id": "competitive_2x2",
+   "tier": 3,
+   "name": "Competitive positioning 2×2",
+   "sections": [
+    "Options",
+    "Why Us"
+   ],
+   "fp": "half",
+   "schema": "competitor, x, y, source",
+   "min": "≥ 4 competitors",
+   "tpl": "Only {us} pairs {axis_x} with {axis_y}",
+   "title": "Only the harness pairs deep NetSuite integration with fast time to value",
+   "render": "cComp"
+  },
+  {
+   "id": "benchmark_bar",
+   "tier": 3,
+   "name": "Benchmark bar chart",
+   "sections": [
+    "Situation"
+   ],
+   "fp": "half",
+   "schema": "entity, metric_value, is_client, source",
+   "min": "client + ≥ 4 peers",
+   "tpl": "Client {metric} runs {gap} above the peer median",
+   "title": "Ridgeline’s DSO runs 17 days above the peer median",
+   "render": "cBench"
+  },
+  {
+   "id": "marimekko",
+   "tier": 3,
+   "name": "Marimekko (mekko)",
+   "sections": [
+    "Situation"
+   ],
+   "fp": "half",
+   "schema": "segment, segment_share, category, category_share",
+   "min": "≥ 3 segments × ≥ 3 categories",
+   "tpl": "{category} still holds {pct}% of the {segment} segment",
+   "title": "Manual processes still hold 42% of the Texas segment",
+   "render": "cMekko"
+  },
+  {
+   "id": "funnel",
+   "tier": 3,
+   "name": "Funnel chart",
+   "sections": [
+    "Situation"
+   ],
+   "fp": "half",
+   "schema": "stage, count",
+   "min": "≥ 4 stages",
+   "tpl": "{stage} converts at {pct}%; the biggest leak is {leak_stage}",
+   "title": "Proposals close at 37%; the biggest leak is MQL to opportunity",
+   "render": "cFunnel"
+  },
+  {
+   "id": "trend_line",
+   "tier": 3,
+   "name": "Trend line / time series",
+   "sections": [
+    "Situation"
+   ],
+   "fp": "half",
+   "schema": "period, value, reference?",
+   "min": "≥ 8 periods",
+   "tpl": "{metric} has climbed {delta} in {period} while {reference} held",
+   "title": "DSO has climbed 14 days in 18 months while the peer median held at 41",
+   "render": "cTrend"
+  },
+  {
+   "id": "pareto",
+   "tier": 3,
+   "name": "Pareto chart",
+   "sections": [
+    "Situation"
+   ],
+   "fp": "half",
+   "schema": "cause, count",
+   "min": "≥ 5 causes",
+   "tpl": "{n} causes produce {pct}% of {problem}",
+   "title": "Three causes produce 84% of invoice exceptions",
+   "render": "cPareto"
+  },
+  {
+   "id": "harvey_balls",
+   "tier": 3,
+   "name": "Harvey ball comparison",
+   "sections": [
+    "Options",
+    "Why Us"
+   ],
+   "fp": "half",
+   "schema": "option, criterion, rating(0–4)",
+   "min": "≥ 3 options × ≥ 4 criteria",
+   "tpl": "{option} is the only option rated full on {criteria}",
+   "title": "The harness is the only option rated full on both NetSuite depth and flexibility",
+   "render": "cHarvey"
+  }
+ ]
+}

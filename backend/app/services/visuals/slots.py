@@ -1,4 +1,5 @@
-"""The six fixed visual slots, in document order."""
+"""The visual slots, in document order: six definitions kept so stored rows of older proposals still resolve, and one
+active slot, the cover (spec §5.1). The five retired keys are read, listed and placed nowhere; nothing new is generated for them."""
 
 from dataclasses import dataclass
 
@@ -26,6 +27,12 @@ BY_KEY: dict[str, Slot] = {slot.key: slot for slot in SLOTS}
 SLOT_KEYS: tuple[str, ...] = tuple(BY_KEY)
 CONCEPT_KEYS: tuple[str, ...] = ("concept_1", "concept_2")
 BANNER_FOR_HEADING: dict[str, str] = {slot.heading: slot.key for slot in SLOTS if slot.key.startswith("banner_")}
+ACTIVE_KEYS: tuple[str, ...] = ("cover",)  # the only slots that are generated, picked, regenerated and placed
+LEGACY_KEYS: tuple[str, ...] = tuple(key for key in SLOT_KEYS if key not in ACTIVE_KEYS)  # retired: read-only rows
+
+
+def active_slots() -> tuple[Slot, ...]:
+    return tuple(slot for slot in SLOTS if slot.key in ACTIVE_KEYS)
 
 
 def get(key: str) -> Slot:

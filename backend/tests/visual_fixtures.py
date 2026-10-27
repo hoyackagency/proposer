@@ -16,7 +16,7 @@ from app.core.db import get_session, make_engine as db_make_engine
 from app.main import app
 from app.models import AgentRun, Client, Proposal
 from app.schemas.proposal_writer import ProposalDraft
-from app.services.visuals.comfy import ComfyError, map_status
+from app.services.visuals.comfy import ComfyCreditsExhausted, ComfyError, map_status
 
 DRAFT = ProposalDraft(
     overview_objectives="LMI runs five service locations and wants routine follow-up off the CEO's desk.",
@@ -120,24 +120,42 @@ def add_candidate(session, proposal_id, slot: str = "cover", status: str = "read
 
 
 def place_all(session, proposal) -> None:
-    """Approve a ready candidate in every slot; concept slots get captions."""
+    """Approve a ready candidate in every active slot (the cover)."""
     from app.services.visuals import service, slots
 
-    for key in slots.SLOT_KEYS:
+    for key in slots.ACTIVE_KEYS:
         service.pick(session, proposal, key, add_candidate(session, proposal.id, key).id)
+
+
+def place_legacy(session, proposal) -> None:
+    """The rows a six-slot proposal left behind: a picked, ready candidate per retired key (concepts with captions).
+    Written directly, because the service refuses picks and captions on retired keys."""
+    from app.services.visuals import service, slots
+
+    for key in slots.LEGACY_KEYS:
+        row = service.slot_row(session, proposal.id, key)
+        row.approved_candidate_id = add_candidate(session, proposal.id, key).id
         if key in slots.CONCEPT_KEYS:
-            service.update_slot(session, proposal, key, caption=f"Caption for {key}")
+            row.caption = f"Caption for {key}"
+        session.add(row)
+    session.commit()
 
 
 class FakeComfy:
     def __init__(self) -> None:
         self.submitted: list[str] = []
+        self.submit_calls = 0  # every submit offered to Comfy, refused ones included (submitted holds only the accepted)
         self.default = "success"
         self.fail_submit = 0
+        self.credits_exhausted = False  # every submit is refused with HTTP 402
         self.image = gradient_png(320, 136)
         self.on_fetch = None
 
     def submit(self, prompt, *, model, seed, aspect_ratio, resolution):
+        self.submit_calls += 1
+        if self.credits_exhausted:  # the 2026-10-25 outage reply
+            raise ComfyCreditsExhausted('Comfy Cloud returned HTTP 402: {"error":{"message":"Subscription or credits required '
+                                        'to queue workflows","type":"PAYMENT_REQUIRED"}}')
         if self.fail_submit:
             self.fail_submit -= 1
             raise ComfyError("network down")

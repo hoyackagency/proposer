@@ -465,6 +465,7 @@ def run_pass(engine, pass_id, writer=call_answers_writer, auditor=call_auditor, 
 
 def _run(engine, pass_id, writer, auditor, lease_lost):
     from app.services.adversarial import worker
+    from app.services.layout import editor
 
     with Session(engine, expire_on_commit=False) as s:
         item = s.get(ReviewAnswerPass, pass_id)
@@ -583,6 +584,7 @@ def _run(engine, pass_id, writer, auditor, lease_lost):
             s.add(run)
             s.flush()
             item.run_id = run.id
+            editor.try_enqueue(s, item.proposal_id, reason="answers_pass")
             status = "completed"
         item.status = status
         item.record_json = canonical(result.record)

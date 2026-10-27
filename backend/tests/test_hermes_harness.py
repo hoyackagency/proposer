@@ -30,6 +30,7 @@ ROLES = {
     "gov": "gov-writer",
     "revision": "revision-editor",
     "auditor": "commitment-auditor",
+    "layout": "layout-editor",
     "art": "art-director",
 }
 REVIEWERS = {f"adversary-{lens}-{family}" for lens in ("ceo", "cfo", "coo", "cto") for family in FAMILIES}
@@ -56,7 +57,7 @@ def test_root_is_the_repo_hermes_dir():
 
 
 def test_spec_declares_every_profile_and_role(spec):
-    assert len(spec.profiles) == 24
+    assert len(spec.profiles) == 25
     assert set(spec.profiles) == set(ROLES.values()) | REVIEWERS
     assert harness.role_profiles(spec) == ROLES
     assert spec.hermes_version
@@ -206,6 +207,7 @@ SOUL_BOUNDARIES = {
     "gov-writer": "never claim a certification",
     "revision-editor": "never mention the review",
     "commitment-auditor": "judge meaning",
+    "layout-editor": "never a quotation attributed to a person",
 }
 WRITTEN_SOULS = (*SOUL_BOUNDARIES, "proposal-writer")
 
@@ -344,8 +346,8 @@ def test_load_reads_a_declared_stale_budget_and_none_when_absent_or_null(tmp_pat
 SPECIALISTS = sorted(name for name, profile in harness.load().profiles.items() if profile.kind == "specialist")
 
 
-def test_the_real_declaration_has_seven_specialists():
-    assert len(SPECIALISTS) == 7
+def test_the_real_declaration_has_eight_specialists():
+    assert len(SPECIALISTS) == 8
 
 
 @pytest.mark.parametrize("name", SPECIALISTS)
@@ -355,3 +357,23 @@ def test_rendering_a_specialists_own_rendered_config_again_changes_nothing(spec,
     once = harness.render_config(profile, None)
     assert harness.render_config(profile, copy.deepcopy(once)) == once
     assert once["providers"][profile.provider]["models"][profile.model] == {"stale_timeout_seconds": 1500}
+
+
+def test_profile_declared_specialist_max_1500(spec):
+    """The layout editor is a specialist like the seven before it: gpt-6-astra, declared max (called at high), 1500 s."""
+    profile = spec.profiles["layout-editor"]
+    assert profile.kind == "specialist" and profile.roles == ("layout",)
+    assert (profile.model, profile.provider, profile.base_url) == ("gpt-6-astra", *CODEX)
+    assert profile.reasoning_effort == "max" and profile.max_turns == 4 and profile.extra_env == ()
+    assert profile.stale_timeout_seconds == 1500
+    assert profile.soul == harness.ROOT / "souls" / "layout-editor.md"
+
+
+def test_layout_editor_soul_carries_the_proposed_approach_exception(spec):
+    """Spec 5.5 (owner's Q2 = b): the one persona allowed to propose operating detail, printed under the fixed label;
+    the shared 'only facts in the request' rule still stands for prices, hours, dates and commitments."""
+    text = _soul(spec, "layout-editor").lower()
+    assert "only facts in the request" in text
+    assert "hoyack's proposed approach for this engagement; confirmed at kickoff" in text
+    for phrase in ("low, medium or high", "18 words", "70 percent", "verbatim", "never a number"):
+        assert phrase in text, phrase

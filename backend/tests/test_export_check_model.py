@@ -1,7 +1,10 @@
 # backend/tests/test_export_check_model.py
+import json
+
 from app.models import Client, Proposal
 from app.services.export_check.model import CheckReport, ExportBlocked, Finding, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, UPWORK_PLACEHOLDER
+from app.services.layout.report import LayoutReport, LeftPage, PageOut, PlacedWording, RepairOut
 import app.services.document_service as docs
 
 
@@ -38,3 +41,16 @@ def test_scrubber_still_scrubs_everything_the_patterns_find() -> None:
         assert not pattern.search(scrubbed)
     assert "118 Broadway" not in scrubbed and UPWORK_PLACEHOLDER in scrubbed
     assert docs.UPWORK_PLACEHOLDER == UPWORK_PLACEHOLDER
+
+
+def test_check_report_layout_round_trip() -> None:
+    layout = LayoutReport(kit_state="absent", renders=3, pages=[PageOut(page=4, fill=0.55, sections=["Overview & Objectives"])],
+                          repairs=[RepairOut(page=4, section="Overview & Objectives", rung="move_up", detail="Issues You Face moves up")],
+                          declined=[], kinds_used=["investment"],
+                          left=[LeftPage(page=7, fill=0.4, reason="no section follows; layout kit not ready")],
+                          wording=[PlacedWording(rung="pull_line", section="Pricing", text="Build once.")])
+    report = CheckReport(format="pdf", layout=layout)
+    again = CheckReport.model_validate_json(report.model_dump_json())
+    assert again.layout == layout and again.layout.repairs[0].kind is None
+    assert json.loads(report.model_dump_json())["layout"]["left"] == [{"page": 7, "fill": 0.4, "reason": "no section follows; layout kit not ready"}]
+    assert CheckReport(format="docx").layout is None and json.loads(CheckReport(format="docx").model_dump_json())["layout"] is None

@@ -14,7 +14,8 @@ from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisu
 from app.services.hermes_client import HermesError
 from app.services.visuals import service, slots, storage, worker
 from app.services.visuals.comfy import ComfyClient, ComfyError, ComfySubmitFailed, map_status
-from tests.visual_fixtures import FakeComfy, gradient_png, visual_db  # noqa: F401
+from app.services.visuals.config import VisualConfig
+from tests.visual_fixtures import FakeComfy, gradient_png, seed_standard, visual_db  # noqa: F401
 
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
 
@@ -55,7 +56,7 @@ def test_happy_path_from_request_to_ready_files(world) -> None:
     service.start_generation(db.session, db.proposal)
     worker.tick(db.engine, deps)
     assert rows(db.engine, Request)[0].status == "done"
-    assert len(comfy.submitted) == 12 and all(c.status == "submitted" for c in rows(db.engine, Candidate))
+    assert len(comfy.submitted) == 2 and all(c.status == "submitted" for c in rows(db.engine, Candidate))
     clock.advance(seconds=11)
     worker.tick(db.engine, deps)
     ready = rows(db.engine, Candidate)
@@ -63,7 +64,6 @@ def test_happy_path_from_request_to_ready_files(world) -> None:
     assert all(storage.file_path(db.proposal.id, c.print_file).is_file() for c in ready)
     db.session.expire_all()
     assert set(service.statuses(db.session, db.proposal.id).values()) == {"choose"}
-    assert service.slot_rows(db.session, db.proposal.id)["concept_1"].caption == "One record for every job"
 
 
 def test_each_candidate_is_submitted_exactly_once(world) -> None:
@@ -73,7 +73,7 @@ def test_each_candidate_is_submitted_exactly_once(world) -> None:
     for _ in range(4):
         worker.tick(db.engine, deps)
         clock.advance(seconds=11)
-    assert len(comfy.submitted) == 12
+    assert len(comfy.submitted) == 2
     assert all(c.status == "submitted" for c in rows(db.engine, Candidate))
 
 
@@ -147,14 +147,38 @@ def test_recover_requeues_writing_once_and_never_resubmits(world) -> None:
     assert all("Scene: " in prompt for prompt in comfy.submitted) and len(comfy.submitted) == 2  # only the re-queued cover
 
 
+def test_worker_drops_retired_keys_from_stored_request(world) -> None:
+    db, comfy, clock, deps = world
+    asked: list[list[str]] = []
+
+    def recording(client, draft, requested, approved, cfg, *, timeout):
+        asked.append(list(requested))
+        return scenes_for(client, draft, requested, approved, cfg, timeout=timeout)
+
+    deps.write_scenes = recording
+    s, p = db.session, db.proposal
+    s.add(Request(proposal_id=p.id, slots_json='["cover", "banner_issues", "concept_1"]', status="queued"))  # left queued by the old build
+    s.commit()
+    worker.tick(db.engine, deps)
+    assert asked == [["cover"]]  # the art director is asked for the cover only
+    assert rows(db.engine, Request)[0].status == "done"
+    assert {c.slot for c in rows(db.engine, Candidate)} == {"cover"} and len(comfy.submitted) == 2
+    s.expire_all()
+    assert set(service.slot_rows(s, p.id)) == {"cover"}  # no scene row for a retired key
+    s.add(Request(proposal_id=p.id, slots_json='["banner_solutions"]', status="queued"))  # nothing active left to write
+    s.commit()
+    worker.tick(db.engine, deps)
+    assert asked == [["cover"]]  # no second art-director call
+    assert [r.status for r in rows(db.engine, Request)] == ["done", "done"] and len(rows(db.engine, Candidate)) == 2
+
+
 def test_in_flight_cap(world, monkeypatch) -> None:
     db, comfy, clock, deps = world
-    monkeypatch.setattr(worker, "MAX_IN_FLIGHT", 2)
+    monkeypatch.setattr(worker, "MAX_IN_FLIGHT", 1)
     service.regenerate(db.session, db.proposal, "cover", SCENE)
-    service.regenerate(db.session, db.proposal, "banner_issues", SCENE)
     comfy.default = "executing"
     worker.tick(db.engine, deps)
-    assert len(comfy.submitted) == 2
+    assert len(comfy.submitted) == 1
 
 
 def test_result_for_a_deleted_proposal_leaves_no_files(world) -> None:
@@ -281,6 +305,7 @@ def test_unexpected_submit_error_fails_one_candidate_and_the_worker_carries_on(w
     db, comfy, clock, deps = world
     service.regenerate(db.session, db.proposal, "cover", SCENE)
     worker.tick(db.engine, deps)  # two jobs are now at Comfy, due for their first poll in ten seconds
+    first_batch = {c.id for c in rows(db.engine, Candidate)}
     assert {c.status for c in rows(db.engine, Candidate)} == {"submitted"}
 
     real_submit, calls = comfy.submit, []
@@ -292,18 +317,20 @@ def test_unexpected_submit_error_fails_one_candidate_and_the_worker_carries_on(w
         return real_submit(prompt, **job)
 
     comfy.submit = breaks_on_the_first_call
-    service.regenerate(db.session, db.proposal, "banner_issues", SCENE)
+    # A second cover batch (regenerate would be refused while the first is in flight).
+    service.queue_candidates(db.session, db.proposal.id, "cover", SCENE, VisualConfig())
+    db.session.commit()
     clock.advance(seconds=11)
     worker.tick(db.engine, deps)
-    banners = rows(db.engine, Candidate, slot="banner_issues")
-    failed = [c for c in banners if c.status == "failed"]
-    waiting = [c for c in banners if c.status == "submitted"]
+    second_batch = [c for c in rows(db.engine, Candidate) if c.id not in first_batch]
+    failed = [c for c in second_batch if c.status == "failed"]
+    waiting = [c for c in second_batch if c.status == "submitted"]
     assert len(failed) == 1 and len(waiting) == 1  # the submit loop went on to the next candidate
     assert failed[0].error == "Submission failed: unexpected reply shape"
     assert failed[0].attempts == 1 and failed[0].comfy_prompt_id is None  # failed at once; no retry
     assert [record.exc_info[0] for record in logged_failures(caplog)] == [RuntimeError]
-    covers = rows(db.engine, Candidate, slot="cover")
-    assert len(covers) == 2 and all(c.status == "ready" for c in covers)  # polling still ran in the same tick
+    first = [c for c in rows(db.engine, Candidate) if c.id in first_batch]
+    assert len(first) == 2 and all(c.status == "ready" for c in first)  # polling still ran in the same tick
 
     clock.advance(seconds=11)
     worker.tick(db.engine, deps)
@@ -396,7 +423,7 @@ def test_an_unexpected_error_after_the_claim_fails_the_request_and_a_new_generat
     second = service.start_generation(db.session, db.proposal)  # not a 409: the failed request no longer holds the proposal
     worker.tick(db.engine, deps)
     assert second.id != first.id and rows(db.engine, Request, id=second.id)[0].status == "done"
-    assert len(rows(db.engine, Candidate)) == 12 and len(comfy.submitted) == 12
+    assert len(rows(db.engine, Candidate)) == 2 and len(comfy.submitted) == 2
 
 
 # --- Final review M3: a delete that lands between _update's read and its write is not an error ---
@@ -427,3 +454,44 @@ def test_a_candidate_deleted_between_the_read_and_the_write_is_not_an_error(worl
     assert survivors[0].status == "ready"  # the other candidate was still polled in the same tick
     left = sorted(path.name for path in storage.proposal_dir(db.proposal.id).iterdir())
     assert left and all(name.startswith(str(survivors[0].id)) for name in left)  # nothing is left for the deleted one
+
+
+# --- Spec §5.9: a Comfy 402 stops submissions and says "credits" on every surface ---
+
+
+def test_worker_stops_after_402_and_fails_queued_without_submit(world, caplog) -> None:
+    db, comfy, clock, deps = world
+    service.regenerate(db.session, db.proposal, "cover", SCENE)
+    worker.tick(db.engine, deps)  # two paid jobs are at Comfy
+    paid = {c.id for c in rows(db.engine, Candidate)}
+    assert len(paid) == 2 and comfy.submit_calls == 2
+    service.queue_candidates(db.session, db.proposal.id, "cover", SCENE, VisualConfig())  # two more, not yet submitted
+    db.session.commit()
+    comfy.credits_exhausted = True
+    clock.advance(seconds=11)
+    worker.tick(db.engine, deps)
+    fresh = [c for c in rows(db.engine, Candidate) if c.id not in paid]
+    assert len(fresh) == 2
+    assert all(c.status == "failed" and c.error == worker.CREDITS_MESSAGE and c.comfy_prompt_id is None for c in fresh)
+    assert comfy.submit_calls == 3  # one refused call; the second queued candidate was never offered to Comfy
+    assert all(c.status == "ready" for c in rows(db.engine, Candidate) if c.id in paid)  # paid jobs were still polled in the same tick
+    assert logged_failures(caplog) == []  # a refusal is a warning, not a traceback
+    assert service.credits_exhausted() is True
+
+
+def test_request_marked_failed_with_credits_message(world) -> None:
+    db, comfy, clock, deps = world
+    other = seed_standard(db.session)
+    service.regenerate(db.session, other, "cover", SCENE)  # another proposal's two queued candidates, same account
+    comfy.credits_exhausted = True
+    request = service.start_generation(db.session, db.proposal)
+    worker.tick(db.engine, deps)  # scenes written, two candidates queued, the first submit of the tick is refused
+    stored = rows(db.engine, Request, id=request.id)[0]
+    assert (stored.status, stored.error) == ("failed", worker.CREDITS_MESSAGE) and stored.finished_at is not None
+    assert len(rows(db.engine, Candidate)) == 4
+    assert all(c.status == "failed" and c.error == worker.CREDITS_MESSAGE and c.comfy_prompt_id is None for c in rows(db.engine, Candidate))
+    assert comfy.submit_calls == 1
+    assert service.latest_request(db.session, other.id) is None  # nothing to flip for a regenerate-only proposal
+    db.session.expire_all()
+    assert service.active_request(db.session, db.proposal.id) is None
+    assert service.state(db.session, db.proposal)["request"]["error"] == worker.CREDITS_MESSAGE  # what the panel's status line, the MCP hint and the pool runner print

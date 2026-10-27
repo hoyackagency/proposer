@@ -361,7 +361,8 @@ def test_background_worker_clean_draft_is_final_without_a_duplicate_run(env):
         with Session(engine) as s:
             assert len(s.exec(select(ReviewPanel)).all()) == 1
             assert len(s.exec(select(ReviewDispatch)).all()) == 1
-            assert len(s.exec(select(AgentRun)).all()) == 1
+            # The layout kit job the worker queues beside the draft is a sidecar run, not a draft (Task 10).
+            assert len(s.exec(select(AgentRun).where(AgentRun.agent_name == "proposal_writer")).all()) == 1
             with pytest.raises(LookupError):
                 automatic_result(s, pid, uuid4())
     finally:
@@ -434,7 +435,7 @@ def test_background_worker_applies_one_master_revision_and_never_re_reviews(env)
             assert len(s.exec(select(ReviewRound)).all()) == 1
             assert len(s.exec(select(ReviewDispatch)).all()) == 1
             runs = s.exec(
-                select(AgentRun).order_by(AgentRun.created_at)
+                select(AgentRun).where(AgentRun.agent_name == "proposal_writer").order_by(AgentRun.created_at)
             ).all()
             assert len(runs) == 2
             assert pws._latest_writer_run(s, pid).id == runs[1].id

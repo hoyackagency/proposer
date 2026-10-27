@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.payment_terms import PaymentTerms
+from app.services.layout.report import LayoutReport
 
 Severity = Literal["block", "warn", "off"]
 
@@ -70,6 +71,8 @@ class CheckReport(BaseModel):
     forced: bool = False
     findings: list[Finding] = []
     overridden: list[str] = []
+    # The PDF export's layout report (fill per page, repairs, pages left): data on the report, never a finding.
+    layout: LayoutReport | None = None
 
     @property
     def blocking(self) -> list[Finding]:

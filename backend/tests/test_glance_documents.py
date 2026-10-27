@@ -149,9 +149,9 @@ def test_glance_starts_and_ends_on_page_boundaries(fake_render, standard_bound) 
     html = docs.render_preview_html(s, proposal.id)
     # The glance page opens its own section, numbered first; Overview opens the next one (not packed onto the glance page).
     assert re.search(r'<section class="section glance density-dense">\n(<div class="preview-band">[^<]*</div>\n)?'
-                     r'<h1><span class="num">1</span>Engagement at a Glance</h1>', html)
+                     r'<div class="keep-with-next">\n<h1><span class="num">1</span>Engagement at a Glance</h1>', html)
     assert re.search(r'<section class="section density-body">\n(<div class="preview-band">[^<]*</div>\n)?'
-                     r'<h1><span class="num">2</span>Overview &amp; Objectives</h1>', html)
+                     r'<div class="keep-with-next">\n<h1><span class="num">2</span>Overview &amp; Objectives</h1>', html)
     assert ".section {\n  break-before: page;" in html
 
 

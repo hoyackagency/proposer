@@ -19,6 +19,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         "export blocked" and the list of findings: fix the draft with update_draft and retry. Pass force=true only
         when the owner has decided to export anyway; the override is recorded on the document.
         Returns the generated-document record (id, filename, format, check_report with any warnings).
+        For a PDF, check_report.layout is the layout report: every page's fill, the repairs made, the pages left
+        under 75% with the reason, and the client-facing wording the layout pass placed (tightened sections,
+        fillers, pull lines, action titles). Show the placed wording to the owner before sending.
         Fails with 409 only while the one-time automatic review of the latest draft is in progress: poll
         get_review_status until terminal is true and retry.
         """
@@ -30,7 +33,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def check_document(proposal_id: str, format: str = "pdf") -> dict:
         """Dry-run the export check without saving a document. Returns {findings: [{id, severity, section,
-        message, excerpt}], ...}. Use it before generate_document to see blocking problems and warnings."""
+        message, excerpt}], ...}. Use it before generate_document to see blocking problems and warnings.
+        For a PDF the result also has the layout report under its top-level `layout` key (generate_document returns the
+        same report as check_report.layout): every page's fill, the repairs made, the pages left under 75% with the reason, and the client-facing wording the
+        layout pass placed (tightened sections, fillers, pull lines, action titles).
+        Show the placed wording to the owner before sending."""
         fmt = format.lower().strip()
         if fmt not in _FORMATS:
             raise ValueError(f"format must be one of {sorted(_FORMATS)}, got {format!r}")

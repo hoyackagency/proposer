@@ -1,0 +1,285 @@
+{
+ "_source": "docs/Proposal Chart Catalog.html (owner, 2026-10-25): the shared sample proposal 'Ridgeline', arrays copied verbatim; ROI is roiData() ported",
+ "PH": [
+  {
+   "n": "Discover",
+   "s": 0,
+   "e": 3
+  },
+  {
+   "n": "Build",
+   "s": 3,
+   "e": 10
+  },
+  {
+   "n": "Pilot",
+   "s": 10,
+   "e": 13
+  },
+  {
+   "n": "Scale",
+   "s": 13,
+   "e": 16
+  }
+ ],
+ "MS": [
+  {
+   "n": "Kickoff",
+   "w": 0,
+   "d": "Nov 9",
+   "day": 0
+  },
+  {
+   "n": "Design sign-off",
+   "w": 3,
+   "d": "Nov 27",
+   "day": 18
+  },
+  {
+   "n": "UAT complete",
+   "w": 10,
+   "d": "Jan 15",
+   "day": 67
+  },
+  {
+   "n": "Go-live",
+   "w": 13,
+   "d": "Feb 5",
+   "day": 88,
+   "key": 1
+  },
+  {
+   "n": "Handoff",
+   "w": 16,
+   "d": "Feb 26",
+   "day": 109
+  }
+ ],
+ "RISKS": [
+  {
+   "id": "R1",
+   "n": "NetSuite API rate limits",
+   "l": 4,
+   "i": 4,
+   "own": "Integration Engineer",
+   "mit": "Batch writes, queue with backoff; load test in W6",
+   "st": "warn",
+   "stn": "Mitigating"
+  },
+  {
+   "id": "R2",
+   "n": "Key staff unavailable for UAT",
+   "l": 3,
+   "i": 4,
+   "own": "Operations Manager",
+   "mit": "UAT dates locked at design sign-off; named backups",
+   "st": "warn",
+   "stn": "Mitigating"
+  },
+  {
+   "id": "R3",
+   "n": "Dirty customer master data",
+   "l": 4,
+   "i": 5,
+   "own": "Controller",
+   "mit": "Data audit in Discover; dedupe before migration",
+   "st": "crit",
+   "stn": "Open"
+  },
+  {
+   "id": "R4",
+   "n": "Scope creep from Phase 2 asks",
+   "l": 3,
+   "i": 3,
+   "own": "Delivery PM",
+   "mit": "Change log reviewed at steering; Phase 2 backlog",
+   "st": "good",
+   "stn": "Monitoring"
+  },
+  {
+   "id": "R5",
+   "n": "Shopify app permission change",
+   "l": 2,
+   "i": 3,
+   "own": "Integration Engineer",
+   "mit": "Pin API version; alert on webhook failures",
+   "st": "good",
+   "stn": "Monitoring"
+  },
+  {
+   "id": "R6",
+   "n": "Low user adoption",
+   "l": 2,
+   "i": 4,
+   "own": "Training Lead",
+   "mit": "Train-the-trainer; adoption metric in hypercare",
+   "st": "warn",
+   "stn": "Mitigating"
+  },
+  {
+   "id": "R7",
+   "n": "Order email format variance",
+   "l": 3,
+   "i": 2,
+   "own": "Automation Engineer",
+   "mit": "Parser trained on 6 months of real POs",
+   "st": "good",
+   "stn": "Monitoring"
+  }
+ ],
+ "PRICE": [
+  [
+   "Discover",
+   18
+  ],
+  [
+   "Build",
+   64
+  ],
+  [
+   "Pilot",
+   22
+  ],
+  [
+   "Scale",
+   16
+  ]
+ ],
+ "PAY": [
+  [
+   "Contract signing",
+   "Nov 2",
+   1,
+   30
+  ],
+  [
+   "Design sign-off",
+   "Nov 27",
+   26,
+   30
+  ],
+  [
+   "UAT complete",
+   "Jan 15",
+   75,
+   36
+  ],
+  [
+   "Go-live acceptance",
+   "Feb 5",
+   96,
+   24
+  ]
+ ],
+ "ROI": {
+  "cost": [
+   60.0,
+   60.0,
+   96.0,
+   123.0,
+   126.0,
+   129.0,
+   132.0,
+   135.0,
+   138.0,
+   141.0,
+   144.0,
+   147.0,
+   150.0,
+   153.0,
+   156.0,
+   159.0,
+   162.0,
+   165.0,
+   168.0
+  ],
+  "val": [
+   0.0,
+   0.0,
+   0.0,
+   9.8,
+   24.5,
+   44.1,
+   63.7,
+   83.3,
+   102.9,
+   122.5,
+   142.1,
+   161.7,
+   181.3,
+   200.9,
+   220.5,
+   240.1,
+   259.7,
+   279.3,
+   298.9
+  ],
+  "cx": 11
+ },
+ "GATES": [
+  {
+   "phase": "Discover",
+   "weeks": 3,
+   "span": "W1–3",
+   "exit_criteria": [
+    "Process map signed",
+    "Data audit complete",
+    "Build backlog approved"
+   ],
+   "gate": "Design sign-off"
+  },
+  {
+   "phase": "Build",
+   "weeks": 7,
+   "span": "W4–10",
+   "exit_criteria": [
+    "Workflows pass unit tests",
+    "NetSuite + Shopify connected",
+    "Runbooks drafted"
+   ],
+   "gate": "UAT entry"
+  },
+  {
+   "phase": "Pilot",
+   "weeks": 3,
+   "span": "W11–13",
+   "exit_criteria": [
+    "UAT on 2 live order types",
+    "Error rate under 1%",
+    "Trainers certified"
+   ],
+   "gate": "Go-live decision"
+  },
+  {
+   "phase": "Scale",
+   "weeks": 3,
+   "span": "W14–16",
+   "exit_criteria": [
+    "All order types live",
+    "Hypercare tickets closed",
+    "Phase 2 backlog ranked"
+   ],
+   "gate": "Handoff"
+  }
+ ],
+ "KPI": [
+  {
+   "name": "Manual hours per week",
+   "current": 62,
+   "target": 18,
+   "unit": "hours/week"
+  },
+  {
+   "name": "Order error rate",
+   "current": 4.1,
+   "target": 0.8,
+   "unit": "%"
+  },
+  {
+   "name": "Order-to-invoice days",
+   "current": 6.5,
+   "target": 1.5,
+   "unit": "days"
+  }
+ ]
+}

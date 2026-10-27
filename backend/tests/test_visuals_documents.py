@@ -1,4 +1,4 @@
-"""Visuals in the preview, the PDF and the markdown export; nothing changes without approved visuals."""
+"""Visuals in the preview, the PDF and the markdown export: the cover picture only; nothing changes without approved visuals."""
 
 import re
 import shutil
@@ -12,25 +12,30 @@ import app.services.document_service as docs
 from app.core.config import get_settings
 from app.services.charts import render as chart_render
 from app.services.visuals import placement, service, storage
-from tests.visual_fixtures import add_candidate, place_all, visual_db  # noqa: F401
+from tests.visual_fixtures import add_candidate, place_all, place_legacy, visual_db  # noqa: F401
 
 needs_chromium = pytest.mark.skipif(chart_render.find_chromium() is None, reason="no Chromium")
 
 
-def test_preview_places_the_cover_banners_and_concepts(visual_db) -> None:
+def test_preview_places_the_cover_only(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     place_all(s, p)
     html = docs.render_preview_html(s, p.id)
     assert html.count('<img class="cover-art"') == 1
-    assert html.count('<figure class="visual visual-banner">') == 3
-    assert html.count('<figure class="visual visual-concept">') == 2
-    for heading in ("Overview &amp; Objectives", "Issues You Face", "Solutions That Define Success"):
-        assert re.search(rf"<h1><span class=\"num\">\d+</span>{heading}</h1>\s*<figure class=\"visual visual-banner\">", html)
-    assert re.search(r'<figcaption class="numbered"><span class="fig-num">Figure \d+\.1</span> — Concept: Caption for concept_1</figcaption>', html)
-    assert 'alt="Caption for concept_2"' in html
-    assert ".cover-band.with-art" in html and '<div class="cover-band with-art">' in html and "data:image/jpeg;base64," in html
-    assert "visual:" not in html
+    assert '<div class="cover-band with-art">' in html and "data:image/jpeg;base64," in html
+    assert '<figure class="visual' not in html and "visual:" not in html
     assert "<figure" not in html.split("Master Services Agreement")[-1]
+
+
+def test_for_export_places_cover_only_even_with_legacy_picks(visual_db) -> None:
+    s, p = visual_db.session, visual_db.proposal
+    place_all(s, p)
+    place_legacy(s, p)  # banners and concepts picked on an older proposal
+    visuals = placement.for_export(s, p, docs.latest_proposal_draft(s, p.id))
+    assert list(visuals.placed) == ["cover"] and visuals.pending == []
+    html = docs.render_preview_html(s, p.id)
+    assert html.count('<img class="cover-art"') == 1 and '<div class="cover-band with-art">' in html
+    assert '<figure class="visual' not in html and "Concept:" not in html and "visual:" not in html
 
 
 def test_switch_off_restores_the_original_output(visual_db) -> None:
@@ -44,12 +49,11 @@ def test_switch_off_restores_the_original_output(visual_db) -> None:
     assert docs.render_preview_html(s, p.id) == before
 
 
-def test_pending_slots_are_reported_not_placed(visual_db) -> None:
+def test_pending_cover_is_reported_not_placed(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     add_candidate(s, p.id, "cover")
-    service.pick(s, p, "banner_issues", add_candidate(s, p.id, "banner_issues").id)
     visuals = placement.for_export(s, p, docs.latest_proposal_draft(s, p.id))
-    assert visuals.pending == ["cover"] and list(visuals.placed) == ["banner_issues"]
+    assert visuals.pending == ["cover"] and visuals.placed == {}
 
 
 def test_missing_print_file_is_skipped(visual_db) -> None:
@@ -58,7 +62,9 @@ def test_missing_print_file_is_skipped(visual_db) -> None:
     cover = service.slot_rows(s, p.id)["cover"]
     storage.file_path(p.id, f"{cover.approved_candidate_id}.print.jpg").unlink()
     html = docs.render_preview_html(s, p.id)
-    assert 'class="cover-art"' not in html and html.count('<figure class="visual visual-banner">') == 3
+    # the stylesheet always carries .cover-band.with-art, so the markup is what shows the art is gone
+    assert '<img class="cover-art"' not in html and '<div class="cover-band with-art">' not in html
+    assert '<div class="cover-band">' in html
 
 
 def test_relative_assets_dir_still_embeds_the_images(visual_db, monkeypatch) -> None:
@@ -69,28 +75,17 @@ def test_relative_assets_dir_still_embeds_the_images(visual_db, monkeypatch) -> 
     place_all(s, p)
     html = docs.render_preview_html(s, p.id)
     assert '<img class="cover-art" src="data:image/jpeg;base64,' in html
-    assert html.count('<figure class="visual visual-banner"><img src="data:image/jpeg;base64,') == 3
-    assert html.count('<figure class="visual visual-concept"><img src="data:image/jpeg;base64,') == 2
     assert ".print.jpg" not in html
 
 
-def test_markdown_export_has_concept_lines_only(visual_db) -> None:
+def test_markdown_export_has_no_visual_lines(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     place_all(s, p)
+    place_legacy(s, p)  # concept captions an older proposal still holds are not exported either
     record = docs.generate_markdown(s, p.id, force=True, output_dir=visual_db.tmp_path / "md")
     text = (visual_db.tmp_path / "md" / record.storage_key).read_text(encoding="utf-8")
-    assert re.findall(r"^\*Concept: (.+)\*$", text, re.M) == ["Caption for concept_1", "Caption for concept_2"]
+    assert re.findall(r"^\*Concept: ", text, re.M) == []
     assert "visual:" not in text and "cover-art" not in text and ".print.jpg" not in text
-
-
-def test_upwork_safe_scrubs_captions(visual_db) -> None:
-    s, p = visual_db.session, visual_db.proposal
-    place_all(s, p)
-    service.update_slot(s, p, "concept_1", caption="Call 210-555-0100 for the pilot")
-    p.upwork_safe = True
-    s.add(p)
-    s.commit()
-    assert "210-555-0100" not in docs.render_preview_html(s, p.id)
 
 
 def test_non_standard_drafts_never_get_visuals(visual_db, monkeypatch) -> None:
@@ -103,12 +98,14 @@ def test_non_standard_drafts_never_get_visuals(visual_db, monkeypatch) -> None:
     assert "visual" not in html and "cover-art" not in html
 
 
-def test_page_units_count_visual_markers() -> None:
+def test_page_units_ignore_visual_markers() -> None:
+    """A retired banner or concept marker left in a body weighs nothing for the packer."""
+    body = "<!-- visual:banner_solutions -->\n\ntext\n\n<!-- visual:concept_1 -->\n\n<!-- visual:concept_2 -->"
     plain = docs._estimate_print_units("Solutions That Define Success", "text")
-    with_visuals = docs._estimate_print_units(
-        "Solutions That Define Success",
-        "<!-- visual:banner_solutions -->\n\ntext\n\n<!-- visual:concept_1 -->\n\n<!-- visual:concept_2 -->")
-    assert with_visuals - plain >= 650 + 1450 + 1450
+    with_visuals = docs._estimate_print_units("Solutions That Define Success", body)
+    assert placement.marker_units(body) == 0
+    # only the marker lines' own characters are left (the estimate also counts the text of every line)
+    assert with_visuals - plain < min(placement.PRINT_UNITS.values())
 
 
 @needs_chromium

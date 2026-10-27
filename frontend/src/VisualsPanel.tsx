@@ -8,13 +8,11 @@ const STATUS_COLOR: Record<VisualSlot["status"], string> = {
   approved: "green", skipped: "gray", generating: "blue", choose: "orange", failed: "red", empty: "gray",
 };
 const PLACEMENT: Record<string, string> = {
-  cover: "Cover band, between the logos and the title (3:1)",
-  banner_overview: "Under Overview & Objectives (4:1)",
-  banner_issues: "Under Issues You Face (4:1)",
-  banner_solutions: "Under Solutions That Define Success (4:1)",
-  concept_1: "End of Solutions, with its caption (16:9)",
-  concept_2: "After concept 1, with its caption (16:9)",
+  cover: "Cover art, between the navy band and the “Prepared for” block (3:1)",
 };
+// Any retired slot (an older proposal's banner or concept) gets this one line instead of a placement.
+const LEGACY_PLACEMENT = "Retired slot: shown for reference, not placed in exports";
+// The retired ratios stay so the tiles of a legacy slot keep their shape.
 const RATIO: Record<string, number> = { cover: 3, banner_overview: 4, banner_issues: 4, banner_solutions: 4, concept_1: 16 / 9, concept_2: 16 / 9 };
 
 type OnError = (title: string) => (error: unknown) => void;
@@ -138,6 +136,8 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
     onError: onError("Could not update the slot"),
   });
   const generating = slot.status === "generating";
+  // A retired slot is read-only: no scene, no Save, no Regenerate, no Skip, no "Use this". Its pick can still be cleared.
+  const legacy = Boolean(slot.legacy);
   const newest = slot.candidates.slice(0, 2);
   const older = slot.candidates.slice(2);
   return (
@@ -146,6 +146,7 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
         <HStack>
           <Text fontWeight="600">{slot.label}</Text>
           <Badge colorScheme={STATUS_COLOR[slot.status]}>{slot.status === "choose" ? "pick one" : slot.status}</Badge>
+          {legacy && <Badge colorScheme="gray" variant="outline">legacy</Badge>}
         </HStack>
         <HStack>
           {slot.approved_candidate_id && (
@@ -153,38 +154,42 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
           )}
           {/* A pick outranks a skip: the image stays in the document. So Skip is offered only while the slot has no pick
               (clear the pick first), and Unskip always shows so a skipped flag can still be cleared. */}
-          {slot.skipped ? (
+          {legacy ? null : slot.skipped ? (
             <Button size="xs" variant="ghost" onClick={() => skip.mutate(false)} isLoading={skip.isPending}>Unskip</Button>
           ) : !slot.approved_candidate_id ? (
             <Button size="xs" variant="ghost" onClick={() => skip.mutate(true)} isLoading={skip.isPending}>Skip slot</Button>
           ) : null}
         </HStack>
       </HStack>
-      <Text fontSize="xs" color="gray.600" mb={2}>{PLACEMENT[slot.slot]}</Text>
-      <Textarea size="sm" rows={3} value={scene} onChange={(event) => setScene(event.target.value)}
-        placeholder="Scene (the art director writes it when you generate)" isDisabled={generating} />
-      {slot.kind === "concept" && (
-        <Input size="sm" mt={2} value={caption} maxLength={100} onChange={(event) => setCaption(event.target.value)}
-          placeholder="Caption (shown as “Concept: …”)" isDisabled={generating} />
+      <Text fontSize="xs" color="gray.600" mb={2}>{legacy ? LEGACY_PLACEMENT : PLACEMENT[slot.slot]}</Text>
+      {!legacy && (
+        <>
+          <Textarea size="sm" rows={3} value={scene} onChange={(event) => setScene(event.target.value)}
+            placeholder="Scene (the art director writes it when you generate)" isDisabled={generating} />
+          {slot.kind === "concept" && (
+            <Input size="sm" mt={2} value={caption} maxLength={100} onChange={(event) => setCaption(event.target.value)}
+              placeholder="Caption (shown as “Concept: …”)" isDisabled={generating} />
+          )}
+          <HStack mt={2}>
+            <Button size="xs" onClick={() => save.mutate()} isLoading={save.isPending} isDisabled={generating || !(sceneChanged || captionChanged)}>Save</Button>
+            <Button size="xs" colorScheme="blue" variant="outline" onClick={() => regenerate.mutate()} isLoading={regenerate.isPending}
+              isDisabled={generating || inFlight(slot) || locked || !scene.trim()} title={locked ? "Wait for the automatic review to finish" : undefined}>
+              Regenerate with this scene
+            </Button>
+          </HStack>
+        </>
       )}
-      <HStack mt={2}>
-        <Button size="xs" onClick={() => save.mutate()} isLoading={save.isPending} isDisabled={generating || !(sceneChanged || captionChanged)}>Save</Button>
-        <Button size="xs" colorScheme="blue" variant="outline" onClick={() => regenerate.mutate()} isLoading={regenerate.isPending}
-          isDisabled={generating || inFlight(slot) || locked || !scene.trim()} title={locked ? "Wait for the automatic review to finish" : undefined}>
-          Regenerate with this scene
-        </Button>
-      </HStack>
       {newest.length > 0 && (
         <SimpleGrid columns={2} spacing={3} mt={3}>
           {newest.map((candidate) => (
-            <CandidateTile key={candidate.id} candidate={candidate} ratio={RATIO[slot.slot] ?? 2} onPick={() => pick.mutate(candidate.id)} picking={pick.isPending} />
+            <CandidateTile key={candidate.id} candidate={candidate} ratio={RATIO[slot.slot] ?? 2} onPick={() => pick.mutate(candidate.id)} picking={pick.isPending} readOnly={legacy} />
           ))}
         </SimpleGrid>
       )}
       {older.length > 0 && (
         <HStack mt={3} spacing={2} overflowX="auto" align="start">
           {older.map((candidate) => (
-            <CandidateTile key={candidate.id} candidate={candidate} ratio={RATIO[slot.slot] ?? 2} onPick={() => pick.mutate(candidate.id)} picking={pick.isPending} small />
+            <CandidateTile key={candidate.id} candidate={candidate} ratio={RATIO[slot.slot] ?? 2} onPick={() => pick.mutate(candidate.id)} picking={pick.isPending} small readOnly={legacy} />
           ))}
         </HStack>
       )}
@@ -192,12 +197,13 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
   );
 }
 
-function CandidateTile({ candidate, ratio, onPick, picking, small = false }: {
+function CandidateTile({ candidate, ratio, onPick, picking, small = false, readOnly = false }: {
   candidate: VisualCandidate;
   ratio: number;
   onPick: () => void;
   picking: boolean;
   small?: boolean;
+  readOnly?: boolean; // a retired slot's tiles: the pick can be seen but not changed ("Use this" is hidden)
 }) {
   return (
     <Stack spacing={1} width={small ? "160px" : "100%"} flexShrink={0}>
@@ -216,7 +222,7 @@ function CandidateTile({ candidate, ratio, onPick, picking, small = false }: {
       </Box>
       {candidate.status === "ready" && (candidate.approved
         ? <Badge colorScheme="green" alignSelf="flex-start">In use</Badge>
-        : <Button size="xs" onClick={onPick} isLoading={picking}>Use this</Button>)}
+        : readOnly ? null : <Button size="xs" onClick={onPick} isLoading={picking}>Use this</Button>)}
     </Stack>
   );
 }

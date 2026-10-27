@@ -34,7 +34,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
-import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, MSATemplate, PaymentTerms, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PaymentTerms, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
 import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
@@ -1772,6 +1772,21 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   });
   const msaTemplates = useQuery({ queryKey: ["msa-templates"], queryFn: api.msaTemplates });
   const campaigns = useQuery({ queryKey: ["campaigns"], queryFn: api.campaigns });
+  // Layout kits apply to standard proposals only: the backend refuses Gov, Planning and Thunderstaff (engine_pricing.standard_template),
+  // the same test the engine-offer status answers as `applies` for a non-Gov proposal.
+  const offerStatus = useQuery({
+    queryKey: ["engine-offer", proposalId],
+    queryFn: () => api.engineOfferStatus(proposalId),
+    enabled: Boolean(proposal.data) && proposal.data?.proposal_template !== "gov",
+  });
+  const layoutApplies = proposal.data?.proposal_template !== "gov" && offerStatus.data?.applies === true;
+  // The layout kit the PDF export reads (standard proposals only); polled while the worker prepares it.
+  const layout = useQuery({
+    queryKey: ["layout", proposalId],
+    queryFn: () => api.layoutStatus(proposalId),
+    enabled: layoutApplies,
+    refetchInterval: (query) => (query.state.data?.state === "running" ? 15000 : false),
+  });
   const existingInput = useMemo(() => findQaAnswer(proposal.data?.qa_records, "meeting_notes"), [proposal.data?.qa_records]);
   const visibleRun = latestRun ?? latestWriterRun.data ?? null;
   const runInProgress = visibleRun?.status === "running";
@@ -1908,7 +1923,18 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     queryClient.invalidateQueries({ queryKey: ["visuals", proposalId] });
     // A write, review or visuals run adds llm_call rows; keep the per-proposal Model calls table current.
     queryClient.invalidateQueries({ queryKey: ["llm-calls", proposalId] });
+    // An owner edit, a review or an answer pass queues a new layout kit.
+    queryClient.invalidateQueries({ queryKey: ["layout", proposalId] });
   };
+  const prepareLayout = useMutation({
+    mutationFn: () => api.prepareLayout(proposalId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["layout", proposalId] });
+      toast({ status: "success", title: "Layout kit queued" });
+    },
+    // A 409 (a review or answer pass is running, or no standard draft) shows its reason.
+    onError: (error) => toast({ status: "error", title: "Layout kit not queued", description: errorDetail(error) }),
+  });
   const answerMutation = useMutation({
     mutationFn: () => api.answerInterview(proposalId, answer),
     onSuccess: () => {
@@ -2448,7 +2474,11 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           <Button onClick={() => action(() => api.tAndM(proposalId, 1, billingRateOverride ? Number(billingRateOverride) : proposal.data?.client?.billing_rate ?? 125), "Pricing generated")}>T&M Pricing</Button>
           <Button colorScheme="blue" onClick={() => exportMutation.mutate({ format: "md" })}>Generate Markdown</Button>
           <Button colorScheme="blue" variant="outline" onClick={() => exportMutation.mutate({ format: "pdf" })}>Generate PDF</Button>
+          {layoutApplies && (
+            <Button variant="outline" isDisabled={layout.data?.state === "running"} isLoading={prepareLayout.isPending} onClick={() => prepareLayout.mutate()}>Prepare layout</Button>
+          )}
         </HStack>
+        {layoutApplies && layout.data && <LayoutStatusLine status={layout.data} />}
       </Panel>
       <Panel title="Proposal Settings">
         <Stack spacing={4}>
@@ -2677,7 +2707,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           >
             <Stack spacing={3}>
               <Text color="gray.600">
-                Every standard proposal gets up to four charts and a one-page Engagement at a Glance summary, computed from the pricing model.
+                Every standard proposal gets up to five charts and a one-page Engagement at a Glance summary, computed from the pricing model.
               </Text>
               <HStack justify="space-between" align="center">
                 <Text fontWeight="600">Include charts</Text>
@@ -3409,6 +3439,22 @@ function EmptyState() {
     <Panel title="Workspace">
       <Text color="gray.600">Create or select a proposal to start the discovery workflow.</Text>
     </Panel>
+  );
+}
+
+const LAYOUT_COLORS: Record<LayoutStatus["state"], string> = { ready: "green", running: "orange", stale: "orange", failed: "red", absent: "gray" };
+
+function LayoutStatusLine({ status }: { status: LayoutStatus }) {
+  const { counts } = status;
+  const declined = status.declined.map((item) => `${item.item} - ${item.reason}`).join("\n");
+  return (
+    <Text fontSize="sm" mt={3}>
+      layout kit <Badge colorScheme={LAYOUT_COLORS[status.state]}>{status.state}</Badge>
+      {status.prepared_at && ` prepared ${status.prepared_at}`}
+      {` ${counts.candidates} charts · ${counts.tightened} tightened · ${counts.fillers} fillers · ${counts.pull_lines} pull lines`}
+      {status.declined.length > 0 && <span title={declined}>{` · ${status.declined.length} declined`}</span>}
+      {status.error && <Text as="span" color="red.600">{` · ${status.error}`}</Text>}
+    </Text>
   );
 }
 

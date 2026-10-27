@@ -1,6 +1,7 @@
 import json
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -178,6 +179,30 @@ def test_investment_spec_points() -> None:
     assert spec["axis"] == "weeks"
 
 
+def test_glance_investment_spec_uses_glance_height(monkeypatch) -> None:
+    """The glance chart is drawn at the glance height instead of being scaled by CSS (A4): the spec takes a height
+    (default 300), the resolver asks for the glance height for `investment` (it prints only on the glance page,
+    engagement_binding.py:14,71), and the CSS cap that shrank its labels to 4.6 pt is gone."""
+    from app.services import design_tokens as dt
+    from app.services.charts import render
+
+    assert dt.GLANCE_CHART_HEIGHT_PX == 182  # 1.9 in at 96 dpi: the footprint the glance one-page tests were calibrated on
+    assert "max-height: 1.9in" not in dt.TOKEN_CHART_CSS
+    s = _schedule()
+    plain, glance = data.investment_spec(s), data.investment_spec(s, height=dt.GLANCE_CHART_HEIGHT_PX)
+    assert plain["height"] == 300 and glance["height"] == 182
+    assert {k: v for k, v in glance.items() if k != "height"} == {k: v for k, v in plain.items() if k != "height"}
+    seen: list[dict] = []
+
+    def spy(spec, cache_dir=None):
+        seen.append(spec)
+        raise data.ChartOmitted("spy")
+
+    monkeypatch.setattr(render, "render_chart", spy)
+    charts.resolve(schedule=s, kinds=("investment", "phases"))
+    assert [(spec["kind"], spec["height"]) for spec in seen] == [("investment", 182), ("phases", 70 + 30 * 3)]
+
+
 def test_investment_needs_two_invoices() -> None:
     with pytest.raises(data.ChartOmitted):
         data.investment_spec(_schedule("substantial_completion", advance=0))
@@ -204,10 +229,11 @@ def test_alt_sentences() -> None:
 
 def test_kinds_and_max_charts() -> None:
     s = _schedule()
-    assert data.KINDS == ("heatmap", "timeline", "cone", "phases", "hours", "investment")
-    assert charts.MAX_CHARTS == 4
+    assert data.KINDS == ("heatmap", "timeline", "cone", "phases", "hours", "investment")  # the two marker paths, unchanged
+    assert data.KIT_KINDS == ("pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone")  # drawn only through resolve_kit, never by a marker
+    assert charts.MAX_CHARTS == 5  # Task 7: the pass budgets five charts or tables, counting today's glance and Pricing charts
     assert charts.kinds_for("model", s) == ("phases", "hours", "investment")
-    assert len(charts.kinds_for("engine", s)) == charts.MAX_CHARTS == 4
+    assert len(charts.kinds_for("engine", s)) == 4 <= charts.MAX_CHARTS  # the engine path still prints four
 
 
 def test_trivial_schedule_kinds() -> None:
@@ -245,3 +271,200 @@ def test_chart_scripts_print_the_hours_label() -> None:
     for name in ("hours.js", "phases.js"):
         script = (static / name).read_text()
         assert 'b.hours_label + " h"' in script and 'num(b.hours) + " h"' not in script
+
+
+# --- Task 7: kit kinds (pricing_bar, kpi_before_after, risk_heatmap, phase_gate, milestone) ------------------------
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "catalog_samples.json"
+SAMPLES = json.loads(FIXTURES.read_text(encoding="utf-8"))   # the catalog page's Ridgeline data: PH, MS, RISKS, PRICE, PAY, ROI, GATES, KPI
+KPI_PAIRS = [{"metric": "Hours per week on manual data entry", "current": 12, "target": 4, "unit": "hours/week"},
+             {"metric": "Days to close the monthly books", "current": 9, "target": 3, "unit": "days"}]
+ASSUMPTION = "Current figures from the discovery notes; targets proposed for the end of Phase 1"
+RISKS = [{"risk": "Source data quality", "likelihood": "Low", "impact": "Low", "mitigation": "Profile the data in week 1"},
+         {"risk": "Stakeholder availability", "likelihood": "Medium", "impact": "High", "mitigation": "Fixed weekly review slot", "owner": "Hoyack"},
+         {"risk": "Scope growth", "likelihood": "High", "impact": "High", "mitigation": "Change log reviewed at each gate"},
+         {"risk": "Legacy export format", "likelihood": "Medium", "impact": "Medium", "mitigation": "Parser tested on six months of files"},
+         {"risk": "Low adoption", "likelihood": "Low", "impact": "High", "mitigation": "Train-the-trainer during the pilot"}]
+RATING = {1: "Low", 2: "Low", 3: "Medium", 4: "High", 5: "High"}   # the page's 1–5 scales as the owner's Low / Medium / High (design §5.8 item 3, Q2 = b)
+PAGE_RISKS = [{"risk": r["n"], "likelihood": RATING[r["l"]], "impact": RATING[r["i"]], "mitigation": r["mit"], "owner": r["own"]} for r in SAMPLES["RISKS"]]
+PHASE_GATES = [{"phase": g["phase"], "weeks": g["weeks"], "exit_criteria": g["exit_criteria"], "gate": g["gate"]} for g in SAMPLES["GATES"]]
+
+
+def _uneven_schedule():
+    ms = [PricingMilestoneEstimate(milestone=n, scope="s", hours=h, estimate=e)
+          for n, h, e in (("M1 Discovery", 40, 6000), ("M2 Build", 140, 21000), ("M3 Launch", 60, 9000))]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
+                             total_hours=240, total_budget=36000, milestones=ms)
+    return from_pricing_model(model, PaymentTerms(type="deposit_monthly", advance_percent=25))
+
+
+def _ridgeline_schedule():
+    """The page's PRICE components as milestones at $100/h: Discover 18, Build 64, Pilot 22, Scale 16 ($k); 1,200 hours, 16 weeks, $120k."""
+    ms = [PricingMilestoneEstimate(milestone=name, scope="s", hours=amount * 10, estimate=amount * 1000) for name, amount in SAMPLES["PRICE"]]
+    model = PricingCostModel(billing_rate=100, recommended_weekly_hours=75, weekly_burn=7500, timeline_weeks=16,
+                             total_hours=1200, total_budget=120000, milestones=ms)
+    return from_pricing_model(model, PaymentTerms(type="deposit_monthly", advance_percent=25))
+
+
+def test_stacked_spec_shares_sum_to_100() -> None:
+    import dataclasses
+
+    spec = data.stacked_spec(_uneven_schedule())
+    assert spec["kind"] == "pricing_bar" and spec["height"] == data.STACKED_HEIGHT == 150 and spec["width"] == 624
+    assert [p["share"] for p in spec["parts"]] == [17, 58, 25] and sum(p["share"] for p in spec["parts"]) == 100
+    assert [p["price_label"] for p in spec["parts"]] == ["$6,000", "$21,000", "$9,000"] and spec["total_label"] == "$36,000"
+    assert spec["title"] == "M2 Build is 58% of the $36,000 investment"  # the action title's numbers are the chart's numbers
+    assert [p["share"] for p in data.stacked_spec(_schedule())["parts"]] == [34, 33, 33]  # equal parts: the remainder goes first
+    # The page's own numbers (A10, "resemble the page"): Build is the largest part of the $120k; the page rounds each share alone
+    # (53 %), the largest-remainder shares sum to 100 (54 %), which is why the design pins resemblance to the owner's eye.
+    page = data.stacked_spec(_ridgeline_schedule())
+    assert [p["label"] for p in page["parts"]] == ["Discover", "Build", "Pilot", "Scale"] and [p["share"] for p in page["parts"]] == [15, 54, 18, 13]
+    assert page["title"] == "Build is 54% of the $120,000 investment" and page["total_label"] == "$120,000"
+    with pytest.raises(data.ChartOmitted, match="too few milestones"):
+        data.stacked_spec(_schedule(milestones=2))
+    with pytest.raises(data.ChartOmitted, match="do not add up"):
+        data.stacked_spec(dataclasses.replace(_schedule(), total_price=40000.0))
+    nine = data.stacked_spec(_schedule(milestones=9))
+    assert len(nine["parts"]) == 8 and nine["parts"][-1]["label"] == "Other milestones" and sum(p["share"] for p in nine["parts"]) == 100
+    assert not [w for w in UNSAFE if w in json.dumps(spec).lower()]
+
+
+def test_kpi_spec_prints_assumption() -> None:
+    spec = data.kpi_spec(KPI_PAIRS, ASSUMPTION)
+    assert spec["kind"] == "kpi_before_after" and spec["assumption"] == ASSUMPTION and ASSUMPTION in spec["alt"]
+    assert spec["height"] == data.KPI_HEAD_PX + data.KPI_ROW_PX * 2 == 72 + 30 * 2
+    assert [b["target_label"] for b in spec["bars"]] == ["4 hours/week", "3 days"] and spec["bars"][0]["current"] == 12
+    assert spec["title"] == "Hours per week on manual data entry moves from 12 to 4 hours/week"
+    page = data.kpi_spec([{"metric": k["name"], "current": k["current"], "target": k["target"], "unit": k["unit"]} for k in SAMPLES["KPI"]],
+                         "Current values from a two-week time study; targets from comparable deployments.")
+    assert len(page["bars"]) == 3 == data.MAX_KPI_PAIRS and page["title"].startswith("Manual hours")   # the page's three pairs fill the quarter
+    for bad in ([KPI_PAIRS[0]], KPI_PAIRS * 2):  # fewer than two, more than three (72 + 30 x 3 = 162 px keeps the page's quarter footprint)
+        with pytest.raises(data.ChartOmitted):
+            data.kpi_spec(bad, ASSUMPTION)
+    with pytest.raises(data.ChartOmitted, match="assumption"):
+        data.kpi_spec(KPI_PAIRS, "  ")
+    with pytest.raises(data.ChartOmitted, match="money saved or ROI"):
+        data.kpi_spec([*KPI_PAIRS, {"metric": "Annual savings", "current": 0, "target": 50000, "unit": "$ saved"}], ASSUMPTION)
+    assert not [w for w in UNSAFE if w in json.dumps(spec).lower()]
+
+
+def test_riskmap_spec_positions_3x3() -> None:
+    spec = data.riskmap_spec(RISKS)
+    assert spec["kind"] == "risk_heatmap" and spec["height"] == data.RISKMAP_HEIGHT == 320 and spec["levels"] == ["Low", "Medium", "High"]
+    assert [(p["x"], p["y"]) for p in spec["points"]] == [(0, 0), (1, 2), (2, 2), (1, 1), (0, 2)]  # x likelihood, y impact, 0 = Low
+    assert spec["title"] == "1 of 5 risks in the high-likelihood, high-impact corner" and "1 in the high-likelihood" in spec["alt"]
+    page = data.riskmap_spec(PAGE_RISKS)   # the page's seven risks: R1 and R3 are its "red zone" (l x i >= 15)
+    assert len(page["points"]) == 7 and page["title"] == "2 of 7 risks in the high-likelihood, high-impact corner"
+    assert [p["label"] for p in page["points"] if (p["x"], p["y"]) == (2, 2)] == ["NetSuite API rate limits", "Dirty customer master data"]
+    with pytest.raises(data.ChartOmitted, match="fewer than five"):   # the register needs five risks too (P23): below five neither risk figure qualifies
+        data.riskmap_spec(RISKS[:4])
+    with pytest.raises(data.ChartOmitted, match="rating"):
+        data.riskmap_spec([*RISKS[:4], {**RISKS[4], "impact": "Severe"}])
+    with pytest.raises(data.ChartOmitted, match="more than nine"):
+        data.riskmap_spec(RISKS * 2)
+    assert not [w for w in UNSAFE if w in json.dumps(spec).lower()]
+
+
+def test_phase_gate_spec_needs_three_to_six_phases_with_two_criteria() -> None:
+    spec = data.phase_gate_spec(PHASE_GATES)
+    assert spec["kind"] == "phase_gate" and spec["height"] == data.PHASE_GATE_HEIGHT == 260 and spec["width"] == 624
+    assert [p["label"] for p in spec["phases"]] == ["Discover", "Build", "Pilot", "Scale"] and spec["phases"][0]["gate"] == "Design sign-off"
+    assert spec["phases"][1]["criteria"] == SAMPLES["GATES"][1]["exit_criteria"] and spec["phases"][0]["weeks"] == 3
+    assert spec["title"] == "Each of 4 phases ends at a gate the client signs" == data.PHASE_GATE_TITLE.format(n=4)   # the page's template, filled
+    with pytest.raises(data.ChartOmitted, match="fewer than three phases"):
+        data.phase_gate_spec(PHASE_GATES[:2])
+    with pytest.raises(data.ChartOmitted, match="more than six phases"):
+        data.phase_gate_spec(PHASE_GATES * 2)
+    with pytest.raises(data.ChartOmitted, match="fewer than two exit criteria"):
+        data.phase_gate_spec([*PHASE_GATES[:3], {**PHASE_GATES[3], "exit_criteria": ["Handoff accepted"]}])
+    assert not [w for w in UNSAFE if w in json.dumps(spec).lower()]
+
+
+def test_milestone_spec_from_the_schedule() -> None:
+    """A numeric kind: the milestones and their derived end weeks come from the bound schedule, never from the kit."""
+    spec = data.milestone_spec(_ridgeline_schedule())
+    assert spec["kind"] == "milestone" and spec["height"] == data.MILESTONE_HEIGHT == 150 and spec["weeks"] == 16
+    assert [p["label"] for p in spec["points"]] == ["Discover", "Build", "Pilot", "Scale"] and spec["points"][-1]["week"] == 16
+    assert [p["week"] for p in spec["points"]] == sorted(p["week"] for p in spec["points"]) and spec["points"][-1]["key"] is True
+    assert spec["title"] == "4 checkpoints take the work from Discover to Scale in 16 weeks" == data.MILESTONE_TITLE.format(n=4, start="Discover", end="Scale", weeks=16)
+    with pytest.raises(data.ChartOmitted, match="fewer than three milestones"):
+        data.milestone_spec(_schedule(milestones=2))
+    assert not [w for w in UNSAFE if w in json.dumps(spec).lower()]
+
+
+def test_registry_heights_match_the_spec_heights() -> None:
+    """P26: layout.registry computes h from the heights the specs draw (data.ROW_PX and the fixed heights). Each rendered kind's
+    registry height must equal the spec's own, so drift between the two fails here instead of silently mis-sizing h."""
+    from app.services.layout import registry
+
+    view, run = build()
+    schedule = _schedule(milestones=4)
+    rows_specs = {"phases": (data.phases_spec(schedule), "bars"), "hours": (data.hours_spec(schedule), "bars"),
+                  "timeline": (data.timeline_spec(view), "bars"), "heatmap": (data.heatmap_spec(view, run), "rows"),
+                  "kpi_before_after": (data.kpi_spec(KPI_PAIRS, ASSUMPTION), "bars")}
+    for kind, (spec, rows_key) in rows_specs.items():
+        drawn = registry.REGISTRY[kind]
+        rows = registry.RowsData(rows=[{}] * len(spec[rows_key])) if kind != "kpi_before_after" else drawn.data_schema.model_validate(
+            {"rows": KPI_PAIRS, "assumption": ASSUMPTION})
+        assert drawn.height_px(rows) == spec["height"], kind   # head + per x rows, from data.ROW_PX on both sides
+        assert registry.ROW_PX[kind] == data.ROW_PX[kind], kind
+    fixed = {"pricing_bar": data.stacked_spec(_uneven_schedule()), "milestone": data.milestone_spec(_ridgeline_schedule()),
+             "risk_heatmap": data.riskmap_spec(RISKS), "phase_gate": data.phase_gate_spec(PHASE_GATES), "cone": data.cone_spec(view, run)}
+    for kind, spec in fixed.items():
+        assert registry.REGISTRY[kind].height_px == spec["height"], kind
+    assert registry.REGISTRY["investment"].height_px is None   # its drawn height is its caller's (glance 182 px, Pricing 300 px)
+
+
+def test_max_charts_copy_says_five() -> None:
+    import os
+
+    assert charts.MAX_CHARTS == 5  # the layout budget of spec §5.3 (eight above 30 pages lives in layout/holes.py: LIMITS)
+    repo = Path(__file__).resolve().parents[2]
+    source = repo / "frontend" / "src" / "main.tsx"
+    bundle = sorted(Path(os.environ.get("FRONTEND_DIST", repo / "frontend" / "dist")).glob("assets/*.js"))
+    texts = [source.read_text(encoding="utf-8")] if source.exists() else [p.read_text(encoding="utf-8", errors="replace") for p in bundle]
+    if not texts:
+        pytest.skip("no frontend source or built bundle to read")  # the gate image has the bundle at $FRONTEND_DIST
+    joined = "\n".join(texts)
+    assert "up to five charts" in joined and "up to four charts" not in joined
+
+
+def test_upwork_safe_mask_runs_before_the_40_character_cut(monkeypatch) -> None:
+    """F4: the builders cut labels to 40 characters; masking a cut label misses a split email (the regex needs the dot-TLD), so the
+    mask runs over the full label first. Schedule kinds through resolve and resolve_kit, and the Gov/engine timeline."""
+    from types import SimpleNamespace
+
+    from app.services.charts import render
+    from app.services.document_service import _upwork_safe_text
+
+    def mask(text):
+        return _upwork_safe_text(text, SimpleNamespace(upwork_safe=True), None)
+
+    email = "support@acmehealth.com"
+    label = f"Migrate shared inbox {email} to Zendesk"   # the cut at 40 ends inside the address: "...support@acmehealth."
+    assert len(label) > 40 and mask(label[:40]) == label[:40]
+    ms = [PricingMilestoneEstimate(milestone=label if i == 0 else f"M{i + 1}", scope="s", hours=80, estimate=12000) for i in range(3)]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
+                             total_hours=240, total_budget=36000, milestones=ms)
+    schedule = from_pricing_model(model, PaymentTerms(type="deposit_monthly", advance_percent=20))
+    assert any(email in p.label for p in schedule.phases)
+    seen: list[dict] = []
+
+    def spy(spec, cache_dir=None):
+        seen.append(spec)
+        raise data.ChartOmitted("spy")
+
+    monkeypatch.setattr(render, "render_chart", spy)
+    charts.resolve(schedule=schedule, kinds=("phases", "hours"), mask=mask)
+    charts.resolve_kit([SimpleNamespace(kind="pricing_bar", rows=None, assumption=None),
+                        SimpleNamespace(kind="milestone", rows=None, assumption=None)], schedule, mask=mask)
+    view, run = build()
+    first = view.milestones[0]
+    view = view.model_copy(update={"milestones": [{**first, "label": label}, *view.milestones[1:]]})
+    charts.resolve(view, run, kinds=("timeline",), mask=mask)
+    assert [spec["kind"] for spec in seen] == ["phases", "hours", "pricing_bar", "milestone", "timeline"]
+    for spec in seen:
+        printed = json.dumps(spec)
+        assert "acmehealth" not in printed and "support@" not in printed, spec["kind"]
+        assert "##########" in printed, spec["kind"]

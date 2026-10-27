@@ -39,6 +39,7 @@ from app.services.adversarial.report import consolidate
 from app.services.adversarial.service import delivery_guard, detail, start
 from app.services.adversarial.transport import TransportError
 from app.services.adversarial.worker import process_panel
+from app.services.layout.kit import LayoutKit
 from app.services.proposal_writer_service import _latest_writer_run
 
 CLEAN = dict(
@@ -257,6 +258,10 @@ def reset(monkeypatch):
             # Round 6 (K4), round 7 (A1): the scripted auditor answers "no commitment" for every
             # listed id.
             return no_commitments(prompt)
+        if schema is LayoutKit:
+            # The layout editor's sidecar call (Task 10) runs in the same worker loop: not a writer call, so the
+            # "no writer call" assertions cannot race it. An empty kit is rejected by acceptance.
+            return LayoutKit(draft_hash="offline")
         WRITER_CALLS.append((prompt, schema, request))
         return schema(summary="No change fits the offer.")
 

@@ -29,7 +29,7 @@ from tests.test_engagement_binding import STANDARD, standard_bound  # noqa: F401
 from tests.test_engine_pricing_gov import generate, seed, session  # noqa: F401
 from tests.test_engine_pricing_standard import offered  # noqa: F401
 from tests.test_glance_documents import RATIONALE, rationale_bound  # noqa: F401
-from tests.test_msa_2026 import api, bound  # noqa: F401
+from tests.test_msa_2026 import TEMPLATE, api, bound  # noqa: F401
 from tests.visual_fixtures import place_all, visual_db  # noqa: F401
 
 GOLDEN_PATH = Path(__file__).parent / "fixtures" / "ws13_golden.json"
@@ -102,6 +102,13 @@ def _glance_mid_ladder(request):
 
 
 def _visuals_placed(request):
+    """Cover-only placement over a pinned MSA template (msa_template_service reads <repo>/docs, gitignored on the
+    host and absent from the gate image, so the hash was environment-specific before)."""
+    import app.services.msa_template_service as msa
+
+    tmp_path, monkeypatch = request.getfixturevalue("tmp_path"), request.getfixturevalue("monkeypatch")
+    monkeypatch.setattr(msa, "DOCS_DIR", tmp_path)
+    (tmp_path / "MSA-2026.md").write_text(TEMPLATE, encoding="utf-8")
     db = request.getfixturevalue("visual_db")
     place_all(db.session, db.proposal)
     db.session.refresh(db.proposal)
@@ -185,6 +192,22 @@ def test_golden_file_covers_every_fixture():
         pytest.skip("recording")
     assert sorted(GOLDEN) == sorted(FIXTURES)
     assert all(set(v) == {"render_markdown", "markdown_export"} for v in GOLDEN.values())
+
+
+WS13_VISUALS_PLACED = {"render_markdown": "0b31fc0cd25c125dce0afb238ff7dd1a2742db89d42ceec863b21e1009689716",
+                       "markdown_export": "8c08e34d763b909af218bc6a8b321d043307f04d76f6816be905e514cc10353b"}
+
+
+def test_markdown_golden_visuals_placed_rerecorded(request, monkeypatch, tmp_path):
+    """Deliberate re-record (cover-only art, 2026-10-26): the WS13 hashes carried banner and concept markers and the
+    unpinned MSA template; the fixture now places the cover only over a pinned template."""
+    if RECORD:
+        pytest.skip("recording")
+    assert GOLDEN["visuals_placed"] != WS13_VISUALS_PLACED
+    session, proposal = _fixture(request, "visuals_placed", monkeypatch, tmp_path)
+    record = docs.generate_markdown(session, proposal.id, force=True, output_dir=tmp_path / "export", persist=False)
+    text = (tmp_path / "export" / record.storage_key).read_text(encoding="utf-8")
+    assert "*Concept:" not in text and "visual:" not in text and "# **Master Services Agreement**" in text
 
 
 def test_glance_trim_does_not_import_document_service_capacity():

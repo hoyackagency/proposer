@@ -35,7 +35,7 @@ def insert_markers(pricing: str, kinds: tuple[str, ...]) -> str:
     return pricing.rstrip("\n") + "\n\n" + block
 
 
-def bind(session, proposal, draft, *, charts: bool):
+def bind(session, proposal, draft, *, charts: bool, mask=None):
     """The draft with its engagement schedule (and, with charts=True, the schedule charts); Gov, Planning and
     Thunderstaff drafts, and drafts whose schedule is degenerate, come back as the same object."""
     from app.schemas.proposal_writer import ProposalDraft
@@ -69,7 +69,7 @@ def bind(session, proposal, draft, *, charts: bool):
     if charts and chart_service.wanted(session, proposal, draft):
         kinds = tuple(k for k in chart_service.kinds_for(basis, schedule) if k in chart_service.data.SCHEDULE_KINDS
                       and (k != "investment" or getattr(proposal, "include_glance", True)))  # investment prints only on the glance page
-        resolved = chart_service.resolve(schedule=schedule, kinds=kinds)
+        resolved = chart_service.resolve(schedule=schedule, kinds=kinds, mask=mask)
         base = draft.engine_charts or {"images": {}, "omitted": []}
         update["engine_charts"] = {"images": {**base["images"], **resolved["images"]},
                                    "omitted": [*base["omitted"], *resolved["omitted"]]}

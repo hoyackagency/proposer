@@ -1,6 +1,7 @@
 """Every export is a new file named by its row: <slug>-<version>-<id8>.<ext>, stored as a bare key under the configured
 directory, never written over an existing file, and a PDF export leaves nothing beside its PDF (WS15 Task 7)."""
 
+import json
 import re
 import shutil
 import tempfile
@@ -15,6 +16,8 @@ import app.services.document_service as docs_module
 import app.services.document_storage as document_storage
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument
+from app.services.layout.holes import LIMITS
+from app.services.layout.measure import SENTINEL_PREFIX
 
 from tests.test_msa_2026 import api, bound  # noqa: F401  (fixtures)
 
@@ -86,6 +89,25 @@ def test_pdf_export_leaves_no_byproducts(bound, pdf_dir) -> None:
     document = docs_module.generate_pdf(s, proposal.id)
     assert re.fullmatch(r"lmi-1\.0-[0-9a-f]{8}\.pdf", document.storage_key)
     assert sorted(p.name for p in pdf_dir.iterdir()) == [document.storage_key]
+
+
+def test_pdf_without_a_writer_run_reports_kit_absent(out, monkeypatch) -> None:
+    """The bound fixture stores no proposal_writer AgentRun: the layout pass must not assume one (draft_raw is {} and the
+    kit is absent), and the export still completes with its layout block."""
+    from pypdf import PdfWriter
+
+    _, s, proposal, directory = out
+
+    def fake_print(html_path, pdf_path):
+        writer = PdfWriter()
+        writer.add_blank_page(612, 792)
+        with open(pdf_path, "wb") as handle:
+            writer.write(handle)
+
+    monkeypatch.setattr(docs_module, "_render_html_to_pdf", fake_print)
+    record = docs_module.generate_pdf(s, proposal.id, force=True, output_dir=directory, persist=False)
+    layout = json.loads(record.check_report_json)["layout"]
+    assert layout["kit_state"] == "absent" and layout["renders"] == 2 and layout["pages"] == [{"page": 1, "fill": 0.0, "sections": []}]
 
 
 def test_gov_export_name(monkeypatch, tmp_path, pdf_dir) -> None:
@@ -167,17 +189,34 @@ def test_pdf_render_failure_leaves_nothing(bound, pdf_dir, monkeypatch) -> None:
     complete(s, proposal)
     real, calls = docs_module._render_html_to_pdf, []
 
-    def second_render_fails(html_path, pdf_path):
+    def final_render_fails(html_path, pdf_path):
         calls.append(pdf_path)
-        if len(calls) == 2:
+        if SENTINEL_PREFIX not in html_path.read_text(encoding="utf-8"):  # the first render without sentinels is the final one
             pdf_path.write_bytes(b"%PDF partial")
             raise RuntimeError("chromium crashed")
         real(html_path, pdf_path)
 
-    monkeypatch.setattr(docs_module, "_render_html_to_pdf", second_render_fails)
+    monkeypatch.setattr(docs_module, "_render_html_to_pdf", final_render_fails)
     with pytest.raises(RuntimeError, match="chromium crashed"):
         docs_module.generate_pdf(s, proposal.id)
+    assert 2 <= len(calls) <= LIMITS.max_renders  # the measuring renders, then the final
     assert list(pdf_dir.iterdir()) == [] and rows(s) == []
+
+
+def test_layout_pass_off_prints_two_renders_without_sentinels_and_no_layout_block(bound, pdf_dir, monkeypatch) -> None:
+    _, s, proposal, _, _ = bound
+    complete(s, proposal)
+    real, htmls = docs_module._render_html_to_pdf, []
+
+    def counting(html_path, pdf_path):
+        htmls.append(html_path.read_text(encoding="utf-8"))
+        real(html_path, pdf_path)
+
+    monkeypatch.setattr(docs_module, "_render_html_to_pdf", counting)
+    monkeypatch.setattr(docs_module, "LAYOUT_PASS_ENABLED", False)
+    document = docs_module.generate_pdf(s, proposal.id)
+    assert len(htmls) == 2 and all(SENTINEL_PREFIX not in html for html in htmls)
+    assert json.loads(document.check_report_json)["layout"] is None
 
 
 def test_markdown_failure_after_the_write_leaves_nothing(bound, pdf_dir, monkeypatch) -> None:

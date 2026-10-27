@@ -109,3 +109,24 @@ def test_derived_colours_come_from_the_tokens() -> None:
     series = dt.chart_theme()["series"]
     assert series[2] == dt.CHART_BLUE_TINT == dt.tint(dt.COLORS["blue"], 0.6)
     assert set(series) - {dt.CHART_BLUE_TINT} <= set(dt.COLORS.values())
+
+
+def test_chart_theme_has_status_and_blue_ramps():
+    """Design §5.11: chart_theme carries the page's status ramp and a five-step sequential blue ramp built from the house blue."""
+    theme = dt.chart_theme()
+    assert theme["status"] == {k: dt.COLORS[k] for k in ("good", "warn", "serious", "crit")}
+    assert theme["ramp"] == list(dt.BLUE_RAMP) and len(dt.BLUE_RAMP) == 5 and dt.BLUE_RAMP[3] == dt.COLORS["blue"] and dt.BLUE_RAMP[4] == dt.COLORS["navy"]
+    assert len({c.lower() for c in dt.BLUE_RAMP}) == 5  # five distinct steps, light to dark
+
+
+def test_print_css_styles_the_table_figure():
+    css = _css()
+    assert "figure.chart.table-figure table {" in css and "figure.chart.table-figure td.mark {" in css
+
+
+def test_break_rules_switch_off_removes_the_keep_rules_from_the_print_css(monkeypatch):
+    kwargs = dict(preview=False, charts=False, visuals=False, header_left="T", header_right="C", footer_left="F", fonts="")
+    assert dt.BREAK_RULES_ENABLED is True and dt.break_rules_css() == dt.KEEP_RULES_CSS and dt.KEEP_RULES_CSS in dt.print_css(**kwargs)
+    monkeypatch.setattr(dt, "BREAK_RULES_ENABLED", False)  # read at every call: print_css is not cached
+    assert dt.break_rules_css() == "" and dt.KEEP_RULES_CSS.strip() not in dt.print_css(**kwargs)
+    assert ".keep-with-next" not in dt.print_css(**kwargs)

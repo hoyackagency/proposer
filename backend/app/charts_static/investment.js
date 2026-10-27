@@ -10,13 +10,15 @@
   const lastX = dated ? d3.max(pts.map(at)) : Math.max(s.total_weeks, d3.max(pts.map(at)));
   const x = (dated ? d3.scaleUtc() : d3.scaleLinear()).domain([first, lastX]).range([m.left, s.width - m.right]);
   const y = d3.scaleLinear().domain([0, s.total]).nice().range([s.height - m.bottom, m.top]);
-  svg.append("g").attr("class", "grid").selectAll("line").data(y.ticks(4)).join("line")
+  // The 10 px axis labels need a 12 px line each: a chart under 160 px tall (the glance fit's) has a plot too short for four ticks.
+  const yTicks = s.height < 160 ? 2 : 4;
+  svg.append("g").attr("class", "grid").selectAll("line").data(y.ticks(yTicks)).join("line")
     .attr("x1", m.left).attr("x2", s.width - m.right).attr("y1", d => y(d)).attr("y2", d => y(d));
   const xa = d3.axisBottom(x).tickSizeOuter(0);
   if (dated) xa.ticks(6).tickFormat(fmtDate); else xa.ticks(Math.min(8, Math.ceil(s.total_weeks))).tickFormat(d3.format("d"));
   svg.append("g").attr("class", "axis").attr("transform", `translate(0,${y(0)})`).call(xa).selectAll("text").attr("font-size", 10);
   svg.append("g").attr("class", "axis").attr("transform", `translate(${m.left},0)`)
-    .call(d3.axisLeft(y).ticks(4).tickFormat(money).tickSizeOuter(0)).selectAll("text").attr("font-size", 10);
+    .call(d3.axisLeft(y).ticks(yTicks).tickFormat(money).tickSizeOuter(0)).selectAll("text").attr("font-size", 10);
   svg.append("text").attr("class", "label").attr("x", (m.left + s.width - m.right) / 2).attr("y", s.height - 14)
     .attr("text-anchor", "middle").text(dated ? "Invoice date" : "Weeks from kickoff");
   svg.append("line").attr("class", "total").attr("x1", m.left).attr("x2", s.width - m.right).attr("y1", y(s.total)).attr("y2", y(s.total))

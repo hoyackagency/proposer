@@ -30,6 +30,11 @@ COLORS: dict[str, str] = {
     "zebra": "#F4F6FC",
     "callout_bg": "#EEF2FF",
     "white": "#FFFFFF",
+    # The catalog page's status colours (the heat map's zones). The house palette had no green, amber or red; retune them here.
+    "good": "#0CA30C",
+    "warn": "#FAB219",
+    "serious": "#EC835A",
+    "crit": "#D03B3B",
 }
 # Chart axis lines are the one colour outside the palette (a lighter grey than the table rule).
 CHART_AXIS = "#D1D5DB"
@@ -46,6 +51,8 @@ def tint(hex_colour: str, strength: float) -> str:
 NUMBER_ALPHA = 0.55
 # The third chart series: a light tint of the brand blue.
 CHART_BLUE_TINT = tint(COLORS["blue"], 0.6)
+# The page's sequential blue ramp q1-q5, light to dark, built from the house blue (design §5.11).
+BLUE_RAMP = (tint(COLORS["blue"], 0.25), tint(COLORS["blue"], 0.45), tint(COLORS["blue"], 0.7), COLORS["blue"], COLORS["navy"])
 # A glance tile value longer than this many characters sets smaller (15 pt, not 20) in a wider tile, in both renderers.
 TILE_LONG_VALUE = 14
 TILE_LONG_WEIGHT = 1.7  # the long tile's width relative to the others
@@ -159,14 +166,81 @@ h1 + figure.visual-banner {{ break-before: avoid; page-break-before: avoid; }}
 
 # The token-styled body's charts (print_css adds this after CHART_FIGURE_CSS only when charts print; the Gov renderer
 # keeps CHART_FIGURE_CSS alone). Calibrated 2026-10-22 (document_service page-unit comment): charts sit a little
-# narrower than the text column, centred, with tighter margins; the glance chart is capped at 1.9 in so the glance
-# page holds the tiles, both tables, the terms callout and the chart; numbered captions are type.small.
+# narrower than the text column, centred, with tighter margins; the glance chart is drawn at GLANCE_CHART_HEIGHT_PX so
+# the glance page holds the tiles, both tables, the terms callout and the chart; numbered captions are type.small.
 TOKEN_CHART_CSS = f"""
 .section figure.chart {{ margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt; }}
 .section figure.chart svg {{ margin: 0 auto; width: 92%; }}
 .section.glance figure.chart {{ margin: {SPACE_PT[0]}pt 0 {SPACE_PT[1] - 2}pt; }}
-.section.glance figure.chart svg {{ max-height: 1.9in; }}
 figure.chart figcaption.numbered {{ font-size: {TYPE["small"].size_pt}pt; }}
+"""
+# The glance investment chart's drawn height: 1.9 in at 96 dpi, the footprint the glance one-page tests were calibrated
+# on (2026-10-22). charts.BUILDERS["investment"] passes it to data.investment_spec, so the SVG is drawn at this height
+# and never scaled by CSS: a CSS cap on the 300 px drawing shrank its 10 px labels to 4.6 pt in print.
+GLANCE_CHART_HEIGHT_PX = 182
+# The glance fit's last step (spec §5.3a) draws the same chart this tall instead: drawn at this height, never scaled by
+# CSS, so its 10 px labels stay 10 px and the plot area is what gets shorter.
+GLANCE_CHART_FIT_HEIGHT_PX = 140
+
+# Dev switch (scripts/render_samples.py --break-rules off, the "before" of the before/after render): the API never turns it off.
+BREAK_RULES_ENABLED: bool = True
+
+# Break rules (spec §5.2). The classes are emitted by document_service._parse_markdown around a heading and
+# its first block (keep-with-next) and around the kept blocks (keep-together: the glance tail, the signature and
+# approval blocks). A long table splits across pages with its header repeated, so a unit whose block is one never avoids a
+# break. The adjacency rules act on their own in the Gov renderer, which emits no classes.
+KEEP_RULES_CSS = """
+.keep-with-next, .keep-together { break-inside: avoid; page-break-inside: avoid; }
+.keep-with-next:has(table.long) { break-inside: auto; page-break-inside: auto; }
+h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 + p, h3 + ul, h3 + ol, h3 + table { break-before: avoid; page-break-before: avoid; }
+p { orphans: 3; widows: 3; }
+"""
+
+def break_rules_css() -> str:
+    """KEEP_RULES_CSS, or "" when BREAK_RULES_ENABLED is off; read at every call (print_css is not cached)."""
+    return KEEP_RULES_CSS if BREAK_RULES_ENABLED else ""
+
+
+# The layout pass's rules (spec §5.3, §5.6), part of every print stylesheet: inert until the pass prints the classes they
+# select. The glance rules are the fit's second step: the same page with its table, paragraph, list, tile and chart
+# spacing tightened (the .section.glance values in _component_css, a notch down). A pull line is a callout in the display
+# face; a table placed as a figure sits in the figure's frame; the label under a filler section's heading says the
+# section is Hoyack's proposal. A filler section has no rule of its own: the `compact` class already removes the page
+# break. Token colours and sizes only.
+LAYOUT_CSS = f"""
+.section.glance.glance-compact table {{ margin: 0.02in 0 0.06in; }}
+.section.glance.glance-compact th, .section.glance.glance-compact td {{ padding: 2pt 5pt; }}
+.section.glance.glance-compact p {{ margin-bottom: {SPACE_PT[0]}pt; }}
+.section.glance.glance-compact li {{ margin-bottom: 1pt; }}
+.section.glance.glance-compact .tiles {{ margin: {SPACE_PT[0] - 2}pt 0 {SPACE_PT[0]}pt; }}
+.section.glance.glance-compact figure.chart {{ margin: {SPACE_PT[0] - 2}pt 0 {SPACE_PT[0]}pt; }}
+.pull-line {{
+  background: {COLORS["callout_bg"]};
+  border-left: 3pt solid {COLORS["orange"]};
+  border-radius: 0 {RADIUS_PT}pt {RADIUS_PT}pt 0;
+  margin: {SPACE_PT[2]}pt 0;
+  padding: {SPACE_PT[1]}pt {SPACE_PT[2]}pt;
+  font-family: {font_stack("display")};
+  font-size: 15pt;
+  line-height: 1.15;
+  color: {COLORS["navy"]};
+  break-inside: avoid;
+  page-break-inside: avoid;
+}}
+figure.chart.table-figure table {{ margin: 0 0 {SPACE_PT[0]}pt; }}
+figure.chart.table-figure td.mark {{ text-align: center; }}
+figure.chart.table-figure .fig-title {{
+  font-family: {font_stack("display")};
+  font-size: 13pt;
+  color: {COLORS["navy"]};
+  margin: 0 0 2pt;
+}}
+.proposed-label {{
+  font-size: {TYPE["small"].size_pt}pt;
+  font-style: italic;
+  color: {COLORS["grey"]};
+  margin: -{SPACE_PT[0]}pt 0 {SPACE_PT[1]}pt;
+}}
 """
 
 CALLOUT_LABELS = ("Payment terms:", "Ongoing support (optional):")
@@ -237,6 +311,8 @@ def chart_theme() -> dict:
         "source": COLORS["grey"],
         "series_light": COLORS["callout_bg"],
         "series": [COLORS["blue"], COLORS["navy"], CHART_BLUE_TINT, COLORS["grey"], COLORS["orange"]],
+        "status": {k: COLORS[k] for k in ("good", "warn", "serious", "crit")},
+        "ramp": list(BLUE_RAMP),
     }
 
 
@@ -703,7 +779,7 @@ def print_css(
     fonts: str,
 ) -> str:
     """The full stylesheet for the print HTML (and the preview, with ``preview=True``)."""
-    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css()]
+    parts = [fonts, _root_css(), _page_css(header_left, header_right, footer_left), _component_css(), break_rules_css(), LAYOUT_CSS]
     if charts:
         parts += [CHART_FIGURE_CSS, TOKEN_CHART_CSS]
     if visuals:

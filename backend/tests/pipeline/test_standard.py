@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import app.services.document_service as document_service
+from app.services.layout.holes import LIMITS
 from tests.pipeline import artifacts as art, flow, scripts
 
 pytestmark = pytest.mark.pipeline
@@ -12,13 +13,12 @@ HEADINGS = ["Engagement at a Glance", "Overview & Objectives", "Issues You Face"
 
 
 def test_standard_proposal_runs_end_to_end(pipeline) -> None:
-    """Write → one review (16 reviewers over HTTP) → one master revision → six visuals → check → PDF, DOCX, Markdown,
+    """Write → one review (16 reviewers over HTTP) → one master revision → the cover visual → check → PDF, DOCX, Markdown,
     then one owner answer → one answer pass → check → PDF and DOCX of the pass's draft.
 
-    Visuals: after the six picks every slot is "approved" (counts only tally choose/generating/failed, so all are 0).
-    The DOCX shows six visual pictures: the cover (embedded as a picture after the logo, not a word/media PNG but the
-    slot's .print.jpg), three section banners and two concepts. FakeComfy returns one image, so Word stores only three
-    JPEG media files (one per aspect ratio); docx_visual_count counts picture references, hence six.
+    Visuals: the cover is the one slot. After its pick it is "approved" (counts only tally choose/generating/failed, so
+    all are 0). The DOCX shows one visual picture: the cover (embedded as a picture after the logo, not a word/media PNG
+    but the slot's .print.jpg); docx_visual_count counts picture references, hence one.
     The three warns are the client details the record leaves blank (entity type, formation jurisdiction, address),
     printed as generic words.
     """
@@ -58,15 +58,16 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert pipeline.gateway.calls_of("unknown") == [], [c.user_text[:200] for c in pipeline.gateway.calls_of("unknown")]
 
     assert result.visuals["counts"] == {"choose": 0, "generating": 0, "failed": 0}, result.visuals["counts"]
-    assert [s["status"] for s in result.visuals["slots"]] == ["approved"] * 6 and all(s["approved_candidate_id"] for s in result.visuals["slots"])
-    assert len(pipeline.gateway.calls_of("scenes")) >= 1 and len(pipeline.comfy.submitted) == 12
+    assert [s["status"] for s in result.visuals["slots"]] == ["approved"] and all(s["approved_candidate_id"] for s in result.visuals["slots"])
+    assert len(pipeline.gateway.calls_of("scenes")) >= 1 and len(pipeline.comfy.submitted) == 2
 
     for fmt, check in result.checks.items():
         assert flow.block_names(check) == [], (fmt, check)
         assert flow.warn_names(check) == scenario.expected_warns, (fmt, check)
 
     pdf, docx, md = result.exports["pdf"], result.exports["docx"], result.exports["markdown"]
-    assert 16 <= art.pdf_pages(pdf) <= 22, art.pdf_pages(pdf)
+    # The layout pass packs the next section onto a short page (rung 1): 16 pages before it, 15 with it.
+    assert 15 <= art.pdf_pages(pdf) <= 22, art.pdf_pages(pdf)
     text = art.pdf_text(pdf)
     assert art.pdf_toc_matches_headings(text, HEADINGS) == []
     # WS13: numbered sections in the text layer, and the glance chart is Figure 1.1.
@@ -74,7 +75,7 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert art.pdf_first_figure_ok(text, art.print_html_chart_count(result.print_html)), text[:3000]
     assert art.print_html_chart_count(result.print_html) == 3 and art.docx_chart_count(docx) == 3 and len(art.markdown_figures(md)) == 3
     assert "Engagement at a Glance" in result.markdown
-    assert art.docx_visual_count(docx) == 6
+    assert art.docx_visual_count(docx) == 1
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert scripts.GUARANTEE not in result.markdown and scripts.FIXED_SUMMARY in result.markdown and scripts.NEW_LIMITATION in result.markdown
     preamble = art.msa_preamble(result.markdown)
@@ -102,8 +103,8 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
         check = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/check", params={"format": fmt}))
         assert flow.block_names(check) == [] and flow.warn_names(check) == scenario.expected_warns, (fmt, check)
         # WS13: the Word export runs no Chromium pass. The API serves the export on a worker thread of this process, so
-        # a counting wrapper on the module's HTML-to-PDF renderer sees every call; the PDF export (two passes) is the
-        # positive control that the wrapper is reached.
+        # a counting wrapper on the module's HTML-to-PDF renderer sees every call; the PDF export (two to four passes: pass 1
+        # with sentinels, the layout loop, the final) is the positive control that the wrapper is reached.
         pdf_renders: list = []
         real_render = document_service._render_html_to_pdf
         document_service._render_html_to_pdf = lambda *a, **k: pdf_renders.append(a) or real_render(*a, **k)
@@ -111,11 +112,38 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
             record = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/{fmt}"))
         finally:
             document_service._render_html_to_pdf = real_render
-        assert len(pdf_renders) == (2 if fmt == "pdf" else 0), (fmt, pdf_renders)
+        assert (2 <= len(pdf_renders) <= LIMITS.max_renders) if fmt == "pdf" else pdf_renders == [], (fmt, pdf_renders)
         download = pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/documents/{record['id']}")
         assert download.status_code == 200 and len(download.content) > 1000, (fmt, download.status_code)
     markdown = flow._ok(pipeline.http.post(f"{flow.API}/proposals/{result.proposal_id}/documents/markdown"))
     answered_md = (pipeline.documents_dir / markdown["storage_key"]).read_text(encoding="utf-8")
     assert scripts.ANSWER_LIMITATION in answered_md and scripts.NEW_LIMITATION in answered_md and scripts.GUARANTEE not in answered_md
-    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "review.answers", "review.audit", "visuals.scenes"},
+    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "review.answers", "review.audit", "visuals.scenes", "layout.kit"},
                               answer_passes=1)
+
+
+def test_pipeline_exports_with_kit(pipeline) -> None:
+    """Write -> one review -> the worker prepares the layout kit (one layout-editor call at effort high) -> the PDF's check
+    report says the export used it. No MSA and no visuals: the kit is the only addition to the review-then-export path."""
+    scenario = flow.Scenario(
+        name="kit",
+        client={"company_name": "Acme Intake (synthetic)", "contact_name": "Jordan Lee", "contact_title": "Operations Lead", "billing_rate": 150},
+        proposal={"title": "Acme intake pilot", "project_name": "Acme intake pilot", "pricing_method": "t_and_m", "msa_template": "none",
+                  "payment_terms": {"type": "deposit_monthly", "advance_percent": 20}},
+        draft=DRAFT, visuals=False, expected_warns=[])
+    result = flow.run_pipeline(pipeline, scenario)
+    assert result.review["status"] == "completed" and result.review["revision_status"] == "applied", result.review
+    assert result.layout["state"] == "ready" and result.layout["declined"] == [], result.layout
+    assert result.layout["counts"]["pull_lines"] == 1 and result.layout["prepared_at"], result.layout
+    (kit_call,) = pipeline.gateway.calls_of("layout_kit")
+    assert kit_call.profile == "layout-editor" and kit_call.schema_title == "LayoutKit"
+    assert kit_call.body["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
+    assert "Set draft_hash" in kit_call.user_text and DRAFT["issues_you_face"][:60] in kit_call.user_text
+    layout = result.checks["pdf"]["layout"]
+    assert layout["kit_state"] == "ready" and layout["renders"] <= 4, layout
+    assert result.checks["docx"]["layout"] is None  # repairs are PDF-only
+    status = flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/automatic-review"))
+    assert status["finalized_is_current"] is True  # a layout_editor run is never the draft
+    for fmt, check in result.checks.items():
+        assert flow.block_names(check) == [] and flow.warn_names(check) == [], (fmt, check)
+    flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "layout.kit"})

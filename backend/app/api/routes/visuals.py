@@ -1,4 +1,8 @@
-"""WS5 visuals: state, generation, scene and caption edits, picks (UI only) and image files."""
+"""WS5 visuals: state, generation, scene edits, picks (UI only) and image files.
+
+One slot is active, the cover. The retired slot keys older proposals still hold are listed in the state with
+`legacy: true` and are read-only: a regenerate, a scene edit, a skip or a pick of a candidate on one is a 409
+(service.VisualConflict); clearing its pick stays allowed. An unknown key is a 404."""
 
 from typing import Literal
 from uuid import UUID

@@ -1,4 +1,5 @@
 import hashlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -211,13 +212,12 @@ def _numbers(path_d: str) -> list[tuple[float, float]]:
 
 
 @needs_chromium
-def test_investment_last_label_clears_the_steps() -> None:
-    import re
-
+@pytest.mark.parametrize("height", [300, design_tokens.GLANCE_CHART_HEIGHT_PX, design_tokens.GLANCE_CHART_FIT_HEIGHT_PX])
+def test_investment_last_label_clears_the_steps(height) -> None:
     from app.services.charts import data
 
-    spec = data.investment_spec(_small_final_schedule())
-    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / "investment-small-final")
+    spec = data.investment_spec(_small_final_schedule(), height=height)
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"investment-small-final-{height}")
     boxes = [tuple(map(float, m.split(","))) for m in re.findall(r'data-bbox="([^"]+)"', image.svg)]
     assert len(boxes) == len(spec["points"])
     pts = _numbers(re.search(r'class="steps"[^>]* d="([^"]+)"', image.svg).group(1))
@@ -230,6 +230,21 @@ def test_investment_last_label_clears_the_steps() -> None:
     for box in boxes:
         assert not [s for s in segments if touches(box, s)], box
     assert not any(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3] for i, a in enumerate(boxes) for b in boxes[i + 1:])
+
+
+@needs_chromium
+@pytest.mark.parametrize("height, labels", [(300, 5), (design_tokens.GLANCE_CHART_HEIGHT_PX, 5), (design_tokens.GLANCE_CHART_FIT_HEIGHT_PX, 3)])
+def test_investment_y_axis_labels_do_not_overlap(height, labels) -> None:
+    """The y axis asks for four ticks from 160 px up (the 300 px and the 182 px glance drawings keep their five labels) and
+    for two below it: the glance fit's 140 px chart has a 44 px plot, where five 10 px labels printed over one another."""
+    from app.services.charts import data
+
+    spec = data.investment_spec(_small_final_schedule(), height=height)
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"investment-ticks-{height}")
+    ys = sorted(float(y) for y in re.findall(r'class="tick"[^>]*transform="translate\(0,(-?[\d.]+)\)"', image.svg))
+    assert all(low - high >= 12 for high, low in zip(ys, ys[1:])), ys  # a 10 px label needs a 12 px line of its own
+    assert len(ys) == labels
+    assert {float(v) for v in re.findall(r'font-size="([\d.]+)"', image.svg)} == {10.0}  # drawn at 10 px, not scaled down
 
 
 @needs_chromium
@@ -260,3 +275,150 @@ def test_chart_page_carries_theme_and_fonts(monkeypatch) -> None:
     theme = design_tokens.chart_theme()
     monkeypatch.setattr(render, "chart_theme", lambda: {**theme, "series": ["#123456", *theme["series"][1:]]})
     assert render._key(spec) != before
+
+
+def test_chart_labels_at_least_10px() -> None:
+    """A4: no printed chart label below 7 pt. Charts print at 1 SVG px = 0.75 pt, so every font size a kind script or
+    common.js sets is at least 10 px (7.5 pt): the source line and the heatmap percentages move up from 9 px."""
+    for script in STATIC.glob("*.js"):
+        if script.name == "d3.min.js":
+            continue
+        text = script.read_text(encoding="utf-8")
+        sizes = [float(v) for v in re.findall(r"font-size:\s*([\d.]+)px", text)]
+        sizes += [float(v) for v in re.findall(r'"font-size",\s*([\d.]+)', text)]
+        assert all(size >= 10 for size in sizes), (script.name, sizes)
+    common = (STATIC / "common.js").read_text(encoding="utf-8")
+    assert "text.source{font-size:10px" in common and "text.pct{font-size:10px" in common and "9px" not in common
+
+
+@needs_chromium
+def test_rendered_chart_labels_at_least_10px() -> None:
+    from app.services.charts import data
+    from tests.test_charts_data import _schedule
+
+    cache = Path.home() / ".cache" / "proposer-chart-tests" / "labels"
+    specs = _all_specs() + [getattr(data, f"{kind}_spec")(_schedule()) for kind in ("phases", "hours", "investment")]
+    for spec in specs:
+        svg = render.render_chart(spec, cache_dir=cache).svg
+        sizes = [float(v) for v in re.findall(r"font-size:\s*([\d.]+)px", svg)]
+        sizes += [float(v) for v in re.findall(r'font-size="([\d.]+)"', svg)]
+        assert sizes and min(sizes) >= 10, (spec["kind"], sorted(set(sizes)))
+
+
+def test_kit_scripts_contract() -> None:
+    from app.services.charts import data
+
+    for kind in data.KIT_KINDS:   # pricing_bar, kpi_before_after, risk_heatmap, phase_gate, milestone: the page's ids are the file names
+        script = (STATIC / f"{kind}.js").read_text()
+        assert 'document.body.dataset.ready = "1"' in script and "window.hoyackChart(s)" in script and "window.hoyackCatalog" in script, kind
+    assert "s.assumption" in (STATIC / "kpi_before_after.js").read_text()  # the assumption line prints on the chart (design §5.8 item 2)
+    common, catalog = (STATIC / "common.js").read_text(), (STATIC / "catalog.js").read_text()
+    assert "P.series" in (STATIC / "pricing_bar.js").read_text() and "series:" in common  # every theme colour reachable
+    assert "status:" in common and "ramp:" in common and "P.status" in (STATIC / "risk_heatmap.js").read_text()  # §5.11: the status ramp tints the heat map
+    assert "P.ramp" in (STATIC / "phase_gate.js").read_text()  # the page's q1-q5 chevrons become the house blue ramp
+    assert "window.hoyackCatalog = " in catalog and all(f"{name}:" in catalog for name in ("rect", "bar", "text", "textLines", "line", "circle", "path", "legend"))
+    assert "data-tip" not in catalog and "hoverCols" not in catalog and "esc(" not in catalog  # hover tooltips and HTML escaping are the page's, not print's
+    assert render.SCRIPTS == ("d3.min.js", "common.js", "catalog.js")
+
+
+@needs_chromium
+@pytest.mark.parametrize("kind", ["pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone"])
+def test_kit_charts_render(kind) -> None:
+    """Drawn from the page's Ridgeline fixtures (A10: the owner compares them with the page by eye in round 3)."""
+    from app.services.charts import data
+    from tests.test_charts_data import ASSUMPTION, KPI_PAIRS, PAGE_RISKS, PHASE_GATES, _ridgeline_schedule
+
+    spec = {"pricing_bar": lambda: data.stacked_spec(_ridgeline_schedule()), "kpi_before_after": lambda: data.kpi_spec(KPI_PAIRS, ASSUMPTION),
+            "risk_heatmap": lambda: data.riskmap_spec(PAGE_RISKS), "phase_gate": lambda: data.phase_gate_spec(PHASE_GATES),
+            "milestone": lambda: data.milestone_spec(_ridgeline_schedule())}[kind]()
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / kind)
+    assert image.svg.startswith("<svg") and "<title>" in image.svg and "<desc>" in image.svg
+    assert Image.open(image.png_path).size == (1248, 2 * spec["height"])
+    if kind == "pricing_bar":
+        assert image.svg.count('class="segment"') == len(spec["parts"]) == image.svg.count('class="swatch"')
+    if kind == "kpi_before_after":
+        assert image.svg.count('class="bar target"') == len(spec["bars"]) == image.svg.count('class="bar now"')
+        assert f">{ASSUMPTION}</text>" in image.svg
+    if kind == "risk_heatmap":
+        assert image.svg.count('class="cell"') == 9 and image.svg.count('class="risk"') == len(spec["points"])
+        assert design_tokens.COLORS["crit"].lower() in image.svg.lower() and design_tokens.COLORS["good"].lower() in image.svg.lower()
+    if kind == "phase_gate":
+        assert image.svg.count('class="chevron"') == len(spec["phases"]) == image.svg.count('class="gate"')
+    if kind == "milestone":
+        assert image.svg.count('class="milestone"') == len(spec["points"]) and 'class="spine"' in image.svg
+
+
+def _dom_fake(monkeypatch, dom: bytes, seen: list) -> None:
+    def run(args):
+        seen.append(args)
+        if "--dump-dom" in args:
+            return subprocess.CompletedProcess(args, 0, dom, b"")
+        shot = next(a for a in args if a.startswith("--screenshot=")).split("=", 1)[1]
+        Path(shot).write_bytes(b"png")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+    monkeypatch.setattr(render, "_chromium", run)
+
+
+def test_render_without_data_ready_is_omitted(monkeypatch, tmp_path) -> None:
+    view, run = build()
+    seen: list = []
+    _dom_fake(monkeypatch, b'<html><body><div id="chart"><svg class="hoyack-chart"><title>t</title></svg></div></body></html>', seen)
+    with pytest.raises(ChartOmitted, match="the chart did not finish drawing"):
+        render.render_chart(timeline_spec(view), cache_dir=tmp_path)
+    assert len(seen) == 1 and not list(tmp_path.glob("*.svg"))  # no screenshot launched, nothing cached: never a half chart
+    seen.clear()
+    _dom_fake(monkeypatch, b'<html><body data-ready="1"><div id="chart"><svg class="hoyack-chart"><title>t</title></svg></div></body></html>', seen)
+    image = render.render_chart(timeline_spec(view), cache_dir=tmp_path)
+    assert len(seen) == 2 and image.svg.startswith("<svg")
+    assert image.width == 624 and image.height == timeline_spec(view)["height"]  # ChartImage now carries its size
+
+
+def test_long_title_wraps_to_two_lines_and_grows_the_height() -> None:
+    view, run = build()
+    base = timeline_spec(view)
+    short = render._prepare(base)
+    assert short["title_lines"] == [base["title"]] and short["height"] == base["height"]
+    long_title = "Phase 1 recovers the cost of the build by month four while the team keeps every existing integration running"  # 108 chars
+    spec = render._prepare({**base, "title": long_title})
+    assert spec["title"] == long_title and len(spec["title_lines"]) == 2 and all(len(line) <= 90 for line in spec["title_lines"])
+    assert spec["title_lines"][0].endswith("keeps every existing") and spec["title_lines"][1] == "integration running"
+    assert spec["height"] == base["height"] + render.TITLE_LINE_PX == base["height"] + 15
+    assert len(render._prepare({**base, "title": "x" * 300})["title_lines"]) == 2  # never more than two lines; the second is cut
+    assert render._key(spec) != render._key({**spec, "title_lines": [long_title]})  # the wrap is part of the cache key
+
+
+def test_cache_evicts_old_entries(monkeypatch, tmp_path) -> None:
+    import os
+    import time
+
+    from tests.test_app_logging import fake_chromium
+
+    root = tmp_path / "charts"
+    (root / "work").mkdir(parents=True)
+    (root / "work" / "a.html").write_text("x")
+    now = time.time()
+
+    def pair(stem, age_days):
+        for ext in ("svg", "png"):
+            path = root / f"{stem}.{ext}"
+            path.write_bytes(b"x")
+            os.utime(path, (now - age_days * 86400,) * 2)
+
+    for i in range(5):
+        pair(f"k{i}", i + 1)  # one to five days old
+    pair("old", 31)
+    monkeypatch.setattr(render, "CACHE_MAX_ENTRIES", 3)
+    assert render.CACHE_MAX_AGE_DAYS == 30
+    assert render._evict(root, now=now) == 3  # "old" is over 30 days; k3 and k4 are the oldest beyond the cap of 3
+    assert sorted(p.stem for p in root.glob("*.svg")) == ["k0", "k1", "k2"] and (root / "work" / "a.html").exists()
+    calls: list = []
+    monkeypatch.setattr(render, "_evict", lambda r, now=None: calls.append(r))
+    fake_chromium(monkeypatch)
+    view, _ = build()
+    spec = timeline_spec(view)
+    render.render_chart(spec, cache_dir=root)
+    assert calls == [root]  # a miss evicts after storing
+    key = render._key(render._prepare(spec))
+    os.utime(root / f"{key}.svg", (now - 86400,) * 2)
+    render.render_chart(spec, cache_dir=root)
+    assert len(calls) == 1 and (root / f"{key}.svg").stat().st_mtime > now - 60  # a hit only refreshes the pair's age

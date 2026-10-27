@@ -96,9 +96,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         status must be one of: draft, sent, pending, accepted, declined.
         campaign_ids replaces the attached campaign set.
-        include_charts: draw up to four charts on standard proposals (default true).
+        include_charts: draw up to five charts on standard proposals (default true).
         include_glance: print the one-page Engagement at a Glance summary on standard proposals (default true).
-        include_visuals: place approved visuals (cover band, banners, concepts) in standard documents (default true).
+        include_visuals: place the approved cover picture in standard documents (default true).
         msa_fields replaces the MSA placeholder overrides: any MSA-2026 placeholder key (e.g. client_entity_type,
         client_formation_jurisdiction, client_notice_address, governing_law_state), plus commitment_package
         (true turns on the Minimum Monthly Commitment / Early Termination / Transition fee provisions; then

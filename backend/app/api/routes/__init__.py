@@ -29,3 +29,6 @@ api_router.include_router(engine_runs.router)
 
 from app.api.routes import visuals
 api_router.include_router(visuals.router)
+
+from app.api.routes import layout
+api_router.include_router(layout.router)

@@ -1,9 +1,50 @@
 // frontend/src/ExportCheck.tsx
 import { Badge, Box, Button, HStack, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Stack, Text } from "@chakra-ui/react";
 import { useEffect, useState } from "react";
-import { CheckFinding, CheckReport } from "./api/client";
+import { CheckFinding, CheckReport, LayoutReport } from "./api/client";
 
 const GROUPS: Array<["block" | "warn", string, string]> = [["block", "Blocking", "red"], ["warn", "Warnings", "orange"]];
+const KIT_COLORS: Record<LayoutReport["kit_state"], string> = { ready: "green", stale: "orange", failed: "red", absent: "gray", running: "blue" };
+
+// The layout report of a PDF export (spec §5.6): the kit state and the counts, the pages left under 75% with the reason, the
+// repairs made, and the client-facing wording the pass placed, which the owner reads before sending.
+export function LayoutReportBlock({ layout }: { layout?: LayoutReport | null }) {
+  if (!layout) return null;
+  return (
+    <Box borderWidth="1px" borderColor="gray.200" borderRadius="md" p={2}>
+      <HStack spacing={2} wrap="wrap">
+        <Badge colorScheme={KIT_COLORS[layout.kit_state]}>layout kit {layout.kit_state}</Badge>
+        <Text fontSize="xs" color="gray.600">
+          {layout.renders} renders · {layout.pages.length} pages · {layout.repairs.length} repairs · {layout.left.length} pages left under 75%
+        </Text>
+      </HStack>
+      {layout.left.length > 0 && (
+        <Stack spacing={0} mt={1}>
+          {layout.left.map((left) => (
+            <Text key={left.page} fontSize="xs" color="gray.700">p{left.page} {Math.round(left.fill * 100)}% — {left.reason}</Text>
+          ))}
+        </Stack>
+      )}
+      {layout.repairs.length > 0 && (
+        <Stack spacing={0} mt={1}>
+          {layout.repairs.map((repair, index) => (
+            <Text key={`${repair.page}-${repair.rung}-${index}`} fontSize="xs" color="gray.700">p{repair.page} {repair.section}: {repair.rung} — {repair.detail}</Text>
+          ))}
+        </Stack>
+      )}
+      {layout.wording.length > 0 && (
+        <Box mt={2}>
+          <Text fontSize="xs" fontWeight="600">Wording placed (read before sending)</Text>
+          <Stack spacing={1}>
+            {layout.wording.map((item, index) => (
+              <Text key={`${item.section}-${item.rung}-${index}`} fontSize="xs" fontFamily="mono">{item.section} · {item.rung}: “{item.text}”</Text>
+            ))}
+          </Stack>
+        </Box>
+      )}
+    </Box>
+  );
+}
 
 export function FindingsList({ findings }: { findings: CheckFinding[] }) {
   if (!findings.length) return <Text fontSize="sm" color="green.600">No problems found.</Text>;
@@ -47,14 +88,18 @@ export function ReportBadges({ report }: { report?: CheckReport | null }) {
 
 export function DocumentChecks({ report }: { report?: CheckReport | null }) {
   const [open, setOpen] = useState(false);
-  if (!report || !report.findings.length) return null;
+  // A PDF's layout block shows even when the check found nothing, and is never behind "Show findings".
+  if (!report || (!report.findings.length && !report.layout)) return null;
   return (
     <Box>
-      <HStack spacing={2}>
-        <ReportBadges report={report} />
-        <Button size="xs" variant="link" onClick={() => setOpen(!open)}>{open ? "Hide findings" : "Show findings"}</Button>
-      </HStack>
-      {open && <Box mt={2}><FindingsList findings={report.findings} /></Box>}
+      {report.findings.length > 0 && (
+        <HStack spacing={2}>
+          <ReportBadges report={report} />
+          <Button size="xs" variant="link" onClick={() => setOpen(!open)}>{open ? "Hide findings" : "Show findings"}</Button>
+        </HStack>
+      )}
+      {report.layout && <Box mt={report.findings.length > 0 ? 2 : 0}><LayoutReportBlock layout={report.layout} /></Box>}
+      {open && report.findings.length > 0 && <Box mt={2}><FindingsList findings={report.findings} /></Box>}
     </Box>
   );
 }
@@ -97,7 +142,10 @@ export function CheckReportModal({ report, onClose }: { report: CheckReport | nu
       <ModalContent>
         <ModalHeader>Export check ({report?.format})</ModalHeader>
         <ModalCloseButton />
-        <ModalBody>{report && <FindingsList findings={report.findings} />}</ModalBody>
+        <ModalBody>
+          {report && <FindingsList findings={report.findings} />}
+          {report?.layout && <Box mt={4}><LayoutReportBlock layout={report.layout} /></Box>}
+        </ModalBody>
         <ModalFooter><Button onClick={onClose}>Close</Button></ModalFooter>
       </ModalContent>
     </Modal>

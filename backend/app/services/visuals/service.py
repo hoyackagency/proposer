@@ -1,10 +1,13 @@
-"""Visual slots for a proposal: derived status, the state payload and the owner's actions."""
+"""Visual slots for a proposal: derived status, the state payload and the owner's actions.
+
+Only the active slots (the cover) take new work. The retired keys older proposals still hold are listed read-only
+with `legacy: true`; an action on one is refused with a 409, except clearing a pick."""
 
 from __future__ import annotations
 
 import json
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlmodel import select
@@ -29,6 +32,33 @@ class VisualRejected(ValueError):
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+# Comfy credits (design §5.9). A Comfy 402 fails the queued candidates and the request with CREDITS_MESSAGE (worker.py), and
+# for CREDITS_HOLD after the refusal Generate and Regenerate answer 409 with the same message, so a known-empty account does
+# not spend an art-director call per click. The message lives here because worker.py imports this module, not the reverse.
+# The marker is process memory (the worker runs in the API process); a restart clears it.
+CREDITS_MESSAGE = "Comfy Cloud refused the job: subscription or credits required"
+CREDITS_HOLD = timedelta(minutes=10)
+credits_exhausted_since: datetime | None = None
+
+
+def mark_credits_exhausted() -> None:
+    """Record a Comfy credits refusal now; the worker calls it after a 402."""
+    global credits_exhausted_since
+    credits_exhausted_since = _now()
+
+
+def clear_credits_marker() -> None:
+    """Forget the refusal (the tests start every test clear; a restart does the same)."""
+    global credits_exhausted_since
+    credits_exhausted_since = None
+
+
+def credits_exhausted() -> bool:
+    """Whether Comfy refused a job for credits less than CREDITS_HOLD ago."""
+    since = credits_exhausted_since  # read once: the worker may set or clear it meanwhile
+    return since is not None and _now() - since < CREDITS_HOLD
 
 
 def standard_draft(session, proposal):
@@ -93,10 +123,11 @@ def slot_status(key: str, row, slot_candidates: list, requested: set[str]) -> st
 
 
 def statuses(session, proposal_id) -> dict[str, str]:
+    """The derived status of each active slot; retired slots are not generated, so they never take part."""
     rows, grouped = slot_rows(session, proposal_id), candidates_by_slot(session, proposal_id)
     request = active_request(session, proposal_id)
     requested = set(request.slots) if request else set()
-    return {key: slot_status(key, rows.get(key), grouped[key], requested) for key in slots.SLOT_KEYS}
+    return {key: slot_status(key, rows.get(key), grouped[key], requested) for key in slots.ACTIVE_KEYS}
 
 
 def _image_url(proposal_id, candidate_id, size: str) -> str:
@@ -138,12 +169,15 @@ def state(session, proposal) -> dict:
     payload = []
     for slot in slots.SLOTS:
         row = rows.get(slot.key)
+        legacy = slot.key not in slots.ACTIVE_KEYS
+        if legacy and row is None and not grouped[slot.key]:
+            continue  # a retired slot is listed only for a proposal that still holds something in it
         status = slot_status(slot.key, row, grouped[slot.key], requested)
-        if status in counts:
+        if status in counts and not legacy:
             counts[status] += 1
         approved_id = row.approved_candidate_id if row else None
         payload.append({
-            "slot": slot.key, "label": slot.label, "kind": slot.kind, "status": status,
+            "slot": slot.key, "label": slot.label, "kind": slot.kind, "status": status, "legacy": legacy,
             "scene": row.scene if row else None, "caption": row.caption if row else None,
             "approved_candidate_id": str(approved_id) if approved_id else None,
             "skipped": bool(row.skipped) if row else False,
@@ -180,6 +214,14 @@ def _require_no_review(session, proposal) -> None:
 
     if adversarial.review_in_progress(session, proposal.id):
         raise VisualConflict("Wait for the automatic review to finish; its master revision may change the text the scenes come from")
+
+
+def _require_active(key: str) -> slots.Slot:
+    """The slot for a key that takes new work. An unknown key stays a LookupError (404); a retired one is a 409."""
+    slot = slots.get(key)
+    if key not in slots.ACTIVE_KEYS:
+        raise VisualConflict(f"slot retired: {key} is shown for reference only and is no longer generated or placed")
+    return slot
 
 
 def _covered(session, proposal_id, key: str) -> bool:
@@ -226,6 +268,8 @@ def start_generation(session, proposal) -> ProposalVisualRequest:
     lock_proposal_drafts(session, proposal.id)  # simultaneous Generates queue here; the second then sees the first's request
     if active_request(session, proposal.id) is not None:
         raise VisualConflict("Visuals are already being generated for this proposal")
+    if credits_exhausted():  # before any config, attestation or scene write: a refused account costs no art-director call
+        raise VisualConflict(CREDITS_MESSAGE)
     _config(session)
     wanted = [key for key, status in statuses(session, proposal.id).items() if status not in ("approved", "skipped", "generating")]
     if not wanted:
@@ -239,13 +283,15 @@ def start_generation(session, proposal) -> ProposalVisualRequest:
 
 
 def regenerate(session, proposal, key: str, scene: str | None = None) -> list[ProposalVisualCandidate]:
-    slots.get(key)
+    _require_active(key)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
     if _covered(session, proposal.id, key):
         raise VisualConflict("The art director is writing this slot's scene; wait for it to finish")
     if _in_flight(session, proposal.id, key):  # the panel locks its button, but an MCP client could stack paid jobs
         raise VisualConflict("New images for this slot are still being generated; wait for them to finish")
+    if credits_exhausted():  # likewise before any config or scene write: nothing is queued for an account Comfy just refused
+        raise VisualConflict(CREDITS_MESSAGE)
     cfg = _config(session)
     row = slot_row(session, proposal.id, key)
     if scene is not None:
@@ -263,7 +309,7 @@ def regenerate(session, proposal, key: str, scene: str | None = None) -> list[Pr
 
 
 def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skipped=UNSET) -> ProposalVisualSlot:
-    slot = slots.get(key)
+    slot = _require_active(key)
     if (scene is not UNSET or caption is not UNSET) and _covered(session, proposal.id, key):
         raise VisualConflict("The art director is writing this slot's scene; wait for it to finish")
     problems: list[str] = []
@@ -289,7 +335,10 @@ def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skip
 
 
 def pick(session, proposal, key: str, candidate_id) -> ProposalVisualSlot:
-    slots.get(key)
+    if candidate_id is None:
+        slots.get(key)  # "Clear pick" stays possible on a retired slot an older proposal still holds a pick in
+    else:
+        _require_active(key)
     row = slot_row(session, proposal.id, key)
     if candidate_id is None:
         row.approved_candidate_id = None

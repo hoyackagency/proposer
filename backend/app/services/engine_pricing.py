@@ -178,16 +178,17 @@ def payment_terms_text(session, proposal) -> str:
     return _structured_payment_terms(terms) if terms else PRICING_PAYMENT_TERMS
 
 
-def _resolve_charts(session, proposal, draft, view):
+def _resolve_charts(session, proposal, draft, view, mask=None):
     from app.services import charts as chart_service
 
     if not chart_service.wanted(session, proposal, draft):
         return None
-    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)), kinds=chart_service.data.ENGINE_KINDS)
+    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)), kinds=chart_service.data.ENGINE_KINDS, mask=mask)
 
 
-def bind_standard(session, proposal, draft, *, charts: bool = False):
-    """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed."""
+def bind_standard(session, proposal, draft, *, charts: bool = False, mask=None):
+    """Render-time engine pricing for a standard draft (WS3c). The stored draft is never changed. `mask` (a str -> str function)
+    runs over the chart specs' text before they are drawn: the Upwork-safe export's guard on every printed word."""
     from app.schemas.proposal_writer import PricingCostModel, ProposalDraft
     from app.services import engine_pricing_render as render
     from app.services.exhibits import TASK_BREAKDOWN_TITLE
@@ -198,7 +199,7 @@ def bind_standard(session, proposal, draft, *, charts: bool = False):
     if view is None:
         return draft
     terms = payment_terms_text(session, proposal)
-    engine_charts = _resolve_charts(session, proposal, draft, view) if charts else None
+    engine_charts = _resolve_charts(session, proposal, draft, view, mask) if charts else None
     kinds = tuple(engine_charts["images"]) if engine_charts else ()
     scope = draft.milestone_scope
     amounts = view.row["milestone_amounts"]
@@ -223,8 +224,9 @@ def gov_price_section(view, scope, terms_text, charts=()):
     return _table("price_cost", render.gov_rows(view, scope, list(GOV_BY_ID["price_cost"].columns)), render.gov_content(view, terms_text, charts=charts))
 
 
-def bind_gov(session, proposal, draft, *, charts: bool = False):
-    """Render-time engine pricing for a Gov draft (WS3c): replaces price_cost; the stored draft is never changed."""
+def bind_gov(session, proposal, draft, *, charts: bool = False, mask=None):
+    """Render-time engine pricing for a Gov draft (WS3c): replaces price_cost; the stored draft is never changed. `mask` makes the
+    chart specs' text Upwork-safe before they are drawn."""
     from app.schemas.gov import BidContext, GovProposalDraft
 
     if not isinstance(draft, GovProposalDraft) or not offer_applies(session, proposal, draft):
@@ -233,7 +235,7 @@ def bind_gov(session, proposal, draft, *, charts: bool = False):
     if view is None:
         return draft
     terms = BidContext.model_validate(proposal.bid_context).payment_terms or payment_terms_text(session, proposal)
-    engine_charts = _resolve_charts(session, proposal, draft, view) if charts else None
+    engine_charts = _resolve_charts(session, proposal, draft, view, mask) if charts else None
     price = gov_price_section(view, draft.milestone_scope, terms, charts=tuple(engine_charts["images"]) if engine_charts else ())
     sections = [price if s.id == "price_cost" else s for s in draft.sections]
     return draft.model_copy(update={"sections": sections, "pricing_snapshot": {**draft.pricing_snapshot, "engine_fee": view.row["fee"]},

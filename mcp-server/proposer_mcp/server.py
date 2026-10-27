@@ -14,6 +14,7 @@ from .tools import (
     engines,
     fireflies,
     interview,
+    layout,
     planning,
     proposals,
     reference,
@@ -65,6 +66,12 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    only while the automatic review is in progress; wait for get_review_status to be terminal
    and retry. Every export is checked; a blocked export lists its findings, so fix the draft and retry
    (check_document dry-runs the check).
+   Standard PDFs also use a layout kit (charts, a tightened section, a filler or a pull line prepared
+   by a layout editor). Proposer queues it itself when the review settles and whenever the final draft
+   changes; prepare_layout queues one on demand and get_layout_status reads it. The export never waits
+   for the kit, so a PDF exported before it is ready gets the cover, the break rules and the
+   deterministic fit only. The PDF's check report carries a layout block: show the owner its placed
+   wording before sending.
 To price from the engines (WS3a), call run_engines with requirements, three identification runs, classifications,
 the maturity state and capacity settings; adopt the complete run and set_engine_offer to the chosen row; quote only
 get_engine_client_view figures.
@@ -72,9 +79,9 @@ For a fixed-price planning engagement (greenfield build, brownfield takeover, or
 audit) pass engagement_kind to write_proposal_from_input; Proposer sizes the scope and prices
 it from the planning catalog. get_planning_catalog and quote_planning_scope price a scope
 without a proposal.
-Optional visuals (standard proposals, WS5): generate_visuals, then poll get_visuals; the owner picks one image per
-slot in the Proposer UI (no tool picks or approves images). update_proposal(include_visuals=false) turns them off.
-Standard proposals carry up to four charts and an Engagement at a Glance page; include_charts / include_glance on
+Optional visuals (standard proposals, WS5): generate_visuals, then poll get_visuals; the owner picks the cover image
+in the Proposer UI (no tool picks or approves images). update_proposal(include_visuals=false) turns it off.
+Standard proposals carry up to five charts and an Engagement at a Glance page; include_charts / include_glance on
 update_proposal turn them off.
 Use list_msa_templates to choose a contract, and manage reusable settings with the
 campaign and agent-config tools.
@@ -95,6 +102,7 @@ def build_server(client: ProposerClient | None = None) -> FastMCP:
         authoring,
         documents,
         review,
+        layout,
         engines,
         visuals,
         fireflies,

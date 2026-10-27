@@ -1,6 +1,7 @@
 """Visual service: derived slot status, the state payload and the owner's actions with their 400/404/409 rules."""
 
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -33,26 +34,26 @@ def test_status_precedence() -> None:
     assert service.slot_status("cover", stale, [cand("ready")], set()) == "choose"
 
 
-def test_state_lists_six_slots_in_order_with_counts(visual_db) -> None:
+def test_state_marks_retired_rows_legacy(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     add_candidate(s, p.id, "cover")
-    add_candidate(s, p.id, "concept_1", status="failed")
+    add_candidate(s, p.id, "concept_1", status="failed")  # a row a six-slot proposal left behind
     body = service.state(s, p)
-    assert [slot["slot"] for slot in body["slots"]] == ["cover", "banner_overview", "banner_issues", "banner_solutions", "concept_1", "concept_2"]
-    cover = body["slots"][0]
-    assert cover["status"] == "choose" and cover["candidates"][0]["preview_url"].endswith("/image?size=preview")
-    assert body["counts"] == {"choose": 1, "generating": 0, "failed": 1}
+    assert [(slot["slot"], slot["legacy"]) for slot in body["slots"]] == [("cover", False), ("concept_1", True)]
+    assert body["slots"][0]["status"] == "choose" and body["slots"][1]["status"] == "failed"  # legacy status is still derived
+    assert body["slots"][0]["candidates"][0]["preview_url"].endswith("/image?size=preview")
+    assert body["slots"][1]["candidates"][0]["status"] == "failed"  # ... and its candidates are listed
+    assert body["counts"] == {"choose": 1, "generating": 0, "failed": 0}  # legacy rows never count
     assert body["standard"] is True and body["applies"] is True and body["request"] is None
+    assert [slot["slot"] for slot in service.state(s, seed_standard(s))["slots"]] == ["cover"]  # no legacy rows, no legacy entries
 
 
-def test_start_generation_requests_only_open_slots(visual_db) -> None:
+def test_start_generation_requests_the_cover_only(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
-    service.pick(s, p, "cover", add_candidate(s, p.id, "cover").id)
-    service.update_slot(s, p, "banner_issues", skipped=True)
     request = service.start_generation(s, p)
-    assert request.slots == ["banner_overview", "banner_solutions", "concept_1", "concept_2"]
+    assert request.slots == ["cover"]
     assert request.draft_run_id is not None and request.status == "queued"
-    assert service.statuses(s, p.id)["concept_1"] == "generating"
+    assert service.statuses(s, p.id) == {"cover": "generating"}
 
 
 def test_start_generation_needs_a_standard_draft(visual_db, monkeypatch) -> None:
@@ -101,8 +102,7 @@ def test_start_generation_takes_the_draft_lock_before_checking_for_an_active_req
 
 def test_nothing_to_generate_is_rejected(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
-    for key in ("cover", "banner_overview", "banner_issues", "banner_solutions", "concept_1", "concept_2"):
-        service.update_slot(s, p, key, skipped=True)
+    service.update_slot(s, p, "cover", skipped=True)
     with pytest.raises(VisualRejected, match="Every slot"):
         service.start_generation(s, p)
 
@@ -117,10 +117,10 @@ def test_invalid_config_is_rejected(visual_db) -> None:
 
 def test_regenerate_queues_candidates_with_the_edited_scene(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
-    queued = service.regenerate(s, p, "banner_issues", SCENE)
+    queued = service.regenerate(s, p, "cover", SCENE)
     assert len(queued) == 2 and all(c.status == "queued" and c.aspect_ratio == "21:9" for c in queued)
     assert f"Scene: {SCENE}" in queued[0].prompt
-    assert service.slot_rows(s, p.id)["banner_issues"].scene == SCENE
+    assert service.slot_rows(s, p.id)["cover"].scene == SCENE
 
 
 def test_regenerate_unskips(visual_db) -> None:
@@ -158,7 +158,6 @@ def test_regenerate_conflicts_while_the_slot_has_candidates_in_flight(visual_db)
     s.commit()
     with pytest.raises(VisualConflict, match="still being generated"):
         service.regenerate(s, p, "cover", SCENE)
-    assert len(service.regenerate(s, p, "banner_issues", SCENE)) == 2  # another slot is not held up
     for candidate, status in zip(queued, ("ready", "failed")):  # once every candidate has settled, it is allowed again
         candidate.status = status
         s.add(candidate)
@@ -167,19 +166,46 @@ def test_regenerate_conflicts_while_the_slot_has_candidates_in_flight(visual_db)
     assert len(service.candidates_by_slot(s, p.id)["cover"]) == 4
 
 
+def test_generate_409_while_credits_marker_set(visual_db, monkeypatch) -> None:
+    """Spec §5.9: after a Comfy 402, Generate and Regenerate are refused for ten minutes, before any art-director call."""
+    s, p = visual_db.session, visual_db.proposal
+    assert service.CREDITS_MESSAGE == "Comfy Cloud refused the job: subscription or credits required"  # byte for byte: the MCP generate_visuals text quotes it
+    service.mark_credits_exhausted()
+    with pytest.raises(VisualConflict, match="subscription or credits required"):
+        service.start_generation(s, p)
+    with pytest.raises(VisualConflict, match="subscription or credits required"):
+        service.regenerate(s, p, "cover", SCENE)
+    assert service.latest_request(s, p.id) is None and service.candidates_by_slot(s, p.id)["cover"] == []  # no art-director call, nothing queued
+    later = service._now() + timedelta(minutes=10, seconds=1)
+    monkeypatch.setattr(service, "_now", lambda: later)
+    assert service.credits_exhausted() is False
+    assert service.start_generation(s, p).slots == ["cover"]  # ten minutes on, Generate is accepted again
+
+
+def test_regenerate_retired_key_409(visual_db) -> None:
+    s, p = visual_db.session, visual_db.proposal
+    for key in ("banner_issues", "concept_1"):
+        with pytest.raises(VisualConflict, match="slot retired"):
+            service.regenerate(s, p, key, SCENE)
+        with pytest.raises(VisualConflict, match="slot retired"):
+            service.update_slot(s, p, key, scene=SCENE)
+        with pytest.raises(VisualConflict, match="slot retired"):
+            service.update_slot(s, p, key, skipped=True)
+    assert all(not service.candidates_by_slot(s, p.id)[key] for key in ("banner_issues", "concept_1"))  # nothing was queued
+    assert service.slot_rows(s, p.id) == {}  # no row was created either
+    with pytest.raises(LookupError):  # an unknown key is still a 404, not a 409
+        service.regenerate(s, p, "footer", SCENE)
+
+
 def test_update_slot_rules(visual_db) -> None:
     s, p = visual_db.session, visual_db.proposal
     with pytest.raises(VisualRejected, match="Only concept slots"):
         service.update_slot(s, p, "cover", caption="A caption")
-    with pytest.raises(VisualRejected, match=r"\$"):
-        service.update_slot(s, p, "concept_1", caption="Saves $40k")
-    row = service.update_slot(s, p, "concept_1", scene=SCENE, caption="  One record   for every job ")
-    assert row.scene == SCENE and row.caption == "One record for every job"
-    s.add(ProposalVisualRequest(proposal_id=p.id, slots_json='["concept_1"]', status="queued"))
+    s.add(ProposalVisualRequest(proposal_id=p.id, slots_json='["cover"]', status="queued"))
     s.commit()
     with pytest.raises(VisualConflict):
-        service.update_slot(s, p, "concept_1", scene=SCENE)
-    assert service.update_slot(s, p, "concept_1", skipped=True).skipped is True
+        service.update_slot(s, p, "cover", scene=SCENE)
+    assert service.update_slot(s, p, "cover", skipped=True).skipped is True
 
 
 def test_pick_rules(visual_db) -> None:
@@ -195,6 +221,18 @@ def test_pick_rules(visual_db) -> None:
     row = service.pick(s, p, "cover", cover.id)
     assert row.approved_candidate_id == cover.id and row.skipped is False
     assert service.pick(s, p, "cover", None).approved_candidate_id is None
+
+
+def test_pick_clear_on_retired_key_allowed(visual_db) -> None:
+    s, p = visual_db.session, visual_db.proposal
+    legacy = add_candidate(s, p.id, "banner_issues")
+    with pytest.raises(VisualConflict, match="slot retired"):
+        service.pick(s, p, "banner_issues", legacy.id)
+    row = service.slot_row(s, p.id, "banner_issues")  # the pick an older proposal already holds, written as the data is
+    row.approved_candidate_id = legacy.id
+    s.commit()
+    assert service.state(s, p)["slots"][1]["status"] == "approved"
+    assert service.pick(s, p, "banner_issues", None).approved_candidate_id is None  # "Clear pick" stays possible
 
 
 def test_candidate_file_rules(visual_db) -> None:

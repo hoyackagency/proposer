@@ -123,3 +123,11 @@ def test_update_proposal_passes_include_glance() -> None:
     fake = FakeClient()
     call(build_server(fake), "update_proposal", {"proposal_id": "p1", "include_glance": False})
     assert fake.calls[-1][3] == {"include_glance": False}
+
+
+def test_max_charts_copy_says_five() -> None:
+    from proposer_mcp.server import INSTRUCTIONS
+
+    descriptions = {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    assert "carry up to five charts" in INSTRUCTIONS and "four charts" not in INSTRUCTIONS
+    assert "draw up to five charts" in descriptions["update_proposal"] and "four charts" not in descriptions["update_proposal"]
