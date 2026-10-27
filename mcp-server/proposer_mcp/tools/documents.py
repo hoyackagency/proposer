@@ -34,8 +34,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def check_document(proposal_id: str, format: str = "pdf") -> dict:
         """Dry-run the export check without saving a document. Returns {findings: [{id, severity, section,
         message, excerpt}], ...}. Use it before generate_document to see blocking problems and warnings.
-        For a PDF the result also has the layout report (check_report.layout in a generate_document record): every
-        page's fill, the repairs made, the pages left under 75% with the reason, and the client-facing wording the
+        For a PDF the result also has the layout report under its top-level `layout` key (generate_document returns the
+        same report as check_report.layout): every page's fill, the repairs made, the pages left under 75% with the reason, and the client-facing wording the
         layout pass placed (tightened sections, fillers, pull lines, action titles).
         Show the placed wording to the owner before sending."""
         fmt = format.lower().strip()

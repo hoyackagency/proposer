@@ -98,7 +98,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         The art-director Hermes profile writes one scene from the draft, then Comfy Cloud renders two candidates
         (a few minutes). Standard proposals only. Returns 409 while the automatic review runs, while a generation is
         already in progress, or for ten minutes after Comfy Cloud refused a job for credits (the 409 detail then
-        reads 'Comfy Cloud refused the job: subscription or credits required'). Poll get_visuals.
+        reads 'Comfy Cloud refused the job: subscription or credits required'): that is the credits hold, so wait about
+        ten minutes and do not retry in a loop. Poll get_visuals.
         """
         return _summary(client.post(f"/proposals/{str(proposal_id)}/visuals/generate"))
 
@@ -110,7 +111,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         two to four sentences describing only the picture: no names, brands, text, digits, quotes or people.
         An existing pick stays in the documents until the owner picks again in the Visuals panel of the Proposer UI.
         Returns 409 while the slot's earlier candidates are still being generated (each one is a paid job): wait until
-        get_visuals shows them settled, then call again.
+        get_visuals shows them settled, then call again. It also returns 409 for ten minutes after Comfy Cloud refused
+        a job for credits (the 409 detail reads 'Comfy Cloud refused the job: subscription or credits required'): that is
+        the credits hold, so wait about ten minutes and do not retry in a loop.
         """
         return _summary(client.post(f"/proposals/{str(proposal_id)}/visuals/{slot}/regenerate", json=compact(scene=scene)))
 

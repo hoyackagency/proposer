@@ -175,3 +175,14 @@ def test_hint_shows_credits_message() -> None:
     assert summary["hint"] == f"The last generation failed: {CREDITS_MESSAGE}"
     assert summary["slots"][0]["failed_candidates"] == 2 and summary["slots"][0]["last_error"] == CREDITS_MESSAGE
     assert "No visual work" not in summary["hint"]
+
+
+def test_visual_tools_name_the_credits_hold() -> None:
+    """Design §5.9: Generate and Regenerate both answer 409 for ten minutes after Comfy refuses a job for credits; each tool says
+    so, quotes the detail, and tells the caller to wait rather than retry."""
+    described = {name: " ".join(text.split()) for name, text in _descriptions().items()}
+    for name in ("generate_visuals", "regenerate_visual"):
+        text = described[name]
+        assert "ten minutes after Comfy Cloud refused a job for credits" in text, name
+        assert "Comfy Cloud refused the job: subscription or credits required" in text, name
+        assert "credits hold" in text and "do not retry in a loop" in text, name

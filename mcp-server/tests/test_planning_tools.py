@@ -125,7 +125,6 @@ def test_update_proposal_passes_include_glance() -> None:
     assert fake.calls[-1][3] == {"include_glance": False}
 
 
-# mcp-server/tests/test_planning_tools.py
 def test_max_charts_copy_says_five() -> None:
     from proposer_mcp.server import INSTRUCTIONS
 

@@ -48,3 +48,12 @@ def test_document_tool_descriptions_name_the_layout_report() -> None:
     descriptions = {tool.name: tool.description for tool in asyncio.run(build_server(FakeClient()).list_tools())}
     for name in ("generate_document", "check_document"):
         assert "check_report.layout" in descriptions[name] and "placed wording" in descriptions[name], name
+
+
+def test_check_document_names_the_top_level_layout_key() -> None:
+    """The dry-run route returns the check report itself, so the layout block is its top-level `layout` key; only a
+    generate_document record nests it under check_report."""
+    descriptions = {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(build_server(FakeClient()).list_tools())}
+    assert "top-level `layout` key" in descriptions["check_document"]
+    assert "check_report.layout in a generate_document record" not in descriptions["check_document"]
+    assert "check_report.layout" in descriptions["generate_document"]
