@@ -1,12 +1,14 @@
 import html
 import base64
+import hashlib
+import json
 import logging
 import mimetypes
 import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from uuid import UUID, uuid4
 from datetime import datetime
@@ -39,11 +41,13 @@ from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
 from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
-from app.services.layout.measure import sentinel_html
+from app.services.layout.holes import LIMITS, Limits
+from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
 from app.services.layout.overrides import LayoutOverrides, SectionInsert, SectionReplace
+from app.services.layout.repair import run_layout_pass
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
-from app.services.proposal_writer_service import latest_proposal_draft
+from app.services.proposal_writer_service import _latest_writer_run, latest_proposal_draft
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LOGO_PATH = REPO_ROOT / "assets" / "logo-light.png"
@@ -404,7 +408,8 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
                       force=force, persist=persist)
 
 
-def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True) -> GeneratedDocument:
+def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True,
+                 limits: Limits = LIMITS) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
     if gov:
         from app.services.gov_document_service import export
@@ -416,7 +421,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
     document_id = uuid4()
     # The PDF and its intermediates share the Markdown's stem. All of them are claimed before anything is written, so
     # none replaces an existing file and a collision leaves nothing behind. Only the PDF stays: finish() removes the
-    # Markdown and the print HTML, the draft PDF goes once its TOC is read, and a failure removes them all.
+    # Markdown and the print HTML, the draft PDF goes once the layout pass is done, and a failure removes them all.
     stem = Path(artifact_name(proposal.title, proposal.version, document_id, "md")).stem
     markdown_target, pdf_path, html_path, draft_pdf_path = (
         claim(directory / f"{stem}{suffix}") for suffix in (".md", ".pdf", ".print.html", ".draft.pdf"))
@@ -427,15 +432,51 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         charts = _draft_charts(draft)
         header, fonts = _print_header(proposal, client), design_tokens.font_face_css("data")
         tiles = _print_tiles(proposal, client, draft)
-        html_path.write_text(_markdown_to_print_html(markdown_path, charts=charts, visuals=visuals, title=title, header=header,
-                                                     fonts=fonts, tiles=tiles), encoding="utf-8")
-        _render_html_to_pdf(html_path, draft_pdf_path)
-        toc_pages = _extract_pdf_toc_pages(draft_pdf_path)
+        markdown = markdown_path.read_text(encoding="utf-8")
+        # The TOC digits come from a render of the same layout: toc_cache holds those read from the last render of a layout
+        # (by _layout_key), printed those its last render printed. The first render of a layout prints none; its final render
+        # prints the ones read from the measuring render; the check below compares the final's own with what it printed.
+        toc_cache: dict[str, dict[str, int]] = {}
+        printed: dict[str, dict[str, int]] = {}
+
+        def render(overrides: LayoutOverrides) -> tuple[Path, LayoutMeasure]:
+            """Print the document with these overrides, answering the PDF and its measure. A measuring render (sentinels)
+            goes to the draft PDF and is measured with every section's sentinel; the final render, which ships, has none."""
+            target = draft_pdf_path if overrides.sentinels else pdf_path
+            key = _layout_key(overrides)
+            printed[key] = toc_cache.get(key, {})
+            html_path.write_text(_markdown_to_print_html(
+                markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level),
+                visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides), encoding="utf-8")
+            _render_html_to_pdf(html_path, target)
+            digits = _extract_pdf_toc_pages(target, headings=_toc_headings(overrides))
+            if not overrides.sentinels:
+                toc_cache[key] = digits
+                return target, measure_pdf(target, {})
+            repaired = _layout_sentinels(markdown, overrides)
+            # Measured with the whole section map: the glance's first page then carries the glance, whatever comes before it,
+            # and a spill reads as a spill. The measure is narrowed to the sections the pass repairs afterwards.
+            measure = measure_pdf(target, _sentinel_map(markdown) | repaired)
+            # The digits count the physical pages of this render, the empty page a sentinel adds included; the final render has none.
+            toc_cache[key] = {heading: page - sum(1 for dropped in measure.dropped_pages if dropped < page) for heading, page in digits.items()}
+            return target, _narrow_measure(measure, set(repaired.values()))
+
+        run = _latest_writer_run(session, proposal_id)
+        draft_raw = json.loads(run.output_json) if run is not None else {}  # no writer run (a draft held in memory): nothing to hash
+        result = run_layout_pass(render, kit=None, kit_state="absent", draft_raw=draft_raw, section_texts=_extract_markdown_sections(markdown),
+                                 include_charts=getattr(proposal, "include_charts", True), page_count_hint=0, limits=limits,
+                                 seed=int.from_bytes(hashlib.sha256(str(proposal.id).encode()).digest()[:4], "big"))
+        key = _layout_key(result.overrides)
+        if toc_cache[key] != printed[key]:
+            # The final render paginated differently from the measuring render it took its digits from: print its own.
+            if result.renders < limits.max_renders:
+                render(result.overrides)
+                result.renders += 1
+                result.report.renders = result.renders
+            else:
+                LOGGER.warning("export %s: the table of contents prints page numbers that differ from the final render's, and the render cap is spent", document_id)
         draft_pdf_path.unlink(missing_ok=True)
-        print_html = _markdown_to_print_html(markdown_path, toc_pages=toc_pages, charts=charts, visuals=visuals, title=title,
-                                             header=header, fonts=fonts, tiles=tiles)
-        html_path.write_text(print_html, encoding="utf-8")
-        _render_html_to_pdf(html_path, pdf_path)
+        print_html = html_path.read_text(encoding="utf-8")  # the last HTML written: the one the shipped PDF was printed from
 
         facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
@@ -444,7 +485,39 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
                       version=proposal.version, text=text, facts=facts, force=force, persist=persist,
-                      cleanup=(markdown_path, html_path))
+                      cleanup=(markdown_path, html_path), layout=result.report)
+
+
+def _layout_key(overrides: LayoutOverrides) -> str:
+    """The layout a render prints, as one canonical string: every lever of the overrides but the measuring marks. A measuring
+    render and the final render of the same layout share a key, so the final can print the TOC digits the first one read."""
+    return json.dumps(asdict(replace(overrides, sentinels=False)), sort_keys=True, separators=(",", ":"), default=sorted)
+
+
+def _toc_headings(overrides: LayoutOverrides) -> list[str]:
+    """The headings the printed TOC gives a page for: TOC_ITEMS, and a filler section's heading right after its anchor."""
+    items = list(TOC_ITEMS)
+    filler = overrides.filler
+    if filler is not None and filler.after_heading in items:
+        items.insert(items.index(filler.after_heading) + 1, filler.heading)
+    return items
+
+
+def _layout_sentinels(markdown: str, overrides: LayoutOverrides) -> dict[str, str]:
+    """slug -> heading of the sections the layout pass repairs: the glance, the packable sections this Markdown has, and the
+    filler section the overrides add. Front matter and the contract are left out, so they never hold holes."""
+    repaired = {GLANCE_HEADING, *PACKABLE_EXPORT_SECTIONS}
+    sentinels = {slug: heading for slug, heading in _sentinel_map(markdown).items() if heading in repaired}
+    if overrides.filler is not None:
+        sentinels[_section_slug(overrides.filler.heading)] = overrides.filler.heading
+    return sentinels
+
+
+def _narrow_measure(measure: LayoutMeasure, headings: set[str]) -> LayoutMeasure:
+    """The measure with every section outside `headings` taken off its pages and its section ends. Every page stays, with its
+    fill, so the report lists the whole document; the cover, the contents and the contract simply carry no section."""
+    pages = tuple(PageFill(page.page, page.fill, tuple(section for section in page.sections if section in headings)) for page in measure.pages)
+    return LayoutMeasure(measure.page_count, pages, tuple(end for end in measure.sections if end.heading in headings), measure.dropped_pages)
 
 
 def _render_markdown(
@@ -699,11 +772,12 @@ def _estimate_print_units(heading: str, body: str, *, tiles: bool = False) -> in
             + (TILES_PRINT_UNITS if tiles and heading == GLANCE_HEADING else 0))
 
 
-def _extract_pdf_toc_pages(pdf_path: Path) -> dict[str, int]:
+def _extract_pdf_toc_pages(pdf_path: Path, headings: list[str] | None = None) -> dict[str, int]:
+    """The page each TOC heading first prints on (TOC_ITEMS, or `headings`: a layout filler section is a TOC row too)."""
     reader = PdfReader(str(pdf_path))
     pages = [page.extract_text() or "" for page in reader.pages]
     toc_pages: dict[str, int] = {}
-    for item in TOC_ITEMS:
+    for item in headings or TOC_ITEMS:
         page_number = _first_heading_page(pages, item)
         if page_number is not None:
             toc_pages[item] = page_number

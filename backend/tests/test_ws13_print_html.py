@@ -13,6 +13,7 @@ from app.models import Client
 from app.services import engagement_binding
 from app.services.engine_pricing import bind_standard
 from app.services.export_check import extract
+from app.services.layout.holes import LIMITS
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
@@ -199,7 +200,7 @@ def test_print_html_embeds_fonts(standard_bound, tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(docs, "_render_html_to_pdf", fake_print)
     docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False)
-    assert len(printed) == 2
+    assert 2 <= len(printed) <= LIMITS.max_renders  # the blank page the fake prints measures no section: two renders, as it happens
     for html in printed:
         assert html.count("data:font/ttf;base64,") == 5 and "/api/v1/assets/fonts/" not in html
         assert '@top-left { content: "LMI Automation"' in html

@@ -12,7 +12,10 @@ from app.services.export_check import gate
 from app.services.export_check.model import ExportBlocked, ExportFacts, ExportText, Section
 from app.services.layout.report import LayoutReport
 
+from tests.test_charts_binding import fake_render  # noqa: F401  (fixture)
+from tests.test_engagement_binding import standard_bound  # noqa: F401  (fixture)
 from tests.test_msa_2026 import TEMPLATE, add_unfillable_field, api, bound  # noqa: F401  (fixtures)
+from tests.visual_fixtures import visual_db  # noqa: F401  (fixture)
 
 
 @pytest.fixture
@@ -114,6 +117,28 @@ def test_pdf_layout_spill_is_a_warning_not_an_error(pdf_out, monkeypatch) -> Non
     record = docs_module.generate_pdf(s, proposal.id)
     assert "layout_overflow" in {f["id"] for f in json.loads(record.check_report_json)["findings"]}
     assert [r.format for r in rows(s)] == ["pdf"]
+
+
+def test_check_report_json_has_layout_block(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
+    from pypdf import PdfWriter
+
+    s, proposal, _ = standard_bound
+
+    def fake_print(html_path, pdf_path):
+        writer = PdfWriter()
+        writer.add_blank_page(612, 792)
+        with open(pdf_path, "wb") as handle:
+            writer.write(handle)
+
+    monkeypatch.setattr(docs_module, "_render_html_to_pdf", fake_print)
+    record = docs_module.generate_pdf(s, proposal.id, force=True, output_dir=tmp_path / "pdf", persist=False)
+    layout = json.loads(record.check_report_json)["layout"]
+    assert layout["kit_state"] == "absent" and layout["renders"] == 2
+    assert layout["pages"] == [{"page": 1, "fill": 0.0, "sections": []}]  # one blank page: no ink, no section
+    assert layout["repairs"] == [] and layout["left"] == [] and layout["declined"] == [] and layout["wording"] == []
+    assert layout["kinds_used"] == ["investment", "phases", "hours"]  # today's glance and Pricing charts count, in document order
+    word = docs_module.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx", persist=False)
+    assert json.loads(word.check_report_json)["layout"] is None
 
 
 def test_gov_export_is_checked_blocked_and_forced(request) -> None:

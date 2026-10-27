@@ -1,14 +1,31 @@
 """Task 6: the render–measure–repair loop over a scripted render callable, and the export's layout report."""
 
+import json
+import shutil
+import tempfile
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+from pypdf import PdfWriter
+
+import app.services.document_service as docs
+from app.services import charts
+from app.services.engagement import GLANCE_HEADING
 from app.services.layout.holes import LIMITS, find_holes
-from app.services.layout.overrides import LayoutOverrides
-from app.services.layout.repair import _existing_kinds, _left_reason, run_layout_pass
+from app.services.layout.measure import SENTINEL_PREFIX, measure_pdf
+from app.services.layout.overrides import FillerInsert, LayoutOverrides
+from app.services.layout.repair import PassState, _existing_kinds, _left_reason, plan_repairs, run_layout_pass
 from app.services.layout.report import PageOut
 from tests.layout.test_holes import GLANCE, ISSUES, OVERVIEW, PRICING, SCOPE, SOLUTIONS, _measure
+from tests.layout.test_measure import _fake_pdf
 from tests.layout.test_repair_rung1 import EXEC, _y
+from tests.test_charts_binding import fake_render  # noqa: F401
+from tests.test_engagement_binding import standard_bound  # noqa: F401
+from tests.visual_fixtures import visual_db  # noqa: F401
+
+needs_chromium = pytest.mark.skipif(charts.render.find_chromium() is None, reason="no Chromium")
 
 
 def _scripted(measures):
@@ -171,3 +188,164 @@ def test_existing_kinds_are_the_marker_kinds_in_document_order() -> None:
     first = _measure([(0.95, (GLANCE,))], {GLANCE: (3, _y(0.95))}, first_page=3)
     render, _ = _scripted([first])
     assert _run(render, texts).report.kinds_used == ["investment", "phases", "hours"]
+
+
+def _blank_pdf(path: Path) -> None:
+    writer = PdfWriter()
+    writer.add_blank_page(612, 792)
+    with open(path, "wb") as handle:
+        writer.write(handle)
+
+
+def test_final_toc_pages_match_final_render(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
+    """The final render prints the digits read from its predecessor; when the final's own pagination differs, one more
+    render within the cap prints the corrected digits (Review Focus 4)."""
+    s, p, _ = standard_bound
+    printed: list[str] = []
+
+    def fake_print(html_path, pdf_path):
+        printed.append(html_path.read_text(encoding="utf-8"))
+        _blank_pdf(pdf_path)
+
+    monkeypatch.setattr(docs, "_render_html_to_pdf", fake_print)
+    digits = iter([{"Pricing": 5}, {"Pricing": 6}, {"Pricing": 6}])  # read after pass 1, after the final, after the re-render
+    monkeypatch.setattr(docs, "_extract_pdf_toc_pages", lambda path, headings=None: next(digits))
+    record = docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False)
+    assert len(printed) == 3
+    assert "<td>6  Pricing</td><td></td>" in printed[0] and "<td>6  Pricing</td><td>5</td>" in printed[1] and "<td>6  Pricing</td><td>6</td>" in printed[2]
+    assert SENTINEL_PREFIX in printed[0] and SENTINEL_PREFIX not in printed[1] and SENTINEL_PREFIX not in printed[2]
+    assert json.loads(record.check_report_json)["layout"]["renders"] == 3
+    printed.clear()
+    digits = iter([{"Pricing": 5}, {"Pricing": 5}])  # digits stable: two renders, as today
+    docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf2", persist=False)
+    assert len(printed) == 2
+
+
+def test_toc_mismatch_at_the_render_cap_is_logged_not_rerendered(standard_bound, fake_render, tmp_path, monkeypatch, caplog) -> None:
+    """The extra render that prints the final's own digits stays inside the cap: with the cap spent, the export keeps the
+    digits it printed and says so in the log."""
+    s, p, _ = standard_bound
+    printed: list[str] = []
+
+    def fake_print(html_path, pdf_path):
+        printed.append(html_path.read_text(encoding="utf-8"))
+        _blank_pdf(pdf_path)
+
+    monkeypatch.setattr(docs, "_render_html_to_pdf", fake_print)
+    digits = iter([{"Pricing": 5}, {"Pricing": 6}])
+    monkeypatch.setattr(docs, "_extract_pdf_toc_pages", lambda path, headings=None: next(digits))
+    with caplog.at_level("WARNING", logger="app.document_service"):
+        record = docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False, limits=replace(LIMITS, max_renders=2))
+    assert len(printed) == 2 and "<td>6  Pricing</td><td>5</td>" in printed[1]  # the cap is two: no third render
+    assert json.loads(record.check_report_json)["layout"]["renders"] == 2
+    assert "render cap is spent" in caplog.text
+
+
+def test_toc_digits_of_a_sentinel_render_are_corrected_by_its_dropped_pages(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
+    """P66: a sentinel can add an empty page that measure_pdf leaves out (dropped_pages, physical numbers), and the digits read
+    from that render's PDF count it. The final render prints them corrected, so its own digits verify without a third render."""
+    s, p, _ = standard_bound
+    printed: list[str] = []
+
+    def fake_print(html_path, pdf_path):
+        printed.append(html_path.read_text(encoding="utf-8"))
+        _blank_pdf(pdf_path)
+
+    def toc(path, headings=None):
+        if path.name.endswith(".draft.pdf"):  # the pass-1 render: physical pages, an empty page 5 among them
+            return {"Overview & Objectives": 4, "Pricing": 7, "Executive Summary": 8}
+        return {"Overview & Objectives": 4, "Pricing": 6, "Executive Summary": 7}  # the final render: no sentinels, no empty page
+
+    def measured(path, sentinels):
+        measure = measure_pdf(path, sentinels)
+        return replace(measure, dropped_pages=(5,)) if sentinels else measure
+
+    monkeypatch.setattr(docs, "_render_html_to_pdf", fake_print)
+    monkeypatch.setattr(docs, "_extract_pdf_toc_pages", toc)
+    monkeypatch.setattr(docs, "measure_pdf", measured)
+    docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False)
+    assert len(printed) == 2  # the corrected digits equal the final render's own: no extra render
+    assert "<td>2  Overview &amp; Objectives</td><td></td>" in printed[0]  # nothing is known before the first render
+    # Pages before the dropped one are untouched; the ones after it move down by one.
+    assert ("<td>2  Overview &amp; Objectives</td><td>4</td>" in printed[1] and "<td>6  Pricing</td><td>6</td>" in printed[1]
+            and "<td>7  Executive Summary</td><td>7</td>" in printed[1])
+
+
+def test_a_spilled_glance_is_a_spill_after_the_narrowing(tmp_path) -> None:
+    """P19: the render measures with the full section map and narrows the measure to the sections the pass repairs afterwards.
+    Measured with the narrowed map alone, the glance is the first key and its first page would carry no section, so its second
+    page would read as a section's last page and the glance fit (spill only) would never fire on a real export."""
+    markdown = ("# Proposal\n\n# Table of Contents\n\n# Document Version History\n\nv1\n\n# Engagement at a Glance\n\nBody.\n\n"
+                "# Overview & Objectives\n\nBody.\n")
+    overrides = LayoutOverrides(sentinels=True)
+    narrow = docs._layout_sentinels(markdown, overrides)
+    assert set(narrow.values()) == {GLANCE_HEADING, OVERVIEW}  # front matter is out
+    full = docs._sentinel_map(markdown) | narrow
+    assert set(full.values()) == {"Table of Contents", "Document Version History", GLANCE_HEADING, OVERVIEW}
+    pdf = _fake_pdf(tmp_path / "glance.pdf", [
+        [("Cover", 3.0)],                                                              # page 1: the cover
+        [("Contents", 1.5), ("LAYOUTMARK-table-of-contents", 4.0), ("History", 5.0), ("LAYOUTMARK-document-version-history", 8.0)],
+        [("Glance tables", 1.0), ("Glance chart", 9.9)],                               # page 3: the glance, full
+        [("Glance tail", 1.2), ("LAYOUTMARK-engagement-at-a-glance", 2.0)],            # page 4: it spills; the glance ends here
+        [("Overview body", 2.0), ("LAYOUTMARK-overview-objectives", 9.0)],
+    ])
+    measure = docs._narrow_measure(measure_pdf(pdf, full), set(narrow.values()))
+    assert [page.sections for page in measure.pages] == [(), (), (GLANCE_HEADING,), (GLANCE_HEADING,), (OVERVIEW,)]
+    assert [end.heading for end in measure.sections] == [GLANCE_HEADING, OVERVIEW] and measure.page_count == 5
+    assert [(hole.page, hole.section, hole.origin) for hole in find_holes(measure)] == [(4, GLANCE_HEADING, "spill")]
+    state = PassState(used_kinds=set(), added_per_section={}, tightened=0, fillers=0, charts_total=0)
+    _, repairs, _ = plan_repairs(measure, None, draft_raw={}, section_texts={}, include_charts=True, limits=LIMITS, seed=7,
+                                 state=state, overrides=overrides)
+    assert [(r.hole.page, r.rung, r.detail) for r in repairs] == [(4, "glance_fit", "level 1: out-of-scope pointer")]
+    alone = measure_pdf(pdf, narrow)  # what the narrowed map by itself would have measured
+    assert alone.pages[2].sections == () and [hole.origin for hole in find_holes(alone)] == ["section_last"]
+
+
+@needs_chromium
+def test_export_without_kit_reports_absent(standard_bound, fake_render, monkeypatch, request) -> None:
+    """Review Focus 5: no kit at all — the cover-only document renders with the break rules, rung 1 and the glance fit,
+    and the report says kit_state absent with every page's fill and every left page's reason."""
+    s, p, _ = standard_bound
+    directory = Path(tempfile.mkdtemp(prefix="layout-pdf-", dir=Path(__file__).resolve().parent))  # snap Chromium cannot read /tmp
+    request.addfinalizer(lambda: shutil.rmtree(directory, ignore_errors=True))
+    monkeypatch.setattr(docs, "get_settings", lambda: SimpleNamespace(generated_documents_dir=str(directory)))
+    renders: list[Path] = []
+    real = docs._render_html_to_pdf
+    monkeypatch.setattr(docs, "_render_html_to_pdf", lambda html_path, pdf_path: renders.append(pdf_path) or real(html_path, pdf_path))
+    record = docs.generate_pdf(s, p.id, force=True, persist=False)
+    layout = json.loads(record.check_report_json)["layout"]
+    pages = docs._pdf_page_text(directory / record.storage_key)
+    assert layout["kit_state"] == "absent" and 2 <= layout["renders"] == len(renders) <= LIMITS.max_renders
+    assert [page["page"] for page in layout["pages"]] == list(range(1, len(pages) + 1))
+    assert all(0.0 <= page["fill"] <= 1.0 for page in layout["pages"])
+    assert layout["pages"][0]["sections"] == [] and layout["pages"][1]["sections"] == []  # the cover, the TOC page
+    assert any(GLANCE_HEADING in page["sections"] for page in layout["pages"]) and any("Pricing" in page["sections"] for page in layout["pages"])
+    assert layout["kinds_used"] == ["investment", "phases", "hours"]  # document order
+    for left in layout["left"]:
+        assert left["fill"] <= 0.75 and left["reason"]
+        assert "layout kit not ready" in left["reason"] or "glance" in left["reason"]
+    assert all(SENTINEL_PREFIX not in page for page in pages)  # the final render carries no sentinel text
+    assert [path.suffix for path in directory.iterdir()] == [".pdf"]  # the measured renders and the by-products are gone
+
+
+def test_layout_key_and_toc_headings() -> None:
+    """The key names the layout, not the measuring marks or the order a set was built in; a filler section is a TOC row."""
+    marked = LayoutOverrides(sentinels=True, compact_headings={ISSUES, SOLUTIONS}, glance_fit_level=2)
+    final = LayoutOverrides(sentinels=False, compact_headings={SOLUTIONS, ISSUES}, glance_fit_level=2)
+    assert docs._layout_key(marked) == docs._layout_key(final)
+    assert docs._layout_key(LayoutOverrides()) != docs._layout_key(LayoutOverrides(compact_headings=set()))  # the estimate vs nothing packed
+    assert docs._layout_key(final) != docs._layout_key(replace(final, glance_fit_level=3))
+    assert docs._layout_key(final) != docs._layout_key(replace(final, compact_headings={ISSUES}))
+    filler = FillerInsert(after_heading=PRICING, heading="Engagement cadence", html="<p>x</p>", wording="x")
+    assert docs._layout_key(final) != docs._layout_key(replace(final, filler=filler))
+    assert docs._toc_headings(LayoutOverrides()) == docs.TOC_ITEMS and docs._toc_headings(LayoutOverrides()) is not docs.TOC_ITEMS
+    with_filler = docs._toc_headings(LayoutOverrides(filler=filler))
+    assert with_filler[with_filler.index(PRICING) + 1] == "Engagement cadence" and len(with_filler) == len(docs.TOC_ITEMS) + 1
+
+
+def test_extract_pdf_toc_pages_reads_the_headings_it_is_given(tmp_path) -> None:
+    pdf = _fake_pdf(tmp_path / "toc.pdf", [[("Cover", 3.0)], [("Contents", 2.0)], [("Engagement cadence", 1.0), ("Text", 2.0)],
+                                           [("Pricing", 1.0), ("Text", 2.0)]])
+    assert docs._extract_pdf_toc_pages(pdf) == {PRICING: 4}  # TOC_ITEMS by default
+    assert docs._extract_pdf_toc_pages(pdf, ["Engagement cadence", PRICING]) == {"Engagement cadence": 3, PRICING: 4}
+    assert docs._extract_pdf_toc_pages(pdf, ["Appendices"]) == {}  # a heading the document does not print is left out
