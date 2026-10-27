@@ -8,7 +8,7 @@ the formats below use placeholders only.
 
 | File | Holds |
 |---|---|
-| `hermes/profiles.yaml` | the pinned `hermes_version`, the root gateway settings, and 24 profiles (model, provider, base URL, reasoning effort, soul, extra key names) |
+| `hermes/profiles.yaml` | the pinned `hermes_version`, the root gateway settings, and 25 profiles (model, provider, base URL, reasoning effort, soul, extra key names) |
 | `hermes/souls/` | each profile's persona (`SOUL.md` source) |
 | `hermes/bootstrap.py` | builds or checks a Hermes root from the declaration: profiles, root config, the gateway message-cap patch, systemd units, the review manifest; then checks the gateway |
 | `hermes/harness.py` | the declaration loader and the hardened config renderer (memory off, no tools, no MCP servers, no fallbacks) |
@@ -33,6 +33,8 @@ profile the fresh manifest does not attest.
 
 The reviewers are the CEO, CFO, COO and CTO lenses, each across four models. `profiles.yaml` is the source of
 truth; the table is a copy and a test keeps every profile name here.
+
+`layout-editor` prepares the layout kit (chart candidates, tightened sections, held-back fillers, pull lines) that the PDF export's spill repair places; it declares effort `max` and a 1500 s budget like the other specialists, and Proposer calls it at effort `high` (caller `layout.kit`, one structured call, no retries).
 
 ## 2. Prerequisites
 
@@ -121,7 +123,7 @@ truth; the table is a copy and a test keeps every profile name here.
    profile outside `--only` that cannot be attested fails it: fix that profile and re-run.
 
 5. **Verify.**
-   - The manifest `~/.hermes/proposer-manifest/review-profiles.json` (non-secret) lists all 24 profiles with a
+   - The manifest `~/.hermes/proposer-manifest/review-profiles.json` (non-secret) lists all 25 profiles with a
      fresh timestamp; `--check` reports `ok` for the manifest line. `docker-compose.yml` mounts the directory
      read-only at `/run/hermes-manifest` (never the file: each refresh replaces it atomically, and a file bind
      mount would keep the old copy until it expires).
@@ -130,7 +132,7 @@ truth; the table is a copy and a test keeps every profile name here.
      `HERMES_REQUIRE_ATTESTATION=false` in the repo-root `.env` (Compose reads it for interpolation) or the shell
      running `docker compose`, then recreate the backend; `backend/.env` does not reach this setting. Then
      `curl -s http://localhost:8000/api/v1/llm/status` shows each role with its profile and whether it is
-     attested (8 of 8 roles attested).
+     attested (9 of 9 roles attested).
    - `POST http://localhost:8000/api/v1/adversarial/preflight` returns `"ready": true`: all 16 reviewers, plus
      `roles`, the attestation of the revision and auditor profiles the master revision runs on.
    - `python backend/scripts/live_smoke.py` runs one real write, one review and one export (about 10 minutes).
@@ -215,7 +217,7 @@ the profile's `extra_env` and its value to the secrets file. In containers, rebu
 `stale_timeout_seconds` is a declared field too: optional, a positive integer, the gateway's per-attempt budget in
 seconds for one model call under that profile. The harness renders it as
 `providers.<provider>.models.<model>.stale_timeout_seconds` in the profile's `config.yaml` (other keys under
-`providers` are kept; a profile that declares none leaves the block alone). The seven specialists declare 1500, the
+`providers` are kept; a profile that declares none leaves the block alone). The eight specialists declare 1500, the
 gateway's hard ceiling for a Codex call: for an `openai-codex` profile the gateway clamps the budget at
 `HERMES_CODEX_HARD_TIMEOUT_SECONDS` (1500 s by default in the pinned 0.21.6), so declare at most 1500 unless that
 gateway environment variable is raised; a larger declaration still checks `ok` (the check compares the configured
