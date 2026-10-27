@@ -2677,7 +2677,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           >
             <Stack spacing={3}>
               <Text color="gray.600">
-                Every standard proposal gets up to four charts and a one-page Engagement at a Glance summary, computed from the pricing model.
+                Every standard proposal gets up to five charts and a one-page Engagement at a Glance summary, computed from the pricing model.
               </Text>
               <HStack justify="space-between" align="center">
                 <Text fontWeight="600">Include charts</Text>

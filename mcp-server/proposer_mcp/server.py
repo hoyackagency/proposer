@@ -74,7 +74,7 @@ it from the planning catalog. get_planning_catalog and quote_planning_scope pric
 without a proposal.
 Optional visuals (standard proposals, WS5): generate_visuals, then poll get_visuals; the owner picks the cover image
 in the Proposer UI (no tool picks or approves images). update_proposal(include_visuals=false) turns it off.
-Standard proposals carry up to four charts and an Engagement at a Glance page; include_charts / include_glance on
+Standard proposals carry up to five charts and an Engagement at a Glance page; include_charts / include_glance on
 update_proposal turn them off.
 Use list_msa_templates to choose a contract, and manage reusable settings with the
 campaign and agent-config tools.

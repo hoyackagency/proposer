@@ -228,10 +228,11 @@ def test_alt_sentences() -> None:
 
 def test_kinds_and_max_charts() -> None:
     s = _schedule()
-    assert data.KINDS == ("heatmap", "timeline", "cone", "phases", "hours", "investment")
-    assert charts.MAX_CHARTS == 4
+    assert data.KINDS == ("heatmap", "timeline", "cone", "phases", "hours", "investment")  # the two marker paths, unchanged
+    assert data.KIT_KINDS == ("pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone")  # drawn only through resolve_kit, never by a marker
+    assert charts.MAX_CHARTS == 5  # Task 7: the pass budgets five charts or tables, counting today's glance and Pricing charts
     assert charts.kinds_for("model", s) == ("phases", "hours", "investment")
-    assert len(charts.kinds_for("engine", s)) == charts.MAX_CHARTS == 4
+    assert len(charts.kinds_for("engine", s)) == 4 <= charts.MAX_CHARTS  # the engine path still prints four
 
 
 def test_trivial_schedule_kinds() -> None:
@@ -413,3 +414,18 @@ def test_registry_heights_match_the_spec_heights() -> None:
     for kind, spec in fixed.items():
         assert registry.REGISTRY[kind].height_px == spec["height"], kind
     assert registry.REGISTRY["investment"].height_px is None   # its drawn height is its caller's (glance 182 px, Pricing 300 px)
+
+
+# backend/tests/test_charts_data.py
+def test_max_charts_copy_says_five() -> None:
+    import os
+
+    assert charts.MAX_CHARTS == 5  # the layout budget of spec §5.3 (eight above 30 pages lives in layout/holes.py: LIMITS)
+    repo = Path(__file__).resolve().parents[2]
+    source = repo / "frontend" / "src" / "main.tsx"
+    bundle = sorted(Path(os.environ.get("FRONTEND_DIST", repo / "frontend" / "dist")).glob("assets/*.js"))
+    texts = [source.read_text(encoding="utf-8")] if source.exists() else [p.read_text(encoding="utf-8", errors="replace") for p in bundle]
+    if not texts:
+        pytest.skip("no frontend source or built bundle to read")  # the gate image has the bundle at $FRONTEND_DIST
+    joined = "\n".join(texts)
+    assert "up to five charts" in joined and "up to four charts" not in joined
