@@ -188,7 +188,8 @@ def _gov_export_context(session: Session, proposal_id: UUID):
     draft = latest_proposal_draft(session, proposal_id)
     if isinstance(draft, GovProposalDraft):
         from app.services.engine_pricing import bind_gov
-        return proposal, bind_gov(session, proposal, draft, charts=True)
+        mask = _chart_mask(proposal, session.get(Client, proposal.client_id))
+        return proposal, bind_gov(session, proposal, draft, charts=True, mask=mask)
     if draft is None and proposal.proposal_template == "gov":
         raise ValueError("Generate a valid Gov draft before preview or export")
     return None

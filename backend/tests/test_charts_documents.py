@@ -132,3 +132,20 @@ def test_gov_pdf_exports_with_charts(session, fake_render) -> None:
         assert record.storage_key.endswith(".pdf") and (out / record.storage_key).exists()
     finally:
         shutil.rmtree(out, ignore_errors=True)
+
+
+@pytest.mark.parametrize("safe, expected", [(False, "Mail brandon@hoyack.com"), (True, "Mail ##########")])
+def test_gov_engine_chart_text_is_masked_when_upwork_safe(session, fake_render, monkeypatch, safe, expected) -> None:
+    """P84: the Gov export masks its text, so the engine charts it draws are masked the same way (and untouched when it is not)."""
+    original = dict(charts.BUILDERS)
+    monkeypatch.setitem(charts.BUILDERS, "timeline", lambda view, run, schedule: {**original["timeline"](view, run, schedule), "title": "Mail brandon@hoyack.com"})
+    inner = chart_render.render_chart
+    proposal = seed(session, context=False)
+    proposal.upwork_safe = safe       # before the offer: an Upwork-safe offer is priced with the fee gross-up
+    session.add(proposal); session.commit()
+    generate(session, proposal)
+    offer(session, proposal)
+    drawn = []
+    monkeypatch.setattr(chart_render, "render_chart", lambda spec, cache_dir=None: drawn.append(spec) or inner(spec, cache_dir))
+    docs.render_preview_html(session, proposal.id)
+    assert [s["title"] for s in drawn if s["kind"] == "timeline"] == [expected]

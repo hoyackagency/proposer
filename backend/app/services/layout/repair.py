@@ -42,6 +42,8 @@ NOT_DRAWN = "the chart could not be drawn"
 TEXT_RULE = "chart text fails the export text rules"
 TIGHTEN_SHORT = "the tightened text does not pull the section back"
 TIGHTEN_BUDGET = "two sections are already tightened"
+NO_SPILL = "the section does not run onto this page"
+ALREADY_REPLACED = "the section is already replaced"
 FILLER_BUDGET = "a filler is already placed"
 LEFT_SMALL = "no rung closed a small hole"
 LEFT_MEDIUM = "no rung closed a medium hole"
@@ -355,8 +357,13 @@ def _tightened_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: 
     # The prose alone is measured (ruling P72): the template blocks stay after a replacement and keep their height.
     original = len(_plain_text_for_layout(split_prose_template(section_texts.get(section, ""))[0]))
     ratio = len(_plain_text_for_layout(tight.text)) / original if original else 1.0
-    spills = start_page < hole.page and not any(r.heading == section for r in new.replaces)
-    if not spills or total * (1 - ratio) < last:
+    if any(r.heading == section for r in new.replaces):
+        declined.append(Declined(item=where, reason=ALREADY_REPLACED))
+        return None
+    if start_page >= hole.page:
+        declined.append(Declined(item=where, reason=NO_SPILL))
+        return None
+    if total * (1 - ratio) < last:
         declined.append(Declined(item=where, reason=TIGHTEN_SHORT))
         return None
     new.replaces.append(SectionReplace(heading=section, html=_prose_html(tight.text), wording=tight.text))
@@ -368,10 +375,10 @@ def _filler_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Lay
                  limits: Limits, seed: int, declined: list[Declined]) -> Repair | None:
     from app.services.document_service import PAGE_UNIT_CAPACITY, SECTION_HEADING_UNITS
 
+    if not kit.fillers:  # nothing to place: the rung is skipped and the hole keeps its LEFT_* reason
+        return None
     if state.fillers >= limits.max_fillers or new.filler is not None:
         declined.append(Declined(item=f"page {hole.page} ({hole.section})", reason=FILLER_BUDGET))
-        return None
-    if not kit.fillers:
         return None
     filler = kit.fillers[seed % len(kit.fillers)]
     remaining = hole.free - (len(filler.text) + SECTION_HEADING_UNITS) / PAGE_UNIT_CAPACITY

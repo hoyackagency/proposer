@@ -271,3 +271,25 @@ def test_a_second_candidate_of_a_drawn_kind_is_not_drawn() -> None:
     assert Declined(item=f"candidate kpi_before_after ({SOL})", reason=repair.NOT_DRAWN) in declined
     issues_hole = build_measure([(OV, 4, 4, 9.6), (ISS, 5, 5, 7.5), (SOL, 6, 6, 9.4)])
     assert [(r.hole.section, r.kind) for r in plan(issues_hole, k)[1]] == [(ISS, "kpi_before_after")]
+
+
+def test_tightened_declines_say_why() -> None:
+    """P86: a section that does not run onto the hole page, and one already replaced, each get their own truthful reason."""
+    single = build_measure([(OV, 4, 4, 6.0), (ISS, 5, 5, 9.5), (SOL, 6, 6, 9.4)])              # Overview ends a single page short: no spill
+    _, repairs, declined = plan(single, kit(tightened=[tightened(OV, 0.5)]))
+    assert repairs == [] and Declined(item=f"page 4 ({OV})", reason=repair.NO_SPILL) in declined
+    assert repair.TIGHTEN_SHORT not in [d.reason for d in declined if d.item == f"page 4 ({OV})"]
+    k, state = kit(tightened=[tightened(SOL, 0.5)]), repair.initial_state(TEXTS)
+    overrides, repairs, _ = plan(spill(6.0), k, state=state)
+    assert [r.rung for r in repairs] == ["tightened"]
+    _, repairs, declined = plan(spill(6.0), k, state=state, overrides=overrides)               # the hole is still there after the render
+    assert repairs == [] and Declined(item=f"page 7 ({SOL})", reason=repair.ALREADY_REPLACED) in declined
+
+
+def test_empty_fillers_skip_the_rung_without_a_decline() -> None:
+    """P86: no filler in the kit means no FILLER_BUDGET decline, even with the budget spent; the hole keeps LEFT_LARGE."""
+    state = repair.initial_state(TEXTS)
+    state.fillers = 1
+    _, repairs, declined = plan(spill(2.5), kit(), state=state)
+    assert repairs == [] and FILLER_BUDGET not in [d.reason for d in declined]
+    assert declined[-1] == Declined(item=f"page 7 ({SOL})", reason=LEFT_LARGE)
