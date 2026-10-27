@@ -415,8 +415,39 @@ def height_fraction(kind: ChartKind, candidate: ChartCandidate | None) -> float 
 
 
 def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kinds: set[str], seed: int) -> ChartCandidate | None:
-    raise NotImplementedError
+    """§5.4 / §9 call 26: the candidate for this hole, or None. A candidate stays when its kind is registered with a renderer, lists the
+    section and is unused, its rows pass the kind's schema and density, and its computed height h fits the hole's window
+    free - 0.25 <= h <= free (it fits the free space and lifts the page above 75 %). h falls back to the class fraction only when
+    no height can be computed. The smallest h wins, then the lowest tier, then priority; the seed rotates inside the final group of
+    equals, in candidate order (§5.7 variety, A5). The footprint class is a coarse pre-filter the planner applies, never the fit test."""
+    scored: list[tuple[float, int, int, ChartCandidate]] = []
+    for candidate in candidates:
+        kind = REGISTRY.get(candidate.kind)
+        if (candidate.section != section or kind is None or kind.renderer is None or section not in kind.fits_sections
+                or candidate.kind in used_kinds):
+            continue
+        validated = None
+        if kind.data_schema is not None:
+            validated = _validated(kind, candidate)
+            if validated is None:
+                continue
+        if kind.min_density is not None and validated is not None and not kind.min_density(validated):
+            continue
+        footprint = footprint_for(kind, candidate)
+        if footprint is None:
+            continue
+        height = height_fraction(kind, candidate)
+        if height is None:
+            height = FOOTPRINT_FRACTION[footprint]
+        if hole.free - 0.25 <= height <= hole.free:
+            scored.append((height, kind.tier, kind.priority, candidate))
+    if not scored:
+        return None
+    best = min(entry[:3] for entry in scored)
+    group = [entry[3] for entry in scored if entry[:3] == best]
+    return group[seed % len(group)]
 
 
 def variety_seed(proposal_id: UUID) -> int:
-    raise NotImplementedError
+    """The per-proposal rotation seed: stable across processes (never hash(), which is salted)."""
+    return int.from_bytes(hashlib.sha256(str(proposal_id).encode()).digest()[:4], "big")

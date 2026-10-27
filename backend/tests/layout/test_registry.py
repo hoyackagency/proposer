@@ -149,3 +149,130 @@ def test_min_density_uses_the_page_values() -> None:
     assert cap.min_density(cap_rows(8, 3)) is True
     wbs = REGISTRY["wbs"]   # an unrendered kind keeps the page's text and a row floor from its first integer
     assert wbs.min_text == "≥ 2 levels, ≥ 8 leaves" and wbs.min_density(RowsData(rows=[{}])) is False and wbs.min_density(RowsData(rows=[{}, {}])) is True
+
+
+SECTION = "Solutions That Define Success"
+HOLE_MEDIUM = Hole(page=6, section=SECTION, free=0.40, cls="medium", origin="section_last")   # §5.4's window: [0.40 - 0.25, 0.40] = [0.15, 0.40]
+# h = (drawn px + CAPTION_PX 32) / 902: CAP 48 + 22 x 8 = 224 px -> 0.284 (P24: a map needs 8 capabilities over 3 milestones);
+# STATE 48 + 22 x 4 = 136 px -> 0.186; KPI 72 + 30 x 2 = 132 px -> 0.182
+CAP = ChartCandidate(section=SECTION, kind="capability_map", rows=[{"capability": f"C{i}", "milestones": [f"M{i % 3 + 1}"]} for i in range(8)])
+STATE = ChartCandidate(section=SECTION, kind="current_future", rows=[{"current": f"c{i}", "future": f"f{i}"} for i in range(4)])
+KPI = ChartCandidate(section=SECTION, kind="kpi_before_after", assumption="Figures from the discovery notes",
+                     rows=[{"metric": "Hours per week on data entry", "current": 12, "target": 4, "unit": "hours/week"},
+                           {"metric": "Days to close the books", "current": 9, "target": 3, "unit": "days"}])
+
+
+def test_choose_skips_used_kind() -> None:
+    # both fit [0.15, 0.40]; STATE's 0.186 is the smaller h (CAP draws 0.284), so it wins (at any seed: test_choose_orders_...)
+    assert choose(SECTION, HOLE_MEDIUM, [CAP, STATE], set(), 0) is STATE
+    assert choose(SECTION, HOLE_MEDIUM, [CAP, STATE], {"current_future"}, 0) is CAP
+    assert choose(SECTION, HOLE_MEDIUM, [CAP, STATE], {"capability_map", "current_future"}, 0) is None
+    # never chosen: another section's candidate, an unregistered kind, a kind without a renderer, rows the schema refuses, too few rows
+    others = [ChartCandidate(section="Pricing", kind="pricing_bar", rows=[{}, {}, {}]),
+              ChartCandidate(section=SECTION, kind="nope", rows=[]),
+              ChartCandidate(section=SECTION, kind="architecture", rows=[{}, {}]),
+              ChartCandidate(section=SECTION, kind="current_future", rows=[{"current": "only one side"}] * 4),
+              ChartCandidate(section=SECTION, kind="current_future", rows=[{"current": f"c{i}", "future": f"f{i}"} for i in range(3)]),  # the page says ≥ 4 per side
+              ChartCandidate(section=SECTION, kind="capability_map", rows=None)]
+    assert choose(SECTION, HOLE_MEDIUM, others, set(), 0) is None
+    # A controlled kind without a schema, a density rule or a height (the registries Tasks 8 and 9 build) is judged on its class fraction
+    # alone — height_fraction answers None and call 26 falls back to 0.25, inside [0.15, 0.40] — never an AttributeError.
+    bare = registry.ChartKind(key="bare", label="bare", tier=1, data_source="proposal_content", fits_sections=(SECTION,), renderer="table",
+                              data_schema=None, min_density=None, footprint="quarter", action_title_template="t", claim="c", priority=1)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(REGISTRY, "bare", bare)
+        assert choose(SECTION, HOLE_MEDIUM, [ChartCandidate(section=SECTION, kind="bare")], set(), 0).kind == "bare"
+        assert registry.footprint_for(bare, ChartCandidate(section=SECTION, kind="bare")) == "quarter"
+        assert registry.height_fraction(bare, ChartCandidate(section=SECTION, kind="bare")) is None
+
+
+def test_choose_orders_by_footprint_then_tier_then_priority_then_seed() -> None:
+    """§5.4 / §9 call 26: among the kinds whose computed height h fits, the smallest h, then the lowest tier, then priority; the seed
+    rotates only inside the final tie group (§5.7), so kinds that fit equally vary across proposals (A5). Heights as at the top."""
+    import dataclasses
+
+    # STATE 0.186 < CAP 0.284: the smaller h wins whatever the seed
+    assert [choose(SECTION, HOLE_MEDIUM, [CAP, STATE], set(), seed).kind for seed in range(4)] == ["current_future"] * 4
+    # P24: a map needs 8 capabilities, 48 + 22 x 8 = 224 px; eight state pairs draw the same 224 px: equal h, tier and priority,
+    # so seed % 2 alone separates them
+    state8 = ChartCandidate(section=SECTION, kind="current_future", rows=[{"current": f"c{i}", "future": f"f{i}"} for i in range(8)])
+    assert [choose(SECTION, HOLE_MEDIUM, [CAP, state8], set(), seed).kind for seed in range(4)] == ["capability_map", "current_future",
+                                                                                                   "capability_map", "current_future"]
+    # h before tier: the Tier 2 KPI bars (0.182) are shorter than the Tier 1 table (0.186), so they win whatever the seed
+    assert all(choose(SECTION, HOLE_MEDIUM, [KPI, STATE], set(), seed) is KPI for seed in range(3))
+    # tier before priority and seed: a Tier 2 twin of current_future draws STATE's 136 px exactly, so Tier 1 wins whatever the seed
+    twin_kind = dataclasses.replace(REGISTRY["current_future"], key="current_future_t2", tier=2, data_source="estimate")
+    twin = STATE.model_copy(update={"kind": "current_future_t2", "assumption": "Pairs from the discovery notes"})
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(REGISTRY, "current_future_t2", twin_kind)
+        assert all(choose(SECTION, HOLE_MEDIUM, [twin, STATE], set(), seed) is STATE for seed in range(3))
+    assert choose(SECTION, HOLE_MEDIUM, [KPI], set(), 7) is KPI
+    exec_section, exec_hole = "Executive Summary", Hole(page=9, section="Executive Summary", free=0.42, cls="medium", origin="section_last")
+    commitments = ChartCandidate(section=exec_section, kind="commitments", rows=[{"what": f"w{i}", "by_when": "W3", "milestone": "M1"} for i in range(4)])
+    milestones = ChartCandidate(section=exec_section, kind="milestone", rows=[{"label": f"M{i}", "week": 4 * i} for i in range(3)])  # rows as resolve_kit fills them
+    # window [0.17, 0.42]: four commitments (136 + 32 = 168 px, 0.186) and the milestone line (150 + 32 = 182 px, 0.202) both fit; the smaller wins
+    assert {choose(exec_section, exec_hole, [commitments, milestones], set(), seed).kind for seed in range(2)} == {"commitments"}
+    # three commitments (114 + 32 = 146 px, 0.162) are under the 0.17 floor: placed, they would leave the page at 0.58 + 0.162 = 0.742
+    three = commitments.model_copy(update={"rows": commitments.rows[:3]})
+    assert choose(exec_section, exec_hole, [three, milestones], set(), 0) is milestones
+    big = Hole(page=6, section=SECTION, free=0.55, cls="medium", origin="section_last")
+    # ten capabilities: 48 + 22 x 10 = 268 px, a half by class; h = (268 + 32) / 902 = 0.333
+    half_map = ChartCandidate(section=SECTION, kind="capability_map",
+                              rows=[{"capability": f"C{i}", "milestones": [f"M{i % 3 + 1}"]} for i in range(10)])   # P24: spans three milestones
+    assert choose(SECTION, big, [CAP, half_map], set(), 0) is half_map   # window [0.30, 0.55]: CAP's 0.284 is under the floor, 0.333 fits
+    assert choose(SECTION, HOLE_MEDIUM, [CAP, half_map], set(), 0) is CAP   # window [0.15, 0.40]: both fit (the class's 0.50 would not) and the smaller wins
+    assert variety_seed(UUID(int=0)) == 314128252 == variety_seed(UUID(int=0))  # sha256 of the id's text, first four bytes
+    assert variety_seed(UUID(int=1)) != variety_seed(UUID(int=0))
+
+
+def test_choose_respects_footprint_vs_free() -> None:
+    """§5.4 / A4 / §9 call 26: a chart is placed only when free - 0.25 <= h <= free, h its computed height as a fraction of the 902 px
+    body (the spec's drawn height plus CAPTION_PX) — it fits the hole and lifts the page above 75 %. The class only pre-filters."""
+    assert FOOTPRINT_FRACTION == {"quarter": 0.25, "half": 0.50, "full": 1.00}   # the fallback h of a kind without a computed height
+    assert footprint_for_height(160) == "quarter" and footprint_for_height(190) == "half" and footprint_for_height(400) == "full"
+    assert (registry.PAGE_BODY_PX, registry.CAPTION_PX) == (902, 32)
+    assert {k.key for k in REGISTRY.values() if k.renderer and k.height_px is None} == {"investment"}   # every other rendered kind has a drawn height (Step 3)
+    risk_section = "How we manage risk"
+    heat = ChartCandidate(section=risk_section, kind="risk_heatmap", rows=RISKS)
+    register = ChartCandidate(section=risk_section, kind="risk_register", rows=RISKS)   # 48 + 22 x 5 = 158 px: a quarter under its "full" cap
+    # heat: the fixed RISKMAP_HEIGHT, (320 + 32) / 902 = 0.390, with or without rows; register: (158 + 32) / 902 = 0.211
+    assert registry.height_fraction(REGISTRY["risk_heatmap"], heat) == pytest.approx(352 / 902) == registry.height_fraction(REGISTRY["risk_heatmap"], None)
+    assert registry.height_fraction(REGISTRY["risk_register"], register) == pytest.approx(190 / 902)
+    assert registry.height_fraction(REGISTRY["risk_register"], None) is None and registry.height_fraction(REGISTRY["wbs"], None) is None  # a formula needs rows; no renderer, no height
+    small = Hole(page=9, section=risk_section, free=0.30, cls="small", origin="section_last")
+    medium = Hole(page=9, section=risk_section, free=0.55, cls="medium", origin="section_last")
+    large = Hole(page=9, section=risk_section, free=0.80, cls="large", origin="spill")
+    assert choose(risk_section, small, [heat], set(), 0) is None            # window [0.05, 0.30]: 0.390 does not fit
+    assert choose(risk_section, medium, [heat], set(), 0) is heat           # window [0.30, 0.55]: 0.390 fits
+    assert choose(risk_section, large, [heat], set(), 0) is None            # window [0.55, 0.80]: 0.390 would leave the page at 0.20 + 0.390 = 0.590
+    assert choose(risk_section, small, [heat, register], set(), 0) is register   # 0.211 fits [0.05, 0.30]; 0.390 does not
+    assert choose(risk_section, medium, [heat, register], set(), 0) is heat      # 0.211 is under the 0.30 floor; 0.390 fits
+    scope_section = "Scope Limitations (Phase 1)"
+    scope = ChartCandidate(section=scope_section, kind="scope_table", rows=[{"in_scope": f"i{i}", "out_of_scope": f"o{i}"} for i in range(3)])
+    small_scope = Hole(page=7, section=scope_section, free=0.30, cls="small", origin="section_last")
+    large_scope = Hole(page=7, section=scope_section, free=0.70, cls="large", origin="spill")
+    assert choose(scope_section, small_scope, [scope], set(), 0) is scope  # 48 + 22 x 3 = 114 px, (114 + 32) / 902 = 0.162: fits [0.05, 0.30]
+    assert choose(scope_section, large_scope, [scope], set(), 0) is None   # 0.162 cannot lift a 0.70 page above 75 %
+    # twelve rows, the page's cap: 48 + 22 x 12 = 312 px, a half by class; h = (312 + 32) / 902 = 0.381
+    tall = ChartCandidate(section=scope_section, kind="scope_table", rows=[{"in_scope": f"i{i}", "out_of_scope": f"o{i}"} for i in range(12)])
+    assert choose(scope_section, large_scope, [tall], set(), 0) is None    # window [0.45, 0.70]: 0.381 would leave the page at 0.30 + 0.381 = 0.681
+    wide = Hole(page=7, section=scope_section, free=0.62, cls="large", origin="spill")
+    assert choose(scope_section, wide, [tall], set(), 0) is tall           # window [0.37, 0.62]: 0.381 fits and lifts the page to 0.38 + 0.381 = 0.761
+    empty = Hole(page=7, section=scope_section, free=1.0, cls="large", origin="spill")
+    assert choose(scope_section, empty, [tall], set(), 0) is None          # an empty page needs h >= 0.75, 645 px drawn; twelve rows draw 312
+
+
+def test_choose_rejects_chart_that_leaves_page_under_75() -> None:
+    """§5.4 / A4 / §9 call 26: the window tests the computed height, never the class maximum. Four commitments are a quarter, and the
+    class fraction 0.25 would pass the window of a 0.45-free hole, [0.20, 0.45]; but the table prints 48 + 22 x 4 + 32 = 168 px =
+    0.186 of the body and would leave the page at 0.55 + 0.186 = 0.736. Six rows, 48 + 22 x 6 + 32 = 212 px = 0.235, lift it to 0.785."""
+    exec_section = "Executive Summary"
+    hole = Hole(page=9, section=exec_section, free=0.45, cls="medium", origin="section_last")
+    four, six = (ChartCandidate(section=exec_section, kind="commitments",
+                                rows=[{"what": f"w{i}", "by_when": "W3", "milestone": "M1"} for i in range(n)]) for n in (4, 6))
+    assert footprint_for_height(48 + 22 * 4) == "quarter" and hole.free - 0.25 <= FOOTPRINT_FRACTION["quarter"] <= hole.free   # the class proxy would place it
+    assert registry.height_fraction(REGISTRY["commitments"], four) == pytest.approx(168 / 902)
+    assert registry.height_fraction(REGISTRY["commitments"], six) == pytest.approx(212 / 902)
+    assert choose(exec_section, hole, [four], set(), 0) is None
+    assert choose(exec_section, hole, [six], set(), 0) is six
+    assert choose(exec_section, hole, [four, six], set(), 0) is six        # the smaller h never rescues a chart outside the window
