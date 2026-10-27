@@ -293,3 +293,20 @@ def test_empty_fillers_skip_the_rung_without_a_decline() -> None:
     _, repairs, declined = plan(spill(2.5), kit(), state=state)
     assert repairs == [] and FILLER_BUDGET not in [d.reason for d in declined]
     assert declined[-1] == Declined(item=f"page 7 ({SOL})", reason=LEFT_LARGE)
+
+
+def test_a_section_that_moves_up_takes_no_kit_figure_in_the_same_plan(monkeypatch) -> None:
+    """F5 (the reviewer's scenario): Overview ends page 4 at fill 0.55 (hole A, medium, free 0.45); Issues stands alone on page 5 at
+    fill 0.35 (hole B, large, free 0.65); Solutions runs pages 6-7. Without a kit the plan moves Issues up onto page 4 and page 5
+    goes (design §5.3: removing the page is the best outcome). With a ready kit holding a half-page figure for Issues, the plan must
+    not also add that figure to Issues: it was sized to Issues alone on page 5, and Issues plus the figure would overflow page 4."""
+    monkeypatch.setitem(REG, "isshalf", kind("isshalf", (ISS,), "half", renderer="table"))
+    measure = build_measure([(OV, 4, 4, PAGE_BODY_TOP_IN + 0.55 * BODY), (ISS, 5, 5, PAGE_BODY_TOP_IN + 0.35 * BODY),
+                             (SOL, 6, 7, 9.6), (EXP, 8, 8, 9.6), (SCOPE, 9, 9, 9.6), (PRICING, 10, 10, 9.7), (EXEC, 11, 11, 9.6)])
+    without = plan(measure, None)
+    assert [(r.rung, r.hole.page) for r in without[1]] == [("move_up", 4)] and without[0].compact_headings >= {ISS}
+    k = kit(candidates=[cand(ISS, "isshalf", rows=[{"a": "b"}], title="Issues at a glance")])
+    overrides, repairs, declined = plan(measure, k)
+    assert [(r.rung, r.hole.page, r.hole.section) for r in repairs] == [("move_up", 4, OV)]
+    assert overrides.inserts == [] and ISS in overrides.compact_headings
+    assert Declined(item=f"page 5 ({ISS})", reason=repair.MOVES_UP) in declined

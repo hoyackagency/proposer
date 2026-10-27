@@ -50,6 +50,7 @@ LEFT_MEDIUM = "no rung closed a medium hole"
 LEFT_LARGE = "no rung closed a large hole"
 LEFT = {"small": LEFT_SMALL, "medium": LEFT_MEDIUM, "large": LEFT_LARGE}
 UNKNOWN_KIND = "unknown chart kind"
+MOVES_UP = "the section moves up onto the previous page in this plan"
 
 
 @dataclass(frozen=True)
@@ -475,28 +476,38 @@ def plan_repairs(measure: LayoutMeasure, kit: LayoutKit | None, *, draft_raw: di
     new = replace(overrides, compact_headings=None if overrides.compact_headings is None else set(overrides.compact_headings),
                   inserts=list(overrides.inserts), replaces=list(overrides.replaces),
                   remove_spans={heading: list(spans) for heading, spans in overrides.remove_spans.items()})
-    repairs: list[Repair] = []
+    holes = find_holes(measure, limits)
+    served: dict[int, Repair] = {}   # hole index -> its repair, so the list keeps the holes' order
+    moved: set[str] = set()          # the sections this plan moves up onto the previous page
     declined: list[Declined] = []
-    for hole in find_holes(measure, limits):
+    # The glance fit and rung 1 run for every hole before any kit rung (F5): a section moved up in this plan leaves its own page, so a
+    # kit figure sized to that page (it stood there alone) must not be added to it in the same plan, where it would overflow the
+    # page the section moves onto. Rung 1 never moves a section that this plan gave a figure: no kit rung has run yet.
+    for index, hole in enumerate(holes):
         if hole.section == GLANCE_HEADING:  # the glance fit, never packing (spec §5.3a)
             if hole.origin == "spill" and new.glance_fit_level < 3:
                 new.glance_fit_level = _next_glance_level(new.glance_fit_level, section_texts)
-                repairs.append(Repair(hole, "glance_fit", f"level {new.glance_fit_level}: {GLANCE_FIT_STEPS[new.glance_fit_level]}", None, None))
+                served[index] = Repair(hole, "glance_fit", f"level {new.glance_fit_level}: {GLANCE_FIT_STEPS[new.glance_fit_level]}", None, None)
             continue
         nxt, height = _next_section(measure, hole)  # rung 1: move up
         if nxt is not None and _fits(height, hole) and nxt not in (new.compact_headings or ()):
             # Read the plan's own set, not the input: two movers in one plan add up.
             new.compact_headings = effective_compact(measure) | (new.compact_headings or set()) | {nxt}
-            repairs.append(Repair(hole, "move_up", f"{nxt} ({height:.2f} of a page) moves up onto page {hole.page}", None, None))
-            continue
-        if kit is None:  # no kit: the plan ends after rung 1 and declines nothing
-            continue
-        repair, notes = _kit_rungs(hole, kit, measure=measure, new=new, state=state, section_texts=section_texts,
-                                   include_charts=include_charts, limits=limits, seed=seed)
-        declined += notes
-        if repair is not None:
-            repairs.append(repair)
-    return new, repairs, declined
+            moved.add(nxt)
+            served[index] = Repair(hole, "move_up", f"{nxt} ({height:.2f} of a page) moves up onto page {hole.page}", None, None)
+    if kit is not None:  # no kit: the plan ends after rung 1 and declines nothing
+        for index, hole in enumerate(holes):
+            if index in served or hole.section == GLANCE_HEADING:
+                continue
+            if hole.section in moved:
+                declined.append(Declined(item=f"page {hole.page} ({hole.section})", reason=MOVES_UP))
+                continue
+            repair, notes = _kit_rungs(hole, kit, measure=measure, new=new, state=state, section_texts=section_texts,
+                                       include_charts=include_charts, limits=limits, seed=seed)
+            declined += notes
+            if repair is not None:
+                served[index] = repair
+    return new, [served[index] for index in sorted(served)], declined
 
 
 @dataclass
