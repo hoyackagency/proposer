@@ -60,6 +60,49 @@ class LayoutOverrides:
     remove_spans: dict[str, list[str]] = field(default_factory=dict)  # heading -> prose spans to drop, only while they still match
 
 
+SIGNATURE_LINE = "-Brandon Cross"
+CALENDLY_LINE = "https://calendly.com/hoyack"
+
+
+def survives_replacement(line: str) -> bool:
+    """The parser's test for a line of a section whose prose a SectionReplace replaced: a heading, a `<!--` marker, the
+    signature block's first line and a rule are not prose and stay (the rest of the signature block follows the parser's own
+    signature state)."""
+    stripped = line.strip()
+    return line.startswith("#") or stripped.startswith("<!--") or stripped in (SIGNATURE_LINE, "---")
+
+
+def split_prose_template(text: str, tail_labels: tuple[str, ...] = ()) -> tuple[str, str]:
+    """(prose, template) of one section's text, split as the parser splits a replaced section (spec §5.6, ruling P72): the
+    template blocks are the `<!--` marker lines, the signature block (from its first line through the Calendly link, or up to a
+    rule or heading), any rule, and, with tail_labels, the glance tail from its first label to the end. Everything else is
+    the section's prose. Both halves are stripped; the layout kit's tightened text replaces the prose and the template stays."""
+    prose: list[str] = []
+    template: list[str] = []
+    in_signature = in_tail = False
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if in_signature:
+            if stripped == "---" or re.match(r"^#{1,6}\s", line):
+                in_signature = False  # the signature ended without its link (Upwork-safe masking): this line is judged afresh
+            else:
+                template.append(line)
+                in_signature = stripped != CALENDLY_LINE
+                continue
+        label = re.fullmatch(r"\*\*(.+?)\*\*", stripped)
+        if in_tail or (label and label.group(1) in tail_labels):
+            in_tail = True
+            template.append(line)
+        elif stripped == SIGNATURE_LINE:
+            in_signature = True
+            template.append(line)
+        elif stripped.startswith("<!--") or stripped == "---":
+            template.append(line)
+        else:
+            prose.append(line)
+    return "\n".join(prose).strip(), "\n".join(template).strip()
+
+
 _BULLET = re.compile(r"^[-*]\s+(.*)$")
 _NUMBERED = re.compile(r"^\d+\.\s+(.*)$")
 

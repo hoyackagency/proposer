@@ -43,7 +43,7 @@ from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
 from app.services.layout.holes import LIMITS, Limits
 from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
-from app.services.layout.overrides import LayoutOverrides, SectionInsert, SectionReplace
+from app.services.layout.overrides import LayoutOverrides, SectionInsert, SectionReplace, survives_replacement
 from app.services.layout.repair import run_layout_pass
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
@@ -1340,10 +1340,10 @@ def _parse_markdown(
             continue
 
         if skip_body:
-            stripped, tail_label = line.strip(), re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
+            tail_label = re.fullmatch(r"\*\*(.+?)\*\*", line.strip())
             if in_glance and tail_label and tail_label.group(1) in GLANCE_TAIL_LABELS:
                 skip_body = False  # the glance tail is a kept block that runs to the section's end: it stays whole
-            elif not (line.startswith("#") or stripped.startswith("<!--") or stripped in ("-Brandon Cross", "---")):
+            elif not survives_replacement(line):
                 continue  # replaced prose; a marker, a heading (judged below), the signature block's first line or a rule goes on
 
         if line.strip().startswith("|") and line.strip().endswith("|"):
