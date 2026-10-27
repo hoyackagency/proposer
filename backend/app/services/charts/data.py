@@ -262,3 +262,121 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
     if dated:
         spec["start"] = schedule.start_date.isoformat()
     return spec
+
+
+# --- the layout kit's kinds (the catalog page's drawings): specs from the kit's rows or the bound schedule -------------------------
+
+def _shares(prices: list[float]) -> list[int]:
+    """Whole percents by largest remainder (integer cents, ties in document order), so they add up to exactly 100."""
+    cents = [round(p * 100) for p in prices]
+    total = sum(cents)
+    shares = [c * 100 // total for c in cents]
+    order = sorted(range(len(cents)), key=lambda i: (-(cents[i] * 100 % total), i))
+    for i in order[: 100 - sum(shares)]:
+        shares[i] += 1
+    return shares
+
+
+def stacked_spec(schedule: EngagementSchedule) -> dict:
+    """The page's pricing bar: one stacked bar of the milestones' prices (a numeric kind: the amounts are the bound schedule's)."""
+    priced = [p for p in schedule.phases if p.price > 0]
+    if len(priced) < 3:
+        raise ChartOmitted("the engagement has too few milestones for a breakdown")
+    if abs(sum(p.price for p in priced) - schedule.total_price) > 0.005:
+        raise ChartOmitted("the milestone amounts do not add up to the total")
+    parts = [{"id": p.id, "label": p.label[:40], "price": p.price} for p in priced]
+    if len(parts) > MAX_PARTS:  # keep the largest MAX_PARTS - 1 in document order, merge the rest
+        keep = set(sorted(range(len(parts)), key=lambda i: (-parts[i]["price"], i))[: MAX_PARTS - 1])
+        rest = [p for i, p in enumerate(parts) if i not in keep]
+        parts = [p for i, p in enumerate(parts) if i in keep] + [{"id": "other", "label": "Other milestones",
+                                                                  "price": sum(p["price"] for p in rest)}]
+    for part, share in zip(parts, _shares([p["price"] for p in parts])):
+        part["share"], part["price_label"] = share, _dollars(part["price"])
+    largest = max(parts, key=lambda p: p["price"])
+    total_label = _dollars(schedule.total_price)
+    return {
+        "kind": "pricing_bar",
+        "title": STACKED_TITLE.format(largest=largest["label"], pct=largest["share"], total=total_label),
+        "caption": "Each segment is a milestone's share of the total investment.",
+        "alt": (f"{_plural(len(parts), 'part')} of the {total_label} investment; {largest['label']} is the largest at "
+                f"{largest['share']}%, {largest['price_label']}."),
+        "source": SOURCE, "width": WIDTH, "height": STACKED_HEIGHT,
+        "total": schedule.total_price, "total_label": total_label, "parts": parts,
+    }
+
+
+def kpi_spec(pairs: list[dict], assumption: str) -> dict:
+    """The page's before/after bars: 2 or 3 measures with the assumption line under them. Never money saved or ROI."""
+    if len(pairs) < 2:
+        raise ChartOmitted("fewer than two measures")
+    if len(pairs) > MAX_KPI_PAIRS:
+        raise ChartOmitted("more than three measures")
+    if not assumption or not assumption.strip():
+        raise ChartOmitted("the assumption line is missing")
+    if any(KPI_FORBIDDEN.search(f"{p['metric']} {p['unit']}") for p in pairs):
+        raise ChartOmitted("KPI bars never show money saved or ROI")
+    bars = [{"label": p["metric"][:40], "current": p["current"], "target": p["target"],
+             "current_label": f"{_num(p['current'])} {p['unit']}", "target_label": f"{_num(p['target'])} {p['unit']}"} for p in pairs]
+    first = pairs[0]
+    return {
+        "kind": "kpi_before_after",
+        "title": KPI_TITLE.format(metric=first["metric"], current=_num(first["current"]), target=_num(first["target"]), unit=first["unit"]),
+        "caption": "Each pair shows the measure today and the target this engagement works toward.",
+        "alt": (f"{_plural(len(bars), 'measure')} today and at target; {bars[0]['label']} moves from {bars[0]['current_label']} "
+                f"to {bars[0]['target_label']}. Assumption: {assumption.strip()}"),
+        "source": SOURCE, "width": WIDTH, "height": row_height("kpi_before_after", len(bars)),
+        "assumption": assumption.strip(), "bars": bars,
+    }
+
+
+def riskmap_spec(risks: list[dict]) -> dict:
+    """The page's 3 x 3 heat map: one dot per risk at its likelihood (x) and impact (y)."""
+    if len(risks) < MIN_RISKS:
+        raise ChartOmitted("fewer than five risks")
+    if len(risks) > MAX_RISKS:
+        raise ChartOmitted("more than nine risks")
+    if any(r.get("likelihood") not in LEVELS or r.get("impact") not in LEVELS for r in risks):
+        raise ChartOmitted("a risk has no rating")
+    points = [{"label": r["risk"][:40], "x": LEVELS.index(r["likelihood"]), "y": LEVELS.index(r["impact"])} for r in risks]
+    hot = sum(1 for p in points if p["x"] == p["y"] == 2)
+    return {
+        "kind": "risk_heatmap", "title": RISKMAP_TITLE.format(hot=hot, n=len(points)),
+        "caption": "Likelihood runs left to right, impact bottom to top; each dot is one risk.",
+        "alt": f"{len(points)} risks rated for likelihood and impact; {hot} in the high-likelihood, high-impact corner.",
+        "source": SOURCE, "width": WIDTH, "height": RISKMAP_HEIGHT, "levels": list(LEVELS), "points": points,
+    }
+
+
+def phase_gate_spec(rows: list[dict]) -> dict:
+    """The page's phase-gate chevrons: three to six phases, each with its exit criteria and the gate that closes it."""
+    if len(rows) < 3:
+        raise ChartOmitted("fewer than three phases")
+    if len(rows) > 6:
+        raise ChartOmitted("more than six phases")
+    if any(len(r.get("exit_criteria") or []) < 2 for r in rows):
+        raise ChartOmitted("a phase has fewer than two exit criteria")
+    phases = [{"label": r["phase"][:30], "weeks": r.get("weeks"), "criteria": [c[:60] for c in r["exit_criteria"]][:4],
+               "gate": (r.get("gate") or "Gate")[:30]} for r in rows]
+    return {
+        "kind": "phase_gate", "title": PHASE_GATE_TITLE.format(n=len(phases)),
+        "caption": "Each phase closes at a gate; the criteria under it are what the client signs off.",
+        "alt": f"{_plural(len(phases), 'phase')}, each closing at a gate: " + "; ".join(f"{p['label']} ends at {p['gate']}" for p in phases) + ".",
+        "source": SOURCE, "width": WIDTH, "height": PHASE_GATE_HEIGHT, "phases": phases,
+    }
+
+
+def milestone_spec(schedule: EngagementSchedule) -> dict:
+    """The page's milestone timeline: each milestone at its estimated completion week (a numeric kind, from the bound schedule)."""
+    _check_phases(schedule)
+    if len(schedule.phases) < 3:
+        raise ChartOmitted("fewer than three milestones")
+    last = schedule.phases[-1]
+    points = [{"id": p.id, "label": p.label[:40], "week": round(p.end, 1), "key": p is last} for p in schedule.phases]
+    weeks = round(schedule.timeline_weeks, 1)
+    return {
+        "kind": "milestone",
+        "title": MILESTONE_TITLE.format(n=len(points), start=points[0]["label"], end=points[-1]["label"], weeks=_num(weeks)),
+        "caption": "Each dot is a milestone at its estimated completion week.",
+        "alt": (f"{_plural(len(points), 'milestone')} from {points[0]['label']} to {points[-1]['label']} over {_num(weeks)} weeks."),
+        "source": SOURCE, "width": WIDTH, "height": MILESTONE_HEIGHT, "weeks": weeks, "points": points,
+    }
