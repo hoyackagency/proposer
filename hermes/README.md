@@ -192,11 +192,11 @@ updated only after the backend that routes those steps elsewhere is running.
      adversary-{ceo,cfo,coo,cto}-{sol,astra,deepseek,grok}
    ```
 
-   The manifest step still attests all 24 (the writer as it is today).
+   The manifest step still attests all 24 (the writer as it is today; at the time there were 24 profiles, now 25).
 4. **Rebuild the backend** (`docker compose up -d --build backend frontend`). It routes each step to its
    specialist and requires attestation by default.
 5. **Apply the writer:** `python hermes/bootstrap.py --apply --only proposal-writer`.
-6. **Confirm** `curl -s http://localhost:8000/api/v1/llm/status` shows 8 of 8 roles attested before any write,
+6. **Confirm** `curl -s http://localhost:8000/api/v1/llm/status` shows 8 of 8 roles attested (at the time; now 9 of 9) before any write,
    then run `python backend/scripts/live_smoke.py` (exit 0).
 7. The old manifest `~/.hermes/secrets/proposer-review-profiles.json` is no longer written or mounted; delete it
    once the rollout is confirmed.
