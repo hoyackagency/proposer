@@ -191,11 +191,14 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
     state = PassState(used_kinds=set(kinds), added_per_section={}, tightened=0, fillers=0, charts_total=len(kinds))
     overrides, applied, planned, declined_all = LayoutOverrides(sentinels=True), [], [], []
     tried_glance, best, renders = 0, None, 0
+    carried: dict[int, tuple[int, float]] = {}   # id(repair) -> the key of the first render that carried it
+    fresh: list[Repair] = []                     # the repairs the last plan added: the next render is their first
     while True:
         _, measure = render(overrides)
         renders += 1
         holes = find_holes(measure, limits)
         key = (len(holes), sum(hole.free for hole in holes))  # fewest holes, then least free; the earlier render keeps a tie
+        carried.update({id(r): key for r in fresh})
         if best is None or key < best.key:
             best = _Best(overrides, measure, holes, list(applied), key)
         if not holes or renders >= limits.max_renders - 1:  # one render is kept for the final
@@ -205,7 +208,7 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         declined_all += declined
         if not repairs:  # the plan is idempotent: a fixed point
             break
-        overrides, applied, planned = new, applied + repairs, planned + repairs
+        overrides, applied, planned, fresh = new, applied + repairs, planned + repairs, repairs
         tried_glance = max(tried_glance, new.glance_fit_level)
     final = replace(best.overrides, sentinels=False)  # the final reproduces the kept render without the measuring marks
     pdf_path, _ = render(final)
@@ -217,30 +220,43 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         repairs=[RepairOut(page=r.hole.page, section=r.hole.section, rung=r.rung, detail=r.detail, kind=r.kind) for r in best.applied],
         declined=declined_all, kinds_used=kinds,
         left=[LeftPage(page=hole.page, fill=round(fills[hole.page], 3),
-                       reason=_left_reason(hole, best.measure, best.overrides, kit=kit, tried_glance=tried_glance, planned=planned, applied=best.applied))
+                       reason=_left_reason(hole, best.measure, best.overrides, kit=kit, tried_glance=tried_glance, planned=planned, applied=best.applied,
+                                       carried=carried, kept_key=best.key))
               for hole in best.holes],
         wording=[PlacedWording(rung=r.rung, section=r.hole.section, text=r.wording) for r in best.applied if r.wording])
     return LayoutResult(overrides=final, pdf_path=pdf_path, measure=best.measure, report=report, renders=renders)
 
 
 def _left_reason(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides, *, kit: "LayoutKit | None", tried_glance: int,
-                 planned: list[Repair], applied: list[Repair]) -> str:
+                 planned: list[Repair], applied: list[Repair], carried: dict[int, tuple[int, float]] | None = None,
+                 kept_key: tuple[int, float] | None = None) -> str:
     """Why a hole of the kept render stays. `planned` is every repair any render planned, kept or not; `applied` the ones the
-    kept render carries. The glance says what its fit tried; any other page says why rung 1 could not close it, and, while no
+    kept render carries; `carried` the key of the first render that carried each repair and `kept_key` the kept render's, which say
+    why a repair was reverted. The glance says what its fit tried; any other page says why rung 1 could not close it, and, while no
     layout kit is ready, that the kit rungs were not available either."""
     if hole.section == GLANCE_HEADING:
         if hole.origin != "spill":
             return "glance page: Overview never packs onto the glance"
         tried = f"fit levels tried up to level {tried_glance}" if tried_glance else "no fit level was tried"
         return f"glance spills to a second page; {tried}"
-    reason = _move_up_verdict(hole, measure, overrides, planned, applied)
+    reason = _move_up_verdict(hole, measure, overrides, planned, applied, carried or {}, kept_key)
     return reason + ("; layout kit not ready" if kit is None else "")
 
 
-def _move_up_verdict(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides, planned: list[Repair], applied: list[Repair]) -> str:
+def _why_reverted(theirs: tuple[int, float] | None, kept: tuple[int, float] | None) -> str:
+    """How the render that carried a repair lost to the kept one, in the loop's own key order: holes, then free space, else a tie."""
+    if theirs is None or kept is None:
+        return ""
+    if theirs[0] > kept[0]:
+        return ": that render had more holes"
+    return ": that render left more free space" if theirs[1] > kept[1] else ": that render was no better"
+
+
+def _move_up_verdict(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides, planned: list[Repair], applied: list[Repair],
+                     carried: dict[int, tuple[int, float]], kept_key: tuple[int, float] | None) -> str:
     reverted = next((r for r in planned if (r.hole.page, r.hole.section) == (hole.page, hole.section) and r not in applied), None)
-    if reverted is not None:  # a render that carried the repair had more holes than the one kept
-        return f"{reverted.rung} ({reverted.detail}) was tried and reverted: that render had more holes"
+    if reverted is not None:  # a render that carried the repair lost to the one kept
+        return f"{reverted.rung} ({reverted.detail}) was tried and reverted{_why_reverted(carried.get(id(reverted)), kept_key)}"
     own = next((end for end in measure.sections if end.heading == hole.section), None)
     if own is not None and own.page > hole.page:  # the hole is inside the section: nothing follows it that could move up
         return f"{hole.section} continues onto page {own.page}"

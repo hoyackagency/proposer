@@ -17,7 +17,7 @@ from app.services.engagement import GLANCE_HEADING
 from app.services.layout.holes import LIMITS, find_holes
 from app.services.layout.measure import SENTINEL_PREFIX, measure_pdf
 from app.services.layout.overrides import FillerInsert, LayoutOverrides
-from app.services.layout.repair import PassState, _existing_kinds, _left_reason, plan_repairs, run_layout_pass
+from app.services.layout.repair import PassState, Repair, _existing_kinds, _left_reason, plan_repairs, run_layout_pass
 from app.services.layout.report import PageOut
 from tests.layout.test_holes import GLANCE, ISSUES, OVERVIEW, PRICING, SCOPE, SOLUTIONS, _measure
 from tests.layout.test_measure import _fake_pdf
@@ -69,7 +69,7 @@ def test_layout_loop_keeps_best_render() -> None:
     assert all("layout kit not ready" in left.reason for left in result.report.left)
     assert "Solutions That Define Success runs more than a page" in result.report.left[0].reason  # the mover does not end on page 6
     assert "Pricing needs 0.90 of a page, 0.60 free" in result.report.left[1].reason
-    assert "Issues You Face" in result.report.left[2].reason and "reverted" in result.report.left[2].reason  # tried in render 2, which was worse
+    assert "Issues You Face" in result.report.left[2].reason and "was tried and reverted: that render had more holes" in result.report.left[2].reason  # render 2 had 4 holes to render 1's 3
     assert result.report.pages[1] == PageOut(page=4, fill=0.55, sections=[OVERVIEW]) and len(result.report.pages) == 6
     assert result.report.wording == [] and result.report.declined == []
 
@@ -179,6 +179,26 @@ def test_report_names_why_each_page_was_left() -> None:
         "Issues You Face (0.30 of a page) would move up; the render cap was reached; layout kit not ready")
     assert _left_reason(hole, stuck, LayoutOverrides(compact_headings={ISSUES}), **options) == (
         "Issues You Face was set to pack but still starts page 5; layout kit not ready")
+
+
+def test_reverted_reason_names_the_key_that_lost() -> None:
+    """The kept render beat the one that carried the repair on the first key (holes), the second (free space), or neither (a tie):
+    the page says which, never "more holes" when the hole count was not higher."""
+    stuck = _measure([(0.95, (GLANCE,)), (0.55, (OVERVIEW,)), (0.30, (ISSUES,)), (0.95, (SOLUTIONS,))],
+                     {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.55)), ISSUES: (5, _y(0.30)), SOLUTIONS: (6, _y(0.95))}, first_page=3)
+    hole = next(h for h in find_holes(stuck) if h.page == 4)
+    repair = Repair(hole=hole, rung="move_up", detail="Issues You Face packs onto page 4", wording=None, kind=None)
+    kept = (3, 1.75)
+
+    def reason(carried: tuple[int, float] | None) -> str:
+        return _left_reason(hole, stuck, LayoutOverrides(), kit=None, tried_glance=0, planned=[repair], applied=[],
+                            carried={id(repair): carried} if carried else {}, kept_key=kept)
+
+    prefix = "move_up (Issues You Face packs onto page 4) was tried and reverted: "
+    assert reason((4, 1.95)) == prefix + "that render had more holes; layout kit not ready"
+    assert reason((3, 2.10)) == prefix + "that render left more free space; layout kit not ready"
+    assert reason((3, 1.75)) == prefix + "that render was no better; layout kit not ready"
+    assert reason(None) == "move_up (Issues You Face packs onto page 4) was tried and reverted; layout kit not ready"   # a caller without the keys
 
 
 def test_existing_kinds_are_the_marker_kinds_in_document_order() -> None:
