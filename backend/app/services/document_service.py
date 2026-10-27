@@ -43,7 +43,8 @@ from app.services.visuals import placement as visual_placement
 from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
 from app.services.layout.holes import LIMITS, Limits
 from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
-from app.services.layout.overrides import LayoutOverrides, SectionInsert, SectionReplace, survives_replacement
+from app.services.layout.overrides import (CALENDLY_LINE, SIGNATURE_LINE, LayoutOverrides, SectionInsert, SectionReplace,
+                                           survives_replacement)
 from app.services.layout.repair import run_layout_pass
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
@@ -1333,7 +1334,7 @@ def _parse_markdown(
         if signature_open:
             if line.strip():
                 output.append(f"<p>{_inline_markdown(line.strip(), base_dir)}</p>")
-                if line.strip() == "https://calendly.com/hoyack":
+                if line.strip() == CALENDLY_LINE:
                     close_signature()
             else:
                 output.append('<div class="signature-spacer"></div>')
@@ -1508,7 +1509,7 @@ def _parse_markdown(
             block_landed()
             continue
 
-        if line.strip() == "-Brandon Cross":
+        if line.strip() == SIGNATURE_LINE:
             flush_all()
             signature_start = len(output)
             output.append('<div class="signature-block keep-together">')
