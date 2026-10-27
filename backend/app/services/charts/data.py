@@ -1,5 +1,6 @@
 """Client-safe chart specs from an engine offer (WS4). Pure: no browser, no database."""
 
+import re
 from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
@@ -19,10 +20,36 @@ SOURCE = "Hoyack estimate"
 CONE_PERCENTILES = (10, 20, 30, 50, 70, 80, 90)
 MAX_ROWS = 8
 MAX_MONTHS = 24
+# The layout kit's kinds (the catalog page's ids, also the script file names); KINDS stays the six marker kinds.
+KIT_KINDS = ("pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone")
+# A row chart draws head + per * rows pixels high. layout.registry computes a chart's share of the page from these same
+# numbers (P26), so the height it tests and the height a spec draws cannot drift apart.
+ROW_PX = {"phases": (70, 30), "hours": (60, 26), "timeline": (70, 30), "heatmap": (90, 34), "kpi_before_after": (72, 30)}
+KPI_HEAD_PX, KPI_ROW_PX = ROW_PX["kpi_before_after"]
+CONE_HEIGHT = 300
+STACKED_HEIGHT = 150
+MAX_PARTS = 8
+MAX_KPI_PAIRS = 3  # 72 + 30 x 3 = 162 px keeps the page's quarter footprint
+RISKMAP_HEIGHT = 320
+MIN_RISKS, MAX_RISKS = 5, 9  # the page's "5 risks or more"; one dot per cell at most
+PHASE_GATE_HEIGHT = 260
+MILESTONE_HEIGHT = 150
+LEVELS = ("Low", "Medium", "High")
+KPI_FORBIDDEN = re.compile(r"\$|\bROI\b|saving|payback", re.I)
+STACKED_TITLE = "{largest} is {pct}% of the {total} investment"  # the catalog page's pricing_bar template
+KPI_TITLE = "{metric} moves from {current} to {target} {unit}"
+RISKMAP_TITLE = "{hot} of {n} risks in the high-likelihood, high-impact corner"
+PHASE_GATE_TITLE = "Each of {n} phases ends at a gate the client signs"  # the page's
+MILESTONE_TITLE = "{n} checkpoints take the work from {start} to {end} in {weeks} weeks"  # the page's
 
 
 class ChartOmitted(Exception):
     """A chart cannot be drawn; .args[0] is the client-safe reason."""
+
+
+def row_height(kind: str, rows: int) -> int:
+    head, per = ROW_PX[kind]
+    return head + per * rows
 
 
 def _state(run) -> str:
@@ -90,7 +117,7 @@ def cone_spec(view, run) -> dict:
         "caption": "The band shows the likely range of total effort; we price at the 70% estimate.",
         "alt": (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at 50%, {fmt_hours(p[70]['hours'])} hours at 70% (priced), "
                 f"{fmt_hours(p[80]['hours'])} hours at 80%, with finish dates {p[50]['date']}, {p[70]['date']} and {p[80]['date']}."),
-        "source": SOURCE, "width": WIDTH, "height": 300, "priced": 70, "points": points,
+        "source": SOURCE, "width": WIDTH, "height": CONE_HEIGHT, "priced": 70, "points": points,
     }
 
 
@@ -135,7 +162,7 @@ def heatmap_spec(view, run) -> dict:
         "kind": "heatmap", "title": "Chance of finishing by each month, by team size",
         "caption": "Each cell is the estimated chance of finishing by the end of that month. The outlined row is our offer.",
         "alt": alt,
-        "source": SOURCE, "width": WIDTH, "height": 90 + 34 * len(out_rows),
+        "source": SOURCE, "width": WIDTH, "height": row_height("heatmap", len(out_rows)),
         "months": [{"label": f"{e:%b %Y}", "end": e.isoformat()} for e in ends],
         "rows": out_rows, "target_index": target_index,
     }
@@ -162,7 +189,7 @@ def timeline_spec(view) -> dict:
         "caption": "Each bar runs from the end of the previous milestone to that milestone's estimated completion.",
         "alt": f"Start {view.start_date}; " + "; ".join(f"{b['id']} ends {b['end']}" for b in bars)
                + f"; final completion {view.row['end_date']}.",
-        "source": SOURCE, "width": WIDTH, "height": 70 + 30 * len(bars),
+        "source": SOURCE, "width": WIDTH, "height": row_height("timeline", len(bars)),
         "start": view.start_date, "bars": bars, "final": view.row["end_date"], "target": target,
     }
 
@@ -195,7 +222,7 @@ def phases_spec(schedule: EngagementSchedule) -> dict:
         "caption": "Each bar runs from the end of the previous milestone to that milestone's estimated completion.",
         "alt": (f"{_plural(len(bars), 'milestone')} over {_num(weeks)} weeks; {largest.id} is the largest at "
                 f"{_num(largest.hours)} hours."),
-        "source": SOURCE, "width": WIDTH, "height": 70 + 30 * len(bars),
+        "source": SOURCE, "width": WIDTH, "height": row_height("phases", len(bars)),
         "axis": "weeks", "total_weeks": weeks, "bars": bars,
     }
 
@@ -210,7 +237,7 @@ def hours_spec(schedule: EngagementSchedule) -> dict:
         "caption": "Hours of effort planned for each milestone.",
         "alt": (f"{_plural(len(bars), 'milestone')} totalling {_num(schedule.total_hours)} hours; "
                 f"{largest.id} is the largest at {_num(largest.hours)} hours."),
-        "source": SOURCE, "width": WIDTH, "height": 60 + 26 * len(bars), "bars": bars,
+        "source": SOURCE, "width": WIDTH, "height": row_height("hours", len(bars)), "bars": bars,
     }
 
 
