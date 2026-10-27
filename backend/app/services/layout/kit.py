@@ -34,6 +34,14 @@ ATTRIBUTION_RES = (
     re.compile(r"\bby\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s*$"),
 )
 _NAME_RE = re.compile(r"[A-Z][A-Za-z0-9&'.-]*")
+_POSSESSIVE_RE = re.compile(r"['’]s$")
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’]*")
+# Function words a table cell may add without the draft stating them (a cell is a phrase, not a quotation).
+_FUNCTION_WORDS = frozenset(
+    "a an the and or but nor of in on at to for by with from into onto per via as than then is are was were be been being "
+    "it its this that these those each every all any our your their his her we you they he she them us not no".split())
+# The draft section a candidate's rows may restate besides its quotes (F1); the filler headings have none (quotes only).
+BACKING_KEYS = {**SECTION_KEYS, "Scope Limitations (Phase 1)": "scope_limitations", "Pricing": "pricing"}
 _UPWORK_ON = SimpleNamespace(upwork_safe=True)   # _upwork_safe_text reads only proposal.upwork_safe
 
 
@@ -167,6 +175,48 @@ def _found(needle: str, haystack: str) -> bool:
     return " ".join(needle.split()) in " ".join(haystack.split())
 
 
+def _name(word: str) -> str:
+    """A capitalised word as a name: sentence-final punctuation and a possessive dropped ("Acme's" is Acme, F6)."""
+    return _POSSESSIVE_RE.sub("", word.rstrip(".,;:'-&")).rstrip(".,;:'-&")
+
+
+def _stem(word: str) -> str:
+    """One word as the backing check compares it: lowercased, without a possessive, a simple inflection or a final e."""
+    word = _POSSESSIVE_RE.sub("", word.lower()).strip("'’")
+    for suffix in ("ing", "ed", "es", "s"):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            word = word[: -len(suffix)]
+            break
+    return word.rstrip("e") or word
+
+
+def _content_words(text: str) -> list[str]:
+    """The words of a text that carry content (hyphenated words split), as _stem compares them."""
+    return [_stem(part) for word in _WORD_RE.findall(text) for part in word.split("-")
+            if part and part.lower() not in _FUNCTION_WORDS]
+
+
+class _Figures:
+    """The figures of a text for provenance (F3): money and percent figures match on (kind, value), so a percent never stands on an
+    equal bare number of hours; a plain number or a token matches any figure of the same value. Money formats stay normalised
+    ($38,500 = 38500 = 38.5k)."""
+
+    def __init__(self, figures, text: str) -> None:
+        self.figures = figures
+        found = list(figures(text))
+        self.values = {value for _, value, _ in found}
+        self.typed = {(kind, value) for kind, value, _ in found if kind in ("money", "percent")}
+
+    def missing(self, texts) -> str | None:
+        """The first figure in the texts this text does not state, as written."""
+        for text in texts:
+            for kind, value, matched in self.figures(text):
+                stated = (kind, value) in self.typed if kind in ("money", "percent") else value in self.values
+                if not stated:
+                    return matched
+        return None
+
+
 class _Acceptance:
     """One accept_kit call: the corpus's figure values are computed once, every kit string is cleaned (spaces collapsed, Upwork-safe
     masking) before any rule reads it, and each failing item is dropped with a Declined."""
@@ -176,7 +226,7 @@ class _Acceptance:
         self.draft_raw = draft_raw
         self.corpus = corpus
         self.upwork_safe = upwork_safe
-        self.corpus_values = self.values(corpus)
+        self.corpus_figures = _Figures(self.deps.figures, corpus)
         self._original = None
 
     def values(self, text: str) -> set[str]:
@@ -188,10 +238,34 @@ class _Acceptance:
 
     def unprovenanced(self, texts) -> str | None:
         """The first figure in the texts that the draft does not state, as `number X is not in the draft`."""
+        matched = self.corpus_figures.missing(texts)
+        return f"number {matched} is not in the draft" if matched is not None else None
+
+    def commercial(self, texts) -> str | None:
+        """The fillers' commercial-phrase rule (no charge, complimentary, guarantee, discount...) over every sentence (F9)."""
         for text in texts:
-            for _, value, matched in self.deps.figures(text):
-                if value not in self.corpus_values:
-                    return f"number {matched} is not in the draft"
+            for sentence in self.deps.sentences(text):
+                phrases = self.deps.commitment_phrases(sentence)
+                if phrases:
+                    return f"commercial phrase: {phrases[0]}"
+        return None
+
+    def unbacked(self, c: ChartCandidate) -> str | None:
+        """F1 (design §5.5, Q2 = b): an authored table prints as the draft's own content, without the proposed label, so every string
+        cell must be backed by the candidate's quotes or its section's draft text: each content word (ignoring case, a possessive and
+        simple inflection) and each figure (as provenance matches them). The first cell that is not, or None."""
+        section = self.draft_raw.get(BACKING_KEYS.get(c.section, ""))
+        backing = "\n".join([*c.source_quotes, *_cells(section)])
+        words = set(_content_words(backing))
+        figures = _Figures(self.deps.figures, backing)
+        for cell in _cells(c.rows):
+            if not isinstance(cell, str):
+                continue
+            if any(word not in words for word in _content_words(cell)):
+                return cell
+            matched = figures.missing([cell])
+            if matched is not None:
+                return matched
         return None
 
     def rule_hits(self, section: str, texts) -> str | None:
@@ -239,11 +313,20 @@ class _Acceptance:
             problem = self.unprovenanced(texts)
             if problem:
                 return no(problem)
-            problem = self.rule_hits(c.section, texts)
+            problem = self.rule_hits(c.section, texts) or self.commercial(texts)
             if problem:
                 return no(problem)
-            if c.kind == "kpi_before_after" and not all(self.pair_is_stated(row, c.source_quotes) for row in c.rows or []):
-                return no("KPI pair is not stated by the quoted sentence")
+            if c.kind == "kpi_before_after":
+                if not all(self.pair_is_stated(row, c.source_quotes) for row in c.rows or []):
+                    return no("KPI pair is not stated by the quoted sentence")
+            elif not c.source_quotes:
+                return no("authored rows need a source quote")
+            else:
+                # The KPI bars have their own rule (§5.8 item 2: one quoted sentence states the pair); every other authored kind
+                # restates its quotes or its section.
+                unbacked = self.unbacked(c)
+                if unbacked is not None:
+                    return no(f"row not backed by its source quotes or the section: {unbacked}")
         if any(k.section == c.section and k.kind == c.kind for k in kept):
             return no("duplicate candidate")
         missing = [span for span in c.replaces if not _found(span, self.corpus)]
@@ -264,7 +347,7 @@ class _Acceptance:
         names: list[str] = []
         for sentence in self.deps.sentences(text):
             for match in _NAME_RE.finditer(sentence):
-                name = match.group(0).rstrip(".,;:'-&")
+                name = _name(match.group(0))
                 if match.start() > 0 and name and name not in names:
                     names.append(name)
         return names
@@ -286,7 +369,7 @@ class _Acceptance:
         if len(deps.plain_text(text)) >= len(deps.plain_text(prose)):
             return None, "not shorter than the section"
         kept_values = self.values(text)
-        kept_names = {match.group(0).rstrip(".,;:'-&") for sentence in deps.sentences(text) for match in _NAME_RE.finditer(sentence)}
+        kept_names = {_name(match.group(0)) for sentence in deps.sentences(text) for match in _NAME_RE.finditer(sentence)}
         lost = next((matched for _, value, matched in deps.figures(prose) if value not in kept_values), None)
         lost = lost or next((name for name in self.proper_names(prose) if name not in kept_names), None)
         if lost:
@@ -317,7 +400,7 @@ class _Acceptance:
             return None, f"{words} words; a pull line has at most {LIMITS.pull_line_max_words}"
         if any(pattern.search(text) for pattern in ATTRIBUTION_RES):
             return None, "attributed quotation"
-        problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text])
+        problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text]) or self.commercial([text])
         if problem:
             return None, problem
         return p.model_copy(update={"text": text}), None

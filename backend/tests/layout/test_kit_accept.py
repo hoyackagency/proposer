@@ -108,8 +108,10 @@ def test_accept_kit_drops_unprovenanced_number() -> None:
 
 def test_accept_kit_keeps_normalised_money_match() -> None:
     quote = "About 40 percent of orders arrive as PDF attachments, and approvals wait in personal inboxes."
+    # F1: an authored table restates its quotes (here the Pricing rows), so the rows carry their quote
     money = ChartCandidate(section=EXEC, kind="commitments", title="Two milestones deliver the 38.5k pilot",
-                           rows=[{"what": "Discovery (30 hours)", "when": "M1"}, {"what": "Pilot (70 hours), budget 38500", "when": "M2"}])
+                           source_quotes=[DRAFT_RAW["pricing"]],
+                           rows=[{"what": "Discovery (30 hours)", "when": "M1"}, {"what": "Pilot (70 hours), total 38500", "when": "M2"}])
     percent = ChartCandidate(section=ISS, kind="kpi_before_after", rows=[{"metric": "PDF orders", "before": "40%", "after": "40 percent"}],
                              source_quotes=[quote])
     computed = ChartCandidate(section=PRICING, kind="pricing_bar", rows=[{"phase": "M1", "share": "99%"}], title="M1 is 99%")
@@ -229,11 +231,12 @@ def test_accept_kit_collapses_runs_of_spaces() -> None:
     """Ruling P77: prose_html turns a run of two spaces into a line break, so accepted kit text never carries one."""
     spaced = TIGHT_OK.replace("by hand: ", "by hand:  ").replace("40 hours", "40  hours")
     line = PullLine(section=OV, text="Measure twice,  cut once.")
-    kept = ChartCandidate(section=EXEC, kind="commitments", title="Pilot  live  in eight weeks", rows=[{"what": "Pilot  live", "when": "M2"}])
+    kept = ChartCandidate(section=EXEC, kind="commitments", title="Pilot  live  in eight weeks", rows=[{"what": "Pilot  queue", "when": "M2"}],
+                          source_quotes=["| M2 Pilot | 70 | $26,950 |"])   # F1: authored rows carry a quote that backs them
     accepted, declined = accept(kit(tightened=[TightenedSection(section=OV, text=spaced, must_keep=["The pilot gives Acme a reviewed intake queue  in eight weeks."])],
                                     pull_lines=[line], candidates=[kept]))
     assert declined == [] and accepted.tightened[0].text == TIGHT_OK and accepted.pull_lines[0].text == "Measure twice, cut once."
-    assert accepted.candidates[0].title == "Pilot live in eight weeks" and accepted.candidates[0].rows == [{"what": "Pilot live", "when": "M2"}]
+    assert accepted.candidates[0].title == "Pilot live in eight weeks" and accepted.candidates[0].rows == [{"what": "Pilot queue", "when": "M2"}]
     assert accepted.tightened[0].must_keep == [KEEP]                            # compared after the same collapse, and stored collapsed
 
 
@@ -347,3 +350,74 @@ def test_accept_kit_all_failed_is_failed() -> None:
     assert [d.item for d in caught.value.declined] == [f"pull line {OV}"] and "19 words" in caught.value.declined[0].reason
     with pytest.raises(KitRejected):
         accept(kit())                                                            # nothing offered is nothing left
+
+
+# --- final fix wave (F1, F3, F6, F9) -------------------------------------------------------------------------------------------
+
+PRICING_QUOTE = "| M2 Pilot | 70 | $26,950 |"
+
+
+def test_accept_kit_authored_rows_need_a_source_quote() -> None:
+    """F1 (design §5.5, Q2 = b): an authored table prints without the proposed label, so its rows restate the draft. A candidate with
+    no source quote is declined (the reviewer's probe), and so is one whose row cells the quotes and the section text do not back."""
+    probe = ChartCandidate(section=EXEC, kind="commitments", rows=[{"what": "Dedicated on-site engineer at every Acme plant", "when": "M2"},
+                                                                   {"what": "Unlimited revisions after go-live", "when": "M2"}])
+    unbacked = probe.model_copy(update={"section": EXEC, "source_quotes": [PRICING_QUOTE]})
+    accepted, declined = accept(kit(candidates=[probe], pull_lines=[KEEP_ALIVE]))
+    assert accepted.candidates == [] and declined == [Declined(item=f"candidate commitments ({EXEC})",
+                                                               reason="authored rows need a source quote")]
+    accepted, declined = accept(kit(candidates=[unbacked], pull_lines=[KEEP_ALIVE]))
+    assert accepted.candidates == [] and len(declined) == 1
+    assert declined[0].reason == "row not backed by its source quotes or the section: Dedicated on-site engineer at every Acme plant"
+
+
+def test_accept_kit_keeps_authored_rows_the_quotes_and_section_back() -> None:
+    """Backed = every word of a cell (ignoring case, a possessive and simple inflection) and every figure of it is in the candidate's
+    quotes or its section's draft text."""
+    backed = ChartCandidate(section=EXEC, kind="commitments", source_quotes=[PRICING_QUOTE],
+                            rows=[{"what": "Reviewed intake queue for Acme", "when": "M2"}, {"what": "Approvals kept with a person", "when": "M2"}])
+    figure_elsewhere = backed.model_copy(update={"section": EXEC, "rows": [{"what": "Reviewed intake queue", "when": "M1"}]})   # M1 is in Pricing, not the quote
+    accepted, declined = accept(kit(candidates=[backed]))
+    assert declined == [] and [c.kind for c in accepted.candidates] == ["commitments"]
+    accepted, declined = accept(kit(candidates=[figure_elsewhere], pull_lines=[KEEP_ALIVE]))
+    assert accepted.candidates == [] and declined[0].reason == "row not backed by its source quotes or the section: M1"
+
+
+def test_accept_kit_percent_provenance_keeps_its_unit() -> None:
+    """F3: "70" is in the draft as hours, never as a percent; a fabricated 70% is declined. Money stays format-insensitive."""
+    fabricated = PullLine(section=ISS, text="Acme cuts purchasing delays by 70%.")
+    stated = PullLine(section=OV, text="About 40% of orders arrive as PDFs.")              # 40 percent is in the draft
+    money = PullLine(section=SOL, text="A 38.5k pilot, 38500 all in.")                    # both are the draft's $38,500 (no $ outside Pricing)
+    accepted, declined = accept(kit(pull_lines=[fabricated, stated, money]))
+    assert [p.section for p in accepted.pull_lines] == [OV, SOL]
+    assert declined == [Declined(item=f"pull line {ISS}", reason="number 70% is not in the draft")]
+    hours_as_money = PullLine(section=ISS, text="The pilot costs $70.")
+    accepted, declined = accept(kit(pull_lines=[hours_as_money, KEEP_ALIVE]))
+    assert declined == [Declined(item=f"pull line {ISS}", reason="number $70 is not in the draft")]
+
+
+@pytest.mark.parametrize("original_tail,tightened_tail", [("for Acme's coordinators.", "for Acme coordinators."),
+                                                          ("for the Acme coordinators.", "for Acme's coordinators."),
+                                                          ("for the Acme coordinators.", "for Acme’s coordinators.")])
+def test_accept_kit_tightened_possessive_names_are_the_same_name(original_tail, tightened_tail) -> None:
+    """F6: "Acme's" and "Acme" are one name in either direction (straight or curly apostrophe)."""
+    original = (f"Two coordinators retype supplier PDFs into the ERP and spend 40 hours a week on it. The pilot gives a reviewed "
+                f"intake queue in eight weeks {original_tail} Every value stays traceable to its source page.")
+    tightened = f"Two coordinators retype supplier PDFs into the ERP, 40 hours a week. A reviewed queue in eight weeks {tightened_tail}"
+    draft = {**DRAFT_RAW, "overview_objectives": original}
+    accepted, declined = accept_kit(kit(tightened=[TightenedSection(section=OV, text=tightened, must_keep=[])], pull_lines=[KEEP_ALIVE]),
+                                    draft, CORPUS, upwork_safe=False)
+    assert declined == [] and len(accepted.tightened) == 1
+
+
+def test_accept_kit_commercial_phrases_in_pull_lines_and_candidates() -> None:
+    """F9: the commercial-phrase rule fillers and tightened text get applies to pull lines and candidate text too."""
+    line = PullLine(section=ISS, text="No charge for revisions after launch.")
+    cell = ChartCandidate(section=EXEC, kind="commitments", source_quotes=[PRICING_QUOTE],
+                          rows=[{"what": "Pilot queue at no charge", "when": "M2"}, {"what": "Reviewed intake queue", "when": "M2"}])
+    titled = ChartCandidate(section=ISS, kind="timeline", title="Complimentary pilot", rows=[{"phase": "Pilot"}], source_quotes=[PRICING_QUOTE])
+    accepted, declined = accept(kit(candidates=[cell, titled], pull_lines=[line, KEEP_ALIVE]))
+    assert accepted.candidates == [] and [p.section for p in accepted.pull_lines] == [SOL]
+    assert declined == [Declined(item=f"candidate commitments ({EXEC})", reason="commercial phrase: no charge"),
+                        Declined(item=f"candidate timeline ({ISS})", reason="commercial phrase: complimentary"),
+                        Declined(item=f"pull line {ISS}", reason="commercial phrase: no charge")]
