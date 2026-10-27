@@ -19,7 +19,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from app.services.charts import data
+from app.services.charts import data, render
 from app.services.layout.holes import Hole
 from app.services.layout.kit import ChartCandidate, RiskRow
 
@@ -402,16 +402,21 @@ def footprint_for(kind: ChartKind, candidate: ChartCandidate) -> Footprint | Non
     return None if validated is None else kind.footprint(validated)
 
 
-def height_fraction(kind: ChartKind, candidate: ChartCandidate | None) -> float | None:
-    """The chart's drawn height plus its caption allowance, as a fraction of the page body (design §5.4, §9 call 26). None when the
-    height cannot be computed: no height_px, a row formula without a candidate, or rows that fail the schema."""
+def height_fraction(kind: ChartKind, candidate: ChartCandidate | None, title: str | None = None) -> float | None:
+    """The chart's drawn height plus its caption allowance, as a fraction of the page body (design §5.4, §9 call 26), plus the extra
+    line the renderer adds when the title wraps (render.TITLE_LINE_PX). Only a caller that knows the title it will print passes it
+    (the numeric kinds compute theirs in the spec, so `choose` cannot); without one no extra line is counted. None when the height
+    cannot be computed: no height_px, a row formula without a candidate, or rows that fail the schema."""
     px = kind.height_px
     if px is None:
         return None
-    if not callable(px):
-        return (px + CAPTION_PX) / PAGE_BODY_PX
     validated = None if candidate is None else _validated(kind, candidate)
-    return None if validated is None else (px(validated) + CAPTION_PX) / PAGE_BODY_PX
+    if callable(px):
+        if validated is None:
+            return None
+        px = px(validated)
+    wrapped = (len(render._title_lines(title)) - 1) * render.TITLE_LINE_PX if title is not None else 0
+    return (px + wrapped + CAPTION_PX) / PAGE_BODY_PX
 
 
 def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kinds: set[str], seed: int) -> ChartCandidate | None:

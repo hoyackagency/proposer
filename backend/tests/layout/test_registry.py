@@ -276,3 +276,14 @@ def test_choose_rejects_chart_that_leaves_page_under_75() -> None:
     assert choose(exec_section, hole, [four], set(), 0) is None
     assert choose(exec_section, hole, [six], set(), 0) is six
     assert choose(exec_section, hole, [four, six], set(), 0) is six        # the smaller h never rescues a chart outside the window
+
+
+def test_height_fraction_counts_the_wrapped_title_line() -> None:
+    """P81: render._prepare grows the drawing by render.TITLE_LINE_PX when the title passes TITLE_MAX_CHARS, so the page the chart
+    prints on is taller than height_px + CAPTION_PX; height_fraction counts that line, from the given title."""
+    kind = REGISTRY["risk_heatmap"]
+    base = (kind.height_px + registry.CAPTION_PX) / registry.PAGE_BODY_PX
+    assert registry.height_fraction(kind, None, "x" * 90) == pytest.approx(base) == registry.height_fraction(kind, None)   # 90 fit
+    assert registry.height_fraction(kind, None, "x" * 91) == pytest.approx(base + 15 / 902)   # one past the limit wraps
+    assert registry.height_fraction(kind, None, " ".join(["word"] * 19)) == pytest.approx(base + 15 / 902)   # 94 characters
+    assert registry.render.TITLE_LINE_PX == 15 and registry.render.TITLE_MAX_CHARS == 90 and registry.PAGE_BODY_PX == 902
