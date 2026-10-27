@@ -296,3 +296,111 @@ def test_owner_edit_enqueues_kit(env):
     first, second = jobs(engine, pid)
     assert first.status == "superseded" and second.status == "queued"
     assert json.loads(second.input_json)["base_run_id"] == str(again_id)
+
+
+# --- final fix wave (F2, F8, F10) ----------------------------------------------------------------------------------------------
+
+def second_proposal(engine, pid):
+    """Proposal B: a copy of the fixture's proposal and its latest draft, its automatic review dispatch settled (no review in progress)."""
+    from app.models import Proposal
+    with Session(engine) as s:
+        a = s.get(Proposal, pid)
+        b = Proposal(client_id=a.client_id, title="Acme second pilot", msa_template="none")
+        s.add(b)
+        s.flush()
+        latest = pws._latest_writer_run(s, pid)
+        s.add(AgentRun(proposal_id=b.id, agent_name="proposal_writer", output_json=latest.output_json, input_json="{}",
+                       model_used="test-writer"))
+        s.commit()
+        b_id = b.id
+    settle_dispatch(engine, b_id)
+    return b_id
+
+
+def test_one_kit_job_per_call_so_a_new_panel_runs_first(env, monkeypatch):
+    """F2 (design §5.5: a kit never starts while a panel or answers pass is active): two queued kits for proposals A and B; a review
+    panel on A starts during A's kit call (the reviewer's probe). The call takes one job off the queue and returns, so B's kit does not
+    start while that panel is active (B's own per-proposal check would not stop it), and the worker loop runs the panel first."""
+    from app.models.adversarial import ReviewPanel
+    from app.services.adversarial import service as review_service
+    engine, pid = env
+    settle_dispatch(engine, pid)
+    other = second_proposal(engine, pid)
+    seen, started = [], []
+    answer = LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)])
+
+    def call_json(prompt, schema, request, **options):
+        seen.append(prompt)
+        if not started:
+            started.append(launch(env))   # a review on proposal A starts while kit A runs: B has no review of its own
+        return answer
+
+    monkeypatch.setattr(gov_writer_service, "_call_json", call_json)
+    with Session(engine) as s:
+        first = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
+        second = editor.enqueue_layout_kit(s, other, reason="on_demand").id
+        s.commit()
+    assert editor.process_layout_jobs(engine) == 1 and len(seen) == 1
+    with Session(engine) as s:
+        assert s.get(AgentRun, first).status == "completed" and s.get(AgentRun, second).status == "queued"
+        assert s.get(ReviewPanel, started[0]).status in review_service.ACTIVE
+    assert editor.process_layout_jobs(engine) == 0 and len(seen) == 1   # the panel is active: the second kit waits
+    with Session(engine) as s:
+        assert s.get(AgentRun, second).status == "queued"
+
+
+def test_upwork_safe_toggle_makes_the_kit_stale(env, monkeypatch):
+    """F8: a kit is bound to the Upwork-safe flag it was accepted under. Masked text from an Upwork-safe kit must never print in a
+    direct-client PDF, so turning the flag off (or on) after the kit leaves it stale until it is prepared again."""
+    from app.models import Proposal
+    engine, pid = env
+    settle_dispatch(engine, pid)
+    raw = base_raw(env)
+    monkeypatch.setattr(gov_writer_service, "_call_json", scripted_call(
+        LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)]), []))
+
+    def set_flag(value):
+        with Session(engine) as s:
+            proposal = s.get(Proposal, pid)
+            proposal.upwork_safe = value
+            s.add(proposal)
+            s.commit()
+
+    for accepted_under in (True, False):
+        with Session(engine) as s:   # each direction starts with no kit (a kit of the same draft and flag would serve again)
+            for run in jobs(engine, pid):
+                s.delete(s.get(AgentRun, run.id))
+            s.commit()
+        set_flag(accepted_under)
+        with Session(engine) as s:
+            job_id = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
+            s.commit()
+        assert editor.process_layout_jobs(engine) == 1
+        with Session(engine) as s:
+            assert json.loads(s.get(AgentRun, job_id).output_json)["upwork_safe"] is accepted_under
+            assert editor.latest_kit(s, pid, raw)[1] == "ready"
+        set_flag(not accepted_under)
+        with Session(engine) as s:
+            assert editor.latest_kit(s, pid, raw) == (None, "stale")
+            assert editor.kit_status(s, pid)["state"] == "stale"
+
+
+def test_finish_settles_quietly_when_the_proposal_was_deleted(env, monkeypatch, caplog):
+    """F10: the owner deletes the proposal while its kit call runs; the job row cascades away and the job ends without an exception."""
+    from app.models import Proposal
+    engine, pid = env
+    settle_dispatch(engine, pid)
+
+    def call_json(prompt, schema, request, **options):
+        with Session(engine) as s:
+            s.delete(s.get(Proposal, pid))
+            s.commit()
+        return LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)])
+
+    monkeypatch.setattr(gov_writer_service, "_call_json", call_json)
+    with Session(engine) as s:
+        editor.enqueue_layout_kit(s, pid, reason="on_demand")
+        s.commit()
+    with caplog.at_level("INFO", logger=editor.LOGGER.name):
+        assert editor.process_layout_jobs(engine) == 1
+    assert jobs(engine, pid) == [] and "no longer exists" in caplog.text

@@ -120,15 +120,19 @@ def try_enqueue(session: Session, proposal_id: UUID, *, reason: str) -> AgentRun
 
 def _resolve(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[LayoutKit | None, KitState, AgentRun | None, AgentRun | None]:
     """(kit, state, the run the state came from, the newest run). Ready-first: the newest completed run bound to this very draft
-    wins whatever was queued or failed after it."""
+    wins whatever was queued or failed after it. A kit is bound to the draft's hash and to the Upwork-safe flag it was accepted
+    under (F8): acceptance stores masked text when the flag is on, so a kit accepted under the other flag is stale."""
     if not draft_raw:
         return None, "absent", None, None
     runs = _runs(session, proposal_id)
     newest = runs[0] if runs else None
     expected = draft_hash(draft_raw)
+    proposal = session.get(Proposal, proposal_id)
+    upwork_safe = bool(proposal.upwork_safe) if proposal is not None else False
     for run in runs:
         output = _output(run)
-        if run.status == "completed" and output.get("draft_hash") == expected:
+        if (run.status == "completed" and output.get("draft_hash") == expected
+                and bool(output.get("upwork_safe", False)) == upwork_safe):
             try:
                 return LayoutKit.model_validate(output["kit"]), "ready", run, newest
             except (KeyError, ValueError):
@@ -171,8 +175,10 @@ def kit_prompt(section_texts: dict[str, str], kinds: list[dict], *, draft_hash: 
         f"Set draft_hash to exactly {draft_hash} in your answer.",
         "You prepare the layout kit for this finished proposal draft. Use only the listed kinds and the section texts below.",
         "Chart and table candidates: name the section and a kind. Give rows only for kinds marked needs_rows true, each row with a "
-        "verbatim source quote from that section in source_quotes; replaces holds prose spans of that section quoted verbatim, or is "
-        "empty. For kinds marked needs_rows false give no rows and no number in the title: the app computes them.",
+        "verbatim source quote from that section in source_quotes, and every row cell restating its quote or its section (a table "
+        "prints without the proposed-approach label, so it never adds detail the draft does not state); replaces holds prose spans "
+        "of that section quoted verbatim, or is empty. For kinds marked needs_rows false give no rows and no number in the title: "
+        "the app computes them.",
         "Tightened sections: for a prose section, one version at about 70 percent of its length that keeps every number, money amount, "
         "percent, date and name, with must_keep listing the sentences that must survive verbatim. The text shown is the section's prose.",
         "Fillers: at most two filler sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each, risks rated "
@@ -210,9 +216,11 @@ def _settle_interrupted(engine) -> None:
 
 
 def process_layout_jobs(engine) -> int:
-    """Run the queued kit jobs, oldest first, and answer how many it took off the queue. Spec §5.5: a kit never starts while a panel
-    or an owner-answer pass is active (the loop is one thread and a kit call is budgeted at 1500 s), nor for a proposal whose own
-    review is in progress; those jobs stay queued for a later iteration."""
+    """Run the oldest queued kit job that may run, and answer how many it took off the queue (0 or 1). Spec §5.5: a kit never starts
+    while a panel or an owner-answer pass is active (the loop is one thread and a kit call is budgeted at 1500 s), nor for a proposal
+    whose own review is in progress; those jobs stay queued for a later iteration. One job per call (F2): the worker loop dispatches
+    reviews, runs panels and answer passes, and checks its stop event before the next kit, so a review that starts during a kit
+    call never waits behind the rest of the queue."""
     _settle_interrupted(engine)
     with Session(engine) as s:
         panels = len(s.exec(select(ReviewPanel.id).where(ReviewPanel.status.in_(service.ACTIVE))).all())
@@ -223,7 +231,10 @@ def process_layout_jobs(engine) -> int:
         if jobs:
             LOGGER.info("layout jobs wait: %d panel(s) active, %d answer pass(es) pending", panels, passes)
         return 0
-    return sum(1 for job_id, proposal_id in jobs if _process(engine, job_id, proposal_id))
+    for job_id, proposal_id in jobs:
+        if _process(engine, job_id, proposal_id):
+            return 1
+    return 0
 
 
 def _process(engine, job_id: UUID, proposal_id: UUID) -> bool:
@@ -260,6 +271,9 @@ def _process(engine, job_id: UUID, proposal_id: UUID) -> bool:
 def _finish(engine, job_id: UUID, status: str, *, output: dict | None = None, error: str | None = None, model_used: str | None = None) -> None:
     with Session(engine) as s:
         run = s.get(AgentRun, job_id)
+        if run is None:  # F10: the proposal was deleted during the kit call and its runs went with it; nothing is left to settle
+            LOGGER.info("layout job %s no longer exists (its proposal was deleted); %s result dropped", job_id, status)
+            return
         run.status, run.completed_at, run.error_message = status, _now(), error
         if output is not None:
             run.output_json = canonical(output)
@@ -329,14 +343,16 @@ def _run_job(engine, job_id: UUID, lease_lost: threading.Event) -> bool:
     except KitRejected as exc:
         if not lease_lost.is_set():
             _finish(engine, job_id, "failed", error=KIT_REJECTED, model_used=pws._llm_model_used(config),
-                    output={"kit": None, "declined": [d.model_dump() for d in exc.declined], "draft_hash": expected})
+                    output={"kit": None, "declined": [d.model_dump() for d in exc.declined], "draft_hash": expected,
+                            "upwork_safe": upwork_safe})
         return True
     except Exception as exc:
         return _fail(engine, job_id, exc, lost=lease_lost)
     if lease_lost.is_set():
         return True  # nothing is saved: the next loop settles the run as interrupted
     _finish(engine, job_id, "completed", model_used=pws._llm_model_used(config),
-            output={"kit": accepted.model_dump(mode="json"), "declined": [d.model_dump() for d in declined], "draft_hash": expected})
+            output={"kit": accepted.model_dump(mode="json"), "declined": [d.model_dump() for d in declined], "draft_hash": expected,
+                    "upwork_safe": upwork_safe})
     return True
 
 

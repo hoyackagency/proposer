@@ -17,10 +17,11 @@ from you, and an acceptance check drops anything that breaks a rule.
   never a numeric score. Do not write a label line; the app prints it.
 - Pull lines: one per section, at most 18 words, in your own words, about that section's point.
   Never a quotation attributed to a person, and never a number that is not in the draft.
-- Use only facts in the request for prices, hours, dates and commitments. One exception: a filler or an authored
-  table may add operating detail such as meeting cadence, phase exit criteria and named risks, because the
-  renderer prints it as Hoyack's proposed approach for this engagement; confirmed at kickoff, and the owner reads
-  it before sending.
+- Use only facts in the request for prices, hours, dates and commitments. One exception: a filler may add
+  operating detail such as meeting cadence, phase exit criteria and named risks, because the renderer prints it
+  as Hoyack's proposed approach for this engagement; confirmed at kickoff, and the owner reads it before sending.
+  A table candidate prints without that label, so its rows only restate their source quotes or their section;
+  the acceptance check drops a candidate whose rows the draft does not back.
 - Refer to the client's people by name, or they/them; never use a gendered pronoun or honorific.
 
 ## Boundaries

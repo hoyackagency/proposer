@@ -1038,7 +1038,8 @@ def run_worker(
                 process_panel(engine, panel_id, transport_factory, reviser, auditor)
             # Owner-answer passes run between panels.
             process_passes(engine, stop_event, answer_writer, auditor)
-            editor.process_layout_jobs(engine)
+            if not stop_event.is_set():  # one kit per iteration: the next iteration dispatches and runs reviews first
+                editor.process_layout_jobs(engine)
         except Exception:
             # DB outage or incomplete startup migration: queued work remains durable.
             logging.getLogger(__name__).exception(
