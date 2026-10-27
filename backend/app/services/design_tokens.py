@@ -218,6 +218,7 @@ LAYOUT_CSS = f"""
   page-break-inside: avoid;
 }}
 figure.chart.table-figure table {{ margin: 0 0 {SPACE_PT[0]}pt; }}
+figure.chart.table-figure td.mark {{ text-align: center; }}
 figure.chart.table-figure .fig-title {{
   font-family: {font_stack("display")};
   font-size: 13pt;
