@@ -2,6 +2,10 @@ from datetime import date
 
 import pytest
 
+from app.schemas.proposal_writer import DateRange
+from app.services.charts import data as chart_data
+from app.services.engagement import Band, blackout_week_bounds, planned_weeks_valid
+
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate
 from app.services.engagement import WEEKS_PER_MONTH, from_offer_view, from_pricing_model, is_trivial_for_charts
@@ -162,7 +166,7 @@ def test_invoices_always_positive_and_exact(kind, advance, weeks, burn, total):
 def test_monthly_budget_exhausted_before_final_has_no_negative_final():
     s = from_pricing_model(model(total_budget=5625, weekly_burn=1875.37 / 4.345 * 4.345, timeline_weeks=26), terms("deposit_monthly"))
     _assert_clean(s)
-    assert s.invoices[-1].label.startswith("Month")
+    assert (s.invoices[-1].label, s.invoices[-1].week) == ("Final", 26)
     s = from_pricing_model(model(total_budget=15999.20, weekly_burn=3000, timeline_weeks=52), terms("deposit_monthly"))
     _assert_clean(s)
 
@@ -185,3 +189,173 @@ def test_engine_milestone_without_invoice_entry_is_degenerate():
 
 def test_engine_offer_view_is_clean():
     _assert_clean(from_offer_view(offer_view(), None))
+
+
+# Alder Peak (bid 20): the text's weeks 1-1, 2-6, 5-14, 3-15 and 10-16; week n runs from n - 1 to n weeks after kickoff.
+ALDER_WEEKS = [(0, 1), (1, 6), (4, 14), (2, 15), (9, 16)]
+ALDER_HOURS = (20, 60, 120, 80, 60)
+START = date(2027, 1, 4)  # a Monday
+BLACKOUT = DateRange(start=date(2027, 2, 5), end=date(2027, 2, 19))  # 23's Feb 5-19 blackout
+
+
+def alder(weeks=tuple(ALDER_WEEKS), **over):
+    ms = [PricingMilestoneEstimate(milestone=f"M{i + 1}", scope="s", hours=h, estimate=h * 150,
+                                   **({} if w is None else {"start_week": w[0], "end_week": w[1]}))
+          for i, (h, w) in enumerate(zip(ALDER_HOURS, weeks))]
+    return model(**{"milestones": ms, "total_hours": 340, "total_budget": 51000, "timeline_weeks": 17, **over})
+
+
+def test_planned_weeks_draw_alders_overlaps():
+    assert planned_weeks_valid(alder())
+    s = from_pricing_model(alder(), None)
+    assert s.phase_basis == "planned"
+    assert [(p.begin, p.end) for p in s.phases] == ALDER_WEEKS
+    assert s.timeline_weeks == 16  # max(end_week), not the model's 17
+
+
+@pytest.mark.parametrize("bad", [None, "start_only", (6, 6), (7, 5), (-1, 3), (float("nan"), 3)])
+def test_partial_planned_weeks_fall_back_to_derived(bad):
+    """Review Focus 2: one milestone missing a week, start >= end, a negative or non-finite week: end to end, and the chart and
+    the invoice table still build."""
+    weeks = list(ALDER_WEEKS)
+    weeks[2] = None if bad in (None, "start_only") else bad
+    broken = alder(weeks=weeks)
+    if bad == "start_only":
+        ms = list(broken.milestones)
+        ms[2] = ms[2].model_copy(update={"start_week": 4})
+        broken = broken.model_copy(update={"milestones": ms})
+    assert not planned_weeks_valid(broken)
+    s = from_pricing_model(broken, terms("net"))
+    assert s.phase_basis == "derived" and s.timeline_weeks == 17
+    assert s.phases[0].begin == 0 and all(a.end == b.begin for a, b in zip(s.phases, s.phases[1:]))
+    assert chart_data.phases_spec(s)["bars"][-1]["end"] == 17  # the chart still builds
+    assert s.invoices[-1].cumulative == 51000 and [i.week for i in s.invoices] == sorted(i.week for i in s.invoices)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_planned_invoices_stay_week_sorted(kind):
+    s = from_pricing_model(alder(), terms(kind))
+    assert [i.week for i in s.invoices] == sorted(i.week for i in s.invoices)
+    assert all(a.cumulative < b.cumulative for a, b in zip(s.invoices, s.invoices[1:]))
+    assert s.invoices[-1].cumulative == 51000
+
+
+def test_overlapping_escrow_rows_are_sorted_by_week():
+    s = from_pricing_model(alder(), terms("upwork_escrow"))
+    assert [i.label for i in s.invoices] == ["M1 advance", "M1 balance", "M2 advance", "M4 advance", "M3 advance", "M2 balance",
+                                             "M5 advance", "M3 balance", "M4 balance", "M5 balance"]
+
+
+def test_blackout_becomes_a_band_at_working_week_offsets():
+    s = from_pricing_model(alder(start_date=START, blackouts=[BLACKOUT]), None)
+    assert s.bands == (Band(4.8, 7.0, "Blackout"),)  # 24 working days before Feb 5, 35 through Feb 19
+    derived = from_pricing_model(alder(weeks=[None] * 5, start_date=START, blackouts=[BLACKOUT]), None)
+    assert derived.phase_basis == "derived" and derived.bands == (Band(4.8, 7.0, "Blackout"),)
+
+
+def test_blackouts_without_start_date_draw_no_band():
+    """Review Focus 2: no start date, a window wholly after the plan or before the start, or one with no working day: no band.
+    A window running past the plan's end is clipped to it."""
+    assert from_pricing_model(alder(blackouts=[BLACKOUT]), None).bands == ()
+    after = DateRange(start=date(2027, 5, 15), end=date(2027, 9, 15), label="Freeze")  # 22's freeze, after a 16-week plan
+    before = DateRange(start=date(2026, 12, 1), end=date(2026, 12, 20))
+    weekend = DateRange(start=date(2027, 1, 9), end=date(2027, 1, 10))  # a Saturday and Sunday: no working day
+    assert from_pricing_model(alder(start_date=START, blackouts=[after, before, weekend]), None).bands == ()
+    tail = DateRange(start=date(2027, 4, 12), end=date(2027, 5, 28), label="Freeze")  # runs past the plan's end: clipped
+    assert from_pricing_model(alder(start_date=START, blackouts=[tail]), None).bands == (Band(14.0, 16.0, "Freeze"),)
+
+
+@pytest.mark.parametrize("day, expected", [(START, (0.0, 0.2)), (date(2027, 2, 5), (4.8, 5.0))])
+def test_inclusive_single_day_blackout_keeps_the_first_working_day(day, expected):
+    window = DateRange(start=day, end=day)
+    assert blackout_week_bounds(START, window) == expected
+    weeks = [expected, *ALDER_WEEKS[1:]]
+    schedule = from_pricing_model(alder(weeks=weeks, start_date=START, blackouts=[window]), None)
+    assert schedule.bands == (Band(*expected, "Blackout"),)
+    # Task 14's half-open milestone overlap check catches work on the first day.
+    begin, end = blackout_week_bounds(START, window)
+    overlaps = lambda a, b: a < end and b > begin
+    assert overlaps(schedule.phases[0].begin, schedule.phases[0].end)
+    assert not overlaps(begin - 0.2, begin)
+    assert not overlaps(end, end + 0.2)
+
+
+def test_t_and_m_drawdown_ends_at_timeline_weeks_with_24s_numbers():
+    ms = [milestone("Platform", hours=390, estimate=68250), milestone("Operations", hours=390, estimate=68250)]
+    s = from_pricing_model(model(milestones=ms, total_hours=780, total_budget=136500, weekly_burn=5250, timeline_weeks=26,
+                                 recommended_weekly_hours=30), terms("deposit_monthly"))
+    assert [(i.label, round(i.week, 3), i.amount) for i in s.invoices] == [
+        ("Deposit", 0.0, 27300.0), ("Month 1", 4.345, 18249.0), ("Month 2", 8.69, 18249.0), ("Month 3", 13.035, 18249.0),
+        ("Month 4", 17.38, 18249.0), ("Month 5", 21.725, 18249.0), ("Final", 26.0, 17955.0)]
+    _assert_clean(s)
+
+
+def test_monthly_ceiling_caps_every_month():
+    ms = [milestone("Platform", hours=390, estimate=68250), milestone("Operations", hours=390, estimate=68250)]
+    ceiling = PaymentTerms(type="deposit_monthly", advance_percent=0, monthly_ceiling=22800)
+    s = from_pricing_model(model(milestones=ms, total_hours=780, total_budget=136500, weekly_burn=5250, timeline_weeks=26), ceiling)
+    assert [i.amount for i in s.invoices] == [22800.0] * 5 + [22500.0]  # $22,811.25 a month uncapped; the excess moves to the last
+    assert all(i.amount <= 22800 for i in s.invoices)
+    _assert_clean(s)
+
+
+def test_monthly_fee_gives_equal_rows_and_no_deposit():
+    ms = [milestone("Platform", hours=390, estimate=68250), milestone("Operations", hours=390, estimate=68250)]
+    fee = PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750, term_months=6)
+    s = from_pricing_model(model(milestones=ms, total_hours=780, total_budget=136500, timeline_weeks=26), fee)
+    assert [i.label for i in s.invoices] == [f"Month {n}" for n in range(1, 7)]
+    assert [i.amount for i in s.invoices] == [22750.0] * 6
+    assert [round(i.week, 3) for i in s.invoices] == [0.0, 4.345, 8.69, 13.035, 17.38, 21.725]
+    _assert_clean(s)
+
+
+def test_net_one_acceptance_invoice_per_milestone_after_the_deposit():
+    s = from_pricing_model(model(), terms("net"))
+    assert [(i.label, i.amount) for i in s.invoices] == [("Deposit", 7200.0), ("M1 acceptance", 9600.0),
+                                                         ("M2 acceptance", 9600.0), ("M3 acceptance", 9600.0)]
+
+
+def test_infeasible_explicit_monthly_ceiling_fails_actionably():
+    with pytest.raises(ValueError, match=r"Monthly invoice ceiling.*cannot.*Raise.*ceiling.*reduce"):
+        from_pricing_model(model(), PaymentTerms(type="deposit_monthly", advance_percent=0, monthly_ceiling=1000))
+
+
+@pytest.mark.parametrize("amount,months,fields", [
+    (5000, 6, {"monthly_fee": 6000, "term_months": 6}),
+    (9000, 4, {"monthly_fee": 6000, "term_months": 6}),  # same total, different fee/term contract
+    (6000, 5, {"monthly_fee": 6000, "term_months": 6}),
+    (5000, 6, {}),  # an older model still has an authoritative total
+])
+def test_monthly_schedule_rejects_conflicting_terms_without_changing_money(amount, months, fields):
+    priced = model(**fields)
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=amount, term_months=months)
+    before = (priced.model_dump(), requested.model_dump())
+    with pytest.raises(ValueError, match="Monthly payment terms conflict.*Update"):
+        from_pricing_model(priced, requested)
+    assert (priced.model_dump(), requested.model_dump()) == before
+
+
+def test_monthly_schedule_allows_cent_allocation_rounding():
+    priced = model(billing_rate=175, total_hours=800, total_budget=140000, monthly_fee=23333.33, term_months=6,
+                   milestones=[milestone("Platform", hours=400, estimate=70000), milestone("Operations", hours=400, estimate=70000)])
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=23333.33, term_months=6)
+    schedule = from_pricing_model(priced, requested)
+    assert len(schedule.invoices) == 6 and schedule.invoices[0].week == 0
+    assert {invoice.amount for invoice in schedule.invoices} == {23333.33, 23333.34}
+    assert schedule.invoices[-1].cumulative == 140000
+    assert sum(round(invoice.amount * 100) for invoice in schedule.invoices) == 14000000
+
+
+def test_monthly_schedule_rejects_more_than_fee_rounding():
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=6000.01, term_months=6)
+    with pytest.raises(ValueError, match="Monthly payment terms conflict.*Update"):
+        from_pricing_model(model(), requested)
+
+
+def test_monthly_schedule_allows_either_adjacent_cent_at_a_rounding_tie():
+    priced = model(total_budget=36000.03, monthly_fee=6000.01, term_months=6)
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=6000, term_months=6)
+    schedule = from_pricing_model(priced, requested)
+    assert {invoice.amount for invoice in schedule.invoices} == {6000, 6000.01}
+    assert schedule.invoices[-1].cumulative == 36000.03
+    assert sum(round(invoice.amount * 100) for invoice in schedule.invoices) == 3600003

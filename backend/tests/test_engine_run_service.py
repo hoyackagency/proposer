@@ -114,3 +114,23 @@ def test_deleting_a_proposal_removes_its_engine_runs(db) -> None:
 
     delete_proposal(proposal.id, session)
     assert session.exec(select(EngineRun)).all() == []
+
+
+def test_set_offer_queues_a_kit(db, monkeypatch) -> None:
+    from app.services.layout import editor
+    session, proposal = db
+    calls = []
+    monkeypatch.setattr(editor, "try_enqueue", lambda s, pid, *, reason: calls.append((pid, reason)))
+    run = service.create_run(session, proposal.id, synthetic_input())
+    service.adopt(session, proposal.id, run.id)
+    service.set_offer(session, proposal.id, run.id, "R1@30")
+    assert calls == [(proposal.id, "offer_changed")]
+
+
+def test_set_offer_without_a_draft_still_sets_the_offer(db) -> None:
+    from app.models import AgentRun
+    session, proposal = db
+    run = service.create_run(session, proposal.id, synthetic_input())
+    service.adopt(session, proposal.id, run.id)
+    assert service.set_offer(session, proposal.id, run.id, "R1@30") == {"run_id": str(run.id), "row_id": "R1@30"}
+    assert session.exec(select(AgentRun).where(AgentRun.agent_name == "layout_editor")).all() == []   # no draft: refused quietly

@@ -217,8 +217,8 @@ def test_writer_three_tasks_without_engine_facts(writer_env, db_session) -> None
     ]
     writer_user = _messages(writer_env.requests[2])[1]["content"]
     assert writer_user.endswith(
-        # the checked pricing JSON, without the reply's lead-in
-        "This is the context you're working with:\nESTIMATE MEMO\n\n" + cost_model().model_dump_json()
+        # The writer sees the normalized accepted model, including authoritative terms/budget.
+        "This is the context you're working with:\nESTIMATE MEMO\n\n" + draft.pricing_model.model_dump_json()
     )
     assert "This is the expected criteria for your final answer: Valid JSON matching the requested keys." in writer_user
 
@@ -238,7 +238,7 @@ def test_writer_two_tasks_with_engine_facts(writer_env, db_session) -> None:
 def test_pricing_modeler_is_one_call(writer_env, db_session) -> None:
     client, proposal = _client_and_proposal()
     model = pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
-    assert model == cost_model()
+    assert model == cost_model().model_copy(update={"recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
     assert _systems(writer_env) == ["You are Pricing Model Expert"]
     user = _messages(writer_env.requests[0])[1]["content"]
     assert "Current proposal draft:" in user and "This is the context you're working with" not in user
@@ -506,9 +506,9 @@ def test_unpriced_pricing_reply_gets_one_corrective_call(writer_env) -> None:
         "constraint_rationale; do not leave figures null."
     )
     writer_user = _messages(writer_env.requests[3])[1]["content"]
-    assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + corrected)
     stored = pws.latest_proposal_draft(session, proposal.id)
-    assert stored.pricing_model == _expert_model()
+    assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + stored.pricing_model.model_dump_json())
+    assert stored.pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20), "recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
     with Session(db.engine) as s:
         rows = s.exec(select(LlmCall)).all()
         assert [r.caller for r in rows] == ["writer.draft"] * 4
@@ -539,7 +539,7 @@ def test_the_stored_pricing_model_is_the_experts_not_the_writers_copy(writer_env
     _pricing_responder(writer_env, [_expert_model().model_dump_json()], writer_model=writer_copy)
     response, session, proposal = _post_write()
     assert response.status_code == 200, response.text
-    assert pws.latest_proposal_draft(session, proposal.id).pricing_model == _expert_model()
+    assert pws.latest_proposal_draft(session, proposal.id).pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20), "recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
 
 
 def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
@@ -559,7 +559,7 @@ def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
     assert _unpriced_json() in follow_up and "That pricing model is not usable: " in follow_up
     assert follow_up.endswith("do not leave figures null.")
     draft = json.loads(run.output_json)
-    assert draft["pricing_model"] == json.loads(regenerated.model_dump_json())
+    assert draft["pricing_model"] == json.loads(regenerated.model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20), "recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2}).model_dump_json())
     assert "Regenerated pilot" in draft["pricing"]
     assert run.model_used != "deterministic-pricing-fallback"
 
@@ -577,3 +577,63 @@ def test_engine_facts_path_has_no_pricing_validation_call(writer_env, db_session
     client, proposal = _client_and_proposal()
     pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), engine_facts="FACTS LINE", session=db_session)
     assert _systems(writer_env) == ["You are Adversarial Proposal Estimator", "You are Hoyack Proposal Writer"]
+
+
+def test_pricing_prompts_state_the_payment_events_and_the_monthly_fee(writer_env, db_session) -> None:
+    client, proposal = _client_and_proposal()
+    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), session=db_session)
+    pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
+    pricing_users = [_messages(r)[1]["content"] for r in writer_env.requests if r["path"] == "/p/proposal-pricing/v1/chat/completions"]
+    assert len(pricing_users) == 2
+    for user in pricing_users:
+        assert pws.PRICING_METHOD_RULE in user and "monthly_fee, term_months" in user
+        assert pws.PRICING_PACE_RULE in user and "use the one hardest to meet" in user
+
+
+def test_run_sequence_and_follow_up_pass_a_task_effort_only_when_set(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(hermes_client, "chat_text", lambda *args, **kwargs: calls.append(kwargs) or "r")
+    high, plain = TaskSpec("h", P, "Do X.", "JSON.", reasoning_effort="high"), TaskSpec("p", P, "Do Y.", "JSON.")
+    run_sequence("ceo", [high, plain], timeout=5)
+    llm_tasks.follow_up("ceo", high, {}, "R", "M", timeout=5)
+    assert calls == [{"timeout": 5, "reasoning_effort": "high"}, {"timeout": 5}, {"timeout": 5, "reasoning_effort": "high"}]
+
+
+def test_pricing_calls_ask_for_effort_high_and_the_others_do_not(writer_env, db_session) -> None:
+    client, proposal = _client_and_proposal()
+    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), session=db_session)
+    estimator, pricing, writer = (r["body"] for r in writer_env.requests)
+    assert pricing["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
+    assert "model_options" not in estimator and "model_options" not in writer
+    writer_env.requests.clear()
+    pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
+    assert writer_env.requests[0]["body"]["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
+
+
+def test_a_blank_pricing_effort_leaves_the_profiles_own(writer_env, db_session, monkeypatch) -> None:
+    monkeypatch.setenv("PRICING_REASONING_EFFORT", "  ")
+    config.get_settings.cache_clear()
+    client, proposal = _client_and_proposal()
+    pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
+    assert "model_options" not in writer_env.requests[0]["body"]
+
+
+@pytest.mark.parametrize('second_hard_invalid', [False, True])
+def test_writer_context_uses_cleaned_pricing_json_after_planned_week_fallback(writer_env, db_session, second_hard_invalid):
+    from datetime import date
+    from tests.test_pace_and_dates import m380, FREEZE
+
+    clash = m380(weeks=[(0, 4), (4, 12), (12, 20), (18, 27)])
+    _pricing_responder(writer_env, [clash.model_dump_json(), '{}' if second_hard_invalid else clash.model_dump_json()])
+    client, proposal = _client_and_proposal()
+    draft = pws._run_writer_tasks(proposal, client, [], None,
+                                  ProposalWriterRequest(start_date=date(2026, 1, 5), blackouts=[FREEZE]), session=db_session)
+    assert _systems(writer_env) == [
+        'You are Adversarial Proposal Estimator', 'You are Pricing Model Expert',
+        'You are Pricing Model Expert', 'You are Hoyack Proposal Writer',
+    ]
+    writer_user = _messages(writer_env.requests[-1])[1]['content']
+    pricing_json = writer_user.split("This is the context you're working with:\nESTIMATE MEMO\n\n", 1)[1]
+    writer_model = pws.PricingCostModel.model_validate_json(pricing_json)
+    assert writer_model == draft.pricing_model
+    assert all(m.start_week is None and m.end_week is None and not m.blackout_safe for m in writer_model.milestones)

@@ -1,8 +1,9 @@
+from app.services.proposal_writer_service import PRICING_PAYMENT_TERMS
 # backend/tests/test_export_check_checks.py
 import pytest
 
 from app.schemas.payment_terms import PaymentTerms
-from app.services.export_check.checks import REGISTRY
+from app.services.export_check.checks import REGISTRY, check_visual_unapproved
 from app.services.export_check.model import ExportFacts, ExportText, Section
 from app.services.export_check.runner import MAX_FINDINGS_PER_CHECK, run
 
@@ -19,10 +20,10 @@ def ids(report) -> list[str]:
 
 def test_registry_ids_and_defaults() -> None:
     assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch",
-                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "engine_run_changed", "chart_missing",
+                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "budget_unstated", "internal_wording", "engine_run_changed", "chart_missing",
                               "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
-    assert warn == {"msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
+    assert warn == {"budget_unstated", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
 
 
 @pytest.mark.parametrize("snippet", ["{{client_entity_type}}", "[[owner]]", "TBD", "TODO", "XXX", "<insert date>", "[input needed: CAGE code]"])
@@ -68,9 +69,10 @@ def test_raw_markdown_blocks_in_pdf_and_docx_not_md(snippet) -> None:
     assert ids(run(text, ExportFacts(format="md"))) == []
 
 
-def test_upwork_placeholder_is_not_raw_markdown_or_placeholder() -> None:
-    text = doc(("Cover", "##########\n########## Hoyack\nwith offices located at ##########"))
-    assert ids(run(text, ExportFacts(format="pdf", upwork_safe=True))) == []
+def test_upwork_cover_without_contacts_raises_no_leak() -> None:
+    assert ids(run(doc(("Cover", "Prepared by: Brandon Cross\nHoyack, LLC\nUpwork client 1020326286")), ExportFacts(format="pdf", upwork_safe=True))) == []
+    assert ids(run(doc(("Cover", "Hoyack, LLC\n118 Broadway")), ExportFacts(format="pdf", upwork_safe=True))) == ["upwork_leak"]
+    assert ids(run(doc(("Cover", "Office (512) 967-3270")), ExportFacts(format="pdf", upwork_safe=True))) == ["upwork_leak"]
 
 
 def test_total_mismatch_blocks_when_total_differs() -> None:
@@ -131,6 +133,19 @@ def test_warranty_language_warns_but_skips_negations() -> None:
     assert ids(run(doc(("Pricing", "Hoyack provides no warranty.")), ExportFacts(format="pdf"))) == []
 
 
+@pytest.mark.parametrize("text", ["That timing warrants investigation.", "Neither is a guaranteed result.", "The result isn't guaranteed.",
+                                  "Targets are aspirations, not promises, commitments or guarantees."])
+def test_warranty_language_skips_hedges_and_the_bare_verb(text) -> None:
+    assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == []
+
+
+@pytest.mark.parametrize("text", ["We guarantee 99.9% uptime.", "Hoyack warrants that the code is defect-free.",
+                                  "Each release carries a 30-day warranty.", "There is no SOW change; we guarantee uptime.",
+                                  "We warrant the deliverables for 90 days.", "We cannot promise dates but we guarantee quality."])
+def test_warranty_language_still_hits_offers(text) -> None:
+    assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == ["warranty_language"]
+
+
 def test_stray_dollars_warns_outside_pricing_sections() -> None:
     facts = ExportFacts(format="pdf")
     assert ids(run(doc(("Executive Summary", "for $48,000 you get")), facts)) == ["stray_dollars"]
@@ -178,3 +193,94 @@ def test_findings_are_capped_per_check() -> None:
 def test_gov_facts_skip_payment_and_totals() -> None:
     text = doc(("Volume II Price", "Total price $5,000, net 30, escrow"))
     assert ids(run(text, ExportFacts(format="pdf", is_gov=True))) == []
+
+
+def test_visual_unapproved_names_the_ready_count() -> None:
+    """§3.12 OI-ALT: the warn names how many candidates wait; without counts the message is today's."""
+    text = doc(("Pricing", "x"))
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 2}))
+    assert hit.message == ("Visuals waiting for a pick: Cover: 2 candidates ready, none picked. Pick or skip them in the Visuals "
+                           "panel, or turn visuals off.")
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"], visual_ready={"cover": 1}))
+    assert "Cover: 1 candidate ready, none picked; Concept 2." in hit.message
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"]))
+    assert "Cover, Concept 2" in hit.message
+
+
+def test_budget_unstated_fires_and_stays_silent() -> None:
+    from app.services.export_check.checks import check_budget_unstated
+    facts = ExportFacts(format="pdf", client_budget=55000)
+    named = doc(("Pricing", "| Your stated budget | $55,000 |"), ("Executive Summary", "Your $55,000 budget covers it."))
+    assert check_budget_unstated(named, facts) == []
+    assert [h.section for h in check_budget_unstated(doc(("Pricing", "| Your stated budget | $55,000 |"), ("Executive Summary", "Thanks.")), facts)] == ["Executive Summary"]
+    over = ExportFacts(format="pdf", client_budget=55000, budget_over=True)
+    assert [h.section for h in check_budget_unstated(named, over)] == ["Pricing", "Executive Summary"]
+    stated = doc(("Pricing", "This price is $11,500 (21%) above your stated budget of $55,000."),
+                 ("Executive Summary", "This price is $11,500 (21%) above your\nstated budget of $55,000."))
+    assert check_budget_unstated(stated, over) == []
+    assert check_budget_unstated(doc(("Pricing", "x")), ExportFacts(format="pdf")) == []
+    monthly = ExportFacts(format="pdf", client_monthly_budget=25000)
+    assert [h.section for h in check_budget_unstated(doc(("Pricing", "up to $25,000/month"), ("Executive Summary", "x")), monthly)] == ["Executive Summary"]
+
+
+@pytest.mark.parametrize("snippet", ["must be resolved before submission", "the bid team will confirm", "deferred to intake",
+                                     "see QA:ef0e1d35", "covered in qualifications_past_performance"])
+def test_internal_wording_warns(snippet) -> None:
+    report = run(doc(("Overview & Objectives", f"Note: {snippet}.")), ExportFacts(format="pdf"))
+    assert ids(report) == ["internal_wording"] and report.findings[0].severity == "warn"
+
+
+def test_internal_wording_silent_on_ordinary_prose() -> None:
+    assert ids(run(doc(("Overview & Objectives", "Administrative appendices follow the submission of each deliverable.")), ExportFacts(format="pdf"))) == []
+
+
+def test_stray_dollars_skips_the_budget_figures_and_sentences() -> None:
+    from app.services.export_check.checks import check_stray_dollars
+    facts = ExportFacts(format="pdf", client_budget=55000, client_monthly_budget=25000)
+    text = doc(("Executive Summary", "This price is $11,500 (21%) above your stated budget of $55,000. "
+                                     "Your $25,000 monthly band holds. Also $4,000 elsewhere."))
+    assert [h.message for h in check_stray_dollars(text, facts)] == ["Dollar amount $4,000 outside Pricing and the contract"]
+
+
+@pytest.mark.parametrize("terms, sentence", [
+    (PaymentTerms(type="net", advance_percent=0, net_days=30),
+     "Payment terms: Hoyack will invoice on acceptance of each milestone, with payment due 30 days after invoice."),
+    (PaymentTerms(type="net", advance_percent=20, net_days=30),
+     "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit, credited against the "
+     "milestone acceptance invoices. Hoyack will invoice on acceptance of each milestone, with payment due 30 days after invoice."),
+    (PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750, term_months=6),
+     "Payment terms: Hoyack will invoice a flat monthly fee of $22,750 at the start of each month for 6 months; invoices are due within 15 days."),
+    (PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11400),
+     PRICING_PAYMENT_TERMS + " Monthly invoices will not exceed $11,400."),
+])
+def test_payment_conflict_silent_on_the_method_sentences(terms, sentence) -> None:
+    table = "| Fixed price | $66,500 |\n| Monthly fee | $22,750/month for 6 months |\n| Pace | 15 hrs/week |"
+    assert "payment_conflict" not in ids(run(doc(("Pricing", f"{table}\n\n{sentence}")), ExportFacts(format="pdf", payment_terms=terms)))
+
+
+def test_internal_wording_ignores_gov_markdown_anchor_metadata_but_checks_visible_labels():
+    from app.services.export_check.extract import from_markdown
+    from app.services.export_check.checks import check_internal_wording
+
+    clean = from_markdown('# Table of Contents\n\n- [1. Executive Summary](#executive_summary)\n\n<a id="executive_summary"></a>\n\n## 1. Executive Summary\n\nSupported client prose.')
+    assert check_internal_wording(clean, ExportFacts(format="md")) == []
+    visible = from_markdown('# Technical Approach\n\n[qualifications_past_performance](#qualifications_past_performance) and bare schedule_deliverables.')
+    hits = check_internal_wording(visible, ExportFacts(format="md"))
+    assert len(hits) == 2
+    assert {hit.message for hit in hits} == {
+        "Internal wording in client text: 'qualifications_past_performance'",
+        "Internal wording in client text: 'schedule_deliverables'",
+    }
+
+
+def test_stray_dollars_skips_provisional_estimates_but_still_hits_a_bare_figure() -> None:
+    facts = ExportFacts(format="pdf")
+    provisional = doc(("Solutions That Define Success", "Running costs are about $1,800 a month, assuming 40,000 calls. "
+                                                        "The scanners are estimated at $2,400-$3,100."))
+    assert ids(run(provisional, facts)) == []
+    exhibit = ExportText(sections=[Section(heading="Hardware estimate (third-party, provisional)", top="Solutions That Define Success",
+                                           text="| Scanner | $600 |")])
+    assert ids(run(exhibit, ExportFacts(format="md"))) == []
+    bare = doc(("Solutions That Define Success", "Running costs are about $1,800 a month, assuming 40,000 calls. The build is $40,000."))
+    report = run(bare, facts)
+    assert ids(report) == ["stray_dollars"] and "$40,000" in report.findings[0].message

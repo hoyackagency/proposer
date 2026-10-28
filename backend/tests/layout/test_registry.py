@@ -4,17 +4,19 @@ tier, priority, seed."""
 
 import json
 from pathlib import Path
+from typing import get_args
 from uuid import UUID
 
 import pytest
+from pydantic import ValidationError
 
 from app.services.charts import data
 from app.services.layout import registry
 from app.services.layout.holes import Hole
 from app.services.layout.kit import ChartCandidate
 from app.services.layout.registry import (ALIASES, CATALOG_PATH, FOOTPRINT_FRACTION, HAND_ADDED, REGISTRY, SECTION_MAP,
-                                          SECTION_OVERRIDES, TIER_MAP, TITLE_OVERRIDES, RowsData, choose, footprint_for_height,
-                                          kinds_for_section, variety_seed)
+                                          SCOPE_ROW_ERROR, SECTION_OVERRIDES, TIER_MAP, TITLE_OVERRIDES, RowsData, ScopeRow, choose,
+                                          footprint_for_height, kinds_for_section, variety_seed)
 
 ENTRIES = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))["entries"]   # the page's REG array, vendored verbatim (34 entries)
 SECTIONS = {"Engagement at a Glance", "Overview & Objectives", "Issues You Face", "Solutions That Define Success", "Relevant Experience",
@@ -287,3 +289,42 @@ def test_height_fraction_counts_the_wrapped_title_line() -> None:
     assert registry.height_fraction(kind, None, "x" * 91) == pytest.approx(base + 15 / 902)   # one past the limit wraps
     assert registry.height_fraction(kind, None, " ".join(["word"] * 19)) == pytest.approx(base + 15 / 902)   # 94 characters
     assert registry.render.TITLE_LINE_PX == 15 and registry.render.TITLE_MAX_CHARS == 90 and registry.PAGE_BODY_PX == 902
+
+
+AUTHORED_ROW_MODELS = {"PhaseGateRow", "CapabilityRow", "ScopeRow", "CommitmentRow", "StateRow", "GateRow", "CadenceRow", "KpiPair",
+                       "RiskRow"}
+
+
+def test_every_authored_row_model_forbids_extras() -> None:
+    """rc.3 P2: a row with a guessed field name ({item, status}) fails its kind's schema instead of validating with every field None."""
+    models = {get_args(k.data_schema.model_fields["rows"].annotation)[0] for k in REGISTRY.values() if k.renderer and not k.numeric}
+    assert {m.__name__ for m in models} == AUTHORED_ROW_MODELS
+    for model in models:
+        assert model.model_config.get("extra") == "forbid", model.__name__
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        REGISTRY["scope_table"].data_schema.model_validate({"rows": [{"item": "Intake queue", "status": "in"}]})
+
+
+def test_scope_row_needs_a_cell() -> None:
+    with pytest.raises(ValidationError, match=SCOPE_ROW_ERROR):
+        ScopeRow()
+    assert ScopeRow(in_scope="Intake queue").out_of_scope is None and ScopeRow(out_of_scope="Payroll").in_scope is None
+
+
+def test_stretchable_pricing_bar_is_scored_at_its_target() -> None:
+    """§3.9 item 1: choose filtered the fixed 150 px bar (h 0.202) out of a 0.53 hole (window [0.28, 0.53]) before any redraw. A
+    stretchable kind is scored at clamp((free - 0.03) x 902 - 32 - wrap, 150, 420): 419 px, h 0.500 for LMI p. 12's hole."""
+    bar_kind = REGISTRY["pricing_bar"]
+    assert bar_kind.stretch_px == (150, 420) and {k.key for k in REGISTRY.values() if k.stretch_px} == {"pricing_bar"}
+    assert registry.STRETCH_MARGIN == 0.03
+    bar = ChartCandidate(section="Pricing", kind="pricing_bar", rows=[{"label": f"M{i}", "price": 1000} for i in range(3)])
+    lmi = Hole(page=12, section="Pricing", free=0.53, cls="medium", origin="section_last")
+    assert registry.height_fraction(bar_kind, bar) == pytest.approx(182 / 902)            # the fixed drawing: under the 0.28 floor
+    assert registry.stretch_target(bar_kind, 0.53, None) == 419
+    assert registry.height_fraction(bar_kind, bar, px=419) == pytest.approx(451 / 902)
+    assert choose("Pricing", lmi, [bar], set(), 0) is bar
+    assert registry.stretch_target(bar_kind, 0.30, None) == 211
+    assert registry.stretch_target(bar_kind, 0.20, None) == 150 and registry.stretch_target(bar_kind, 0.90, None) == 420
+    assert registry.stretch_target(bar_kind, 0.53, "w " * 50) == 404                      # a two-line title: 15 px less
+    assert registry.stretch_target(REGISTRY["phases"], 0.53, None) is None                 # fixed-height kinds do not stretch
+    assert registry.height_fraction(REGISTRY["risk_heatmap"], None, px=100) == pytest.approx(132 / 902)   # px overrides height_px

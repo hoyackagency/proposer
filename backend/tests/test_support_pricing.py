@@ -69,3 +69,37 @@ def test_markdown_pricing_and_sow_carry_the_support_offer(tmp_path) -> None:
     support = mf.msa_field_values(p, Client(company_name="LMI"), d)["sow_support_and_maintenance"]
     assert "$110,358.90 per year" in support and "quoted on request" not in support
     assert docs._pricing_text(proposal(None), d) == d.pricing
+
+
+def test_pricing_text_appends_the_support_paragraph_once() -> None:
+    from app.services.document_service import _pricing_text
+    p, d = proposal(), draft(735726.4)
+    once = _pricing_text(p, d)
+    assert _pricing_text(p, d.model_copy(update={"pricing": once})).count("Ongoing support (optional):") == 1
+
+
+def test_support_line_names_the_percent_or_not_offered() -> None:
+    assert sp.support_line(proposal(15.0)) == "Ongoing support: offered at 15% of the project price per year, as an option"
+    assert sp.support_line(proposal(12.5)) == "Ongoing support: offered at 12.5% of the project price per year, as an option"
+    assert sp.support_line(proposal(None)) == sp.support_line(proposal(0)) == sp.support_line(None) == "Ongoing support: not offered"
+
+
+def test_writer_context_carries_the_support_line(db_session, monkeypatch) -> None:
+    import app.services.proposal_writer_service as pws
+    from app.schemas.proposal_writer import ProposalWriterRequest
+
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _s, _k: {"default_weekly_hours": 15})
+    client = Client(company_name="Spokehouse", billing_rate=175)
+    context = pws._proposal_context(proposal(15.0), client, [], None, ProposalWriterRequest(), session=db_session)
+    assert "Ongoing support: offered at 15% of the project price per year, as an option" in context
+    assert "support_annual_percent" not in context  # still excluded from the proposal JSON
+
+
+def test_sanitize_drops_the_support_not_established_limitation_only_when_support_is_offered() -> None:
+    import app.services.proposal_writer_service as pws
+
+    d = draft(5250).model_copy(update={"scope_limitations": ["Pricing for later support has not been established.",
+                                                             "Hosting is excluded.", "Support terms are not established yet."]})
+    kept = pws._sanitize_client_facing_draft(d, support_offered=True).scope_limitations
+    assert kept == ["Hosting is excluded."]
+    assert pws._sanitize_client_facing_draft(d).scope_limitations == d.scope_limitations  # default: nothing to contradict

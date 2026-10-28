@@ -136,7 +136,7 @@ def test_check_report_json_has_layout_block(standard_bound, fake_render, tmp_pat
     assert layout["kit_state"] == "absent" and layout["renders"] == 2
     assert layout["pages"] == [{"page": 1, "fill": 0.0, "sections": []}]  # one blank page: no ink, no section
     assert layout["repairs"] == [] and layout["left"] == [] and layout["declined"] == [] and layout["wording"] == []
-    assert layout["kinds_used"] == ["investment", "phases", "hours"]  # today's glance and Pricing charts count, in document order
+    assert layout["kinds_used"] == ["investment", "phases"]  # glance and Pricing charts, in document order
     word = docs_module.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx", persist=False)
     assert json.loads(word.check_report_json)["layout"] is None
 

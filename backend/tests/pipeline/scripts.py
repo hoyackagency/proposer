@@ -22,7 +22,7 @@ NEW_LIMITATION = "Delivery dates are proposed and become firm only after Acme ac
 # limitation that quotes the answer's own wording.
 OWNER_ANSWER = "Human approval stays on every ERP posting, and round-the-clock support is not part of this pilot."
 ANSWER_LIMITATION = "Round-the-clock support is not part of this pilot; human approval stays on every ERP posting."
-PULL_LINE = "Clear scope early makes every later decision easier."
+PULL_LINE = "Shared visibility makes every handoff easier to trust."
 MILESTONE_SCOPE = "Delivers the agreed work for stage {id} of the Acme program."
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
 FINDING_PROFILE = "adversary-cfo-astra"
@@ -128,10 +128,32 @@ def milestone_scopes(call: Call) -> str:
 
 
 def layout_kit(call: Call) -> str:
-    """The layout editor's one structured answer: a numeric candidate for Pricing (no rows: registry code computes the
-    roadmap) and one pull line; draft_hash is a placeholder the app overwrites with the stored draft's hash."""
-    return LayoutKit(draft_hash="scripted", candidates=[ChartCandidate(section="Pricing", kind="phases")],
-                     pull_lines=[PullLine(section="Overview & Objectives", text=PULL_LINE)]).model_dump_json()
+    """Nominate Pricing's numeric bar and a sourced Issues table before the Issues pull line.
+
+    The nine-row current/future table needs a half footprint, so the small Issues hole rejects it for size. Every cell quotes
+    the synthetic draft verbatim, and source_quotes carry the future state from Solutions into the Issues nomination.
+    """
+    changes = [
+        ("Manual entry delays purchasing.", "A coordinator confirms or corrects each field instead of typing it"),
+        ("fields are missed under load", "places each proposed value next to the region of the page it came from"),
+        ("approvals wait in personal inboxes", "the item moves to the approver the finance rules name"),
+        ("Nobody can see which orders are stuck or why", "The queue shows how many items are waiting in each state and for how long"),
+        ("month-end reconciliation re-reads every email.", "Month-end reconciliation reads that trail directly."),
+        ("the only way to find the state of an order is to search for it.", "Exceptions are visible rather than hidden."),
+        # Keep the complete supporting clauses: clipped fragments can drop their qualifying conditions.
+        ("When a supplier sends a corrected document, the earlier version is still in the thread and both can end up retyped.",
+         "Corrections are kept"),
+        ("Errors surface later, at receiving or at invoice matching, when they are more expensive to unwind and the person who made them no longer remembers the order.",
+         "the confirmed values on one screen"),
+        ("At month end the finance team rebuilds the approval trail by hand, opening each thread to confirm who approved what and when.",
+         "Each item keeps its source document, the proposed values, every correction, the approval and the posting reference."),
+    ]
+    return LayoutKit(draft_hash="scripted", candidates=[
+        ChartCandidate(section="Pricing", kind="pricing_bar"),
+        ChartCandidate(section="Issues You Face", kind="current_future",
+                       rows=[{"current": current, "future": future} for current, future in changes],
+                       source_quotes=[text for pair in changes for text in pair]),
+    ], pull_lines=[PullLine(section="Issues You Face", text=PULL_LINE)]).model_dump_json()
 
 
 def standard_script(models: dict[str, str]) -> dict:

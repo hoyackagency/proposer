@@ -104,7 +104,7 @@ def test_section_numbers_match_the_print_html(fake_render, standard_bound) -> No
     from tests.test_ws13_tiles import _html
 
     html = _html(s, p, tmp_path)
-    printed = re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', html)
+    printed = re.findall(r'<h1><span class="num">(\d+)</span> ([^<]+)</h1>', html)
     d = Document(_docx(s, p, tmp_path))
     word = [tuple(p.text.split("\t")) for p in d.paragraphs if p.style.name == "Section Heading" and "\t" in p.text]
     assert word == [(n, docs.html.unescape(t)) for n, t in printed]
@@ -139,7 +139,8 @@ def test_cover_and_header_are_upwork_safe(fake_render, standard_bound) -> None:
     d = Document(_docx(s, p, tmp_path))
     text = "\n".join(p.text for p in d.paragraphs) + "\n".join(c.text for t in d.tables[:2] for r in t.rows for c in r.cells)
     assert "hoyack.com" not in text and "118 Broadway" not in text
-    assert [c.text for c in d.tables[1].rows[0].cells][0] == docs.UPWORK_PLACEHOLDER
+    assert [c.text for c in d.tables[1].rows[0].cells][0] == ""
+    assert "##########" not in text
 
 
 def test_hoyack_tables_total_row_and_zebra(fake_render, offered) -> None:
@@ -358,7 +359,7 @@ def test_section_numbers_match_the_print_html_with_authored_headings(fake_render
 
     s, p, tmp_path = standard_bound
     _with_authored_headings(monkeypatch)
-    printed = re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', _html(s, p, tmp_path))
+    printed = re.findall(r'<h1><span class="num">(\d+)</span> ([^<]+)</h1>', _html(s, p, tmp_path))
     d = Document(_docx(s, p, tmp_path))
     word = [tuple(p.text.split("\t")) for p in d.paragraphs if p.style.name == "Section Heading" and "\t" in p.text]
     assert word == [(n, docs.html.unescape(t)) for n, t in printed]
@@ -415,3 +416,61 @@ def test_docx_msa_signature_and_approval_blocks_chain(fake_render, standard_boun
     approval = paragraphs[first:first + 3]
     assert [x.text for x in approval] == ["Approval", "Client signature: ____ Date: ____", "Hoyack signature: ____ Date: ____"]
     assert all(x.paragraph_format.keep_with_next for x in approval[:-1]) and approval[-1].paragraph_format.keep_with_next is not True
+
+
+def test_docx_approval_and_schedule_intro_keep_with_next(fake_render, standard_bound) -> None:
+    """rc.3 §3.6 and §3.7 in Word: the paragraph before the Approval heading keeps with it, and a schedule's intro keeps with
+    its table; the block's own last line is left as it was."""
+    from tests.test_msa_2026 import TEMPLATE
+
+    s, p, tmp_path = standard_bound
+    tail = ("\n### Schedule A-2 — Fees\n\nThe fees below.\n\n| Item | Amount |\n| --- | ---: |\n| Build | $1,000 |\n\n"
+            "Closing clause.\n\n## **Approval**\n\nClient signature: ____ Date: ____\n")
+    (tmp_path / "MSA-2026.md").write_text(TEMPLATE + tail)
+    doc = Document(_docx(s, p, tmp_path))
+    paragraphs = doc.paragraphs
+    texts = [x.text for x in paragraphs]
+    intro = texts.index("The fees below.")
+    assert paragraphs[intro].paragraph_format.keep_with_next is True
+    approval = texts.index("Approval")
+    assert texts[approval - 1] == "Closing clause." and paragraphs[approval - 1].paragraph_format.keep_with_next is True
+    assert paragraphs[texts.index("Client signature: ____ Date: ____")].paragraph_format.keep_with_next is not True
+
+    table = next(table for table in doc.tables if [cell.text for cell in table.rows[-1].cells] == ["Build", "$1,000"])
+    assert all(paragraph.paragraph_format.keep_with_next is not True
+               for cell in table.rows[-1].cells for paragraph in cell.paragraphs)
+
+
+@pytest.mark.parametrize("extra_spacers", [0, 2])
+def test_docx_approval_keeps_the_preceding_table_through_spacers(fake_render, standard_bound, monkeypatch, extra_spacers) -> None:
+    """Approval following a table pulls its final content row through every intervening empty paragraph."""
+    from tests.test_msa_2026 import TEMPLATE
+
+    s, p, tmp_path = standard_bound
+    if extra_spacers:
+        gap = docx_theme.gap
+
+        def spaced_gap(doc, points=6):
+            paragraph = gap(doc, points)
+            for _ in range(extra_spacers):
+                doc.add_paragraph()
+            return paragraph
+
+        monkeypatch.setattr(docx_theme, "gap", spaced_gap)
+    tail = ("\n### Schedule A-2 — Fees\n\nThe fees below.\n\n| Item | Amount |\n| --- | ---: |\n"
+            "| Review | $500 |\n| Build | $1,000 |\n\n## **Approval**\n\nClient signature: ____ Date: ____\n")
+    (tmp_path / "MSA-2026.md").write_text(TEMPLATE + tail)
+    doc = Document(_docx(s, p, tmp_path))
+    table = next(table for table in doc.tables if [cell.text for cell in table.rows[-1].cells] == ["Build", "$1,000"])
+    assert all(paragraph.paragraph_format.keep_with_next is True
+               for cell in table.rows[-1].cells for paragraph in cell.paragraphs)
+    assert all(paragraph.paragraph_format.keep_with_next is not True
+               for cell in table.rows[-2].cells for paragraph in cell.paragraphs)
+    blocks = list(doc.iter_inner_content())
+    start = next(i for i, block in enumerate(blocks) if block._element is table._tbl)
+    end = next(i for i, block in enumerate(blocks) if getattr(block, "text", None) == "Approval")
+    spacers = blocks[start + 1:end]
+    assert len(spacers) == 1 + extra_spacers and all(block.text == "" for block in spacers)
+    assert all(block.paragraph_format.keep_with_next is True for block in spacers)
+    signature = next(paragraph for paragraph in doc.paragraphs if paragraph.text == "Client signature: ____ Date: ____")
+    assert signature.paragraph_format.keep_with_next is not True

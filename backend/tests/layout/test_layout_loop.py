@@ -15,8 +15,11 @@ import app.services.document_service as docs
 from app.services import charts
 from app.services.engagement import GLANCE_HEADING
 from app.services.layout.holes import LIMITS, find_holes
+from app.services.layout.kit import FillerSection, LayoutKit, PullLine
 from app.services.layout.measure import SENTINEL_PREFIX, measure_pdf
 from app.services.layout.overrides import FillerInsert, LayoutOverrides
+from app.services.layout.repair import (CHART_SMALL, LAST_PAGE_SUFFIX, LEFT_CONTRACT, LEFT_FRONT, LEFT_NOT_LAST, LEFT_SECTIONLESS, LEFT_SMALL,
+                                        NEVER_PLANNED, REPAGINATED_NOTE)
 from app.services.layout.repair import PassState, Repair, _existing_kinds, _left_reason, plan_repairs, run_layout_pass
 from app.services.layout.report import PageOut
 from tests.layout.test_holes import GLANCE, ISSUES, OVERVIEW, PRICING, SCOPE, SOLUTIONS, _measure
@@ -112,8 +115,8 @@ def test_glance_fit_escalates_levels_until_one_page() -> None:
     result = _run(render)
     assert [o.glance_fit_level for o in calls] == [0, 1, 2, 2] and [o.sentinels for o in calls] == [True, True, True, False]
     assert result.renders == 4 and result.overrides.glance_fit_level == 2 and result.report.left == []
-    assert [(r.rung, r.page, r.detail) for r in result.report.repairs] == [
-        ("glance_fit", 4, "level 1: out-of-scope pointer"), ("glance_fit", 4, "level 2: compact spacing")]
+    assert [(r.rung, r.page, r.detail, r.planned_page, r.render) for r in result.report.repairs] == [
+        ("glance_fit", 3, "level 2: compact spacing", 4, 2)]
     assert result.report.wording == []  # the glance fit places no client-facing wording
     # No level closes the page: every render ties, the first (level 0) is kept, and the page is named with the levels tried.
     render, calls = _scripted([spilled])
@@ -148,7 +151,7 @@ def test_glance_fit_skips_level_one_through_the_loop() -> None:
     one_bullet = {GLANCE: "Summary.\n\n**Out of scope**\n\n- Hosting is excluded."}
     result = _run(render, one_bullet)
     assert [o.glance_fit_level for o in calls] == [0, 2, 3, 3] and result.report.left == []
-    assert [(r.rung, r.detail) for r in result.report.repairs] == [("glance_fit", "level 2: compact spacing"), ("glance_fit", "level 3: lower chart cap")]
+    assert [(r.rung, r.detail) for r in result.report.repairs] == [("glance_fit", "level 3: lower chart cap")]
     calls.clear()
     two_bullets = {GLANCE: "Summary.\n\n**Out of scope**\n\n- Hosting is excluded.\n- Training is excluded."}
     result = _run(render, two_bullets)
@@ -167,8 +170,8 @@ def test_report_names_why_each_page_was_left() -> None:
     reasons = {left.page: left.reason for left in result.report.left}
     assert sorted(reasons) == [6, 7, 8] and all(reason.endswith("; layout kit not ready") for reason in reasons.values())
     assert reasons[6].startswith("Pricing continues onto page 7")  # the hole is inside Pricing: nothing follows it to move up
-    assert reasons[7].startswith("Executive Summary (0.30 of a page) would move up; the render cap was reached")
-    assert reasons[8].startswith("no section follows")
+    assert reasons[7].startswith("move up: Executive Summary (0.30 of a page) would move up; the render cap was reached")
+    assert reasons[8].startswith("move up: no section follows")
     # Issues (0.30 of a page) fits under Overview's page. Not packed in the kept render, it would move up if the cap allowed;
     # set to pack in the kept render and still starting page 5, the page says that instead.
     stuck = _measure([(0.95, (GLANCE,)), (0.55, (OVERVIEW,)), (0.30, (ISSUES,)), (0.95, (SOLUTIONS,))],
@@ -176,9 +179,9 @@ def test_report_names_why_each_page_was_left() -> None:
     hole = next(h for h in find_holes(stuck) if h.page == 4)
     options = dict(kit=None, tried_glance=0, planned=[], applied=[])
     assert _left_reason(hole, stuck, LayoutOverrides(), **options) == (
-        "Issues You Face (0.30 of a page) would move up; the render cap was reached; layout kit not ready")
+        "move up: Issues You Face (0.30 of a page) would move up; the render cap was reached; layout kit not ready")
     assert _left_reason(hole, stuck, LayoutOverrides(compact_headings={ISSUES}), **options) == (
-        "Issues You Face was set to pack but still starts page 5; layout kit not ready")
+        "move up: the next section Issues You Face was set to pack but still starts page 5; layout kit not ready")
 
 
 def test_reverted_reason_names_the_key_that_lost() -> None:
@@ -231,15 +234,19 @@ def test_final_toc_pages_match_final_render(standard_bound, fake_render, tmp_pat
     monkeypatch.setattr(docs, "_render_html_to_pdf", fake_print)
     digits = iter([{"Pricing": 5}, {"Pricing": 6}, {"Pricing": 6}])  # read after pass 1, after the final, after the re-render
     monkeypatch.setattr(docs, "_extract_pdf_toc_pages", lambda path, headings=None: next(digits))
-    record = docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False)
+    captured = []
+    record = docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False, capture_print=captured.append)
+    assert captured == [printed[-1]]
     assert len(printed) == 3
     assert "<td>6  Pricing</td><td></td>" in printed[0] and "<td>6  Pricing</td><td>5</td>" in printed[1] and "<td>6  Pricing</td><td>6</td>" in printed[2]
     assert SENTINEL_PREFIX in printed[0] and SENTINEL_PREFIX not in printed[1] and SENTINEL_PREFIX not in printed[2]
-    assert json.loads(record.check_report_json)["layout"]["renders"] == 3
+    layout = json.loads(record.check_report_json)["layout"]
+    assert layout["renders"] == 3 and layout["repaginated"] is True and layout["note"] == REPAGINATED_NOTE
     printed.clear()
     digits = iter([{"Pricing": 5}, {"Pricing": 5}])  # digits stable: two renders, as today
-    docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf2", persist=False)
+    stable = docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf2", persist=False)
     assert len(printed) == 2
+    assert json.loads(stable.check_report_json)["layout"]["repaginated"] is False
 
 
 def test_toc_mismatch_at_the_render_cap_is_logged_not_rerendered(standard_bound, fake_render, tmp_path, monkeypatch, caplog) -> None:
@@ -258,7 +265,8 @@ def test_toc_mismatch_at_the_render_cap_is_logged_not_rerendered(standard_bound,
     with caplog.at_level("WARNING", logger="app.document_service"):
         record = docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False, limits=replace(LIMITS, max_renders=2))
     assert len(printed) == 2 and "<td>6  Pricing</td><td>5</td>" in printed[1]  # the cap is two: no third render
-    assert json.loads(record.check_report_json)["layout"]["renders"] == 2
+    layout = json.loads(record.check_report_json)["layout"]
+    assert layout["renders"] == 2 and layout["repaginated"] is True and layout["note"] == REPAGINATED_NOTE
     assert "render cap is spent" in caplog.text
 
 
@@ -341,16 +349,22 @@ def test_export_without_kit_reports_absent(standard_bound, fake_render, monkeypa
     assert all(0.0 <= page["fill"] <= 1.0 for page in layout["pages"])
     assert layout["pages"][0]["sections"] == [] and layout["pages"][1]["sections"] == []  # the cover, the TOC page
     assert any(GLANCE_HEADING in page["sections"] for page in layout["pages"]) and any("Pricing" in page["sections"] for page in layout["pages"])
-    assert layout["kinds_used"] == ["investment", "phases", "hours"]  # document order
+    assert layout["kinds_used"] == ["investment", "phases"]  # document order
     for left in layout["left"]:
         assert left["fill"] <= 0.75 and left["reason"]
-        assert "layout kit not ready" in left["reason"] or "glance" in left["reason"]
+        if left["scope"] == "front_matter":
+            assert left["reason"] == LEFT_FRONT
+        elif left["scope"] == "contract":
+            assert left["reason"] in (LEFT_CONTRACT, LEFT_CONTRACT + LAST_PAGE_SUFFIX)
+        else:
+            assert ("layout kit not ready" in left["reason"] or "glance" in left["reason"]
+                    or left["reason"] in (LEFT_SECTIONLESS, LEFT_NOT_LAST))
     assert all(SENTINEL_PREFIX not in page for page in pages)  # the final render carries no sentinel text
     assert [path.suffix for path in directory.iterdir()] == [".pdf"]  # the measured renders and the by-products are gone
 
 
 def test_layout_key_and_toc_headings() -> None:
-    """The key names the layout, not the measuring marks or the order a set was built in; a filler section is a TOC row."""
+    """The key names the layout, not the measuring marks or the order a set was built in."""
     marked = LayoutOverrides(sentinels=True, compact_headings={ISSUES, SOLUTIONS}, glance_fit_level=2)
     final = LayoutOverrides(sentinels=False, compact_headings={SOLUTIONS, ISSUES}, glance_fit_level=2)
     assert docs._layout_key(marked) == docs._layout_key(final)
@@ -359,9 +373,7 @@ def test_layout_key_and_toc_headings() -> None:
     assert docs._layout_key(final) != docs._layout_key(replace(final, compact_headings={ISSUES}))
     filler = FillerInsert(after_heading=PRICING, heading="Engagement cadence", html="<p>x</p>", wording="x")
     assert docs._layout_key(final) != docs._layout_key(replace(final, filler=filler))
-    assert docs._toc_headings(LayoutOverrides()) == docs.TOC_ITEMS and docs._toc_headings(LayoutOverrides()) is not docs.TOC_ITEMS
-    with_filler = docs._toc_headings(LayoutOverrides(filler=filler))
-    assert with_filler[with_filler.index(PRICING) + 1] == "Engagement cadence" and len(with_filler) == len(docs.TOC_ITEMS) + 1
+    assert not hasattr(docs, "_toc_headings")  # rc.3 §3.13: a filler is no TOC row, so the TOC reads TOC_ITEMS alone
 
 
 def test_extract_pdf_toc_pages_reads_the_headings_it_is_given(tmp_path) -> None:
@@ -374,12 +386,13 @@ def test_extract_pdf_toc_pages_reads_the_headings_it_is_given(tmp_path) -> None:
 
 @needs_chromium
 def test_export_fits_a_spilled_glance_on_a_real_render(standard_bound, monkeypatch, request) -> None:
-    """The glance, with its chart drawn at the old 300 px, spills onto a second page. The export takes the glance fit on a real
-    render: level 2 first (a spill reads as a spill once the front matter is measured with the rest, and one Out of scope
-    bullet leaves level 1 nothing to gain), then level 3, the lower chart cap. The glance ships on one page, Overview starts
-    the next, and the table of contents says so."""
+    """A forced 420 px chart spills the shorter glance after the terms/support callouts were removed.
+
+    Compact spacing (level 2) fits it on one page; the report names that kept level, Overview starts the next page,
+    and the table of contents follows the actual PDF. One exclusion leaves level 1 nothing to gain.
+    """
     s, p, _ = standard_bound
-    monkeypatch.setattr(docs.design_tokens, "GLANCE_CHART_HEIGHT_PX", 300)
+    monkeypatch.setattr(docs.design_tokens, "GLANCE_CHART_HEIGHT_PX", 420)
     monkeypatch.setattr(charts.render, "_default_dir", lambda: Path.home() / ".cache" / "proposer-chart-tests" / "layout-loop")  # snap Chromium
     directory = Path(tempfile.mkdtemp(prefix="layout-pdf-", dir=Path(__file__).resolve().parent))
     request.addfinalizer(lambda: shutil.rmtree(directory, ignore_errors=True))
@@ -389,7 +402,7 @@ def test_export_fits_a_spilled_glance_on_a_real_render(standard_bound, monkeypat
     pdf = directory / record.storage_key
     pages = docs._pdf_page_text(pdf)
     assert [(r["rung"], r["detail"]) for r in layout["repairs"] if r["rung"] == "glance_fit"] == [
-        ("glance_fit", "level 2: compact spacing"), ("glance_fit", "level 3: lower chart cap")]
+        ("glance_fit", "level 2: compact spacing")]
     assert not any("glance" in left["reason"] for left in layout["left"]) and layout["renders"] <= LIMITS.max_renders
     glance = next(index for index, text in enumerate(pages) if index >= 2 and GLANCE_HEADING in text)
     assert OVERVIEW in pages[glance + 1]  # the glance is one page
@@ -408,7 +421,7 @@ def test_left_reason_with_a_kit_follows_the_precedence() -> None:
     left = [Declined(item="page 4 (Overview & Objectives)", reason=LEFT_SMALL)]
     options = dict(kit=SimpleNamespace(), tried_glance=0, planned=[], applied=[], declined=left)
     # Issues would fit under Overview if the cap allowed: that residual outranks the kit's LEFT text.
-    assert _left_reason(hole, stuck, LayoutOverrides(), **options) == "Issues You Face (0.30 of a page) would move up; the render cap was reached"
+    assert _left_reason(hole, stuck, LayoutOverrides(), **options) == "move up: Issues You Face (0.30 of a page) would move up; the render cap was reached"
     # Set to pack and still starting page 5, rung 1 is not what stopped it: the kit rungs' own reason is the page's.
     assert _left_reason(hole, stuck, LayoutOverrides(compact_headings={ISSUES}), **options) == LEFT_SMALL
     # A hole inside a section: the delivered text names the continuation unless the kit rungs spoke.
@@ -419,3 +432,193 @@ def test_left_reason_with_a_kit_follows_the_precedence() -> None:
     assert _left_reason(inside, middle, LayoutOverrides(), **quiet) == "Pricing continues onto page 7"
     spoke = dict(options, declined=[Declined(item="page 6 (Pricing)", reason=LEFT_SMALL)])
     assert _left_reason(inside, middle, LayoutOverrides(), **spoke) == LEFT_SMALL
+
+
+FILLER = "How we run the engagement"
+
+
+def _pages_true(report) -> None:
+    """Spec §3.2 P1 invariant: every repair's page is a page of the kept render that holds the repaired (or target) section."""
+    by_page = {page.page: page.sections for page in report.pages}
+    for r in report.repairs:
+        assert r.section in by_page.get(r.page, []), (r.rung, r.page, r.section)
+
+
+def test_repairs_are_numbered_on_the_kept_render() -> None:
+    """Render 1: the glance spills (p3-4), Overview p5, Issues ends short on p6. A glance fit and a pull line are planned on it;
+    render 2 shifts every page up by one and is kept. The report numbers both repairs on render 2, not on the planning render."""
+    m1 = _measure([(0.98, (GLANCE,)), (0.12, (GLANCE,)), (0.95, (OVERVIEW,)), (0.70, (ISSUES,)), (0.95, (SOLUTIONS,))],
+                  {GLANCE: (4, _y(0.12)), OVERVIEW: (5, _y(0.95)), ISSUES: (6, _y(0.70)), SOLUTIONS: (7, _y(0.95))}, first_page=3)
+    m2 = _measure([(0.97, (GLANCE,)), (0.95, (OVERVIEW,)), (0.80, (ISSUES,)), (0.95, (SOLUTIONS,))],
+                  {GLANCE: (3, _y(0.97)), OVERVIEW: (4, _y(0.95)), ISSUES: (5, _y(0.80)), SOLUTIONS: (6, _y(0.95))}, first_page=3)
+    render, _ = _scripted([m1, m2])
+    k = LayoutKit(draft_hash="x", pull_lines=[PullLine(section=ISSUES, text="Slow is smooth and smooth is fast.")])
+    result = run_layout_pass(render, kit=k, kit_state="ready", draft_raw={}, section_texts={}, include_charts=True, page_count_hint=0, seed=7)
+    assert [(r.rung, r.page, r.planned_page, r.render) for r in result.report.repairs] == [("glance_fit", 3, 4, 1), ("pull_line", 5, 6, 1)]
+    assert result.report.declined and all(d.render == 1 for d in result.report.declined)
+    _pages_true(result.report)
+
+
+def test_move_up_is_reported_under_the_moved_section_without_a_page_number() -> None:
+    one = _measure([(0.95, (GLANCE,)), (0.50, (OVERVIEW,)), (0.30, (ISSUES,)), (0.95, (SOLUTIONS,)), (0.95, (PRICING,))],
+                   {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.5)), ISSUES: (5, _y(0.3)), SOLUTIONS: (6, _y(0.95)), PRICING: (7, _y(0.95))}, first_page=3)
+    two = _measure([(0.95, (GLANCE,)), (0.60, (OVERVIEW, ISSUES)), (0.30, (SOLUTIONS,)), (0.95, (PRICING,))],
+                   {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.3)), ISSUES: (4, _y(0.6)), SOLUTIONS: (5, _y(0.3)), PRICING: (6, _y(0.95))}, first_page=3)
+    three = _measure([(0.95, (GLANCE,)), (0.70, (OVERVIEW, ISSUES, SOLUTIONS)), (0.25, (PRICING,))],
+                     {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.3)), ISSUES: (4, _y(0.5)), SOLUTIONS: (4, _y(0.7)), PRICING: (5, _y(0.25))}, first_page=3)
+    render, _ = _scripted([one, two, three])
+    result = _run(render)
+    assert [(r.page, r.section, r.detail) for r in result.report.repairs] == [
+        (4, ISSUES, "Issues You Face (0.30 of a page) moves up under Overview & Objectives"),
+        (4, SOLUTIONS, "Solutions That Define Success (0.30 of a page) moves up under Issues You Face")]
+    assert not any(re.search(r"page \d", r.detail) for r in result.report.repairs)
+    _pages_true(result.report)
+
+
+def test_left_matches_declines_by_section_on_the_kept_render() -> None:
+    """A LEFT decline recorded on render 1 for Scope at p9 is found for Scope at p8 on the kept render 2, which the cap (three
+    renders) never planned."""
+    m1 = _measure([(0.98, (GLANCE,)), (0.12, (GLANCE,)), (0.95, (OVERVIEW,)), (0.95, (ISSUES,)), (0.95, (SOLUTIONS,)), (0.95, (PRICING,)), (0.70, (SCOPE,))],
+                  {GLANCE: (4, _y(0.12)), OVERVIEW: (5, _y(0.95)), ISSUES: (6, _y(0.95)), SOLUTIONS: (7, _y(0.95)), PRICING: (8, _y(0.95)), SCOPE: (9, _y(0.70))}, first_page=3)
+    m2 = _measure([(0.97, (GLANCE,)), (0.95, (OVERVIEW,)), (0.95, (ISSUES,)), (0.95, (SOLUTIONS,)), (0.95, (PRICING,)), (0.70, (SCOPE,))],
+                  {GLANCE: (3, _y(0.97)), OVERVIEW: (4, _y(0.95)), ISSUES: (5, _y(0.95)), SOLUTIONS: (6, _y(0.95)), PRICING: (7, _y(0.95)), SCOPE: (8, _y(0.70))}, first_page=3)
+    render, _ = _scripted([m1, m2])
+    result = run_layout_pass(render, kit=LayoutKit(draft_hash="x"), kit_state="ready", draft_raw={}, section_texts={}, include_charts=True,
+                             page_count_hint=0, seed=7, limits=replace(LIMITS, max_renders=3))
+    assert [(left.page, left.reason) for left in result.report.left] == [
+        (8, NEVER_PLANNED.format(k=2, n=3) + "; " + LEFT_SMALL + ": no chart candidate for this section")]
+    assert [(r.rung, r.page, r.planned_page) for r in result.report.repairs] == [("glance_fit", 3, 4)]
+
+
+def test_never_planned_page_names_the_cap_and_what_was_placed() -> None:
+    """Spec §3.2 P2: render 1 places a filler under Solutions (charts off), render 2 a pull line under Pricing, and render 3, kept
+    and never planned, still leaves the filler's page 0.55 free. The reason names the cap and the filler, not the follower."""
+    m1 = _measure([(0.95, (GLANCE,)), (0.95, (OVERVIEW,)), (0.95, (ISSUES,)), (0.30, (SOLUTIONS,)), (0.95, (SCOPE,)), (0.95, (PRICING,))],
+                  {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.95)), ISSUES: (5, _y(0.95)), SOLUTIONS: (6, _y(0.30)), SCOPE: (7, _y(0.95)), PRICING: (8, _y(0.95))}, first_page=3)
+
+    def with_filler(fill: float, pricing: float):
+        return _measure([(0.95, (GLANCE,)), (0.95, (OVERVIEW,)), (0.95, (ISSUES,)), (fill, (SOLUTIONS, FILLER)), (0.95, (SCOPE,)), (pricing, (PRICING,))],
+                        {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.95)), ISSUES: (5, _y(0.95)), SOLUTIONS: (6, _y(0.20)), FILLER: (6, _y(fill)),
+                         SCOPE: (7, _y(0.95)), PRICING: (8, _y(pricing))}, first_page=3)
+
+    render, _ = _scripted([m1, with_filler(0.60, 0.70), with_filler(0.45, 0.95)])
+    k = LayoutKit(draft_hash="x", fillers=[FillerSection(key="engagement_cadence", heading=FILLER, text="cadence " * 130)],
+                  pull_lines=[PullLine(section=PRICING, text="Slow is smooth and smooth is fast.")])
+    result = run_layout_pass(render, kit=k, kit_state="ready", draft_raw={}, section_texts={}, include_charts=False, page_count_hint=0, seed=7)
+    (left,) = result.report.left
+    assert left.page == 6 and left.reason == (
+        NEVER_PLANNED.format(k=3, n=4) + "; a filler (engagement_cadence) was placed here and the page is still 0.45 full"
+        "; no rung closed a medium hole: charts are off for this proposal")
+    assert "Pricing runs more than a page" not in left.reason
+    assert [(r.rung, r.page, r.section) for r in result.report.repairs] == [("filler", 6, FILLER), ("pull_line", 8, PRICING)]
+    assert [w.section for w in result.report.wording] == [FILLER, PRICING]
+    _pages_true(result.report)
+
+
+def test_budget_reason_reaches_left() -> None:
+    """Spec §3.4 / §3.2 P2: the last hole decline that is not NO_FIT is carried into the LEFT reason."""
+    m = _measure([(0.95, (GLANCE,)), (0.70, (OVERVIEW,)), (0.95, (ISSUES,))],
+                 {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.70)), ISSUES: (5, _y(0.95))}, first_page=3)
+    render, _ = _scripted([m])
+    result = run_layout_pass(render, kit=LayoutKit(draft_hash="x"), kit_state="ready", draft_raw={}, section_texts={}, include_charts=True,
+                             page_count_hint=0, seed=7, limits=replace(LIMITS, max_charts=0))
+    assert [(left.page, left.reason) for left in result.report.left] == [(4, "no rung closed a small hole: the chart budget is spent")]
+
+
+def test_left_reports_front_matter_contract_and_unrepairable_body_pages() -> None:
+    """Spec §3.6: sectionless pages after the cover are reported by position. A run-on section's first page is reported as body.
+    A page with less than 0.25 free is not reported."""
+    m = _measure([(0.30, ()), (0.52, ()), (0.95, (GLANCE,)), (0.50, (OVERVIEW,)), (0.95, (OVERVIEW,)), (0.40, ()),
+                  (0.95, (EXEC,)), (0.69, ()), (0.80, ()), (0.11, ())],
+                 {GLANCE: (3, _y(0.95)), OVERVIEW: (5, _y(0.95)), EXEC: (7, _y(0.95))})
+    render, _ = _scripted([m])
+    result = _run(render)
+    assert [(left.page, left.scope, left.reason, left.fill) for left in result.report.left] == [
+        (2, "front_matter", LEFT_FRONT, 0.52), (4, "body", LEFT_NOT_LAST, 0.5), (6, "body", LEFT_SECTIONLESS, 0.4),
+        (8, "contract", LEFT_CONTRACT, 0.69), (10, "contract", LEFT_CONTRACT + LAST_PAGE_SUFFIX, 0.11)]
+    assert result.report.repairs == [] and result.report.declined == []
+
+
+def test_final_render_that_paginates_differently_is_flagged() -> None:
+    kept = _measure([(0.95, (GLANCE,)), (0.95, (OVERVIEW,))], {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(0.95))}, first_page=3)
+    shorter = replace(kept, page_count=3)
+
+    def render(overrides):
+        return Path("/x.pdf"), kept if overrides.sentinels else shorter
+
+    result = _run(render)
+    assert result.final_measure is shorter and result.report.repaginated is True and result.report.note == REPAGINATED_NOTE
+    same = _run(lambda overrides: (Path("/x.pdf"), kept))
+    assert same.report.repaginated is False and same.report.note is None
+    # page_count already leaves out dropped pages (measure.py:126-130): a kept render that dropped page 5 and a final render
+    # with the same count did not repaginate.
+    dropped = replace(kept, page_count=4, dropped_pages=(5,))
+    final = replace(kept, page_count=4)
+    held = _run(lambda overrides: (Path("/x.pdf"), dropped if overrides.sentinels else final))
+    assert held.report.repaginated is False and held.report.note is None
+
+
+@pytest.mark.parametrize("first_rung", ["chart", "labelled_figure"])
+@pytest.mark.parametrize("max_renders", [3, 4])
+def test_residual_hole_uses_the_latest_kept_figure_height(monkeypatch, first_rung, max_renders) -> None:
+    """F6: a kept resize supersedes its placement height, including a labelled placement."""
+    import app.services.layout.repair as repair_module
+
+    def pages(fill):
+        return _measure([(0.95, (GLANCE,)), (fill, (OVERVIEW,)), (0.95, (ISSUES,))],
+                        {GLANCE: (3, _y(0.95)), OVERVIEW: (4, _y(fill)), ISSUES: (5, _y(0.95))}, first_page=3)
+
+    measures = [pages(0.70), pages(0.71), pages(0.72)]
+    planned = []
+
+    def plan(measure, kit, *, overrides, **kw):
+        rung, height = (first_rung, 0.15) if not planned else ("resize", 0.25)
+        placed = Repair(find_holes(measure)[0], rung, "sized figure", None, "pricing_bar", height=height)
+        planned.append(placed)
+        return replace(overrides), [placed], []
+
+    monkeypatch.setattr(repair_module, "plan_repairs", plan)
+    render, _ = _scripted(measures)
+    result = run_layout_pass(render, kit=LayoutKit(draft_hash="x"), kit_state="ready", draft_raw={}, section_texts={},
+                             include_charts=True, page_count_hint=0, seed=7, limits=replace(LIMITS, max_renders=max_renders))
+    expected_rungs = [first_rung, "resize"] if max_renders == 4 else [first_rung]
+    height, free = (0.25, 0.28) if max_renders == 4 else (0.15, 0.29)
+    assert [r.rung for r in result.report.repairs] == expected_rungs
+    assert result.report.left[0].reason == CHART_SMALL.format(h=height, free=free)
+    _pages_true(result.report)
+
+@pytest.mark.parametrize('chopped_kept', [False, True])
+def test_final_print_capture_scans_kept_insert_not_discarded(standard_bound, fake_render, tmp_path, monkeypatch, chopped_kept):
+    """Production print conversion + final capture + scanner, with a scripted kit insertion/resize decision."""
+    from app.services.charts.render import ChartImage
+    from app.services.layout.overrides import SectionInsert
+    from app.services.layout.report import LayoutReport
+    from scripts.render_samples import PrintCapture
+    from scripts.layout_before_after import kept_label_cuts
+
+    session, proposal, _ = standard_bound
+    capture = PrintCapture(tmp_path / 'proof')
+    printed = []
+    def printer(html_path, pdf_path):
+        printed.append(html_path.read_text())
+        _blank_pdf(pdf_path)
+    monkeypatch.setattr(docs, '_render_html_to_pdf', printer)
+    # Stable pagination here; final TOC rerender capture is tested independently above.
+    monkeypatch.setattr(docs, '_extract_pdf_toc_pages', lambda *a, **kw: {})
+    def draw(spec):
+        text = 'discarde' if spec['title'] == 'discarded readiness' else ('launc' if chopped_kept else 'launch readiness')
+        return ChartImage('phase_gate', f'<svg><text>{text}</text></svg>', tmp_path/'x.png', spec['title'], '', '')
+    def layout(render, **kwargs):
+        discarded = capture.render(draw, {'title':'discarded readiness'})
+        kept = capture.render(draw, {'title':'launch readiness'})
+        render(LayoutOverrides(inserts=[SectionInsert(SOLUTIONS, discarded.svg, 'Discarded figure', 'phase_gate')]))
+        overrides = LayoutOverrides(inserts=[SectionInsert(SOLUTIONS, kept.svg, 'Kept figure', 'phase_gate')])
+        pdf, measure = render(overrides)
+        report = LayoutReport(kit_state='ready', renders=2, pages=[], repairs=[], declined=[], kinds_used=['phase_gate'],left=[],wording=[])
+        return SimpleNamespace(overrides=overrides, pdf_path=pdf, measure=measure, report=report, renders=2)
+    monkeypatch.setattr(docs, 'run_layout_pass', layout)
+    docs.generate_pdf(session, proposal.id, force=True, persist=False, output_dir=tmp_path/'pdf', capture_print=capture.keep)
+    assert (capture.out/'kept-print.html').read_text() == printed[-1]
+    assert 'discarde' in printed[0] and 'discarde' not in printed[-1]
+    assert json.loads((capture.out/'chart_specs.json').read_text()) == [{'title':'launch readiness'}]
+    assert bool(kept_label_cuts(capture.out)) is chopped_kept

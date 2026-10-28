@@ -28,6 +28,7 @@ class PlacedVisual:
 class VisualSet:
     placed: dict[str, PlacedVisual] = field(default_factory=dict)
     pending: list[str] = field(default_factory=list)
+    ready: dict[str, int] = field(default_factory=dict)
 
 
 def marker(key: str) -> str:
@@ -46,11 +47,14 @@ def for_export(session, proposal, draft) -> VisualSet | None:
     requested = set(request.slots) if request else set()
     placed: dict[str, PlacedVisual] = {}
     pending: list[str] = []
+    ready: dict[str, int] = {}
     for slot in slots.active_slots():
         row = rows.get(slot.key)
         status = service.slot_status(slot.key, row, grouped[slot.key], requested)
         if status in ("generating", "choose"):
             pending.append(slot.key)
+        if status == "choose":
+            ready[slot.key] = sum(1 for c in grouped[slot.key] if c.status == "ready")
         if status != "approved":
             continue
         chosen = next(c for c in grouped[slot.key] if c.id == row.approved_candidate_id)
@@ -58,7 +62,7 @@ def for_export(session, proposal, draft) -> VisualSet | None:
         if path is not None and path.is_file():
             caption = row.caption if slot.kind == "concept" and row.caption else None
             placed[slot.key] = PlacedVisual(slot.key, path, caption)
-    return VisualSet(placed, pending)
+    return VisualSet(placed, pending, ready)
 
 
 def cover_lines(visuals: VisualSet | None) -> list[str]:

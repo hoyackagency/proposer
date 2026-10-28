@@ -1,5 +1,5 @@
 (function () {
-  const P = window.hoyackPalette;
+  const P = window.hoyackPalette, fit = window.hoyackFit;
   const s = window.CHART_SPEC, m = { top: 34, right: 16, bottom: 36, left: 200 }, rowH = 30;
   const parse = d3.utcParse("%Y-%m-%d"), fmt = d3.utcFormat("%b %Y");
   const svg = window.hoyackChart(s);
@@ -18,7 +18,7 @@
   s.bars.forEach((b, i) => {
     const y = m.top + i * rowH, x0 = x(parse(b.begin)), x1 = x(parse(b.end));
     svg.append("text").attr("class", "label").attr("x", m.left - 8).attr("y", y + rowH / 2 + 3)
-      .attr("text-anchor", "end").text(b.label.length > 34 ? b.label.slice(0, 33) + "…" : b.label);
+      .attr("text-anchor", "end").text(b.label).call(fit, m.left - 12);
     svg.append("rect").attr("class", "bar").attr("x", x0).attr("y", y + 6).attr("width", Math.max(2, x1 - x0))
       .attr("height", rowH - 12).attr("rx", 2).attr("fill", P.blue);
   });

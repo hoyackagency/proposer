@@ -71,3 +71,45 @@ def test_layout_report_with_layout_off_says_so_and_writes_no_file(faked, capsys)
     assert render_samples.main([PID, "--out", str(out), "--pdf", "--layout", "off", "--layout-report"]) == 0
     assert "layout: none (layout pass off, or a Gov export)" in capsys.readouterr().err
     assert not (out / "layout.json").exists()
+
+
+
+@pytest.mark.parametrize("chopped_kept", [False, True])
+def test_capture_scanner_uses_only_final_kept_kit_figure(faked, monkeypatch, chopped_kept):
+    from app.services.charts import render as chart_render
+    from scripts.layout_before_after import kept_label_cuts
+
+    _, out = faked
+    def renderer(spec, **kwargs):
+        return chart_render.ChartImage("phase_gate", f"<svg><text>{'discarde' if spec['title'] == 'discarded readiness' else ('launc' if chopped_kept else spec['title'])}</text></svg>", out / "x.png", "Plan", "", "")
+    monkeypatch.setattr(chart_render, "render_chart", renderer)
+    real = document_service.generate_pdf
+    def pdf(*args, capture_print, **kwargs):
+        chart_render.render_chart({"title": "discarded readiness"})
+        spec = {"title": "launch readiness"}
+        kept = chart_render.render_chart(spec)
+        # The renderer may mutate input after capture: the retained spec is a deep copy.
+        spec["title"] = "mutated"
+        capture_print('<html><figure class="kit-insert">' + kept.svg + '</figure><p>Final TOC 6</p></html>')
+        return real(*args, **kwargs)
+    monkeypatch.setattr(document_service, "generate_pdf", pdf)
+    assert render_samples.main([PID, "--out", str(out), "--pdf", "--print-html", "--chart-specs"]) == 0
+    assert [s['title'] for s in json.loads((out / "chart_specs.json").read_text())] == ["launch readiness"]
+    assert (out / "kept-print.html").read_text().endswith('<p>Final TOC 6</p></html>')
+    assert bool(kept_label_cuts(out)) is chopped_kept
+    assert chart_render.render_chart is renderer
+
+
+def test_capture_restores_renderer_on_missing_capture_or_export_failure(faked, monkeypatch):
+    from app.services.charts import render as chart_render
+    _, out = faked
+    original = chart_render.render_chart
+    with pytest.raises(RuntimeError, match="Missing required kept"):
+        render_samples.main([PID, "--out", str(out), "--chart-specs"])
+    assert chart_render.render_chart is original
+    def fail(*args, **kwargs):
+        raise RuntimeError("export failed")
+    monkeypatch.setattr(document_service, "generate_pdf", fail)
+    with pytest.raises(RuntimeError, match="export failed"):
+        render_samples.main([PID, "--out", str(out), "--chart-specs"])
+    assert chart_render.render_chart is original

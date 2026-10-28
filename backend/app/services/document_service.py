@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Callable
 from uuid import UUID, uuid4
 from datetime import datetime
 
@@ -39,18 +40,18 @@ from app.services.export_check.facts import standard_facts
 from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
 from app.services.visuals import placement as visual_placement
-from app.services.export_check.patterns import CALENDLY_RE, EMAIL_RE, HOYACK_ADDRESSES, OFFICES_RE, PHONE_RE, URL_RE, UPWORK_PLACEHOLDER
+from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES, OFFICES_RE, address_pattern
 from app.services.layout import editor
 from app.services.layout.holes import LIMITS, Limits
 from app.services.layout.measure import LayoutMeasure, PageFill, measure_pdf, sentinel_html
 from app.services.layout.overrides import (CALENDLY_LINE, SIGNATURE_LINE, LayoutOverrides, SectionInsert, SectionReplace,
                                            survives_replacement)
-from app.services.layout.kit import LayoutKit, RiskRow, _mapped, _text_rule_hits
+from app.services.layout.kit import LayoutKit, _cells, _text_rule_hits
 from app.services.layout.registry import variety_seed
-from app.services.layout.repair import TEXT_RULE, filler_candidates, run_layout_pass
+from app.services.layout.repair import REPAGINATED_NOTE, TEXT_RULE, Redraw, filler_candidates, run_layout_pass
 from app.services.layout.report import KitState
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
-from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
+from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK, UPWORK_SIGNATURE_BLOCK
 from app.services.proposal_writer_service import _latest_writer_run, latest_proposal_draft
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -121,10 +122,12 @@ CHART_PRINT_UNITS = 1100
 TILES_PRINT_UNITS = 350
 # A table with more body rows than this may break across pages (its header row repeats).
 LONG_TABLE_ROWS = 12
-# Blocks that print as one unit (spec §5.2): heading text -> the level whose next heading closes the block (the MSA's
-# Signatures article, the Statement of Work's Approval block). The glance tail starts at its first run-in label.
-KEPT_BLOCK_HEADINGS: dict[str, int] = {"Signatures": 1, "Approval": 2}
+# Blocks that print as one unit (spec §5.2): heading text -> (the level whose next heading closes the block, whether the block
+# also keeps with the block before it). The MSA's Signatures article; the Statement of Work's Approval block, which pulls the
+# block before it onto its page so it never prints alone (rc.3 §3.6, D4). The glance tail starts at its first run-in label.
+KEPT_BLOCK_HEADINGS: dict[str, tuple[int, bool]] = {"Signatures": (1, False), "Approval": (2, True)}
 GLANCE_TAIL_LABELS = ("Assumptions", "Out of scope")
+SCOPE_INTRO = "Phase 1 covers the smallest useful version of the work:"
 CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
 VISUAL_CSS = design_tokens.VISUAL_CSS
 FOOTER_LEFT = "Hoyack, LLC · Confidential"
@@ -145,27 +148,27 @@ def _msa_hidden(proposal: Proposal | None) -> bool:
     return (proposal.msa_template or "").strip().lower() in {"", "none"}
 
 
+def glance_wanted(proposal, draft) -> bool:
+    return bool(getattr(proposal, "include_glance", True)) and not getattr(draft, "short_bid", False)
+
+
 def _glance_schedule(proposal: Proposal | None, draft, *, always: bool = False):
     """The bound engagement schedule when this render prints the glance page (WS12), else None. `always` ignores the
-    include_glance switch (the review packet: reviewers see the full page, the switch only governs exports)."""
-    if proposal is None or not (always or getattr(proposal, "include_glance", True)):
+    include_glance and short-bid switches (the review packet always includes the full page)."""
+    if proposal is None or not (always or glance_wanted(proposal, draft)):
         return None
     return (getattr(draft, "engagement", None) or {}).get("schedule")
 
 
 def _glance_body(proposal: Proposal | None, draft, *, always: bool = False) -> str | None:
     """The "Engagement at a Glance" section body (no heading line), or None when the switch is off or there is no
-    schedule (Gov, Planning, Thunderstaff and degenerate drafts). The terms caption is the one Pricing prints, followed
-    by the support sentence Pricing appends; the chart marker appears only when the investment chart was rendered."""
-    from app.services.support_pricing import pricing_paragraph, support_terms
-
+    schedule (Gov, Planning, Thunderstaff and degenerate drafts). The glance prints the payment table and chart;
+    payment terms and support sentences print once, in Pricing."""
     schedule = _glance_schedule(proposal, draft, always=always)
     if schedule is None:
         return None
-    support = support_terms(proposal, draft)
     images = (_draft_charts(draft) or {}).get("images") or {}
     return glance_markdown(schedule, draft, terms_text=draft.engagement.get("terms_text"),
-                           support_text=pricing_paragraph(support) if support else None,
                            scope_hidden=_scope_hidden(proposal), chart="investment" in images)
 
 
@@ -343,7 +346,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
-                              visual_pending=visuals.pending if visuals else ())
+                              visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="docx", path=path, filename=filename,
                       version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
@@ -395,7 +398,8 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     visuals = _export_visuals(session, proposal, client, draft)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     if chart_links:
-        markdown = _chart_markdown_links(markdown, _draft_charts(draft), output_dir)
+        # The export text rules guard these charts as they guard the PDF's and the DOCX's (OI-LC2): the same charts drop.
+        markdown = _chart_markdown_links(markdown, _guard_chart_text(_draft_charts(draft)), output_dir)
         markdown = visual_placement.markdown_export_lines(markdown, visuals)
     path.write_text(markdown, encoding="utf-8")
     return proposal, client, pricing, draft, path, visuals
@@ -412,15 +416,15 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     with discarded_on_failure(path):
         facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                                engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                               chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
-                               visual_pending=visuals.pending if visuals else ())
+                               chart_omissions=(_guard_chart_text(_draft_charts(draft)) or {}).get("omitted", []),
+                               visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="md", path=path, filename=path.name,
                       version=proposal.version, text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts,
                       force=force, persist=persist)
 
 
 def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True,
-                 limits: Limits = LIMITS) -> GeneratedDocument:
+                 limits: Limits = LIMITS, capture_print: Callable[[str], None] | None = None) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
     if gov:
         from app.services.gov_document_service import export
@@ -463,7 +467,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                 markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level, mask=mask),
                 visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides), encoding="utf-8")
             _render_html_to_pdf(html_path, target)
-            digits = _extract_pdf_toc_pages(target, headings=_toc_headings(overrides))
+            digits = _extract_pdf_toc_pages(target)
             if not overrides.sentinels:
                 toc_cache[key] = digits
                 return target, measure_pdf(target, {})
@@ -494,14 +498,19 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                     # validate empty rows and drop every numeric candidate for want of density.
                     resolved = chart_service.resolve_kit([*kit.candidates, *filler_candidates(kit)], (draft.engagement or {}).get("schedule"),
                                                          cache_dir=chart_service.render.cache_dir(), mask=mask)
-                    kit = kit.model_copy(update={"images": resolved["images"], "candidates": [
+                    kit = kit.model_copy(update={"images": resolved["images"], "omitted": dict(resolved["omitted"]), "candidates": [
                         c if c.rows is not None or c.kind not in resolved["rows"] else c.model_copy(update={"rows": resolved["rows"][c.kind]})
                         for c in kit.candidates]})
             section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}))
             result = run_layout_pass(render, kit=kit, kit_state=kit_state, draft_raw=draft_raw, section_texts=section_texts,
-                                     include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id))
+                                     include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id),
+                                     short_bid=getattr(draft, "short_bid", False),
+                                     redraw=_kit_redraw((draft.engagement or {}).get("schedule"), mask)
+                                     if kit is not None and include_charts else None)
             key = _layout_key(result.overrides)
             if toc_cache[key] != printed[key]:
+                result.report.repaginated = True
+                result.report.note = REPAGINATED_NOTE
                 # The final render paginated differently from the measuring render it took its digits from: print its own.
                 if result.renders < limits.max_renders:
                     render(result.overrides)
@@ -513,21 +522,30 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         draft_pdf_path.unlink(missing_ok=True)
         print_html = html_path.read_text(encoding="utf-8")  # the last HTML written: the one the shipped PDF was printed from
 
+        if capture_print is not None:
+            capture_print(print_html)
+
         facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
-                              visual_pending=visuals.pending if visuals else ())
+                              visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
                       version=proposal.version, text=text, facts=facts, force=force, persist=persist,
                       cleanup=(markdown_path, html_path), layout=layout_report)
 
 
-def _chart_mask(proposal: Proposal, client: Client | None):
-    """The str -> str function that makes a chart spec's text Upwork-safe, or None when the export is not (spec §5.6, A6)."""
+def _chart_mask(proposal: Proposal, client: Client | None) -> Callable[[str], str] | None:
+    """Omit any chart whose text would change under the Upwork-safe scrubber."""
     if not getattr(proposal, "upwork_safe", False):
         return None
-    return lambda text: _upwork_safe_text(text, proposal, client)
+
+    def mask(text: str) -> str:
+        if _upwork_safe_text(text, proposal, client) != text:
+            raise chart_service.data.ChartOmitted(TEXT_RULE)
+        return text
+
+    return mask
 
 
 def _guard_chart_text(charts: dict | None) -> dict | None:
@@ -553,22 +571,22 @@ def _layout_kit(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[L
 
 
 def _upwork_safe_kit(kit: LayoutKit, proposal: Proposal, client: Client | None) -> LayoutKit:
-    """The kit with every client-facing string Upwork-safe (spec §5.6, A6): candidate titles, assumptions and row cells, tightened
-    text, filler headings, text, rows and risks, pull lines. Only strings are masked, numbers and None pass through (ruling P35);
-    source quotes and replaced spans stay as they are because they match the draft. The kit itself when the export is not Upwork-safe."""
+    """Second contact guard: drop changed kit items, never mask them.
+
+    Source quotes and replaced spans remain provenance, not printed text.
+    Numbers and None pass through unchanged.
+    """
     if not proposal.upwork_safe:
         return kit
 
-    def mask(value):
-        return _upwork_safe_text(value, proposal, client)
+    def unchanged(*texts):
+        return all(_upwork_safe_text(t, proposal, client) == t for t in texts if isinstance(t, str))
 
     return kit.model_copy(update={
-        "candidates": [c.model_copy(update={"title": _mapped(c.title, mask), "assumption": _mapped(c.assumption, mask), "rows": _mapped(c.rows, mask)})
-                       for c in kit.candidates],
-        "tightened": [t.model_copy(update={"text": mask(t.text), "must_keep": [mask(sentence) for sentence in t.must_keep]}) for t in kit.tightened],
-        "fillers": [f.model_copy(update={"heading": mask(f.heading), "text": mask(f.text), "rows": _mapped(f.rows, mask),
-                                         "risks": [RiskRow.model_validate(_mapped(r.model_dump(), mask)) for r in f.risks]}) for f in kit.fillers],
-        "pull_lines": [p.model_copy(update={"text": mask(p.text)}) for p in kit.pull_lines]})
+        "candidates": [c for c in kit.candidates if unchanged(c.title, c.assumption, *_cells(c.rows))],
+        "tightened": [t for t in kit.tightened if unchanged(t.text, *t.must_keep)],
+        "fillers": [f for f in kit.fillers if unchanged(f.heading, f.text, *_cells(f.rows), *_cells([r.model_dump() for r in f.risks]))],
+        "pull_lines": [p for p in kit.pull_lines if unchanged(p.text)]})
 
 
 def _section_texts(markdown: str, image_kinds: set[str]) -> dict[str, str]:
@@ -598,15 +616,6 @@ def _layout_key(overrides: LayoutOverrides) -> str:
     """The layout a render prints, as one canonical string: every lever of the overrides but the measuring marks. A measuring
     render and the final render of the same layout share a key, so the final can print the TOC digits the first one read."""
     return json.dumps(asdict(replace(overrides, sentinels=False)), sort_keys=True, separators=(",", ":"), default=sorted)
-
-
-def _toc_headings(overrides: LayoutOverrides) -> list[str]:
-    """The headings the printed TOC gives a page for: TOC_ITEMS, and a filler section's heading right after its anchor."""
-    items = list(TOC_ITEMS)
-    filler = overrides.filler
-    if filler is not None and filler.after_heading in items:
-        items.insert(items.index(filler.after_heading) + 1, filler.heading)
-    return items
 
 
 def _layout_sentinels(markdown: str, overrides: LayoutOverrides) -> dict[str, str]:
@@ -658,10 +667,11 @@ def _render_markdown(
         "",
         '<p class="cover-prepared"><strong>Prepared by: Brandon Cross</strong></p>',
         '<p class="cover-contact">Hoyack, LLC</p>',
-        f'<p class="cover-contact">{_upwork_safe_value("118 Broadway", proposal)}</p>',
-        f'<p class="cover-contact">{_upwork_safe_value("Suite 221", proposal)}</p>',
-        f'<p class="cover-contact">{_upwork_safe_value("San Antonio, Texas 78205", proposal)}</p>',
-        _cover_url_line(proposal),
+        *([] if proposal.upwork_safe else [
+            '<p class="cover-contact">118 Broadway</p>',
+            '<p class="cover-contact">Suite 221</p>',
+            '<p class="cover-contact">San Antonio, Texas 78205</p>',
+            '<p class="cover-url"><a href="http://www.hoyack.com/">www.hoyack.com</a></p>']),
         "",
         f"Prepared {stamp.strftime('%B %-d, %Y')}",
         "",
@@ -879,7 +889,7 @@ def _estimate_print_units(heading: str, body: str, *, tiles: bool = False) -> in
 
 
 def _extract_pdf_toc_pages(pdf_path: Path, headings: list[str] | None = None) -> dict[str, int]:
-    """The page each TOC heading first prints on (TOC_ITEMS, or `headings`: a layout filler section is a TOC row too)."""
+    """The page each TOC heading first prints on (TOC_ITEMS, or `headings`)."""
     reader = PdfReader(str(pdf_path))
     pages = [page.extract_text() or "" for page in reader.pages]
     toc_pages: dict[str, int] = {}
@@ -942,6 +952,22 @@ def _tiles_html(tiles: list[tuple[str, str]]) -> str:
 def _draft_charts(draft) -> dict | None:
     """The rendered charts a bound draft carries (WS4 engine charts and WS12 schedule charts), or None."""
     return getattr(draft, "engine_charts", None)
+
+
+def _kit_redraw(schedule, mask) -> Redraw:
+    """Memoise each requested kind/height for this export, through the chart cache and export mask."""
+    from app.services import charts as chart_service
+
+    images = {}
+
+    def redraw(kind: str, px: int):
+        key = (kind, px)
+        if key not in images:
+            images[key] = chart_service.redraw_kit(kind, schedule, height=px,
+                                                  cache_dir=chart_service.render.cache_dir(), mask=mask)
+        return images[key]
+
+    return redraw
 
 
 def _glance_fit_charts(charts: dict | None, draft, level: int, mask=None) -> dict | None:
@@ -1164,15 +1190,12 @@ def _parse_markdown(
     # Section numbers are rendered here, never written into the Markdown (WS13): only the TOC sections, as Word numbers
     # them, so an authored `# ` line in a draft body or an MSA article never takes (or shifts) a number.
     numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
-    # The layout pass's filler is a section of its own: it takes a number and a TOC row right after the section it follows,
-    # and everything after it is renumbered. It is ignored when that section is not a numbered one of this document, or
-    # when the document already has a heading of that name.
+    # The layout pass's filler is an unnumbered sub-section of the section it follows (rc.3 §3.13): no number, no TOC row,
+    # so later sections keep the numbers the DOCX gives them. It is ignored when that section is not a numbered one of
+    # this document, or when the document already has a heading of that name.
     filler = layout.filler if layout is not None else None
     if filler is not None and (numbers.get(filler.after_heading) is None or filler.heading in present_headings):
         filler = None
-    if filler is not None:
-        toc_items.insert(toc_items.index(filler.after_heading) + 1, filler.heading)
-        numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
     inserts: dict[str, list[SectionInsert]] = {}
     replacements: dict[str, SectionReplace] = {}
     if layout is not None:
@@ -1229,11 +1252,14 @@ def _parse_markdown(
         figure_count += 1
         return f"{figure_section}.{figure_count}"
 
-    def open_keep(kind: str) -> None:
+    def open_keep(kind: str, with_previous: bool = False) -> None:
         nonlocal keep_open, block_start
         if kind == "block":
             block_start = len(output)
-        output.append('<div class="keep-with-next">' if kind == "next" else '<div class="keep-together">')
+        if kind == "next":
+            output.append('<div class="keep-with-next">')
+        else:
+            output.append('<div class="keep-together keep-with-previous">' if with_previous else '<div class="keep-together">')
         keep_open = kind
 
     def close_keep() -> None:
@@ -1253,9 +1279,10 @@ def _parse_markdown(
         nonlocal keep_level
         if not wrappers_allowed:
             return
-        if KEPT_BLOCK_HEADINGS.get(text) == level:
+        kept = KEPT_BLOCK_HEADINGS.get(text)
+        if kept is not None and kept[0] == level:
             close_keep()
-            open_keep("block")
+            open_keep("block", with_previous=kept[1])
             keep_level = level
         elif keep_open == "block" and level <= keep_level:
             close_keep()
@@ -1392,16 +1419,16 @@ def _parse_markdown(
 
     def write_filler() -> None:
         """The layout pass's filler section, printed where the section it follows ends. `compact` takes away the page
-        break, so it starts on that section's last page when it fits there; its heading and its first block (the label
-        line) are one keep-with-next unit, like every heading's, and the rest of its html follows the unit."""
-        nonlocal section_open, section_heading, section_figures, figure_section, figure_count
-        number = numbers[filler.heading]
+        break, so it starts on that section's last page when it fits there: an unnumbered <h2> sub-section of that section,
+        whose figures number on from the section's own. Its heading and its first block (the label line) are one
+        keep-with-next unit, like every heading's, and the rest of its html follows the unit. Measuring renders still
+        end it with its own sentinel, so the pass reads its last page."""
+        nonlocal section_open, section_heading, section_figures
         output.append('<section class="section filler compact density-body">')
         section_open = True
         section_heading, section_figures = filler.heading, 0
-        figure_section, figure_count = number, 0
         open_keep("next")
-        output.append(_h1_html(filler.heading, number))
+        output.append(f"<h2>{html.escape(filler.heading)}</h2>")
         emit_after_heading(filler.html)
         emit_inserts(filler.heading)
         if sentinels_on:
@@ -1536,7 +1563,7 @@ def _parse_markdown(
                 in_msa = True
                 class_name = "msa"
             if skip_body:
-                if (in_msa and KEPT_BLOCK_HEADINGS.get(text) == level) or (level == 1 and class_name):
+                if (in_msa and KEPT_BLOCK_HEADINGS.get(text, (0, False))[0] == level) or (level == 1 and class_name):
                     skip_body = False  # the contract's Signatures or Approval block starts and stays; or the next section opens
                 else:
                     continue  # a sub-heading, or an authored heading, inside the replaced prose
@@ -1635,8 +1662,9 @@ def _parse_markdown(
 
 
 def _h1_html(text: str, number: int | None) -> str:
-    """A top-level heading; a numbered section's number sits in its own span, with no space before the text."""
-    prefix = f'<span class="num">{number}</span>' if number is not None else ""
+    """A top-level heading; a numbered section's number sits in its own span, then one space, so text extraction reads
+    "3 Issues You Face" (rc.3 §3.13); the CSS margin after the number is the rest of the gap."""
+    prefix = f'<span class="num">{number}</span> ' if number is not None else ""
     return f"<h1>{prefix}{html.escape(text)}</h1>"
 
 
@@ -1831,14 +1859,13 @@ def _render_html_to_pdf(html_path: Path, pdf_path: Path) -> None:
 
 
 def _default_scope_intro(proposal: Proposal | None) -> str:
-    project = proposal.title if proposal and proposal.title else "this engagement"
-    return f"Phase 1 should focus on the smallest useful version of {project}:"
+    """The scope lead-in: never the proposal title, which read as pasted into the sentence (rc.3 §3.13)."""
+    return SCOPE_INTRO
 
 
 def _default_scope_items(proposal: Proposal | None) -> list[str]:
-    project = proposal.title if proposal and proposal.title else "the proposed work"
     return [
-        f"Confirm the business objective, target users, inputs, outputs, and approval criteria for {project}.",
+        "Confirm the business objective, target users, inputs, outputs, and approval criteria for the proposed work.",
         "Document the current workflow, data sources, handoffs, and constraints before implementation begins.",
         "Deliver only the first approved implementation increment unless a broader scope is explicitly authorized.",
         "Keep integrations limited to systems, credentials, and data sources confirmed during kickoff.",
@@ -1890,16 +1917,17 @@ def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     from app.services.support_pricing import pricing_paragraph, support_terms
 
     terms = support_terms(proposal, draft)
-    return f"{draft.pricing.rstrip()}\n\n{pricing_paragraph(terms)}" if terms else draft.pricing
+    return f"{draft.pricing.rstrip()}\n\n{pricing_paragraph(terms)}" if terms and "Ongoing support (optional):" not in draft.pricing else draft.pricing
 
 
 def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> str:
     """Fill {{placeholder}} templates (MSA-2026); templates without placeholders (MSA-2024) pass through unchanged."""
     if "{{" not in text:
         return text
-    from app.services.msa_fields import fill_msa, msa_field_values
+    from app.services.msa_fields import drop_unknown_address, fill_msa, msa_values_and_gaps
 
-    return fill_msa(text, msa_field_values(proposal, client, draft if isinstance(draft, ProposalDraft) else None))[0]
+    values, gaps = msa_values_and_gaps(proposal, client, draft if isinstance(draft, ProposalDraft) else None)
+    return fill_msa(drop_unknown_address(text, gaps), values)[0]
 
 
 def _schedules_bound(proposal: Proposal | None) -> bool:
@@ -1950,27 +1978,58 @@ def _escape_msa_value(value: str | None) -> str:
 
 
 
-def _cover_url_line(proposal: Proposal) -> str:
-    if proposal.upwork_safe:
-        return f'<p class="cover-url">{UPWORK_PLACEHOLDER}</p>'
-    return '<p class="cover-url"><a href="http://www.hoyack.com/">www.hoyack.com</a></p>'
+LABEL_LINE_RE = re.compile(r"^\s*[^\s:|][^:|]{0,58}:\s*$")
 
 
-def _upwork_safe_value(value: str, proposal: Proposal | None) -> str:
-    return UPWORK_PLACEHOLDER if proposal and proposal.upwork_safe else value
+def _tidy_line(line: str) -> str:
+    lead = line[:len(line) - len(line.lstrip())]
+    rest = re.sub(r"[ \t]+(?=[,.;:!?)])", "", re.sub(r"[ \t]{2,}", " ", line[len(lead):]))
+    return (lead + rest).rstrip()
 
 
 def _upwork_safe_text(value: str, proposal: Proposal | None, client: Client | None = None) -> str:
+    """Omit contacts, tidying only touched lines; preserve all other bytes.
+
+    Match spans before splitting lines so reformatted multiline addresses and
+    whitespace-separated client IDs obey the same rules as the leak check.
+    """
     if not proposal or not proposal.upwork_safe:
         return value
-    sanitized = value
-    for address in (*HOYACK_ADDRESSES, client.address if client else None):
-        if address:
-            sanitized = sanitized.replace(address, UPWORK_PLACEHOLDER)
-            sanitized = sanitized.replace(_escape_msa_value(address), UPWORK_PLACEHOLDER)
-    for pattern in (EMAIL_RE, CALENDLY_RE, URL_RE, PHONE_RE):
-        sanitized = pattern.sub(UPWORK_PLACEHOLDER, sanitized)
-    return OFFICES_RE.sub(f"with offices located at {UPWORK_PLACEHOLDER} ", sanitized)
+    text = value.replace(EXECUTIVE_SIGNATURE_BLOCK, UPWORK_SIGNATURE_BLOCK)
+    patterns = [OFFICES_RE, *(address_pattern(a) for a in (*HOYACK_ADDRESSES, client.address if client else None) if a),
+                *(pattern for _, pattern in CONTACT_PATTERNS)]
+    spans = sorted((m.start(), m.end()) for pattern in patterns for m in pattern.finditer(text))
+    if not spans:
+        return text
+    merged = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    # Each record is a surviving line and whether a removed span touched it.
+    lines = [["", False]]
+
+    def append(fragment):
+        parts = fragment.split("\n")
+        lines[-1][0] += parts[0]
+        lines.extend([part, False] for part in parts[1:])
+
+    offset = 0
+    for start, end in merged:
+        append(text[offset:start])
+        lines[-1][1] = True
+        offset = end
+    append(text[offset:])
+    keep = [not touched or bool(re.search(r"\w", line)) for line, touched in lines]
+    for i, (line, touched) in enumerate(lines):
+        if touched and keep[i]:
+            # Preserve CRLF on surviving lines as well as untouched lines.
+            lines[i][0] = _tidy_line(line) + ("\r" if line.endswith("\r") else "")
+    for i in range(len(lines) - 1):
+        if keep[i] and not lines[i][1] and not keep[i + 1] and LABEL_LINE_RE.match(lines[i][0]):
+            keep[i] = False
+    return "\n".join(line for (line, _), kept in zip(lines, keep) if kept)
 
 
 def _rstrip_lines(lines: list[str]) -> list[str]:
@@ -2069,8 +2128,8 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
     if cover is not None:
         _add_visual_picture(doc, cover, DECORATIVE)
     client_logo = Path(client.logo_path) if client and client.logo_path else None
-    url = _upwork_safe_value("www.hoyack.com", proposal)  # the value _cover_url_line prints
-    address = [_upwork_safe_value(line, proposal) for line in ("118 Broadway", "Suite 221", "San Antonio, Texas 78205")]
+    url = "" if proposal.upwork_safe else "www.hoyack.com"
+    address = [] if proposal.upwork_safe else ["118 Broadway", "Suite 221", "San Antonio, Texas 78205"]
     docx_theme.add_cover_body(doc, client_name=client_name,
                               client_logo=_docx_safe_image(client_logo) if client_logo and client_logo.exists() else None,
                               lines=["Prepared by: Brandon Cross", "Hoyack, LLC", *address], url_line=url,
@@ -2136,6 +2195,8 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             rows = [rows[0], *rows[2:]]
         if not rows:
             return
+        if doc.paragraphs and doc.paragraphs[-1].text.strip():
+            doc.paragraphs[-1].paragraph_format.keep_with_next = True  # a schedule's intro stays with its table (rc.3 §3.7)
         table = doc.add_table(rows=1, cols=len(rows[0]))
         table.style = "Table Grid"
         for index, value in enumerate(rows[0]):
@@ -2160,9 +2221,22 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
         """The Signatures and Approval blocks keep together: one opens at its heading and closes at the next heading of
         its level or higher (or of another kept block)."""
         nonlocal kept_start, kept_level
-        opens = KEPT_BLOCK_HEADINGS.get(text) == level
+        kept = KEPT_BLOCK_HEADINGS.get(text, (0, False))
+        opens = kept[0] == level
         if kept_start is not None and (opens or level <= kept_level):
             close_kept()
+        if opens and kept[1]:
+            # Approval pulls the preceding content onto its page, through any spacing paragraphs after a table.
+            for block in reversed(list(doc.iter_inner_content())):
+                if isinstance(block, Paragraph):
+                    block.paragraph_format.keep_with_next = True
+                    if block.text.strip():
+                        break
+                else:  # a table's final row joins the spacer/heading; earlier rows can still paginate normally
+                    for cell in block.rows[-1].cells:
+                        for paragraph in cell.paragraphs:
+                            paragraph.paragraph_format.keep_with_next = True
+                    break
         if opens:
             kept_start, kept_level = len(doc.paragraphs), level
         _add_section_heading(doc, text, level=level, toc=toc)

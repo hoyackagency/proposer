@@ -19,6 +19,7 @@ from app.services.hermes_client import (
     HermesMessageTooLarge,
     chat_json,
     chat_text,
+    chat_json_raw,
     check_message_sizes,
     manifest_cap,
     message_cap,
@@ -737,3 +738,23 @@ def test_a_ledger_row_names_its_gateway_session_even_when_no_answer_arrived(gate
     assert [row.outcome for row in rows] == ["timeout", "unreachable", "rate_limited", "gateway_error", "gateway_error"]
     assert len(sent) == 5 and all(len(session) == 32 for session in sent)
     assert [row.session_id for row in rows] == sent[:4] + ["gateway-session-7"]
+
+
+def test_chat_json_raw_returns_the_object_unvalidated(gateway) -> None:
+    serve, calls = gateway
+    reply = completion('Here: {"draft_hash": "h", "candidates": [{"section": "Pricing"}], "extra": 1}')
+    assert chat_json_raw("layout-editor", "sys", "usr", timeout=5, reasoning_effort="high", transport=serve([reply])) == {
+        "draft_hash": "h", "candidates": [{"section": "Pricing"}], "extra": 1}
+    (request,) = calls
+    assert str(request.url) == "http://hermes.test:8642/p/layout-editor/v1/chat/completions"
+    body = json.loads(request.content)
+    assert [m["role"] for m in body["messages"]] == ["system", "user"]
+    assert body["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
+
+
+@pytest.mark.parametrize("content", ["no json here", "[1, 2]", '{"a": [1, }'])
+def test_chat_json_raw_refuses_a_reply_that_is_not_one_object(gateway, content) -> None:
+    serve, calls = gateway
+    with pytest.raises(HermesError, match="returned no JSON object"):
+        chat_json_raw("layout-editor", "s", "u", timeout=5, transport=serve([completion(content)]))
+    assert len(calls) == 1   # never re-sent: the editor makes one attempt

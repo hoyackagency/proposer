@@ -14,18 +14,25 @@ import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError
 from sqlmodel import Session, select
 
+from app.core.config import get_settings
 from app.models import AgentRun, Client, PricingModel, Proposal, QARecord
 from app.models.adversarial import ReviewAnswerPass, ReviewPanel
 from app.services import gov_writer_service, hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import service, store
 from app.services.adversarial.packet import canonical
+from app.services.charts import data as chart_data
 from app.services.layout import registry
-from app.services.layout.kit import SECTION_KEYS, KitRejected, LayoutKit, accept_kit, draft_hash
+from app.services.layout.kit import (
+    FILLER_HEADINGS, FILLER_ROW_KINDS, SECTION_KEYS, ChartCandidate, Declined, FillerSection, KitRejected, LayoutKit,
+    PullLine, TightenedSection, accept_kit, draft_hash, first_error,
+)
 from app.services.layout.overrides import split_prose_template
 from app.services.layout.report import KitState  # noqa: F401  (re-exported: editor.KitState)
 
@@ -36,7 +43,7 @@ ROLE = "layout"
 CALLER = "layout.kit"
 EFFORT = "high"
 LEASE_SECONDS = 60
-REASONS = ("review_terminal", "owner_edit", "answers_pass", "section_regenerated", "on_demand")
+REASONS = ("review_terminal", "owner_edit", "answers_pass", "section_regenerated", "on_demand", "review_disabled", "offer_changed")
 NO_DRAFT = "No completed draft to lay out."
 NOT_STANDARD = "Layout kits apply to standard proposals only."
 LAYOUT_BUSY = "A review or owner-answer pass is running; prepare the layout once it is finished."
@@ -45,6 +52,42 @@ KIT_REJECTED = "Layout kit rejected: no item passed acceptance."
 
 SCOPE_HEADING = "Scope Limitations (Phase 1)"
 PRICING_HEADING = "Pricing"
+
+
+def _offer_row_id(proposal) -> str | None:
+    return (proposal.engine_offer or {}).get("row_id") if proposal is not None else None
+
+
+def parse_kit(raw: dict, *, draft_hash: str) -> tuple[LayoutKit, list[Declined], list[dict]]:
+    """Validate each item independently, preserving usable siblings of malformed items."""
+    parsed, declined, invalid = {}, [], []
+    for name, model in (("candidates", ChartCandidate), ("tightened", TightenedSection),
+                        ("fillers", FillerSection), ("pull_lines", PullLine)):
+        parsed[name] = []
+        items = raw.get(name)
+        if items is None:
+            continue
+        if not isinstance(items, list):
+            declined.append(Declined(item=name, reason=f"{name}: invalid: not a list"))
+            continue
+        for i, item in enumerate(items):
+            try:
+                parsed[name].append(model.model_validate(item))
+            except ValidationError as exc:
+                label = f"{name}[{i}]"
+                declined.append(Declined(item=label, reason=f"{label}: invalid: {first_error(exc)}"))
+                if name == "candidates":
+                    invalid.append(item if isinstance(item, dict) else {"value": item})
+    return LayoutKit(draft_hash=draft_hash, **parsed), declined, invalid
+
+
+def _proposed(invalid: list[dict], kit: LayoutKit | None, accepted: LayoutKit | None) -> list[dict]:
+    accepted_keys = {(c.section, c.kind) for c in accepted.candidates} if accepted is not None else set()
+    items = (invalid + [c.model_dump() for c in kit.candidates if (c.section, c.kind) not in accepted_keys]
+             if kit is not None else list(invalid))[:PROPOSED_MAX_ITEMS]
+    while len(canonical(items).encode("utf-8")) > PROPOSED_MAX_BYTES:
+        items.pop()
+    return items
 
 
 def _now() -> datetime:
@@ -90,7 +133,7 @@ def enqueue_layout_kit(session: Session, proposal_id: UUID, *, reason: str) -> A
         session.add(queued)
     run = AgentRun(proposal_id=proposal_id, agent_name=AGENT_NAME, status="queued", output_json="{}",
                    model_used="hermes/layout-editor",
-                   input_json=canonical({"reason": reason, "base_run_id": str(latest.id), "draft_hash": draft_hash(raw)}))
+                   input_json=canonical({"reason": reason, "base_run_id": str(latest.id), "draft_hash": draft_hash(raw, _offer_row_id(proposal))}))
     session.add(run)
     session.flush()
     run.completed_at = None  # the column's insert default is "now"; a queued job has not completed
@@ -126,8 +169,8 @@ def _resolve(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[Layo
         return None, "absent", None, None
     runs = _runs(session, proposal_id)
     newest = runs[0] if runs else None
-    expected = draft_hash(draft_raw)
     proposal = session.get(Proposal, proposal_id)
+    expected = draft_hash(draft_raw, _offer_row_id(proposal))
     upwork_safe = bool(proposal.upwork_safe) if proposal is not None else False
     for run in runs:
         output = _output(run)
@@ -162,30 +205,66 @@ def kit_status(session: Session, proposal_id: UUID) -> dict:
 
 # -- the prompt ----------------------------------------------------------------------------------------------------------------
 
-def offered_kinds() -> list[dict]:
-    """The kinds the editor may nominate: those with a renderer that fit at least one section. The numeric kinds are computed by
-    registry code, so only the authored-text kinds take rows."""
-    return [{"key": kind.key, "label": kind.label, "data_source": kind.data_source, "fits_sections": list(kind.fits_sections),
-             "needs_rows": not registry.computes_own_data(kind)}
-            for kind in registry.REGISTRY.values() if kind.renderer and kind.fits_sections]
+def offered_kinds(exclude: frozenset[str] = frozenset()) -> list[dict]:
+    """Renderable section-fitting kinds, with the contract for every authored row."""
+    offered = []
+    for kind in registry.REGISTRY.values():
+        if not kind.renderer or not kind.fits_sections or kind.key in chart_data.ENGINE_KINDS or kind.key in exclude:
+            continue
+        entry = {"key": kind.key, "label": kind.label, "fits_sections": list(kind.fits_sections),
+                 "needs_rows": not registry.computes_own_data(kind)}
+        if entry["needs_rows"]:
+            entry.update(row_fields=registry.row_fields(kind),
+                         rows={"min": kind.min_rows, "max": kind.data_schema.model_json_schema()["properties"]["rows"].get("maxItems")},
+                         min_text=kind.min_text, claim=kind.claim)
+        if kind.key == "kpi_before_after":
+            entry["candidate_fields"] = {"assumption": "required, one sentence restating the draft"}
+        offered.append(entry)
+    return offered
+
+
+def excluded_kinds(basis: Literal["engine", "model"], schedule, *, glance: bool) -> frozenset[str]:
+    from app.services import charts as chart_service
+
+    drawn = {k for k in chart_service.kinds_for(basis, schedule) if k in chart_data.SCHEDULE_KINDS} if schedule is not None else set()
+    return (frozenset(chart_data.ENGINE_KINDS) | drawn | ({"hours"} if "phases" in drawn else frozenset())
+            | ({"investment"} if glance else set()))
+
+
+KIT_ROWS_SENTENCE = "source_quotes is a field of the candidate, not of a row; rows use exactly the listed field names."
+KIT_QUOTES_SENTENCE = ("source_quotes may come from any section of the draft. Every word of every cell must appear in one of the quotes "
+                       "or in the candidate's section. You may shorten by dropping words. Never add a word, reorder words into a new claim, or swap a "
+                       "word for a synonym: 'not included' stays 'not included', never 'excluded'. A quote never spans two bullets.")
+KIT_ASSUMPTION_SENTENCE = "assumption restates a draft sentence about what the targets depend on"
+PROPOSED_MAX_ITEMS, PROPOSED_MAX_BYTES = 20, 8192
 
 
 def kit_prompt(section_texts: dict[str, str], kinds: list[dict], *, draft_hash: str) -> str:
+    fillers = {key: {"heading": FILLER_HEADINGS[key], "row_fields": registry.row_fields(registry.REGISTRY[kind])}
+               for key, kind in FILLER_ROW_KINDS.items()}
+    fillers["risk_management"] = {"heading": FILLER_HEADINGS["risk_management"],
+                                  "risk_fields": registry.row_fields(registry.REGISTRY["risk_register"]),
+                                  "risks": {"min": chart_data.MIN_RISKS, "max": chart_data.MAX_RISKS}}
     return "\n".join([
         f"Set draft_hash to exactly {draft_hash} in your answer.",
         "You prepare the layout kit for this finished proposal draft. Use only the listed kinds and the section texts below.",
-        "Chart and table candidates: name the section and a kind. Give rows only for kinds marked needs_rows true, each row with a "
-        "verbatim source quote from that section in source_quotes, and every row cell restating its quote or its section (a table "
-        "prints without the proposed-approach label, so it never adds detail the draft does not state); replaces holds prose spans "
-        "of that section quoted verbatim, or is empty. For kinds marked needs_rows false give no rows and no number in the title: "
+        "Chart and table candidates: name the section and a kind. Give rows only for kinds marked needs_rows true: between rows.min "
+        "and rows.max of them, each with exactly the kind's row_fields; every row cell restates its source quotes or its section "
+        "(a table prints without the proposed-approach label, so it never adds detail the draft does not state); replaces holds prose "
+        "spans of that section quoted verbatim, or is empty. For kinds marked needs_rows false give no rows and no number in the title: "
         "the app computes them.",
+        KIT_ROWS_SENTENCE, KIT_QUOTES_SENTENCE,
+        "kpi_before_after also takes assumption, a field of the candidate: " + KIT_ASSUMPTION_SENTENCE + ".",
         "Tightened sections: for a prose section, one version at about 70 percent of its length that keeps every number, money amount, "
         "percent, date and name, with must_keep listing the sentences that must survive verbatim. The text shown is the section's prose.",
-        "Fillers: at most two filler sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each, risks rated "
-        "Low, Medium or High and never a numeric score. Write no label line; the app prints it.",
+        "Fillers: at most two filler sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each. "
+        "engagement_cadence and phase_gates rows use exactly the row_fields listed under Filler fields; "
+        f"risk_management carries {chart_data.MIN_RISKS} to {chart_data.MAX_RISKS} risks with the listed risk_fields, likelihood and impact "
+        "rated Low, Medium or High and never a numeric score. Write no label line; the app prints it.",
         "Pull lines: one per section, at most 18 words, unattributed, about that section's point, never a quotation of a person.",
         "Use only facts in the draft for prices, hours, dates and commitments.",
         "Kinds:", json.dumps(kinds, ensure_ascii=False),
+        "Filler fields:", json.dumps(fillers, ensure_ascii=False),
         "Sections:", json.dumps(section_texts, ensure_ascii=False)])
 
 
@@ -317,8 +396,8 @@ def _run_job(engine, job_id: UUID, lease_lost: threading.Event) -> bool:
             return True
         try:
             raw = json.loads(latest.output_json)
-            expected = draft_hash(raw)
             proposal = s.get(Proposal, proposal_id)
+            expected = draft_hash(raw, _offer_row_id(proposal))
             client = s.get(Client, proposal.client_id) if proposal.client_id else None
             qa = list(s.exec(select(QARecord).where(QARecord.proposal_id == proposal_id).order_by(QARecord.id)).all())
             pricing = s.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)
@@ -329,22 +408,29 @@ def _run_job(engine, job_id: UUID, lease_lost: threading.Event) -> bool:
             corpus = docs._render_markdown(proposal, client, qa, pricing, draft, Path(tempfile.gettempdir()),
                                            prepared_at=latest.created_at, glance_always=True)
             section_texts = _section_texts(draft)
+            schedule = (draft.engagement or {}).get("schedule")
+            exclude = excluded_kinds(schedule.basis if schedule is not None else "model", schedule,
+                                     glance=docs.glance_wanted(proposal, draft))
             request = pws._writer_request_from_run(pws._origin_writer_run(s, latest))
             config = pws._resolve_llm_config(request, role=ROLE, session=s)
         except Exception as exc:
             return _fail(engine, job_id, exc)
+    kit, parse_declined, invalid = None, [], []
     try:
         pws._prepare_hermes(config)
         with llm_ledger.scope(caller=CALLER, proposal_id=proposal_id, agent_run_id=job_id):
-            kit = gov_writer_service._call_json(kit_prompt(section_texts, offered_kinds(), draft_hash=expected), LayoutKit, request,
-                                                role=ROLE, config=config, retries=0, reasoning_effort=EFFORT)
-        kit = kit.model_copy(update={"draft_hash": expected})  # the hash is the app's binding, whatever the model echoed
+            prompt = (kit_prompt(section_texts, offered_kinds(exclude), draft_hash=expected)
+                      + "\nJSON schema:\n" + json.dumps(LayoutKit.model_json_schema()))
+            raw_kit = hermes_client.chat_json_raw(str(config["hermes_profile"]), gov_writer_service.GOV_JSON_SYSTEM, prompt,
+                                                  timeout=get_settings().hermes_timeout_seconds, reasoning_effort=EFFORT)
+        kit, parse_declined, invalid = parse_kit(raw_kit, draft_hash=expected)
         accepted, declined = accept_kit(kit, raw, corpus, upwork_safe=upwork_safe)
+        declined = parse_declined + declined
     except KitRejected as exc:
         if not lease_lost.is_set():
             _finish(engine, job_id, "failed", error=KIT_REJECTED, model_used=pws._llm_model_used(config),
-                    output={"kit": None, "declined": [d.model_dump() for d in exc.declined], "draft_hash": expected,
-                            "upwork_safe": upwork_safe})
+                    output={"kit": None, "declined": [d.model_dump() for d in parse_declined + exc.declined], "draft_hash": expected,
+                            "upwork_safe": upwork_safe, "proposed": _proposed(invalid, kit, None)})
         return True
     except Exception as exc:
         return _fail(engine, job_id, exc, lost=lease_lost)
@@ -352,7 +438,7 @@ def _run_job(engine, job_id: UUID, lease_lost: threading.Event) -> bool:
         return True  # nothing is saved: the next loop settles the run as interrupted
     _finish(engine, job_id, "completed", model_used=pws._llm_model_used(config),
             output={"kit": accepted.model_dump(mode="json"), "declined": [d.model_dump() for d in declined], "draft_hash": expected,
-                    "upwork_safe": upwork_safe})
+                    "upwork_safe": upwork_safe, "proposed": _proposed(invalid, kit, accepted)})
     return True
 
 

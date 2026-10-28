@@ -11,6 +11,9 @@ from sqlmodel import Session, SQLModel, create_engine, select
 from app.core import db
 from app.core.config import get_settings
 from app.models.llm_call import LlmCall
+from app.services import llm_tasks
+from app.services.llm_tasks import Persona, TaskSpec
+from tests.test_llm_tasks import fake_gateway  # noqa: F401
 from app.services.llm_ledger import attribution, close_call, current, open_call, usage_fields
 
 P, R = uuid4(), uuid4()
@@ -137,3 +140,10 @@ def test_attribution_does_not_cross_threads():
         t.start()
         t.join()
     assert seen == ["unattributed"]
+
+
+def test_a_pricing_task_is_ledgered_at_effort_high(ledger_db, fake_gateway):  # noqa: F811
+    llm_tasks.run_sequence("proposal-pricing", [TaskSpec("pricing", Persona("R", "G", "B"), "Do X.", "JSON.", reasoning_effort="high")], timeout=5)
+    with Session(ledger_db) as s:
+        (row,) = s.exec(select(LlmCall)).all()
+    assert (row.profile, row.reasoning_effort) == ("proposal-pricing", "high")

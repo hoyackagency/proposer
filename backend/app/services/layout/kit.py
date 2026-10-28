@@ -9,9 +9,9 @@ layout/report.py, so a module-level import of either here would be a cycle that 
 import hashlib
 import re
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, NamedTuple, Sequence
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.json_schema import SkipJsonSchema
 
 from app.services.layout.holes import LIMITS
@@ -26,13 +26,40 @@ SECTIONS = ("Engagement at a Glance", "Overview & Objectives", "Issues You Face"
 SECTION_KEYS = {"Overview & Objectives": "overview_objectives", "Issues You Face": "issues_you_face",
                 "Solutions That Define Success": "solutions_that_define_success", "Executive Summary": "executive_summary"}
 FILLER_HEADINGS = {"engagement_cadence": "How we run the engagement", "risk_management": "How we manage risk", "phase_gates": "Phase gates"}
+FILLER_ROW_KINDS = {"engagement_cadence": "cadence", "phase_gates": "phase_gates"}
+SCHEMA_REASON = "rows do not match the kind's schema"
+DENSITY_REASON = "below the kind's density: {min_text}"
+SHADOW_REASON = "filler sections carry their own figure"
+RISK_FIGURE_REASON = "risk figure needs 5 risks ({n} given)"
+FILLER_ROWS_REASON = "filler rows do not match {kind} fields: {err}"
+QUOTE_REASON = "source quote not in the draft"
+DUPLICATE_FILLER_REASON = "duplicate filler"
+UPWORK_CONTACT_REASON = "contact detail in an Upwork-safe export"
+EXCERPT_MAX = 80
 FILLER_WORDS = (120, 220)
 TEXT_RULES = ("placeholder", "stray_dollars", "internal_leak", "warranty_language")
 ATTRIBUTION_RES = (
     re.compile(r"[—–-]\s*[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*)*\s*$"),
     re.compile(r"(?i)\b(?:said|says|wrote|according to)\b"),
     re.compile(r"\bby\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s*$"),
+    re.compile(r"(?i:\bas)\s+[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*)*\s+put\s+it\b"),
+    re.compile(r"\b(?!(?:The|A|An|This|That|These|Those|Our|Your|Their|Its|Each|Every)\b)[A-Z][\w'’-]*\s+notes\b"),
 )
+COMMERCIAL_FAMILIES = ("guarante", "warrant", "refund", "discount", "waiv", "rebate", "complimentary", "free of charge",
+                       "at no cost", "no charge", "money back")
+OFFER_ACTORS = ("we", "our", "us", "you", "your", "they", "their", "client", "vendor", "hoyack", "hoyack's")
+CLAIM_CONDITION_RE = re.compile(r"\b(?:if|unless|until|except|only|provided|when|once|upon|subject to)\b.*", re.I)
+
+
+GENERIC_TERMS = frozenset({"API", "SLA", "SLO", "KPI", "ROI", "ERP", "CRM", "POS", "PMS", "OTA", "AI", "IT", "UI", "UX", "PDF",
+                           "CSV", "SQL", "SSO", "MFA", "QA", "MVP", "SaaS"})
+POLARITY_RE = re.compile(r"\b(?:not|no|never|without|unless|except|only|until|excluded?|excludes|out of scope|optional)\b|n't", re.IGNORECASE)
+CONDITION_REASON = "drops a condition: {sentence60}"
+RESTATES_REASON = "restates a sentence of the section"
+MONEY_WORD_RE = re.compile(r"(?i)\b(?:usd|dollars?)\b")
+_DATE_HEADS = frozenset("Monday Tuesday Wednesday Thursday Friday Saturday Sunday January February March April May June July August "
+                        "September October November December Mon Tue Tues Wed Thu Thur Thurs Fri Sat Sun Jan Feb Mar Apr Jun Jul Aug "
+                        "Sep Sept Oct Nov Dec".split())
 _NAME_RE = re.compile(r"[A-Z][A-Za-z0-9&'.-]*")
 _POSSESSIVE_RE = re.compile(r"['’]s$")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’]*")
@@ -47,6 +74,8 @@ _UPWORK_ON = SimpleNamespace(upwork_safe=True)   # _upwork_safe_text reads only 
 
 class RiskRow(BaseModel):
     """One risk, as the heat map and the register table read it (the owner's Low / Medium / High scale)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     risk: str
     likelihood: Literal["Low", "Medium", "High"]
@@ -99,6 +128,8 @@ class LayoutKit(BaseModel):
     # Render-time only (document_service fills it from charts.resolve_kit before the loop); never stored, not in the JSON schema.
     # accept_kit never reads it. kind -> ChartImage.
     images: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
+    # Render-time only; document_service fills this from charts.resolve_kit's omitted; accept_kit never reads it.
+    omitted: SkipJsonSchema[dict[str, str] | None] = Field(None, exclude=True)
 
 
 class KitRejected(Exception):
@@ -113,34 +144,72 @@ def _deps() -> SimpleNamespace:
     from app.services import document_service
     from app.services.adversarial import revision
     from app.services.adversarial.packet import canonical
+    from app.services.charts import data
     from app.services.export_check import checks, model
     from app.services.layout import overrides, registry
 
     return SimpleNamespace(
         canonical=canonical, figures=revision.figures, sentences=revision.sentences, figure_problems=revision.figure_problems,
+        sentence_figures=revision.sentence_figures,
         original_text=revision.original_text, commitment_phrases=revision.commitment_phrases, CHECKS=checks.REGISTRY,
         ExportText=model.ExportText, Section=model.Section, ExportFacts=model.ExportFacts,
         plain_text=document_service._plain_text_for_layout, upwork_safe_text=document_service._upwork_safe_text,
-        registry=registry, split_prose_template=overrides.split_prose_template)
+        registry=registry, split_prose_template=overrides.split_prose_template, min_risks=data.MIN_RISKS)
 
 
-def draft_hash(draft_raw: dict) -> str:
-    """sha256 of the canonical JSON of the stored draft: what the editor stamps on a kit and latest_kit compares."""
-    return hashlib.sha256(_deps().canonical(draft_raw).encode("utf-8")).hexdigest()
+def draft_hash(draft_raw: dict, offer_row_id: str | None = None) -> str:
+    """Bind a kit to the stored draft and the engine offer row that priced it (§3.12)."""
+    value = _deps().canonical(draft_raw)
+    if offer_row_id is not None:
+        value += "\noffer:" + offer_row_id
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def _text_rule_hits(section: str, text: str) -> list[str]:
+def first_error(exc: ValidationError) -> str:
+    """The first validation problem, with its dotted field path when present."""
+    error = exc.errors()[0]
+    path = ".".join(str(part) for part in error["loc"])
+    return f"{path}: {error['msg']}" if path else error["msg"]
+
+
+def _text_rule_findings(section: str, text: str) -> list[tuple[str, str]]:
     """The export checks' text rules (placeholder, stray dollars, internal leak words, warranty wording) over one text under a
-    section heading: the hit messages. Not raw_markdown: kit prose is Markdown that the HTML stage renders."""
+    section heading: the hit messages and excerpts. Not raw_markdown: kit prose is Markdown that the HTML stage renders."""
     deps = _deps()
     text_in = deps.ExportText([deps.Section(section, section, text)])
     facts = deps.ExportFacts(format="pdf")
-    return [hit.message for rule in TEXT_RULES for hit in deps.CHECKS[rule].fn(text_in, facts)]
+    return [(hit.message, hit.excerpt) for rule in TEXT_RULES for hit in deps.CHECKS[rule].fn(text_in, facts)]
+
+
+def _text_rule_hits(section: str, text: str) -> list[str]:
+    return [message for message, _ in _text_rule_findings(section, text)]
+
+
+def _beyond(findings: list[tuple[str, str]], baseline_messages: Sequence[str]) -> list[tuple[str, str]]:
+    """Remove only as many occurrences of a finding as the section itself carries."""
+    from collections import Counter
+
+    remaining = Counter(baseline_messages)
+    hits = []
+    for message, excerpt in findings:
+        if remaining[message]:
+            remaining[message] -= 1
+        else:
+            hits.append((message, excerpt))
+    return hits
+
+
+def baseline_rule_hits(section: str, text: str, section_text: str) -> list[str]:
+    return [message for message, _ in _beyond(_text_rule_findings(section, text), _text_rule_hits(section, section_text))]
 
 
 def _collapse(text: str) -> str:
-    """A run of two or more spaces inside a line prints as a forced line break (prose_html): never in accepted kit text (ruling P77)."""
-    return "\n".join(re.sub(" {2,}", " ", line).strip(" ") for line in text.split("\n"))
+    """Collapse inner space runs that prose_html would turn into line breaks, preserving list indentation (P77, LC6)."""
+    def collapse_line(line: str) -> str:
+        indent = len(line) - len(line.lstrip(" "))
+        return (line[:indent] + re.sub(" {2,}", " ", line[indent:])).rstrip(" ")
+
+    return "\n".join(collapse_line(line) for line in text.split("\n"))
 
 
 def _cells(value):
@@ -176,7 +245,8 @@ def _found(needle: str, haystack: str) -> bool:
 
 
 def _name(word: str) -> str:
-    """A capitalised word as a name: sentence-final punctuation and a possessive dropped ("Acme's" is Acme, F6)."""
+    """A capitalised word as a name: punctuation and a possessive dropped ("Acme's" is Acme, F6), including a trailing
+    apostrophe, hyphen and ampersand (P31)."""
     return _POSSESSIVE_RE.sub("", word.rstrip(".,;:'-&")).rstrip(".,;:'-&")
 
 
@@ -184,7 +254,7 @@ def _stem(word: str) -> str:
     """One word as the backing check compares it: lowercased, without a possessive, a simple inflection or a final e."""
     word = _POSSESSIVE_RE.sub("", word.lower()).strip("'’")
     for suffix in ("ing", "ed", "es", "s"):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3 and not (suffix == "s" and word.endswith("ss")):
             word = word[: -len(suffix)]
             break
     return word.rstrip("e") or word
@@ -196,25 +266,59 @@ def _content_words(text: str) -> list[str]:
             if part and part.lower() not in _FUNCTION_WORDS]
 
 
+def _jaccard(left: str, right: str) -> float:
+    a, b = set(_content_words(left)), set(_content_words(right))
+    return len(a & b) / len(a | b) if a or b else 0.0
+
+
+def _money_shaped(matched: str, text: str) -> bool:
+    """A plain number backs money only through its format or a nearby currency word."""
+    if re.search(r"\d,\d{3}", matched) or re.search(r"[kKM]$", matched):
+        return True
+    # Do not borrow currency context from the mantissa of a different scaled value (70k != 70).
+    continuation = r"(?!\d|[.,]\d|(?:\s?(?:k|mm|m|bn|b)|\s+(?:thousand|million|billion))\b)"
+    for occurrence in re.finditer(r"(?<!\d)(?<!\d[.,])" + re.escape(matched) + continuation, text, re.IGNORECASE):
+        before = text[:occurrence.start()].split()[-3:]
+        after = text[occurrence.end():].split()[:3]
+        if any(MONEY_WORD_RE.search(token) for token in [*before, *after]):
+            return True
+    return False
+
+
 class _Figures:
     """The figures of a text for provenance (F3): money and percent figures match on (kind, value), so a percent never stands on an
-    equal bare number of hours; a plain number or a token matches any figure of the same value. Money formats stay normalised
-    ($38,500 = 38500 = 38.5k)."""
+    equal bare number of hours. Money can also stand on a money-shaped plain number; a plain number or a token matches any
+    figure of the same value. Money formats stay normalised ($38,500 = 38500 = 38.5k)."""
 
     def __init__(self, figures, text: str) -> None:
         self.figures = figures
         found = list(figures(text))
         self.values = {value for _, value, _ in found}
         self.typed = {(kind, value) for kind, value, _ in found if kind in ("money", "percent")}
+        self.money_plain = {value for kind, value, matched in found if kind == "plain" and _money_shaped(matched, text)}
 
     def missing(self, texts) -> str | None:
         """The first figure in the texts this text does not state, as written."""
         for text in texts:
             for kind, value, matched in self.figures(text):
                 stated = (kind, value) in self.typed if kind in ("money", "percent") else value in self.values
+                if kind == "money" and value in self.money_plain:
+                    stated = True
                 if not stated:
                     return matched
         return None
+
+
+class _Problem(NamedTuple):
+    reason: str
+    excerpt: str | None = None
+
+
+def claim_rule_hits(section: str, texts, section_text: str, quotes: Sequence[str] = ()) -> list[str]:
+    """Recheck the restatement licence at export, including older stored kits."""
+    acceptance = _Acceptance({BACKING_KEYS.get(section, ""): section_text}, section_text, False)
+    problem = acceptance.commercial(texts, section, quotes) or acceptance.claim_polarity(texts, section, quotes)
+    return [problem.reason] if problem else []
 
 
 class _Acceptance:
@@ -228,26 +332,142 @@ class _Acceptance:
         self.upwork_safe = upwork_safe
         self.corpus_figures = _Figures(self.deps.figures, corpus)
         self._original = None
+        self._section_texts: dict[str, str] = {}
 
     def values(self, text: str) -> set[str]:
         return {value for _, value, _ in self.deps.figures(text)}
 
     def clean(self, text: str) -> str:
-        text = _collapse(text)
-        return self.deps.upwork_safe_text(text, _UPWORK_ON, None) if self.upwork_safe else text
+        return _collapse(text)
 
-    def unprovenanced(self, texts) -> str | None:
+    def has_contact(self, texts) -> bool:
+        return self.upwork_safe and any(self.deps.upwork_safe_text(t, _UPWORK_ON, None) != t
+                                        for t in texts if isinstance(t, str))
+
+    def unprovenanced(self, texts) -> _Problem | None:
         """The first figure in the texts that the draft does not state, as `number X is not in the draft`."""
         matched = self.corpus_figures.missing(texts)
-        return f"number {matched} is not in the draft" if matched is not None else None
+        return _Problem(f"number {matched} is not in the draft") if matched is not None else None
 
-    def commercial(self, texts) -> str | None:
-        """The fillers' commercial-phrase rule (no charge, complimentary, guarantee, discount...) over every sentence (F9)."""
+    def section_text(self, section: str) -> str:
+        if section not in self._section_texts:
+            self._section_texts[section] = "\n".join(_cells(self.draft_raw.get(BACKING_KEYS.get(section, ""))))
+        return self._section_texts[section]
+
+    def claim_clauses(self, text: str) -> list[str]:
+        clauses = []
+        for sentence in self.deps.sentences(text):
+            for independent in sentence.split(";"):
+                actor = ""
+                # A conjunction inside a condition belongs to the same commitment.
+                boundaries = re.finditer(r"\b(?:and|but)\s+(?=(?:we|you|they|Hoyack|client|vendor|posts?|approves?|reviews?|refunds?)\b)", independent, re.I)
+                pieces, begin = [], 0
+                for boundary in boundaries:
+                    if not CLAIM_CONDITION_RE.search(independent[begin:boundary.start()]):
+                        pieces.append(independent[begin:boundary.start()])
+                        begin = boundary.end()
+                pieces.append(independent[begin:])
+                for clause in pieces:
+                    named = re.match(r"\s*(we|you|they|Hoyack|client|vendor)\b", clause, re.I)
+                    if named:
+                        actor = named[1]
+                    elif actor and re.match(r"\s*(?:posts?|approves?|reviews?|refunds?)\b", clause, re.I):
+                        clause = actor + " " + clause.strip()
+                    clauses.append(clause)
+        return clauses
+
+    def commercial_licensed(self, sentence: str, section: str, quotes: Sequence[str] = ()) -> bool:
+        """A section may restate its commercial wording without adding words or offer actors."""
+        backing = [self.section_text(section), *quotes]
+
+        def family(phrase: str) -> str | None:
+            phrase = phrase.replace("extra ", "").replace("additional ", "")
+            return next((name for name in COMMERCIAL_FAMILIES if name in phrase), None)
+
+        def actors(text: str) -> set[str]:
+            tokens = {_POSSESSIVE_RE.sub("", word.lower().replace("’", "'")) for word in _WORD_RE.findall(text)}
+            return tokens & {_POSSESSIVE_RE.sub("", actor) for actor in OFFER_ACTORS}
+
+        def markers(text):
+            return {m.lower() for m in POLARITY_RE.findall(text)} | set(re.findall(r"\b(?:if|when|provided)\b", text.lower()))
+
+        sources = [clause for text in backing for clause in self.claim_clauses(text)]
+        for claim in self.claim_clauses(sentence):
+            families = {family(phrase) for phrase in self.deps.commitment_phrases(claim)}
+            if not families:
+                continue
+            if None in families:
+                return False
+            supported = False
+            for source in sources:
+                source_families = {family(p) for p in self.deps.commitment_phrases(source)}
+                if not (families <= source_families and set(_content_words(claim)) <= set(_content_words(source))
+                        and actors(claim) <= actors(source) and markers(claim) == markers(source)):
+                    continue
+                # A condition cannot be reduced to its marker alone ("if approved" != "if pilot fails").
+                condition = CLAIM_CONDITION_RE.search(source)
+                if condition and not set(_content_words(condition[0])) <= set(_content_words(claim)):
+                    continue
+                # Preserve order of content, actors and polarity: identical word sets can still reverse a promise.
+                def tokens(text):
+                    content = set(_content_words(text))
+                    return [_stem(word) for word in _WORD_RE.findall(text)
+                            if _stem(word) in content or word.lower() in OFFER_ACTORS or POLARITY_RE.fullmatch(word)]
+                source_tokens = iter(tokens(source))
+                if not all(any(token == backed for backed in source_tokens) for token in tokens(claim)):
+                    continue
+                # An infinitive commitment can belong to an embedded actor: "we ask you to refund"
+                # does not license "we refund". Keep its governing actor/predicate prefix intact.
+                governed = []
+                for phrase in self.deps.commitment_phrases(source):
+                    if family(phrase) not in families:
+                        continue
+                    action = re.search(re.escape(phrase), source, re.I)
+                    prefix = source[:action.start()] if action else ""
+                    if re.search(r"\bto\b", prefix, re.I):
+                        target_tokens = iter(tokens(claim))
+                        governed.append(all(any(token == backed for backed in target_tokens) for token in tokens(prefix)))
+                if governed and not all(governed):
+                    continue
+                if re.search(r"\b(?:require|requires|with) your approval\b", source, re.I) and "approval" not in claim.lower():
+                    continue
+                supported = True
+                break
+            if not supported:
+                return False
+        return True
+
+    def commercial(self, texts, section: str | None = None, quotes: Sequence[str] = ()) -> _Problem | None:
+        """Commercial phrases need the section's licence; fillers remain absolute."""
         for text in texts:
             for sentence in self.deps.sentences(text):
                 phrases = self.deps.commitment_phrases(sentence)
+                if section is not None and self.commercial_licensed(sentence, section, quotes):
+                    continue
                 if phrases:
-                    return f"commercial phrase: {phrases[0]}"
+                    return _Problem(f"commercial phrase: {phrases[0]}", excerpt=sentence[:EXCERPT_MAX])
+        return None
+
+    def claim_polarity(self, texts, section: str, quotes: Sequence[str] = ()) -> _Problem | None:
+        """Do not reverse a supported clause in a title, cell, or pull line, commercial or otherwise."""
+        sources = [clause for text in [self.section_text(section), *quotes] for clause in self.claim_clauses(text)]
+        def markers(text):
+            return {m.lower() for m in POLARITY_RE.findall(text)} | set(re.findall(r"\b(?:if|when|provided)\b", text.lower()))
+        for text in texts:
+            for target in self.claim_clauses(text):
+                actor = re.match(r"\s*(we|you|they|Hoyack|client|vendor)\b", target, re.I)
+                if actor:
+                    supporting = [source for source in sources if set(_content_words(target)) <= set(_content_words(source))]
+                    if not any(re.match(r"\s*" + re.escape(actor[1]) + r"\b", source, re.I) for source in supporting):
+                        return _Problem("claim changes its supporting clause's actor", excerpt=target[:EXCERPT_MAX])
+                for source in sources:
+                    target_words, source_words = set(_content_words(target)), set(_content_words(source))
+                    related = _jaccard(source, target) >= 0.5 or (len(target_words) >= 2 and target_words <= source_words)
+                    if related and markers(source) != markers(target):
+                        return _Problem(CONDITION_REASON.format(sentence60=source[:60]))
+                    condition = CLAIM_CONDITION_RE.search(source)
+                    if related and condition and not set(_content_words(condition[0])) <= target_words:
+                        return _Problem(CONDITION_REASON.format(sentence60=source[:60]))
         return None
 
     def unbacked(self, c: ChartCandidate) -> str | None:
@@ -268,9 +488,9 @@ class _Acceptance:
                 return matched
         return None
 
-    def rule_hits(self, section: str, texts) -> str | None:
-        hits = _text_rule_hits(section, "\n".join(texts))
-        return "; ".join(hits) if hits else None
+    def rule_hits(self, section: str, texts) -> _Problem | None:
+        hits = _beyond(_text_rule_findings(section, "\n".join(texts)), _text_rule_hits(section, self.section_text(section)))
+        return _Problem("; ".join(message for message, _ in hits), excerpt=hits[0][1][:EXCERPT_MAX]) if hits else None
 
     def original_licences(self):
         if self._original is None:
@@ -282,8 +502,9 @@ class _Acceptance:
     def candidate(self, c: ChartCandidate, kept: list[ChartCandidate], declined: list[Declined]) -> ChartCandidate | None:
         item = f"candidate {c.kind} ({c.section})"
 
-        def no(reason: str) -> None:
-            declined.append(Declined(item=item, reason=reason))
+        def no(problem: str | _Problem) -> None:
+            p = _Problem(problem) if isinstance(problem, str) else problem
+            declined.append(Declined(item=item, reason=p.reason, excerpt=p.excerpt))
 
         registry = self.deps.registry
         kind = registry.REGISTRY.get(c.kind)
@@ -293,6 +514,8 @@ class _Acceptance:
             return no("kind has no renderer this round")
         if c.section not in kind.fits_sections:
             return no("kind does not fit this section")
+        if c.section in FILLER_HEADINGS.values():
+            return no(SHADOW_REASON)
         if registry.computes_own_data(kind):
             # Registry code computes the data and the action title: the kit only nominates the kind.
             c = c.model_copy(update={"rows": None, "title": None, "assumption": None})
@@ -300,20 +523,25 @@ class _Acceptance:
             c = c.model_copy(update={"rows": _mapped(c.rows, self.clean) if c.rows is not None else None,
                                      "title": self.clean(c.title) if c.title is not None else None,
                                      "assumption": self.clean(c.assumption) if c.assumption is not None else None})
+            if self.has_contact([c.title, c.assumption, *_cells(c.rows)]):
+                return no(UPWORK_CONTACT_REASON)
             if kind.data_schema is not None:
                 payload = {"rows": c.rows or [], **({"assumption": c.assumption} if c.assumption is not None else {})}  # as registry.choose validates
                 try:
-                    kind.data_schema.model_validate(payload)
-                except ValidationError:
-                    return no("rows do not match the kind's schema")
-        if any(not _found(quote, self.corpus) for quote in c.source_quotes):
-            return no("source quote not in the draft")
+                    validated = kind.data_schema.model_validate(payload)
+                except ValidationError as exc:
+                    return no(f"{SCHEMA_REASON}: {first_error(exc)}")
+                if kind.min_density is not None and not kind.min_density(validated):
+                    return no(DENSITY_REASON.format(min_text=kind.min_text))
+        for quote in c.source_quotes:
+            if not _found(quote, self.corpus):
+                return no(f"{QUOTE_REASON}: {quote[:EXCERPT_MAX]}")
         if not registry.computes_own_data(kind):
             texts = [*([c.title] if c.title else []), *([c.assumption] if c.assumption else []), *_cells(c.rows)]
             problem = self.unprovenanced(texts)
             if problem:
                 return no(problem)
-            problem = self.rule_hits(c.section, texts) or self.commercial(texts)
+            problem = self.rule_hits(c.section, texts) or self.commercial(texts, c.section, c.source_quotes)
             if problem:
                 return no(problem)
             if c.kind == "kpi_before_after":
@@ -327,6 +555,10 @@ class _Acceptance:
                 unbacked = self.unbacked(c)
                 if unbacked is not None:
                     return no(f"row not backed by its source quotes or the section: {unbacked}")
+        if not registry.computes_own_data(kind):
+            problem = self.claim_polarity(texts, c.section, c.source_quotes)
+            if problem:
+                return no(problem)
         if any(k.section == c.section and k.kind == c.kind for k in kept):
             return no("duplicate candidate")
         missing = [span for span in c.replaces if not _found(span, self.corpus)]
@@ -335,10 +567,30 @@ class _Acceptance:
             c = c.model_copy(update={"replaces": [span for span in c.replaces if span not in missing]})
         return c
 
-    def pair_is_stated(self, row, quotes: list[str]) -> bool:
-        """Spec §5.8 item 2: one quoted draft sentence states every figure of the pair (never the joined quotes)."""
+    def pair_is_stated(self, row: dict, quotes: list[str]) -> bool:
+        """A pair is stated together, or in two metric-bearing sentences with the same unit kind (P4)."""
+        sentences = [sentence for quote in quotes for sentence in self.deps.sentences(quote)]
         needed = set().union(*(self.values(cell) for cell in _cells(row)))
-        return any(needed <= self.values(sentence) for quote in quotes for sentence in self.deps.sentences(quote))
+        if any(needed <= self.values(sentence) for sentence in sentences):
+            return True
+        metric = set(_content_words(row["metric"]))
+        unit = row["unit"].lower()
+
+        def unit_kinds(field: str) -> set[str]:
+            kinds = set()
+            values = set().union(*(self.values(cell) for cell in _cells(row[field])))
+            for sentence in sentences:
+                if not metric.intersection(_content_words(sentence)):
+                    continue
+                figures = {(kind, value) for kind, value, _ in self.deps.figures(sentence)}
+                for value in values.intersection(self.values(sentence)):
+                    if ("percent", value) in figures:
+                        kinds.add("percent")
+                    elif re.search(r"(?<!\w)" + re.escape(unit) + r"(?!\w)", sentence, re.IGNORECASE):
+                        kinds.add(unit)
+            return kinds
+
+        return bool(unit_kinds("current") & unit_kinds("target"))
 
     # -- tightened sections ------------------------------------------------------------------------------------------
 
@@ -348,40 +600,56 @@ class _Acceptance:
         for sentence in self.deps.sentences(text):
             for match in _NAME_RE.finditer(sentence):
                 name = _name(match.group(0))
+                if (name.split("-", 1)[0] in _DATE_HEADS or name in GENERIC_TERMS
+                        or (name.endswith("s") and name[:-1] in GENERIC_TERMS)):
+                    continue
                 if match.start() > 0 and name and name not in names:
                     names.append(name)
         return names
 
-    def tightened(self, t: TightenedSection, kept: list[TightenedSection]) -> tuple[TightenedSection | None, str | None]:
+    def tightened(self, t: TightenedSection, kept: list[TightenedSection]) -> tuple[TightenedSection | None, _Problem | None]:
         key = SECTION_KEYS.get(t.section)
         if key is None:
-            return None, "section cannot be tightened"
+            return None, _Problem("section cannot be tightened")
         if any(k.section == t.section for k in kept):
-            return None, "duplicate tightened section"
+            return None, _Problem("duplicate tightened section")
         deps = self.deps
         text = self.clean(t.text)
         must_keep = [self.clean(sentence) for sentence in t.must_keep]
+        if self.has_contact([text, *must_keep]):
+            return None, _Problem(UPWORK_CONTACT_REASON)
         original = self.draft_raw.get(key)
         prose, template = deps.split_prose_template(original if isinstance(original, str) else "")
         template_lines = {line.strip() for line in template.splitlines() if line.strip()}
         if deps.split_prose_template(text)[1] or any(line.strip() in template_lines for line in text.splitlines()):
-            return None, "tightened text repeats the section's template block"
+            return None, _Problem("tightened text repeats the section's template block")
         if len(deps.plain_text(text)) >= len(deps.plain_text(prose)):
-            return None, "not shorter than the section"
+            return None, _Problem("not shorter than the section")
         kept_values = self.values(text)
         kept_names = {_name(match.group(0)) for sentence in deps.sentences(text) for match in _NAME_RE.finditer(sentence)}
         lost = next((matched for _, value, matched in deps.figures(prose) if value not in kept_values), None)
         lost = lost or next((name for name in self.proper_names(prose) if name not in kept_names), None)
         if lost:
-            return None, f"drops a figure or name: {lost}"
+            return None, _Problem(f"drops a figure or name: {lost}")
         for sentence in must_keep:
             if not _found(sentence, text):
-                return None, f"must-keep sentence missing: {sentence[:60]}"
-        commercial, numbers = deps.figure_problems(text, self.original_licences())
+                return None, _Problem(f"must-keep sentence missing: {sentence[:60]}")
+        for source in deps.sentences(prose):
+            markers = {marker.lower() for marker in POLARITY_RE.findall(source)}
+            if markers and any(_jaccard(source, target) >= 0.5
+                               and markers != {marker.lower() for marker in POLARITY_RE.findall(target)}
+                               for target in deps.sentences(text)):
+                return None, _Problem(CONDITION_REASON.format(sentence60=source[:60]))
+        original_licences = self.original_licences()
+        commercial, numbers = deps.figure_problems(text, original_licences)
+        licensed = [sentence for sentence in commercial if self.commercial_licensed(sentence, t.section)]
+        commercial = [sentence for sentence in commercial if sentence not in licensed]
+        for sentence in licensed:
+            numbers.extend(deps.sentence_figures(sentence, original_licences))
         if commercial:
-            return None, f"commercial phrase: {deps.commitment_phrases(commercial[0])[0]}"
+            return None, _Problem(f"commercial phrase: {deps.commitment_phrases(commercial[0])[0]}", excerpt=commercial[0][:EXCERPT_MAX])
         if numbers:
-            return None, f"new figure: {numbers[0]}"
+            return None, _Problem(f"new figure: {numbers[0]}")
         problem = self.rule_hits(t.section, [text])
         if problem:
             return None, problem
@@ -389,42 +657,62 @@ class _Acceptance:
 
     # -- pull lines --------------------------------------------------------------------------------------------------
 
-    def pull_line(self, p: PullLine, kept: list[PullLine]) -> tuple[PullLine | None, str | None]:
+    def pull_line(self, p: PullLine, kept: list[PullLine]) -> tuple[PullLine | None, _Problem | None]:
         if p.section not in SECTIONS:
-            return None, "unknown section"
+            return None, _Problem("unknown section")
         if any(k.section == p.section for k in kept):
-            return None, "duplicate pull line"
+            return None, _Problem("duplicate pull line")
         text = self.clean(p.text)
+        if self.has_contact([text]):
+            return None, _Problem(UPWORK_CONTACT_REASON)
         words = len(text.split())
         if words > LIMITS.pull_line_max_words:
-            return None, f"{words} words; a pull line has at most {LIMITS.pull_line_max_words}"
+            return None, _Problem(f"{words} words; a pull line has at most {LIMITS.pull_line_max_words}")
         if any(pattern.search(text) for pattern in ATTRIBUTION_RES):
-            return None, "attributed quotation"
-        problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text]) or self.commercial([text])
+            return None, _Problem("attributed quotation")
+        if any(_jaccard(text, sentence) >= 0.6 for sentence in self.deps.sentences(self.section_text(p.section))):
+            return None, _Problem(RESTATES_REASON)
+        problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text]) or self.commercial([text], p.section) or self.claim_polarity([text], p.section)
         if problem:
             return None, problem
         return p.model_copy(update={"text": text}), None
 
     # -- fillers -----------------------------------------------------------------------------------------------------
 
-    def filler(self, f: FillerSection) -> tuple[FillerSection | None, str | None]:
+    def filler(self, f: FillerSection) -> tuple[FillerSection | None, list[Declined]]:
         deps = self.deps
+        item = f"filler {f.key}"
         heading = FILLER_HEADINGS[f.key]
         text = self.clean(f.text)
         rows = _mapped(f.rows, self.clean)
         risks = [RiskRow.model_validate(_mapped(risk.model_dump(), self.clean)) for risk in f.risks]
+
+        def fatal(problem: _Problem):
+            return None, [Declined(item=item, reason=problem.reason, excerpt=problem.excerpt)]
+
+        if self.has_contact([text, self.clean(f.heading), *_cells(rows), *_cells([risk.model_dump() for risk in risks])]):
+            return fatal(_Problem(UPWORK_CONTACT_REASON))
         words = len(text.split())
         if not FILLER_WORDS[0] <= words <= FILLER_WORDS[1]:
-            return None, f"{words} words; a filler has {FILLER_WORDS[0]} to {FILLER_WORDS[1]}"
-        for sentence in deps.sentences(text):
-            phrases = deps.commitment_phrases(sentence)
-            if phrases:
-                return None, f"commercial phrase: {phrases[0]}"
+            return fatal(_Problem(f"{words} words; a filler has {FILLER_WORDS[0]} to {FILLER_WORDS[1]}"))
+        problem = self.commercial([text])
+        if problem:
+            return fatal(problem)
+        declined = []
+        if f.key in FILLER_ROW_KINDS:
+            kind_key = FILLER_ROW_KINDS[f.key]
+            try:
+                deps.registry.REGISTRY[kind_key].data_schema.model_validate({"rows": rows})
+            except ValidationError as exc:
+                rows = []
+                declined.append(Declined(item=item, reason=FILLER_ROWS_REASON.format(kind=kind_key, err=first_error(exc))))
         texts = [text, *_cells(rows), *_cells([risk.model_dump() for risk in risks])]
         problem = self.unprovenanced(texts) or self.rule_hits(heading, texts)
         if problem:
-            return None, problem
-        return f.model_copy(update={"heading": heading, "text": text, "rows": rows, "risks": risks}), None
+            return fatal(problem)
+        if f.key == "risk_management" and len(risks) < deps.min_risks:
+            declined.append(Declined(item=item, reason=RISK_FIGURE_REASON.format(n=len(risks))))
+        return f.model_copy(update={"heading": heading, "text": text, "rows": rows, "risks": risks}), declined
 
 
 def accept_kit(kit: LayoutKit, draft_raw: dict, corpus: str, *, upwork_safe: bool) -> tuple[LayoutKit, list[Declined]]:
@@ -443,21 +731,23 @@ def accept_kit(kit: LayoutKit, draft_raw: dict, corpus: str, *, upwork_safe: boo
         if accepted is not None:
             tightened.append(accepted)
         else:
-            declined.append(Declined(item=f"tightened {section.section}", reason=reason))
+            declined.append(Declined(item=f"tightened {section.section}", reason=reason.reason, excerpt=reason.excerpt))
     fillers: list[FillerSection] = []
     for filler in kit.fillers:
-        accepted, reason = judge.filler(filler)
+        if any(kept.key == filler.key for kept in fillers):
+            declined.append(Declined(item=f"filler {filler.key}", reason=DUPLICATE_FILLER_REASON))
+            continue
+        accepted, problems = judge.filler(filler)
+        declined.extend(problems)
         if accepted is not None:
             fillers.append(accepted)
-        else:
-            declined.append(Declined(item=f"filler {filler.key}", reason=reason))
     pull_lines: list[PullLine] = []
     for line in kit.pull_lines:
         accepted, reason = judge.pull_line(line, pull_lines)
         if accepted is not None:
             pull_lines.append(accepted)
         else:
-            declined.append(Declined(item=f"pull line {line.section}", reason=reason))
+            declined.append(Declined(item=f"pull line {line.section}", reason=reason.reason, excerpt=reason.excerpt))
     if not (candidates or tightened or fillers or pull_lines):
         raise KitRejected(declined)
     return kit.model_copy(update={"candidates": candidates, "tightened": tightened, "fillers": fillers, "pull_lines": pull_lines}), declined

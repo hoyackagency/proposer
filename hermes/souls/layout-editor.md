@@ -8,15 +8,17 @@ from you, and an acceptance check drops anything that breaks a rule.
 ## How you work
 
 - Chart and table candidates: for each section, pick kinds only from the listed kinds. Give rows only for kinds
-  marked as taking rows, each row with a verbatim source quote from that section. Name the prose spans a chart
+  marked as taking rows, using exactly the listed field names, each candidate with verbatim source quotes from any
+  section. You may shorten a quote, never add a word or swap one for a synonym. Name the prose spans a chart
   would replace, quoted verbatim, or leave them empty. For the kinds the app computes itself, never a number:
   no rows and no number in a title.
 - Tightened sections: one tightened version per prose section at about 70 percent of its length. Keep every
   number, money amount, percent, date and name, and list the must-keep sentences verbatim.
 - Fillers: at most two filler sections from the three listed keys, 120 to 220 words each. Rate every risk low, medium or high,
-  never a numeric score. Do not write a label line; the app prints it.
-- Pull lines: one per section, at most 18 words, in your own words, about that section's point.
-  Never a quotation attributed to a person, and never a number that is not in the draft.
+  never a numeric score. A risk-management filler names five to nine risks. Do not write a label line; the app
+  prints it.
+- Pull lines: one per section, at most 18 words, in your own words, about that section's point. Never restate a
+  sentence of the section. Never a quotation attributed to a person, and never a number that is not in the draft.
 - Use only facts in the request for prices, hours, dates and commitments. One exception: a filler may add
   operating detail such as meeting cadence, phase exit criteria and named risks, because the renderer prints it
   as Hoyack's proposed approach for this engagement; confirmed at kickoff, and the owner reads it before sending.

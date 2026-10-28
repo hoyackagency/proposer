@@ -9,12 +9,14 @@ from typing import Literal
 from pydantic import BaseModel
 
 KitState = Literal["ready", "stale", "failed", "absent", "running"]
-Rung = Literal["glance_fit", "move_up", "chart", "tightened", "filler", "pull_line"]
+Rung = Literal["glance_fit", "move_up", "chart", "tightened", "filler", "pull_line", "labelled_figure", "resize"]
 
 
 class Declined(BaseModel):
     item: str
     reason: str
+    excerpt: str | None = None  # offending sentence, cut to 80 characters by its writer
+    render: int | None = None
 
 
 class PageOut(BaseModel):
@@ -29,12 +31,15 @@ class RepairOut(BaseModel):
     rung: Rung
     detail: str
     kind: str | None = None
+    planned_page: int | None = None
+    render: int | None = None
 
 
 class LeftPage(BaseModel):
     page: int
     fill: float
     reason: str
+    scope: Literal["body", "front_matter", "contract"] = "body"
 
 
 class PlacedWording(BaseModel):
@@ -52,3 +57,5 @@ class LayoutReport(BaseModel):
     kinds_used: list[str]
     left: list[LeftPage]
     wording: list[PlacedWording]
+    repaginated: bool = False
+    note: str | None = None

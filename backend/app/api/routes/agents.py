@@ -106,7 +106,10 @@ def write_proposal_from_input(
     )
     _upsert_input_record(session, proposal_id, payload.input_text)
     LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
+    from app.services.proposal_writer_service import RC3_REQUEST_FIELDS
+
     writer_payload = ProposalWriterRequest(
+        **payload.model_dump(include=set(RC3_REQUEST_FIELDS)),
         target_budget=payload.target_budget,
         adversarial_constraints=payload.adversarial_constraints,
         allow_research_plan=payload.allow_research_plan,

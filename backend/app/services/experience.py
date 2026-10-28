@@ -34,10 +34,10 @@ def prompt_block(profile: CompanyProfile, selection: dict | None) -> str:
     lines += [f"- {policy}" for policy in profile.policies] or ["- none"]
     lines.append("")
     lines.append(
-        "Past performance library. Return relevant_experience_ids: the 2-4 ids most relevant to this client and scope. "
+        "Past performance library. Return relevant_experience_ids: 0-4 ids, only entries whose work matches this client's industry or the proposed scope; an empty array is correct when none fit. "
         "Hoyack renders those entries itself; do not restate or embellish them elsewhere in the proposal."
     )
-    lines += [f"- {entry.id}: {entry.title}: {entry.summary}" for entry in available.values()] or ["- none"]
+    lines += [f"- {entry.id}: {entry.title}: {entry.summary} (client type: {entry.client_type}; tags: {', '.join(entry.tags) or 'none'})" for entry in available.values()] or ["- none"]
     pinned = [item for item in pinned if item in available]
     if pinned:
         lines.append(f"Pinned (always included): {', '.join(pinned)}")

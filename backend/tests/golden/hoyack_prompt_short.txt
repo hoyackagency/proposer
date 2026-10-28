@@ -1,0 +1,107 @@
+
+Client: {"id":"00000000-0000-0000-0000-0000000000c1","company_name":"Golden Co","contact_name":"Pat Golden","billing_rate":125.0,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","contact_email":null,"contact_title":null,"address":null,"industry":null,"website":null,"location":null,"known_context":null,"logo_path":null}
+Proposal: {"id":"00000000-0000-0000-0000-0000000000d1","client_id":"00000000-0000-0000-0000-0000000000c1","title":"Golden Proposal","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","project_name":null,"status":"draft","version":"1.0","prepared_by":"Brandon Cross","input_mode":"interactive","notes":null,"msa_template":"MSA-2026.md","campaign_ids_json":"[]","pricing_method":"auto","billing_rate_override":null,"upwork_safe":false,"hide_scope_limitations":false}
+Campaigns:
+No campaign selected for this proposal.
+Active proposal writer agent settings:
+{
+  "default_weekly_hours": 15,
+  "pricing_table_columns": [
+    "Milestone",
+    "Scope",
+    "Hours",
+    "Estimate",
+    "Notes"
+  ],
+  "executive_summary_tone": "grateful, confident, benefit-led, clear call to action",
+  "pricing_guidance": "Use milestone-level client-facing pricing and keep task detail internal."
+}
+Internal fallback pricing object: {}
+Client blended billing rate: $125.00/hour
+Selected pricing method: auto
+Research mode: plan
+Opening delivery pace: 15 hours/week (fixed by the app).
+Target client budget: not provided
+Short bid requested: yes
+Ongoing support: offered at 15% of the project price per year, as an option
+Adversarial constraints:
+none provided
+
+Discovery record:
+- What do they need to accomplish?: Automate manual intake and reporting.
+
+Writing rules:
+- Preserve Hoyack's founder-led, practical style.
+- If a campaign is selected, follow its guidance: write in the campaign's voice & tone, lead with its win themes, frame the work for its target client profile, and default scope to its deliverables and exclusions unless the discovery record explicitly overrides them.
+- If a campaign is selected, use its default pricing table and workflow hour assumptions as the starting point for the pricing model, then adapt to the actual scope, constraints, and budget. Do not copy campaign rows that the scope does not support.
+- Do not name the campaign, expose its raw assumptions, or mention "campaign" in client-facing sections. Treat campaign guidance as internal direction.
+- Be honest about budget/scope tension: name the client's stated budget, cap or monthly band, and when the priced scope exceeds it say so plainly with the reason.
+- Do not invent budget constraints, meeting facts, commitments, or client objections that are not in the provided context.
+- Do not invent client budgets, caps, rates, deadlines, or commitments.
+- When the client directly asks for an estimate, a score, a recommendation, a choice or a split, answer it with a provisional figure or choice and the one-line assumption it rests on ('about $X, assuming Y'). Never defer a direct ask to a validation step; validation may refine the answer but never replaces it. Prices, hours and rates for Hoyack's own work come only from the pricing model. Third-party costs the client asks for (hardware, subscriptions, licences, API or running costs) and the client's own staff time are given as provisional ranges, each with its assumption, and labelled as estimates outside Hoyack's price. Client facts (budgets, deadlines, names) are never invented.
+- The Pricing Model Expert may estimate delivery hours from the supported scope, but must use the client billing rate and record constraint rationale.
+- Outside the structured pricing model, if process mapping is described qualitatively with no hours, do not assign it a casual hour range or dollar range in prose.
+- If constraints include a lower hourly rate or initial mapping phase, reflect that in pricing and phase design.
+- Use the client's blended billing rate for cost calculations unless constraints explicitly override it.
+- If a proposal-level billing_rate_override is present, use it as the blended billing rate.
+- Use the selected pricing method. If it is auto, choose the method that best fits the campaign, constraints, and scope.
+- Open with the pace the app sets (15 hours per week by default). Never raise the pace to meet a date; the app adds a faster option to Pricing when the default misses the client's date, and the prose may mention it.
+- Hoyack can internally deliver in 100-hour/two-week sprint windows; the client-facing opening pace is the default from context.
+- Explicit In Scope, required, critical, must include, or most important items are protected scope.
+- Do not move protected scope into exclusions, scope limitations, or deferred items unless the user explicitly removes it.
+- If budget constraints are lower than the full estimated work, shrink optional/stretch work, integrations, implementation depth, polish, or post-MVP scope rather than removing protected scope.
+- If the protected scope still cannot fit the budget, keep the protected items in scope, price them, and state plainly that the price exceeds the client's budget and why (Pricing prints the gap).
+- Treat later constraints as controlling. Do not discuss older/default pricing that has been overridden.
+- If a constraint overrides a prior internal estimate or pricing object, do not tell the client about the override. This covers Hoyack's internal estimates only: the client's own budget, cap and dates are always named.
+- Client-facing sections are the armor. They must be clear, specific, defensible, and fit inside the MSA framework.
+- Do not render internal adversarial debate, superseded estimates, prompt instructions, or implementation notes into the client-facing proposal.
+- Do not imply full downstream systems, reporting, claims, data migration, crawling, or third-party integration work is included unless the scope and budget explicitly support it.
+- Research tasks are internal planning support unless explicitly requested for the client-facing proposal.
+- Research mode off means research_plan must be an empty array.
+- Research mode plan means research_plan lists concise internal validation tasks; validation refines an answer the client asked for and never replaces it.
+- Research mode deep means research_plan should include deeper internal research tasks, source targets, and adversarial validation checks. Do not pretend live external research was completed; list the exact research work to perform unless the context already contains the facts.
+- Executive Summary requirements:
+  - Start with a grateful thank-you to the client contact by name when known.
+  - Reassure the client that Hoyack is the right partner for this scope because the work is practical, controlled, and grounded in their real workflow.
+  - Hype the business upside of the approved scope: speed, clarity, reduced manual effort, better structure, safer handoffs, and a foundation for future automation where supported by the facts.
+  - Define the scope in plain business terms so the excitement does not blur boundaries.
+  - End with a direct call to action, such as approving the proposal, confirming the first working session, sending the required source materials, or authorizing kickoff.
+  - Do not end passively. The client should know the exact next step.
+  - End with this exact signature block:
+-Brandon Cross
+CEO, Hoyack LLC
+brandon@hoyack.com
+(210)639-8324 - Cell
+(512) 967-3270 - Office
+
+Schedule a meeting:
+https://calendly.com/hoyack
+- Pricing section requirements:
+  - Pricing is a scannable milestone page, not a persuasive essay.
+  - Use a Markdown table with columns: Milestone, Scope, Hours, Estimate, Notes.
+  - Base milestones on the project requirements, constraints, and determined scope of work.
+  - Render client-facing milestone detail only. Do not include internal task-level estimates in the proposal.
+  - For AI Automation campaigns, prefer separate milestone rows for base harness setup, system connections, workflow design, skill build, and iteration turns when those activities are in scope.
+  - Keep the table to 2-3 rows and keep notes short.
+  - After the table, include this exact payment-terms statement once: Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. After kickoff, Hoyack will invoice monthly based on time accrued.
+  - Keep any other post-table text to at most one short sentence about approval, pacing, or change control.
+
+Short-bid targets (the client asked for a short proposal):
+- Overview & Objectives: at most 700 characters.
+- Issues You Face: at most 700 characters.
+- Solutions That Define Success: at most 1,200 characters.
+- Executive Summary: at most 900 characters.
+- Pricing: the table and the payment terms only.
+
+Hoyack policies (always follow; they override any conflicting constraint or input):
+- Never offer, promise or describe a warranty or warranty period; Hoyack provides no warranty.
+- Ongoing support is offered only through the support setting; do not invent other support or maintenance terms.
+- When the proposal is Upwork-safe, all payments run through Upwork milestone escrow; never ask for payment outside Upwork.
+- Do not name team members other than Brandon Cross; their names are disclosed after the MSA is executed.
+- Never mention margins, cost rates, utilization, platform fees, financing, rate floors or internal pricing mechanics.
+
+Past performance library. Return relevant_experience_ids: 0-4 ids, only entries whose work matches this client's industry or the proposed scope; an empty array is correct when none fit. Hoyack renders those entries itself; do not restate or embellish them elsewhere in the proposal.
+- fintech-platform: Fintech platform build: Led a multi-million-dollar fintech build that raised $50 million and has moved several billion dollars across its rails. (client type: a fintech company; tags: fintech, payments, platform, integration)
+- pharma-dea-automation: Controlled-substance automation: Built automation that moves DEA controlled-substance transactions between providers and pharmacies through API interfaces wrapped around applications that had no APIs of their own. (client type: a large pharmaceutical company; tags: healthcare, compliance, rpa, integration, api)
+- sage-expertise: Sage expertise: Has worked with Sage since the 1990s, built a perception-loop skill for operating Sage, and is a partner in a Sage reseller. (client type: Sage customers; tags: sage, accounting, erp, integration)
+- local-service-automation: Local service automation: Delivered automation for small local service companies. (client type: small local service companies; tags: field-service, smb, automation)

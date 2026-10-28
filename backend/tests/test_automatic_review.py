@@ -19,7 +19,7 @@ from app.services.adversarial.packet import canonical
 from app.services.adversarial.service import delivery_guard, start
 from app.services.adversarial.worker import run_worker
 from app.schemas.adversarial import StartReview
-from test_adversarial import env, FakeTransport, reset, writer, WRITER_CALLS  # noqa: F401
+from test_adversarial import _gov_draft, env, FakeTransport, reset, writer, WRITER_CALLS  # noqa: F401
 
 IN_PROGRESS = "Automatic review in progress; the finalized draft will be ready shortly."
 
@@ -600,3 +600,29 @@ def test_v1_owner_needed_folds_findings_into_their_claim_with_the_shared_answer(
         cluster_key="c1", severity="high", section="Pricing", summary="first", rationale="r1",
         reviewers=3, members=["a", "b"], answer=None, answer_status="pending",
     ) and items[0]["answer"] == "new"
+
+
+def test_disabled_review_queues_a_layout_kit(env):
+    """§3.12 LC1 (i): a draft settled as disabled gets its kit, as the MCP text says."""
+    engine, pid = env
+    _set_enabled(engine, False)
+    dispatch_pending(engine)
+    with Session(engine) as s:
+        (job,) = s.exec(select(AgentRun).where(AgentRun.agent_name == "layout_editor")).all()
+        assert job.status == "queued" and json.loads(job.input_json)["reason"] == "review_disabled"
+        assert json.loads(job.input_json)["base_run_id"] == str(pws._latest_writer_run(s, pid).id)
+
+
+def test_disabled_review_on_a_gov_draft_queues_nothing(env, caplog):
+    engine, pid = env
+    _set_enabled(engine, False)
+    gov = _gov_draft(env, False)
+    with Session(engine) as s:
+        s.add(AgentRun(proposal_id=pid, agent_name="proposal_writer", output_json=canonical(gov), input_json="{}", model_used="test-writer"))
+        s.commit()
+    with caplog.at_level("INFO", logger="app.services.layout.editor"):
+        dispatch_pending(engine)
+    with Session(engine) as s:
+        assert s.exec(select(AgentRun).where(AgentRun.agent_name == "layout_editor")).all() == []
+        assert {d.status for d in s.exec(select(ReviewDispatch)).all()} == {"disabled"}
+    assert "Layout kits apply to standard proposals only." in caplog.text

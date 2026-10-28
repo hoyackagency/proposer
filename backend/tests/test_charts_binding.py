@@ -1,4 +1,8 @@
+from types import SimpleNamespace
+
 import pytest
+import app.services.document_service as docs
+from app.services.layout.repair import TEXT_RULE
 
 from app.services import charts
 from app.services import engine_pricing_render as render
@@ -148,9 +152,8 @@ def test_resolve_kit_builds_kit_kinds_from_rows_and_schedule(fake_render, tmp_pa
     assert thin["images"] == {} and thin["omitted"] == [("risk_heatmap", "fewer than five risks")]
     no_schedule = charts.resolve_kit([ChartCandidate(section="Pricing", kind="pricing_bar")], None, cache_dir=tmp_path)
     assert no_schedule["omitted"] == [("pricing_bar", "the engagement schedule is unavailable")]
-    # A6: a mask runs over every spec string before the render, so the SVG itself carries the masked text (Task 9 passes _upwork_safe_text).
+    # A6: contact-bearing chart text omits the chart before rendering.
     masked = charts.resolve_kit([ChartCandidate(section="Issues You Face", kind="kpi_before_after", assumption="Mail brandon@hoyack.com for the study",
                                                 rows=[{**KPI_PAIRS[0], "metric": "Hours spent on www.hoyack.com forms"}, KPI_PAIRS[1]])],
-                                schedule, cache_dir=tmp_path, mask=lambda s: s.replace("brandon@hoyack.com", "##########").replace("www.hoyack.com", "##########"))
-    assert masked["images"]["kpi_before_after"].alt.endswith("Assumption: Mail ########## for the study") and "hoyack.com" not in masked["images"]["kpi_before_after"].svg
-    assert "Hours spent on ########## forms" in masked["images"]["kpi_before_after"].title and masked["rows"]["kpi_before_after"][0]["label"].startswith("Hours spent on ##########")
+                                schedule, cache_dir=tmp_path, mask=docs._chart_mask(SimpleNamespace(upwork_safe=True), None))
+    assert "kpi_before_after" not in masked["images"] and ("kpi_before_after", TEXT_RULE) in masked["omitted"]

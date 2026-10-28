@@ -55,23 +55,23 @@ def test_markdown_section_position(fake_render, standard_bound) -> None:
     assert toc.index("Document Version History") < toc.index(GLANCE_HEADING) < toc.index("Overview & Objectives")
     glance = _section(md, GLANCE_HEADING)
     assert SUMMARY in glance and "| When | Invoice | Amount | Cumulative |" in glance
-    assert "Payment terms: Hoyack will invoice 25% of the approved project budget up front" in glance
-    assert "Ongoing support (optional)" in glance  # the support sentence Pricing appends (15% default)
+    assert "Payment terms:" not in glance and "Ongoing support" not in glance
+    assert _section(md, "Pricing").count("Payment terms:") == 1 and "Ongoing support (optional)" in _section(md, "Pricing")
 
 
 def test_markdown_figures(fake_render, standard_bound) -> None:
     s, proposal, tmp_path = standard_bound
     md = _markdown(s, proposal, tmp_path / "md")
     glance, pricing = _section(md, GLANCE_HEADING), _section(md, "Pricing")
-    assert len(FIGURE_RE.findall(glance)) == 1 and FIGURE_RE.findall(glance)[0].startswith("Cumulative invoiced amount")
-    assert len(FIGURE_RE.findall(pricing)) == 2
-    assert len(FIGURE_RE.findall(md)) == 3 and "<!-- chart:" not in md
+    assert len(FIGURE_RE.findall(glance)) == 1 and re.match(r"\d+% of the fee is paid at |\d+ payments; the largest, ", FIGURE_RE.findall(glance)[0])
+    assert len(FIGURE_RE.findall(pricing)) == 1
+    assert len(FIGURE_RE.findall(md)) == 2 and "<!-- chart:" not in md
 
 
-def test_preview_three_figures(fake_render, standard_bound) -> None:
+def test_preview_two_figures(fake_render, standard_bound) -> None:
     s, proposal, _ = standard_bound
     html = docs.render_preview_html(s, proposal.id)
-    assert html.count('<figure class="chart"') == 3
+    assert html.count('<figure class="chart"') == 2
     glance = html[html.index('<section class="section glance density-dense">'):html.index("Overview &amp; Objectives</h1>")]
     assert glance.count('<figure class="chart"') == 1 and '<svg class="investment">' in glance
     # The page's bold sub-headings are run-in labels, never 18 pt cover brand lines.
@@ -100,14 +100,14 @@ def _docx_figures(path) -> list[tuple[str, str]]:
     return found
 
 
-def test_docx_three_charts_and_heading(fake_render, standard_bound) -> None:
+def test_docx_two_charts_and_heading(fake_render, standard_bound) -> None:
     s, proposal, tmp_path = standard_bound
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
     bound = engagement_binding.bind(s, proposal, bind_standard(s, proposal, docs.latest_proposal_draft(s, proposal.id), charts=True),
                                     charts=True)
     alt = {kind: image.alt for kind, image in bound.engine_charts["images"].items()}
     figures = _docx_figures(tmp_path / "docx" / record.storage_key)
-    assert figures == [(GLANCE_HEADING, alt["investment"]), ("Pricing", alt["phases"]), ("Pricing", alt["hours"])]
+    assert figures == [(GLANCE_HEADING, alt["investment"]), ("Pricing", alt["phases"])]
     doc = Document(tmp_path / "docx" / record.storage_key)
     assert [p.text for p in doc.paragraphs if p.style.name == "Section Heading" and p.text.endswith(GLANCE_HEADING)] == [f"1\t{GLANCE_HEADING}"]
     label = next(p for p in doc.paragraphs if p.text == "Out of scope")  # a bold run, as the print HTML shows it
@@ -149,9 +149,9 @@ def test_glance_starts_and_ends_on_page_boundaries(fake_render, standard_bound) 
     html = docs.render_preview_html(s, proposal.id)
     # The glance page opens its own section, numbered first; Overview opens the next one (not packed onto the glance page).
     assert re.search(r'<section class="section glance density-dense">\n(<div class="preview-band">[^<]*</div>\n)?'
-                     r'<div class="keep-with-next">\n<h1><span class="num">1</span>Engagement at a Glance</h1>', html)
+                     r'<div class="keep-with-next">\n<h1><span class="num">1</span> Engagement at a Glance</h1>', html)
     assert re.search(r'<section class="section density-body">\n(<div class="preview-band">[^<]*</div>\n)?'
-                     r'<div class="keep-with-next">\n<h1><span class="num">2</span>Overview &amp; Objectives</h1>', html)
+                     r'<div class="keep-with-next">\n<h1><span class="num">2</span> Overview &amp; Objectives</h1>', html)
     assert ".section {\n  break-before: page;" in html
 
 
@@ -159,20 +159,20 @@ def test_include_glance_false(fake_render, standard_bound) -> None:
     s, proposal, tmp_path = standard_bound
     _set(s, proposal, include_glance=False)
     md = _markdown(s, proposal, tmp_path / "md")
-    assert GLANCE_HEADING not in md and len(FIGURE_RE.findall(md)) == 2
+    assert GLANCE_HEADING not in md and len(FIGURE_RE.findall(md)) == 1
     html = docs.render_preview_html(s, proposal.id)
-    assert GLANCE_HEADING not in html and html.count('<figure class="chart"') == 2
+    assert GLANCE_HEADING not in html and html.count('<figure class="chart"') == 1
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
     doc = Document(tmp_path / "docx" / record.storage_key)
     assert GLANCE_HEADING not in _docx_toc(doc) and "Overview & Objectives" in _docx_toc(doc)
-    assert GLANCE_HEADING not in _docx_sections(doc) and len(_docx_figures(tmp_path / "docx" / record.storage_key)) == 2
+    assert GLANCE_HEADING not in _docx_sections(doc) and len(_docx_figures(tmp_path / "docx" / record.storage_key)) == 1
 
 
 def test_include_glance_false_skips_the_investment_render(fake_render, standard_bound) -> None:
     s, proposal, _ = standard_bound
     _set(s, proposal, include_glance=False)
     bound = engagement_binding.bind(s, proposal, docs.latest_proposal_draft(s, proposal.id), charts=True)
-    assert set(bound.engine_charts["images"]) == {"phases", "hours"} and bound.engine_charts["omitted"] == []
+    assert set(bound.engine_charts["images"]) == {"phases"} and bound.engine_charts["omitted"] == []
 
 
 def test_include_charts_false_keeps_page(fake_render, standard_bound) -> None:
@@ -187,7 +187,7 @@ def test_include_charts_false_keeps_page(fake_render, standard_bound) -> None:
     assert _docx_figures(tmp_path / "docx" / record.storage_key) == []
 
 
-def test_no_terms_two_charts(fake_render, standard_bound) -> None:
+def test_no_terms_one_chart(fake_render, standard_bound) -> None:
     from app.services.proposal_writer_service import _render_pricing_model_markdown
 
     s, proposal, tmp_path = standard_bound
@@ -198,7 +198,7 @@ def test_no_terms_two_charts(fake_render, standard_bound) -> None:
     md = _markdown(s, proposal, tmp_path / "md")
     glance = _section(md, GLANCE_HEADING)
     assert SUMMARY in glance and "| When |" not in glance and "Payment terms:" not in glance
-    assert FIGURE_RE.findall(glance) == [] and len(FIGURE_RE.findall(md)) == 2
+    assert FIGURE_RE.findall(glance) == [] and len(FIGURE_RE.findall(md)) == 1
 
 
 def test_stray_dollars_quiet_and_total_mismatch_scans(fake_render, standard_bound, monkeypatch) -> None:
@@ -330,7 +330,7 @@ def test_engine_basis_glance_uses_the_engine_pricing_terms(fake_render, offered)
     md = _markdown(s, proposal, tmp_path / "md")
     glance, pricing = _section(md, GLANCE_HEADING), _section(md, "Pricing")
     terms = payment_terms_text(s, proposal)
-    assert terms in glance and terms in pricing
+    assert terms in pricing and "Payment terms:" not in glance and "Ongoing support" not in glance
     assert len(FIGURE_RE.findall(glance)) == 1 and len(FIGURE_RE.findall(pricing)) == 3
 
 
@@ -393,3 +393,11 @@ def test_first_content_page_pointer_allows_any_space() -> None:
     pages = ["cover", "toc", "history", "See Scope Limitations (Phase 1).", "See\nScope Limitations (Phase 1).",
              "Scope Limitations (Phase 1) start here."]
     assert _first_content_page(pages, "Scope Limitations (Phase 1)") == 5
+
+
+def test_fixed_price_glance_has_no_month_rows() -> None:
+    from app.schemas.payment_terms import PaymentTerms
+    from app.services.engagement import from_pricing_model, glance_markdown
+    schedule = from_pricing_model(STANDARD.pricing_model, PaymentTerms(type="net", advance_percent=20, net_days=30))
+    body = glance_markdown(schedule, STANDARD, terms_text="Payment terms: x", scope_hidden=False, chart=False)
+    assert "| When | Invoice | Amount | Cumulative |" in body and "Month " not in body and "acceptance" in body

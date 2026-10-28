@@ -42,7 +42,7 @@ def _html(s, p, base_dir: Path, **kw) -> str:
 
 def _section(html: str, heading: str) -> str:
     """One numbered <section> by its heading text, as printed."""
-    h1 = html.index(f"</span>{html_mod.escape(heading)}</h1>")
+    h1 = html.index(f"</span> {html_mod.escape(heading)}</h1>")
     start = html.rindex("<section", 0, h1)
     return html[start:html.index("</section>", start) + len("</section>")]
 
@@ -164,7 +164,7 @@ def test_glance_fit_level_3_redraws_investment_at_the_fit_height(standard_bound,
     s, p, _ = standard_bound
     draft = _bound_draft(s, p)
     charts = docs._draft_charts(draft)
-    assert set(charts["images"]) == {"investment", "phases", "hours"}
+    assert set(charts["images"]) == {"investment", "phases"}
     specs: list[dict] = []
     faked = chart_service.render.render_chart  # the fake_render fixture's fake
 
@@ -223,9 +223,9 @@ def test_insert_appended_after_section_content_and_numbered(standard_bound, fake
                      r'</figure>\n</section>$', _section(html, "Issues You Face"))
     assert _section(html, "Pricing").endswith(
         '<figure class="chart"><svg class="pricing_bar"><title>Share by phase</title></svg><figcaption class="numbered">'
-        '<span class="fig-num">Figure 6.3</span> — Build is 58% of the total</figcaption></figure>\n</section>')
+        '<span class="fig-num">Figure 6.2</span> — Build is 58% of the total</figcaption></figure>\n</section>')
     assert re.search(r'<p[^>]*>o</p>\n</div>\n<div class="pull-line">Build once, run everywhere\.</div>\n</section>$', _section(html, "Overview & Objectives"))
-    assert _figures(html) == ["1.1", "3.1", "6.1", "6.2", "6.3"]  # a pull line takes no number
+    assert _figures(html) == ["1.1", "3.1", "6.1", "6.2"]  # a pull line takes no number
     text = extract.from_print_html(html)
     assert any("Build once, run everywhere." in sec.text for sec in text.sections)  # a pull line is checked text
     assert not any("Unbilled work" in sec.text or "58%" in sec.text for sec in text.sections)  # figure text is hidden, as charts today
@@ -305,12 +305,12 @@ def test_replace_swaps_body_keeps_heading(standard_bound, fake_render) -> None:
         SectionReplace(heading="Pricing", html="<p>Pricing, tightened.</p>", wording="Pricing, tightened.")])
     html = _html(s, p, tmp_path, layout=layout)
     # The replacement html is the section's first block: it sits inside the keep-with-next wrapper, which closes after it.
-    assert re.fullmatch(r'<section class="section density-body">\n<div class="keep-with-next">\n<h1[^>]*><span class="num">2</span>Overview &amp; Objectives</h1>\n'
+    assert re.fullmatch(r'<section class="section density-body">\n<div class="keep-with-next">\n<h1[^>]*><span class="num">2</span> Overview &amp; Objectives</h1>\n'
                         r"<p>Shorter overview\.</p>\n</div>\n</section>", _section(html, "Overview & Objectives"))
     pricing = _section(html, "Pricing")
     assert "<p>Pricing, tightened.</p>" in pricing and "<table" not in pricing
-    assert pricing.count('<figure class="chart">') == 2  # marker lines survive a swap: the figures stay
-    assert _figures(html) == ["1.1", "6.1", "6.2"]
+    assert pricing.count('<figure class="chart">') == 1  # marker lines survive a swap: the figure stays
+    assert _figures(html) == ["1.1", "6.1"]
     assert _section(html, "Issues You Face") == _section(_html(s, p, tmp_path), "Issues You Face")
     assert "<p>o</p>" not in html
 
@@ -335,7 +335,7 @@ def test_replace_closes_the_keep_unit_after_its_first_block() -> None:
     with text as its body."""
     md = "# T\n\n# Overview & Objectives\n\nOld text.\n"
     head = ('<section class="section density-body">\n<div class="keep-with-next">\n'
-            '<h1><span class="num">1</span>Overview &amp; Objectives</h1>\n')
+            '<h1><span class="num">1</span> Overview &amp; Objectives</h1>\n')
     expected = {"a\n\nb\n\n- c": "<p>a</p>\n</div>\n<p>b</p>\n<ul>\n<li>c</li>\n</ul>",
                 "- a\n- b\n\nc": "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</div>\n<p>c</p>",
                 "1. a\n2. b": "<ol>\n<li>a</li>\n<li>b</li>\n</ol>\n</div>",
@@ -357,7 +357,7 @@ def test_replaced_executive_summary_orders_prose_insert_and_signature() -> None:
         replaces=[SectionReplace("Executive Summary", prose_html("a\n\nb"), "a b")],
         inserts=[SectionInsert("Executive Summary", "<svg></svg>", "Cap", "k")]))
     assert _section(html, "Executive Summary") == (
-        '<section class="section density-body">\n<div class="keep-with-next">\n<h1><span class="num">1</span>Executive Summary</h1>\n'
+        '<section class="section density-body">\n<div class="keep-with-next">\n<h1><span class="num">1</span> Executive Summary</h1>\n'
         f'<p>a</p>\n</div>\n<p>b</p>\n<figure class="chart"><svg></svg><figcaption class="numbered"><span class="fig-num">Figure 1.1</span>'
         f' — Cap</figcaption></figure>\n{_signature(plain)}\n<hr>\n</section>')
 
@@ -393,7 +393,7 @@ def test_replace_keeps_the_signature_block_after_the_new_prose() -> None:
     signature = _signature(plain)
     assert "-Brandon Cross" in signature and "(512) 967-3270 - Office" in signature and "https://calendly.com/hoyack" in signature
     assert _section(html, "Executive Summary") == (
-        '<section class="section density-body">\n<div class="keep-with-next">\n<h1><span class="num">1</span>Executive Summary</h1>\n'
+        '<section class="section density-body">\n<div class="keep-with-next">\n<h1><span class="num">1</span> Executive Summary</h1>\n'
         f"<p>New summary.</p>\n</div>\n{signature}\n</section>")
     assert html.count('<div class="signature-block keep-together">') == 1
     assert html.replace(_section(html, "Executive Summary"), "") == plain.replace(_section(plain, "Executive Summary"), "")
@@ -438,7 +438,9 @@ def test_replace_keeps_the_contract_blocks() -> None:
     assert "Terms.</p>" not in html.replace("Short terms.</p>", "") and "More terms." not in html and html.count("<div") == html.count("</div>")
 
 
-def test_filler_is_numbered_section_without_page_break(standard_bound, fake_render) -> None:
+def test_filler_is_an_unnumbered_sub_section_without_page_break(standard_bound, fake_render) -> None:
+    """rc.3 §3.13: the filler prints as an unnumbered <h2> sub-section of the section it follows: no TOC row, no number,
+    its figure numbered on in that section, and every later section keeps the number the DOCX gives it."""
     s, p, tmp_path = standard_bound
     label = "Hoyack's proposed approach for this engagement; confirmed at kickoff"
     filler = FillerInsert(after_heading="Solutions That Define Success", heading="How we run the engagement",
@@ -448,12 +450,12 @@ def test_filler_is_numbered_section_without_page_break(standard_bound, fake_rend
                             wording="Cadence", kind="cadence")
     html = _html(s, p, tmp_path, layout=LayoutOverrides(filler=filler, inserts=[cadence]))
     # The filler heading and its label line (the first paragraph of filler.html) are one keep-with-next unit, like every other heading (§5.2).
-    assert re.search(r'</section>\n<section class="section filler compact density-body">\n<div class="keep-with-next">\n<h1[^>]*><span class="num">5</span>'
-                     r'How we run the engagement</h1>\n<p class="proposed-label">' + re.escape(label) + r'</p>\n</div>\n<p>A weekly call', html)
-    assert html.index("Solutions That Define Success</h1>") < html.index("How we run the engagement</h1>") < html.index("Scope Limitations (Phase 1)</h1>")
-    assert "<td>5  How we run the engagement</td>" in html and "<td>6  Scope Limitations (Phase 1)</td>" in html
-    assert "<td>7  Pricing</td>" in html and "<td>8  Executive Summary</td>" in html
-    assert _figures(html) == ["1.1", "5.1", "7.1", "7.2"]  # the filler's own figure, then Pricing renumbered
+    assert re.search(r'</section>\n<section class="section filler compact density-body">\n<div class="keep-with-next">\n'
+                     r'<h2>How we run the engagement</h2>\n<p class="proposed-label">' + re.escape(label) + r'</p>\n</div>\n<p>A weekly call', html)
+    assert html.index("Solutions That Define Success</h1>") < html.index("<h2>How we run the engagement</h2>") < html.index("Scope Limitations (Phase 1)</h1>")
+    assert "How we run the engagement</td>" not in html and "How we run the engagement</h1>" not in html  # no TOC row, no number
+    assert "<td>5  Scope Limitations (Phase 1)</td>" in html and "<td>6  Pricing</td>" in html and "<td>7  Executive Summary</td>" in html
+    assert _figures(html) == ["1.1", "4.1", "6.1"]  # the filler's figure numbers on in Solutions (4); Pricing keeps 6
     assert ".proposed-label {" in html
     assert ".section.filler {" not in html  # no rule of its own: `.section.compact` (the component CSS) removes the page break
     # An anchor the document does not have: the filler is ignored, nothing else changes.
@@ -465,11 +467,12 @@ def _filler_section(filler_html: str, *inserts: SectionInsert) -> str:
     md = "# T\n\n# Solutions That Define Success\n\ntext\n\n# Pricing\n\np\n"
     filler = FillerInsert("Solutions That Define Success", "Phase gates", filler_html, "x")
     html = docs._markdown_text_to_print_html(md, TMP, "t", layout=LayoutOverrides(filler=filler, inserts=list(inserts)))
-    return _section(html, "Phase gates")
+    start = html.index('<section class="section filler')
+    return html[start:html.index("</section>", start) + len("</section>")]
 
 
 FILLER_HEAD = ('<section class="section filler compact density-body">\n<div class="keep-with-next">\n'
-               '<h1><span class="num">2</span>Phase gates</h1>\n')
+               '<h2>Phase gates</h2>\n')
 
 
 def test_filler_html_splits_after_its_first_block() -> None:
@@ -482,7 +485,7 @@ def test_filler_html_splits_after_its_first_block() -> None:
     table = SectionInsert("Phase gates", "<table></table>", "Gates", "phase_gate")
     assert _filler_section("<ul>\n<li>a</li>\n</ul>", table) == (
         FILLER_HEAD + '<ul>\n<li>a</li>\n</ul>\n</div>\n<figure class="chart table-figure"><table></table><figcaption class="numbered">'
-        '<span class="fig-num">Figure 2.1</span> — Gates</figcaption></figure>\n</section>')
+        '<span class="fig-num">Figure 1.1</span> — Gates</figcaption></figure>\n</section>')
 
 
 def test_filler_ignored_when_it_cannot_be_numbered(standard_bound, fake_render) -> None:
@@ -552,8 +555,8 @@ def test_levers_keep_the_measurement_marks_where_the_pass_reads_them(standard_bo
     slugs = sentinel_slugs(marked)
     assert slugs.count("how-we-run-the-engagement") == 1 and "how-we-run-the-engagement-fig1" in slugs
     assert slugs.index("how-we-run-the-engagement-fig1") < slugs.index("how-we-run-the-engagement") < slugs.index("scope-limitations-phase-1")
-    assert slugs[slugs.index("pricing-fig2") + 1] == "pricing-fig3" and "overview-objectives" in slugs
-    assert f"Share by phase</figcaption>\n{sentinel_html('pricing-fig3')}</figure>" in marked
+    assert slugs[slugs.index("pricing-fig1") + 1] == "pricing-fig2" and "overview-objectives" in slugs
+    assert f"Share by phase</figcaption>\n{sentinel_html('pricing-fig2')}</figure>" in marked
     # An insert placed above the section's closing rule keeps its figure sentinel last in its figure and the section's sentinel last.
     assert (f"Timeline</figcaption>\n{sentinel_html('executive-summary-fig1')}</figure>\n<hr>\n"
             f"{sentinel_html('executive-summary')}\n</section>") in marked
@@ -574,6 +577,6 @@ def test_markdown_file_unchanged_by_overrides(standard_bound, fake_render) -> No
                              filler=FillerInsert("Solutions That Define Success", "Phase gates", "<p>g</p>", "g"),
                              remove_spans={"Executive Summary": ["Not in the draft."]})
     html = docs._markdown_to_print_html(path, charts=docs._draft_charts(draft), header=HEADER, layout=layout)
-    assert "Phase gates</h1>" in html and '<section class="section glance glance-compact density-dense">' in html
+    assert "<h2>Phase gates</h2>" in html and '<section class="section glance glance-compact density-dense">' in html
     assert path.read_text(encoding="utf-8") == before and path.stat().st_mtime_ns == stamp
     assert docs._render_markdown(p, client, [], None, draft, tmp_path) == before

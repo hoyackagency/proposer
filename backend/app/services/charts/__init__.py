@@ -9,7 +9,7 @@ from app.services import design_tokens
 from app.services.charts import data, render
 
 log = logging.getLogger("app.charts")
-MAX_CHARTS = 5  # kinds_for's truncation only; the layout pass counts a document's charts and tables itself
+MAX_CHARTS = 5  # kinds_for's truncation only; the layout pass's budget (Limits.max_charts) counts kit-added charts and tables only
 BUILDERS = {"heatmap": lambda view, run, schedule: data.heatmap_spec(view, run),
             "timeline": lambda view, run, schedule: data.timeline_spec(view),
             "cone": lambda view, run, schedule: data.cone_spec(view, run),
@@ -25,6 +25,7 @@ _KIT_BUILDERS = {"pricing_bar": lambda c, schedule: data.stacked_spec(schedule),
                  "kpi_before_after": lambda c, schedule: data.kpi_spec(c.rows or [], c.assumption or ""),
                  "risk_heatmap": lambda c, schedule: data.riskmap_spec(c.rows or []),
                  "phase_gate": lambda c, schedule: data.phase_gate_spec(c.rows or [])}
+STRETCH_BUILDERS = {"pricing_bar": lambda schedule, height: data.stacked_spec(schedule, height=height)}
 _NEEDS_SCHEDULE = ("pricing_bar", "milestone", *data.SCHEDULE_KINDS)
 _MASKED_ROWS = ("parts", "bars", "points", "phases", "rows")
 
@@ -58,8 +59,7 @@ masked_spec = _masked  # the public name: document_service masks the glance char
 
 
 def _masked_sources(view, schedule, mask):
-    """(view, schedule) with the labels the builders read masked at full length (F4): the builders cut a label to 40 characters, and
-    a cut email or address no longer matches the mask, so a mask that ran only over the built spec would print the fragment."""
+    """Labels masked at full length: builders print them whole; drawings shorten by whole words."""
     if mask is None:
         return view, schedule
     if dataclasses.is_dataclass(schedule):
@@ -82,9 +82,21 @@ def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data
     Engine kinds need view and run, schedule kinds need schedule. `resolve(view, run)` keeps WS4's engine behaviour.
     """
     images, omitted = {}, []
-    view, schedule = _masked_sources(view, schedule, mask)
+    view_reason = schedule_reason = None
+    try:
+        view, _ = _masked_sources(view, None, mask)
+    except data.ChartOmitted as exc:
+        view_reason = str(exc.args[0]) if exc.args else "unavailable"
+    try:
+        _, schedule = _masked_sources(None, schedule, mask)
+    except data.ChartOmitted as exc:
+        schedule_reason = str(exc.args[0]) if exc.args else "unavailable"
     for kind in kinds:
         try:
+            if kind in data.ENGINE_KINDS and view_reason is not None:
+                raise data.ChartOmitted(view_reason)
+            if kind in data.SCHEDULE_KINDS and schedule_reason is not None:
+                raise data.ChartOmitted(schedule_reason)
             if kind in data.SCHEDULE_KINDS and schedule is None:
                 raise data.ChartOmitted("the engagement schedule is unavailable")
             if kind in data.ENGINE_KINDS and (view is None or run is None):
@@ -104,7 +116,11 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
     tables and unrendered kinds are ignored (the HTML stage prints them); engine kinds print only with an adopted offer. `mask` runs
     over every printed string before the render (spec §5.6, A6). Failures become omissions, never exceptions."""
     images, rows, omitted, seen = {}, {}, [], set()
-    _, schedule = _masked_sources(None, schedule, mask)
+    schedule_reason = None
+    try:
+        _, schedule = _masked_sources(None, schedule, mask)
+    except data.ChartOmitted as exc:
+        schedule_reason = str(exc.args[0]) if exc.args else "unavailable"
     for candidate in candidates:
         kind = candidate.kind
         if kind in seen or not (kind in _KIT_BUILDERS or kind in data.SCHEDULE_KINDS or kind in data.ENGINE_KINDS):
@@ -113,6 +129,8 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
         try:
             if kind in data.ENGINE_KINDS:
                 raise data.ChartOmitted("engine charts print only with an adopted offer")
+            if kind in _NEEDS_SCHEDULE and schedule_reason is not None:
+                raise data.ChartOmitted(schedule_reason)
             if kind in _NEEDS_SCHEDULE and schedule is None:
                 raise data.ChartOmitted("the engagement schedule is unavailable")
             spec = _KIT_BUILDERS[kind](candidate, schedule) if kind in _KIT_BUILDERS else BUILDERS[kind](None, None, schedule)
@@ -127,12 +145,30 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
     return {"images": images, "rows": rows, "omitted": omitted}
 
 
+def redraw_kit(kind: str, schedule, *, height: int, cache_dir=None, mask=None) -> render.ChartImage | None:
+    """Redraw a stretchable schedule chart through the same masks and cache as resolve_kit."""
+    if kind not in STRETCH_BUILDERS or schedule is None:
+        return None
+    try:
+        _, schedule = _masked_sources(None, schedule, mask)
+        spec = _masked(STRETCH_BUILDERS[kind](schedule, height), mask)
+        return render.render_chart(spec, cache_dir=cache_dir)
+    except data.ChartOmitted:
+        return None
+    except Exception:
+        log.warning("chart %s redraw failed", kind, exc_info=True)
+        return None
+
+
 def kinds_for(basis: Literal["engine", "model"], schedule) -> tuple[str, ...]:
-    """The charts a document carries: model path draws the schedule charts, engine path the engine charts plus investment."""
+    """The model path draws phases (never hours beside it: Q1, owner 2026-10-27) and investment.
+
+    The engine path draws the engine charts plus investment.
+    """
     drawn = []
     if basis == "model":
         if not data.is_trivial_for_charts(schedule):
-            drawn += ["phases", "hours"]
+            drawn += ["phases"]
     else:
         drawn += list(data.ENGINE_KINDS)
     if len(schedule.invoices) >= 2:

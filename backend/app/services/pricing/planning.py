@@ -40,6 +40,7 @@ GROUP_LABELS = {
     "code_planning": "Code planning",
     "estimation": "Estimation",
 }
+REVIEW_ITERATION_LABEL = "Review and iteration of the planning documents"
 REVIEW_GROUP_LABEL = "Review and iteration"
 
 CALIBRATION_EFFICIENCY_FACTOR = 5.0
@@ -103,7 +104,7 @@ CATALOG: tuple[CatalogItem, ...] = (
     CatalogItem("inventory", "Existing-system inventory", "discovery", 0, 8, "repo or location", EXISTING_SYSTEM, "kind in (brownfield, audit) and repos_or_locations > 0"),
     CatalogItem("inventory_loc", "Existing-system inventory, code volume", "discovery", 0, 4, "100k lines of code", EXISTING_SYSTEM, "kind in (brownfield, audit) and approx_loc_k > 0"),
     CatalogItem("audit_findings", "Findings report (severity-ranked, evidence-cited)", "design_specs", 8, 4, "repo or location", ("audit",), "kind == audit"),
-    CatalogItem("code_planning", "Code planning through the agent pipeline", "code_planning", 16, 0, "fixed", PLANNING_KINDS, "tier != poc"),
+    CatalogItem("code_planning", "Code-level implementation planning", "code_planning", 16, 0, "fixed", PLANNING_KINDS, "tier != poc"),
     CatalogItem("prds", "PRD collection and second planning loop", "code_planning", 16, 0, "fixed", PLANNING_KINDS, "tier != poc"),
     CatalogItem("story_points", "Story-point extrapolation and phase pricing table", "estimation", 4, 0, "fixed", PLANNING_KINDS, "tier != poc"),
 )
@@ -295,7 +296,7 @@ def _sprints_text(billed: int, rules: PlanningRules) -> str:
 
 def _review_scope(tier: str, billed: int, rules: PlanningRules) -> str:
     """Client-facing text for the review-and-iteration row (document and UI share it)."""
-    base = "Review and iteration with maximum-thinking models"
+    base = REVIEW_ITERATION_LABEL
     if tier == "poc":
         if billed <= rules.poc_floor_hours:
             return f"{base}; billed at the {rules.poc_floor_hours}-hour minimum for a planning proof of concept."
@@ -435,7 +436,7 @@ def planning_table_to_cost_model(table: PlanningPricingTable) -> PricingCostMode
             milestone=REVIEW_GROUP_LABEL,
             scope=review_row_scope(table),
             tasks=[
-                PricingTaskEstimate(task="Review and iteration with maximum-thinking models", hours=table.review_iteration_hours, notes=f"{REVIEW_ITERATION_PCT:.0%} of the deliverable subtotal"),
+                PricingTaskEstimate(task=REVIEW_ITERATION_LABEL, hours=table.review_iteration_hours, notes=f"{REVIEW_ITERATION_PCT:.0%} of the deliverable subtotal"),
                 PricingTaskEstimate(task="Tier rounding", hours=round_half_up(Decimal(str(review_hours)) - Decimal(str(table.review_iteration_hours)), 2), notes=table.rounding_note),
             ],
             hours=review_hours,

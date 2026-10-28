@@ -299,7 +299,7 @@ def test_poc_table_maps_without_empty_groups() -> None:
     assert [m.milestone for m in model.milestones] == ["Discovery and requirements", "Design specifications", REVIEW_GROUP_LABEL]
     assert model.total_hours == 24 and model.total_budget == 3600
     assert model.timeline_weeks == 1 and model.recommended_weekly_hours == 24
-    assert "Code planning through the agent pipeline" in model.deferred_items
+    assert "Code-level implementation planning" in model.deferred_items
 
 
 def test_mapping_ties_out_at_a_non_round_rate() -> None:
@@ -385,3 +385,11 @@ def test_captions_pluralise_every_count_and_review_scope_falls_back() -> None:
     assert captions["inventory"].endswith("(1 repo/location)")
     older = table.model_copy(update={"review_scope": ""})
     assert review_row_scope(older) == table.review_scope
+
+
+def test_no_internal_words_in_planning_labels():
+    import json
+    from app.services.pricing.planning import REVIEW_ITERATION_LABEL
+    text = json.dumps(planning_table_to_cost_model(price_planning_scope(typical_saas(), 137.5, rules=RULES)).model_dump())
+    assert "agent pipeline" not in text and "maximum-thinking" not in text
+    assert REVIEW_ITERATION_LABEL in text

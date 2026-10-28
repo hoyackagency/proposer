@@ -29,7 +29,7 @@ def test_move_up_packs_next_section_when_measured_height_fits() -> None:
     overrides, repairs, declined = _plan(_measure(pages, ends, first_page=3))
     assert overrides.compact_headings == {SOLUTIONS} and overrides.sentinels is True and declined == []
     assert [(r.hole.page, r.hole.section, r.rung, r.kind, r.wording) for r in repairs] == [(5, ISSUES, "move_up", None, None)]
-    assert SOLUTIONS in repairs[0].detail and "page 5" in repairs[0].detail and isinstance(repairs[0], Repair)
+    assert SOLUTIONS in repairs[0].detail and "moves up under Issues You Face" in repairs[0].detail and "page 5" not in repairs[0].detail and isinstance(repairs[0], Repair)
     # Solutions at 0.50 of its page: 0.50 plus the gap is more than 0.45 free -> nothing moves, the overrides come back unchanged.
     tall = _measure([*pages[:3], (0.50, (SOLUTIONS,)), pages[4]], {**ends, SOLUTIONS: (6, _y(0.50))}, first_page=3)
     assert _plan(tall)[0] == LayoutOverrides(sentinels=True) and _plan(tall)[1] == []

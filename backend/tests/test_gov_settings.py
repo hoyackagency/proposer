@@ -38,3 +38,9 @@ def test_the_gov_section_effort_travels_without_whitespace_and_a_blank_one_means
     assert Settings(_env_file=None).gov_section_reasoning_effort == "xhigh"
     # The values themselves are the gateway's to accept: nothing is listed or refused here.
     assert Settings(_env_file=None, gov_section_reasoning_effort="ultra").gov_section_reasoning_effort == "ultra"
+
+
+def test_pricing_reasoning_effort_default_and_whitespace():
+    assert Settings(_env_file=None).pricing_reasoning_effort == "high"
+    assert Settings(_env_file=None, pricing_reasoning_effort=" max ").pricing_reasoning_effort == "max"
+    assert Settings(_env_file=None, pricing_reasoning_effort="   ").pricing_reasoning_effort == ""

@@ -2,11 +2,13 @@
 """The export checks: pure functions over the shipped text and the structured facts."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Literal
 
+from app.services.document_profiles import GOV_SECTIONS
+from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
-from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES
+from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES, address_pattern
 from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
@@ -58,9 +60,9 @@ def check_upwork_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
     needles = [address for address in (*HOYACK_ADDRESSES, facts.client_address) if address]
     for section in text.sections:
         for needle in needles:
-            index = section.text.find(needle)
-            if index >= 0:
-                hits.append(Hit(section.heading, "Address visible in an Upwork-safe export", excerpt(section.text, index, index + len(needle))))
+            match = address_pattern(needle).search(section.text)
+            if match:
+                hits.append(Hit(section.heading, "Address visible in an Upwork-safe export", excerpt(section.text, match.start(), match.end())))
                 break
         for label, pattern in CONTACT_PATTERNS:
             for match in pattern.finditer(section.text):
@@ -217,28 +219,90 @@ def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
-WARRANTY_RE = re.compile(r"(?i)\b(?:SLA guarantee|warrant(?:y|ies|ed|s)?|guarantee[sd]?)\b")
-NEGATION_RE = re.compile(r"(?i)\b(no|not|without|never)\b[^.]{0,20}$")
+WARRANTY_RE = re.compile(r"(?i)\b(?:SLA guarantee|warrant(?:y|ies)|(?:we|hoyack|it)\s+warrant(?:s|ed)?|warrants? that"
+                         r"|warranted (?:to|that)|guarantee[sd]?|guaranteeing)\b")
+# A negation within three words before the match, inside its clause (a word never carries . ; or :).
+NEGATION_RE = re.compile(r"(?i)\b(?:no|not|without|never|neither|nor|cannot|\w+n't)\s+(?:[^\s.;:]+\s+){0,3}$")
 
 
 def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
     hits = []
     for section in _authored(text):
         for match in WARRANTY_RE.finditer(section.text):
-            if NEGATION_RE.search(section.text[max(0, match.start() - 25):match.start()]):
+            if NEGATION_RE.search(section.text[max(0, match.start() - 60):match.start()]):
                 continue
             hits.append(Hit(section.heading, "Warranty or guarantee language conflicts with the no-warranty policy",
                             excerpt(section.text, match.start(), match.end())))
     return hits
 
 
+PRICING_HEADING_RE = re.compile(r"(?i)\bpricing\b")
+EXECUTIVE_HEADING_RE = re.compile(r"(?i)\bexecutive summary\b")
+BUDGET_SENTENCE_RE = re.compile(r"This (?:price|monthly (?:fee|burn))\b[^\n]*?your stated (?:monthly )?budget of \$[\d,]+(?:\.\d+)?\.")
+INTERNAL_WORDING_RES = (
+    re.compile(r"(?i)\bbefore submission\b"),
+    re.compile(r"(?i)\bbid team\b"),
+    re.compile(r"(?i)\bdeferred to intake\b"),
+    re.compile(r"\bQA:[0-9a-f]{8}"),
+    re.compile(r"\b(?:" + "|".join(re.escape(s.id) for s in GOV_SECTIONS if "_" in s.id) + r")\b"),
+)
+
+
+def check_budget_unstated(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    hits = []
+    for label, pattern in (("Pricing", PRICING_HEADING_RE), ("Executive Summary", EXECUTIVE_HEADING_RE)):
+        body = " ".join(" ".join(s.text for s in text.sections if pattern.search(s.heading) or pattern.search(s.top)).split())
+        missing = next((f"${v:,.0f}" for v in (facts.client_budget, facts.client_monthly_budget) if v and f"${v:,.0f}" not in body), None)
+        if missing:
+            hits.append(Hit(label, f"The client's stated budget {missing} is not named in {label}"))
+        elif facts.budget_over and "above your stated" not in body:
+            hits.append(Hit(label, f"The price is above the client's stated budget and {label} does not say so"))
+    return hits
+
+
+# Gov Markdown emits both TOC fragment destinations and empty HTML anchor definitions.
+# They are navigation metadata; their visible labels and all ordinary prose remain checked.
+_MD_ANCHOR_METADATA = re.compile(r'\]\(\#[^)\n]*\)|<a\s+id=["\'][^"\']+["\']\s*>\s*</a>', re.I)
+
+
+def check_internal_wording(text: ExportText, facts: ExportFacts) -> list[Hit]:
+    sections = _authored(text)
+    if facts.format in {"md", "markdown"}:
+        sections = [replace(section, text=_MD_ANCHOR_METADATA.sub(lambda m: " " * len(m.group(0)), section.text))
+                    for section in sections]
+    return _finditer(sections, INTERNAL_WORDING_RES, lambda m: f"Internal wording in client text: {m.group(0)!r}")
+
+
+PROVISIONAL_RE = re.compile(r"(?i)\b(?:estimate[sd]?|estimating|assuming)\b")
 DOLLAR_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|K|M|million|billion))?")
 PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|appendi|exhibit|relevant experience|^engagement at a glance$")
 
 
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)]
-    return _finditer(sections, [DOLLAR_RE], lambda m: f"Dollar amount {m.group(0)} outside Pricing and the contract")
+    sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)
+                and not THIRD_PARTY_TITLE_RE.search(s.heading) and not THIRD_PARTY_TITLE_RE.search(s.top)]
+    hits = []
+    for section in sections:
+        spans = [m.span() for m in BUDGET_SENTENCE_RE.finditer(section.text)]
+        for match in DOLLAR_RE.finditer(section.text):
+            if any(start <= match.start() < end for start, end in spans):
+                continue
+            # Sentence boundaries ignore decimal points and preserve newline-separated table/prose rows.
+            before = list(re.finditer(r"[.!?](?:\s|$)|\n", section.text[:match.start()]))
+            start = before[-1].end() if before else 0
+            after = re.search(r"[.!?](?:\s|$)|\n", section.text[match.end():])
+            end = match.end() + after.start() if after else len(section.text)
+            if PROVISIONAL_RE.search(section.text[start:end]):
+                continue
+            amount = match.group(0).replace("$", "").replace(",", "").strip()
+            try:
+                if any(v is not None and abs(float(amount) - v) < 0.5 for v in (facts.client_budget, facts.client_monthly_budget)):
+                    continue
+            except ValueError:
+                pass
+            hits.append(Hit(section.heading, f"Dollar amount {match.group(0)} outside Pricing and the contract",
+                            excerpt(section.text, match.start(), match.end())))
+    return hits
 
 
 # Margin and utilization are ordinary client vocabulary ("your gross margins", "plant capacity utilization"),
@@ -313,7 +377,15 @@ def check_chart_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
 def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if not facts.visual_pending:
         return []
-    labels = ", ".join(VISUAL_SLOTS[key].label if key in VISUAL_SLOTS else key for key in facts.visual_pending)
+    counted = any(key in facts.visual_ready for key in facts.visual_pending)
+    items = []
+    for key in facts.visual_pending:
+        label = VISUAL_SLOTS[key].label if key in VISUAL_SLOTS else key
+        if key in facts.visual_ready:
+            n = facts.visual_ready[key]
+            label += f": {n} candidate{'s' if n != 1 else ''} ready, none picked"
+        items.append(label)
+    labels = ("; " if counted else ", ").join(items)
     return [Hit("Visuals", f"Visuals waiting for a pick: {labels}. Pick or skip them in the Visuals panel, or turn visuals off.")]
 
 
@@ -330,6 +402,8 @@ REGISTRY: dict[str, Check] = {
     "internal_leak": Check(check_internal_leak, "block", "Margins, cost rates, utilization, gross-up, platform fees or rate floors in client text"),
     "layout_overflow": Check(check_layout_overflow, "warn", "A one-page PDF section spilled onto extra pages", frozenset({"pdf"})),
     "engine_stale": Check(check_engine_stale, "block", "The proposal's engine offer is stale or no longer resolves; re-run or re-adopt the engines"),
+    "budget_unstated": Check(check_budget_unstated, "warn", "The client's stated budget, monthly band or overage is not named in Pricing and the Executive Summary"),
+    "internal_wording": Check(check_internal_wording, "warn", "Internal working words in client text: bid-team notes, intake deferrals, Q&A record ids or Gov section ids"),
     "engine_run_changed": Check(check_engine_run_changed, "warn", "The draft was written for an earlier engine run than the current offer"),
     "chart_missing": Check(check_chart_missing, "warn", "A chart was left out of the document"),
     "visual_unapproved": Check(check_visual_unapproved, "warn", "Generated visuals that are still waiting for the owner's pick"),

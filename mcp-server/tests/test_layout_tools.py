@@ -24,3 +24,7 @@ def test_prepare_layout_and_status_tools() -> None:
     text = " ".join(INSTRUCTIONS.split())
     assert "prepare_layout" in text and "get_layout_status" in text
     assert "placed wording" in text and "export never waits" in text
+
+    assert "also when automatic review is off" in text and "when the engine offer changes" in text
+    assert "also when automatic review is off" in descriptions["prepare_layout"]
+    assert "when the engine offer changes" in descriptions["prepare_layout"]

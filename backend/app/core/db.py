@@ -195,6 +195,7 @@ def _ensure_default_agent_configs() -> None:
                 {
                     "hermes_profile": "proposal-writer",
                     "default_weekly_hours": 15,
+                    "short_bid_budget_max": 10000,
                     "pricing_table_columns": ["Milestone", "Scope", "Hours", "Estimate", "Notes"],
                     "executive_summary_tone": "grateful, confident, benefit-led, clear call to action",
                     "pricing_guidance": "Use milestone-level client-facing pricing and keep task detail internal.",

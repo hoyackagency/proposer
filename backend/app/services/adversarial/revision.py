@@ -789,9 +789,11 @@ def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
 # draft's `outline` is the plan its section calls were written to, never rendered or reviewed: it
 # licenses no figure, wording or commercial term for the master revision or an owner-answer pass
 # (client_texts skips these keys at any depth; no standard-draft key is named outline).
+# The rc.3 finalisation keys are not client-facing text and license no figure. client_budget,
+# client_monthly_budget, monthly_fee and budget_gap_reason stay licensed because they print.
 UNLICENSED_KEYS = frozenset(
     {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders",
-     "outline"}
+     "outline", "short_bid", "faster_option", "start_date_assumed", "payment_terms", "engagement_term", "client_dates"}
 )
 CHARACTERS_REASON = "Unsupported characters in revised text"
 COMMERCIAL_REASON = "Would author a commercial commitment"
@@ -1274,6 +1276,14 @@ def original_text(raw: dict, evidence=()) -> OriginalText:
                 (kind, value) for kind, value, _ in _money(view, distributive=False)
             )
         _license(original, text, corpus)
+    # These rc.3 amounts print during finalisation, but may not yet appear in a Pricing
+    # sentence. License only the named monetary fields, never arbitrary numeric metadata.
+    cost_model = raw.get("pricing_model")
+    if isinstance(cost_model, dict):
+        for key in ("client_budget", "client_monthly_budget", "monthly_fee"):
+            value = cost_model.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                original.money.add(("money", _number_value(repr(value))))
     for text in evidence:
         if isinstance(text, str) and text.strip():
             _license(original, text, None)
@@ -1635,7 +1645,8 @@ def authoritative_money(raw: dict, engine_raw: dict | None = None) -> set:
                 money.add(amount + "/hour")
         elif isinstance(value, dict):
             for k, v in value.items():
-                walk(v, str(k))
+                if k not in UNLICENSED_KEYS:
+                    walk(v, str(k))
         elif isinstance(value, (list, tuple)):
             for v in value:
                 walk(v, key)
@@ -2403,13 +2414,7 @@ def audit_offer(proposal, client, pricing, request) -> str:
     from app.services import proposal_writer_service as pws
 
     campaigns = pws._proposal_campaigns(proposal) if proposal is not None else []
-    method = (
-        request.pricing_method
-        or (proposal.pricing_method if proposal is not None else None)
-        or pws._campaign_pricing_method(campaigns)
-    )
-    if pws._is_planning_request(request):
-        method = "fixed_price"
+    method = pws._selected_pricing_method(request, proposal)
     rate = pws._effective_billing_rate(client, request, proposal)
     budget = request.target_budget if request.target_budget is not None else "not provided"
     return "\n".join(
@@ -2419,6 +2424,7 @@ def audit_offer(proposal, client, pricing, request) -> str:
             "Owner constraints:",
             request.adversarial_constraints or "none provided",
             f"Target client budget: {budget}",
+            *pws._request_fact_lines(request),
             f"Pricing method: {method or 'not set'}",
             f"Client blended billing rate: ${float(rate or 0):,.2f}/hour",
             "Internal pricing object: " + (pricing.model_dump_json() if pricing else "{}"),
@@ -2673,6 +2679,14 @@ def _match_flags(request: AuditRequest, audit) -> tuple[list, list]:
     return matched, removals
 
 
+def _restore_budget_statement(raw: dict, candidate: dict) -> None:
+    if raw.get("template_key") != "gov" and candidate.get("pricing_model"):
+        from app.services import proposal_writer_service as pws
+        from app.schemas.proposal_writer import ProposalDraft
+
+        candidate["executive_summary"] = pws.ensure_budget_statement(ProposalDraft.model_validate(candidate)).executive_summary
+
+
 def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> SimpleNamespace:
     """Remove what the auditor flagged and build the record. Raises AuditUnavailable when an
     audit was needed but is missing or invalid, ProtectedChange on a protected change."""
@@ -2743,6 +2757,7 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
         _assert_protected(raw, candidate, allowed_sections(raw), gov)
         parse_draft(candidate)
     revision = screened.revision
+    _restore_budget_statement(raw, candidate)
     changed = canonical(candidate) != canonical(raw)
     decisions, counts = normalise_decisions(prepared, revision, dropped, applied)
     status, error, fields = resting_status(candidate)

@@ -13,7 +13,7 @@ from sqlmodel import Session, SQLModel
 
 import app.core.db as db
 from app.models import AgentConfig, Client, Proposal
-from app.schemas.proposal_writer import ProposalWriterRequest
+from app.schemas.proposal_writer import ProposalWriterRequest, ProposalDraft, PricingCostModel
 from app.services import llm_roles
 from app.services import proposal_writer_service as pws
 
@@ -57,8 +57,11 @@ def test_profile_read_error_propagates_on_the_writer_path():
         session.add_all([client, proposal])
         session.commit()
         session.exec(text("DROP TABLE agentconfig"))  # the profile read fails on this proposal's own session
+        draft = ProposalDraft(overview_objectives="Plan.", issues_you_face="Manual.", solutions_that_define_success="Automate.",
+                              scope_limitations=[], pricing="Rendered.", executive_summary="Pat, thank you.", adversarial_estimate_notes=[],
+                              pricing_model=PricingCostModel(billing_rate=150, milestones=[dict(milestone="M1", scope="Pilot", hours=20, estimate=3000)]))
         with pytest.raises(OperationalError):
-            pws._resolve_payment_terms(ProposalWriterRequest(), proposal)
+            pws._finalize_client_facing_draft(draft, client, ProposalWriterRequest(), proposal=proposal, session=session)
 
 
 def test_hermes_health_route_has_a_session(monkeypatch):

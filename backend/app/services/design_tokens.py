@@ -194,6 +194,8 @@ KEEP_RULES_CSS = """
 .keep-with-next:has(table.long) { break-inside: auto; page-break-inside: auto; }
 h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 + p, h3 + ul, h3 + ol, h3 + table { break-before: avoid; page-break-before: avoid; }
 p { orphans: 3; widows: 3; }
+.keep-with-previous { break-before: avoid; page-break-before: avoid; }
+.keep-with-next + table { break-before: avoid; page-break-before: avoid; }
 """
 
 def break_rules_css() -> str:
@@ -414,7 +416,7 @@ h1 .num {{
   /* A translucent colour, not opacity: an opacity span is drawn in its own transparency group, which the PDF text
      layer reads after the rest of the page, so the heading would lose its number there. */
   color: {_rgba(c["blue"], NUMBER_ALPHA)};
-  margin-right: 6pt;
+  margin-right: 3pt;
 }}
 h2 {{
   color: {c["navy"]};

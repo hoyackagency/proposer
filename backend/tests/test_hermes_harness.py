@@ -377,3 +377,29 @@ def test_layout_editor_soul_carries_the_proposed_approach_exception(spec):
     assert "hoyack's proposed approach for this engagement; confirmed at kickoff" in text
     for phrase in ("low, medium or high", "18 words", "70 percent", "verbatim", "never a number"):
         assert phrase in text, phrase
+
+
+RC3_SOUL_PINS = {
+    "proposal-writer": ("provisional", "never defer a direct ask to validation", "the client's own budget, cap and dates are client facts",
+                        "prices, hours and rates come only from the pricing model"),
+    "proposal-pricing": ("never raise it to meet a date", "the app computes any faster option",
+                         "give the one-sentence reason in the field the task provides"),
+    "proposal-estimator": ("record a provisional figure and its assumption for the writer",),
+    "layout-editor": ("five to nine risks", "using exactly the listed field names", "verbatim source quotes from any",
+                      "never add a word or swap one for a synonym", "never restate a"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(RC3_SOUL_PINS))
+def test_rc3_soul_rules(spec, name):
+    text = " ".join(_soul(spec, name).lower().split())   # souls wrap lines; pins read the words
+    for phrase in RC3_SOUL_PINS[name]:
+        assert phrase in text, (name, phrase)
+
+
+def test_pricing_called_at_high(spec):
+    """§5.2: proposal-pricing stays declared max in profiles.yaml and is called at high per call (§4.7), as layout-editor is."""
+    from app.core.config import get_settings
+
+    assert get_settings().pricing_reasoning_effort == "high"
+    assert spec.profiles["proposal-pricing"].reasoning_effort == "max"

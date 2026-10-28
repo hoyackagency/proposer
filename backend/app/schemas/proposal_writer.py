@@ -1,8 +1,9 @@
 import json
 import re
+from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, Field, field_serializer, field_validator, model_serializer, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.payment_terms import PaymentTerms
@@ -24,6 +25,50 @@ def invalid_profile_message(profile: str) -> str:
     return f"Invalid Hermes profile name {profile!r}: use letters, digits, '-' or '_' (e.g. 'proposal-writer')."
 
 
+class DateRange(BaseModel):
+    start: date
+    end: date
+    label: Literal["Freeze", "Blackout"] = "Blackout"
+
+    @model_validator(mode="after")
+    def order_ends(self) -> "DateRange":
+        if self.end < self.start:
+            raise ValueError("end must not be before start")
+        return self
+
+    @field_serializer("start", "end")
+    def serialize_date(self, value: date) -> str:
+        return value.isoformat()
+
+
+class EngagementTerm(BaseModel):
+    initial_months: int | None = None
+    then: Literal["month_to_month", "renew", "end"] = "month_to_month"
+
+
+class ClientDates(BaseModel):
+    start_date: date | None = None
+    target_date: date | None = None
+    target_milestone: str | None = None
+    blackouts: list[DateRange] = []
+
+    @field_serializer("start_date", "target_date")
+    def serialize_date(self, value: date | None) -> str | None:
+        return value.isoformat() if value is not None else None
+
+
+class FasterOption(BaseModel):
+    # No pace up to MAX_WEEKLY_HOURS meets the date when weekly_hours is None.
+    weekly_hours: int | None
+    weeks: int | None
+    end_date: date | None
+    meets: date
+
+    @field_serializer("end_date", "meets")
+    def serialize_date(self, value: date | None) -> str | None:
+        return value.isoformat() if value is not None else None
+
+
 class PricingTaskEstimate(BaseModel):
     task: str
     hours: float
@@ -37,6 +82,17 @@ class PricingMilestoneEstimate(BaseModel):
     hours: float
     estimate: float
     notes: str | None = None
+    start_week: SkipJsonSchema[float | None] = None
+    end_week: SkipJsonSchema[float | None] = None
+    blackout_safe: SkipJsonSchema[bool] = False
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_planned_weeks(self, handler):
+        data = handler(self)
+        for key in ("start_week", "end_week", "blackout_safe"):
+            if data.get(key) is None or data.get(key) is False:
+                data.pop(key, None)
+        return data
 
 
 class PricingCostModel(BaseModel):
@@ -49,6 +105,34 @@ class PricingCostModel(BaseModel):
     milestones: list[PricingMilestoneEstimate] = []
     deferred_items: list[str] = []
     constraint_rationale: str = ""
+    pricing_method: SkipJsonSchema[str | None] = None
+    client_budget: SkipJsonSchema[float | None] = None
+    client_monthly_budget: SkipJsonSchema[float | None] = None
+    budget_gap_reason: SkipJsonSchema[str] = ""
+    monthly_fee: SkipJsonSchema[float | None] = None
+    term_months: SkipJsonSchema[int | None] = None
+    payment_terms: SkipJsonSchema[PaymentTerms | None] = None
+    start_date: SkipJsonSchema[date | None] = None
+    start_date_assumed: SkipJsonSchema[bool] = False
+    blackouts: SkipJsonSchema[list[DateRange]] = []
+    faster_option: SkipJsonSchema[FasterOption | None] = None
+    engagement_term: SkipJsonSchema[EngagementTerm | None] = None
+    client_dates: SkipJsonSchema[ClientDates | None] = None
+
+    @field_serializer("start_date")
+    def serialize_date(self, value: date | None) -> str | None:
+        return value.isoformat() if value is not None else None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_rc3_fields(self, handler):
+        data = handler(self)
+        for key in ("pricing_method", "client_budget", "client_monthly_budget", "budget_gap_reason", "monthly_fee", "term_months",
+                    "payment_terms", "start_date", "start_date_assumed", "blackouts", "faster_option",
+                    "engagement_term", "client_dates"):
+            value = data.get(key)
+            if value is None or value is False or value == "" or value == []:
+                data.pop(key, None)
+        return data
 
     @field_validator("constraint_rationale", mode="before")
     @classmethod
@@ -90,6 +174,18 @@ class ProposalWriterRequest(BaseModel):
     )
     planning_tier: Literal["poc", "sprint", "program"] | None = Field(default=None, description="Force the planning tier instead of letting the calculator decide.")
     planning_scope_override: PlanningScopeInputs | None = Field(default=None, description="Hand the planning counts in directly and skip the scope-sizing model.")
+    target_monthly_budget: float | None = Field(default=None, description="Monthly cap or upper band, e.g. 25000 for $20-25k.")
+    start_date: date | None = Field(default=None, description="Requested start date.")
+    target_date: date | None = Field(default=None, description="Requested completion date.")
+    target_milestone: str | None = Field(default=None, description="Milestone for the target date; None means everything.")
+    blackouts: list[DateRange] = Field(default=[], description="Dates when delivery work is paused.")
+    weekly_hours: float | None = Field(default=None, gt=0, description="An explicit pace from the owner.")
+    engagement_term: EngagementTerm | None = Field(default=None, description="Initial engagement term and renewal behaviour.")
+    short_bid: bool | None = Field(default=None, description="None = auto.")
+
+    @field_serializer("start_date", "target_date")
+    def serialize_date(self, value: date | None) -> str | None:
+        return value.isoformat() if value is not None else None
 
     @field_validator("hermes_profile", "llm_provider", "llm_model", "research_mode", "pricing_method")
     @classmethod
@@ -229,6 +325,7 @@ class ProposalDraft(BaseModel):
     engine_charts: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
     # WS12, render-time only (engagement_binding.bind): {"schedule": EngagementSchedule}; never stored.
     engagement: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
+    short_bid: SkipJsonSchema[bool] = False
 
     @field_validator("relevant_experience_ids", mode="before")
     @classmethod
@@ -248,7 +345,7 @@ class ProposalDraft(BaseModel):
         # Drafts without exhibits serialize exactly as before the Exhibits section existed.
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("exhibits", "relevant_experience_ids", "relevant_experience", "milestone_scope", "engine_run_id"):
+            for key in ("exhibits", "relevant_experience_ids", "relevant_experience", "milestone_scope", "engine_run_id", "short_bid"):
                 if not data.get(key):
                     data.pop(key, None)
         return data

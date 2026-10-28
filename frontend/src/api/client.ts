@@ -171,8 +171,14 @@ export type Proposal = {
   experience?: ExperienceSelection;
 };
 
+export type DateRange = { start: string; end: string; label?: "Freeze" | "Blackout" };
+export type EngagementTerm = { initial_months?: number | null; then?: "month_to_month" | "renew" | "end" };
+
 export type PaymentTerms = {
-  type: "upwork_escrow" | "deposit_monthly" | "substantial_completion" | "net";
+  type: "upwork_escrow" | "deposit_monthly" | "substantial_completion" | "net" | "monthly_fee";
+  monthly_amount?: number | null;
+  term_months?: number | null;
+  monthly_ceiling?: number | null;
   advance_percent?: number;
   review_days?: number | null;
   net_days?: number | null;
@@ -309,19 +315,23 @@ export type GeneratedDocument = {
 export type CheckFinding = { id: string; severity: "block" | "warn"; section: string; message: string; excerpt: string };
 // The PDF export's layout report (spec §5.6): every page's fill, the repairs made, the pages left under 75% with the reason,
 // and the client-facing wording the layout pass placed. It is data on the check report, never a finding.
+export type LayoutRung = "glance_fit" | "move_up" | "chart" | "tightened" | "filler" | "pull_line" | "labelled_figure" | "resize";
 export type LayoutPage = { page: number; fill: number; sections: string[] };
-export type LayoutRepair = { page: number; section: string; rung: string; detail: string; kind: string | null };
-export type LayoutLeft = { page: number; fill: number; reason: string };
+export type LayoutRepair = { page: number; section: string; rung: LayoutRung; detail: string; kind: string | null; planned_page?: number | null; render?: number | null };
+export type LayoutLeft = { page: number; fill: number; reason: string; scope?: "body" | "front_matter" | "contract" };
+export type LayoutDeclined = { item: string; reason: string; excerpt?: string | null; render?: number | null };
 export type LayoutWording = { rung: string; section: string; text: string };
 export type LayoutReport = {
   kit_state: "ready" | "stale" | "failed" | "absent" | "running";
   renders: number;
   pages: LayoutPage[];
   repairs: LayoutRepair[];
-  declined: { item: string; reason: string }[];
+  declined: LayoutDeclined[];
   kinds_used: string[];
   left: LayoutLeft[];
   wording: LayoutWording[];
+  repaginated?: boolean;
+  note?: string | null;
 };
 export type CheckReport = { checked_at: string; format: string; forced: boolean; findings: CheckFinding[]; overridden: string[]; layout?: LayoutReport | null };
 export type ExportCheckInfo = { id: string; default: "block" | "warn"; description: string };
@@ -880,6 +890,15 @@ export const api = {
     id: string,
     body: {
       input_text: string;
+      target_budget?: number | null;
+      target_monthly_budget?: number | null;
+      start_date?: string | null;
+      target_date?: string | null;
+      target_milestone?: string | null;
+      blackouts?: DateRange[];
+      weekly_hours?: number | null;
+      engagement_term?: EngagementTerm | null;
+      short_bid?: boolean | null;
       adversarial_constraints?: string;
       force_llm?: boolean;
       allow_research_plan?: boolean;

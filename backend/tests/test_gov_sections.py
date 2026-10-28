@@ -555,7 +555,7 @@ def test_the_price_steps_keep_the_profiles_effort_whatever_the_section_setting(s
     gov._price(session, proposal, client, [], [], None, ProposalWriterRequest(pricing_method="fixed_price"), {})
     subscription = Campaign(name="Synthetic subscription", variant="thunderstaff_subscription")
     gov._price(session, proposal, client, [], [subscription], None, ProposalWriterRequest(), {})
-    assert seen == [("gov.cost", None), ("gov.connectors", None)]
+    assert seen == [("gov.cost", "high"), ("gov.connectors", None)]
 
 
 def test_each_outline_and_section_attempt_logs_its_section_attempt_outcome_and_seconds(fake_calls, session, caplog):

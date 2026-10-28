@@ -203,7 +203,7 @@ def fake_crew(monkeypatch, db_session):
 # engine-path change and re-taken in WS8 (its only change: the agent settings in the prompt no longer show the
 # LLM-routing keys): the no-offer crew must stay byte-identical. WS14 (CrewAI retired) keeps the same digest: the
 # personas and task texts moved verbatim, and the context counts are those of the tasks that read earlier output.
-NO_FACTS_CREW_SHA = "5fb7e7734834fd5a11192981ac76ad8e89faf1ecf8c838aa76881e9cbf7fabcf"
+NO_FACTS_CREW_SHA = "214742ac2c2909cbcadb2cfc3dc75f14b396a4cf718b57b5351c6e9ca3735ec5"
 
 
 def _crew_fingerprint(crew) -> str:
@@ -291,3 +291,21 @@ def test_review_packet_client_section_omits_deal_source(offered) -> None:
     packet = build_packet(s, proposal, _raw(s, proposal), "rev")
     text = next(d["text"] for d in packet["documents"] if d["document_id"] == "client")
     assert "source" not in text and "~021234567890" not in text
+
+
+def test_explicit_advance_change_preserves_engine_stale_offer_guard(offered, writer_stubs):
+    from app.schemas.payment_terms import PaymentTerms
+    from app.services.document_service import generate_markdown
+    from app.services.export_check.model import ExportBlocked
+
+    s, proposal, _, tmp_path = offered
+    asked = PaymentTerms(type="net", advance_percent=0, net_days=30)
+    run = pws.run_proposal_writer(s, proposal.id, ProposalWriterRequest(force_llm=True, payment_terms=asked))
+    assert run.status == "completed"
+    s.refresh(proposal)
+    assert proposal.payment_terms == asked.model_dump()
+    view, reason = engine_pricing.offer_status(s, proposal)
+    assert view is None and "outdated advance_percent" in reason and "re-run the engines" in reason
+    with pytest.raises(ExportBlocked) as caught:
+        generate_markdown(s, proposal.id, output_dir=tmp_path / "out")
+    assert "engine_stale" in {finding.id for finding in caught.value.report.blocking}

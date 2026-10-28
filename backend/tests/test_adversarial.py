@@ -6461,3 +6461,56 @@ def test_a_gov_outline_licenses_no_figure_wording_or_term_for_the_master_revisio
     local = revision_module.scoped(revision_module.original_text(raw), raw, "technical_approach")
     assert revision_module.figure_problems("The pilot runs for 14 months.", local) == ([], [])
     assert "- The pilot runs 14 months from award." in revision_module._commercial_terms(raw)
+
+
+# ---------------------------------------------------------------- rc.3 (§4.1): budget fields license, finalisation keys do not
+
+def test_rc3_budget_fields_license_and_finalisation_keys_do_not():
+    from datetime import date
+    from app.schemas.payment_terms import PaymentTerms
+    from app.schemas.proposal_writer import ClientDates, FasterOption, PricingCostModel
+
+    model = PricingCostModel(total_budget=66500, client_budget=55000, budget_gap_reason="The pilot needs the second site.",
+                             payment_terms=PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750, term_months=6),
+                             faster_option=FasterOption(weekly_hours=30, weeks=8, end_date=date(2027, 3, 1), meets=date(2027, 4, 1)),
+                             client_dates=ClientDates(target_milestone="Second site live"))
+    raw = {"pricing": "Total $66,500.", "pricing_model": model.model_dump()}
+    money = revision_module.authoritative_money(raw)
+    assert {"66500", "55000"} <= money
+    assert "22750" not in money and "30" not in money   # payment_terms and faster_option license no figure
+    texts = list(revision_module.client_texts(raw))
+    assert "The pilot needs the second site." in texts
+    assert "monthly_fee" not in texts and "Second site live" not in texts
+
+
+def test_rc3_revision_keeps_the_stated_budget():
+    """§4.1: pricing_model.client_budget alone licenses the figure in the narrative (no Pricing sentence carries $55,000 here,
+    so the guard fails if client_budget licensed nothing). The live fixture applies narrative edits to overview_objectives (an
+    appended executive_summary sentence is a no-op there, probed at da8fa99)."""
+    from app.schemas.proposal_writer import PricingCostModel
+
+    prepared = _live_prepared()
+    prepared.raw["pricing_model"] = PricingCostModel.model_validate({**prepared.raw["pricing_model"], "client_budget": 55000}).model_dump()
+    assert prepared.raw["pricing_model"]["client_budget"] == 55000
+    content = prepared.raw["overview_objectives"] + "\n\nThe plan stays inside the $55,000 budget you named."
+    revision = MasterRevision(summary="s", edits=[RevisionEdit(section="overview_objectives", content=content, cluster_keys=[])])
+    result = revision_module.finalize(prepared, revision, auditor=lambda p, request: verdicts(request))
+    assert result.record["edits_applied"]
+    assert not any(d["reason"].startswith(revision_module.FIGURE_REASON) for d in result.record["edits_dropped"])
+
+
+@pytest.mark.parametrize("field", ["client_budget", "client_monthly_budget", "monthly_fee"])
+def test_rc3_named_money_field_licenses_only_its_amount(field):
+    from app.schemas.proposal_writer import PricingCostModel
+
+    prepared = _live_prepared()
+    prepared.raw["pricing_model"] = PricingCostModel.model_validate(
+        {**prepared.raw["pricing_model"], field: 55000}
+    ).model_dump()
+    for amount, allowed in (("55,000", True), ("55,001", False)):
+        content = prepared.raw["overview_objectives"] + f"\n\nThe amount is ${amount}."
+        revision = MasterRevision(summary="s", edits=[RevisionEdit(section="overview_objectives", content=content, cluster_keys=[])])
+        result = revision_module.finalize(prepared, revision, auditor=lambda p, request: verdicts(request))
+        assert bool(result.record["edits_applied"]) is allowed
+        if not allowed:
+            assert any(d["reason"].startswith(revision_module.FIGURE_REASON) for d in result.record["edits_dropped"])

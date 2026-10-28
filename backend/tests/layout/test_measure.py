@@ -298,8 +298,8 @@ def test_final_html_has_no_sentinels(standard_bound, fake_render, tmp_path, monk
                                      "Scope Limitations (Phase 1)", "Pricing", "Executive Summary", "Master Services Agreement"}
     assert mapping["overview-objectives"] == "Overview & Objectives" and mapping["scope-limitations-phase-1"] == "Scope Limitations (Phase 1)"
     assert docs._section_slug("Overview & Objectives") == "overview-objectives" and docs._section_slug(GLANCE_HEADING) == "engagement-at-a-glance"
-    assert [slug for slug in slugs if "-fig" in slug] == ["engagement-at-a-glance-fig1", "pricing-fig1", "pricing-fig2"]
-    assert marked.count('<figure class="chart"') == 3
+    assert [slug for slug in slugs if "-fig" in slug] == ["engagement-at-a-glance-fig1", "pricing-fig1"]
+    assert marked.count('<figure class="chart"') == 2
     for match in SENTINEL_LINE.finditer(marked):  # every sentinel sits inside its section, before </section>
         close, following = marked.index("</section>", match.end()), marked.find("<section", match.end())
         assert following == -1 or close < following
@@ -388,7 +388,7 @@ def plain_section_pages(plain_html: str, plain_pdf: Path, tail: int = 24) -> dic
     for attrs, body in re.findall(r"<section\b([^>]*)>(.*?)</section>", plain_html, re.S):
         if 'class="cover"' in attrs:
             continue  # the cover is never measured
-        heading = html_mod.unescape(_TAG.sub("", re.sub(r'<span class="num">.*?</span>', "", re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S).group(1))))
+        heading = html_mod.unescape(_TAG.sub("", re.sub(r'<span class="num">.*?</span> ?', "", re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S).group(1))))
         last = _alnum(html_mod.unescape(_TAG.sub(" ", _NOT_TEXT.sub(" ", body))))[-tail:]
         at = flat.find(last, cursor)
         assert at >= 0, f"the end of {heading!r} is not in the plain render's text"

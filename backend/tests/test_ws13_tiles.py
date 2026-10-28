@@ -93,7 +93,7 @@ def test_tiles_render_only_on_glance_page(standard_bound) -> None:
     s, p, tmp_path = standard_bound
     html = _html(s, p, tmp_path)
     assert html.count('<div class="tiles">') == 1
-    heading = re.search(rf"<h1>(?:<span[^>]*>[^<]*</span>)?{re.escape(GLANCE_HEADING)}</h1>", html)
+    heading = re.search(rf"<h1>(?:<span[^>]*>[^<]*</span> )?{re.escape(GLANCE_HEADING)}</h1>", html)
     assert heading and html[heading.end():].lstrip().startswith('<div class="tiles">')
     assert html.count('<div class="tile">') == 4
     assert '<div class="tile"><div class="tile-value">' in html and '<div class="tile-label">Total price</div>' in html

@@ -96,7 +96,7 @@ def test_section_numbers_in_order_and_not_on_msa(standard_bound) -> None:
     html = _html(s, p, tmp_path)
     nums = re.findall(r'<h1><span class="num">(\d+)</span>', html)
     assert nums == [str(i) for i in range(1, len(nums) + 1)] and nums[0] == "1"
-    assert re.findall(r'<h1><span class="num">\d+</span>([^<]+)</h1>', html) == [
+    assert re.findall(r'<h1><span class="num">\d+</span> ([^<]+)</h1>', html) == [
         "Engagement at a Glance", "Overview &amp; Objectives", "Issues You Face", "Solutions That Define Success",
         "Scope Limitations (Phase 1)", "Pricing", "Executive Summary"]
     msa = html.index("<h1>Master Services Agreement</h1>")
@@ -112,7 +112,7 @@ def test_sections_carry_their_density(standard_bound) -> None:
     assert '<section class="section glance density-dense">' in html
     assert '<section class="section pricing density-body">' in html
     assert re.search(r'<section class="section scope( compact)? density-dense">', html)
-    assert re.search(r'<section class="section( compact)? density-body">\n<div class="keep-with-next">\n<h1><span class="num">2</span>Overview', html)
+    assert re.search(r'<section class="section( compact)? density-body">\n<div class="keep-with-next">\n<h1><span class="num">2</span> Overview', html)
     assert '<section class="msa density-legal">' in html
     assert '<section class="toc">' in html and '<section class="version-history">' in html
 
@@ -171,9 +171,9 @@ def test_figure_numbers_restart_per_section(standard_bound, fake_render) -> None
     s, p, tmp_path = standard_bound
     place_all(s, p)
     html = _html(s, p, tmp_path)
-    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "6.1", "6.2"]
+    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "6.1"]
     assert re.search(r'<figure class="chart"><svg[^>]*>.*?</svg><figcaption class="numbered"><span class="fig-num">Figure 6\.1</span> — ', html)
-    assert html.count('<figcaption class="numbered"><span class="fig-num">') == 3
+    assert html.count('<figcaption class="numbered"><span class="fig-num">') == 2
     assert "Figure" not in html[html.index('<img class="cover-art"'):html.index('<div class="cover-body">')]
 
 
@@ -220,20 +220,12 @@ def _glance(html: str) -> str:
     return glance[:glance.index("</section>")]
 
 
-def test_glance_terms_and_support_are_two_callouts(standard_bound) -> None:
-    """The frozen Markdown joins "Payment terms: ..." and "Ongoing support (optional): ..." into one glance paragraph;
-    it prints as two consecutive cards after the glance tables, each reading "Label: body"."""
+def test_glance_prints_no_terms_or_support_callout(standard_bound) -> None:
     s, p, tmp_path = standard_bound
-    glance = _glance(_html(s, p, tmp_path))
-    after_tables = glance[glance.rindex("</table>") + len("</table>"):].lstrip()
-    assert re.match(r'<div class="callout"><p><span class="callout-label">Payment terms:</span> Hoyack will invoice [^<]+'
-                    r'</p></div>\n<div class="callout"><p><span class="callout-label">Ongoing support \(optional\):</span> '
-                    r'Hoyack provides [^<]+</p></div>', after_tables)
-    terms = after_tables[:after_tables.index("</div>")]
-    assert "Ongoing support" not in terms
-    text = extract.from_print_html(glance).sections[0].text
-    assert re.search(r"^Payment terms: Hoyack will invoice .*Invoices are due within 15 days\.$", text, re.M)
-    assert re.search(r"^Ongoing support \(optional\): Hoyack provides ", text, re.M)
+    html = _html(s, p, tmp_path)
+    glance = _glance(html)
+    assert "callout-label\">Payment terms:" not in glance and "Ongoing support" not in glance
+    assert '<span class="callout-label">Ongoing support (optional):</span>' in html  # Pricing keeps it once
 
 
 def test_split_callout() -> None:
@@ -262,12 +254,12 @@ def test_authored_heading_in_a_body_takes_no_number(standard_bound, fake_render,
     number, and the Solutions figures keep counting in Solutions (the heading does not reset them)."""
     s, p, tmp_path = standard_bound
     place_all(s, p)
-    before = re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', _html(s, p, tmp_path))
+    before = re.findall(r'<h1><span class="num">(\d+)</span> ([^<]+)</h1>', _html(s, p, tmp_path))
     _with_authored_headings(monkeypatch)
     html = _html(s, p, tmp_path)
     assert "<h1>Foo</h1>" in html and "<h1>Bar</h1>" in html
-    assert re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', html) == before
-    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "6.1", "6.2"]
+    assert re.findall(r'<h1><span class="num">(\d+)</span> ([^<]+)</h1>', html) == before
+    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "6.1"]
 
 
 def test_msa_with_a_non_standard_title_keeps_its_articles_unnumbered(standard_bound) -> None:
@@ -279,7 +271,7 @@ def test_msa_with_a_non_standard_title_keeps_its_articles_unnumbered(standard_bo
     html = _html(s, p, tmp_path)
     assert "<h1>Master Services Agreement (2026)</h1>" in html and "<h1>1  Definitions</h1>" in html
     assert "<h1>Exhibit A Statement of Work</h1>" in html
-    numbered = re.findall(r'<h1><span class="num">\d+</span>([^<]+)</h1>', html)
+    numbered = re.findall(r'<h1><span class="num">\d+</span> ([^<]+)</h1>', html)
     assert numbered[-1] == "Executive Summary" and len(numbered) == 7
 
 
@@ -309,11 +301,11 @@ def test_heading_and_first_block_share_keep_class() -> None:
     closes after the first block; a sub-heading stays inside its parent's unit; the cover and the TOC get none."""
     html = docs._parse_markdown("# T\n\n# Pricing\n\nIntro.\n\nMore.\n\n## Sub\n\n- a\n- b\n\nAfter.\n", Path("/tmp"))
     assert ('<section class="section pricing density-body">\n<div class="keep-with-next">\n'
-            '<h1><span class="num">1</span>Pricing</h1>\n<p>Intro.</p>\n</div>\n<p>More.</p>\n'
+            '<h1><span class="num">1</span> Pricing</h1>\n<p>Intro.</p>\n</div>\n<p>More.</p>\n'
             '<div class="keep-with-next">\n<h2>Sub</h2>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</div>\n<p>After.</p>') in html
     assert '<div class="keep-with-next">' not in html[:html.index('<section class="section pricing')]
     nested = docs._parse_markdown("# T\n\n# Pricing\n\n## Sub\n\nText.\n", Path("/tmp"))
-    assert '<div class="keep-with-next">\n<h1><span class="num">1</span>Pricing</h1>\n<h2>Sub</h2>\n<p>Text.</p>\n</div>' in nested
+    assert '<div class="keep-with-next">\n<h1><span class="num">1</span> Pricing</h1>\n<h2>Sub</h2>\n<p>Text.</p>\n</div>' in nested
     assert nested.count('<div class="keep-with-next">') == 1
     css = dt.print_css(preview=False, charts=False, visuals=False, header_left="T", header_right="C", footer_left="F", fonts="")
     assert dt.KEEP_RULES_CSS in css
@@ -336,9 +328,9 @@ def test_signature_block_kept_together() -> None:
     assert ('<div class="keep-together">\n<h1>Signatures</h1>\n<p>IN WITNESS WHEREOF.</p>\n<h2>Client</h2>\n<p>By: ____</p>\n'
             '<p>Date: ____</p>\n<h2>Hoyack LLC</h2>\n<p>By: ____</p>\n<p>Date: ____</p>\n</div>\n'
             '<div class="keep-with-next">\n<h1>Exhibit A Statement of Work</h1>\n<p>Project: X</p>\n</div>') in html
-    assert ('<div class="keep-together">\n<h2>Approval</h2>\n<p>Client signature: ____ Date: ____</p>\n'
+    assert ('<div class="keep-together keep-with-previous">\n<h2>Approval</h2>\n<p>Client signature: ____ Date: ____</p>\n'
             '<p>Hoyack signature: ____ Date: ____</p>\n</div>\n</section>') in html
-    assert docs.KEPT_BLOCK_HEADINGS == {"Signatures": 1, "Approval": 2}
+    assert docs.KEPT_BLOCK_HEADINGS == {"Signatures": (1, False), "Approval": (2, True)}
 
 
 def test_glance_tail_kept_together(standard_bound) -> None:
@@ -382,3 +374,49 @@ def test_keep_unit_closes_after_a_list_that_swallowed_a_text_line() -> None:
     section = html[html.index('<section class="section pricing'):]
     assert section.count('<div class="keep-with-next">') == 1
     assert section.index("<li>b</li>") < section.index("</ul>") < section.index("</div>") < section.index("<p>After.</p>")
+
+
+SOW_TAIL = ("# T\n\n# Master Services Agreement\n\nTerms.\n\n# Signatures\n\nIN WITNESS WHEREOF.\n\n## Client\n\nBy: ____\n\n"
+            "# Exhibit A Statement of Work\n\nProject: X\n\n### Schedule A-2 — Fees\n\nThe fees below.\n\n"
+            "| Item | Amount |\n| --- | ---: |\n| Build | $1,000 |\n\n## Approval\n\nClient signature: ____ Date: ____\n")
+
+
+def test_approval_keeps_with_the_block_before_it_and_signatures_does_not() -> None:
+    """rc.3 §3.6 (D4): the Approval block pulls the block before it onto its page; Signatures stays a plain kept block."""
+    html = docs._parse_markdown(SOW_TAIL, Path("/tmp"))
+    assert '<div class="keep-together keep-with-previous">\n<h2>Approval</h2>\n<p>Client signature: ____ Date: ____</p>\n</div>' in html
+    assert '<div class="keep-together">\n<h1>Signatures</h1>' in html and html.count("keep-with-previous") == 1
+    assert docs.KEPT_BLOCK_HEADINGS == {"Signatures": (1, False), "Approval": (2, True)}
+
+
+def test_schedule_heading_and_intro_sit_right_before_their_table() -> None:
+    """rc.3 §3.7: the schedule's heading and intro are one keep-with-next unit and the table follows it directly, so the
+    `.keep-with-next + table` rule holds the table's first row on the unit's page."""
+    html = docs._parse_markdown(SOW_TAIL, Path("/tmp"))
+    assert '<div class="keep-with-next">\n<h3>Schedule A-2 — Fees</h3>\n<p>The fees below.</p>\n</div>\n<table>\n' in html
+
+
+def test_keep_with_previous_and_table_rules_follow_the_break_rules_switch(monkeypatch) -> None:
+    css = dt.break_rules_css()
+    assert ".keep-with-previous { break-before: avoid; page-break-before: avoid; }" in css
+    assert ".keep-with-next + table { break-before: avoid; page-break-before: avoid; }" in css
+    monkeypatch.setattr(dt, "BREAK_RULES_ENABLED", False)
+    assert dt.break_rules_css() == "" and "keep-with-previous {" not in dt.print_css(
+        preview=False, charts=False, visuals=False, header_left="T", header_right="C", footer_left="F", fonts="")
+
+
+def test_heading_number_is_followed_by_a_space() -> None:
+    """rc.3 §3.13: "3Issues You Face" in text extraction becomes "3 Issues You Face"; the margin after the number shrinks to 3pt."""
+    assert docs._h1_html("Issues You Face", 3) == '<h1><span class="num">3</span> Issues You Face</h1>'
+    assert docs._h1_html("Table of Contents", None) == "<h1>Table of Contents</h1>"
+    css = dt.print_css(preview=False, charts=False, visuals=False, header_left="T", header_right="C", footer_left="F", fonts="")
+    assert re.search(r"h1 \.num \{[^}]*margin-right: 3pt;", css)
+
+
+def test_scope_intro_never_carries_the_title(standard_bound) -> None:
+    """rc.3 §3.13 (bid 24): the title pasted into the scope lead-in read as one run-on sentence."""
+    s, p, tmp_path = standard_bound
+    assert docs._default_scope_intro(p) == docs.SCOPE_INTRO == "Phase 1 covers the smallest useful version of the work:"
+    assert not any(p.title in item for item in docs._default_scope_items(p))
+    scope = _html(s, p, tmp_path).split("Scope Limitations (Phase 1)</h1>", 1)[1].split("</section>", 1)[0]
+    assert docs.SCOPE_INTRO in scope and p.title not in scope

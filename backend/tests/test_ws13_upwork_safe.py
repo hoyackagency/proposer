@@ -49,7 +49,8 @@ def test_upwork_safe_html_has_no_contact_details_anywhere(standard_bound) -> Non
     scanned = re.sub(r"<svg\b.*?</svg>", lambda m: re.sub(r"<[^>]+>", " ", m.group(0)), scanned, flags=re.S)
     for pattern in (patterns.URL_RE, patterns.EMAIL_RE, patterns.PHONE_RE, patterns.OFFICES_RE):
         assert not pattern.search(scanned), pattern.pattern
-    assert patterns.UPWORK_PLACEHOLDER in html[html.index('class="cover-foot"'):]
+    foot = html[html.index('class="cover-foot"'):]
+    assert "##########" not in html and foot.startswith('class="cover-foot"><div></div>')
 
 
 def test_upwork_safe_export_check_hits_unchanged(fake_render, standard_bound, monkeypatch, request) -> None:

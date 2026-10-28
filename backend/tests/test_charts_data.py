@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -232,7 +233,7 @@ def test_kinds_and_max_charts() -> None:
     assert data.KINDS == ("heatmap", "timeline", "cone", "phases", "hours", "investment")  # the two marker paths, unchanged
     assert data.KIT_KINDS == ("pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone")  # drawn only through resolve_kit, never by a marker
     assert charts.MAX_CHARTS == 5  # Task 7: the pass budgets five charts or tables, counting today's glance and Pricing charts
-    assert charts.kinds_for("model", s) == ("phases", "hours", "investment")
+    assert charts.kinds_for("model", s) == ("phases", "investment")  # Q1: no hours beside phases
     assert len(charts.kinds_for("engine", s)) == 4 <= charts.MAX_CHARTS  # the engine path still prints four
 
 
@@ -430,9 +431,8 @@ def test_max_charts_copy_says_five() -> None:
     assert "up to five charts" in joined and "up to four charts" not in joined
 
 
-def test_upwork_safe_mask_runs_before_the_40_character_cut(monkeypatch) -> None:
-    """F4: the builders cut labels to 40 characters; masking a cut label misses a split email (the regex needs the dot-TLD), so the
-    mask runs over the full label first. Schedule kinds through resolve and resolve_kit, and the Gov/engine timeline."""
+def test_upwork_safe_mask_covers_the_full_label(monkeypatch) -> None:
+    """F4: masking covers the full labels before the builders print them whole and drawings fit words. Schedule kinds through resolve and resolve_kit, and the Gov/engine timeline."""
     from types import SimpleNamespace
 
     from app.services.charts import render
@@ -467,4 +467,215 @@ def test_upwork_safe_mask_runs_before_the_40_character_cut(monkeypatch) -> None:
     for spec in seen:
         printed = json.dumps(spec)
         assert "acmehealth" not in printed and "support@" not in printed, spec["kind"]
-        assert "##########" in printed, spec["kind"]
+        assert "##########" not in printed, spec["kind"]
+
+
+def test_stacked_spec_takes_a_height_and_redraw_kit_draws_through_render(monkeypatch) -> None:
+    """§3.9 item 1: the pricing bar is drawn at the height its hole asks for; redraw_kit is the hook's chart-package half."""
+    from app.services.charts import render
+
+    s = _uneven_schedule()
+    assert data.stacked_spec(s)["height"] == data.STACKED_HEIGHT == 150
+    tall = data.stacked_spec(s, height=400)
+    assert tall["height"] == 400 and {k: v for k, v in tall.items() if k != "height"} == {k: v for k, v in data.stacked_spec(s).items() if k != "height"}
+    seen: list[dict] = []
+    monkeypatch.setattr(render, "render_chart", lambda spec, cache_dir=None: seen.append(spec) or "image")
+    assert charts.redraw_kit("pricing_bar", s, height=400, mask=lambda text: text.replace("M2", "##")) == "image"
+    assert seen[0]["height"] == 400 and seen[0]["title"].startswith("## Build")   # masked like resolve_kit
+    assert charts.redraw_kit("milestone", s, height=400) is None                   # not a stretchable kind
+    assert charts.redraw_kit("pricing_bar", None, height=400) is None              # no schedule
+    assert charts.redraw_kit("pricing_bar", _schedule(milestones=2), height=400) is None   # ChartOmitted becomes None
+    assert set(charts.STRETCH_BUILDERS) == {"pricing_bar"}
+
+
+LONG = "2. Complete inventory, ownership and risk tiering per site"   # 58 characters with the writer's "N. " (Alder Peak's shape)
+
+
+def _named(names, prices, terms=PaymentTerms(type="deposit_monthly", advance_percent=20)):
+    ms = [PricingMilestoneEstimate(milestone=n, scope="s", hours=p / 150, estimate=p) for n, p in zip(names, prices)]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
+                             total_hours=sum(p / 150 for p in prices), total_budget=sum(prices), milestones=ms)
+    return from_pricing_model(model, terms)
+
+
+def test_short_and_labels_reach_the_specs_whole() -> None:
+    """§3.3: no builder cuts a label; _short (phase_gate's 30/60 only) cuts at a word and appends '…'."""
+    assert len(LONG) == 58
+    s = _named(["1. Discovery", LONG, "3. Pilot rollout"], [3000, 6000, 3000])
+    assert data.phases_spec(s)["bars"][1]["label"] == LONG == data.hours_spec(s)["bars"][1]["label"]
+    assert data.stacked_spec(s)["parts"][1]["label"] == LONG == data.milestone_spec(s)["points"][1]["label"]
+    assert data.stacked_spec(s)["title"] == "Complete inventory, ownership and risk tiering per site is 50% of the $12,000 investment"
+    assert data.milestone_spec(s)["title"] == "3 checkpoints take the work from Discovery to Pilot rollout in 12 weeks"
+    assert data.kpi_spec([{**KPI_PAIRS[0], "metric": LONG}, KPI_PAIRS[1]], ASSUMPTION)["bars"][0]["label"] == LONG
+    assert data.riskmap_spec([{**RISKS[0], "risk": LONG}, *RISKS[1:]])["points"][0]["label"] == LONG
+    assert data._short("Complete inventory, ownership and risk tiering", 30) == "Complete inventory, ownership…"
+    assert data._short("Supercalifragilisticexpialidocious", 10) == "Supercali…" and data._short("Discover", 30) == "Discover"
+    gate = data.phase_gate_spec([{**PHASE_GATES[0], "phase": "Discovery and stakeholder alignment workshop"}, *PHASE_GATES[1:]])
+    assert gate["phases"][0]["label"] == "Discovery and stakeholder…"
+
+
+def test_pricing_bar_title_names_ties_and_drops_the_number() -> None:
+    """§3.9 item 2: a tie at the printed (whole) percent names both, three or more are counted; the "N. " goes from titles and alt,
+    never from the legend (it matches the Pricing table)."""
+    two = _named(["1. Discovery", "2. Build and integration", "3. Pilot rollout", "4. Handover"], [3000, 4500, 4500, 3000])
+    spec = data.stacked_spec(two)
+    assert spec["title"] == "Build and integration and Pilot rollout are each 30% of the $15,000 investment"
+    assert spec["alt"] == "4 parts of the $15,000 investment; Build and integration and Pilot rollout are the largest at 30% each, $4,500 each."
+    three = _named(["1. Discovery", "2. Build", "3. Pilot", "4. Handover"], [3000, 3000, 3000, 1000])
+    assert data.stacked_spec(three)["title"] == "3 milestones are each 30% of the $10,000 investment"
+    one = _named(["1. Discovery", "2. Repair inventory and online-order sync", "3. Launch"], [3000, 9000, 3000])
+    spec = data.stacked_spec(one)
+    assert spec["title"] == "Repair inventory and online-order sync is 60% of the $15,000 investment"
+    assert spec["parts"][1]["label"] == "2. Repair inventory and online-order sync"
+    assert spec["alt"] == "3 parts of the $15,000 investment; Repair inventory and online-order sync is the largest at 60%, $9,000."
+    assert data._title_label("M3: Launch") == data._title_label("C) Launch") == data._title_label("  3) Launch") == "Launch"
+    assert data._title_label("3D printing pilot") == "3D printing pilot" and data._title_label("M2 Build") == "M2 Build"
+    assert data.stacked_spec(_uneven_schedule())["title"] == "M2 Build is 58% of the $36,000 investment"   # unchanged
+    for s in (two, three, one):
+        for built in (data.stacked_spec(s), data.milestone_spec(s), data.phases_spec(s), data.hours_spec(s)):
+            assert not re.match(r"^\d+\. ", built["title"]) and not re.search(r"(?:^|; | from | to )\d+\. ", built["alt"]), built["kind"]
+
+
+def _invoiced(rows, total):
+    """The model-basis schedule of _schedule() with these invoices (label, week, amount) and total."""
+    from app.services.engagement import EngagementSchedule, Invoice
+
+    invoices, running = [], 0.0
+    for label, week, amount in rows:
+        running += amount
+        invoices.append(Invoice(label, week, None, amount, running))
+    return EngagementSchedule(**{**_schedule().__dict__, "invoices": invoices, "total_price": total})
+
+
+def test_investment_spec_prints_the_table_amounts_and_payment_title() -> None:
+    """§3.9 items 4-5: the amounts are the glance table's own strings ($7,350, never $7.3k), every bar has its share (summing to
+    100), its when and its trigger; the title is the action title of the payment schedule."""
+    s = _invoiced([("Deposit", 0.0, 7350.0), ("Month 1", 4.345, 22811.25), ("Final", 12.0, 6588.75)], 36750.0)
+    spec = data.investment_spec(s)
+    assert [p["amount_label"] for p in spec["points"]] == ["$7,350", "$22,811.25", "$6,588.75"] and spec["total_label"] == "$36,750"
+    assert [p["share"] for p in spec["points"]] == [20, 62, 18]
+    assert [p["when_label"] for p in spec["points"]] == ["Kickoff", "Month 1", "Week 12"]
+    assert [p["trigger"] for p in spec["points"]] == ["Deposit", "Monthly invoice", "Final"]
+    assert spec["holdback"] is True and spec["title"] == "18% of the fee is paid at the final invoice"
+    assert spec["caption"] == data.INVESTMENT_CAPTION and spec["points"][-1]["cumulative"] == 36750.0
+    assert spec["alt"] == "3 invoices totalling $36,750, the first of $7,350 and the last of $6,588.75."
+    assert data.investment_spec(_invoiced([("Deposit", 0.0, 13300.0), ("Month 1", 4.345, 26600.0), ("Final", 12.0, 26600.0)],
+                                          66500.0))["total_label"] == "$66,500"
+    net = data.investment_spec(_invoiced([("Deposit", 0.0, 3000.0), ("M1 acceptance", 4.0, 5000.0), ("M2 acceptance", 8.0, 7000.0)], 15000.0))
+    assert net["holdback"] is False and net["title"] == "3 payments; the largest, M2 acceptance, is 47% of the fee"
+    done = data.investment_spec(_invoiced([("Deposit", 0.0, 2000.0), ("Substantial completion", 12.0, 8000.0)], 10000.0))
+    assert done["title"] == "80% of the fee is paid at substantial completion"
+    escrow = data.investment_spec(_invoiced([("M1 advance", 0.0, 1000.0), ("M1 balance", 6.0, 4000.0)], 5000.0))
+    assert escrow["holdback"] is True and escrow["title"] == "80% of the fee is paid at the M1 balance"
+
+
+def test_investment_spec_collapses_many_monthly_invoices() -> None:
+    """§3.9 item 5: more than eight monthly invoices collapse as the glance table does (engagement._hidden_months)."""
+    rows = [("Deposit", 0.0, 2000.0), *[(f"Month {m}", 4.345 * m, 1000.0) for m in range(1, 11)], ("Final", 48.0, 500.0)]
+    spec = data.investment_spec(_invoiced(rows, 12500.0))
+    assert [p["trigger"] for p in spec["points"]] == ["Deposit", "Monthly invoice", "9 more monthly invoices", "Final"]
+    assert [p["amount_label"] for p in spec["points"]] == ["$2,000", "$1,000", "$9,000", "$500"]
+    assert spec["points"][2]["when_label"] == "…" and [p["share"] for p in spec["points"]] == [16, 8, 72, 4]
+    assert spec["title"] == "4% of the fee is paid at the final invoice" and spec["alt"].startswith("12 invoices totalling $12,500")
+    eight = [("Deposit", 0.0, 2000.0), *[(f"Month {m}", 4.345 * m, 1000.0) for m in range(1, 9)], ("Final", 40.0, 500.0)]
+    assert len(data.investment_spec(_invoiced(eight, 10500.0))["points"]) == 10   # eight monthly invoices print as they are
+
+
+@pytest.mark.parametrize("names, amounts, title, pct", [
+    (["1. Build", "2. Pilot", "3. Handover"], [4000, 3990, 2010],
+     "Build and Pilot are each 40% of the $10,000 investment", 40),
+    (["1. Build", "2. Pilot", "3. Handover", "4. Close"], [3000, 2990, 3010, 1000],
+     "3 milestones are each 30% of the $10,000 investment", 30),
+])
+def test_rounded_tie_does_not_claim_unequal_amounts_each(names, amounts, title, pct) -> None:
+    spec = data.stacked_spec(_named(names, amounts))
+    assert spec["title"] == title
+    assert not re.search(r"\$[\d,.]+ each", spec["alt"])
+    assert f"{pct}% each" in spec["alt"]
+
+
+@pytest.mark.parametrize("basis", ["model", "engine"])
+def test_chart_money_matches_each_basis_table(basis) -> None:
+    from dataclasses import replace
+    from app.services.engagement import _invoice_money, _price
+
+    schedule = _named(["1. Discover", "2. Build", "3. Launch"], [3000.25, 4000.50, 2999.25])
+    schedule = replace(schedule, basis=basis, start_date=date(2026, 1, 1),
+                       invoices=[replace(i, date=date(2026, 1, 1)) for i in schedule.invoices])
+    stacked = data.stacked_spec(schedule)
+    payments = data.investment_spec(schedule)
+    assert stacked["total_label"] == payments["total_label"] == _price(schedule, schedule.total_price)
+    assert [p["price_label"] for p in stacked["parts"]] == [_price(schedule, p.price) for p in schedule.phases]
+    assert [p["amount_label"] for p in payments["points"]] == [_invoice_money(schedule, i.amount) for i in schedule.invoices]
+
+
+def test_phases_spec_planned_keeps_overlaps_caption_and_band() -> None:
+    from tests.test_engagement_schedule import ALDER_WEEKS, BLACKOUT, START, alder
+
+    spec = data.phases_spec(from_pricing_model(alder(start_date=START, blackouts=[BLACKOUT]), None))
+    assert [(b["begin"], b["end"]) for b in spec["bars"]] == ALDER_WEEKS and spec["total_weeks"] == 16
+    assert spec["caption"] == data.PLANNED_CAPTION == "Bars show each milestone's planned weeks; overlapping bars run in parallel."
+    assert spec["bands"] == [{"start": 4.8, "end": 7.0, "label": "Blackout"}]
+    assert [b["weeks_label"] for b in spec["bars"]] == ["1w", "5w", "10w", "13w", "7w"]
+    assert [b["final"] for b in spec["bars"]] == [False, False, False, False, True]
+
+
+def test_phases_spec_derived_keeps_todays_caption() -> None:
+    spec = data.phases_spec(_schedule())
+    assert spec["caption"] == data.DERIVED_CAPTION == ("Each bar runs from the end of the previous milestone to that milestone's "
+                                                       "estimated completion.")
+    assert spec["bands"] == [] and [b["weeks_label"] for b in spec["bars"]] == ["4w", "4w", "4w"]
+    assert [b["final"] for b in spec["bars"]] == [False, False, True]
+
+
+def test_kinds_for_never_pairs_hours_with_phases() -> None:
+    from app.services import charts
+
+    for milestones in (2, 3, 6):
+        kinds = charts.kinds_for("model", _schedule(milestones=milestones))
+        assert "phases" in kinds and "hours" not in kinds
+
+
+def test_a_contact_in_a_phase_label_omits_the_schedule_charts(monkeypatch):
+    from types import SimpleNamespace
+    from app.services.charts import render
+    import app.services.document_service as docs
+    from app.services.layout.repair import TEXT_RULE
+
+    milestones = [PricingMilestoneEstimate(milestone="Mail support@acmehealth.com" if i == 0 else f"M{i + 1}",
+                                           scope="s", hours=80, estimate=12000) for i in range(3)]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
+                             total_hours=240, total_budget=36000, milestones=milestones)
+    schedule = from_pricing_model(model, PaymentTerms(type="deposit_monthly", advance_percent=20))
+    monkeypatch.setattr(render, "render_chart", lambda spec, cache_dir=None: SimpleNamespace(kind=spec["kind"]))
+    mask = docs._chart_mask(SimpleNamespace(upwork_safe=True), None)
+    assert charts.resolve(schedule=schedule, kinds=("phases", "hours"), mask=mask) == {
+        "images": {}, "omitted": [("phases", TEXT_RULE), ("hours", TEXT_RULE)]}
+    kit = charts.resolve_kit([SimpleNamespace(kind="pricing_bar", rows=None, assumption=None)], schedule, mask=mask)
+    assert kit["images"] == {} and kit["omitted"] == [("pricing_bar", TEXT_RULE)]
+
+
+@pytest.mark.parametrize("contaminated", ["view", "schedule"])
+def test_contact_source_omissions_do_not_poison_independent_charts(monkeypatch, contaminated):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from app.services.charts import render
+    import app.services.document_service as docs
+    from app.services.layout.repair import TEXT_RULE
+
+    schedule = _uneven_schedule()
+    view, run = build()
+    if contaminated == "view":
+        view = view.model_copy(update={"milestones": [{**view.milestones[0], "label": "Mail pat@golden.example"}, *view.milestones[1:]]})
+        omitted, kept = "timeline", "phases"
+    else:
+        schedule = replace(schedule, phases=[replace(schedule.phases[0], label="Mail pat@golden.example"), *schedule.phases[1:]])
+        omitted, kept = "phases", "timeline"
+    mask = docs._chart_mask(SimpleNamespace(upwork_safe=True), None)
+    monkeypatch.setattr(render, "render_chart", lambda spec, cache_dir=None: SimpleNamespace(kind=spec["kind"]))
+    result = charts.resolve(view, run, schedule=schedule, kinds=("timeline", "phases"), mask=mask)
+    assert set(result["images"]) == {kept} and result["omitted"] == [(omitted, TEXT_RULE)]
+    if contaminated == "schedule":
+        kit = charts.resolve_kit([SimpleNamespace(kind="pricing_bar", rows=None, assumption=None),
+                                  SimpleNamespace(kind="kpi_before_after", rows=KPI_PAIRS, assumption=ASSUMPTION)], schedule, mask=mask)
+        assert set(kit["images"]) == {"kpi_before_after"} and kit["omitted"] == [("pricing_bar", TEXT_RULE)]

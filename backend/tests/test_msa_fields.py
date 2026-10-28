@@ -1,3 +1,4 @@
+import app.services.document_service as docs
 from app.models import Client, Proposal
 from app.schemas.proposal_writer import Exhibit, PricingCostModel, ProposalDraft
 from app.services import msa_fields as mf
@@ -163,3 +164,47 @@ def test_fill_msa_reports_no_client_key_missing() -> None:
 def test_whitespace_only_override_still_prints_the_generic_word() -> None:
     values, gaps = mf.msa_values_and_gaps(proposal(msa_fields_json='{"client_entity_type": "   "}'), None, None)
     assert values["client_entity_type"] == "company" and "client_entity_type" in gaps
+
+
+def test_unknown_address_clause_is_dropped_when_the_address_is_a_gap():
+    text = ("and {{client_legal_name}}, a {{client_formation_jurisdiction}} {{client_entity_type}} with offices located at "
+            "{{client_notice_address}} (“Client”).")
+    values, gaps = mf.msa_values_and_gaps(proposal(), client(), None)
+    assert mf.fill_msa(mf.drop_unknown_address(text, gaps), values)[0] == "and Lighting Maintenance Inc., a privately held company (“Client”)."
+    assert mf.drop_unknown_address(text, []) == text
+    assert "offices" not in mf.drop_unknown_address(text.replace("client_notice_address", "client\\_notice\\_address"), gaps)
+    assert "Unknown address" not in docs._fill_msa_template(text, proposal(), client(), None)
+    assert values["client_notice_address"] == "Unknown address"
+
+
+from app.schemas.proposal_writer import EngagementTerm
+
+TERM_SENTENCE = ("Term: notwithstanding Section 5.1.1, this Statement of Work runs for an initial six months and then month to month; "
+                 "either Party may end it on thirty (30) days' notice.")
+
+
+def _with_term(term) -> ProposalDraft:
+    d = draft()
+    return d.model_copy(update={"pricing_model": d.pricing_model.model_copy(update={"engagement_term": term})})
+
+
+def test_month_to_month_term_prints_the_sow_sentence_and_keeps_5_1_1_standard() -> None:
+    values = mf.msa_field_values(proposal(), client(), _with_term(EngagementTerm(initial_months=6, then="month_to_month")))
+    assert values["sow_additional_project_details"].startswith(TERM_SENTENCE + "\n\nExclusions and conditions:")
+    assert values["initial_term_months"] == values["renewal_term_months"] == "twelve (12)"
+
+
+def test_term_sentence_variants() -> None:
+    assert mf.sow_term_sentence(EngagementTerm(initial_months=None, then="month_to_month")) == (
+        "Term: notwithstanding Section 5.1.1, this Statement of Work runs month to month; either Party may end it on thirty (30) days' notice.")
+    assert "an initial 18 months" in mf.sow_term_sentence(EngagementTerm(initial_months=18))
+    assert mf.sow_term_sentence(EngagementTerm(initial_months=6, then="renew")) is None   # rc.3 prints only the month-to-month ask
+    assert mf.sow_term_sentence(None) is None
+
+
+def test_subscription_without_a_term_ask_gives_no_sentence_and_an_override_wins() -> None:
+    plain = mf.msa_field_values(proposal(pricing_method="subscription"), client(), draft())
+    assert "Term: notwithstanding" not in plain["sow_additional_project_details"] and plain["initial_term_months"] == "twelve (12)"
+    owned = mf.msa_field_values(proposal(msa_fields_json='{"sow_additional_project_details": "Owner text."}'), client(),
+                                _with_term(EngagementTerm(initial_months=6)))
+    assert owned["sow_additional_project_details"] == "Owner text."

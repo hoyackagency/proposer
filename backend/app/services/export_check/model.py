@@ -45,6 +45,9 @@ class ExportFacts:
     format: str  # "md" | "docx" | "pdf"
     upwork_safe: bool = False
     is_gov: bool = False
+    client_budget: float | None = None
+    client_monthly_budget: float | None = None
+    budget_over: bool = False
     pricing_total: float | None = None
     payment_terms: PaymentTerms | None = None
     msa_missing: list[str] = field(default_factory=list)
@@ -55,6 +58,7 @@ class ExportFacts:
     advance_wording_wide: bool = False
     chart_omissions: list[tuple[str, str]] = field(default_factory=list)
     visual_pending: list[str] = field(default_factory=list)
+    visual_ready: dict[str, int] = field(default_factory=dict)
 
 
 class Finding(BaseModel):

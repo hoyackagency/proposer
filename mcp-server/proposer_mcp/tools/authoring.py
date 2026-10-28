@@ -60,6 +60,14 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def write_proposal_from_input(
         proposal_id: str,
         input_text: str,
+        target_monthly_budget: float | None = None,
+        start_date: str | None = None,
+        target_date: str | None = None,
+        target_milestone: str | None = None,
+        blackouts: list[dict] | None = None,
+        weekly_hours: float | None = None,
+        engagement_term: dict | None = None,
+        short_bid: bool | None = None,
         target_budget: float | None = None,
         adversarial_constraints: str | None = None,
         pricing_method: str | None = None,
@@ -75,6 +83,14 @@ def register(mcp: Any, client: ProposerClient) -> None:
     ) -> dict:
         """Generate a proposal draft directly from pasted notes (the fast path).
 
+        target_monthly_budget is the monthly cap or upper budget band.
+        start_date is the requested ISO start date.
+        target_date is the client's ISO deadline.
+        target_milestone is due by target_date (none means all milestones).
+        blackouts are [{start, end, label: Freeze|Blackout}].
+        weekly_hours is an explicit owner-set weekly pace.
+        engagement_term is {initial_months, then: month_to_month|renew|end}.
+        short_bid is true/false (None selects automatically).
         input_text is raw discovery notes / requirements / a transcript. It is saved and fed to the
         writer along with the attached campaign(s). target_budget caps pricing; adversarial_constraints
         are objections/budget signals applied as controlling facts. Set force_llm=true to require the
@@ -93,6 +109,16 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """
         body = {
             "input_text": input_text,
+            **compact(
+                target_monthly_budget=target_monthly_budget,
+                start_date=start_date,
+                target_date=target_date,
+                target_milestone=target_milestone,
+                blackouts=blackouts,
+                weekly_hours=weekly_hours,
+                engagement_term=engagement_term,
+                short_bid=short_bid,
+            ),
             **_writer_options(
                 target_budget=target_budget,
                 adversarial_constraints=adversarial_constraints,

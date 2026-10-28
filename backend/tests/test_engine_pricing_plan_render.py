@@ -327,3 +327,9 @@ def test_an_all_part_with_more_than_three_requirements_is_counted() -> None:
     mixed = milestone(4, parts=[{"activities": "all", "r_ids": r_ids}, {"activities": "build+test", "r_ids": ["R-001"]}])
     assert render.parts_text(mixed) == "4 requirements (all work); build and testing of Accounts"
     assert render.parts_detail(mixed) == "all work for: Accounts; Ordering; Catalog; Administration | build and testing only for: Accounts"
+
+
+@pytest.mark.parametrize("text, note, expected", [("Adds an optional reporting module", "Optional.", "Adds an optional reporting module. Optional."),
+                                                  ("Includes a fixed fee component", "Fixed fee.", "Includes a fixed fee component. Fixed fee.")])
+def test_a_short_note_inside_other_words_is_still_appended(text, note, expected) -> None:
+    assert render._with_note(text, {"note": note}) == expected

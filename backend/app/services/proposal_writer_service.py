@@ -7,8 +7,11 @@ import re
 import threading
 import time
 import traceback
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+from typing import Sequence
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -21,8 +24,13 @@ from app.core.db import session_of
 from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
-from app.schemas.payment_terms import PaymentTerms
+from app.schemas.payment_terms import PaymentTerms, ResolvedTerms, TermsSource
+from app.schemas.company_profile import CompanyProfile
 from app.schemas.proposal_writer import (
+    ClientDates,
+    DateRange,
+    EngagementTerm,
+    FasterOption,
     HERMES_PROFILE_RE,
     PLANNING_ENGAGEMENT_KINDS,
     PlanningDraft,
@@ -36,6 +44,8 @@ from app.schemas.proposal_writer import (
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
+from app.services.support_pricing import support_line
+from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks
 
 
@@ -57,6 +67,8 @@ brandon@hoyack.com
 Schedule a meeting:
 https://calendly.com/hoyack"""
 
+UPWORK_SIGNATURE_BLOCK = "-Brandon Cross\nCEO, Hoyack LLC"
+
 PRICING_PAYMENT_TERMS = (
     "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. "
     "After kickoff, Hoyack will invoice monthly based on time accrued."
@@ -67,13 +79,105 @@ EXHIBITS_WRITER_RULE = (
     "Also include the key exhibits: an array (at most 6) of supporting tables for the Exhibits section, each an object with "
     "title, intro, columns (2-8 short labels) and rows (arrays of plain-text cells, one per column). Add a table only for tabular "
     "facts stated in the input or adversarial constraints, such as scope by workflow, schedule, capacity options or the P50-P80 range. "
-    "Copy those facts exactly; never invent or derive numbers. Never put dollar amounts or any currency in an exhibit; money belongs in "
-    "the Pricing section only. Do not use the characters |, < or > in exhibits. Do not add a milestone task table; Hoyack adds that one. "
+    "Copy those facts exactly. A risk's likelihood and impact may be rated Low, Medium or High as a stated provisional judgement; never a numeric score. "
+    "Never put dollar amounts or any currency in an exhibit, except in one titled '<subject> estimate (third-party, provisional)' "
+    "that gives the third-party costs the client asked for (hardware, subscriptions, licences, API or running costs) as provisional ranges, "
+    "each with its assumption; Hoyack's own prices belong in the Pricing section only. Do not use the characters |, < or > in exhibits. Do not add a milestone task table; Hoyack adds that one. "
     "Use an empty array when the input has no such facts. "
 )
 
-# Agent-config keys that route the model call (Hermes owns them); the prompt never shows them.
-PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "role_profiles", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens"})
+# Agent-config keys used only by the app; the prompt never shows them.
+PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "role_profiles", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens", "short_bid_budget_max"})
+
+
+SHORT_BID_RE = re.compile(r"\b(?:one|1|single)[- ]page\b|\bwon'?t (?:be )?read (?:a )?long\b|\bkeep it (?:short|brief)\b", re.IGNORECASE)
+SHORT_BID_BUDGET_MAX = 10000
+MONTH_TO_MONTH_RE = re.compile(r"(?i)\bmonth[- ]to[- ]month\b")
+SUPPORT_UNSET_RE = re.compile(r"(?i)support.*not (?:been )?established")
+
+
+def short_bid_mode(request: ProposalWriterRequest, *, discovery: str, constraints: str, session: Session) -> bool:
+    if request.short_bid is not None:
+        return request.short_bid
+    threshold = float(_active_agent_settings(session, AGENT_KEY).get("short_bid_budget_max", SHORT_BID_BUDGET_MAX))
+    if request.target_budget is not None and 0 < request.target_budget <= threshold:
+        return True
+    return bool(SHORT_BID_RE.search(discovery + "\n" + constraints))
+
+
+def _apply_short_bid_and_term(draft: ProposalDraft, request: ProposalWriterRequest, *, discovery: str) -> ProposalDraft:
+    update = {"short_bid": bool(request.short_bid)}
+    if request.short_bid:
+        update["research_plan"] = []
+    if draft.pricing_model is not None:
+        term = request.engagement_term
+        if term is None and MONTH_TO_MONTH_RE.search(discovery + "\n" + (request.adversarial_constraints or "")):
+            term = EngagementTerm(initial_months=draft.pricing_model.term_months, then="month_to_month")
+        update["pricing_model"] = draft.pricing_model.model_copy(update={"engagement_term": term})
+    return draft.model_copy(update=update)
+
+
+@dataclass(frozen=True)
+class PricingChecks:
+    target_budget: float | None
+    target_monthly_budget: float | None
+    pace: float | None
+    start_date: date | None
+    blackouts: tuple[DateRange, ...]
+    method: str
+    today: date | None = None  # one reference day for validation, correction and finalisation
+
+
+BUDGET_GAP_PROBLEM = "budget_gap_reason is blank"
+PLANNED_WEEKS_PROBLEM = "planned weeks: "
+SOFT_PRICING_PROBLEMS = (BUDGET_GAP_PROBLEM, PLANNED_WEEKS_PROBLEM)
+BUDGET_OVER = "This price is {gap} ({pct}%) above your stated budget of {budget}."
+MONTHLY_OVER = "This monthly {noun} ({amount}) is above your stated monthly budget of {budget}."
+BUDGET_WITHIN = "This price is within your stated budget of {budget}."
+MONTHLY_WITHIN = "This monthly {noun} ({amount}) is within your stated monthly budget of {budget}."
+MONTHLY_BAND = "Your stated monthly budget is up to {budget}/month."
+RC3_REQUEST_FIELDS = ("target_monthly_budget", "start_date", "target_date", "target_milestone", "blackouts",
+                      "weekly_hours", "engagement_term", "short_bid")
+
+
+def _rc3_request_fields(request: ProposalWriterRequest) -> dict:
+    data = request.model_dump(mode="json", include=set(RC3_REQUEST_FIELDS), exclude_none=True)
+    if not data.get("blackouts"):
+        data.pop("blackouts", None)
+    return data
+
+
+def _request_fact_lines(request: ProposalWriterRequest) -> list[str]:
+    lines = []
+    if request.target_monthly_budget is not None:
+        lines.append(f"Target monthly budget: {request.target_monthly_budget}")
+    if request.start_date:
+        lines.append(f"Requested start date: {request.start_date.isoformat()}")
+    if request.target_date:
+        lines.append(f"Client target date: {request.target_date.isoformat()} (for: {request.target_milestone or 'the whole engagement'})")
+    if request.blackouts:
+        lines.append("Blackout windows: " + "; ".join(f"{b.label} {b.start} to {b.end}" for b in request.blackouts))
+    if request.weekly_hours is not None:
+        lines.append(f"Owner-set weekly pace: {request.weekly_hours:g} hours/week")
+    if request.engagement_term:
+        n = request.engagement_term.initial_months
+        lines.append(f"Engagement term: {f'{n} months' if n else 'no initial term'}, then {request.engagement_term.then}")
+    if request.short_bid is not None:
+        lines.append(f"Short bid requested: {'yes' if request.short_bid else 'no'}")
+    return lines
+
+
+def _selected_pricing_method(request: ProposalWriterRequest | None, proposal: Proposal | None) -> str:
+    if request is not None and _is_planning_request(request):
+        return "fixed_price"
+    return ((request.pricing_method if request else None) or (proposal.pricing_method if proposal else None)
+            or _campaign_pricing_method(_proposal_campaigns(proposal) if proposal else []))
+
+
+def _pricing_checks(request, proposal, *, pace: float | None = None, today: date | None = None) -> PricingChecks:
+    return PricingChecks(request.target_budget or None, request.target_monthly_budget or None, pace,
+                         request.start_date, tuple(request.blackouts), effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else []),
+                         today or date.today())
 
 
 def _is_standard_writer_path(proposal: Proposal, request: ProposalWriterRequest) -> bool:
@@ -84,17 +188,11 @@ def _is_standard_writer_path(proposal: Proposal, request: ProposalWriterRequest)
 
 
 def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal) -> PaymentTerms | None:
-    """Request, then proposal, then company default. Upwork-safe proposals always pay through Upwork escrow.
-
-    The company default is read through the proposal's own session; a failed read raises (WS15: never a silent
-    default)."""
+    """The method's terms are resolved in finalisation with the cost model (resolve_payment_terms);
+    these are only the terms the request or the proposal carry."""
     terms = request.payment_terms
     if terms is None and proposal.payment_terms:
         terms = PaymentTerms.model_validate(proposal.payment_terms)
-    if terms is None:
-        from app.services import company_profile
-
-        terms = company_profile.get_profile(session_of(proposal)).default_payment_terms
     if terms is not None and proposal.upwork_safe and terms.type != "upwork_escrow":
         terms = terms.model_copy(update={"type": "upwork_escrow"})
     return terms
@@ -110,6 +208,110 @@ def _writer_exhibits_instruction(request: ProposalWriterRequest | None) -> str:
     return EXHIBITS_WRITER_RULE if request is not None and request.include_exhibits else ""
 DEFAULT_WEEKLY_HOURS = 15
 THUNDERSTAFF_VARIANT_KEY = "thunderstaff_subscription"
+
+MAX_WEEKLY_HOURS = 40
+PACE_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:h|hrs?|hours)\s*(?:/|per|a)\s*week", re.I)
+PRICING_PACE_RULE = (
+    "Set recommended_weekly_hours to the opening delivery pace from context; never raise it to meet a date. The app "
+    "computes any faster option. For each milestone give start_week and end_week: the weeks from kickoff (week 0) in which it runs at "
+    "that pace, including parallel work, gates and waits; start_week is at least 0 and below end_week, and the largest end_week is at "
+    "least total_hours divided by recommended_weekly_hours. Set blackout_safe to true only for a milestone that changes nothing on the "
+    "client's systems. client_dates holds start_date, target_date, target_milestone and blackouts (a list of objects with start, end and "
+    "label Freeze or Blackout), taken only from dates the discovery text states, as YYYY-MM-DD; use null or an empty list for anything it "
+    "does not state. When the client states several target dates, use the one hardest to meet. "
+)
+
+
+def explicit_pace(request: ProposalWriterRequest | None) -> float | None:
+    if request is None:
+        return None
+    if request.weekly_hours and request.weekly_hours > 0:
+        return float(request.weekly_hours)
+    match = PACE_RE.search(request.adversarial_constraints or "")
+    return float(match[1]) if match and float(match[1]) > 0 else None
+
+
+def opening_pace(request: ProposalWriterRequest | None, cost_model: PricingCostModel | None, session: Session | None) -> float:
+    if (pace := explicit_pace(request)) is not None:
+        return pace
+    if cost_model and (cost_model.monthly_fee or 0) > 0 and cost_model.billing_rate > 0:
+        return round(cost_model.monthly_fee * 12 / 52 / cost_model.billing_rate, 2)
+    return float(_active_agent_settings(session, "proposal_writer").get("default_weekly_hours", DEFAULT_WEEKLY_HOURS)
+                 if session is not None else DEFAULT_WEEKLY_HOURS)
+
+
+def _check_pace(request, proposal, session) -> float | None:
+    method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else [])
+    return explicit_pace(request) if method == "subscription" else opening_pace(request, None, session)
+
+
+def _pace_line(request, proposal, session) -> str:
+    pace = _check_pace(request, proposal, session)
+    if pace is None:
+        return "Opening delivery pace: the pace the monthly fee buys (monthly_fee × 12 / 52 / billing rate; fixed by the app)."
+    return f"Opening delivery pace: {pace:g} hours/week (fixed by the app)."
+
+
+def assumed_start(today: date) -> date:
+    day = today + timedelta(days=7)
+    return day + timedelta(days=(7 - day.weekday()) % 7)
+
+
+def faster_option(cost_model: PricingCostModel, *, start: date, target_date: date,
+                  target_milestone: str | None, pace: float) -> FasterOption | None:
+    from app.services import engagement
+    from app.services.engine_runs import calendar
+
+    milestones = cost_model.milestones
+    if not milestones or pace <= 0:
+        return None
+    schedule = engagement.from_pricing_model(cost_model, None)
+    if schedule is None:
+        return None
+    ends = [phase.end for phase in schedule.phases]
+    index = max(range(len(ends)), key=ends.__getitem__)
+    wanted = (target_milestone or "").strip()
+    if wanted.isdigit() and 1 <= int(wanted) <= len(milestones):
+        index = int(wanted) - 1
+    elif wanted:
+        index = next((i for i, m in enumerate(milestones) if wanted.lower() in m.milestone.lower()), index)
+    due_week = ends[index]
+    if calendar.end_date(start, Decimal(str(due_week))) <= target_date:
+        return None
+    hours_due = sum(m.hours for m, end in zip(milestones, ends) if end <= due_week)
+    wait = max(0.0, due_week - hours_due / pace) if schedule.phase_basis == "planned" else 0.0
+    available = float(calendar.working_weeks(start, target_date)) - wait
+    fast = max(math.floor(pace) + 1, math.ceil(hours_due / available)) if available > 0 else None
+    while fast is not None and fast <= MAX_WEEKLY_HOURS:
+        weeks = math.ceil(cost_model.total_hours / fast + wait)
+        # A derived option uses the same rounded horizon and proportional phase endpoints as export.
+        due = (due_week / schedule.timeline_weeks * weeks if schedule.phase_basis == "derived"
+               else hours_due / fast + wait)
+        end = calendar.end_date(start, Decimal(str(due)))
+        if end <= target_date:
+            return FasterOption(weekly_hours=fast, weeks=weeks, end_date=end, meets=target_date)
+        fast += 1
+    return FasterOption(weekly_hours=None, weeks=None, end_date=None, meets=target_date)
+
+
+def _apply_calendar(cost_model: PricingCostModel, request: ProposalWriterRequest | None, *, today: date) -> PricingCostModel:
+    dates = cost_model.client_dates or ClientDates()
+    start = (request.start_date if request else None) or dates.start_date
+    target = (request.target_date if request else None) or dates.target_date
+    milestone = (request.target_milestone if request else None) or dates.target_milestone
+    blackouts = (request.blackouts if request else []) or dates.blackouts
+    assumed = start is None and (target is not None or bool(blackouts))
+    if assumed:
+        start = assumed_start(today)
+    faster = (faster_option(cost_model, start=start, target_date=target, target_milestone=milestone,
+                            pace=cost_model.recommended_weekly_hours) if start and target else None)
+    return cost_model.model_copy(update={"start_date": start, "start_date_assumed": assumed,
+                                         "blackouts": list(blackouts), "faster_option": faster})
+
+
+def _short_date(day: date) -> str:
+    return f"{day:%a} {day:%b} {day.day}"
+
 
 PLANNING_RULES_BLOCK = """
 
@@ -191,26 +393,22 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None) -> tuple[s
 
 
 def _inherited_request_fields(latest_run: AgentRun) -> dict:
-    """Request keys a derived run (edit, section regeneration) must carry.
-
-    A planning proposal stays a planning proposal across edits: without these
-    keys a later "regenerate pricing" would fall into the Hoyack pricing
-    modeler or _fallback_cost_model and invent a price. Empty for non-planning
-    runs so their derived-run payloads do not change.
-    """
+    """Carry planning identity and explicit client facts through edits and regeneration."""
     request = _writer_request_from_run(latest_run)
-    if not _is_planning_request(request):
-        return {}
-    return {
-        **_planning_request_fields(request),
-        "pricing_method": request.pricing_method,
-        "billing_rate_override": request.billing_rate_override,
-        "target_budget": request.target_budget,
-        "adversarial_constraints": request.adversarial_constraints,
-        "allow_research_plan": request.allow_research_plan,
-        "hermes_profile": request.hermes_profile,
-        "research_mode": request.research_mode,
-    }
+    planning = {}
+    if _is_planning_request(request):
+        planning = {
+            **_planning_request_fields(request),
+            "pricing_method": request.pricing_method,
+            "billing_rate_override": request.billing_rate_override,
+            "target_budget": request.target_budget,
+            "adversarial_constraints": request.adversarial_constraints,
+            "allow_research_plan": request.allow_research_plan,
+            "hermes_profile": request.hermes_profile,
+            "research_mode": request.research_mode,
+        }
+    return {**planning, **({"target_budget": request.target_budget} if request.target_budget is not None else {}),
+            **_rc3_request_fields(request)}
 
 
 GENERATION_LOG_PATH = Path("logs") / "proposal_writer.jsonl"
@@ -243,7 +441,12 @@ def run_proposal_writer(
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     requested_terms = request.payment_terms  # only terms the request itself carried are ever stored (WS12)
     if _is_standard_writer_path(proposal, request):
-        request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal)})
+        short = short_bid_mode(request, discovery=discovery_text(proposal, qa_records),
+                               constraints=request.adversarial_constraints or "", session=session)
+        request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal), "short_bid": short,
+                                             **({"include_exhibits": False, "research_mode": "off", "allow_research_plan": False} if short else {})})
+    else:
+        request = request.model_copy(update={"short_bid": None})
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
     # Every model call below is ledgered against this proposal and run (WS14); each call site names its caller.
     with llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
@@ -261,6 +464,7 @@ def _record_run_tokens(run: AgentRun) -> None:
 
 def _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started, *,
                requested_terms: PaymentTerms | None = None) -> AgentRun:
+    today = date.today()
     llm_config: dict[str, object] | None = None
     campaigns = _proposal_campaigns(proposal)
     if proposal.proposal_template == "gov":
@@ -329,7 +533,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         view = engine_pricing.engine_offer_view(session, proposal) if _is_standard_writer_path(proposal, request) else None
         facts = engine_pricing_render.facts_block(view, engine_pricing.payment_terms_text(session, proposal)) if view else None
         raw_draft = _run_writer_tasks(
-            proposal, client, qa_records, pricing, request, run_id=run.id, session=session,
+            proposal, client, qa_records, pricing, request, run_id=run.id, session=session, today=today,
             **({"engine_facts": facts} if facts else {}),
         )
         if view:
@@ -345,10 +549,14 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         )
         stage_started = time.perf_counter()
         draft = _finalize_client_facing_draft(
-            _sanitize_client_facing_draft(raw_draft),
+            _sanitize_client_facing_draft(raw_draft, support_offered=bool(proposal.support_annual_percent)),
             client,
             request,
+            proposal=proposal,
+            session=session,
+            today=today,
         )
+        draft = _apply_short_bid_and_term(draft, request, discovery=discovery_text(proposal, qa_records))
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
         if view:
@@ -377,7 +585,9 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             error_message=hermes_client.redact(str(exc)),
             traceback=hermes_client.redact(traceback.format_exc(limit=8)),
         )
-        if request.force_llm:
+        from app.services.engagement import MonthlyPaymentTermsError
+
+        if request.force_llm or isinstance(exc, MonthlyPaymentTermsError):
             run.status = "failed"
             run.error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
             run.completed_at = datetime.now(timezone.utc)
@@ -387,7 +597,8 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             session.refresh(run)
             raise
         stage_started = time.perf_counter()
-        draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request)
+        draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request, proposal=proposal, session=session, today=today)
+        draft = _apply_short_bid_and_term(draft, request, discovery=discovery_text(proposal, qa_records))
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
         _log_generation_event(
@@ -416,9 +627,9 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         pricing_model_id=str(cost_model_record.id) if cost_model_record else None,
     )
 
-    if requested_terms is not None and not proposal.payment_terms_json:
-        # Keep the terms the request carried (WS12), in the draft's transaction. Terms that came from the Upwork-safe
-        # override or the company default are never stored: they stay derived, so a later default change still applies.
+    if requested_terms is not None:
+        # An explicit request replaces stored terms so Pricing, schedule and export agree.
+        # Derived Upwork overrides and company defaults are never stored; later defaults still apply.
         proposal.payment_terms_json = json.dumps(requested_terms.model_dump())
         session.add(proposal)
 
@@ -464,6 +675,7 @@ def _create_running_writer_run(
         "qa_record_count": len(qa_records),
         "latest_pricing_id": str(pricing.id) if pricing else None,
         "target_budget": request.target_budget,
+        **_rc3_request_fields(request),
         "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
         "allow_research_plan": request.allow_research_plan,
         **({"include_exhibits": True} if request.include_exhibits else {}),
@@ -500,6 +712,7 @@ def _writer_run_input_payload(
 ) -> dict:
     payload = {
         "target_budget": request.target_budget,
+        **_rc3_request_fields(request),
         "adversarial_constraints": request.adversarial_constraints,
         "allow_research_plan": request.allow_research_plan,
         **({"include_exhibits": True} if request.include_exhibits else {}),
@@ -580,6 +793,7 @@ def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:
     if isinstance(request, ProposalWriterRequest):
         record["request"] = {
             "target_budget": request.target_budget,
+            **_rc3_request_fields(request),
             "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
             "allow_research_plan": request.allow_research_plan,
             **({"include_exhibits": True} if request.include_exhibits else {}),
@@ -903,19 +1117,27 @@ def _regenerate_pricing_section(
     if _is_standard_writer_path(proposal, writer_request):
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
     model_used = "deterministic-pricing-fallback"
+    today = date.today()
     try:
-        cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request, session=session)
+        cost_model = _run_pricing_modeler(proposal, client, qa_records, pricing, current, writer_request, session=session, today=today)
         llm_config = _resolve_llm_config(writer_request, role="pricing", session=session)
         model_used = _llm_model_used(llm_config)
     except Exception:
         target_budget = writer_request.target_budget or (pricing.total_project_budget if pricing else 0)
         cost_model = _fallback_cost_model(target_budget, _effective_billing_rate(client, writer_request, proposal))
-    normalized = _normalize_pricing_model(cost_model, _effective_billing_rate(client, writer_request, proposal))
+    method = effective_pricing_method(writer_request, proposal, _proposal_campaigns(proposal))
+    normalized = _normalize_writer_pricing(cost_model, _effective_billing_rate(client, writer_request, proposal),
+                                           writer_request, method, session)
+    if normalized:
+        normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
+        normalized = _apply_calendar(normalized, writer_request, today=today)
+    normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session)
     data = current.model_dump()
     if normalized:
+        normalized = normalized.model_copy(update={"client_budget": writer_request.target_budget or None, "client_monthly_budget": writer_request.target_monthly_budget or None, "pricing_method": method})
         data["pricing_model"] = normalized.model_dump()
-        data["pricing"] = _render_pricing_model_markdown(normalized, _payment_terms_for_request(writer_request))
-    merged = exhibits_service.refresh_computed_exhibit(ProposalDraft.model_validate(data))
+        data["pricing"] = _render_pricing_model_markdown(normalized, resolved.text, method=method)
+    merged = exhibits_service.refresh_computed_exhibit(ensure_budget_statement(ProposalDraft.model_validate(data), previous=current.pricing_model))
     cost_model_record = _save_ai_cost_model(session, proposal_id, normalized)
     return _save_draft_run(
         session,
@@ -925,6 +1147,8 @@ def _regenerate_pricing_section(
             "regenerated_from_run_id": str(latest_run.id),
             "section_key": "pricing",
             "instruction": instruction,
+            **({"target_budget": writer_request.target_budget} if writer_request.target_budget is not None else {}),
+            **_rc3_request_fields(writer_request),
             "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
             "hermes_profile": writer_request.hermes_profile,
             "research_mode": writer_request.research_mode,
@@ -938,7 +1162,10 @@ def _regenerate_pricing_section(
 def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: PricingCostModel | None) -> PricingModel | None:
     if cost_model is None:
         return None
-    deposit_percentage = 0.20
+    from app.services.engagement import validate_monthly_payment_terms
+
+    validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
+    deposit_percentage = cost_model.payment_terms.advance_percent / 100 if cost_model.payment_terms else 0.20
     record = PricingModel(
         proposal_id=proposal_id,
         model_type="ai_cost_model",
@@ -983,6 +1210,7 @@ def _writer_request_from_run(run: AgentRun) -> ProposalWriterRequest:
     if data.get("engagement_kind") is None:
         data.update(_planning_identity_from_output(run))
     return ProposalWriterRequest(
+        **{k: data[k] for k in RC3_REQUEST_FIELDS if data.get(k) is not None},
         target_budget=data.get("target_budget"),
         adversarial_constraints=data.get("adversarial_constraints"),
         allow_research_plan=bool(data.get("allow_research_plan", True)),
@@ -1118,7 +1346,9 @@ def _run_writer_tasks(
     engine_facts: str | None = None,
     *,
     session: Session,
+    today: date | None = None,
 ) -> ProposalDraft:
+    today = today or date.today()
     started = time.perf_counter()
     # Ruling U: each task goes to its role's profile (estimate -> estimator, pricing -> pricing, write -> writer).
     roles = ("estimator", "writer") if engine_facts else ("estimator", "pricing", "writer")
@@ -1202,7 +1432,8 @@ def _run_writer_tasks(
             "Do not invent phase durations, hour ranges, fixed caps, or dollar ranges that are not explicitly present in the context, except direct arithmetic from an explicit hourly rate and explicit hours. "
             "Do not mark explicit In Scope, required, critical, must include, or most important items as exclusions. Protected scope may be simplified, but it must remain in scope unless the user explicitly removes it. "
             "This adversarial memo is internal only; it may discuss overridden estimates or conflicting assumptions, but the final client-facing proposal must not. "
-            "Never frame a controlling constraint as a conflict in the client-facing proposal; simply write the proposal around the controlling constraint.\n\n"
+            "Never frame a controlling constraint as a conflict in the client-facing proposal; simply write the proposal around the controlling constraint. "
+            "The client's own budget, cap and dates are client facts, not internal estimates; the proposal names them.\n\n"
             f"{context}"
         ),
         expected_output="A concise adversarial scope and estimate memo with exclusions, delivery risks, and budget-fit logic.",
@@ -1214,14 +1445,18 @@ def _run_writer_tasks(
         description=(
             "Using the adversarial memo and proposal context, create a structured pricing cost model as JSON only. "
             "No markdown fences. The JSON must have exactly these keys: billing_rate, recommended_weekly_hours, "
-            "weekly_burn, timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale. "
-            "milestones must be an array of 2-5 objects with keys: milestone, scope, tasks, hours, estimate, notes. "
+            "weekly_burn, timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale, budget_gap_reason, monthly_fee, term_months, client_dates. "
+            "budget_gap_reason is one client-facing sentence saying why the protected scope needs more than the client's budget; required when total_budget exceeds target_budget or the monthly figure exceeds target_monthly_budget, otherwise an empty string. "
+            "Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. "
+            f"milestones must be an array of {'2-3' if request.short_bid else '2-5'} objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
             "tasks must be an array of high-level internal task objects with keys: task, hours, notes. "
             "Use the client billing_rate from context as the blended billing rate. If absent, use 125. "
-            "Use the selected pricing method from context. For t_and_m, estimate hours and multiply by the blended billing rate. "
-            "Default recommended_weekly_hours to 15 unless constraints set a different delivery pace. "
-            "weekly_burn must equal recommended_weekly_hours multiplied by billing_rate. "
-            "timeline_weeks must be the ceiling of total_hours divided by recommended_weekly_hours, with a minimum of 1. "
+            "Use the selected pricing method from context. "
+            + PRICING_METHOD_RULE
+            + "For t_and_m, estimate hours and multiply by the blended billing rate. "
+            + PRICING_PACE_RULE
+            + "weekly_burn must equal recommended_weekly_hours multiplied by billing_rate. "
+            "timeline_weeks must be the ceiling of the largest end_week, with a minimum of 1. "
             "For each milestone, estimate must equal hours multiplied by billing_rate. total_hours and total_budget must equal the milestone totals. "
             "If a budget cap or expectation is lower than the full estimated scope, shrink optional or lower-priority work to fit the cap. "
             "Do not defer explicit In Scope, required, critical, must include, or most important items. Reduce optional/stretch work, implementation depth, integrations, polish, or post-MVP scope before cutting protected scope. "
@@ -1235,6 +1470,7 @@ def _run_writer_tasks(
             f"{context}"
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
+        reasoning_effort=get_settings().pricing_reasoning_effort or None,
         context=("estimate",),
         profile=profiles.get("pricing"),
     )
@@ -1254,7 +1490,7 @@ def _run_writer_tasks(
             + (ENGINE_PRICING_WRITER_RULE if engine_facts else (
                 "pricing_model must be the exact structured JSON object produced by the Pricing Model Expert. "
                 "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
-                "If target_budget is present, pricing_model must use that budget and scope must fit it. "))
+                "If target_budget is present, keep protected scope. In executive_summary, name the client's budget once. If the priced scope exceeds it, say so in one or two plain sentences: the client's figure, Hoyack's price and the reason. "))
             + "If adversarial constraints are present, apply them faithfully as controlling facts in pricing and scope. "
             "Explicit In Scope, required, critical, must include, or most important items are protected scope. Do not put protected scope in scope_limitations or pricing_model.deferred_items unless the user explicitly removes it. "
             "If budget pressure exists, reduce optional/stretch work, integrations, implementation depth, or polish before removing protected scope. "
@@ -1270,8 +1506,8 @@ def _run_writer_tasks(
             "After the call to action, the executive_summary must end with this exact signature block:\n"
             f"{EXECUTIVE_SIGNATURE_BLOCK}\n"
             "Keep the excitement credible and grounded in the provided facts. "
-            "Write the client-facing sections as full proposal pages, not short section summaries.\n\n"
-            f"{context}"
+            + ("Write the client-facing sections as full proposal pages, not short section summaries." if not request.short_bid else "")
+            + "\n\n" + context
         ),
         expected_output="Valid JSON matching the requested keys.",
         # With engine facts the engine prices the work, so the pricing sizing task never runs (WS3c).
@@ -1299,7 +1535,12 @@ def _run_writer_tasks(
         else:
             # The pricing reply is checked before the writer copies it: the writer reads the checked JSON.
             outputs = llm_tasks.run_sequence(profile, [estimate_task, pricing_task], timeout=timeout)
-            cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout)
+            cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=_pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today))
+            cost_model = _apply_calendar(cost_model, request, today=today)
+            cost_model, _resolved, method = _terms_for_draft(cost_model, request, proposal, session)
+            cost_model = cost_model.model_copy(update={"pricing_method": method, "client_budget": request.target_budget or None,
+                                                       "client_monthly_budget": request.target_monthly_budget or None})
+            outputs["pricing"] = cost_model.model_dump_json()
             outputs |= llm_tasks.run_sequence(profile, [writer_task], timeout=timeout, prior=outputs)
     _log_generation_event(
         "writer.kickoff.completed",
@@ -1333,7 +1574,9 @@ def _run_pricing_modeler(
     request: ProposalWriterRequest,
     *,
     session: Session,
+    today: date | None = None,
 ) -> PricingCostModel:
+    today = today or date.today()
     profile = _prepared_profile(request, "pricing", session=session)
     context = _proposal_context(proposal, client, qa_records, pricing, request, session=session)
     current_context = f"""
@@ -1360,13 +1603,17 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
         description=(
             "Create a structured pricing cost model as JSON only. No markdown fences. "
             "The JSON must have exactly these keys: billing_rate, recommended_weekly_hours, weekly_burn, "
-            "timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale. "
-            "milestones must be an array of 2-5 objects with keys: milestone, scope, tasks, hours, estimate, notes. "
+            "timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale, budget_gap_reason, monthly_fee, term_months, client_dates. "
+            "budget_gap_reason is one client-facing sentence saying why the protected scope needs more than the client's budget; required when total_budget exceeds target_budget or the monthly figure exceeds target_monthly_budget, otherwise an empty string. "
+            "Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. "
+            f"milestones must be an array of {'2-3' if request.short_bid else '2-5'} objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
             "tasks must be high-level internal task objects with keys: task, hours, notes. "
             "Use the client billing_rate from context as the blended billing rate. If absent, use 125. "
-            "Use the selected pricing method from context. For t_and_m, estimate hours and multiply by the blended billing rate. "
-            "Default recommended_weekly_hours to 15 unless constraints set a different delivery pace. "
-            "If budget constraints are lower than the estimated work, shrink optional/stretch work and implementation depth before placing lower-priority work in deferred_items. "
+            "Use the selected pricing method from context. "
+            + PRICING_METHOD_RULE
+            + "For t_and_m, estimate hours and multiply by the blended billing rate. "
+            + PRICING_PACE_RULE
+            + "If budget constraints are lower than the estimated work, shrink optional/stretch work and implementation depth before placing lower-priority work in deferred_items. "
             "Do not defer explicit In Scope, required, critical, must include, or most important items unless the user explicitly removes them. "
             "Do not expose internal conflicts, discarded estimates, or old pricing assumptions.\n\n"
             "When the context includes a selected campaign, create granular milestones that follow the campaign's workflow hour assumptions and default pricing table "
@@ -1374,13 +1621,14 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
             f"{context}\n\n{current_context}"
         ),
         expected_output="Valid JSON matching the structured pricing cost model schema.",
+        reasoning_effort=get_settings().pricing_reasoning_effort or None,
         profile=profile,
     )
     # The regenerated pricing run is saved after this call, so its rows carry the proposal only.
     timeout = get_settings().hermes_timeout_seconds
     with llm_ledger.scope(caller="writer.pricing", proposal_id=proposal.id):
         outputs = llm_tasks.run_sequence(profile, [pricing_task], timeout=timeout)
-        cost_model, _text = _validated_pricing(profile, pricing_task, outputs, timeout=timeout)
+        cost_model, _text = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=_pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today))
     return cost_model
 
 
@@ -1392,31 +1640,56 @@ PRICING_CORRECTION = (
 
 
 def _validated_pricing(
-    profile: str, task: llm_tasks.TaskSpec, outputs: dict[str, str], *, timeout: float
+    profile: str, task: llm_tasks.TaskSpec, outputs: dict[str, str], *, timeout: float, checks: PricingChecks | None = None
 ) -> tuple[PricingCostModel, str]:
     """The pricing task's reply (outputs[task.name]) as a priced cost model and its JSON text.
 
-    An unusable reply gets exactly one corrective follow-up, one self-contained call that carries the task, the reply
-    and the correction (llm_tasks.follow_up); a second unusable reply fails the step with WriterOutputError (the write
-    routes answer 502).
+    An unusable reply or soft problem gets one corrective follow-up. Hard failures on both replies raise
+    WriterOutputError; a priced reply with soft problems stays usable when the correction cannot resolve them.
     """
     reply = outputs[task.name]
-    cost_model, text, problems = _priced_cost_model(reply)
-    if cost_model is not None:
-        return cost_model, text
+    cost_model, text, problems = _priced_cost_model(reply, checks)
+    first_model, first_text, first_problems = cost_model, text, problems
+    if cost_model is not None and not problems:
+        return _checked_pricing_reply(cost_model, text, problems, checks)
     LOGGER.warning("writer.pricing_unusable task=%s problems=%s", task.name, "; ".join(problems))
     message = PRICING_CORRECTION.format(problems="; ".join(problems))
     retry = llm_tasks.follow_up(profile, task, outputs, reply, message, timeout=timeout)
-    cost_model, text, problems = _priced_cost_model(retry)
+    cost_model, text, problems = _priced_cost_model(retry, checks)
     if cost_model is not None:
-        return cost_model, text
+        if problems:
+            LOGGER.warning("writer.pricing_soft_problems task=%s problems=%s", task.name, "; ".join(problems))
+        return _checked_pricing_reply(cost_model, text, problems, checks)
+    if first_model is not None:
+        LOGGER.warning("writer.pricing_soft_problems task=%s using_first_reply", task.name)
+        return _checked_pricing_reply(first_model, first_text, first_problems, checks)
     raise WriterOutputError(
         f"The pricing step did not return a usable pricing model after one correction: {'; '.join(problems)}."
     )
 
 
-def _priced_cost_model(raw: str) -> tuple[PricingCostModel | None, str, list[str]]:
-    """(model, JSON text, []) for a reply that holds a priced cost model, else (None, JSON text or "", problems)."""
+def _checked_pricing_reply(model: PricingCostModel, text: str, problems: list[str], checks: PricingChecks | None = None) -> tuple[PricingCostModel, str]:
+    checked = _checked_pricing_weeks(model, problems)
+    if checks is not None:
+        checked = _normalize_pricing_model(_method_fields(checked, checks.method), checked.billing_rate)
+        pace = checks.pace
+        if pace is None and checks.method == "subscription":
+            pace = opening_pace(None, checked, None)
+        checked = _normalize_pricing_model(checked, checked.billing_rate, pace=pace)
+    # Serialize the accepted representation on first success and after correction alike.
+    return checked, checked.model_dump_json() if checked is not model else text
+
+
+def _checked_pricing_weeks(model: PricingCostModel, problems: list[str]) -> PricingCostModel:
+    if any(problem.startswith(PLANNED_WEEKS_PROBLEM) for problem in problems):
+        LOGGER.warning("writer.pricing_weeks_dropped problems=%s", "; ".join(problems))
+        return model.model_copy(update={"milestones": [m.model_copy(update={"start_week": None, "end_week": None,
+                                                                             "blackout_safe": False}) for m in model.milestones]})
+    return model
+
+
+def _priced_cost_model(raw: str, checks: PricingChecks | None = None) -> tuple[PricingCostModel | None, str, list[str]]:
+    """Return a validated model and any soft problems, or None and the hard validation problems."""
     try:
         text = _extract_json(raw)
         data = json.loads(text)
@@ -1424,16 +1697,16 @@ def _priced_cost_model(raw: str) -> tuple[PricingCostModel | None, str, list[str
         return None, "", ["the reply is not a JSON object"]
     if not isinstance(data, dict):
         return None, text, ["the reply is not a JSON object"]
-    problems = _unpriced_figures(data)
-    if problems:
+    problems = _unpriced_figures(data, checks)
+    if any(not problem.startswith(SOFT_PRICING_PROBLEMS) for problem in problems):
         return None, text, problems
     try:
-        return PricingCostModel.model_validate(data), text, []
+        return PricingCostModel.model_validate(data), text, problems
     except ValidationError as exc:
         return None, text, [f"{'.'.join(str(part) for part in error['loc'])} {error['msg'].lower()}" for error in exc.errors()]
 
 
-def _unpriced_figures(data: dict) -> list[str]:
+def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[str]:
     """Every figure a priced model needs that is absent, null, not a number or out of range."""
 
     def figure(label: str, container: dict, key: str) -> float | None:
@@ -1470,7 +1743,82 @@ def _unpriced_figures(data: dict) -> list[str]:
                 figure(f"milestone {number} task {task_number} hours", task, "hours")
             else:
                 problems.append(f"milestone {number} task {task_number} is not an object")
+    if checks is not None:
+        problems.extend(_planned_week_problems(data, milestones, checks))
+    if checks is not None and checks.method == "subscription":
+        fee = figure("monthly_fee", data, "monthly_fee")
+        months = figure("term_months", data, "term_months")
+        for label, value in (("monthly_fee", fee), ("term_months", months)):
+            if value is not None and value <= 0:
+                problems.append(f"{label} is {value}, not above 0")
+        total = data.get("total_budget")
+        if fee is not None and months is not None and isinstance(total, (int, float)) and abs(fee * months - total) > 1:
+            problems.append(f"monthly_fee × term_months is ${fee * months:,.0f}, not total_budget ${total:,.0f}")
+    if checks and isinstance(data.get("total_budget"), (int, float)):
+        monthly = data.get("monthly_fee") if checks.method == "subscription" else None
+        if checks.method == "t_and_m" and isinstance(data.get("weekly_burn"), (int, float)):
+            monthly = math.ceil(data["weekly_burn"] * 52 / 12)
+        over = ((checks.target_budget and data["total_budget"] > checks.target_budget)
+                or (checks.target_monthly_budget and isinstance(monthly, (int, float)) and monthly > checks.target_monthly_budget))
+        if over and not str(data.get("budget_gap_reason") or "").strip():
+            problems.append(f"{BUDGET_GAP_PROBLEM} although the price exceeds the client's budget")
     return problems
+
+
+def _pace_week_problem(hours: float, pace: float, last: float) -> str | None:
+    need = math.ceil(hours / pace)
+    if last < need:
+        return f"the last end_week is {last:g}, but {hours:g} hours at {pace:g} hrs/week take at least {need} weeks"
+    return None
+
+
+def _planned_week_problems(data: dict, milestones: list, checks: PricingChecks) -> list[str]:
+    from app.services.engagement import blackout_week_bounds
+
+    problems = []
+    spans = []
+    for number, milestone in enumerate(milestones, 1):
+        if not isinstance(milestone, dict):
+            continue
+        start, end = milestone.get("start_week"), milestone.get("end_week")
+        if all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in (start, end)):
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
+                problems.append(f"milestone {number} weeks must satisfy 0 <= start_week < end_week (got {start:g} to {end:g})")
+            spans.append((start, end))
+    if problems or len(spans) != len(milestones):
+        return [PLANNED_WEEKS_PROBLEM + problem for problem in problems]
+    # Validate against the same normalized hours and subscription money that finalisation uses.
+    # Null/malformed figures remain the full model validator's responsibility.
+    try:
+        normalized = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), checks.method), DEFAULT_BILLING_RATE)
+    except ValidationError:
+        normalized = None
+    pace = checks.pace
+    if pace is None and checks.method == "subscription":
+        fee = normalized.monthly_fee if normalized else data.get("monthly_fee")
+        rate = normalized.billing_rate if normalized else data.get("billing_rate")
+        if all(isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 for value in (fee, rate)):
+            pace = round(fee * 12 / 52 / rate, 2)
+    hours = normalized.total_hours if normalized else data.get("total_hours")
+    if pace and isinstance(hours, (int, float)) and math.isfinite(hours):
+        if problem := _pace_week_problem(hours, pace, max(end for _, end in spans)):
+            problems.append(problem)
+    try:
+        dates = ClientDates.model_validate(data.get("client_dates") or {})
+    except ValidationError:
+        dates = ClientDates()  # full model validation reports invalid date data
+    # An assumed day never takes precedence over a date extracted from the client's discovery.
+    start = checks.start_date or dates.start_date or assumed_start(checks.today or date.today())
+    blackouts = checks.blackouts or dates.blackouts
+    for blackout in blackouts:
+        lo, hi = blackout_week_bounds(start, blackout)
+        for number, (milestone, (begin, end)) in enumerate(zip(milestones, spans), 1):
+            if not milestone.get("blackout_safe") and begin < hi and end > lo:
+                problems.append(f"milestone {number} ({milestone.get('milestone', '')}) runs in weeks {begin:g}-{end:g}, "
+                                f"inside the {blackout.label} from {blackout.start:%b} {blackout.start.day} to "
+                                f"{blackout.end:%b} {blackout.end.day}; move it, or set blackout_safe only if it changes "
+                                "nothing on the client's systems")
+    return [PLANNED_WEEKS_PROBLEM + problem for problem in problems]
 
 
 def context_excerpt(value, limit: int | None):
@@ -1521,20 +1869,22 @@ def _proposal_context(
     billing_rate = _effective_billing_rate(client, request, proposal)
     campaigns = _proposal_campaigns(proposal)
     campaign_text = _campaign_context_block(campaigns)
-    pricing_method = request.pricing_method or proposal.pricing_method or _campaign_pricing_method(campaigns)
+    pricing_method = _selected_pricing_method(request, proposal)
     # A planning request is one path: the Hoyack rules carry it even when the
     # proposal's campaign names another variant (Thunderstaff).
     variant = variant_registry.get_variant(None) if _is_planning_request(request) else variant_registry.variant_for_campaigns(campaigns)
     agent_settings = _active_agent_settings(session, variant.agent_key)
     prompt_settings = {k: v for k, v in agent_settings.items() if k not in PROMPT_EXCLUDED_SETTINGS}
-    writing_rules = variant.render_writing_rules(
-        _payment_terms_for_request(request),
-        EXECUTIVE_SIGNATURE_BLOCK,
-    )
-    research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
     from app.services import company_profile, experience as experience_service
 
     standard_path = not _is_planning_request(request) and variant.key != THUNDERSTAFF_VARIANT_KEY
+    writing_rules = variant.render_writing_rules(
+        resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", company_profile.get_profile(session),
+                              discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request),
+        EXECUTIVE_SIGNATURE_BLOCK,
+        short=standard_path and bool(request.short_bid),
+    )
+    research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
     experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience) if standard_path else ""
     planning_suffix = ""
     planning_rules = ""
@@ -1546,6 +1896,9 @@ def _proposal_context(
             + (f"\n{planning_block.strip()}" if planning_block else "")
         )
         planning_rules = PLANNING_RULES_BLOCK
+    request_facts = "\n".join(_request_fact_lines(request))
+    request_facts = f"\n{request_facts}" if request_facts else ""
+    support_fact = f"{support_line(proposal)}\n" if standard_path else ""
     context = f"""
 Client: {client_text}
 Proposal: {proposal_text}
@@ -1557,9 +1910,9 @@ Internal fallback pricing object: {pricing_text}
 Client blended billing rate: ${billing_rate:,.2f}/hour
 Selected pricing method: {pricing_method}{planning_suffix}
 Research mode: {research_mode}
-Default delivery pace: {float(agent_settings.get("default_weekly_hours", DEFAULT_WEEKLY_HOURS)):g} hours/week unless constraints specify otherwise.
-Target client budget: {request.target_budget if request.target_budget is not None else "not provided"}
-Adversarial constraints:
+{_pace_line(request, proposal, session)}
+Target client budget: {request.target_budget if request.target_budget is not None else "not provided"}{request_facts}
+{support_fact}Adversarial constraints:
 {request.adversarial_constraints or "none provided"}
 
 Discovery record:
@@ -1661,12 +2014,13 @@ INTERNAL_ONLY_PATTERNS = [
 ]
 
 
-def _sanitize_client_facing_draft(draft: ProposalDraft) -> ProposalDraft:
+def _sanitize_client_facing_draft(draft: ProposalDraft, *, support_offered: bool = False) -> ProposalDraft:
     """Remove internal-estimate language if the model leaks it into client fields."""
     data = draft.model_dump()
     for field in ["overview_objectives", "issues_you_face", "solutions_that_define_success", "pricing", "executive_summary"]:
         data[field] = _remove_internal_language(str(data[field]))
-    data["scope_limitations"] = [_remove_internal_language(item) for item in data["scope_limitations"]]
+    data["scope_limitations"] = [_remove_internal_language(item) for item in data["scope_limitations"]
+                                 if not (support_offered and SUPPORT_UNSET_RE.search(item))]
     data["research_plan"] = [_remove_internal_language(item) for item in data["research_plan"]]
     return ProposalDraft.model_validate(data)
 
@@ -1702,23 +2056,160 @@ def _strengthen_executive_summary(draft: ProposalDraft, client: Client | None) -
     return ProposalDraft.model_validate(data)
 
 
-def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, request: ProposalWriterRequest | None = None) -> ProposalDraft:
+def monthly_figure(cost_model: PricingCostModel, method: str) -> float | None:
+    if method == "subscription":
+        return cost_model.monthly_fee
+    if method == "t_and_m":
+        return math.ceil(cost_model.weekly_burn * 52 / 12)
+    return None
+
+
+def _budget_sentences(m: PricingCostModel, method: str, *, within: bool) -> list[tuple[str, str, bool]]:
+    """(named figure, sentence, over) independently for each supplied client budget."""
+    sentences = []
+    if m.client_budget:
+        money = f"${m.client_budget:,.0f}"
+        over = round(m.total_budget, 2) > round(m.client_budget, 2)
+        if over:
+            gap = m.total_budget - m.client_budget
+            pct = int((Decimal(str(gap)) / Decimal(str(m.client_budget)) * 100).quantize(Decimal(1), ROUND_HALF_UP))
+            sentences.append((money, BUDGET_OVER.format(gap=f"${gap:,.0f}", pct=pct, budget=money), True))
+        elif within:
+            sentences.append((money, BUDGET_WITHIN.format(budget=money), False))
+    if m.client_monthly_budget:
+        money = f"${m.client_monthly_budget:,.0f}"
+        amount = monthly_figure(m, method)
+        over = amount is not None and round(amount, 2) > round(m.client_monthly_budget, 2)
+        noun = "fee" if method == "subscription" else "burn"
+        if over or within:
+            sentence = ((MONTHLY_OVER if over else MONTHLY_WITHIN).format(noun=noun, amount=f"${amount:,.0f}", budget=money)
+                        if amount is not None else MONTHLY_BAND.format(budget=money))
+            sentences.append((money, sentence, over))
+    return sentences
+
+
+def budget_over(cost_model: PricingCostModel, method: str) -> bool:
+    return any(over for _, _, over in _budget_sentences(cost_model, method, within=False))
+
+
+def budget_statement(cost_model: PricingCostModel, method: str, *, within: bool = False) -> str:
+    parts = _budget_sentences(cost_model, method, within=within)
+    text = " ".join(sentence for _, sentence, _ in parts)
+    reason = cost_model.budget_gap_reason.strip()
+    return text + (f" {reason}" if reason and any(over for _, _, over in parts) else "")
+
+
+def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel | None = None) -> ProposalDraft:
+    m = draft.pricing_model
+    if m is None:
+        return draft
+    summary = draft.executive_summary
+    # Remove only app-owned canonical disclosures. The previous model identifies its generated reason.
+    if previous is not None:
+        for _, sentence, _ in _budget_sentences(previous, previous.pricing_method or "", within=True):
+            summary = summary.replace(sentence, "")
+        old_reason = previous.budget_gap_reason.strip()
+        if old_reason and budget_over(previous, previous.pricing_method or ""):
+            summary = summary.replace(old_reason, "")
+    canonical = re.compile(r"This price is (?:\$[\d,]+ \(\d+%\) above|within) your stated budget of \$[\d,]+\.|"
+                           r"This monthly (?:fee|burn) \(\$[\d,]+\) is (?:above|within) your stated monthly budget of \$[\d,]+\.|"
+                           r"Your stated monthly budget is up to \$[\d,]+/month\.")
+    current_sentences = {s for _, s, _ in _budget_sentences(m, m.pricing_method or "", within=True)}
+    summary = canonical.sub(lambda match: match[0] if match[0] in current_sentences else "", summary)
+    draft = draft.model_copy(update={"executive_summary": summary})
+    collapsed = " ".join(summary.split())
+    parts = _budget_sentences(m, m.pricing_method or "", within=True)
+    missing = []
+    for money, sentence, over in parts:
+        # The other budget may have the same dollar value. Its sentence cannot name this budget.
+        own_text = collapsed
+        for _, other, _ in parts:
+            if other != sentence:
+                own_text = own_text.replace(other, "")
+        # Equal printed figures cannot be attributed from the amount alone, including noncanonical prose.
+        # Conservatively require each budget's own sentence in that case.
+        ambiguous = sum(other_money == money for other_money, _, _ in parts) > 1
+        present = sentence in collapsed if over or ambiguous or previous is not None else money in own_text
+        if not present:
+            missing.append(sentence)
+    reason = m.budget_gap_reason.strip()
+    if any(over for _, _, over in parts) and reason and " ".join(reason.split()) not in collapsed:
+        missing.append(reason)
+    if not missing:
+        return draft
+    statement = " ".join(missing)
+    if _has_executive_signature(summary):
+        summary = _ensure_executive_signature(f"{_strip_executive_signature(summary)}\n\n{statement}")
+    else:
+        summary = f"{summary.rstrip()}\n\n{statement}"
+    return draft.model_copy(update={"executive_summary": summary})
+
+
+def _method_fields(cost_model: PricingCostModel | None, method: str) -> PricingCostModel | None:
+    if cost_model is None or method == "subscription":
+        return cost_model
+    return cost_model.model_copy(update={"monthly_fee": None, "term_months": None})
+
+
+def _terms_for_draft(cost_model: PricingCostModel | None, request: ProposalWriterRequest, proposal: Proposal,
+                     session: Session) -> tuple[PricingCostModel | None, ResolvedTerms, str]:
+    from app.services import company_profile
+
+    campaigns = _proposal_campaigns(proposal)
+    method = effective_pricing_method(request, proposal, campaigns)
+    qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
+    resolved = resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "",
+                                     company_profile.get_profile(session), cost_model=cost_model, discovery=discovery_text(proposal, qa))
+    if cost_model is not None:
+        from app.services.engagement import validate_monthly_payment_terms
+
+        validate_monthly_payment_terms(cost_model, resolved.terms)
+    return (cost_model.model_copy(update={"payment_terms": resolved.terms}) if cost_model else None, resolved, method)
+
+
+def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, request: ProposalWriterRequest | None = None, *,
+                                  proposal: Proposal | None = None, session: Session | None = None, today: date | None = None) -> ProposalDraft:
+    today = today or date.today()
     data = _strengthen_executive_summary(draft, client).model_dump()
-    pricing_model = _normalize_pricing_model(draft.pricing_model, _client_billing_rate(client))
+    method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else [])
+    pricing_model = _normalize_writer_pricing(draft.pricing_model, _client_billing_rate(client), request, method, session)
+    if pricing_model and session is not None:
+        pricing_model = _apply_calendar(pricing_model, request, today=today)
     payment_terms = _payment_terms_for_request(request)
+    if proposal is not None and session is not None:
+        request = request or ProposalWriterRequest()
+        if pricing_model:
+            pricing_model, resolved, method = _terms_for_draft(pricing_model, request, proposal, session)
+            payment_terms = resolved.text
+        else:
+            from app.services import engine_pricing
+            payment_terms = engine_pricing.payment_terms_text(session, proposal)
     if pricing_model:
+        if proposal is None or session is None:
+            from app.services.engagement import validate_monthly_payment_terms
+
+            validate_monthly_payment_terms(pricing_model, request.payment_terms if request else None)
+        pricing_model = pricing_model.model_copy(update={"pricing_method": method, **({"client_budget": request.target_budget or None, "client_monthly_budget": request.target_monthly_budget or None} if request else {})})
         data["pricing_model"] = pricing_model.model_dump()
-        data["pricing"] = _render_pricing_model_markdown(pricing_model, payment_terms)
+        data["pricing"] = _render_pricing_model_markdown(pricing_model, payment_terms, method=method)
     else:
         data["pricing"] = _ensure_pricing_payment_terms(str(data["pricing"]).strip(), payment_terms)
-    return ProposalDraft.model_validate(data)
+    return ensure_budget_statement(ProposalDraft.model_validate(data))
 
 
-def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate: float) -> PricingCostModel | None:
+def _normalize_writer_pricing(cost_model, fallback_rate, request, method, session):
+    model = _normalize_pricing_model(_method_fields(cost_model, method), fallback_rate)
+    if model is None or session is None:
+        return model
+    # The fee may have changed when hours/rate were normalized. Derive pace only from the final money.
+    return _normalize_pricing_model(model, fallback_rate, pace=opening_pace(request, model, session))
+
+
+def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate: float, *, pace: float | None = None) -> PricingCostModel | None:
     if cost_model is None or not cost_model.milestones:
         return None
     rate = cost_model.billing_rate or fallback_rate or DEFAULT_BILLING_RATE
-    weekly_hours = cost_model.recommended_weekly_hours or DEFAULT_WEEKLY_HOURS
+    weekly_hours = pace if pace is not None else (cost_model.recommended_weekly_hours or DEFAULT_WEEKLY_HOURS)
     milestones = []
     for milestone in cost_model.milestones:
         hours = round(milestone.hours or sum(task.hours for task in milestone.tasks), 2)
@@ -1732,6 +2223,7 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
             tasks.append({"task": "Milestone estimate adjustment", "hours": round(hours - task_total, 2), "notes": "Balances task estimate to milestone total."})
         milestones.append(
             {
+                **milestone.model_dump(),
                 "milestone": milestone.milestone,
                 "scope": milestone.scope,
                 "tasks": tasks,
@@ -1742,21 +2234,68 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
         )
     total_hours = round(sum(item["hours"] for item in milestones), 2)
     total_budget = round(sum(item["estimate"] for item in milestones), 2)
-    timeline_weeks = max(1, math.ceil(total_hours / weekly_hours)) if weekly_hours else 1
-    return PricingCostModel(
-        billing_rate=rate,
-        recommended_weekly_hours=weekly_hours,
-        weekly_burn=round(rate * weekly_hours, 2),
-        timeline_weeks=timeline_weeks,
-        total_hours=total_hours,
-        total_budget=total_budget,
-        milestones=milestones,
-        deferred_items=cost_model.deferred_items,
-        constraint_rationale=cost_model.constraint_rationale,
-    )
+    from app.services.engagement import planned_weeks_valid
+
+    timeline_weeks = (max(1, math.ceil(max(m.end_week for m in cost_model.milestones)))
+                      if planned_weeks_valid(cost_model) else max(1, math.ceil(total_hours / weekly_hours)))
+    monthly_fee = cost_model.monthly_fee
+    if monthly_fee and cost_model.term_months:
+        monthly_fee = round(total_budget / cost_model.term_months, 2)
+    normalized = PricingCostModel.model_validate({
+        **cost_model.model_dump(),
+        "billing_rate": rate,
+        "recommended_weekly_hours": weekly_hours,
+        "weekly_burn": round(rate * weekly_hours, 2),
+        "timeline_weeks": timeline_weeks,
+        "total_hours": total_hours,
+        "total_budget": total_budget,
+        "monthly_fee": monthly_fee,
+        "milestones": milestones,
+    })
+
+    if pace is not None and planned_weeks_valid(normalized):
+        problem = _pace_week_problem(total_hours, weekly_hours, max(m.end_week for m in normalized.milestones))
+        if problem:
+            normalized = _checked_pricing_weeks(normalized, [PLANNED_WEEKS_PROBLEM + problem])
+            normalized = normalized.model_copy(update={"timeline_weeks": max(1, math.ceil(total_hours / weekly_hours))})
+    return normalized
 
 
-def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: str = PRICING_PAYMENT_TERMS) -> str:
+def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
+    rows = [f"| Blended billing rate | ${cost_model.billing_rate:,.0f}/hr |",
+            f"| Total estimated hours | {cost_model.total_hours:g} |"]
+    rows.append(f"| {'Fixed price' if method == 'fixed_price' else 'Total estimated budget'} | ${cost_model.total_budget:,.0f} |")
+    if method == "subscription" and cost_model.monthly_fee and cost_model.term_months:
+        months = f"{cost_model.term_months} month{'s' if cost_model.term_months != 1 else ''}"
+        rows.append(f"| Monthly fee | ${cost_model.monthly_fee:,.0f}/month for {months} |")
+        rows.append(f"| Pace | {cost_model.recommended_weekly_hours:g} hrs/week |")
+    elif method == "fixed_price":
+        rows.append(f"| Pace | {cost_model.recommended_weekly_hours:g} hrs/week |")
+    else:
+        rows.append(f"| Recommended weekly burn | {cost_model.recommended_weekly_hours:g} hrs/week (${cost_model.weekly_burn:,.0f}/week) |")
+    rows.append(f"| Estimated timeline | {cost_model.timeline_weeks} weeks |")
+    return rows
+
+
+def _calendar_rows(cost_model: PricingCostModel) -> list[str]:
+    rows = []
+    if cost_model.start_date_assumed and cost_model.start_date:
+        rows.append(f"| Assumed start | {_short_date(cost_model.start_date)} (to be confirmed) |")
+    option = cost_model.faster_option
+    if option:
+        if option.weekly_hours is None:
+            rows.append(f"| Faster option | Your {_short_date(option.meets)} date needs a reduced first phase |")
+        else:
+            rows.append(f"| Faster option | {option.weekly_hours} hrs/week (${option.weekly_hours * cost_model.billing_rate:,.0f}/week), "
+                        f"{option.weeks} weeks, meets {_short_date(option.meets)} |")
+    return rows
+
+
+def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: str = PRICING_PAYMENT_TERMS, *, method: str = "t_and_m") -> str:
+    from app.services.engagement import terms_from_pricing_text, validate_monthly_payment_terms
+
+    validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
+    validate_monthly_payment_terms(cost_model, terms_from_pricing_text(payment_terms))
     lines = [
         "| Milestone | Scope | Hours | Estimate | Notes |",
         "| --- | --- | ---: | ---: | --- |",
@@ -1775,12 +2314,12 @@ def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: 
             "",
             "| Pricing Summary | Amount |",
             "| --- | ---: |",
-            f"| Blended billing rate | ${cost_model.billing_rate:,.0f}/hr |",
-            f"| Total estimated hours | {cost_model.total_hours:g} |",
-            f"| Total estimated budget | ${cost_model.total_budget:,.0f} |",
-            f"| Recommended weekly burn | {cost_model.recommended_weekly_hours:g} hrs/week (${cost_model.weekly_burn:,.0f}/week) |",
-            f"| Estimated timeline | {cost_model.timeline_weeks} weeks |",
+            *_summary_rows(cost_model, method),
+            *_calendar_rows(cost_model),
+            *([f"| Your stated budget | ${cost_model.client_budget:,.0f} |"] if cost_model.client_budget else []),
+            *([f"| Your stated monthly budget | up to ${cost_model.client_monthly_budget:,.0f}/month |"] if cost_model.client_monthly_budget else []),
             "",
+            *([budget_statement(cost_model, method), ""] if budget_statement(cost_model, method) else []),
             payment_terms,
             "",
             "Additional work should be approved in writing before Hoyack expands beyond the agreed scope.",
@@ -1793,29 +2332,43 @@ def _table_cell(value: str) -> str:
     return str(value).replace("|", "\\|").replace("\n", " ").strip()
 
 
+def _money(value: float) -> str:
+    return f"${value:,.0f}" if float(value).is_integer() else f"${value:,.2f}"
+
+
 def _structured_payment_terms(terms: PaymentTerms) -> str:
     advance = int(terms.advance_percent) if float(terms.advance_percent).is_integer() else terms.advance_percent
     review = f" The client has {terms.review_days} business days to review each delivery." if terms.review_days else ""
     deposit = f"Hoyack will invoice {advance}% of the approved project budget up front as a project deposit. " if advance else ""
     if terms.type == "upwork_escrow":
         return _escrow_text(advance, "Upwork escrow") + review
+    if terms.type == "monthly_fee":  # never a deposit: the fee is billed at the start of each month
+        months = f"{terms.term_months} month{'s' if terms.term_months != 1 else ''}"
+        due = f"; invoices are due within {terms.net_days} days." if terms.net_days else "."
+        return f"Payment terms: Hoyack will invoice a flat monthly fee of {_money(terms.monthly_amount)} at the start of each month for {months}{due}" + review
     if terms.type == "deposit_monthly":
         due = f" Invoices are due within {terms.net_days} days." if terms.net_days else ""
-        return f"Payment terms: {deposit}After kickoff, Hoyack will invoice monthly based on time accrued.{due}" + review
+        ceiling = f" Monthly invoices will not exceed {_money(terms.monthly_ceiling)}." if terms.monthly_ceiling else ""
+        return f"Payment terms: {deposit}After kickoff, Hoyack will invoice monthly based on time accrued.{due}{ceiling}" + review
     days = terms.net_days or 30
     if terms.type == "substantial_completion":
         return f"Payment terms: {deposit}Hoyack will invoice upon substantial completion, with payment due {days} days after substantial completion." + review
+    if advance:  # Q7: the fixed-price deposit is credited across the milestone acceptance invoices
+        deposit = deposit.replace("as a project deposit. ", "as a project deposit, credited against the milestone acceptance invoices. ")
     return f"Payment terms: {deposit}Hoyack will invoice on acceptance of each milestone, with payment due {days} days after invoice." + review
 
 
 def _payment_terms_for_request(request: ProposalWriterRequest | None) -> str:
     if request is not None and request.payment_terms is not None:
         return _structured_payment_terms(request.payment_terms)
-    if request is None or not request.adversarial_constraints:
-        return PRICING_PAYMENT_TERMS
-    constraints = request.adversarial_constraints.lower()
+    parsed = _constraint_terms(request.adversarial_constraints or "") if request else None
+    return parsed[0] if parsed else PRICING_PAYMENT_TERMS
+
+
+def _constraint_terms(constraints: str) -> tuple[str, TermsSource] | None:
+    constraints = constraints.lower()
     if re.search(r"\bescrow\b", constraints):
-        return _escrow_payment_terms(constraints)
+        return _escrow_payment_terms(constraints), "escrow_constraints"
     no_deposit = bool(re.search(r"\b(no|without)\s+(project\s+)?deposit\b", constraints))
     substantial_completion = "substantial completion" in constraints
     days_match = re.search(r"\bnet\s*(\d{1,3})\b", constraints) or re.search(r"\b(?:due|payment due|terms?)\D{0,20}(\d{1,3})\s*days?\b", constraints)
@@ -1825,12 +2378,84 @@ def _payment_terms_for_request(request: ProposalWriterRequest | None) -> str:
         return (
             "Payment terms: Hoyack will not invoice a project deposit for this engagement. "
             f"Hoyack will invoice upon substantial completion, with payment due {due_days} days after substantial completion."
-        )
+        ), "constraint_text"
     if substantial_completion and due_days:
-        return f"Payment terms: Hoyack will invoice upon substantial completion, with payment due {due_days} days after substantial completion."
+        return f"Payment terms: Hoyack will invoice upon substantial completion, with payment due {due_days} days after substantial completion.", "constraint_text"
     if no_deposit:
-        return "Payment terms: Hoyack will not invoice a project deposit for this engagement. Remaining payment timing will follow the approved proposal terms."
-    return PRICING_PAYMENT_TERMS
+        return "Payment terms: Hoyack will not invoice a project deposit for this engagement. Remaining payment timing will follow the approved proposal terms.", "constraint_text"
+    return None
+
+
+FIXED_PRICE_DEPOSIT_PERCENT = 20
+GATE_PAYMENT_RE = re.compile(r"(?i)\bpay(?:able|ments?)?\s+(?:at|on|by|per)\s+(?:each\s+)?(?:gate|milestone)s?\b|\bpayment by milestone\b")
+MONTHLY_CAP_RE = re.compile(r"(?i)\bmonthly cap\b")
+SUBSCRIPTION_PROMPT_TERMS = (
+    "Payment terms: Hoyack will invoice a flat monthly fee (amount set by the pricing model) at the start "
+    "of each month; invoices are due within 15 days."
+)
+PRICING_METHOD_RULE = (
+    "For fixed_price and value_pricing the milestones are the payment events: each milestone "
+    "must be independently acceptable. For subscription return monthly_fee and term_months, with monthly_fee × term_months equal to "
+    "total_budget, rounded to whole dollars. For every other method set monthly_fee and term_months to null. "
+)
+
+
+def effective_pricing_method(request: ProposalWriterRequest | None, proposal: Proposal | None, campaigns: list[Campaign]) -> str:
+    if request is not None and _is_planning_request(request):
+        return "fixed_price"
+    for method in (request.pricing_method if request else None, proposal.pricing_method if proposal else None,
+                   _campaign_pricing_method(campaigns)):
+        if method and method != "auto":
+            return method
+    return "t_and_m"
+
+
+def discovery_text(proposal: Proposal, qa_records: Sequence[QARecord]) -> str:
+    return "\n".join([proposal.notes or ""] + [r.answer or "" for r in qa_records]).strip()
+
+
+def _method_terms(method, *, request, constraints, discovery, profile, cost_model) -> PaymentTerms | None:
+    if method == "fixed_price":
+        gated = GATE_PAYMENT_RE.search(constraints) or GATE_PAYMENT_RE.search(discovery)
+        return PaymentTerms(type="net", advance_percent=0 if gated else FIXED_PRICE_DEPOSIT_PERCENT, net_days=30)
+    if method == "subscription":
+        if cost_model is None:
+            return None
+        if cost_model.monthly_fee and cost_model.term_months:
+            return PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15,
+                                monthly_amount=cost_model.monthly_fee, term_months=cost_model.term_months)
+    default = profile.default_payment_terms
+    if method in ("value_pricing", "license"):
+        return default or PaymentTerms(type="deposit_monthly", advance_percent=20)
+    cap_asked = request.target_monthly_budget is not None or MONTHLY_CAP_RE.search(constraints) or MONTHLY_CAP_RE.search(discovery)
+    ceiling = math.ceil(cost_model.weekly_burn * 52 / 12 / 100) * 100 if cost_model and cap_asked else None
+    return PaymentTerms(type="deposit_monthly", advance_percent=default.advance_percent if default else 20,
+                        net_days=default.net_days if default else None, monthly_ceiling=ceiling)
+
+
+def resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal, campaigns: list[Campaign], constraints: str,
+                          profile: CompanyProfile, *, cost_model: PricingCostModel | None = None, discovery: str = "") -> ResolvedTerms:
+    if _is_planning_request(request):
+        return ResolvedTerms(request.payment_terms, _payment_terms_for_request(request), "planning")
+    text = ""
+    if request.payment_terms is not None:
+        terms, source = request.payment_terms, "request"
+    elif proposal.payment_terms:
+        terms, source = PaymentTerms.model_validate(proposal.payment_terms), "proposal"
+    elif parsed := _constraint_terms(constraints):
+        terms, (text, source) = None, parsed
+    else:
+        terms = _method_terms(effective_pricing_method(request, proposal, campaigns), request=request, constraints=constraints,
+                              discovery=discovery, profile=profile, cost_model=cost_model)
+        source = "method"
+    text = _structured_payment_terms(terms) if terms else (text or SUBSCRIPTION_PROMPT_TERMS)
+    if proposal.upwork_safe and (terms is None or terms.type != "upwork_escrow"):
+        # Coerce the resolved text as well: free-text/no-deposit and pre-pricing subscription have no structured terms yet.
+        from app.services.engagement import terms_from_pricing_text
+        terms = terms or terms_from_pricing_text(text) or PaymentTerms(type="upwork_escrow", advance_percent=0)
+        terms = terms.model_copy(update={"type": "upwork_escrow"})
+        text, source = _structured_payment_terms(terms), "upwork"
+    return ResolvedTerms(terms, text, source)
 
 
 def _escrow_payment_terms(constraints: str) -> str:

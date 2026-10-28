@@ -1,3 +1,4 @@
+import { CommercialTerms } from "./CommercialTerms";
 import { AdversarialReview } from "./AdversarialReview";
 import { EngineRuns, ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
 import { VisualsPanel } from "./VisualsPanel";
@@ -34,7 +35,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
-import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PaymentTerms, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
 import "./styles.css";
 import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
@@ -1749,13 +1750,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [includeCharts, setIncludeCharts] = useState(true);
   const [includeGlance, setIncludeGlance] = useState(true);
   const [hideScopeLimitations, setHideScopeLimitations] = useState(false);
-  const [supportPercent, setSupportPercent] = useState("");
-  const [paymentType, setPaymentType] = useState("");
-  const [advancePercent, setAdvancePercent] = useState("20");
-  const [reviewDays, setReviewDays] = useState("");
-  const [netDays, setNetDays] = useState("");
-  const [pinnedExperience, setPinnedExperience] = useState("");
-  const [excludedExperience, setExcludedExperience] = useState("");
+
   const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
   const [latestDocument, setLatestDocument] = useState<GeneratedDocument | null>(null);
   const [previewMode, setPreviewMode] = useState<"markdown" | "pdf">("markdown");
@@ -1817,13 +1812,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     setIncludeCharts(proposal.data.include_charts !== false);
     setIncludeGlance(proposal.data.include_glance !== false);
     setHideScopeLimitations(Boolean(proposal.data.hide_scope_limitations));
-    setSupportPercent(proposal.data.support_annual_percent == null ? "" : String(proposal.data.support_annual_percent));
-    setPaymentType(proposal.data.payment_terms?.type ?? "");
-    setAdvancePercent(String(proposal.data.payment_terms?.advance_percent ?? 20));
-    setReviewDays(proposal.data.payment_terms?.review_days ? String(proposal.data.payment_terms.review_days) : "");
-    setNetDays(proposal.data.payment_terms?.net_days ? String(proposal.data.payment_terms.net_days) : "");
-    setPinnedExperience((proposal.data.experience?.pinned ?? []).join(", "));
-    setExcludedExperience((proposal.data.experience?.excluded ?? []).join(", "));
+
   }, [proposal.data, proposalId]);
 
   // Clear the planning controls whenever the proposal changes. Declared before the
@@ -2061,29 +2050,6 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     },
     onError: (error) => {
       toast({ status: "error", title: "MSA selection failed", description: error instanceof Error ? error.message : "Unknown error" });
-    },
-  });
-  // Commercial terms save on their own, so other panels' saves never overwrite terms set through MCP.
-  const commercialTermsMutation = useMutation({
-    mutationFn: () =>
-      api.updateProposal(proposalId, {
-        support_annual_percent: supportPercent === "" ? null : Number(supportPercent),
-        payment_terms: paymentType
-          ? {
-              type: paymentType as PaymentTerms["type"],
-              advance_percent: Number(advancePercent) || 0,
-              review_days: reviewDays ? Number(reviewDays) : null,
-              net_days: netDays ? Number(netDays) : null,
-            }
-          : null,
-        experience: { pinned: splitIds(pinnedExperience), excluded: splitIds(excludedExperience) },
-      }),
-    onSuccess: () => {
-      refresh();
-      toast({ status: "success", title: "Commercial terms saved" });
-    },
-    onError: (error) => {
-      toast({ status: "error", title: "Save failed", description: error instanceof Error ? error.message : "Unknown error" });
     },
   });
   const updateProposalSettingsMutation = useMutation({
@@ -2752,40 +2718,9 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             title="Commercial Terms"
             isOpen={openGeneratorPanels.settingsCommercial ?? false}
             onToggle={() => toggleGeneratorPanel("settingsCommercial")}
-            meta={paymentType || "from constraints"}
+            meta={proposal.data?.payment_terms?.type || "from constraints"}
           >
-            <Stack spacing={3}>
-              <FormControl>
-                <FormLabel>Ongoing support (% of total project price per year; blank or 0 = not offered)</FormLabel>
-                <Input type="number" min={0} max={100} value={supportPercent} onChange={(event) => setSupportPercent(event.target.value)} />
-              </FormControl>
-              <FormControl>
-                <FormLabel>Payment terms</FormLabel>
-                <select className="select" value={paymentType} onChange={(event) => setPaymentType(event.target.value)}>
-                  <option value="">Read from constraints (legacy)</option>
-                  <option value="upwork_escrow">Upwork escrow per milestone</option>
-                  <option value="deposit_monthly">Deposit then monthly</option>
-                  <option value="substantial_completion">On substantial completion</option>
-                  <option value="net">On milestone acceptance, net days</option>
-                </select>
-              </FormControl>
-              <HStack>
-                <Input type="number" min={0} max={100} placeholder="Advance %" value={advancePercent} onChange={(event) => setAdvancePercent(event.target.value)} isDisabled={!paymentType} />
-                <Input type="number" min={1} placeholder="Review days" value={reviewDays} onChange={(event) => setReviewDays(event.target.value)} isDisabled={!paymentType} />
-                <Input type="number" min={1} placeholder="Net days" value={netDays} onChange={(event) => setNetDays(event.target.value)} isDisabled={!paymentType} />
-              </HStack>
-              <FormControl>
-                <FormLabel>Relevant experience: pinned ids (comma separated)</FormLabel>
-                <Input value={pinnedExperience} onChange={(event) => setPinnedExperience(event.target.value)} placeholder="e.g. sage-expertise" />
-              </FormControl>
-              <FormControl>
-                <FormLabel>Relevant experience: excluded ids</FormLabel>
-                <Input value={excludedExperience} onChange={(event) => setExcludedExperience(event.target.value)} />
-              </FormControl>
-              <Button colorScheme="blue" variant="outline" onClick={() => commercialTermsMutation.mutate()} isLoading={commercialTermsMutation.isPending}>
-                Save Commercial Terms
-              </Button>
-            </Stack>
+            {proposal.data && <CommercialTerms proposal={proposal.data} onSaved={refresh} />}
           </CollapsibleSection>
           <CollapsibleSection
             title="Contract Selector"
@@ -3473,11 +3408,6 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <App />
   </React.StrictMode>,
 );
-
-
-function splitIds(value: string): string[] {
-  return value.split(",").map((item) => item.trim()).filter(Boolean);
-}
 
 function CompanyProfileView() {
   const toast = useToast();

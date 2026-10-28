@@ -125,7 +125,7 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     from app.schemas.proposal_writer import ProposalDraft
     from app.services import document_service
     from app.services.engine_pricing import bind_standard
-    from app.services.msa_fields import binds_schedules, fill_msa, msa_values_and_gaps, used_keys
+    from app.services.msa_fields import binds_schedules, drop_unknown_address, fill_msa, msa_values_and_gaps, used_keys
     from app.services.msa_template_service import read_msa_template
 
     proposal = session.get(Proposal, proposal_id)
@@ -138,7 +138,7 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
     draft = bind_standard(session, proposal, draft)
     values, gaps = msa_values_and_gaps(proposal, session.get(Client, proposal.client_id), draft if isinstance(draft, ProposalDraft) else None)
     used = used_keys(text)
-    _, missing = fill_msa(text, values)
+    _, missing = fill_msa(drop_unknown_address(text, gaps), values)
     return {
         "template": proposal.msa_template,
         "binds_schedules": binds_schedules(text),

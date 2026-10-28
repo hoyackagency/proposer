@@ -5,6 +5,7 @@ import pytest
 
 import app.services.document_service as document_service
 from app.services.layout.holes import LIMITS
+from app.services.layout.repair import GRAPH_TRIED, NO_FIT
 from tests.pipeline import artifacts as art, flow, scripts
 
 pytestmark = pytest.mark.pipeline
@@ -73,13 +74,13 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     # WS13: numbered sections in the text layer, and the glance chart is Figure 1.1.
     assert art.pdf_has_numbered_headings(text), text[:1500]
     assert art.pdf_first_figure_ok(text, art.print_html_chart_count(result.print_html)), text[:3000]
-    assert art.print_html_chart_count(result.print_html) == 3 and art.docx_chart_count(docx) == 3 and len(art.markdown_figures(md)) == 3
+    assert art.print_html_chart_count(result.print_html) == 2 and art.docx_chart_count(docx) == 2 and len(art.markdown_figures(md)) == 2
     assert "Engagement at a Glance" in result.markdown
     assert art.docx_visual_count(docx) == 1
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert scripts.GUARANTEE not in result.markdown and scripts.FIXED_SUMMARY in result.markdown and scripts.NEW_LIMITATION in result.markdown
     preamble = art.msa_preamble(result.markdown)
-    assert "Acme Intake (synthetic), a privately held company with offices located at Unknown address" in preamble, preamble
+    assert "Acme Intake (synthetic), a privately held company (“Client”)" in preamble, preamble
 
     # The owner answers that claim; one answer pass applies it and its run becomes the finalized draft.
     status = flow.answer_and_apply(pipeline.http, result.proposal_id, review["panel_id"], outside, scripts.OWNER_ANSWER)
@@ -134,12 +135,18 @@ def test_pipeline_exports_with_kit(pipeline) -> None:
     result = flow.run_pipeline(pipeline, scenario)
     assert result.review["status"] == "completed" and result.review["revision_status"] == "applied", result.review
     assert result.layout["state"] == "ready" and result.layout["declined"] == [], result.layout
+    assert result.layout["counts"]["candidates"] == 2, result.layout
     assert result.layout["counts"]["pull_lines"] == 1 and result.layout["prepared_at"], result.layout
     (kit_call,) = pipeline.gateway.calls_of("layout_kit")
     assert kit_call.profile == "layout-editor" and kit_call.schema_title == "LayoutKit"
     assert kit_call.body["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
     assert "Set draft_hash" in kit_call.user_text and DRAFT["issues_you_face"][:60] in kit_call.user_text
     layout = result.checks["pdf"]["layout"]
+    assert layout["repairs"], layout   # LC1: this scenario must place at least one kit item
+    assert any(r["rung"] in ("chart", "labelled_figure", "pull_line", "filler", "tightened") for r in layout["repairs"]), layout
+    assert all(r["rung"] != "pull_line" or r["detail"] == GRAPH_TRIED.format(reason=NO_FIT) for r in layout["repairs"]), layout
+    assert any(d["item"] == "candidate current_future (Issues You Face)"
+               and d["reason"] == "half footprint does not serve a small hole" for d in layout["declined"]), layout
     assert layout["kit_state"] == "ready" and layout["renders"] <= 4, layout
     assert result.checks["docx"]["layout"] is None  # repairs are PDF-only
     status = flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/automatic-review"))
@@ -147,3 +154,71 @@ def test_pipeline_exports_with_kit(pipeline) -> None:
     for fmt, check in result.checks.items():
         assert flow.block_names(check) == [] and flow.warn_names(check) == [], (fmt, check)
     flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "layout.kit"})
+
+
+OVER_REASON = "The approval queue and the audit export are protected scope, and together they need the full pilot hours."
+
+
+def test_over_budget_fixed_price_write_names_the_budget(pipeline) -> None:
+    """§7.2: a fixed-price write over the client's $12,000 budget prints the budget row and the gap sentence in Pricing,
+    and the Executive Summary carries the statement after the master revision (finalisation restores it)."""
+    draft = {**DRAFT, "pricing_model": {**DRAFT["pricing_model"], "budget_gap_reason": OVER_REASON}}
+    scenario = flow.Scenario(
+        name="over-budget",
+        client={"company_name": "Acme Intake (synthetic)", "contact_name": "Jordan Lee", "contact_title": "Operations Lead", "billing_rate": 150},
+        proposal={"title": "Acme intake pilot", "project_name": "Acme intake pilot", "pricing_method": "fixed_price", "msa_template": "MSA-2026.md"},
+        draft=draft, visuals=False, expected_warns=[],
+        write_body={**flow.Scenario.__dataclass_fields__["write_body"].default_factory(), "target_budget": 12000})
+    result = flow.run_pipeline(pipeline, scenario)
+    sentence = f"This price is $3,000 (25%) above your stated budget of $12,000. {OVER_REASON}"
+    pricing = result.markdown.split("# Pricing", 1)[1].split("\n# ", 1)[0]
+    summary = result.markdown.split("# Executive Summary", 1)[1].split("\n# ", 1)[0]
+    assert "| Your stated budget | $12,000 |" in pricing and sentence in pricing, pricing
+    assert sentence in summary, summary
+    for fmt, check in result.checks.items():
+        assert flow.block_names(check) == [] and "budget_unstated" not in flow.warn_names(check), (fmt, check)
+
+    pricing = result.markdown.split("# Pricing", 1)[1].split("\n# ", 1)[0]
+    assert "credited against the milestone acceptance invoices" in pricing and "on acceptance of each milestone" in pricing
+    assert "| Fixed price |" in pricing and "Recommended weekly burn" not in pricing and pricing.count("Payment terms:") == 1
+    glance = result.markdown.split("# Engagement at a Glance", 1)[1].split("\n# ", 1)[0]
+    assert "Month " not in glance and "Payment terms:" not in glance
+
+
+TERM_SENTENCE = ("Term: notwithstanding Section 5.1.1, this Statement of Work runs for an initial six months and then month to month; "
+                 "either Party may end it on thirty (30) days' notice.")
+CLIENT = {"company_name": "Acme Intake (synthetic)", "contact_name": "Jordan Lee", "contact_title": "Operations Lead", "billing_rate": 150}
+
+
+def test_subscription_month_to_month_prints_the_fee_and_the_sow_term(pipeline) -> None:
+    draft = {**DRAFT, "pricing_model": {**DRAFT["pricing_model"], "monthly_fee": 2500, "term_months": 6}}
+    scenario = flow.Scenario(
+        name="subscription-m2m", client=CLIENT, draft=draft, visuals=False, layout=False,
+        proposal={"title": "Acme ops subscription", "project_name": "Acme ops subscription", "pricing_method": "subscription",
+                  "msa_template": "MSA-2026.md"},
+        expected_warns=["msa_placeholder", "msa_placeholder", "msa_placeholder"],
+        write_body={"input_text": "Six months, then month to month.", "force_llm": True, "allow_research_plan": False,
+                    "research_mode": "off", "pricing_method": "subscription",
+                    "engagement_term": {"initial_months": 6, "then": "month_to_month"}})
+    result = flow.run_pipeline(pipeline, scenario)
+    assert TERM_SENTENCE in result.markdown
+    assert result.markdown.count("Term: notwithstanding Section 5.1.1") == 1   # 5.1.1 itself stays standard: pinned by tests/test_msa_fields.py
+    # (the pipeline fixture tests/pipeline/fixtures/MSA-2026.md has no 5.1.1 clause and no {{initial_term_months}})
+    assert "$2,500" in result.markdown.split("# Pricing", 1)[1]        # Task 13's monthly-fee terms print the fee
+
+
+def test_short_bid_write_omits_the_glance_and_experience_and_keeps_the_msa(pipeline) -> None:
+    scenario = flow.Scenario(
+        name="short-bid", client=CLIENT, draft=DRAFT, visuals=False, layout=False,
+        proposal={"title": "Acme intake fix", "project_name": "Acme intake fix", "pricing_method": "t_and_m",
+                  "msa_template": "MSA-2026.md", "payment_terms": {"type": "deposit_monthly", "advance_percent": 20}},
+        expected_warns=["msa_placeholder", "msa_placeholder", "msa_placeholder"],
+        write_body={"input_text": "Please keep it to one page if possible.", "force_llm": True, "allow_research_plan": False,
+                    "research_mode": "off"})
+    result = flow.run_pipeline(pipeline, scenario)
+    runs = flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/agents/runs"))
+    first = min((r for r in runs if r["agent_name"] == "proposal_writer"), key=lambda r: r["created_at"])
+    assert json.loads(first["input_json"])["short_bid"] is True
+    assert "Engagement at a Glance" not in result.markdown and "Relevant Experience" not in result.markdown
+    assert "Master Services Agreement" in result.markdown   # §12 Q2
+    assert art.print_html_chart_count(result.print_html) <= 2   # no investment chart; phases (never hours beside it, Q1)

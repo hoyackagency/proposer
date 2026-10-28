@@ -32,6 +32,7 @@ class TaskSpec:
     expected_output: str
     context: tuple[str, ...] = ()  # names of earlier tasks whose raw replies this task reads, in this order
     profile: str | None = None  # the Hermes profile that answers this task (WS18); None: the sequence's profile
+    reasoning_effort: str | None = None  # None keeps the profile's own effort
 
 
 def system_message(persona: Persona) -> str:
@@ -71,7 +72,10 @@ def run_sequence(
         seen.add(task.name)
     outputs: dict[str, str] = {}
     for task in tasks:
-        outputs[task.name] = hermes_client.chat_text(task.profile or profile, _messages(task, prior | outputs), timeout=timeout)
+        outputs[task.name] = hermes_client.chat_text(
+            task.profile or profile, _messages(task, prior | outputs), timeout=timeout,
+            **({"reasoning_effort": task.reasoning_effort} if task.reasoning_effort else {}),
+        )
     return outputs
 
 
@@ -92,5 +96,6 @@ def follow_up(profile: str, task: TaskSpec, outputs: dict[str, str], reply: str,
         f"\n\nFollow-up on that reply:\n{message}"
     )
     return hermes_client.chat_text(
-        task.profile or profile, [system, {"role": "user", "content": folded}], timeout=timeout
+        task.profile or profile, [system, {"role": "user", "content": folded}], timeout=timeout,
+        **({"reasoning_effort": task.reasoning_effort} if task.reasoning_effort else {})
     )

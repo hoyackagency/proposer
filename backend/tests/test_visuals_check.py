@@ -46,3 +46,12 @@ def test_placed_visuals_and_captions_pass_the_other_checks(visual_db) -> None:
     place_all(s, p)
     ids = _ids(docs.generate_markdown(s, p.id, force=True, output_dir=visual_db.tmp_path / "d"))
     assert "visual_unapproved" not in ids and "raw_markdown" not in ids
+
+
+def test_export_counts_the_ready_candidates(visual_db) -> None:
+    s, p = visual_db.session, visual_db.proposal
+    add_candidate(s, p.id, "cover")
+    add_candidate(s, p.id, "cover")
+    record = docs.generate_markdown(s, p.id, force=True, output_dir=visual_db.tmp_path / "count")
+    finding = next(f for f in json.loads(record.check_report_json)["findings"] if f["id"] == "visual_unapproved")
+    assert "Cover: 2 candidates ready, none picked" in finding["message"]

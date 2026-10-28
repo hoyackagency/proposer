@@ -1,22 +1,27 @@
 """The layout_editor sidecar run (Task 10): one queued AgentRun per proposal, superseded by a newer one, processed in the
 review worker's loop, read back by the export as the kit bound to the current draft. No model call here: the structured
-call is patched the way tests/test_adversarial.py patches gov_writer_service._call_json."""
+call patches hermes_client.chat_json_raw and returns unvalidated JSON objects."""
 
 # ruff: noqa: F811 — pytest injects imported fixtures into test arguments
 
 import json
 import threading
+import typing
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlmodel import Session, select
 
-from app.models import AgentRun
+from app.core.config import get_settings
+from app.models import AgentRun, Proposal
 from app.models.adversarial import ReviewDispatch
-from app.services import gov_writer_service, llm_ledger
+from app.services import gov_writer_service, hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.adversarial.packet import canonical
 from app.services.adversarial.worker import process_panel, run_worker
-from app.services.layout import editor
+from app.services.layout import editor, registry
+from tests.layout import row_fixtures
 from app.services.layout.kit import ChartCandidate, LayoutKit, PullLine, draft_hash
 from tests.test_adversarial import FakeTransport, base_raw, env, launch, reset, writer  # noqa: F401
 
@@ -117,13 +122,14 @@ def test_kit_status_shape(env):
     assert status["declined"] == [dropped] and status["error"] is None
 
 
-def scripted_call(kit: LayoutKit, seen: list):
-    """gov_writer_service._call_json's seam, as tests/test_adversarial.py:241-263 patches it: records the prompt, the
-    schema, the call options and the ledger caller in force, then answers the kit."""
-    def call_json(prompt, schema, request, **options):
-        seen.append((prompt, schema, options, llm_ledger.current().caller))
-        return kit
-    return call_json
+def scripted_call(kit, seen: list):
+    """hermes_client.chat_json_raw's seam: records (profile, system, user, options, ledger caller) and answers the kit as raw JSON."""
+    answer = kit if isinstance(kit, dict) else kit.model_dump(mode="json")
+
+    def call(profile, system, user, **options):
+        seen.append((profile, system, user, options, llm_ledger.current().caller))
+        return answer
+    return call
 
 
 def test_process_job_stores_accepted_kit_and_declined(env, monkeypatch):
@@ -135,15 +141,15 @@ def test_process_job_stores_accepted_kit_and_declined(env, monkeypatch):
                          pull_lines=[PullLine(section="Overview & Objectives", text=SHORT),
                                      PullLine(section="Issues You Face", text=LONG)])
     seen = []
-    monkeypatch.setattr(gov_writer_service, "_call_json", scripted_call(answered, seen))
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(answered, seen))
     with Session(engine) as s:
         job_id = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
         s.commit()
     assert editor.process_layout_jobs(engine) == 1
-    ((prompt, schema, options, caller),) = seen
-    assert schema is LayoutKit and caller == "layout.kit"
-    assert options["role"] == "layout" and options["retries"] == 0 and options["reasoning_effort"] == "high"
-    assert options["config"]["hermes_profile"] == "layout-editor"
+    ((profile, system, prompt, options, caller),) = seen
+    assert profile == "layout-editor" and caller == "layout.kit" and system == gov_writer_service.GOV_JSON_SYSTEM
+    assert options == {"timeout": get_settings().hermes_timeout_seconds, "reasoning_effort": "high"}
+    assert json.loads(prompt.rsplit("\nJSON schema:\n", 1)[1])["title"] == "LayoutKit"
     for heading in ("Overview & Objectives", "Issues You Face", "Solutions That Define Success",
                     "Scope Limitations (Phase 1)", "Pricing", "Executive Summary"):
         assert heading in prompt, heading
@@ -165,7 +171,7 @@ def test_process_job_stores_accepted_kit_and_declined(env, monkeypatch):
     # A kit with nothing usable is stored failed with its declined list (P41); the earlier kit still serves the same draft.
     nothing_usable = answered.model_copy(update={"candidates": [],
                                                  "pull_lines": [PullLine(section="Issues You Face", text=LONG)]})
-    monkeypatch.setattr(gov_writer_service, "_call_json", scripted_call(nothing_usable, seen))
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(nothing_usable, seen))
     with Session(engine) as s:
         again_id = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
         s.commit()
@@ -240,7 +246,7 @@ def test_layout_jobs_wait_while_a_panel_is_active(env, monkeypatch):
     queued job waits (stays queued, is not failed) while any panel is active, and runs once the panel has settled."""
     engine, pid = env
     seen = []
-    monkeypatch.setattr(gov_writer_service, "_call_json", scripted_call(
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(
         LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)]), seen))
     with Session(engine) as s:
         job_id = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
@@ -329,13 +335,13 @@ def test_one_kit_job_per_call_so_a_new_panel_runs_first(env, monkeypatch):
     seen, started = [], []
     answer = LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)])
 
-    def call_json(prompt, schema, request, **options):
-        seen.append(prompt)
+    def call_json(profile, system, user, **options):
+        seen.append(user)
         if not started:
             started.append(launch(env))   # a review on proposal A starts while kit A runs: B has no review of its own
-        return answer
+        return answer.model_dump(mode="json")
 
-    monkeypatch.setattr(gov_writer_service, "_call_json", call_json)
+    monkeypatch.setattr(hermes_client, "chat_json_raw", call_json)
     with Session(engine) as s:
         first = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
         second = editor.enqueue_layout_kit(s, other, reason="on_demand").id
@@ -356,7 +362,7 @@ def test_upwork_safe_toggle_makes_the_kit_stale(env, monkeypatch):
     engine, pid = env
     settle_dispatch(engine, pid)
     raw = base_raw(env)
-    monkeypatch.setattr(gov_writer_service, "_call_json", scripted_call(
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(
         LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)]), []))
 
     def set_flag(value):
@@ -391,16 +397,308 @@ def test_finish_settles_quietly_when_the_proposal_was_deleted(env, monkeypatch, 
     engine, pid = env
     settle_dispatch(engine, pid)
 
-    def call_json(prompt, schema, request, **options):
+    def call_json(profile, system, user, **options):
         with Session(engine) as s:
             s.delete(s.get(Proposal, pid))
             s.commit()
-        return LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)])
+        return LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)]).model_dump(mode="json")
 
-    monkeypatch.setattr(gov_writer_service, "_call_json", call_json)
+    monkeypatch.setattr(hermes_client, "chat_json_raw", call_json)
     with Session(engine) as s:
         editor.enqueue_layout_kit(s, pid, reason="on_demand")
         s.commit()
     with caplog.at_level("INFO", logger=editor.LOGGER.name):
         assert editor.process_layout_jobs(engine) == 1
     assert jobs(engine, pid) == [] and "no longer exists" in caplog.text
+
+
+# --- rc.3 §3.1 P1, P5: the row contract the prompt names, generated from the registry --------------------------------------
+
+MIN_ROWS = {"phase_gate": 3, "scope_table": 3, "capability_map": 8, "current_future": 4, "cadence": 3, "risk_register": 5,
+            "risk_heatmap": 5, "commitments": 2, "phase_gates": 2, "kpi_before_after": 2}
+OFFERED = ["phases", "milestone", "phase_gate", "scope_table", "capability_map", "current_future", "cadence", "risk_heatmap",
+           "risk_register", "pricing_bar", "investment", "kpi_before_after", "hours", "commitments", "phase_gates"]
+
+
+def _row_model(kind):
+    return typing.get_args(kind.data_schema.model_fields["rows"].annotation)[0]
+
+
+def test_offered_kinds_carry_the_row_contract():
+    offered = {entry["key"]: entry for entry in editor.offered_kinds()}
+    assert list(offered) == OFFERED
+    for key, entry in offered.items():
+        kind = registry.REGISTRY[key]
+        assert "data_source" not in entry and entry["needs_rows"] is (not registry.computes_own_data(kind))
+        if not entry["needs_rows"]:
+            assert set(entry) == {"key", "label", "fits_sections", "needs_rows"}
+            continue
+        model = _row_model(kind)
+        assert set(entry["row_fields"]) == set(model.model_fields)
+        assert {n for n, f in entry["row_fields"].items() if f["required"]} == {n for n, f in model.model_fields.items() if f.is_required()}
+        assert entry["rows"]["min"] == kind.min_rows == MIN_ROWS[key]
+        assert (entry["min_text"], entry["claim"]) == (kind.min_text, kind.claim)
+    assert set(MIN_ROWS) == {k for k, e in offered.items() if e["needs_rows"]}
+    assert {k: offered[k]["rows"]["max"] for k in MIN_ROWS} == {
+        "phase_gate": 6, "scope_table": 12, "capability_map": 12, "current_future": 12, "cadence": 6, "risk_register": 12,
+        "risk_heatmap": 9, "commitments": 6, "phase_gates": 6, "kpi_before_after": 3}
+    assert offered["phase_gate"]["row_fields"] == {"phase": {"type": "string", "required": True},
+                                                   "exit_criteria": {"type": "list of strings", "required": True},
+                                                   "weeks": {"type": "integer", "required": False},
+                                                   "gate": {"type": "string", "required": False}}
+    assert offered["risk_register"]["row_fields"]["likelihood"] == {"type": "string", "required": True, "enum": ["Low", "Medium", "High"]}
+    assert offered["phase_gates"]["row_fields"]["exit_criteria"] == {"type": "list of strings or string", "required": True}
+    assert offered["kpi_before_after"]["row_fields"]["current"] == {"type": "number", "required": True}
+    assert offered["kpi_before_after"]["candidate_fields"] == {"assumption": "required, one sentence restating the draft"}
+    assert [k for k, e in offered.items() if "candidate_fields" in e] == ["kpi_before_after"]
+
+
+def test_offered_kinds_never_offer_engine_kinds_and_honour_exclude():
+    keys = {entry["key"] for entry in editor.offered_kinds()}
+    assert not keys & {"timeline", "cone", "heatmap"}
+    assert {entry["key"] for entry in editor.offered_kinds(exclude=frozenset({"phases", "hours"}))} == keys - {"phases", "hours"}
+
+
+def test_excluded_kinds_follow_the_bound_schedule():
+    from app.schemas.payment_terms import PaymentTerms
+    from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate
+    from app.services import engagement
+
+    two = PricingCostModel(billing_rate=150, recommended_weekly_hours=15, weekly_burn=2250, timeline_weeks=4, total_hours=60, total_budget=9000,
+                           milestones=[PricingMilestoneEstimate(milestone=m, scope="s", hours=30, estimate=4500) for m in ("Build", "Launch")])
+    one = two.model_copy(update={"milestones": two.milestones[:1], "total_hours": 30, "total_budget": 4500, "timeline_weeks": 2})
+    engine_kinds = {"heatmap", "timeline", "cone"}
+    assert editor.excluded_kinds("model", engagement.from_pricing_model(two, None), glance=False) == engine_kinds | {"phases", "hours"}
+    deposit = PaymentTerms(type="deposit_monthly", advance_percent=20)   # two invoices: kinds_for adds investment
+    assert editor.excluded_kinds("model", engagement.from_pricing_model(two, deposit), glance=False) == engine_kinds | {"phases", "hours", "investment"}
+    assert editor.excluded_kinds("model", engagement.from_pricing_model(one, None), glance=True) == engine_kinds | {"investment"}
+    assert editor.excluded_kinds("model", None, glance=False) == engine_kinds
+
+
+def test_kit_prompt_names_every_row_field_and_the_risk_count():
+    kinds = editor.offered_kinds()
+    prompt = editor.kit_prompt({"Pricing": "P."}, kinds, draft_hash="h")
+    for entry in kinds:
+        for name in entry.get("row_fields", {}):
+            assert f'"{name}"' in prompt, (entry["key"], name)
+    fillers = json.loads(prompt.split("\nFiller fields:\n", 1)[1].split("\n", 1)[0])
+    assert fillers["engagement_cadence"]["row_fields"] == registry.row_fields(registry.REGISTRY["cadence"])
+    assert fillers["phase_gates"]["row_fields"] == registry.row_fields(registry.REGISTRY["phase_gates"])
+    assert fillers["risk_management"]["risk_fields"] == registry.row_fields(registry.REGISTRY["risk_register"])
+    assert fillers["risk_management"]["risks"] == {"min": 5, "max": 9}
+    assert "5 to 9 risks" in prompt and "at most two filler sections" in prompt
+    for sentence in (editor.KIT_ROWS_SENTENCE, editor.KIT_QUOTES_SENTENCE, editor.KIT_ASSUMPTION_SENTENCE):
+        assert sentence in prompt
+    assert "from that section in source_quotes" not in prompt and '"data_source"' not in prompt
+
+
+@pytest.mark.parametrize("key", sorted(MIN_ROWS))
+def test_dense_rows_from_the_advertised_fields_validate(key):
+    kind = registry.REGISTRY[key]
+    rows = row_fixtures.dense_rows(kind)
+    assert len(rows) >= kind.min_rows and all(set(row) <= set(registry.row_fields(kind)) for row in rows)
+    payload = {"rows": rows, **({"assumption": "The targets assume eight weeks of pilot use."} if key == "kpi_before_after" else {})}
+    assert kind.min_density(kind.data_schema.model_validate(payload))
+
+
+# --- rc.3 §3.1 P7, P8; §3.12: raw intake, the proposed store, the offer-bound hash, the regeneration trigger -----------------
+
+def test_draft_hash_without_offer_is_unchanged():
+    raw = {"overview_objectives": "Acme needs a controlled intake pilot.", "pricing": "100 hours at $150/hour, total $15,000.",
+           "scope_limitations": ["Buyer supplies mailbox access."]}
+    assert draft_hash(raw) == "c12a868206a4d6e32730412d474b1337a325e79ecc95546caa5203492f428c20"   # the da8fa99 hash
+    assert draft_hash(raw, None) == draft_hash(raw)
+    assert draft_hash(raw, "R1@30") == "d506b31f987c96bdf0b76fd5277774aa5f0ba13e24ce98a3e54e621ca4a438ed"
+    assert draft_hash(raw, "R2@30") != draft_hash(raw, "R1@30")
+
+
+def test_an_engine_offer_binds_the_kit(env):
+    engine, pid = env
+    raw = base_raw(env)
+    plain = LayoutKit(draft_hash=draft_hash(raw), pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)])
+    completed_job(engine, pid, plain)
+    with Session(engine) as s:
+        assert editor.latest_kit(s, pid, raw) == (plain, "ready")
+        proposal = s.get(Proposal, pid)
+        proposal.engine_offer_json = json.dumps({"run_id": "r", "row_id": "R1@30"})
+        s.add(proposal)
+        s.commit()
+        assert editor.latest_kit(s, pid, raw) == (None, "stale")
+        job = editor.enqueue_layout_kit(s, pid, reason="offer_changed")
+        assert json.loads(job.input_json)["draft_hash"] == draft_hash(raw, "R1@30")
+        s.commit()
+    bound = plain.model_copy(update={"draft_hash": draft_hash(raw, "R1@30")})
+    completed_job(engine, pid, bound)
+    with Session(engine) as s:
+        assert editor.latest_kit(s, pid, raw) == (bound, "ready")
+
+
+def test_reasons_include_the_rc3_triggers():
+    assert editor.REASONS == ("review_terminal", "owner_edit", "answers_pass", "section_regenerated", "on_demand",
+                              "review_disabled", "offer_changed")
+
+
+def test_parse_kit_declines_one_invalid_item_and_keeps_the_rest():
+    raw = {"draft_hash": "model-echo",
+           "candidates": [{"section": "Pricing", "kind": "pricing_bar"}, {"section": "Pricing"}],
+           "tightened": "not a list",
+           "fillers": [{"key": "risk_management", "heading": "How we manage risk", "text": "t", "risks": [{"risk": "r"}]}],
+           "pull_lines": [{"section": "Overview & Objectives", "text": SHORT}]}
+    kit, declined, invalid = editor.parse_kit(raw, draft_hash="h" * 64)
+    assert kit.draft_hash == "h" * 64   # the app's binding, whatever the model echoed
+    assert [c.kind for c in kit.candidates] == ["pricing_bar"] and kit.tightened == [] and kit.fillers == []
+    assert [p.text for p in kit.pull_lines] == [SHORT]
+    assert [(d.item, d.reason) for d in declined] == [
+        ("candidates[1]", "candidates[1]: invalid: kind: Field required"),
+        ("tightened", "tightened: invalid: not a list"),
+        ("fillers[0]", "fillers[0]: invalid: risks.0.likelihood: Field required")]
+    assert invalid == [{"section": "Pricing"}]
+
+
+def test_proposed_store_is_capped():
+    many = LayoutKit(draft_hash="h", candidates=[ChartCandidate(section="Pricing", kind=f"k{i}") for i in range(25)])
+    assert len(editor._proposed([], many, None)) == editor.PROPOSED_MAX_ITEMS == 20
+    big = [{"section": "x" * 5000}, {"section": "y" * 5000}]
+    stored = editor._proposed(big, LayoutKit(draft_hash="h"), None)
+    assert stored == [big[0]] and len(canonical(stored).encode()) <= editor.PROPOSED_MAX_BYTES
+
+
+def test_malformed_candidate_keeps_the_rest_and_is_stored_as_proposed(env, monkeypatch):
+    engine, pid = env
+    settle_dispatch(engine, pid)
+    answer = {"draft_hash": "x",
+              "candidates": [{"section": "Pricing", "kind": "phases"}, {"section": "Pricing", "rows": "oops"},
+                             {"section": "Issues You Face", "kind": "no_such_kind"}],
+              "pull_lines": [{"section": "Overview & Objectives", "text": SHORT}]}
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(answer, []))
+    with Session(engine) as s:
+        job_id = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
+        s.commit()
+    assert editor.process_layout_jobs(engine) == 1
+    with Session(engine) as s:
+        run = s.get(AgentRun, job_id)
+        output = json.loads(run.output_json)
+    assert run.status == "completed" and [c["kind"] for c in output["kit"]["candidates"]] == ["phases"]
+    assert [d["reason"] for d in output["declined"]] == ["candidates[1]: invalid: kind: Field required", "unknown chart kind"]
+    assert output["proposed"] == [{"section": "Pricing", "rows": "oops"},
+                                  {"section": "Issues You Face", "kind": "no_such_kind", "rows": None, "source_quotes": [],
+                                   "replaces": [], "title": None, "assumption": None}]
+
+
+def test_a_reply_that_is_not_an_object_fails_the_run(env, monkeypatch):
+    engine, pid = env
+    settle_dispatch(engine, pid)
+
+    def refuse(profile, system, user, **options):
+        raise hermes_client.HermesError("Hermes profile layout-editor returned no JSON object: the reply contains no JSON object")
+    monkeypatch.setattr(hermes_client, "chat_json_raw", refuse)
+    with Session(engine) as s:
+        job_id = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
+        s.commit()
+    assert editor.process_layout_jobs(engine) == 1
+    with Session(engine) as s:
+        run = s.get(AgentRun, job_id)
+    assert run.status == "failed" and run.error_message.startswith("HermesError: Hermes profile layout-editor returned no JSON object")
+
+
+TWO_MILESTONES = [dict(milestone="Build", scope="Controlled intake", tasks=[dict(task="Build", hours=50)], hours=50, estimate=7500),
+                  dict(milestone="Launch", scope="Pilot launch", tasks=[dict(task="Launch", hours=50)], hours=50, estimate=7500)]
+
+
+def test_run_job_offers_no_kind_the_bound_schedule_draws(env, monkeypatch):
+    """P5: computed from draft.engagement["schedule"] (bound with charts=False), never passed by hand."""
+    engine, pid = env
+    raw = base_raw(env)
+    raw["pricing_model"] = {**raw["pricing_model"], "milestones": TWO_MILESTONES, "recommended_weekly_hours": 15, "timeline_weeks": 7}
+    with Session(engine) as s:
+        s.add(AgentRun(proposal_id=pid, agent_name="proposal_writer", output_json=canonical(raw), input_json="{}", model_used="test-writer"))
+        s.commit()
+    settle_dispatch(engine, pid)
+    seen = []
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(
+        LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)]), seen))
+    with Session(engine) as s:
+        editor.enqueue_layout_kit(s, pid, reason="on_demand")
+        s.commit()
+    assert editor.process_layout_jobs(engine) == 1
+    ((_, _, prompt, _, _),) = seen
+    offered = {k["key"] for k in json.loads(prompt.split("\nKinds:\n", 1)[1].split("\n", 1)[0])}
+    assert "pricing_bar" in offered and not offered & {"phases", "hours", "investment", "timeline", "cone", "heatmap"}
+
+
+def test_regenerate_section_enqueues_a_kit(env, monkeypatch):
+    """§3.12: both regeneration paths (PWS:769 narrative, PWS:934 pricing) queue a kit for the draft they save."""
+    engine, pid = env
+    raw = {**base_raw(env), "issues_you_face": "Regenerated issues."}
+    fake = SimpleNamespace(id=uuid4(), output_json=json.dumps(raw), status="completed", model_used="test-writer", input_json="{}")
+    monkeypatch.setattr(pws, "run_proposal_writer", lambda session, proposal_id, request: fake)
+
+    def no_model(*args, **kwargs):
+        raise RuntimeError("no model in this test")
+    monkeypatch.setattr(pws, "_run_pricing_modeler", no_model)   # the deterministic fallback prices it
+    for section in ("issues_you_face", "pricing"):
+        with Session(engine) as s:
+            run_id = pws.regenerate_proposal_section(s, pid, pws.ProposalSectionRegenerateRequest(section_key=section)).id
+        job = jobs(engine, pid)[-1]
+        assert job.status == "queued"
+        assert {k: json.loads(job.input_json)[k] for k in ("reason", "base_run_id")} == {"reason": "section_regenerated", "base_run_id": str(run_id)}
+
+
+# A risk and a cadence filler exactly as the round-3/4 kits store them (agentrun 9d72bffc..., 0359979a..., read 2026-10-27): the
+# risks carry only {risk, likelihood, impact, mitigation, owner}; filler rows carry the model's guessed keys (FillerSection.rows
+# stays list[dict], so they load; acceptance clears them only for new kits).
+STORED_RISK = {"risk": "Vendor capability or approval blocks required payment functionality.", "owner": "Hoyack, Saltmarsh and the vendor",
+               "impact": "High", "likelihood": "Medium",
+               "mitigation": "Obtain written capability and permission confirmation during intake; require an explicit decision on "
+                             "unsupported requirements."}
+STORED_CADENCE_ROW = {"focus": "Access, evidence dependencies, actions and decisions", "touchpoint": "Proposed weekly coordination review",
+                      "participants": "Hoyack and credit-union participants confirmed at kickoff"}
+
+
+def test_stored_risk_rows_load_under_forbid(env):
+    """Review Focus 1: RiskRow forbids extra keys from rc.3 on; _resolve (editor.py:121-138) catches a ValidationError as a stale
+    kit, so a stored risk with any other key would silently drop R0's nine ready kits. The live keys load and the kit stays ready."""
+    engine, pid = env
+    raw = base_raw(env)
+    stored = {"draft_hash": draft_hash(raw), "candidates": [], "tightened": [], "pull_lines": [],
+              "fillers": [{"key": "risk_management", "heading": "How we manage risk", "text": "risk " * 130, "rows": [],
+                           "risks": [STORED_RISK] * 4},
+                          {"key": "engagement_cadence", "heading": "How we run the engagement", "text": "cadence " * 130,
+                           "rows": [STORED_CADENCE_ROW], "risks": []}]}
+    with Session(engine) as s:
+        s.add(AgentRun(proposal_id=pid, agent_name=editor.AGENT_NAME, status="completed", model_used="hermes/layout-editor",
+                       input_json=canonical({"reason": "on_demand"}),
+                       output_json=canonical({"kit": stored, "declined": [], "draft_hash": draft_hash(raw)})))
+        s.commit()
+    with Session(engine) as s:
+        kit, state = editor.latest_kit(s, pid, raw)
+    assert state == "ready"
+    assert kit.fillers[0].risks[0].owner == "Hoyack, Saltmarsh and the vendor" and kit.fillers[1].rows == [STORED_CADENCE_ROW]
+
+
+@pytest.mark.parametrize("short, expected", [(True, False), (False, True)])
+def test_kit_offer_excludes_investment_only_when_the_glance_prints(env, monkeypatch, short, expected):
+    engine, pid = env
+    raw = {**base_raw(env), "short_bid": short}
+    with Session(engine) as s:
+        proposal = s.get(Proposal, pid)
+        proposal.include_glance = True
+        s.add(proposal)
+        s.add(AgentRun(proposal_id=pid, agent_name="proposal_writer", output_json=canonical(raw), input_json="{}", model_used="test-writer"))
+        s.commit()
+    settle_dispatch(engine, pid)
+    seen = []
+    real = editor.excluded_kinds
+
+    def excluded(basis, schedule, *, glance):
+        seen.append(glance)
+        return real(basis, schedule, glance=glance)
+
+    monkeypatch.setattr(editor, "excluded_kinds", excluded)
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(
+        LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)]), []))
+    with Session(engine) as s:
+        editor.enqueue_layout_kit(s, pid, reason="on_demand")
+        s.commit()
+    assert editor.process_layout_jobs(engine) == 1
+    assert seen == [expected]

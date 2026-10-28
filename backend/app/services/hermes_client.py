@@ -317,6 +317,20 @@ def chat_text(profile: str, messages: list[dict], *, timeout: float,
                          reasoning_effort=reasoning_effort).content
 
 
+def chat_json_raw(profile: str, system: str, user: str, *, timeout: float,
+                  reasoning_effort: str | None = None, transport: httpx.BaseTransport | None = None) -> dict:
+    """Return one JSON object without validation or retry; the caller validates item by item."""
+    raw = chat_text(profile, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                    timeout=timeout, reasoning_effort=reasoning_effort, transport=transport)
+    try:
+        value = json.loads(extract_json(raw))
+        if not isinstance(value, dict):
+            raise ValueError("the reply is not one JSON object")
+    except ValueError as exc:
+        raise HermesError(f"Hermes profile {profile} returned no JSON object: {_brief(exc)}") from exc
+    return value
+
+
 def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
               transport: httpx.BaseTransport | None = None, retries: int = 1,
               reasoning_effort: str | None = None) -> M:

@@ -34,9 +34,20 @@ window.hoyackChart = function (s) {
   s.height -= extra;   // the kind script lays out against the original height, inside a group below the extra title line
   return svg.append("g").attr("transform", "translate(0," + extra + ")");
 };
-// Shorten a label with an ellipsis until its measured width fits (labels are never cut by character count).
+// Fit whole words plus an ellipsis; only a single over-long word may be cut by characters.
 window.hoyackFit = function (sel, max) {
   const node = sel.node();
-  let text = sel.text();
-  while (text.length > 1 && node.getComputedTextLength() > max) { text = text.slice(0, -2).trimEnd() + "…"; sel.text(text); }
+  const words = sel.text().split(" ");
+  let text = words.join(" ");
+  while (words.length > 1 && node.getComputedTextLength() > max) {
+    words.pop();
+    text = words.join(" ") + "…";
+    sel.text(text);
+  }
+  // Only a single word wider than its box may be shortened by characters.
+  let word = words[0];
+  while (word.length && node.getComputedTextLength() > max) {
+    word = word.slice(0, -1);
+    sel.text(word + "…");
+  }
 };

@@ -10,14 +10,15 @@ from `layout`; `kit` reaches this module only inside its functions."""
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.services.charts import data, render
 from app.services.layout.holes import Hole
@@ -83,6 +84,8 @@ class RowsData(BaseModel):
 
 
 class KpiPair(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     metric: str
     current: float
     target: float
@@ -113,6 +116,8 @@ class RiskMapData(BaseModel):
 
 
 class PhaseGateRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     phase: str
     exit_criteria: list[str] = Field(min_length=1)
     weeks: int | None = None
@@ -127,6 +132,8 @@ class PhaseGateData(BaseModel):
 
 
 class CapabilityRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     capability: str
     milestones: list[str]
 
@@ -139,9 +146,20 @@ class CapabilityData(BaseModel):
         return {"p1": sum(1 for r in self.rows if first in r.milestones), "total": len(self.rows)}
 
 
+SCOPE_ROW_ERROR = "a scope row needs in_scope or out_of_scope"
+
+
 class ScopeRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     in_scope: str | None = None
     out_of_scope: str | None = None
+
+    @model_validator(mode="after")
+    def _needs_cell(self):
+        if not (self.in_scope or self.out_of_scope):
+            raise ValueError(SCOPE_ROW_ERROR)
+        return self
 
 
 class ScopeData(BaseModel):
@@ -155,6 +173,8 @@ class ScopeData(BaseModel):
 
 
 class CommitmentRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     what: str
     by_when: str
     milestone: str
@@ -168,6 +188,8 @@ class CommitmentsData(BaseModel):
 
 
 class StateRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     current: str
     future: str
 
@@ -180,6 +202,8 @@ class StateData(BaseModel):
 
 
 class GateRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     phase: str
     exit_criteria: list[str] | str
     decision: str
@@ -193,6 +217,8 @@ class GatesData(BaseModel):
 
 
 class CadenceRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     meeting: str
     frequency: str
     attendees: str
@@ -241,6 +267,9 @@ class ChartKind:
     assumption: str | None = None
     numeric: bool = False
     height_px: Callable[[BaseModel], int] | int | None = None
+    # Requested row minimum; min_density remains the acceptance rule.
+    min_rows: int = 0
+    stretch_px: tuple[int, int] | None = None
 
 
 def footprint_for_height(px: float) -> Footprint:
@@ -287,23 +316,23 @@ def _spec(renderer, schema, density, priority, *, footprint=None, height_px=None
 KIND_SPECS = {
     "phases": _spec("d3", RowsData, _at_least(3), 1, numeric=True, **_row_chart("phases")),
     "investment": _spec("d3", RowsData, _at_least(3), 1, footprint="half", numeric=True),   # drawn height is its caller's
-    "pricing_bar": _spec("d3", RowsData, _at_least(3), 1, footprint="quarter", height_px=data.STACKED_HEIGHT, numeric=True),
+    "pricing_bar": _spec("d3", RowsData, _at_least(3), 1, footprint="quarter", height_px=data.STACKED_HEIGHT, stretch_px=(data.STACKED_HEIGHT, 420), numeric=True),
     "milestone": _spec("d3", RowsData, _at_least(3), 1, footprint="quarter", height_px=data.MILESTONE_HEIGHT, numeric=True),
-    "kpi_before_after": _spec("d3", KpiData, _at_least(2), 1, **_row_chart("kpi_before_after")),
-    "risk_heatmap": _spec("d3", RiskMapData, _at_least(data.MIN_RISKS), 1, footprint="half", height_px=data.RISKMAP_HEIGHT),
-    "phase_gate": _spec("d3", PhaseGateData, _gate_density, 1, footprint="half", height_px=data.PHASE_GATE_HEIGHT),
-    "capability_map": _spec("table", CapabilityData, _capability_density, 1, **_table()),
-    "scope_table": _spec("table", ScopeData, _scope_density, 1, **_table()),
-    "current_future": _spec("table", StateData, _at_least(4), 1, **_table()),
-    "cadence": _spec("table", CadenceData, _at_least(3), 1, **_table()),
-    "risk_register": _spec("table", RegisterData, _at_least(5), 2, **_table()),
+    "kpi_before_after": _spec("d3", KpiData, _at_least(2), 1, min_rows=2, **_row_chart("kpi_before_after")),
+    "risk_heatmap": _spec("d3", RiskMapData, _at_least(data.MIN_RISKS), 1, footprint="half", height_px=data.RISKMAP_HEIGHT, min_rows=5),
+    "phase_gate": _spec("d3", PhaseGateData, _gate_density, 1, footprint="half", height_px=data.PHASE_GATE_HEIGHT, min_rows=3),
+    "capability_map": _spec("table", CapabilityData, _capability_density, 1, min_rows=8, **_table()),
+    "scope_table": _spec("table", ScopeData, _scope_density, 1, min_rows=3, **_table()),
+    "current_future": _spec("table", StateData, _at_least(4), 1, min_rows=4, **_table()),
+    "cadence": _spec("table", CadenceData, _at_least(3), 1, min_rows=3, **_table()),
+    "risk_register": _spec("table", RegisterData, _at_least(5), 2, min_rows=5, **_table()),
     # today's other kinds, not on the page: the engine-path kinds print only with an adopted offer (§5.8)
     "timeline": _spec("d3", RowsData, _at_least(2), 2, numeric=True, **_row_chart("timeline")),
     "hours": _spec("d3", RowsData, _at_least(2), 1, numeric=True, **_row_chart("hours")),
     "cone": _spec("d3", RowsData, _at_least(3), 2, footprint="half", height_px=data.CONE_HEIGHT, numeric=True),
     "heatmap": _spec("d3", RowsData, _at_least(2), 2, numeric=True, **_row_chart("heatmap")),
-    "commitments": _spec("table", CommitmentsData, _at_least(2), 1, **_table()),
-    "phase_gates": _spec("table", GatesData, _at_least(2), 1, **_table()),
+    "commitments": _spec("table", CommitmentsData, _at_least(2), 1, min_rows=2, **_table()),
+    "phase_gates": _spec("table", GatesData, _at_least(2), 1, min_rows=2, **_table()),
 }
 # The kinds with no page entry: label, tier, sections, fp, tpl, min_text (the design's wording).
 HAND = {
@@ -379,6 +408,29 @@ def computes_own_data(kind: ChartKind) -> bool:
     return kind.numeric
 
 
+def row_fields(kind: ChartKind) -> dict[str, dict]:
+    """The row model's field names, types, enums and required flags for the editor."""
+    if kind.data_schema is None:
+        return {}
+    args = get_args(kind.data_schema.model_fields["rows"].annotation)
+    row_model = args[0] if args else None
+    if not isinstance(row_model, type) or not issubclass(row_model, BaseModel):
+        return {}
+    schema = row_model.model_json_schema()
+
+    def type_name(spec: dict) -> str:
+        if "anyOf" in spec:
+            return " or ".join(type_name(member) for member in spec["anyOf"] if member.get("type") != "null")
+        if spec.get("type") == "array":
+            return "list of " + {"string": "strings", "number": "numbers", "integer": "integers"}.get(
+                spec["items"].get("type"), spec["items"].get("type", "values"))
+        return spec.get("type", "string")
+
+    return {name: {"type": type_name(spec), "required": name in schema.get("required", []),
+                   **({"enum": spec["enum"]} if "enum" in spec else {})}
+            for name, spec in schema["properties"].items()}
+
+
 def action_title(kind: ChartKind, data: BaseModel) -> str:
     return kind.action_title_template.format(**data.title_fields())
 
@@ -402,12 +454,12 @@ def footprint_for(kind: ChartKind, candidate: ChartCandidate) -> Footprint | Non
     return None if validated is None else kind.footprint(validated)
 
 
-def height_fraction(kind: ChartKind, candidate: ChartCandidate | None, title: str | None = None) -> float | None:
+def height_fraction(kind: ChartKind, candidate: ChartCandidate | None, title: str | None = None, *, px: int | None = None) -> float | None:
     """The chart's drawn height plus its caption allowance, as a fraction of the page body (design §5.4, §9 call 26), plus the extra
     line the renderer adds when the title wraps (render.TITLE_LINE_PX). Only a caller that knows the title it will print passes it
     (the numeric kinds compute theirs in the spec, so `choose` cannot); without one no extra line is counted. None when the height
     cannot be computed: no height_px, a row formula without a candidate, or rows that fail the schema."""
-    px = kind.height_px
+    px = kind.height_px if px is None else px
     if px is None:
         return None
     validated = None if candidate is None else _validated(kind, candidate)
@@ -417,6 +469,19 @@ def height_fraction(kind: ChartKind, candidate: ChartCandidate | None, title: st
         px = px(validated)
     wrapped = (len(render._title_lines(title)) - 1) * render.TITLE_LINE_PX if title is not None else 0
     return (px + wrapped + CAPTION_PX) / PAGE_BODY_PX
+
+
+STRETCH_MARGIN = 0.03
+
+
+def stretch_target(kind: ChartKind, free: float, title: str | None) -> int | None:
+    """The drawn pixels that leave a small margin in this hole, bounded by the kind's stretch range."""
+    if kind.stretch_px is None:
+        return None
+    lo, hi = kind.stretch_px
+    wrap = (len(render._title_lines(title)) - 1) * render.TITLE_LINE_PX if title is not None else 0
+    raw = (free - STRETCH_MARGIN) * PAGE_BODY_PX - CAPTION_PX - wrap
+    return min(hi, max(lo, math.floor(raw + 1e-6)))
 
 
 def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kinds: set[str], seed: int) -> ChartCandidate | None:
@@ -441,7 +506,7 @@ def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kind
         footprint = footprint_for(kind, candidate)
         if footprint is None:
             continue
-        height = height_fraction(kind, candidate)
+        height = height_fraction(kind, candidate, px=stretch_target(kind, hole.free, None))
         if height is None:
             height = FOOTPRINT_FRACTION[footprint]
         if hole.free - 0.25 <= height <= hole.free:

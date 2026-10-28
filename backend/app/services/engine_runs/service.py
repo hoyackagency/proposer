@@ -125,6 +125,9 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) ->
     offer = {"run_id": str(run.id), "row_id": row_id}
     proposal.engine_offer_json = json.dumps(offer)
     session.add(proposal)
+    from app.services.layout import editor
+
+    editor.try_enqueue(session, proposal_id, reason="offer_changed")
     session.commit()
     return offer
 

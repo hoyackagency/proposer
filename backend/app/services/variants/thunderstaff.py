@@ -313,7 +313,7 @@ def render_pricing_section(
     return "\n".join(parts)
 
 
-def render_writing_rules(payment_terms: str, signature_block: str) -> str:
+def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False) -> str:
     return f"""Writing rules:
 - Write for a ThunderStaff subscription engagement, not a consulting project. The client is buying an operated system, not a block of hours.
 - Never write a dollar amount, a percentage, a monthly fee, a contract total, a term discount, or an hour estimate anywhere in any section. All pricing is computed separately and appended after you finish. Writing any figure yourself will contradict the computed pricing.
