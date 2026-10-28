@@ -9,9 +9,9 @@ layout/report.py, so a module-level import of either here would be a cycle that 
 import hashlib
 import re
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, NamedTuple
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.json_schema import SkipJsonSchema
 
 from app.services.layout.holes import LIMITS
@@ -27,6 +27,14 @@ SECTION_KEYS = {"Overview & Objectives": "overview_objectives", "Issues You Face
                 "Solutions That Define Success": "solutions_that_define_success", "Executive Summary": "executive_summary"}
 FILLER_HEADINGS = {"engagement_cadence": "How we run the engagement", "risk_management": "How we manage risk", "phase_gates": "Phase gates"}
 FILLER_ROW_KINDS = {"engagement_cadence": "cadence", "phase_gates": "phase_gates"}
+SCHEMA_REASON = "rows do not match the kind's schema"
+DENSITY_REASON = "below the kind's density: {min_text}"
+SHADOW_REASON = "filler sections carry their own figure"
+RISK_FIGURE_REASON = "risk figure needs 5 risks ({n} given)"
+FILLER_ROWS_REASON = "filler rows do not match {kind} fields: {err}"
+QUOTE_REASON = "source quote not in the draft"
+DUPLICATE_FILLER_REASON = "duplicate filler"
+EXCERPT_MAX = 80
 FILLER_WORDS = (120, 220)
 TEXT_RULES = ("placeholder", "stray_dollars", "internal_leak", "warranty_language")
 ATTRIBUTION_RES = (
@@ -48,6 +56,8 @@ _UPWORK_ON = SimpleNamespace(upwork_safe=True)   # _upwork_safe_text reads only 
 
 class RiskRow(BaseModel):
     """One risk, as the heat map and the register table read it (the owner's Low / Medium / High scale)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     risk: str
     likelihood: Literal["Low", "Medium", "High"]
@@ -100,6 +110,8 @@ class LayoutKit(BaseModel):
     # Render-time only (document_service fills it from charts.resolve_kit before the loop); never stored, not in the JSON schema.
     # accept_kit never reads it. kind -> ChartImage.
     images: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
+    # Render-time only; document_service fills this from charts.resolve_kit's omitted; accept_kit never reads it.
+    omitted: SkipJsonSchema[dict[str, str] | None] = Field(None, exclude=True)
 
 
 class KitRejected(Exception):
@@ -114,6 +126,7 @@ def _deps() -> SimpleNamespace:
     from app.services import document_service
     from app.services.adversarial import revision
     from app.services.adversarial.packet import canonical
+    from app.services.charts import data
     from app.services.export_check import checks, model
     from app.services.layout import overrides, registry
 
@@ -122,7 +135,7 @@ def _deps() -> SimpleNamespace:
         original_text=revision.original_text, commitment_phrases=revision.commitment_phrases, CHECKS=checks.REGISTRY,
         ExportText=model.ExportText, Section=model.Section, ExportFacts=model.ExportFacts,
         plain_text=document_service._plain_text_for_layout, upwork_safe_text=document_service._upwork_safe_text,
-        registry=registry, split_prose_template=overrides.split_prose_template)
+        registry=registry, split_prose_template=overrides.split_prose_template, min_risks=data.MIN_RISKS)
 
 
 def draft_hash(draft_raw: dict, offer_row_id: str | None = None) -> str:
@@ -140,18 +153,26 @@ def first_error(exc: ValidationError) -> str:
     return f"{path}: {error['msg']}" if path else error["msg"]
 
 
-def _text_rule_hits(section: str, text: str) -> list[str]:
+def _text_rule_findings(section: str, text: str) -> list[tuple[str, str]]:
     """The export checks' text rules (placeholder, stray dollars, internal leak words, warranty wording) over one text under a
-    section heading: the hit messages. Not raw_markdown: kit prose is Markdown that the HTML stage renders."""
+    section heading: the hit messages and excerpts. Not raw_markdown: kit prose is Markdown that the HTML stage renders."""
     deps = _deps()
     text_in = deps.ExportText([deps.Section(section, section, text)])
     facts = deps.ExportFacts(format="pdf")
-    return [hit.message for rule in TEXT_RULES for hit in deps.CHECKS[rule].fn(text_in, facts)]
+    return [(hit.message, hit.excerpt) for rule in TEXT_RULES for hit in deps.CHECKS[rule].fn(text_in, facts)]
+
+
+def _text_rule_hits(section: str, text: str) -> list[str]:
+    return [message for message, _ in _text_rule_findings(section, text)]
 
 
 def _collapse(text: str) -> str:
-    """A run of two or more spaces inside a line prints as a forced line break (prose_html): never in accepted kit text (ruling P77)."""
-    return "\n".join(re.sub(" {2,}", " ", line).strip(" ") for line in text.split("\n"))
+    """Collapse inner space runs that prose_html would turn into line breaks, preserving list indentation (P77, LC6)."""
+    def collapse_line(line: str) -> str:
+        indent = len(line) - len(line.lstrip(" "))
+        return (line[:indent] + re.sub(" {2,}", " ", line[indent:])).rstrip(" ")
+
+    return "\n".join(collapse_line(line) for line in text.split("\n"))
 
 
 def _cells(value):
@@ -187,7 +208,8 @@ def _found(needle: str, haystack: str) -> bool:
 
 
 def _name(word: str) -> str:
-    """A capitalised word as a name: sentence-final punctuation and a possessive dropped ("Acme's" is Acme, F6)."""
+    """A capitalised word as a name: punctuation and a possessive dropped ("Acme's" is Acme, F6), including a trailing
+    apostrophe, hyphen and ampersand (P31)."""
     return _POSSESSIVE_RE.sub("", word.rstrip(".,;:'-&")).rstrip(".,;:'-&")
 
 
@@ -195,7 +217,7 @@ def _stem(word: str) -> str:
     """One word as the backing check compares it: lowercased, without a possessive, a simple inflection or a final e."""
     word = _POSSESSIVE_RE.sub("", word.lower()).strip("'’")
     for suffix in ("ing", "ed", "es", "s"):
-        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3 and not (suffix == "s" and word.endswith("ss")):
             word = word[: -len(suffix)]
             break
     return word.rstrip("e") or word
@@ -228,6 +250,11 @@ class _Figures:
         return None
 
 
+class _Problem(NamedTuple):
+    reason: str
+    excerpt: str | None = None
+
+
 class _Acceptance:
     """One accept_kit call: the corpus's figure values are computed once, every kit string is cleaned (spaces collapsed, Upwork-safe
     masking) before any rule reads it, and each failing item is dropped with a Declined."""
@@ -247,18 +274,18 @@ class _Acceptance:
         text = _collapse(text)
         return self.deps.upwork_safe_text(text, _UPWORK_ON, None) if self.upwork_safe else text
 
-    def unprovenanced(self, texts) -> str | None:
+    def unprovenanced(self, texts) -> _Problem | None:
         """The first figure in the texts that the draft does not state, as `number X is not in the draft`."""
         matched = self.corpus_figures.missing(texts)
-        return f"number {matched} is not in the draft" if matched is not None else None
+        return _Problem(f"number {matched} is not in the draft") if matched is not None else None
 
-    def commercial(self, texts) -> str | None:
+    def commercial(self, texts) -> _Problem | None:
         """The fillers' commercial-phrase rule (no charge, complimentary, guarantee, discount...) over every sentence (F9)."""
         for text in texts:
             for sentence in self.deps.sentences(text):
                 phrases = self.deps.commitment_phrases(sentence)
                 if phrases:
-                    return f"commercial phrase: {phrases[0]}"
+                    return _Problem(f"commercial phrase: {phrases[0]}", excerpt=sentence[:EXCERPT_MAX])
         return None
 
     def unbacked(self, c: ChartCandidate) -> str | None:
@@ -279,9 +306,9 @@ class _Acceptance:
                 return matched
         return None
 
-    def rule_hits(self, section: str, texts) -> str | None:
-        hits = _text_rule_hits(section, "\n".join(texts))
-        return "; ".join(hits) if hits else None
+    def rule_hits(self, section: str, texts) -> _Problem | None:
+        hits = _text_rule_findings(section, "\n".join(texts))
+        return _Problem("; ".join(message for message, _ in hits), excerpt=hits[0][1][:EXCERPT_MAX]) if hits else None
 
     def original_licences(self):
         if self._original is None:
@@ -293,8 +320,9 @@ class _Acceptance:
     def candidate(self, c: ChartCandidate, kept: list[ChartCandidate], declined: list[Declined]) -> ChartCandidate | None:
         item = f"candidate {c.kind} ({c.section})"
 
-        def no(reason: str) -> None:
-            declined.append(Declined(item=item, reason=reason))
+        def no(problem: str | _Problem) -> None:
+            p = _Problem(problem) if isinstance(problem, str) else problem
+            declined.append(Declined(item=item, reason=p.reason, excerpt=p.excerpt))
 
         registry = self.deps.registry
         kind = registry.REGISTRY.get(c.kind)
@@ -304,6 +332,8 @@ class _Acceptance:
             return no("kind has no renderer this round")
         if c.section not in kind.fits_sections:
             return no("kind does not fit this section")
+        if c.section in FILLER_HEADINGS.values():
+            return no(SHADOW_REASON)
         if registry.computes_own_data(kind):
             # Registry code computes the data and the action title: the kit only nominates the kind.
             c = c.model_copy(update={"rows": None, "title": None, "assumption": None})
@@ -314,11 +344,14 @@ class _Acceptance:
             if kind.data_schema is not None:
                 payload = {"rows": c.rows or [], **({"assumption": c.assumption} if c.assumption is not None else {})}  # as registry.choose validates
                 try:
-                    kind.data_schema.model_validate(payload)
-                except ValidationError:
-                    return no("rows do not match the kind's schema")
-        if any(not _found(quote, self.corpus) for quote in c.source_quotes):
-            return no("source quote not in the draft")
+                    validated = kind.data_schema.model_validate(payload)
+                except ValidationError as exc:
+                    return no(f"{SCHEMA_REASON}: {first_error(exc)}")
+                if kind.min_density is not None and not kind.min_density(validated):
+                    return no(DENSITY_REASON.format(min_text=kind.min_text))
+        for quote in c.source_quotes:
+            if not _found(quote, self.corpus):
+                return no(f"{QUOTE_REASON}: {quote[:EXCERPT_MAX]}")
         if not registry.computes_own_data(kind):
             texts = [*([c.title] if c.title else []), *([c.assumption] if c.assumption else []), *_cells(c.rows)]
             problem = self.unprovenanced(texts)
@@ -346,10 +379,30 @@ class _Acceptance:
             c = c.model_copy(update={"replaces": [span for span in c.replaces if span not in missing]})
         return c
 
-    def pair_is_stated(self, row, quotes: list[str]) -> bool:
-        """Spec §5.8 item 2: one quoted draft sentence states every figure of the pair (never the joined quotes)."""
+    def pair_is_stated(self, row: dict, quotes: list[str]) -> bool:
+        """A pair is stated together, or in two metric-bearing sentences with the same unit kind (P4)."""
+        sentences = [sentence for quote in quotes for sentence in self.deps.sentences(quote)]
         needed = set().union(*(self.values(cell) for cell in _cells(row)))
-        return any(needed <= self.values(sentence) for quote in quotes for sentence in self.deps.sentences(quote))
+        if any(needed <= self.values(sentence) for sentence in sentences):
+            return True
+        metric = set(_content_words(row["metric"]))
+        unit = row["unit"].lower()
+
+        def unit_kinds(field: str) -> set[str]:
+            kinds = set()
+            values = set().union(*(self.values(cell) for cell in _cells(row[field])))
+            for sentence in sentences:
+                if not metric.intersection(_content_words(sentence)):
+                    continue
+                figures = {(kind, value) for kind, value, _ in self.deps.figures(sentence)}
+                for value in values.intersection(self.values(sentence)):
+                    if ("percent", value) in figures:
+                        kinds.add("percent")
+                    elif re.search(r"(?<!\w)" + re.escape(unit) + r"(?!\w)", sentence, re.IGNORECASE):
+                        kinds.add(unit)
+            return kinds
+
+        return bool(unit_kinds("current") & unit_kinds("target"))
 
     # -- tightened sections ------------------------------------------------------------------------------------------
 
@@ -363,12 +416,12 @@ class _Acceptance:
                     names.append(name)
         return names
 
-    def tightened(self, t: TightenedSection, kept: list[TightenedSection]) -> tuple[TightenedSection | None, str | None]:
+    def tightened(self, t: TightenedSection, kept: list[TightenedSection]) -> tuple[TightenedSection | None, _Problem | None]:
         key = SECTION_KEYS.get(t.section)
         if key is None:
-            return None, "section cannot be tightened"
+            return None, _Problem("section cannot be tightened")
         if any(k.section == t.section for k in kept):
-            return None, "duplicate tightened section"
+            return None, _Problem("duplicate tightened section")
         deps = self.deps
         text = self.clean(t.text)
         must_keep = [self.clean(sentence) for sentence in t.must_keep]
@@ -376,23 +429,23 @@ class _Acceptance:
         prose, template = deps.split_prose_template(original if isinstance(original, str) else "")
         template_lines = {line.strip() for line in template.splitlines() if line.strip()}
         if deps.split_prose_template(text)[1] or any(line.strip() in template_lines for line in text.splitlines()):
-            return None, "tightened text repeats the section's template block"
+            return None, _Problem("tightened text repeats the section's template block")
         if len(deps.plain_text(text)) >= len(deps.plain_text(prose)):
-            return None, "not shorter than the section"
+            return None, _Problem("not shorter than the section")
         kept_values = self.values(text)
         kept_names = {_name(match.group(0)) for sentence in deps.sentences(text) for match in _NAME_RE.finditer(sentence)}
         lost = next((matched for _, value, matched in deps.figures(prose) if value not in kept_values), None)
         lost = lost or next((name for name in self.proper_names(prose) if name not in kept_names), None)
         if lost:
-            return None, f"drops a figure or name: {lost}"
+            return None, _Problem(f"drops a figure or name: {lost}")
         for sentence in must_keep:
             if not _found(sentence, text):
-                return None, f"must-keep sentence missing: {sentence[:60]}"
+                return None, _Problem(f"must-keep sentence missing: {sentence[:60]}")
         commercial, numbers = deps.figure_problems(text, self.original_licences())
         if commercial:
-            return None, f"commercial phrase: {deps.commitment_phrases(commercial[0])[0]}"
+            return None, _Problem(f"commercial phrase: {deps.commitment_phrases(commercial[0])[0]}", excerpt=commercial[0][:EXCERPT_MAX])
         if numbers:
-            return None, f"new figure: {numbers[0]}"
+            return None, _Problem(f"new figure: {numbers[0]}")
         problem = self.rule_hits(t.section, [text])
         if problem:
             return None, problem
@@ -400,17 +453,17 @@ class _Acceptance:
 
     # -- pull lines --------------------------------------------------------------------------------------------------
 
-    def pull_line(self, p: PullLine, kept: list[PullLine]) -> tuple[PullLine | None, str | None]:
+    def pull_line(self, p: PullLine, kept: list[PullLine]) -> tuple[PullLine | None, _Problem | None]:
         if p.section not in SECTIONS:
-            return None, "unknown section"
+            return None, _Problem("unknown section")
         if any(k.section == p.section for k in kept):
-            return None, "duplicate pull line"
+            return None, _Problem("duplicate pull line")
         text = self.clean(p.text)
         words = len(text.split())
         if words > LIMITS.pull_line_max_words:
-            return None, f"{words} words; a pull line has at most {LIMITS.pull_line_max_words}"
+            return None, _Problem(f"{words} words; a pull line has at most {LIMITS.pull_line_max_words}")
         if any(pattern.search(text) for pattern in ATTRIBUTION_RES):
-            return None, "attributed quotation"
+            return None, _Problem("attributed quotation")
         problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text]) or self.commercial([text])
         if problem:
             return None, problem
@@ -418,24 +471,38 @@ class _Acceptance:
 
     # -- fillers -----------------------------------------------------------------------------------------------------
 
-    def filler(self, f: FillerSection) -> tuple[FillerSection | None, str | None]:
+    def filler(self, f: FillerSection) -> tuple[FillerSection | None, list[Declined]]:
         deps = self.deps
+        item = f"filler {f.key}"
         heading = FILLER_HEADINGS[f.key]
         text = self.clean(f.text)
         rows = _mapped(f.rows, self.clean)
         risks = [RiskRow.model_validate(_mapped(risk.model_dump(), self.clean)) for risk in f.risks]
+
+        def fatal(problem: _Problem):
+            return None, [Declined(item=item, reason=problem.reason, excerpt=problem.excerpt)]
+
         words = len(text.split())
         if not FILLER_WORDS[0] <= words <= FILLER_WORDS[1]:
-            return None, f"{words} words; a filler has {FILLER_WORDS[0]} to {FILLER_WORDS[1]}"
-        for sentence in deps.sentences(text):
-            phrases = deps.commitment_phrases(sentence)
-            if phrases:
-                return None, f"commercial phrase: {phrases[0]}"
+            return fatal(_Problem(f"{words} words; a filler has {FILLER_WORDS[0]} to {FILLER_WORDS[1]}"))
+        problem = self.commercial([text])
+        if problem:
+            return fatal(problem)
+        declined = []
+        if f.key in FILLER_ROW_KINDS:
+            kind_key = FILLER_ROW_KINDS[f.key]
+            try:
+                deps.registry.REGISTRY[kind_key].data_schema.model_validate({"rows": rows})
+            except ValidationError as exc:
+                rows = []
+                declined.append(Declined(item=item, reason=FILLER_ROWS_REASON.format(kind=kind_key, err=first_error(exc))))
         texts = [text, *_cells(rows), *_cells([risk.model_dump() for risk in risks])]
         problem = self.unprovenanced(texts) or self.rule_hits(heading, texts)
         if problem:
-            return None, problem
-        return f.model_copy(update={"heading": heading, "text": text, "rows": rows, "risks": risks}), None
+            return fatal(problem)
+        if f.key == "risk_management" and len(risks) < deps.min_risks:
+            declined.append(Declined(item=item, reason=RISK_FIGURE_REASON.format(n=len(risks))))
+        return f.model_copy(update={"heading": heading, "text": text, "rows": rows, "risks": risks}), declined
 
 
 def accept_kit(kit: LayoutKit, draft_raw: dict, corpus: str, *, upwork_safe: bool) -> tuple[LayoutKit, list[Declined]]:
@@ -454,21 +521,23 @@ def accept_kit(kit: LayoutKit, draft_raw: dict, corpus: str, *, upwork_safe: boo
         if accepted is not None:
             tightened.append(accepted)
         else:
-            declined.append(Declined(item=f"tightened {section.section}", reason=reason))
+            declined.append(Declined(item=f"tightened {section.section}", reason=reason.reason, excerpt=reason.excerpt))
     fillers: list[FillerSection] = []
     for filler in kit.fillers:
-        accepted, reason = judge.filler(filler)
+        if any(kept.key == filler.key for kept in fillers):
+            declined.append(Declined(item=f"filler {filler.key}", reason=DUPLICATE_FILLER_REASON))
+            continue
+        accepted, problems = judge.filler(filler)
+        declined.extend(problems)
         if accepted is not None:
             fillers.append(accepted)
-        else:
-            declined.append(Declined(item=f"filler {filler.key}", reason=reason))
     pull_lines: list[PullLine] = []
     for line in kit.pull_lines:
         accepted, reason = judge.pull_line(line, pull_lines)
         if accepted is not None:
             pull_lines.append(accepted)
         else:
-            declined.append(Declined(item=f"pull line {line.section}", reason=reason))
+            declined.append(Declined(item=f"pull line {line.section}", reason=reason.reason, excerpt=reason.excerpt))
     if not (candidates or tightened or fillers or pull_lines):
         raise KitRejected(declined)
     return kit.model_copy(update={"candidates": candidates, "tightened": tightened, "fillers": fillers, "pull_lines": pull_lines}), declined

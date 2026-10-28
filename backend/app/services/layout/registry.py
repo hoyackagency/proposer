@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal, get_args
 from uuid import UUID
 
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from app.services.charts import data, render
 from app.services.layout.holes import Hole
@@ -83,6 +83,8 @@ class RowsData(BaseModel):
 
 
 class KpiPair(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     metric: str
     current: float
     target: float
@@ -113,6 +115,8 @@ class RiskMapData(BaseModel):
 
 
 class PhaseGateRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     phase: str
     exit_criteria: list[str] = Field(min_length=1)
     weeks: int | None = None
@@ -127,6 +131,8 @@ class PhaseGateData(BaseModel):
 
 
 class CapabilityRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     capability: str
     milestones: list[str]
 
@@ -139,9 +145,20 @@ class CapabilityData(BaseModel):
         return {"p1": sum(1 for r in self.rows if first in r.milestones), "total": len(self.rows)}
 
 
+SCOPE_ROW_ERROR = "a scope row needs in_scope or out_of_scope"
+
+
 class ScopeRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     in_scope: str | None = None
     out_of_scope: str | None = None
+
+    @model_validator(mode="after")
+    def _needs_cell(self):
+        if not (self.in_scope or self.out_of_scope):
+            raise ValueError(SCOPE_ROW_ERROR)
+        return self
 
 
 class ScopeData(BaseModel):
@@ -155,6 +172,8 @@ class ScopeData(BaseModel):
 
 
 class CommitmentRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     what: str
     by_when: str
     milestone: str
@@ -168,6 +187,8 @@ class CommitmentsData(BaseModel):
 
 
 class StateRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     current: str
     future: str
 
@@ -180,6 +201,8 @@ class StateData(BaseModel):
 
 
 class GateRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     phase: str
     exit_criteria: list[str] | str
     decision: str
@@ -193,6 +216,8 @@ class GatesData(BaseModel):
 
 
 class CadenceRow(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     meeting: str
     frequency: str
     attendees: str

@@ -642,3 +642,35 @@ def test_regenerate_section_enqueues_a_kit(env, monkeypatch):
         job = jobs(engine, pid)[-1]
         assert job.status == "queued"
         assert {k: json.loads(job.input_json)[k] for k in ("reason", "base_run_id")} == {"reason": "section_regenerated", "base_run_id": str(run_id)}
+
+
+# A risk and a cadence filler exactly as the round-3/4 kits store them (agentrun 9d72bffc..., 0359979a..., read 2026-10-27): the
+# risks carry only {risk, likelihood, impact, mitigation, owner}; filler rows carry the model's guessed keys (FillerSection.rows
+# stays list[dict], so they load; acceptance clears them only for new kits).
+STORED_RISK = {"risk": "Vendor capability or approval blocks required payment functionality.", "owner": "Hoyack, Saltmarsh and the vendor",
+               "impact": "High", "likelihood": "Medium",
+               "mitigation": "Obtain written capability and permission confirmation during intake; require an explicit decision on "
+                             "unsupported requirements."}
+STORED_CADENCE_ROW = {"focus": "Access, evidence dependencies, actions and decisions", "touchpoint": "Proposed weekly coordination review",
+                      "participants": "Hoyack and credit-union participants confirmed at kickoff"}
+
+
+def test_stored_risk_rows_load_under_forbid(env):
+    """Review Focus 1: RiskRow forbids extra keys from rc.3 on; _resolve (editor.py:121-138) catches a ValidationError as a stale
+    kit, so a stored risk with any other key would silently drop R0's nine ready kits. The live keys load and the kit stays ready."""
+    engine, pid = env
+    raw = base_raw(env)
+    stored = {"draft_hash": draft_hash(raw), "candidates": [], "tightened": [], "pull_lines": [],
+              "fillers": [{"key": "risk_management", "heading": "How we manage risk", "text": "risk " * 130, "rows": [],
+                           "risks": [STORED_RISK] * 4},
+                          {"key": "engagement_cadence", "heading": "How we run the engagement", "text": "cadence " * 130,
+                           "rows": [STORED_CADENCE_ROW], "risks": []}]}
+    with Session(engine) as s:
+        s.add(AgentRun(proposal_id=pid, agent_name=editor.AGENT_NAME, status="completed", model_used="hermes/layout-editor",
+                       input_json=canonical({"reason": "on_demand"}),
+                       output_json=canonical({"kit": stored, "declined": [], "draft_hash": draft_hash(raw)})))
+        s.commit()
+    with Session(engine) as s:
+        kit, state = editor.latest_kit(s, pid, raw)
+    assert state == "ready"
+    assert kit.fillers[0].risks[0].owner == "Hoyack, Saltmarsh and the vendor" and kit.fillers[1].rows == [STORED_CADENCE_ROW]
