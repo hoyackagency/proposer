@@ -309,3 +309,22 @@ def test_scope_row_needs_a_cell() -> None:
     with pytest.raises(ValidationError, match=SCOPE_ROW_ERROR):
         ScopeRow()
     assert ScopeRow(in_scope="Intake queue").out_of_scope is None and ScopeRow(out_of_scope="Payroll").in_scope is None
+
+
+def test_stretchable_pricing_bar_is_scored_at_its_target() -> None:
+    """§3.9 item 1: choose filtered the fixed 150 px bar (h 0.202) out of a 0.53 hole (window [0.28, 0.53]) before any redraw. A
+    stretchable kind is scored at clamp((free - 0.03) x 902 - 32 - wrap, 150, 420): 419 px, h 0.500 for LMI p. 12's hole."""
+    bar_kind = REGISTRY["pricing_bar"]
+    assert bar_kind.stretch_px == (150, 420) and {k.key for k in REGISTRY.values() if k.stretch_px} == {"pricing_bar"}
+    assert registry.STRETCH_MARGIN == 0.03
+    bar = ChartCandidate(section="Pricing", kind="pricing_bar", rows=[{"label": f"M{i}", "price": 1000} for i in range(3)])
+    lmi = Hole(page=12, section="Pricing", free=0.53, cls="medium", origin="section_last")
+    assert registry.height_fraction(bar_kind, bar) == pytest.approx(182 / 902)            # the fixed drawing: under the 0.28 floor
+    assert registry.stretch_target(bar_kind, 0.53, None) == 419
+    assert registry.height_fraction(bar_kind, bar, px=419) == pytest.approx(451 / 902)
+    assert choose("Pricing", lmi, [bar], set(), 0) is bar
+    assert registry.stretch_target(bar_kind, 0.30, None) == 211
+    assert registry.stretch_target(bar_kind, 0.20, None) == 150 and registry.stretch_target(bar_kind, 0.90, None) == 420
+    assert registry.stretch_target(bar_kind, 0.53, "w " * 50) == 404                      # a two-line title: 15 px less
+    assert registry.stretch_target(REGISTRY["phases"], 0.53, None) is None                 # fixed-height kinds do not stretch
+    assert registry.height_fraction(REGISTRY["risk_heatmap"], None, px=100) == pytest.approx(132 / 902)   # px overrides height_px

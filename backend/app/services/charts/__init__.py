@@ -25,6 +25,7 @@ _KIT_BUILDERS = {"pricing_bar": lambda c, schedule: data.stacked_spec(schedule),
                  "kpi_before_after": lambda c, schedule: data.kpi_spec(c.rows or [], c.assumption or ""),
                  "risk_heatmap": lambda c, schedule: data.riskmap_spec(c.rows or []),
                  "phase_gate": lambda c, schedule: data.phase_gate_spec(c.rows or [])}
+STRETCH_BUILDERS = {"pricing_bar": lambda schedule, height: data.stacked_spec(schedule, height=height)}
 _NEEDS_SCHEDULE = ("pricing_bar", "milestone", *data.SCHEDULE_KINDS)
 _MASKED_ROWS = ("parts", "bars", "points", "phases", "rows")
 
@@ -125,6 +126,21 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
             log.warning("chart %s failed", kind, exc_info=True)
             omitted.append((kind, "the chart could not be drawn"))
     return {"images": images, "rows": rows, "omitted": omitted}
+
+
+def redraw_kit(kind, schedule, *, height, cache_dir=None, mask=None):
+    """Redraw a stretchable schedule chart through the same masks and cache as resolve_kit."""
+    if kind not in STRETCH_BUILDERS or schedule is None:
+        return None
+    try:
+        _, schedule = _masked_sources(None, schedule, mask)
+        spec = _masked(STRETCH_BUILDERS[kind](schedule, height), mask)
+        return render.render_chart(spec, cache_dir=cache_dir)
+    except data.ChartOmitted:
+        return None
+    except Exception:
+        log.warning("chart %s redraw failed", kind, exc_info=True)
+        return None
 
 
 def kinds_for(basis: Literal["engine", "model"], schedule) -> tuple[str, ...]:

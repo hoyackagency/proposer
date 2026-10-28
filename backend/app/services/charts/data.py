@@ -277,7 +277,7 @@ def _shares(prices: list[float]) -> list[int]:
     return shares
 
 
-def stacked_spec(schedule: EngagementSchedule) -> dict:
+def stacked_spec(schedule: EngagementSchedule, *, height: int = STACKED_HEIGHT) -> dict:
     """The page's pricing bar: one stacked bar of the milestones' prices (a numeric kind: the amounts are the bound schedule's)."""
     priced = [p for p in schedule.phases if p.price > 0]
     if len(priced) < 3:
@@ -300,7 +300,7 @@ def stacked_spec(schedule: EngagementSchedule) -> dict:
         "caption": "Each segment is a milestone's share of the total investment.",
         "alt": (f"{_plural(len(parts), 'part')} of the {total_label} investment; {largest['label']} is the largest at "
                 f"{largest['share']}%, {largest['price_label']}."),
-        "source": SOURCE, "width": WIDTH, "height": STACKED_HEIGHT,
+        "source": SOURCE, "width": WIDTH, "height": height,
         "total": schedule.total_price, "total_label": total_label, "parts": parts,
     }
 

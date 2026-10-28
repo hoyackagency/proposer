@@ -468,3 +468,21 @@ def test_upwork_safe_mask_runs_before_the_40_character_cut(monkeypatch) -> None:
         printed = json.dumps(spec)
         assert "acmehealth" not in printed and "support@" not in printed, spec["kind"]
         assert "##########" in printed, spec["kind"]
+
+
+def test_stacked_spec_takes_a_height_and_redraw_kit_draws_through_render(monkeypatch) -> None:
+    """§3.9 item 1: the pricing bar is drawn at the height its hole asks for; redraw_kit is the hook's chart-package half."""
+    from app.services.charts import render
+
+    s = _uneven_schedule()
+    assert data.stacked_spec(s)["height"] == data.STACKED_HEIGHT == 150
+    tall = data.stacked_spec(s, height=400)
+    assert tall["height"] == 400 and {k: v for k, v in tall.items() if k != "height"} == {k: v for k, v in data.stacked_spec(s).items() if k != "height"}
+    seen: list[dict] = []
+    monkeypatch.setattr(render, "render_chart", lambda spec, cache_dir=None: seen.append(spec) or "image")
+    assert charts.redraw_kit("pricing_bar", s, height=400, mask=lambda text: text.replace("M2", "##")) == "image"
+    assert seen[0]["height"] == 400 and seen[0]["title"].startswith("## Build")   # masked like resolve_kit
+    assert charts.redraw_kit("milestone", s, height=400) is None                   # not a stretchable kind
+    assert charts.redraw_kit("pricing_bar", None, height=400) is None              # no schedule
+    assert charts.redraw_kit("pricing_bar", _schedule(milestones=2), height=400) is None   # ChartOmitted becomes None
+    assert set(charts.STRETCH_BUILDERS) == {"pricing_bar"}

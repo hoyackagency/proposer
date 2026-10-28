@@ -10,6 +10,7 @@ from `layout`; `kit` reaches this module only inside its functions."""
 
 import hashlib
 import json
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -268,6 +269,7 @@ class ChartKind:
     height_px: Callable[[BaseModel], int] | int | None = None
     # Requested row minimum; min_density remains the acceptance rule.
     min_rows: int = 0
+    stretch_px: tuple[int, int] | None = None
 
 
 def footprint_for_height(px: float) -> Footprint:
@@ -314,7 +316,7 @@ def _spec(renderer, schema, density, priority, *, footprint=None, height_px=None
 KIND_SPECS = {
     "phases": _spec("d3", RowsData, _at_least(3), 1, numeric=True, **_row_chart("phases")),
     "investment": _spec("d3", RowsData, _at_least(3), 1, footprint="half", numeric=True),   # drawn height is its caller's
-    "pricing_bar": _spec("d3", RowsData, _at_least(3), 1, footprint="quarter", height_px=data.STACKED_HEIGHT, numeric=True),
+    "pricing_bar": _spec("d3", RowsData, _at_least(3), 1, footprint="quarter", height_px=data.STACKED_HEIGHT, stretch_px=(data.STACKED_HEIGHT, 420), numeric=True),
     "milestone": _spec("d3", RowsData, _at_least(3), 1, footprint="quarter", height_px=data.MILESTONE_HEIGHT, numeric=True),
     "kpi_before_after": _spec("d3", KpiData, _at_least(2), 1, min_rows=2, **_row_chart("kpi_before_after")),
     "risk_heatmap": _spec("d3", RiskMapData, _at_least(data.MIN_RISKS), 1, footprint="half", height_px=data.RISKMAP_HEIGHT, min_rows=5),
@@ -452,12 +454,12 @@ def footprint_for(kind: ChartKind, candidate: ChartCandidate) -> Footprint | Non
     return None if validated is None else kind.footprint(validated)
 
 
-def height_fraction(kind: ChartKind, candidate: ChartCandidate | None, title: str | None = None) -> float | None:
+def height_fraction(kind: ChartKind, candidate: ChartCandidate | None, title: str | None = None, *, px: int | None = None) -> float | None:
     """The chart's drawn height plus its caption allowance, as a fraction of the page body (design §5.4, §9 call 26), plus the extra
     line the renderer adds when the title wraps (render.TITLE_LINE_PX). Only a caller that knows the title it will print passes it
     (the numeric kinds compute theirs in the spec, so `choose` cannot); without one no extra line is counted. None when the height
     cannot be computed: no height_px, a row formula without a candidate, or rows that fail the schema."""
-    px = kind.height_px
+    px = kind.height_px if px is None else px
     if px is None:
         return None
     validated = None if candidate is None else _validated(kind, candidate)
@@ -467,6 +469,19 @@ def height_fraction(kind: ChartKind, candidate: ChartCandidate | None, title: st
         px = px(validated)
     wrapped = (len(render._title_lines(title)) - 1) * render.TITLE_LINE_PX if title is not None else 0
     return (px + wrapped + CAPTION_PX) / PAGE_BODY_PX
+
+
+STRETCH_MARGIN = 0.03
+
+
+def stretch_target(kind: ChartKind, free: float, title: str | None) -> int | None:
+    """The drawn pixels that leave a small margin in this hole, bounded by the kind's stretch range."""
+    if kind.stretch_px is None:
+        return None
+    lo, hi = kind.stretch_px
+    wrap = (len(render._title_lines(title)) - 1) * render.TITLE_LINE_PX if title is not None else 0
+    raw = (free - STRETCH_MARGIN) * PAGE_BODY_PX - CAPTION_PX - wrap
+    return min(hi, max(lo, math.floor(raw + 1e-6)))
 
 
 def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kinds: set[str], seed: int) -> ChartCandidate | None:
@@ -491,7 +506,7 @@ def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kind
         footprint = footprint_for(kind, candidate)
         if footprint is None:
             continue
-        height = height_fraction(kind, candidate)
+        height = height_fraction(kind, candidate, px=stretch_target(kind, hole.free, None))
         if height is None:
             height = FOOTPRINT_FRACTION[footprint]
         if hole.free - 0.25 <= height <= hole.free:
