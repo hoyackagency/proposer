@@ -59,8 +59,7 @@ masked_spec = _masked  # the public name: document_service masks the glance char
 
 
 def _masked_sources(view, schedule, mask):
-    """(view, schedule) with the labels the builders read masked at full length (F4): the builders cut a label to 40 characters, and
-    a cut email or address no longer matches the mask, so a mask that ran only over the built spec would print the fragment."""
+    """Labels masked at full length: builders print them whole; drawings shorten by whole words."""
     if mask is None:
         return view, schedule
     if dataclasses.is_dataclass(schedule):

@@ -1,6 +1,7 @@
 """Draw a chart spec with vendored D3 in headless Chromium: SVG via --dump-dom, PNG via --screenshot (WS4)."""
 
 import hashlib
+import html
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.core.config import get_settings
-from app.services.charts.data import ChartOmitted
+from app.services.charts.data import ChartOmitted, _short
 from app.services.design_tokens import chart_theme, font_face_css
 
 LOGGER = logging.getLogger(__name__)
@@ -56,7 +57,7 @@ def _title_lines(title: str) -> list[str]:
     cut = title.rfind(" ", 0, TITLE_MAX_CHARS + 1)
     cut = cut if cut > 0 else TITLE_MAX_CHARS
     first, rest = title[:cut].rstrip(), title[cut:].strip()
-    return [first, rest if len(rest) <= TITLE_MAX_CHARS else rest[:TITLE_MAX_CHARS - 1].rstrip() + "…"]
+    return [first, _short(rest, TITLE_MAX_CHARS)]
 
 
 def _prepare(spec: dict) -> dict:
@@ -143,6 +144,10 @@ def render_chart(spec: dict, cache_dir: Path | None = None) -> ChartImage:
         raise ChartOmitted(f"the chart cache failed ({type(exc).__name__})") from exc
 
 
+def _with_alt(svg: str, alt: str) -> str:
+    return svg.replace("<svg", f'<svg role="img" aria-label="{html.escape(alt, quote=True)}"', 1)
+
+
 def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
     # Absolute paths throughout: snap Chromium cannot read /tmp and resolves a relative --screenshot against its own cwd.
     spec = _prepare(spec)
@@ -175,7 +180,7 @@ def _render(spec: dict, cache_dir: Path | None) -> ChartImage:
         _evict(root)
     else:
         _touch(svg_path, png_path)   # age means "unused for 30 days"
-    image = ChartImage(kind=spec["kind"], svg=svg_path.read_text(encoding="utf-8"), png_path=png_path, title=spec["title"],
+    image = ChartImage(kind=spec["kind"], svg=_with_alt(svg_path.read_text(encoding="utf-8"), spec["alt"] or spec["title"]), png_path=png_path, title=spec["title"],
                        caption=spec["caption"], alt=spec["alt"], width=spec["width"], height=spec["height"])
     LOGGER.info("charts.render kind=%s cache=%s ms=%d", spec["kind"], "hit" if hit else "miss", round((time.perf_counter() - started) * 1000))
     return image

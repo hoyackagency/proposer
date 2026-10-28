@@ -302,3 +302,9 @@ def test_never_reads_adversarial_notes():
 
 def test_heading_constant():
     assert GLANCE_HEADING == "Engagement at a Glance"
+
+
+def test_clip_ends_at_a_word() -> None:
+    """§3.3 item 4: a glance cell ends at a whole word plus '…' ('Old Mill par…' was 25's p. 3); one long word is still cut hard."""
+    assert eg._clip("Old Mill parking lot configuration and staff entrance", 30) == "Old Mill parking lot…"
+    assert eg._clip("w" * 100, 80) == "w" * 79 + "…" and eg._clip("short   text", 30) == "short text"

@@ -1,6 +1,7 @@
 import hashlib
 import re
 import subprocess
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -187,7 +188,7 @@ def test_schedule_charts_render(kind) -> None:
     assert image.svg.startswith("<svg") and "<title>" in image.svg and "<desc>" in image.svg
     assert Image.open(image.png_path).size[0] == 1248
     if kind == "investment":
-        assert image.svg.count('class="point"') == len(spec["points"])
+        assert image.svg.count('class="bar"') == len(spec["points"])
     else:
         assert image.svg.count('class="bar"') == len(spec["bars"])
 
@@ -205,65 +206,22 @@ def _small_final_schedule():
     return EngagementSchedule(**{**base.__dict__, "invoices": invoices})
 
 
-def _numbers(path_d: str) -> list[tuple[float, float]]:
-    import re
-
-    return [(float(a), float(b)) for a, b in re.findall(r"(-?[\d.]+),(-?[\d.]+)", path_d)]
-
-
-@needs_chromium
-@pytest.mark.parametrize("height", [300, design_tokens.GLANCE_CHART_HEIGHT_PX, design_tokens.GLANCE_CHART_FIT_HEIGHT_PX])
-def test_investment_last_label_clears_the_steps(height) -> None:
-    from app.services.charts import data
-
-    spec = data.investment_spec(_small_final_schedule(), height=height)
-    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"investment-small-final-{height}")
-    boxes = [tuple(map(float, m.split(","))) for m in re.findall(r'data-bbox="([^"]+)"', image.svg)]
-    assert len(boxes) == len(spec["points"])
-    pts = _numbers(re.search(r'class="steps"[^>]* d="([^"]+)"', image.svg).group(1))
-    segments = list(zip(pts, pts[1:]))
-
-    def touches(box, seg):
-        (ax, ay), (bx, by) = seg
-        return (min(ax, bx) - 1 < box[2] and box[0] < max(ax, bx) + 1 and min(ay, by) - 1 < box[3] and box[1] < max(ay, by) + 1)
-
-    for box in boxes:
-        assert not [s for s in segments if touches(box, s)], box
-    assert not any(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3] for i, a in enumerate(boxes) for b in boxes[i + 1:])
-
 
 @needs_chromium
 @pytest.mark.parametrize("height, labels", [(300, 5), (design_tokens.GLANCE_CHART_HEIGHT_PX, 5), (design_tokens.GLANCE_CHART_FIT_HEIGHT_PX, 3)])
 def test_investment_y_axis_labels_do_not_overlap(height, labels) -> None:
-    """The y axis asks for four ticks from 160 px up (the 300 px and the 182 px glance drawings keep their five labels) and
-    for two below it: the glance fit's 140 px chart has a 44 px plot, where five 10 px labels printed over one another."""
+    """The y axis asks for four ticks from 160 px up and two below it. The largest-payment domain determines the exact count;
+    a 10 px label needs a 12 px line at each of the Pricing and glance heights."""
     from app.services.charts import data
 
     spec = data.investment_spec(_small_final_schedule(), height=height)
     image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"investment-ticks-{height}")
     ys = sorted(float(y) for y in re.findall(r'class="tick"[^>]*transform="translate\(0,(-?[\d.]+)\)"', image.svg))
     assert all(low - high >= 12 for high, low in zip(ys, ys[1:])), ys  # a 10 px label needs a 12 px line of its own
-    assert len(ys) == labels
+    assert 2 <= len(ys) <= labels
     assert {float(v) for v in re.findall(r'font-size="([\d.]+)"', image.svg)} == {10.0}  # drawn at 10 px, not scaled down
 
 
-@needs_chromium
-@pytest.mark.parametrize("kind", ["phases", "hours"])
-def test_long_milestone_names_show_in_full(kind) -> None:
-    from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate
-    from app.services.charts import data
-    from app.services.engagement import from_pricing_model
-
-    names = ["Discovery and Architecture Foundation", "Core Platform Build and Integration!", "Hardening, Training and Handover"]
-    assert len(names[0]) >= 37
-    ms = [PricingMilestoneEstimate(milestone=n[:40], scope="s", hours=10000 if i == 0 else 80, estimate=12000) for i, n in enumerate(names)]
-    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
-                             total_hours=10160, total_budget=36000, milestones=ms)
-    spec = getattr(data, f"{kind}_spec")(from_pricing_model(model, None))
-    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"{kind}-long")
-    for n in names:
-        assert f">{n[:40].replace('&', '&amp;')}</text>" in image.svg
-    assert ">10000 h</text>" in image.svg  # the model-basis Pricing table's own {hours:g} format
 
 
 def test_chart_page_carries_theme_and_fonts(monkeypatch) -> None:
@@ -442,3 +400,108 @@ def test_pricing_bar_lays_out_against_its_height(height, parts) -> None:
     assert len(ys) == len(spec["parts"]) and all(bar_bottom < y <= height - 18 for y in ys), ys
     rows = sorted(set(ys))
     assert all(13.5 - 0.1 <= b - a <= 28 + 0.1 for a, b in zip(rows, rows[1:])), rows
+
+
+def _word_prefix(printed: str, label: str) -> bool:
+    """The label, or whole words of it plus '…'; a single word longer than its box is the only hard cut (still ending in '…')."""
+    if printed == label:
+        return True
+    head = printed[:-1]
+    return printed.endswith("…") and label.startswith(head) and (label[len(head):len(head) + 1] == " " or " " not in head)
+
+
+def _texts_outside_axis(svg: str) -> list[str]:
+    ns, out = "{http://www.w3.org/2000/svg}", []
+
+    def walk(node, in_axis: bool) -> None:
+        in_axis = in_axis or "axis" in (node.get("class") or "").split()
+        if node.tag == ns + "text" and not in_axis:
+            out.append("".join(node.itertext()))
+        for child in node:
+            walk(child, in_axis)
+
+    walk(ET.fromstring(svg), False)
+    return out
+
+
+@needs_chromium
+@pytest.mark.parametrize("kind", ["phases", "hours"])
+def test_long_milestone_names_end_at_a_word(kind) -> None:
+    """§3.3: the 218 px gutter shortens by whole words; one over-long word is cut and still ends in '…'."""
+    from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate
+    from app.services.charts import data
+    from app.services.engagement import from_pricing_model
+    from tests.test_charts_data import LONG
+
+    names = [LONG, "Supercalifragilisticexpialidocious-integration-and-handover-workstream", "Hardening, Training and Handover"]
+    ms = [PricingMilestoneEstimate(milestone=n, scope="s", hours=10000 if i == 0 else 80, estimate=12000) for i, n in enumerate(names)]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
+                             total_hours=10160, total_budget=36000, milestones=ms)
+    spec = getattr(data, f"{kind}_spec")(from_pricing_model(model, None))
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"{kind}-words")
+    printed = [t for t in re.findall(r'<text class="label"[^>]*text-anchor="end"[^>]*>([^<]*)</text>', image.svg)
+               if t != "Weeks from kickoff"]   # phases.js:12-13 draws its axis caption as an end-anchored label too
+    assert len(printed) == 3 and all(_word_prefix(p, n) for p, n in zip(printed, names)), printed
+    assert printed[0].endswith("…") and printed[1].endswith("…") and printed[2] == names[2]
+    assert ">10000 h</text>" in image.svg
+
+
+@needs_chromium
+@pytest.mark.parametrize("height", [300, design_tokens.GLANCE_CHART_HEIGHT_PX, design_tokens.GLANCE_CHART_FIT_HEIGHT_PX])
+def test_payment_labels_stay_apart_and_inside(height) -> None:
+    """§3.9 items 4-5: one bar per invoice, the holdback bar in series[1], the table's amounts ($7,350, never $7.3k) and the total
+    label, no two label boxes overlapping, all inside the SVG, at the Pricing height and both glance heights."""
+    from app.services.charts import data
+    from app.services.design_tokens import chart_theme
+    from tests.test_charts_data import _invoiced
+
+    s = _invoiced([("Deposit", 0.0, 7350.0), ("Month 1", 4.345, 22811.25), ("Final", 12.0, 6588.75)], 36750.0)
+    spec = data.investment_spec(s, height=height)
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"payments-{height}")
+    fills = re.findall(r'<rect[^>]*fill="(#[0-9A-Fa-f]{6})"[^>]*class="bar"', image.svg)
+    series = [c.lower() for c in chart_theme()["series"]]
+    assert len(fills) == 3 and [f.lower() for f in fills] == [series[0], series[0], series[1]]
+    assert ">$7,350<" in image.svg and ">$22,811.25<" in image.svg and ">Total $36,750<" in image.svg
+    assert not [t for t in _texts_outside_axis(image.svg) if re.search(r"\$\d+(\.\d)?k$", t.strip())]
+    boxes = [tuple(map(float, m.split(","))) for m in re.findall(r'data-bbox="([^"]+)"', image.svg)]
+    assert len(boxes) == 4   # three amount labels and the total label
+    assert all(0 <= b[0] and b[2] <= spec["width"] and 0 <= b[1] and b[3] <= height for b in boxes), boxes
+    assert not any(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3] for i, a in enumerate(boxes) for b in boxes[i + 1:])
+
+
+def test_fit_and_timeline_shorten_by_whole_words() -> None:
+    common, timeline = (STATIC / "common.js").read_text(), (STATIC / "timeline.js").read_text()
+    assert 'split(" ")' in common and "slice(0, -2)" not in common       # words first; characters only for a single word
+    assert "b.label.length > 34" not in timeline and ".call(fit" in timeline
+    assert "hoyackFit" in (STATIC / "pricing_bar.js").read_text() and "tspan" in (STATIC / "pricing_bar.js").read_text()
+    investment = (STATIC / "investment.js").read_text()
+    assert "p.amount_label" in investment and "s.total_label" in investment and "getComputedTextLength" in investment
+    assert 'class", "steps"' not in investment and "curveStepAfter" not in investment   # the step line is gone
+
+
+def test_wrapped_title_second_line_ends_at_a_word() -> None:
+    title = "Stakeholder coordination " * 16
+    lines = render._title_lines(title.strip())
+    remainder = title.strip()[len(lines[0]):].strip()
+    assert len(lines) == 2 and _word_prefix(lines[1], remainder)
+
+
+@needs_chromium
+@pytest.mark.parametrize("months", [8, 10])
+@pytest.mark.parametrize("final", [500.0, 8000.0])
+def test_many_payment_amounts_stay_inside_and_keep_the_table_strings(months, final) -> None:
+    from app.services.charts import data
+    from tests.test_charts_data import _invoiced
+
+    rows = [("Deposit", 0.0, 2000.0), *[(f"Month {m}", 4.345 * m, 1000.0) for m in range(1, months + 1)],
+            ("Final", 48.0, final)]
+    spec = data.investment_spec(_invoiced(rows, 2000.0 + final + months * 1000), height=design_tokens.GLANCE_CHART_FIT_HEIGHT_PX)
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"payments-many-{months}-{final}")
+    assert image.svg.count('class="bar"') == len(spec["points"])
+    boxes = [tuple(map(float, m.split(","))) for m in re.findall(r'data-bbox="([^"]+)"', image.svg)]
+    assert len(boxes) == len(spec["points"]) + 1
+    assert all(0 <= b[0] and b[2] <= spec["width"] and 0 <= b[1] and b[3] <= image.height for b in boxes), boxes
+    assert not any(a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+                   for i, a in enumerate(boxes) for b in boxes[i + 1:])
+    for point in spec["points"]:
+        assert f'>{point["amount_label"]}<' in image.svg

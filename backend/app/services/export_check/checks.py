@@ -315,7 +315,15 @@ def check_chart_missing(text: ExportText, facts: ExportFacts) -> list[Hit]:
 def check_visual_unapproved(text: ExportText, facts: ExportFacts) -> list[Hit]:
     if not facts.visual_pending:
         return []
-    labels = ", ".join(VISUAL_SLOTS[key].label if key in VISUAL_SLOTS else key for key in facts.visual_pending)
+    counted = any(key in facts.visual_ready for key in facts.visual_pending)
+    items = []
+    for key in facts.visual_pending:
+        label = VISUAL_SLOTS[key].label if key in VISUAL_SLOTS else key
+        if key in facts.visual_ready:
+            n = facts.visual_ready[key]
+            label += f": {n} candidate{'s' if n != 1 else ''} ready, none picked"
+        items.append(label)
+    labels = ("; " if counted else ", ").join(items)
     return [Hit("Visuals", f"Visuals waiting for a pick: {labels}. Pick or skip them in the Visuals panel, or turn visuals off.")]
 
 

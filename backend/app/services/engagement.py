@@ -322,7 +322,10 @@ def _fits(body: str) -> bool:
 
 def _clip(text: str, limit: int) -> str:
     text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    if len(text) <= limit:
+        return text
+    cut = text.rfind(" ", 0, limit)
+    return text[:cut if cut > 0 else limit - 1].rstrip() + "…"
 
 
 def _cell_text(text: str) -> str:

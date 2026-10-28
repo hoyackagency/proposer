@@ -44,7 +44,7 @@ def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
 
 
 def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile, engine_stale: str | None = None,
-                   engine_run_changed: bool = False, chart_omissions=(), visual_pending=()) -> ExportFacts:
+                   engine_run_changed: bool = False, chart_omissions=(), visual_pending=(), visual_ready=None) -> ExportFacts:
     msa_missing, msa_placeholders = _msa_gaps(proposal, client, draft)
     return ExportFacts(
         format=fmt,
@@ -58,6 +58,7 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         engine_run_changed=engine_run_changed,
         chart_omissions=list(chart_omissions),
         visual_pending=list(visual_pending),
+        visual_ready=dict(visual_ready or {}),
     )
 
 

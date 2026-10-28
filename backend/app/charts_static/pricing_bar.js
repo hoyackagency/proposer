@@ -18,7 +18,10 @@
   s.parts.forEach((p, i) => {
     const lx = m.left + (i % 2) * col, ly = legendTop + Math.floor(i / 2) * pitch;
     C.rect(svg, lx, ly - 9, 10, 10, colour(i), { rx: 2, c: "swatch" });
-    C.text(svg, lx + 16, ly, p.label + " · " + p.price_label, { c: "label" }).call(fit, col - 24);
+    const label = C.text(svg, lx + 16, ly, "", { c: "label" });
+    const price = label.append("tspan").text(" · " + p.price_label);
+    const width = price.node().getComputedTextLength();
+    label.insert("tspan", ":first-child").text(p.label).call(fit, Math.max(0, col - 24 - width));
   });
   svg.append("text").attr("class", "source").attr("x", s.width - 16).attr("y", s.height - 4).attr("text-anchor", "end").text(s.source);
   document.body.dataset.ready = "1";

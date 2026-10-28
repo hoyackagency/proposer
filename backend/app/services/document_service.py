@@ -343,7 +343,7 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
-                              visual_pending=visuals.pending if visuals else ())
+                              visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="docx", path=path, filename=filename,
                       version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
@@ -413,7 +413,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
         facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                                engine_run_changed=draft_run_mismatch(session, proposal, draft),
                                chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
-                               visual_pending=visuals.pending if visuals else ())
+                               visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="md", path=path, filename=path.name,
                       version=proposal.version, text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts,
                       force=force, persist=persist)
@@ -521,7 +521,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
-                              visual_pending=visuals.pending if visuals else ())
+                              visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
                       version=proposal.version, text=text, facts=facts, force=force, persist=persist,

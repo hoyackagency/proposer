@@ -55,6 +55,7 @@ class ExportFacts:
     advance_wording_wide: bool = False
     chart_omissions: list[tuple[str, str]] = field(default_factory=list)
     visual_pending: list[str] = field(default_factory=list)
+    visual_ready: dict[str, int] = field(default_factory=dict)
 
 
 class Finding(BaseModel):

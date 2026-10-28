@@ -8,7 +8,10 @@ from decimal import Decimal
 from app.estimation.engine.uncertainty import multiplier, normal_cdf, sigmas
 from app.estimation.registry import registry
 from app.services.engine_pricing_render import hours as fmt_hours
-from app.services.engagement import EngagementSchedule, is_trivial_for_charts, pricing_hours
+from app.services.engagement import (
+    EngagementSchedule, _cents, _clip, _hidden_months, _invoice_label, _invoice_money,
+    _price, _when, is_trivial_for_charts, pricing_hours,
+)
 from app.services.engine_pricing_render import money, team
 from app.services.engine_runs.calendar import end_date, working_weeks
 
@@ -36,6 +39,12 @@ PHASE_GATE_HEIGHT = 260
 MILESTONE_HEIGHT = 150
 LEVELS = ("Low", "Medium", "High")
 KPI_FORBIDDEN = re.compile(r"\$|\bROI\b|saving|payback", re.I)
+TIE_TITLE = "{a} and {b} are each {pct}% of the {total} investment"
+MANY_TIE_TITLE = "{n} milestones are each {pct}% of the {total} investment"
+PAYMENT_HOLDBACK_TITLE = "{pct}% of the fee is paid at {trigger}"
+PAYMENT_TITLE = "{n} payments; the largest, {label}, is {pct}% of the fee"
+INVESTMENT_TITLE_HOLDBACKS = ("Final", "Substantial completion")
+INVESTMENT_CAPTION = "Each bar is one invoice: its amount, its share of the fee and when it is due."
 STACKED_TITLE = "{largest} is {pct}% of the {total} investment"  # the catalog page's pricing_bar template
 KPI_TITLE = "{metric} moves from {current} to {target} {unit}"
 RISKMAP_TITLE = "{hot} of {n} risks in the high-likelihood, high-impact corner"
@@ -176,7 +185,7 @@ def timeline_spec(view) -> dict:
         raise ChartOmitted("the offer has no milestone dates")
     bars, begin = [], view.start_date
     for m in view.milestones:
-        title = (m.get("label") or (m["titles"][0] if m["titles"] else ""))[:40]
+        title = (m.get("label") or (m["titles"][0] if m["titles"] else ""))
         bars.append({"id": m["id"], "label": f"{m['id']} {title}".strip(), "begin": begin, "end": dates[m["id"]]})
         begin = dates[m["id"]]
     target = view.target_date
@@ -198,8 +207,12 @@ def _num(value: float) -> str:
     return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.1f}"
 
 
-def _dollars(value: float) -> str:
-    return f"${value:,.0f}" if round(value * 100) % 100 == 0 else money(round(value, 2))
+def _short(text: str, limit: int) -> str:
+    return _clip(text, limit)
+
+
+def _title_label(label: str) -> str:
+    return re.sub(r"^\s*(?:M?\d+|[A-Z])[.):]\s+", "", label)
 
 
 def _plural(n: int, word: str) -> str:
@@ -213,14 +226,14 @@ def _check_phases(schedule: EngagementSchedule) -> None:
 
 def phases_spec(schedule: EngagementSchedule) -> dict:
     _check_phases(schedule)
-    bars = [{"id": p.id, "label": p.label[:40], "begin": round(p.begin, 2), "end": round(p.end, 2), "hours": p.hours,
+    bars = [{"id": p.id, "label": p.label, "begin": round(p.begin, 2), "end": round(p.end, 2), "hours": p.hours,
              "hours_label": pricing_hours(schedule, p.hours)} for p in schedule.phases]
     largest = max(schedule.phases, key=lambda p: p.hours)
     weeks = round(schedule.timeline_weeks, 1)
     return {
         "kind": "phases", "title": "Milestones over time",
         "caption": "Each bar runs from the end of the previous milestone to that milestone's estimated completion.",
-        "alt": (f"{_plural(len(bars), 'milestone')} over {_num(weeks)} weeks; {largest.id} is the largest at "
+        "alt": (f"{_plural(len(bars), 'milestone')} over {_num(weeks)} weeks; {_title_label(largest.id)} is the largest at "
                 f"{_num(largest.hours)} hours."),
         "source": SOURCE, "width": WIDTH, "height": row_height("phases", len(bars)),
         "axis": "weeks", "total_weeks": weeks, "bars": bars,
@@ -229,14 +242,14 @@ def phases_spec(schedule: EngagementSchedule) -> dict:
 
 def hours_spec(schedule: EngagementSchedule) -> dict:
     _check_phases(schedule)
-    bars = [{"id": p.id, "label": p.label[:40], "hours": p.hours, "hours_label": pricing_hours(schedule, p.hours)}
+    bars = [{"id": p.id, "label": p.label, "hours": p.hours, "hours_label": pricing_hours(schedule, p.hours)}
             for p in schedule.phases]
     largest = max(schedule.phases, key=lambda p: p.hours)
     return {
         "kind": "hours", "title": "Estimated hours by milestone",
         "caption": "Hours of effort planned for each milestone.",
         "alt": (f"{_plural(len(bars), 'milestone')} totalling {_num(schedule.total_hours)} hours; "
-                f"{largest.id} is the largest at {_num(largest.hours)} hours."),
+                f"{_title_label(largest.id)} is the largest at {_num(largest.hours)} hours."),
         "source": SOURCE, "width": WIDTH, "height": row_height("hours", len(bars)), "bars": bars,
     }
 
@@ -245,19 +258,42 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
     if len(schedule.invoices) < 2:
         raise ChartOmitted("the payment schedule has a single invoice")
     dated = schedule.basis == "engine"
-    points = [{"label": i.label, "week": round(i.week, 2), "date": i.date.isoformat() if i.date else None,
-               "amount": i.amount, "cumulative": i.cumulative} for i in schedule.invoices]
-    if dated and any(p["date"] is None for p in points):
+    if dated and any(i.date is None for i in schedule.invoices):
         raise ChartOmitted("the payment schedule has no dates")
-    last = schedule.invoices[-1]
+    # The glance table offers this collapse; the chart uses it only above eight monthly invoices.
+    hidden = _hidden_months(schedule) if sum(i.label.startswith("Month ") for i in schedule.invoices) > 8 else []
+    points = []
+    for index, invoice in enumerate(schedule.invoices):
+        if index in hidden and index != hidden[0]:
+            continue
+        collapsed = bool(hidden) and index == hidden[0]
+        last_hidden = schedule.invoices[hidden[-1]] if collapsed else invoice
+        before = schedule.invoices[index - 1].cumulative if index else 0
+        amount = (_cents(last_hidden.cumulative) - _cents(before)) / 100 if collapsed else invoice.amount
+        label = f"{len(hidden)} more monthly invoices" if collapsed else invoice.label
+        points.append({"label": label, "week": round(invoice.week, 2), "date": invoice.date.isoformat() if invoice.date else None,
+                       "amount": amount, "cumulative": last_hidden.cumulative, "amount_label": _invoice_money(schedule, amount),
+                       "when_label": "…" if collapsed else _when(schedule, invoice),
+                       "trigger": label if collapsed else _invoice_label(invoice)})
+    for point, share in zip(points, _shares([p["amount"] for p in points])):
+        point["share"] = share
+    first, last = points[0], points[-1]
+    total_label = _price(schedule, schedule.total_price)
+    holdback = last["label"] in INVESTMENT_TITLE_HOLDBACKS or last["label"].endswith(" balance")
+    if holdback:
+        trigger = {"Final": "the final invoice", "Substantial completion": "substantial completion"}.get(
+            last["label"], f"the {_title_label(last['label'])}")
+        title = PAYMENT_HOLDBACK_TITLE.format(pct=last["share"], trigger=trigger)
+    else:
+        largest = max(points, key=lambda p: p["amount"])
+        title = PAYMENT_TITLE.format(n=len(schedule.invoices), label=_title_label(largest["label"]), pct=largest["share"])
     spec = {
-        "kind": "investment", "title": "Cumulative invoiced amount",
-        "caption": "Each step is an invoice; the dashed line is the total investment.",
-        "alt": (f"{_plural(len(points), 'invoice')} totalling {_dollars(schedule.total_price)}, the first of "
-                f"{_dollars(points[0]['amount'])} and the last of {_dollars(points[-1]['amount'])}."),
-        "source": SOURCE, "width": WIDTH, "height": height,
-        "axis": "dates" if dated else "weeks", "total": schedule.total_price, "points": points,
-        "total_weeks": round(max(schedule.timeline_weeks, last.week), 2),
+        "kind": "investment", "title": title, "caption": INVESTMENT_CAPTION,
+        "alt": (f"{_plural(len(schedule.invoices), 'invoice')} totalling {total_label}, the first of "
+                f"{first['amount_label']} and the last of {last['amount_label']}."),
+        "source": SOURCE, "width": WIDTH, "height": height, "holdback": holdback,
+        "axis": "dates" if dated else "weeks", "total": schedule.total_price, "total_label": total_label, "points": points,
+        "total_weeks": round(max(schedule.timeline_weeks, schedule.invoices[-1].week), 2),
     }
     if dated:
         spec["start"] = schedule.start_date.isoformat()
@@ -284,22 +320,38 @@ def stacked_spec(schedule: EngagementSchedule, *, height: int = STACKED_HEIGHT) 
         raise ChartOmitted("the engagement has too few milestones for a breakdown")
     if abs(sum(p.price for p in priced) - schedule.total_price) > 0.005:
         raise ChartOmitted("the milestone amounts do not add up to the total")
-    parts = [{"id": p.id, "label": p.label[:40], "price": p.price} for p in priced]
+    parts = [{"id": p.id, "label": p.label, "price": p.price} for p in priced]
     if len(parts) > MAX_PARTS:  # keep the largest MAX_PARTS - 1 in document order, merge the rest
         keep = set(sorted(range(len(parts)), key=lambda i: (-parts[i]["price"], i))[: MAX_PARTS - 1])
         rest = [p for i, p in enumerate(parts) if i not in keep]
         parts = [p for i, p in enumerate(parts) if i in keep] + [{"id": "other", "label": "Other milestones",
                                                                   "price": sum(p["price"] for p in rest)}]
     for part, share in zip(parts, _shares([p["price"] for p in parts])):
-        part["share"], part["price_label"] = share, _dollars(part["price"])
-    largest = max(parts, key=lambda p: p["price"])
-    total_label = _dollars(schedule.total_price)
+        part["share"], part["price_label"] = share, _price(schedule, part["price"])
+    largest = max(parts, key=lambda p: p["share"])
+    top = [p for p in parts if p["share"] == largest["share"]]
+    total_label = _price(schedule, schedule.total_price)
+    pct = largest["share"]
+    names = [_title_label(p["label"]) for p in top]
+    if len(top) == 1:
+        title = STACKED_TITLE.format(largest=names[0], pct=pct, total=total_label)
+        leader = f"{names[0]} is the largest at {pct}%, {largest['price_label']}"
+    else:
+        if len(top) == 2:
+            title = TIE_TITLE.format(a=names[0], b=names[1], pct=pct, total=total_label)
+            subject = f"{names[0]} and {names[1]}"
+        else:
+            title = MANY_TIE_TITLE.format(n=len(top), pct=pct, total=total_label)
+            subject = f"{len(top)} milestones"
+        leader = f"{subject} are the largest at {pct}% each"
+        # A rounded-share tie is not necessarily a dollar tie (F7).
+        if len({p["price_label"] for p in top}) == 1:
+            leader += f", {largest['price_label']} each"
     return {
         "kind": "pricing_bar",
-        "title": STACKED_TITLE.format(largest=largest["label"], pct=largest["share"], total=total_label),
+        "title": title,
         "caption": "Each segment is a milestone's share of the total investment.",
-        "alt": (f"{_plural(len(parts), 'part')} of the {total_label} investment; {largest['label']} is the largest at "
-                f"{largest['share']}%, {largest['price_label']}."),
+        "alt": f"{_plural(len(parts), 'part')} of the {total_label} investment; {leader}.",
         "source": SOURCE, "width": WIDTH, "height": height,
         "total": schedule.total_price, "total_label": total_label, "parts": parts,
     }
@@ -315,7 +367,7 @@ def kpi_spec(pairs: list[dict], assumption: str) -> dict:
         raise ChartOmitted("the assumption line is missing")
     if any(KPI_FORBIDDEN.search(f"{p['metric']} {p['unit']}") for p in pairs):
         raise ChartOmitted("KPI bars never show money saved or ROI")
-    bars = [{"label": p["metric"][:40], "current": p["current"], "target": p["target"],
+    bars = [{"label": p["metric"], "current": p["current"], "target": p["target"],
              "current_label": f"{_num(p['current'])} {p['unit']}", "target_label": f"{_num(p['target'])} {p['unit']}"} for p in pairs]
     first = pairs[0]
     return {
@@ -337,7 +389,7 @@ def riskmap_spec(risks: list[dict]) -> dict:
         raise ChartOmitted("more than nine risks")
     if any(r.get("likelihood") not in LEVELS or r.get("impact") not in LEVELS for r in risks):
         raise ChartOmitted("a risk has no rating")
-    points = [{"label": r["risk"][:40], "x": LEVELS.index(r["likelihood"]), "y": LEVELS.index(r["impact"])} for r in risks]
+    points = [{"label": r["risk"], "x": LEVELS.index(r["likelihood"]), "y": LEVELS.index(r["impact"])} for r in risks]
     hot = sum(1 for p in points if p["x"] == p["y"] == 2)
     return {
         "kind": "risk_heatmap", "title": RISKMAP_TITLE.format(hot=hot, n=len(points)),
@@ -355,8 +407,8 @@ def phase_gate_spec(rows: list[dict]) -> dict:
         raise ChartOmitted("more than six phases")
     if any(len(r.get("exit_criteria") or []) < 2 for r in rows):
         raise ChartOmitted("a phase has fewer than two exit criteria")
-    phases = [{"label": r["phase"][:30], "weeks": r.get("weeks"), "criteria": [c[:60] for c in r["exit_criteria"]][:4],
-               "gate": (r.get("gate") or "Gate")[:30]} for r in rows]
+    phases = [{"label": _short(r["phase"], 30), "weeks": r.get("weeks"), "criteria": [_short(c, 60) for c in r["exit_criteria"]][:4],
+               "gate": _short(r.get("gate") or "Gate", 30)} for r in rows]
     return {
         "kind": "phase_gate", "title": PHASE_GATE_TITLE.format(n=len(phases)),
         "caption": "Each phase closes at a gate; the criteria under it are what the client signs off.",
@@ -371,12 +423,12 @@ def milestone_spec(schedule: EngagementSchedule) -> dict:
     if len(schedule.phases) < 3:
         raise ChartOmitted("fewer than three milestones")
     last = schedule.phases[-1]
-    points = [{"id": p.id, "label": p.label[:40], "week": round(p.end, 1), "key": p is last} for p in schedule.phases]
+    points = [{"id": p.id, "label": p.label, "week": round(p.end, 1), "key": p is last} for p in schedule.phases]
     weeks = round(schedule.timeline_weeks, 1)
     return {
         "kind": "milestone",
-        "title": MILESTONE_TITLE.format(n=len(points), start=points[0]["label"], end=points[-1]["label"], weeks=_num(weeks)),
+        "title": MILESTONE_TITLE.format(n=len(points), start=_title_label(points[0]["label"]), end=_title_label(points[-1]["label"]), weeks=_num(weeks)),
         "caption": "Each dot is a milestone at its estimated completion week.",
-        "alt": (f"{_plural(len(points), 'milestone')} from {points[0]['label']} to {points[-1]['label']} over {_num(weeks)} weeks."),
+        "alt": (f"{_plural(len(points), 'milestone')} from {_title_label(points[0]['label'])} to {_title_label(points[-1]['label'])} over {_num(weeks)} weeks."),
         "source": SOURCE, "width": WIDTH, "height": MILESTONE_HEIGHT, "weeks": weeks, "points": points,
     }

@@ -2,7 +2,7 @@
 import pytest
 
 from app.schemas.payment_terms import PaymentTerms
-from app.services.export_check.checks import REGISTRY
+from app.services.export_check.checks import REGISTRY, check_visual_unapproved
 from app.services.export_check.model import ExportFacts, ExportText, Section
 from app.services.export_check.runner import MAX_FINDINGS_PER_CHECK, run
 
@@ -191,3 +191,15 @@ def test_findings_are_capped_per_check() -> None:
 def test_gov_facts_skip_payment_and_totals() -> None:
     text = doc(("Volume II Price", "Total price $5,000, net 30, escrow"))
     assert ids(run(text, ExportFacts(format="pdf", is_gov=True))) == []
+
+
+def test_visual_unapproved_names_the_ready_count() -> None:
+    """§3.12 OI-ALT: the warn names how many candidates wait; without counts the message is today's."""
+    text = doc(("Pricing", "x"))
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover"], visual_ready={"cover": 2}))
+    assert hit.message == ("Visuals waiting for a pick: Cover: 2 candidates ready, none picked. Pick or skip them in the Visuals "
+                           "panel, or turn visuals off.")
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"], visual_ready={"cover": 1}))
+    assert "Cover: 1 candidate ready, none picked; Concept 2." in hit.message
+    (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"]))
+    assert "Cover, Concept 2" in hit.message
