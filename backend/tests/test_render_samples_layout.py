@@ -71,3 +71,41 @@ def test_layout_report_with_layout_off_says_so_and_writes_no_file(faked, capsys)
     assert render_samples.main([PID, "--out", str(out), "--pdf", "--layout", "off", "--layout-report"]) == 0
     assert "layout: none (layout pass off, or a Gov export)" in capsys.readouterr().err
     assert not (out / "layout.json").exists()
+
+
+def test_chart_specs_records_every_rendered_spec(faked, monkeypatch) -> None:
+    from app.services.charts import render as chart_render
+
+    _, out = faked
+    monkeypatch.setattr(chart_render, "render_chart", lambda spec, cache_dir=None: "IMG")
+    real = document_service.generate_pdf
+    monkeypatch.setattr(document_service, "generate_pdf", lambda *a, **kw: chart_render.render_chart({"kind": "phases", "title": "Plan"}) and real(*a, **kw))
+    assert render_samples.main([PID, "--out", str(out), "--pdf", "--chart-specs"]) == 0
+    assert json.loads((out / "chart_specs.json").read_text()) == [{"kind": "phases", "title": "Plan"}]
+    assert chart_render.render_chart({"kind": "x"}) == "IMG"   # the wrapper is removed after the run
+
+
+def test_chart_specs_copies_before_renderer_mutates_and_restores_on_failure(faked, monkeypatch):
+    from app.services.charts import render as chart_render
+
+    _, out = faked
+    spec = {"kind": "phases", "rows": [{"label": "Original"}]}
+
+    def renderer(value, cache_dir=None):
+        value["rows"][0]["label"] = "Changed"
+        return "IMG"
+
+    monkeypatch.setattr(chart_render, "render_chart", renderer)
+    real = document_service.generate_pdf
+    monkeypatch.setattr(document_service, "generate_pdf", lambda *a, **kw: chart_render.render_chart(spec) and real(*a, **kw))
+    render_samples.main([PID, "--out", str(out), "--pdf", "--chart-specs"])
+    assert json.loads((out / "chart_specs.json").read_text())[0]["rows"][0]["label"] == "Original"
+    assert chart_render.render_chart is renderer
+
+    def fail(*a, **kw):
+        raise RuntimeError("export failed")
+
+    monkeypatch.setattr(document_service, "generate_pdf", fail)
+    with pytest.raises(RuntimeError, match="export failed"):
+        render_samples.main([PID, "--out", str(out), "--pdf", "--chart-specs"])
+    assert chart_render.render_chart is renderer

@@ -118,3 +118,74 @@ def test_gate_fails_on_split_rows_only_when_after_has_more_than_before():
     assert lba.gate([lba.Row("a", "p", none, tall, None)]) == ["a: 1 split row(s) after (p4→5)"]
     md = lba.render_report([lba.Row("a", "p", tall, tall, None)], commit="c", when="t")
     assert "## Split rows (after)" in md and "- a p4→5" in md and "| a | 10 → 10 | 0 → 0 | 1 → 1 | 0 → 0 | 0/0/0 → 0/0/0 | — |" in md
+
+
+def test_gate_fails_on_zero_keys_and_label_cuts_after():
+    base = dict(pages=10, orphan_headings=[], one_line_pages=[], split_rows=[], holes={"small": 0, "medium": 0, "large": 0})
+    m = lba.Metrics(**base)
+    scan = {"##########": 1, "Unknown address": 0, "orphan Schedule a meeting:": 2, "not established": 3}
+    row = lba.Row("23-larkfield-archive-migration", "fb0c67a7", m, m, None, scan=scan, cuts=["'launc': cut without an ellipsis (label 'launch')"])
+    assert lba.gate([row]) == ["23-larkfield-archive-migration: 1 × '##########' after",
+                               "23-larkfield-archive-migration: 2 × 'orphan Schedule a meeting:' after",
+                               "23-larkfield-archive-migration: 1 chart label cut(s) after ('launc': cut without an ellipsis (label 'launch'))"]
+    md = lba.render_report([row], commit="c", when="t")
+    assert "## Scans (after)" in md and "- 23-larkfield-archive-migration: ##########=1, orphan Schedule a meeting:=2, not established=3" in md
+    assert "## Label cuts (after)" in md and "- 23-larkfield-archive-migration: 'launc'" in md
+    assert lba.R0_IDS[-6:] == ("lmi-v2-layout", "07-crm-migration-rerun", "08-voice-audit-rerun", "09-territory-map-rerun",
+                               "10-app-fixes-rerun", "16-silverline-quoting-portal")
+
+
+def test_render_uses_before_checkout_defaults_and_after_collects_evidence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    seen = []
+
+    def run(command, **kw):
+        seen.append((command, kw))
+        return SimpleNamespace(returncode=0, stdout=str(tmp_path / "x.pdf") + "\n", stderr="")
+
+    monkeypatch.setattr(lba.subprocess, "run", run)
+    old = tmp_path / "old"
+    lba._render("pid", tmp_path, "before", tmp_path / "log", None, None, old)
+    command, kw = seen[-1]
+    assert command[1] == str(old / "backend/scripts/render_samples.py") and kw["cwd"] == old
+    assert "--layout" not in command and "--chart-specs" not in command
+    lba._render("pid", tmp_path, "after", tmp_path / "log", None, None)
+    assert "--preview" in seen[-1][0] and "--chart-specs" in seen[-1][0]
+    lba._render("pid", tmp_path, "before", tmp_path / "log", None, None)
+    assert seen[-1][0][-4:] == ["--break-rules", "off", "--layout", "off"]
+
+
+def test_rc3_report_describes_actual_before_tree():
+    md = lba.render_report([], commit="abc", when="now", before_tree="/old", set_name="rc3")
+    assert "# Layout before/after: rc.3 proof set" in md
+    assert "`/old` with that checkout's defaults" in md
+    assert "main with the pictures off" not in md and "stored proposals have none" not in md
+
+
+def test_main_deduplicates_ids_scans_pdf_budget_and_inline_labels(tmp_path, monkeypatch):
+    import json
+
+    pid = "0f1e2d3c-4b5a-4978-8d6e-5f4a3b2c1d0e"
+    results, report = tmp_path / "results.json", tmp_path / "report.md"
+    results.write_text(json.dumps({"bid": {"proposal_id": pid}}))
+    renders = []
+
+    def render(proposal_id, target, mode, log, docs, logos, before_tree=None):
+        renders.append((mode, before_tree))
+        target.mkdir(parents=True)
+        pdf = target / "x.pdf"
+        fake_pdf(pdf, [[(0.75, 1.0, BODY, False, "Cover")],
+                       [(0.75, 1.0, BODY, False, "Budget $55,000"), (0.75, 5.0, BODY, False, "Body")]])
+        if mode == "after":
+            (target / f"{proposal_id}-preview.html").write_text('<svg><text>launc</text></svg>')
+            (target / "chart_specs.json").write_text(json.dumps([{"title": "launch readiness"}]))
+        return pdf, None
+
+    monkeypatch.setattr(lba, "_render", render)
+    assert lba.main(["--set", "rc3", "--only", "bid", "bid", "--results", str(results),
+                     "--out", str(tmp_path / "out"), "--report", str(report), "--budget", "bid=55000"]) == 1
+    assert renders == [("before", None), ("after", None)]
+    md = report.read_text()
+    assert "bid: budget $55,000=1" in md and "1 chart label cut(s)" in md
+    assert "PNG chart labels require the separate PDF/image visual read" in md

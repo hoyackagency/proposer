@@ -2,8 +2,11 @@
 
     python backend/scripts/layout_before_after.py [--results <results.json>] [--out <dir>] [--report <path>] [--only ID ...]
                                                   [--docs <dir>] [--logos <dir>]
+    python backend/scripts/layout_before_after.py --set rc3 --before-tree PATH [--budget ID=AMOUNT]
 
-Each proposal is exported to PDF twice by render_samples.py against the database in DATABASE_URL (read-only): "before" with
+With --before-tree, "before" runs that checkout's render_samples.py with its defaults.
+--set rc3 selects the 14 distinct stored proof IDs; --budget ID=AMOUNT adds per-bid figure scans.
+Without --before-tree, each proposal is exported twice against DATABASE_URL (read-only): "before" with
 `--break-rules off --layout off` (main with the pictures off: no keep rules, today's two renders) and "after" with the
 defaults (the branch, no kit unless the proposal has one). The page metrics are read from both PDFs with pypdf: pages,
 orphan headings, split rows (a text-layer proxy), one-line pages and holes by class. The after render's layout report, when it
@@ -19,7 +22,7 @@ import argparse
 import json
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,6 +32,8 @@ sys.path.insert(0, str(BACKEND))
 
 from pypdf import PdfReader  # noqa: E402
 
+from scripts import rc3_scan  # noqa: E402
+
 from app.services.design_tokens import TYPE  # noqa: E402
 from app.services.layout.holes import classify  # noqa: E402
 from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, measure_pdf, y_from_top_in  # noqa: E402
@@ -37,6 +42,11 @@ from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, m
 ROUND2_IDS = ("01-permitting-portal", "02-county-data-warehouse", "11-city-cloud-migration", "12-parcelmind-observability",
               "13-harbor-pine-field-app", "14-kestrel-customer-portal", "15-brightwater-ledger-takeover", "16-silverline-quoting-portal",
               "17-nimbus-habit-rescue", "18-tanager-crew-tool-audit", "19-meridian-rowe-ai-coaching", "20-alder-peak-ai-governance")
+R0_IDS = ("12-parcelmind-observability-r3", "17-nimbus-habit-rescue-r3", "20-alder-peak-ai-governance-r3",
+          "21-coldstream-cold-chain-rollout", "22-saltmarsh-hotels-direct-booking", "23-larkfield-archive-migration",
+          "24-ironbridge-rental-digital-roadmap", "25-spokehouse-inventory-sync", "lmi-v2-layout",
+          "07-crm-migration-rerun", "08-voice-audit-rerun", "09-territory-map-rerun", "10-app-fixes-rerun",
+          "16-silverline-quoting-portal")
 HEADING_PT, BOLD_HEADING_PT, TABLE_PT, COLUMN_X_IN = 13.0, 11.0, TYPE["table"].size_pt + 0.5, 1.5
 _PT_PER_IN = 72.0
 _IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
@@ -69,6 +79,8 @@ class Row:
     before: Metrics
     after: Metrics
     report: dict | None
+    scan: dict[str, int] | None = None
+    cuts: list[str] = field(default_factory=list)
 
 
 def is_heading(run: Run) -> bool:
@@ -163,6 +175,11 @@ def gate(rows: list[Row]) -> list[str]:
             failures.append(f"{row.id}: {len(after.one_line_pages)} one-line page(s) after ({', '.join(f'p{p}' for p in after.one_line_pages)})")
         if row.report is not None and len(row.report["pages"]) != after.pages:
             failures.append(f"{row.id}: {len(row.report['pages'])} of {after.pages} pages measured by the layout report")
+        for key in rc3_scan.ZERO_KEYS:
+            if (n := (row.scan or {}).get(key, 0)) > 0:
+                failures.append(f"{row.id}: {n} × {key!r} after")
+        if row.cuts:
+            failures.append(f"{row.id}: {len(row.cuts)} chart label cut(s) after ({'; '.join(row.cuts[:3])})")
     return failures
 
 
@@ -177,11 +194,14 @@ def _layout_cell(report: dict | None) -> str:
     return f"{report['kit_state']}, {report['renders']} renders, {repairs} repair{'' if repairs == 1 else 's'}, {len(report['left'])} left"
 
 
-def render_report(rows: list[Row], *, commit: str, when: str) -> str:
+def render_report(rows: list[Row], *, commit: str, when: str, before_tree: str | None = None, set_name: str = "round2") -> str:
     failures = gate(rows)
-    out = ["# Layout before/after: the twelve round-2 proposals", "", f"Commit {commit}, run {when}. No model call.", "",
-           "- **before** = `render_samples.py --break-rules off --layout off`: main with the pictures off (no keep rules, today's two renders).",
-           "- **after** = the branch's defaults, without a kit unless the proposal has one (the stored proposals have none). "
+    title = "rc.3 proof set" if set_name == "rc3" else "the twelve round-2 proposals"
+    before = (f"- **before** = `{before_tree}` with that checkout's defaults." if before_tree else
+              "- **before** = `render_samples.py --break-rules off --layout off`: main with the pictures off (no keep rules, today's two renders).")
+    out = [f"# Layout before/after: {title}", "", f"Commit {commit}, run {when}. No model call.", "",
+           before,
+           "- **after** = the branch's defaults, using a stored kit when present. "
            "A Gov export gets the break rules only, so it has no layout report (—).",
            "- Metrics are read from the PDFs' text layer with pypdf; the cover is skipped. Split rows are a text-layer proxy.", "",
            "| id | pages | orphan headings | split rows | one-line pages | holes S/M/L | layout report |",
@@ -205,18 +225,27 @@ def render_report(rows: list[Row], *, commit: str, when: str) -> str:
                 reasons = "; ".join(f"p{left['page']} {left['reason']}" for left in row.report["left"]) if row.report else "no layout report"
                 new.append(f"- {row.id} {name}: {row.before.holes[name]} → {row.after.holes[name]} ({reasons})")
     out += new or ["- none"]
+    out += ["", "## Scans (after)", ""]
+    out += [f"- {row.id}: " + (", ".join(f"{key}={n}" for key, n in row.scan.items() if n) or "none")
+            for row in rows if row.scan is not None] or ["- none"]
+    out += ["", "## Label cuts (after)", "",
+            "Inline SVG text only. PNG chart labels require the separate PDF/image visual read; zero cuts cannot certify raster labels.", ""]
+    out += [f"- {row.id}: {cut}" for row in rows for cut in row.cuts] or ["- none"]
     return "\n".join(out) + "\n"
 
 
-def _render(proposal_id: str, target: Path, mode: str, log: Path, docs: Path | None, logos: Path | None) -> tuple[Path, dict | None]:
-    command = [sys.executable, str(BACKEND / "scripts" / "render_samples.py"), proposal_id, "--out", str(target), "--pdf", "--layout-report"]
-    if mode == "before":
+def _render(proposal_id: str, target: Path, mode: str, log: Path, docs: Path | None, logos: Path | None, before_tree: Path | None = None) -> tuple[Path, dict | None]:
+    tree = before_tree if mode == "before" and before_tree else REPO
+    command = [sys.executable, str(tree / "backend" / "scripts" / "render_samples.py"), proposal_id, "--out", str(target), "--pdf", "--layout-report"]
+    if mode == "after":
+        command += ["--preview", "--chart-specs"]
+    if mode == "before" and before_tree is None:
         command += ["--break-rules", "off", "--layout", "off"]
     if docs:
         command += ["--docs", str(docs)]
     if logos:
         command += ["--logos", str(logos)]
-    done = subprocess.run(command, capture_output=True, text=True)
+    done = subprocess.run(command, capture_output=True, text=True, cwd=tree)
     with log.open("a", encoding="utf-8") as handle:
         handle.write(f"render {target.parent.name} {mode}: exit {done.returncode}\n{done.stderr}\n")
     if done.returncode != 0:
@@ -228,6 +257,9 @@ def _render(proposal_id: str, target: Path, mode: str, log: Path, docs: Path | N
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--set", choices=("round2", "rc3"), default="round2")
+    parser.add_argument("--before-tree", type=Path, help="render before with defaults from this checkout")
+    parser.add_argument("--budget", action="append", default=[], metavar="ID=AMOUNT", help="budget figure to count for a pool id (repeatable)")
     parser.add_argument("--results", type=Path, default=REPO / "docs" / "ws16-test-pool" / "results.json")
     parser.add_argument("--out", type=Path, default=Path.home() / "layout-before-after")
     parser.add_argument("--report", type=Path, default=REPO / "docs" / "ops" / "2026-10-26-layout-before-after.md")
@@ -235,19 +267,37 @@ def main(argv=None) -> int:
     parser.add_argument("--docs", type=Path, help="passed to render_samples.py")
     parser.add_argument("--logos", type=Path, help="passed to render_samples.py")
     args = parser.parse_args(argv)
+    budgets: dict[str, list[float]] = {}
+    for item in args.budget:
+        try:
+            sid, amount = item.rsplit("=", 1)
+            if not sid:
+                raise ValueError
+            budgets.setdefault(sid, []).append(float(amount))
+        except ValueError:
+            parser.error("--budget must be ID=AMOUNT")
+    before_tree = args.before_tree.expanduser().resolve() if args.before_tree else None
+    if before_tree and not (before_tree / "backend" / "scripts" / "render_samples.py").is_file():
+        parser.error("--before-tree must contain backend/scripts/render_samples.py")
     results = json.loads(args.results.read_text(encoding="utf-8"))
     out = args.out.expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     log = out / "render.log"
     rows = []
-    for sid in args.only or ROUND2_IDS:
+    for sid in dict.fromkeys(args.only or (R0_IDS if args.set == "rc3" else ROUND2_IDS)):
         pid = results[sid]["proposal_id"]
-        before_pdf, _ = _render(pid, out / sid / "before", "before", log, args.docs, args.logos)
+        before_pdf, _ = _render(pid, out / sid / "before", "before", log, args.docs, args.logos, before_tree)
         after_pdf, report = _render(pid, out / sid / "after", "after", log, args.docs, args.logos)
-        rows.append(Row(sid, pid[:8], page_metrics(before_pdf), page_metrics(after_pdf), report))
+        html = out / sid / "after" / f"{pid}-preview.html"
+        specs = out / sid / "after" / "chart_specs.json"
+        cuts = rc3_scan.label_cuts(html.read_text(encoding="utf-8"), json.loads(specs.read_text(encoding="utf-8"))) \
+            if html.exists() and specs.exists() else []
+        rows.append(Row(sid, pid[:8], page_metrics(before_pdf), page_metrics(after_pdf), report,
+                        scan=rc3_scan.scan_pdf(after_pdf, budgets=budgets.get(sid, ())), cuts=cuts))
         print(f"measured {sid}", file=sys.stderr)
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
-    markdown = render_report(rows, commit=commit, when=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"))
+    markdown = render_report(rows, commit=commit, when=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+                             before_tree=str(before_tree) if before_tree else None, set_name=args.set)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(markdown, encoding="utf-8")
     print(f"wrote {args.report}")
