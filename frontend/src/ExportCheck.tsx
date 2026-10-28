@@ -1,9 +1,12 @@
 // frontend/src/ExportCheck.tsx
 import { Badge, Box, Button, HStack, Modal, ModalBody, ModalCloseButton, ModalContent, ModalFooter, ModalHeader, ModalOverlay, Stack, Text } from "@chakra-ui/react";
 import { useEffect, useState } from "react";
-import { CheckFinding, CheckReport, LayoutReport } from "./api/client";
+import { CheckFinding, CheckReport, LayoutLeft, LayoutReport } from "./api/client";
 
 const GROUPS: Array<["block" | "warn", string, string]> = [["block", "Blocking", "red"], ["warn", "Warnings", "orange"]];
+const LEFT_SCOPES: Array<[NonNullable<LayoutLeft["scope"]>, string]> = [
+  ["body", "Body"], ["front_matter", "Front matter (reported, not repaired)"], ["contract", "Contract (reported, not repaired)"],
+];
 const KIT_COLORS: Record<LayoutReport["kit_state"], string> = { ready: "green", stale: "orange", failed: "red", absent: "gray", running: "blue" };
 
 // The layout report of a PDF export (spec §5.6): the kit state and the counts, the pages left under 75% with the reason, the
@@ -18,13 +21,21 @@ export function LayoutReportBlock({ layout }: { layout?: LayoutReport | null }) 
           {layout.renders} renders · {layout.pages.length} pages · {layout.repairs.length} repairs · {layout.left.length} pages left under 75%
         </Text>
       </HStack>
-      {layout.left.length > 0 && (
-        <Stack spacing={0} mt={1}>
-          {layout.left.map((left) => (
-            <Text key={left.page} fontSize="xs" color="gray.700">p{left.page} {Math.round(left.fill * 100)}% — {left.reason}</Text>
-          ))}
-        </Stack>
-      )}
+      {layout.note && <Text fontSize="xs" color="orange.600" mt={1}>{layout.note}</Text>}
+      {LEFT_SCOPES.map(([scope, label]) => {
+        const rows = layout.left.filter((left) => (left.scope ?? "body") === scope);
+        if (!rows.length) return null;
+        return (
+          <Box key={scope} mt={1}>
+            <Text fontSize="xs" fontWeight="600">{label}</Text>
+            <Stack spacing={0} pl={2}>
+              {rows.map((left) => (
+                <Text key={left.page} fontSize="xs" color="gray.700">p{left.page} {Math.round(left.fill * 100)}% — {left.reason}</Text>
+              ))}
+            </Stack>
+          </Box>
+        );
+      })}
       {layout.repairs.length > 0 && (
         <Stack spacing={0} mt={1}>
           {layout.repairs.map((repair, index) => (

@@ -10,7 +10,7 @@ anything itself: the render callable does."""
 
 import html
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -51,6 +51,17 @@ LEFT_LARGE = "no rung closed a large hole"
 LEFT = {"small": LEFT_SMALL, "medium": LEFT_MEDIUM, "large": LEFT_LARGE}
 UNKNOWN_KIND = "unknown chart kind"
 MOVES_UP = "the section moves up onto the previous page in this plan"
+MOVE_UP_PREFIX = "move up: "
+LEFT_FRONT = "front matter (contents, version history): reported, not repaired"
+LEFT_CONTRACT = "contract (MSA / Statement of Work): reported, not repaired"
+LEFT_SECTIONLESS = "no repairable section on this page"
+LEFT_NOT_LAST = "not the section's last page: a keep rule moved the next block"
+LAST_PAGE_SUFFIX = "; last page"
+NEVER_PLANNED = "the render cap was reached before this page was planned (render {k} of {n})"
+CHART_SMALL = "chart smaller than its hole (h {h:.2f}, free {free:.2f})"
+REPAGINATED_NOTE = "the final render paginated differently; pages are from the measuring render"
+PLACED_NOTE = "; a {what} was placed here and the page is still {fill:.2f} full"
+PLANNED_ON = " (planned on render {k})"
 
 
 @dataclass(frozen=True)
@@ -60,6 +71,8 @@ class Repair:
     detail: str
     wording: str | None  # the client-facing wording the repair places (None: it places none)
     kind: str | None  # the chart or table kind it places
+    target: str | None = None  # the section it changes, if different from the hole's
+    height: float | None = None  # the placed figure's fraction of a page body
 
 
 @dataclass
@@ -312,7 +325,9 @@ def _chart_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Layo
             break
         kind, item = registry.REGISTRY[pick.kind], f"candidate {pick.kind} ({section})"
         image = _image(kit, kind)
-        height = registry.height_fraction(kind, pick, title=image.title) if image is not None else None   # the title it will draw (P82)
+        height = registry.height_fraction(kind, pick, title=image.title if image is not None else None)
+        if height is None:
+            height = registry.FOOTPRINT_FRACTION[registry.footprint_for(kind, pick)]
         if height is not None and not hole.free - 0.25 <= height <= hole.free:
             declined.append(Declined(item=item, reason=NO_FIT))
             pool.remove(pick)
@@ -337,7 +352,7 @@ def _chart_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Layo
                 detail = f"replaces {len(pick.replaces)} span{'s' if len(pick.replaces) != 1 else ''}"
             else:
                 detail = "adds; prose kept (replaced spans no longer match)"
-        return Repair(hole, "chart", detail, _wording(pick, kind, image), pick.kind)
+        return Repair(hole, "chart", detail, _wording(pick, kind, image), pick.kind, height=height)
     declined.append(Declined(item=where, reason=NO_FIT))
     return None
 
@@ -414,9 +429,7 @@ def _filler_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Lay
             if body is not None:
                 figure = (candidate, kind, _image(kit, kind), body)
     markup = f'<p class="proposed-label">{html.escape(PROPOSED_LABEL, quote=False)}</p>' + _prose_html(filler.text)
-    rows = [" | ".join(_cells(row)) for row in filler.rows] + [" | ".join(_cells(risk.model_dump())) for risk in filler.risks]
-    wording = "\n".join([filler.heading, PROPOSED_LABEL, filler.text, *rows])
-    new.filler = FillerInsert(after_heading=hole.section, heading=filler.heading, html=markup, wording=wording)
+    wording = "\n".join([filler.heading, PROPOSED_LABEL, filler.text])
     state.fillers += 1
     kind_key = None
     if figure is not None:
@@ -425,7 +438,9 @@ def _filler_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Lay
         state.used_kinds.add(kind.key)
         state.charts_total += 1
         kind_key = kind.key
-    return Repair(hole, "filler", f"{filler.key}; {'with' if figure else 'without'} figure", wording, kind_key)
+        wording += "\n" + _wording(candidate, kind, image)
+    new.filler = FillerInsert(after_heading=hole.section, heading=filler.heading, html=markup, wording=wording)
+    return Repair(hole, "filler", f"{filler.key}; {'with' if figure else 'without'} figure", wording, kind_key, target=filler.heading)
 
 
 def _pull_line_rung(hole: Hole, kit: LayoutKit, *, new: LayoutOverrides, state: PassState, limits: Limits) -> Repair | None:
@@ -494,7 +509,7 @@ def plan_repairs(measure: LayoutMeasure, kit: LayoutKit | None, *, draft_raw: di
             # Read the plan's own set, not the input: two movers in one plan add up.
             new.compact_headings = effective_compact(measure) | (new.compact_headings or set()) | {nxt}
             moved.add(nxt)
-            served[index] = Repair(hole, "move_up", f"{nxt} ({height:.2f} of a page) moves up onto page {hole.page}", None, None)
+            served[index] = Repair(hole, "move_up", f"{nxt} ({height:.2f} of a page) moves up under {hole.section}", None, None, target=nxt)
     if kit is not None:  # no kit: the plan ends after rung 1 and declines nothing
         for index, hole in enumerate(holes):
             if index in served or hole.section == GLANCE_HEADING:
@@ -517,6 +532,7 @@ class LayoutResult:
     measure: LayoutMeasure  # the kept render's measure: the layout the final reproduces
     report: LayoutReport
     renders: int
+    final_measure: LayoutMeasure  # the actual final PDF, measured without sentinels
 
 
 @dataclass
@@ -526,6 +542,7 @@ class _Best:
     holes: list[Hole]
     applied: list[Repair]  # the repairs that led to this render
     key: tuple[int, float]
+    render: int
 
 
 def _existing_kinds(section_texts: dict[str, str]) -> list[str]:
@@ -552,7 +569,11 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         kit = None
     kinds = _existing_kinds(section_texts)
     state = initial_state(section_texts)
-    overrides, applied, planned, declined_all = LayoutOverrides(sentinels=True), [], [], []
+    overrides, applied, planned = LayoutOverrides(sentinels=True), [], []
+    declined_all: dict[tuple[str, str], Declined] = {}
+    left_by_section: dict[str, Declined] = {}
+    planned_renders: set[int] = set()
+    planned_on: dict[int, int] = {}
     tried_glance, best, renders = 0, None, 0
     carried: dict[int, tuple[int, float]] = {}   # id(repair) -> the key of the first render that carried it
     fresh: list[Repair] = []                     # the repairs the last plan added: the next render is their first
@@ -563,49 +584,126 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         key = (len(holes), sum(hole.free for hole in holes))  # fewest holes, then least free; the earlier render keeps a tie
         carried.update({id(r): key for r in fresh})
         if best is None or key < best.key:
-            best = _Best(overrides, measure, holes, list(applied), key)
+            best = _Best(overrides, measure, holes, list(applied), key, renders)
         if not holes or renders >= limits.max_renders - 1:  # one render is kept for the final
             break
         new, repairs, declined = plan_repairs(measure, kit, draft_raw=draft_raw, section_texts=section_texts, include_charts=include_charts,
                                               limits=limits, seed=seed, state=state, overrides=overrides)
-        declined_all += declined
+        planned_renders.add(renders)
+        planned_on.update({id(r): renders for r in repairs})
+        last_other: dict[str, str] = {}
+        for decline in declined:
+            decline = decline.model_copy(update={"render": renders})
+            declined_all.setdefault((decline.item, decline.reason), decline)
+            match = re.fullmatch(r"page \d+ \((.+)\)", decline.item)
+            if match is None:
+                continue
+            section = match.group(1)
+            if decline.reason in LEFT.values():
+                reason = decline.reason
+                if section in last_other:
+                    reason += ": " + last_other[section]
+                left_by_section[section] = decline.model_copy(update={"reason": reason})
+            elif decline.reason != NO_FIT:
+                last_other[section] = decline.reason
         if not repairs:  # the plan is idempotent: a fixed point
             break
         overrides, applied, planned, fresh = new, applied + repairs, planned + repairs, repairs
         tried_glance = max(tried_glance, new.glance_fit_level)
     final = replace(best.overrides, sentinels=False)  # the final reproduces the kept render without the measuring marks
-    pdf_path, _ = render(final)
+    pdf_path, final_measure = render(final)
     renders += 1
     fills = {page.page: page.fill for page in best.measure.pages}
+    ends = {end.heading: end for end in best.measure.sections}
+    repair_rows: list[RepairOut] = []
+    placed: list[tuple[Repair, int]] = []
+    for repair in best.applied:
+        section = repair.target or repair.hole.section
+        detail = repair.detail
+        if section not in ends:
+            page = repair.hole.page
+            detail += PLANNED_ON.format(k=planned_on[id(repair)])
+        elif repair.rung == "move_up":
+            page = _extent(best.measure, section)[0]
+        else:
+            page = ends[section].page
+        placed.append((repair, page))
+        row = RepairOut(page=page, section=section, rung=repair.rung, detail=detail, kind=repair.kind,
+                        planned_page=repair.hole.page, render=planned_on[id(repair)])
+        if row.rung == "glance_fit" and repair_rows and repair_rows[-1].rung == "glance_fit":
+            repair_rows[-1] = row
+        else:
+            repair_rows.append(row)
+    unplanned = (best.render, limits.max_renders) if planned_renders and best.render not in planned_renders else None
+    left = [LeftPage(page=hole.page, fill=round(fills[hole.page], 3),
+                     reason=_left_reason(hole, best.measure, best.overrides, kit=kit, tried_glance=tried_glance, planned=planned,
+                                         applied=best.applied, carried=carried, kept_key=best.key, left_by_section=left_by_section,
+                                         unplanned=unplanned, placed=placed, planned_on=planned_on, fill=fills[hole.page]))
+            for hole in best.holes]
+    hole_pages = {hole.page for hole in best.holes}
+    sectioned = [page.page for page in best.measure.pages if page.sections]
+    last_page = max((page.page for page in best.measure.pages), default=0)
+    for page in sorted(best.measure.pages, key=lambda page: page.page):
+        if page.page in hole_pages or 1 - page.fill < limits.not_hole_below:
+            continue
+        scope = "body"
+        if not page.sections:
+            if page.page <= 1:
+                continue
+            if sectioned and page.page < min(sectioned):
+                scope, reason = "front_matter", LEFT_FRONT
+            elif sectioned and page.page > max(sectioned):
+                scope, reason = "contract", LEFT_CONTRACT
+            else:
+                reason = LEFT_SECTIONLESS
+        elif page.sections[-1] in ends and ends[page.sections[-1]].page != page.page:
+            reason = LEFT_NOT_LAST
+        else:
+            continue
+        if page.page == last_page:
+            reason += LAST_PAGE_SUFFIX
+        left.append(LeftPage(page=page.page, fill=round(page.fill, 3), reason=reason, scope=scope))
+    repaginated = final_measure.page_count != best.measure.page_count
     report = LayoutReport(
         kit_state=kit_state, renders=renders,
         pages=[PageOut(page=page.page, fill=round(page.fill, 3), sections=list(page.sections)) for page in best.measure.pages],
-        repairs=[RepairOut(page=r.hole.page, section=r.hole.section, rung=r.rung, detail=r.detail, kind=r.kind) for r in best.applied],
-        declined=list({(d.item, d.reason): d for d in declined_all}.values()),   # each distinct decline once, in the order first made
+        repairs=repair_rows, declined=list(declined_all.values()),
         kinds_used=[*kinds, *dict.fromkeys(r.kind for r in best.applied if r.kind and r.kind not in kinds)],
-        left=[LeftPage(page=hole.page, fill=round(fills[hole.page], 3),
-                       reason=_left_reason(hole, best.measure, best.overrides, kit=kit, tried_glance=tried_glance, planned=planned, applied=best.applied,
-                                       declined=declined_all, carried=carried, kept_key=best.key))
-              for hole in best.holes],
-        wording=[PlacedWording(rung=r.rung, section=r.hole.section, text=r.wording) for r in best.applied if r.wording])
-    return LayoutResult(overrides=final, pdf_path=pdf_path, measure=best.measure, report=report, renders=renders)
+        left=left,
+        wording=[PlacedWording(rung=r.rung, section=r.target or r.hole.section, text=r.wording) for r in best.applied if r.wording],
+        repaginated=repaginated, note=REPAGINATED_NOTE if repaginated else None)
+    return LayoutResult(overrides=final, pdf_path=pdf_path, measure=best.measure, report=report, renders=renders,
+                        final_measure=final_measure)
 
 
 def _left_reason(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides, *, kit: LayoutKit | None, tried_glance: int,
                  planned: list[Repair], applied: list[Repair], declined: list[Declined] | None = None,
-                 carried: dict[int, tuple[int, float]] | None = None, kept_key: tuple[int, float] | None = None) -> str:
-    """Why a hole of the kept render stays. `planned` is every repair any render planned, kept or not; `applied` the ones the
-    kept render carries; `carried` the key of the first render that carried each repair and `kept_key` the kept render's, which say
-    why a repair was reverted; `declined` is every decline the planner recorded. The glance says what its fit tried. Any other page
-    says, in this order: that its repair was reverted, that rung 1 would have fired but the render cap was reached, the last reason
-    the kit rungs recorded for it (the LEFT_* text), then why rung 1 could not close it; while no layout kit is ready it adds that
-    the kit rungs were not available either."""
+                 carried: dict[int, tuple[int, float]] | None = None, kept_key: tuple[int, float] | None = None,
+                 left_by_section: dict[str, Declined] | None = None, unplanned: tuple[int, int] | None = None,
+                 placed: Sequence[tuple[Repair, int]] = (), planned_on: dict[int, int] | None = None, fill: float = 0.0) -> str:
+    """Explain the kept hole using its latest figure state, planning history and section's declines."""
     if hole.section == GLANCE_HEADING:
         if hole.origin != "spill":
             return "glance page: Overview never packs onto the glance"
         tried = f"fit levels tried up to level {tried_glance}" if tried_glance else "no fit level was tried"
         return f"glance spills to a second page; {tried}"
-    reason = _move_up_verdict(hole, measure, overrides, planned, applied, declined or [], carried or {}, kept_key)
+    # A later resize is authoritative over the original chart height (F6). Labelled figures share this reporting path.
+    figure = next((r for r, page in reversed(placed) if page == hole.page and r.rung in ("chart", "resize", "labelled_figure")
+                   and r.height is not None), None)
+    if figure is not None:
+        return CHART_SMALL.format(h=figure.height, free=hole.free)
+    reason = _move_up_verdict(hole, measure, overrides, planned, applied, declined or [], carried or {}, kept_key,
+                              left_by_section=left_by_section, planned_on=planned_on)
+    if unplanned is not None:
+        notes = ""
+        for repair, page in placed:
+            if page != hole.page or repair.rung in ("move_up", "glance_fit"):
+                continue
+            what = {"filler": f"filler ({repair.detail.split(';')[0]})", "chart": f"chart ({repair.kind})",
+                    "resize": f"chart ({repair.kind})", "labelled_figure": f"labelled figure ({repair.kind})",
+                    "pull_line": "pull line", "tightened": "tightened text"}[repair.rung]
+            notes += PLACED_NOTE.format(what=what, fill=fill)
+        reason = NEVER_PLANNED.format(k=unplanned[0], n=unplanned[1]) + notes + "; " + reason
     return reason + ("; layout kit not ready" if kit is None else "")
 
 
@@ -619,7 +717,8 @@ def _why_reverted(theirs: tuple[int, float] | None, kept: tuple[int, float] | No
 
 
 def _move_up_verdict(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides, planned: list[Repair], applied: list[Repair],
-                     declined: list[Declined], carried: dict[int, tuple[int, float]], kept_key: tuple[int, float] | None) -> str:
+                     declined: list[Declined], carried: dict[int, tuple[int, float]], kept_key: tuple[int, float] | None, *,
+                     left_by_section: dict[str, Declined] | None = None, planned_on: dict[int, int] | None = None) -> str:
     reverted = next((r for r in planned if (r.hole.page, r.hole.section) == (hole.page, hole.section) and r not in applied), None)
     if reverted is not None:  # a render that carried the repair lost to the one kept
         return f"{reverted.rung} ({reverted.detail}) was tried and reverted{_why_reverted(carried.get(id(reverted)), kept_key)}"
@@ -628,18 +727,25 @@ def _move_up_verdict(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverri
     follower = _follower(measure, hole)
     if not inside and follower.heading is not None and follower.problem is None and _fits(follower.height, hole):
         if follower.heading not in (overrides.compact_headings or ()):  # rung 1 would have fired: only the render cap stopped it
-            return f"{follower.heading} ({follower.height:.2f} of a page) would move up; the render cap was reached"
+            return MOVE_UP_PREFIX + f"{follower.heading} ({follower.height:.2f} of a page) would move up; the render cap was reached"
     where = f"page {hole.page} ({hole.section})"
     carried_here = any((r.hole.page, r.hole.section) == (hole.page, hole.section) for r in applied)
-    left = next((d.reason for d in reversed(declined) if d.item == where and d.reason in LEFT.values()), None)
+    if left_by_section is None:
+        left = next((d.reason for d in reversed(declined) if d.item == where and d.reason in LEFT.values()), None)
+    else:
+        decline = left_by_section.get(hole.section)
+        carried_here = decline is not None and any(
+            (r.target or r.hole.section) == hole.section and (planned_on or {}).get(id(r), 0) >= (decline.render or 0)
+            for r in applied)
+        left = decline.reason if decline is not None else None
     if left is not None and not carried_here:  # the kit rungs ran for this hole and none closed it
         return left
     if inside:
         return f"{hole.section} continues onto page {own.page}"
     if follower.heading is None:
-        return "no section follows"
+        return MOVE_UP_PREFIX + "no section follows"
     if follower.problem is not None:
-        return f"{follower.heading} {follower.problem}"
+        return MOVE_UP_PREFIX + f"the next section {follower.heading} {follower.problem}"
     if not _fits(follower.height, hole):
-        return f"{follower.heading} needs {follower.height:.2f} of a page, {hole.free:.2f} free"
-    return f"{follower.heading} was set to pack but still starts page {hole.page + 1}"
+        return MOVE_UP_PREFIX + f"the next section {follower.heading} needs {follower.height:.2f} of a page, {hole.free:.2f} free"
+    return MOVE_UP_PREFIX + f"the next section {follower.heading} was set to pack but still starts page {hole.page + 1}"

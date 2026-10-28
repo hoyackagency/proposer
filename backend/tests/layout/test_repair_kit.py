@@ -7,7 +7,7 @@ import pytest
 import app.services.layout.registry as registry
 import app.services.layout.repair as repair
 from app.services.layout.holes import LIMITS
-from app.services.layout.kit import ChartCandidate, Declined, FillerSection, LayoutKit, PullLine, RiskRow, TightenedSection
+from app.services.layout.kit import ChartCandidate, Declined, FillerSection, LayoutKit, PullLine, RiskRow, TightenedSection, _cells
 from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, LayoutMeasure, PageFill, SectionEnd
 from app.services.layout.overrides import LayoutOverrides
 from app.services.layout.registry import ChartKind
@@ -310,3 +310,16 @@ def test_a_section_that_moves_up_takes_no_kit_figure_in_the_same_plan(monkeypatc
     assert [(r.rung, r.hole.page, r.hole.section) for r in repairs] == [("move_up", 4, OV)]
     assert overrides.inserts == [] and ISS in overrides.compact_headings
     assert Declined(item=f"page 5 ({ISS})", reason=repair.MOVES_UP) in declined
+
+
+def test_filler_wording_is_what_prints(monkeypatch) -> None:
+    monkeypatch.setattr(registry, "REGISTRY", REAL_REGISTRY)
+    meetings = [{"meeting": f"Meeting {i}", "frequency": "Weekly", "attendees": "Acme, Hoyack"} for i in range(3)]
+    filler = FillerSection(key="engagement_cadence", heading="How we run the engagement", text="cadence " * 130, rows=meetings)
+    _, repairs, _ = plan(spill(2.5), kit(fillers=[filler]), include_charts=False)
+    assert repairs[0].wording == "\n".join(["How we run the engagement", repair.PROPOSED_LABEL, filler.text]) and " | " not in repairs[0].wording
+    assert repairs[0].target == "How we run the engagement"
+    _, repairs, _ = plan(spill(2.5), kit(fillers=[filler]))                       # the cadence table is placed with the filler
+    rows = "\n".join(" | ".join(_cells(m)) for m in meetings)
+    assert repairs[0].kind == "cadence" and repairs[0].wording.endswith("\n" + rows)
+    assert repairs[0].wording.count(" | ") == 3 * 2

@@ -47,7 +47,7 @@ from app.services.layout.overrides import (CALENDLY_LINE, SIGNATURE_LINE, Layout
                                            survives_replacement)
 from app.services.layout.kit import LayoutKit, RiskRow, _mapped, _text_rule_hits
 from app.services.layout.registry import variety_seed
-from app.services.layout.repair import TEXT_RULE, filler_candidates, run_layout_pass
+from app.services.layout.repair import REPAGINATED_NOTE, TEXT_RULE, filler_candidates, run_layout_pass
 from app.services.layout.report import KitState
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK
@@ -502,6 +502,8 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                                      include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id))
             key = _layout_key(result.overrides)
             if toc_cache[key] != printed[key]:
+                result.report.repaginated = True
+                result.report.note = REPAGINATED_NOTE
                 # The final render paginated differently from the measuring render it took its digits from: print its own.
                 if result.renders < limits.max_renders:
                     render(result.overrides)

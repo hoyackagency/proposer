@@ -13,7 +13,7 @@ from app.services.export_check.model import CheckReport
 from app.services.layout.holes import LIMITS
 from app.services.layout.kit import ChartCandidate, Declined, LayoutKit, PullLine
 from app.services.layout.registry import variety_seed
-from app.services.layout.repair import CHARTS_OFF, NO_FIT, TEXT_RULE, run_layout_pass
+from app.services.layout.repair import CHART_SMALL, CHARTS_OFF, NO_FIT, TEXT_RULE, run_layout_pass
 from app.services.layout.report import PlacedWording
 from tests.layout.test_repair_kit import (DRAFT_RAW, EXEC, EXP, IMG, ISS, OV, PRICING, REAL_REGISTRY, SCOPE, SOL, TEXTS,  # noqa: F401  (controlled is autouse)
                                           build_measure, cand, controlled, kit, plan, spill)
@@ -224,3 +224,16 @@ def test_docx_drops_the_same_chart_the_pdf_drops(standard_bound, fake_render, tm
     guarded, report = pictures("guarded")
     assert guarded == clean - 1
     assert any("Chart investment was left out" in f.message and TEXT_RULE in f.message for f in report.findings)
+
+
+def test_chart_smaller_than_its_hole_is_named_in_left(tmp_path) -> None:
+    def pages(sol_end: float):
+        return build_measure([(OV, 4, 4, 9.6), (ISS, 5, 5, 9.5), (SOL, 6, 7, sol_end), (EXP, 8, 8, 4.51), (SCOPE, 9, 9, 9.0),
+                              (PRICING, 10, 10, 9.7), (EXEC, 11, 11, 8.0)])
+    # render 1: Solutions ends p7 at 0.718 (free 0.282) and Relevant Experience at 0.40 (free 0.60): two holes, key (2, 0.882).
+    # render 2 (the chart placed): p7 at 0.729 (free 0.271), key (2, 0.871): kept. Nothing more is planned.
+    render, _ = scripted(tmp_path, pages(7.5), pages(7.6))
+    result = run(render, kit(candidates=[cand(SOL, "kpi_before_after")]))
+    reasons = {left.page: left.reason for left in result.report.left}
+    assert reasons[7] == CHART_SMALL.format(h=0.25, free=0.271)   # the stub kind has no height_px: h is the quarter fraction
+    assert [(r.rung, r.page) for r in result.report.repairs] == [("chart", 7)]
