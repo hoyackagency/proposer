@@ -6,6 +6,7 @@ call is patched the way tests/test_adversarial.py patches gov_writer_service._ca
 
 import json
 import threading
+import typing
 
 import pytest
 from sqlmodel import Session, select
@@ -16,7 +17,8 @@ from app.services import gov_writer_service, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.adversarial.packet import canonical
 from app.services.adversarial.worker import process_panel, run_worker
-from app.services.layout import editor
+from app.services.layout import editor, registry
+from tests.layout import row_fixtures
 from app.services.layout.kit import ChartCandidate, LayoutKit, PullLine, draft_hash
 from tests.test_adversarial import FakeTransport, base_raw, env, launch, reset, writer  # noqa: F401
 
@@ -404,3 +406,92 @@ def test_finish_settles_quietly_when_the_proposal_was_deleted(env, monkeypatch, 
     with caplog.at_level("INFO", logger=editor.LOGGER.name):
         assert editor.process_layout_jobs(engine) == 1
     assert jobs(engine, pid) == [] and "no longer exists" in caplog.text
+
+
+# --- rc.3 §3.1 P1, P5: the row contract the prompt names, generated from the registry --------------------------------------
+
+MIN_ROWS = {"phase_gate": 3, "scope_table": 3, "capability_map": 8, "current_future": 4, "cadence": 3, "risk_register": 5,
+            "risk_heatmap": 5, "commitments": 2, "phase_gates": 2, "kpi_before_after": 2}
+OFFERED = ["phases", "milestone", "phase_gate", "scope_table", "capability_map", "current_future", "cadence", "risk_heatmap",
+           "risk_register", "pricing_bar", "investment", "kpi_before_after", "hours", "commitments", "phase_gates"]
+
+
+def _row_model(kind):
+    return typing.get_args(kind.data_schema.model_fields["rows"].annotation)[0]
+
+
+def test_offered_kinds_carry_the_row_contract():
+    offered = {entry["key"]: entry for entry in editor.offered_kinds()}
+    assert list(offered) == OFFERED
+    for key, entry in offered.items():
+        kind = registry.REGISTRY[key]
+        assert "data_source" not in entry and entry["needs_rows"] is (not registry.computes_own_data(kind))
+        if not entry["needs_rows"]:
+            assert set(entry) == {"key", "label", "fits_sections", "needs_rows"}
+            continue
+        model = _row_model(kind)
+        assert set(entry["row_fields"]) == set(model.model_fields)
+        assert {n for n, f in entry["row_fields"].items() if f["required"]} == {n for n, f in model.model_fields.items() if f.is_required()}
+        assert entry["rows"]["min"] == kind.min_rows == MIN_ROWS[key]
+        assert (entry["min_text"], entry["claim"]) == (kind.min_text, kind.claim)
+    assert set(MIN_ROWS) == {k for k, e in offered.items() if e["needs_rows"]}
+    assert {k: offered[k]["rows"]["max"] for k in MIN_ROWS} == {
+        "phase_gate": 6, "scope_table": 12, "capability_map": 12, "current_future": 12, "cadence": 6, "risk_register": 12,
+        "risk_heatmap": 9, "commitments": 6, "phase_gates": 6, "kpi_before_after": 3}
+    assert offered["phase_gate"]["row_fields"] == {"phase": {"type": "string", "required": True},
+                                                   "exit_criteria": {"type": "list of strings", "required": True},
+                                                   "weeks": {"type": "integer", "required": False},
+                                                   "gate": {"type": "string", "required": False}}
+    assert offered["risk_register"]["row_fields"]["likelihood"] == {"type": "string", "required": True, "enum": ["Low", "Medium", "High"]}
+    assert offered["phase_gates"]["row_fields"]["exit_criteria"] == {"type": "list of strings or string", "required": True}
+    assert offered["kpi_before_after"]["row_fields"]["current"] == {"type": "number", "required": True}
+    assert offered["kpi_before_after"]["candidate_fields"] == {"assumption": "required, one sentence restating the draft"}
+    assert [k for k, e in offered.items() if "candidate_fields" in e] == ["kpi_before_after"]
+
+
+def test_offered_kinds_never_offer_engine_kinds_and_honour_exclude():
+    keys = {entry["key"] for entry in editor.offered_kinds()}
+    assert not keys & {"timeline", "cone", "heatmap"}
+    assert {entry["key"] for entry in editor.offered_kinds(exclude=frozenset({"phases", "hours"}))} == keys - {"phases", "hours"}
+
+
+def test_excluded_kinds_follow_the_bound_schedule():
+    from app.schemas.payment_terms import PaymentTerms
+    from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate
+    from app.services import engagement
+
+    two = PricingCostModel(billing_rate=150, recommended_weekly_hours=15, weekly_burn=2250, timeline_weeks=4, total_hours=60, total_budget=9000,
+                           milestones=[PricingMilestoneEstimate(milestone=m, scope="s", hours=30, estimate=4500) for m in ("Build", "Launch")])
+    one = two.model_copy(update={"milestones": two.milestones[:1], "total_hours": 30, "total_budget": 4500, "timeline_weeks": 2})
+    engine_kinds = {"heatmap", "timeline", "cone"}
+    assert editor.excluded_kinds("model", engagement.from_pricing_model(two, None), glance=False) == engine_kinds | {"phases", "hours"}
+    deposit = PaymentTerms(type="deposit_monthly", advance_percent=20)   # two invoices: kinds_for adds investment
+    assert editor.excluded_kinds("model", engagement.from_pricing_model(two, deposit), glance=False) == engine_kinds | {"phases", "hours", "investment"}
+    assert editor.excluded_kinds("model", engagement.from_pricing_model(one, None), glance=True) == engine_kinds | {"investment"}
+    assert editor.excluded_kinds("model", None, glance=False) == engine_kinds
+
+
+def test_kit_prompt_names_every_row_field_and_the_risk_count():
+    kinds = editor.offered_kinds()
+    prompt = editor.kit_prompt({"Pricing": "P."}, kinds, draft_hash="h")
+    for entry in kinds:
+        for name in entry.get("row_fields", {}):
+            assert f'"{name}"' in prompt, (entry["key"], name)
+    fillers = json.loads(prompt.split("\nFiller fields:\n", 1)[1].split("\n", 1)[0])
+    assert fillers["engagement_cadence"]["row_fields"] == registry.row_fields(registry.REGISTRY["cadence"])
+    assert fillers["phase_gates"]["row_fields"] == registry.row_fields(registry.REGISTRY["phase_gates"])
+    assert fillers["risk_management"]["risk_fields"] == registry.row_fields(registry.REGISTRY["risk_register"])
+    assert fillers["risk_management"]["risks"] == {"min": 5, "max": 9}
+    assert "5 to 9 risks" in prompt and "at most two filler sections" in prompt
+    for sentence in (editor.KIT_ROWS_SENTENCE, editor.KIT_QUOTES_SENTENCE, editor.KIT_ASSUMPTION_SENTENCE):
+        assert sentence in prompt
+    assert "from that section in source_quotes" not in prompt and '"data_source"' not in prompt
+
+
+@pytest.mark.parametrize("key", sorted(MIN_ROWS))
+def test_dense_rows_from_the_advertised_fields_validate(key):
+    kind = registry.REGISTRY[key]
+    rows = row_fixtures.dense_rows(kind)
+    assert len(rows) >= kind.min_rows and all(set(row) <= set(registry.row_fields(kind)) for row in rows)
+    payload = {"rows": rows, **({"assumption": "The targets assume eight weeks of pilot use."} if key == "kpi_before_after" else {})}
+    assert kind.min_density(kind.data_schema.model_validate(payload))

@@ -14,7 +14,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -241,6 +241,8 @@ class ChartKind:
     assumption: str | None = None
     numeric: bool = False
     height_px: Callable[[BaseModel], int] | int | None = None
+    # Requested row minimum; min_density remains the acceptance rule.
+    min_rows: int = 0
 
 
 def footprint_for_height(px: float) -> Footprint:
@@ -289,21 +291,21 @@ KIND_SPECS = {
     "investment": _spec("d3", RowsData, _at_least(3), 1, footprint="half", numeric=True),   # drawn height is its caller's
     "pricing_bar": _spec("d3", RowsData, _at_least(3), 1, footprint="quarter", height_px=data.STACKED_HEIGHT, numeric=True),
     "milestone": _spec("d3", RowsData, _at_least(3), 1, footprint="quarter", height_px=data.MILESTONE_HEIGHT, numeric=True),
-    "kpi_before_after": _spec("d3", KpiData, _at_least(2), 1, **_row_chart("kpi_before_after")),
-    "risk_heatmap": _spec("d3", RiskMapData, _at_least(data.MIN_RISKS), 1, footprint="half", height_px=data.RISKMAP_HEIGHT),
-    "phase_gate": _spec("d3", PhaseGateData, _gate_density, 1, footprint="half", height_px=data.PHASE_GATE_HEIGHT),
-    "capability_map": _spec("table", CapabilityData, _capability_density, 1, **_table()),
-    "scope_table": _spec("table", ScopeData, _scope_density, 1, **_table()),
-    "current_future": _spec("table", StateData, _at_least(4), 1, **_table()),
-    "cadence": _spec("table", CadenceData, _at_least(3), 1, **_table()),
-    "risk_register": _spec("table", RegisterData, _at_least(5), 2, **_table()),
+    "kpi_before_after": _spec("d3", KpiData, _at_least(2), 1, min_rows=2, **_row_chart("kpi_before_after")),
+    "risk_heatmap": _spec("d3", RiskMapData, _at_least(data.MIN_RISKS), 1, footprint="half", height_px=data.RISKMAP_HEIGHT, min_rows=5),
+    "phase_gate": _spec("d3", PhaseGateData, _gate_density, 1, footprint="half", height_px=data.PHASE_GATE_HEIGHT, min_rows=3),
+    "capability_map": _spec("table", CapabilityData, _capability_density, 1, min_rows=8, **_table()),
+    "scope_table": _spec("table", ScopeData, _scope_density, 1, min_rows=3, **_table()),
+    "current_future": _spec("table", StateData, _at_least(4), 1, min_rows=4, **_table()),
+    "cadence": _spec("table", CadenceData, _at_least(3), 1, min_rows=3, **_table()),
+    "risk_register": _spec("table", RegisterData, _at_least(5), 2, min_rows=5, **_table()),
     # today's other kinds, not on the page: the engine-path kinds print only with an adopted offer (§5.8)
     "timeline": _spec("d3", RowsData, _at_least(2), 2, numeric=True, **_row_chart("timeline")),
     "hours": _spec("d3", RowsData, _at_least(2), 1, numeric=True, **_row_chart("hours")),
     "cone": _spec("d3", RowsData, _at_least(3), 2, footprint="half", height_px=data.CONE_HEIGHT, numeric=True),
     "heatmap": _spec("d3", RowsData, _at_least(2), 2, numeric=True, **_row_chart("heatmap")),
-    "commitments": _spec("table", CommitmentsData, _at_least(2), 1, **_table()),
-    "phase_gates": _spec("table", GatesData, _at_least(2), 1, **_table()),
+    "commitments": _spec("table", CommitmentsData, _at_least(2), 1, min_rows=2, **_table()),
+    "phase_gates": _spec("table", GatesData, _at_least(2), 1, min_rows=2, **_table()),
 }
 # The kinds with no page entry: label, tier, sections, fp, tpl, min_text (the design's wording).
 HAND = {
@@ -377,6 +379,29 @@ def kinds_for_section(section: str) -> list[ChartKind]:
 
 def computes_own_data(kind: ChartKind) -> bool:
     return kind.numeric
+
+
+def row_fields(kind: ChartKind) -> dict[str, dict]:
+    """The row model's field names, types, enums and required flags for the editor."""
+    if kind.data_schema is None:
+        return {}
+    args = get_args(kind.data_schema.model_fields["rows"].annotation)
+    row_model = args[0] if args else None
+    if not isinstance(row_model, type) or not issubclass(row_model, BaseModel):
+        return {}
+    schema = row_model.model_json_schema()
+
+    def type_name(spec: dict) -> str:
+        if "anyOf" in spec:
+            return " or ".join(type_name(member) for member in spec["anyOf"] if member.get("type") != "null")
+        if spec.get("type") == "array":
+            return "list of " + {"string": "strings", "number": "numbers", "integer": "integers"}.get(
+                spec["items"].get("type"), spec["items"].get("type", "values"))
+        return spec.get("type", "string")
+
+    return {name: {"type": type_name(spec), "required": name in schema.get("required", []),
+                   **({"enum": spec["enum"]} if "enum" in spec else {})}
+            for name, spec in schema["properties"].items()}
 
 
 def action_title(kind: ChartKind, data: BaseModel) -> str:

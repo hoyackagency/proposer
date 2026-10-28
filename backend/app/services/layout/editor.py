@@ -15,6 +15,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
+from typing import Literal
 
 from sqlmodel import Session, select
 
@@ -24,8 +25,9 @@ from app.services import gov_writer_service, hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import service, store
 from app.services.adversarial.packet import canonical
+from app.services.charts import data as chart_data
 from app.services.layout import registry
-from app.services.layout.kit import SECTION_KEYS, KitRejected, LayoutKit, accept_kit, draft_hash
+from app.services.layout.kit import FILLER_HEADINGS, FILLER_ROW_KINDS, SECTION_KEYS, KitRejected, LayoutKit, accept_kit, draft_hash
 from app.services.layout.overrides import split_prose_template
 from app.services.layout.report import KitState  # noqa: F401  (re-exported: editor.KitState)
 
@@ -162,30 +164,65 @@ def kit_status(session: Session, proposal_id: UUID) -> dict:
 
 # -- the prompt ----------------------------------------------------------------------------------------------------------------
 
-def offered_kinds() -> list[dict]:
-    """The kinds the editor may nominate: those with a renderer that fit at least one section. The numeric kinds are computed by
-    registry code, so only the authored-text kinds take rows."""
-    return [{"key": kind.key, "label": kind.label, "data_source": kind.data_source, "fits_sections": list(kind.fits_sections),
-             "needs_rows": not registry.computes_own_data(kind)}
-            for kind in registry.REGISTRY.values() if kind.renderer and kind.fits_sections]
+def offered_kinds(exclude: frozenset[str] = frozenset()) -> list[dict]:
+    """Renderable section-fitting kinds, with the contract for every authored row."""
+    offered = []
+    for kind in registry.REGISTRY.values():
+        if not kind.renderer or not kind.fits_sections or kind.key in chart_data.ENGINE_KINDS or kind.key in exclude:
+            continue
+        entry = {"key": kind.key, "label": kind.label, "fits_sections": list(kind.fits_sections),
+                 "needs_rows": not registry.computes_own_data(kind)}
+        if entry["needs_rows"]:
+            entry.update(row_fields=registry.row_fields(kind),
+                         rows={"min": kind.min_rows, "max": kind.data_schema.model_json_schema()["properties"]["rows"].get("maxItems")},
+                         min_text=kind.min_text, claim=kind.claim)
+        if kind.key == "kpi_before_after":
+            entry["candidate_fields"] = {"assumption": "required, one sentence restating the draft"}
+        offered.append(entry)
+    return offered
+
+
+def excluded_kinds(basis: Literal["engine", "model"], schedule, *, glance: bool) -> frozenset[str]:
+    from app.services import charts as chart_service
+
+    drawn = {k for k in chart_service.kinds_for(basis, schedule) if k in chart_data.SCHEDULE_KINDS} if schedule is not None else set()
+    return frozenset(chart_data.ENGINE_KINDS) | drawn | ({"investment"} if glance else set())
+
+
+KIT_ROWS_SENTENCE = "source_quotes is a field of the candidate, not of a row; rows use exactly the listed field names."
+KIT_QUOTES_SENTENCE = ("source_quotes may come from any section of the draft. Every word of every cell must appear in one of the quotes "
+                       "or in the candidate's section. You may shorten by dropping words. Never add a word, reorder words into a new claim, or swap a "
+                       "word for a synonym: 'not included' stays 'not included', never 'excluded'. A quote never spans two bullets.")
+KIT_ASSUMPTION_SENTENCE = "assumption restates a draft sentence about what the targets depend on"
+PROPOSED_MAX_ITEMS, PROPOSED_MAX_BYTES = 20, 8192
 
 
 def kit_prompt(section_texts: dict[str, str], kinds: list[dict], *, draft_hash: str) -> str:
+    fillers = {key: {"heading": FILLER_HEADINGS[key], "row_fields": registry.row_fields(registry.REGISTRY[kind])}
+               for key, kind in FILLER_ROW_KINDS.items()}
+    fillers["risk_management"] = {"heading": FILLER_HEADINGS["risk_management"],
+                                  "risk_fields": registry.row_fields(registry.REGISTRY["risk_register"]),
+                                  "risks": {"min": chart_data.MIN_RISKS, "max": chart_data.MAX_RISKS}}
     return "\n".join([
         f"Set draft_hash to exactly {draft_hash} in your answer.",
         "You prepare the layout kit for this finished proposal draft. Use only the listed kinds and the section texts below.",
-        "Chart and table candidates: name the section and a kind. Give rows only for kinds marked needs_rows true, each row with a "
-        "verbatim source quote from that section in source_quotes, and every row cell restating its quote or its section (a table "
-        "prints without the proposed-approach label, so it never adds detail the draft does not state); replaces holds prose spans "
-        "of that section quoted verbatim, or is empty. For kinds marked needs_rows false give no rows and no number in the title: "
+        "Chart and table candidates: name the section and a kind. Give rows only for kinds marked needs_rows true: between rows.min "
+        "and rows.max of them, each with exactly the kind's row_fields; every row cell restates its source quotes or its section "
+        "(a table prints without the proposed-approach label, so it never adds detail the draft does not state); replaces holds prose "
+        "spans of that section quoted verbatim, or is empty. For kinds marked needs_rows false give no rows and no number in the title: "
         "the app computes them.",
+        KIT_ROWS_SENTENCE, KIT_QUOTES_SENTENCE,
+        "kpi_before_after also takes assumption, a field of the candidate: " + KIT_ASSUMPTION_SENTENCE + ".",
         "Tightened sections: for a prose section, one version at about 70 percent of its length that keeps every number, money amount, "
         "percent, date and name, with must_keep listing the sentences that must survive verbatim. The text shown is the section's prose.",
-        "Fillers: at most two filler sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each, risks rated "
-        "Low, Medium or High and never a numeric score. Write no label line; the app prints it.",
+        "Fillers: at most two filler sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each. "
+        "engagement_cadence and phase_gates rows use exactly the row_fields listed under Filler fields; "
+        f"risk_management carries {chart_data.MIN_RISKS} to {chart_data.MAX_RISKS} risks with the listed risk_fields, likelihood and impact "
+        "rated Low, Medium or High and never a numeric score. Write no label line; the app prints it.",
         "Pull lines: one per section, at most 18 words, unattributed, about that section's point, never a quotation of a person.",
         "Use only facts in the draft for prices, hours, dates and commitments.",
         "Kinds:", json.dumps(kinds, ensure_ascii=False),
+        "Filler fields:", json.dumps(fillers, ensure_ascii=False),
         "Sections:", json.dumps(section_texts, ensure_ascii=False)])
 
 

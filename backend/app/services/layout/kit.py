@@ -26,6 +26,7 @@ SECTIONS = ("Engagement at a Glance", "Overview & Objectives", "Issues You Face"
 SECTION_KEYS = {"Overview & Objectives": "overview_objectives", "Issues You Face": "issues_you_face",
                 "Solutions That Define Success": "solutions_that_define_success", "Executive Summary": "executive_summary"}
 FILLER_HEADINGS = {"engagement_cadence": "How we run the engagement", "risk_management": "How we manage risk", "phase_gates": "Phase gates"}
+FILLER_ROW_KINDS = {"engagement_cadence": "cadence", "phase_gates": "phase_gates"}
 FILLER_WORDS = (120, 220)
 TEXT_RULES = ("placeholder", "stray_dollars", "internal_leak", "warranty_language")
 ATTRIBUTION_RES = (
