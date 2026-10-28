@@ -101,7 +101,8 @@ def _with_note(text: str, milestone: dict) -> str:
     if not note:
         return text
     carried = _plain(note).rstrip(". ")
-    if carried and carried in _plain(text):
+    if carried and (any(_plain(s).rstrip(". ") == carried for s in re.split(r"(?<=[.!?])\s+", text))
+                    or (len(carried.split()) >= 4 and re.search(r"(?<!\w)" + re.escape(carried) + r"(?!\w)", _plain(text)))):
         return text
     return f"{end_sentence(text)} {note}"
 

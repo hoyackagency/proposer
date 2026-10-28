@@ -11,6 +11,7 @@ MIN_COLUMNS, MAX_COLUMNS = 2, 8
 MAX_ROWS = 60
 MAX_TITLE, MAX_INTRO, MAX_COLUMN, MAX_CELL = 120, 600, 60, 300
 TASK_BREAKDOWN_TITLE = "Milestone task breakdown"
+INTERNAL_NOTE_RE = re.compile(r"(?i)\bbrandon(?:['’]s\b|-only\b)|\b(?:ceo|founder)-only\b|\battendance\b[^.]{0,40}\bassumed\b")
 CURRENCY_RE = re.compile(r"\$\s?\d|\d[\d,.]*\s?(?:USD|dollars?)\b|\bUSD\s?\d", re.IGNORECASE)
 CELL_MARKUP_RE = re.compile(r"[|<>\n\r]")
 INTRO_MARKUP_RE = re.compile(r"[|<>\n\r]")
@@ -55,7 +56,7 @@ def build_task_breakdown_exhibit(cost_model: PricingCostModel | None) -> Exhibit
     for milestone in cost_model.milestones:
         for task in milestone.tasks:
             note = _plain_cell(task.notes or "")
-            rows.append([_plain_cell(milestone.milestone), _plain_cell(task.task), f"{task.hours:g}", "" if CURRENCY_RE.search(note) else note])
+            rows.append([_plain_cell(milestone.milestone), _plain_cell(task.task), f"{task.hours:g}", "" if CURRENCY_RE.search(note) or INTERNAL_NOTE_RE.search(note) else note])
     if not rows:
         return None
     return Exhibit(title=TASK_BREAKDOWN_TITLE, columns=["Milestone", "Task", "Hours", "Notes"], rows=rows, source="computed")

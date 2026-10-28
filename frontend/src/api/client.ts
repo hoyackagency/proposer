@@ -171,6 +171,9 @@ export type Proposal = {
   experience?: ExperienceSelection;
 };
 
+export type DateRange = { start: string; end: string; label?: "Freeze" | "Blackout" };
+export type EngagementTerm = { initial_months?: number | null; then?: "month_to_month" | "renew" | "end" };
+
 export type PaymentTerms = {
   type: "upwork_escrow" | "deposit_monthly" | "substantial_completion" | "net";
   advance_percent?: number;
@@ -884,6 +887,15 @@ export const api = {
     id: string,
     body: {
       input_text: string;
+      target_budget?: number | null;
+      target_monthly_budget?: number | null;
+      start_date?: string | null;
+      target_date?: string | null;
+      target_milestone?: string | null;
+      blackouts?: DateRange[];
+      weekly_hours?: number | null;
+      engagement_term?: EngagementTerm | null;
+      short_bid?: boolean | null;
       adversarial_constraints?: string;
       force_llm?: boolean;
       allow_research_plan?: boolean;

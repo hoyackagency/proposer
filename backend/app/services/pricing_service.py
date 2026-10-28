@@ -96,8 +96,8 @@ def save_planning_pricing(session: Session, proposal_id: UUID, table: PlanningPr
     return record
 
 
-def resolve_planning_billing_rate(client: Client | None, proposal: Proposal, override: float | None = None) -> float:
-    """The approved hourly rate for a planning price: request override, then proposal override, then the client's rate.
+def resolve_billing_rate(client: Client | None, proposal: Proposal, override: float | None = None) -> float:
+    """The approved hourly rate for planning or Gov pricing: request override, then proposal override, then the client's rate.
 
     The calculator never picks a rate (spec 2.5), so a proposal with no rate anywhere is an error, not 125/hour.
     """
@@ -108,6 +108,9 @@ def resolve_planning_billing_rate(client: Client | None, proposal: Proposal, ove
     if client is not None and client.billing_rate:
         return float(client.billing_rate)
     raise PlanningPricingError("no billing rate for this planning price: pass billing_rate_override or set the client's rate; the calculator never picks a rate")
+
+
+resolve_planning_billing_rate = resolve_billing_rate
 
 
 def create_planning_pricing(session: Session, proposal: Proposal, request: PlanningProposalPricingRequest) -> PricingModel:

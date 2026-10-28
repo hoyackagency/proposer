@@ -55,7 +55,7 @@ def _evidence(proposal, client, qa, campaigns, request):
         "proposal": proposal.title,
         "buyer": client.company_name if client else "",
         "notes": proposal.notes or "",
-        "discovery": [{"source": f"QA:{q.id}", "question": q.question, "answer": q.answer} for q in qa],
+        "discovery": [{"source": f"Discovery Q{i}", "question": q.question, "answer": q.answer} for i, q in enumerate(qa, 1)],
         "bid_context": proposal.bid_context,
         "campaign_scope": [{"description": c.description, "deliverables": c.default_deliverables_json,
                             "workflow": c.workflow_schema_json, "pricing": c.default_pricing_table_json} for c in campaigns],
@@ -237,10 +237,11 @@ def _explicit_amount_price(session, proposal, client, request, context, method):
     Amounts are never recomputed from hours: hours are informational hour-equivalents and the
     total is the exact cent sum of the row amounts."""
     from app.services import proposal_writer_service as pws
+    from app.services.pricing_service import resolve_billing_rate
 
     if method != "fixed_price":
         raise ValueError("Explicit price item amounts require the fixed_price pricing method")
-    rate = request.billing_rate_override or proposal.billing_rate_override or (client.billing_rate if client else 125)
+    rate = resolve_billing_rate(client, proposal, request.billing_rate_override)
     amounts = [_cents(item.amount) for item in context.price_items]
     total = sum(amounts, Decimal("0.00"))
     hours = [round(item.hours if item.hours else float(a) / rate, 2) for item, a in zip(context.price_items, amounts)]
@@ -279,7 +280,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
     """Resolve existing calculators before composing a Gov narrative."""
     from app.services import proposal_writer_service as pws
     from app.services.variants.registry import variant_for_campaigns
-    from app.services.pricing_service import resolve_planning_billing_rate, save_planning_pricing
+    from app.services.pricing_service import resolve_billing_rate, save_planning_pricing
     from app.services.pricing.planning import price_planning_scope
     from app.services import planning_writer_service as planning
     from app.services import thunderstaff_writer_service as thunder
@@ -311,7 +312,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
             json.dumps(evidence), request, request.engagement_kind, session=session
         )
         scope = scope.model_copy(update={"engagement_kind": request.engagement_kind, **({"tier": request.planning_tier} if request.planning_tier else {})})
-        table = price_planning_scope(scope, resolve_planning_billing_rate(client, proposal, request.billing_rate_override))
+        table = price_planning_scope(scope, resolve_billing_rate(client, proposal, request.billing_rate_override))
         record = save_planning_pricing(session, proposal.id, table)
         snapshot = {"planning_table": table.model_dump(), "planning_scope": scope.model_dump()}
         rows = [dict(zip(GOV_BY_ID["price_cost"].columns, ["Item 1", f"{table.engagement_kind} planning ({table.tier})", "1 engagement", f"${table.fixed_fee:,.2f}", f"${table.fixed_fee:,.2f}", f"{table.timeline_weeks} weeks", table.implementation_pricing_note]))]
@@ -356,7 +357,7 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         method = request.pricing_method or proposal.pricing_method
         if method not in {"auto", "t_and_m", "fixed_price"}:
             raise ValueError("Calculate and save pricing for this pricing method before generating Gov")
-        rate = request.billing_rate_override or proposal.billing_rate_override or (client.billing_rate if client else 125)
+        rate = resolve_billing_rate(client, proposal, request.billing_rate_override)
         with llm_ledger.scope(caller="gov.cost"):
             cost = _call_json(
                 "Estimate the supplied scope using the existing hours-based pricing model. Do not defer required scope. "

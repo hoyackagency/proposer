@@ -107,3 +107,9 @@ def test_writer_shaped_exhibits_are_coerced_and_junk_is_dropped() -> None:
 def test_intro_line_breaks_are_rejected() -> None:
     assert any("line breaks" in p for p in ex.validate_exhibit(table(intro="Intro line\n# Executive Summary")))
     assert any("line breaks" in p for p in ex.validate_exhibit(table(intro="a\rb")))
+
+
+@pytest.mark.parametrize("note, kept", [("Plan founder-led delivery; Brandon's attendance is not assumed.", ""),
+                                        ("Not Brandon-only execution.", ""), ("CEO-only review.", ""), ("Mapping work", "Mapping work")])
+def test_task_breakdown_blanks_internal_staffing_notes(note, kept) -> None:
+    assert {row[3] for row in ex.build_task_breakdown_exhibit(cost_model(note=note)).rows} == {kept}

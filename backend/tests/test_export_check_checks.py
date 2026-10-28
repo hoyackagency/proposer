@@ -19,10 +19,10 @@ def ids(report) -> list[str]:
 
 def test_registry_ids_and_defaults() -> None:
     assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch",
-                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "engine_run_changed", "chart_missing",
+                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "budget_unstated", "internal_wording", "engine_run_changed", "chart_missing",
                               "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
-    assert warn == {"msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
+    assert warn == {"budget_unstated", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
 
 
 @pytest.mark.parametrize("snippet", ["{{client_entity_type}}", "[[owner]]", "TBD", "TODO", "XXX", "<insert date>", "[input needed: CAGE code]"])
@@ -204,3 +204,38 @@ def test_visual_unapproved_names_the_ready_count() -> None:
     assert "Cover: 1 candidate ready, none picked; Concept 2." in hit.message
     (hit,) = check_visual_unapproved(text, ExportFacts(format="pdf", visual_pending=["cover", "concept_2"]))
     assert "Cover, Concept 2" in hit.message
+
+
+def test_budget_unstated_fires_and_stays_silent() -> None:
+    from app.services.export_check.checks import check_budget_unstated
+    facts = ExportFacts(format="pdf", client_budget=55000)
+    named = doc(("Pricing", "| Your stated budget | $55,000 |"), ("Executive Summary", "Your $55,000 budget covers it."))
+    assert check_budget_unstated(named, facts) == []
+    assert [h.section for h in check_budget_unstated(doc(("Pricing", "| Your stated budget | $55,000 |"), ("Executive Summary", "Thanks.")), facts)] == ["Executive Summary"]
+    over = ExportFacts(format="pdf", client_budget=55000, budget_over=True)
+    assert [h.section for h in check_budget_unstated(named, over)] == ["Pricing", "Executive Summary"]
+    stated = doc(("Pricing", "This price is $11,500 (21%) above your stated budget of $55,000."),
+                 ("Executive Summary", "This price is $11,500 (21%) above your\nstated budget of $55,000."))
+    assert check_budget_unstated(stated, over) == []
+    assert check_budget_unstated(doc(("Pricing", "x")), ExportFacts(format="pdf")) == []
+    monthly = ExportFacts(format="pdf", client_monthly_budget=25000)
+    assert [h.section for h in check_budget_unstated(doc(("Pricing", "up to $25,000/month"), ("Executive Summary", "x")), monthly)] == ["Executive Summary"]
+
+
+@pytest.mark.parametrize("snippet", ["must be resolved before submission", "the bid team will confirm", "deferred to intake",
+                                     "see QA:ef0e1d35", "covered in qualifications_past_performance"])
+def test_internal_wording_warns(snippet) -> None:
+    report = run(doc(("Overview & Objectives", f"Note: {snippet}.")), ExportFacts(format="pdf"))
+    assert ids(report) == ["internal_wording"] and report.findings[0].severity == "warn"
+
+
+def test_internal_wording_silent_on_ordinary_prose() -> None:
+    assert ids(run(doc(("Overview & Objectives", "Administrative appendices follow the submission of each deliverable.")), ExportFacts(format="pdf"))) == []
+
+
+def test_stray_dollars_skips_the_budget_figures_and_sentences() -> None:
+    from app.services.export_check.checks import check_stray_dollars
+    facts = ExportFacts(format="pdf", client_budget=55000, client_monthly_budget=25000)
+    text = doc(("Executive Summary", "This price is $11,500 (21%) above your stated budget of $55,000. "
+                                     "Your $25,000 monthly band holds. Also $4,000 elsewhere."))
+    assert [h.message for h in check_stray_dollars(text, facts)] == ["Dollar amount $4,000 outside Pricing and the contract"]

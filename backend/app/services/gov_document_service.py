@@ -15,6 +15,9 @@ from pypdf import PdfReader
 
 from app.core.config import get_settings
 from app.models import Client, GeneratedDocument
+from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID
+
+GOV_SECTION_ID_RE = re.compile(r"\b(?:" + "|".join(re.escape(s.id) for s in GOV_SECTIONS if "_" in s.id) + r")\b")
 
 
 def _incomplete(draft):
@@ -28,13 +31,15 @@ def _parts(draft):
 
 
 def _body(section, labels=None):
-    body = section.content.strip()
+    body = GOV_SECTION_ID_RE.sub(lambda m: (labels or {}).get(m.group(0)) or GOV_BY_ID[m.group(0)].title, section.content.strip())
     if section.table and section.table.rows:
         def cell(value):
             return str(value).replace("|", " / ").replace("\n", " ")
         columns = [c for c in section.table.columns if c not in {"Evaluation factor", "Reference"} or any(row[c].strip() for row in section.table.rows)]
         table = ["| " + " | ".join(columns) + " |", "| " + " | ".join("---" for _ in columns) + " |"]
         def value(row, column):
+            if column == "Source" and re.fullmatch(r"QA:[0-9a-f-]{36}", row[column]):
+                return "Discovery notes"
             if column == "Response section":
                 return "; ".join((labels or {}).get(ref.strip(), "Response needs review") for ref in row[column].split(";") if ref.strip())
             return row[column]

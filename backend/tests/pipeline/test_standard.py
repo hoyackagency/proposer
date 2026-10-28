@@ -154,3 +154,26 @@ def test_pipeline_exports_with_kit(pipeline) -> None:
     for fmt, check in result.checks.items():
         assert flow.block_names(check) == [] and flow.warn_names(check) == [], (fmt, check)
     flow.assert_ledger_parity(pipeline, expected_callers={"review.attempt", "review.revision", "layout.kit"})
+
+
+OVER_REASON = "The approval queue and the audit export are protected scope, and together they need the full pilot hours."
+
+
+def test_over_budget_fixed_price_write_names_the_budget(pipeline) -> None:
+    """§7.2: a fixed-price write over the client's $12,000 budget prints the budget row and the gap sentence in Pricing,
+    and the Executive Summary carries the statement after the master revision (finalisation restores it)."""
+    draft = {**DRAFT, "pricing_model": {**DRAFT["pricing_model"], "budget_gap_reason": OVER_REASON}}
+    scenario = flow.Scenario(
+        name="over-budget",
+        client={"company_name": "Acme Intake (synthetic)", "contact_name": "Jordan Lee", "contact_title": "Operations Lead", "billing_rate": 150},
+        proposal={"title": "Acme intake pilot", "project_name": "Acme intake pilot", "pricing_method": "fixed_price", "msa_template": "MSA-2026.md"},
+        draft=draft, visuals=False, expected_warns=[],
+        write_body={**flow.Scenario.__dataclass_fields__["write_body"].default_factory(), "target_budget": 12000})
+    result = flow.run_pipeline(pipeline, scenario)
+    sentence = f"This price is $3,000 (25%) above your stated budget of $12,000. {OVER_REASON}"
+    pricing = result.markdown.split("# Pricing", 1)[1].split("\n# ", 1)[0]
+    summary = result.markdown.split("# Executive Summary", 1)[1].split("\n# ", 1)[0]
+    assert "| Your stated budget | $12,000 |" in pricing and sentence in pricing, pricing
+    assert sentence in summary, summary
+    for fmt, check in result.checks.items():
+        assert flow.block_names(check) == [] and "budget_unstated" not in flow.warn_names(check), (fmt, check)

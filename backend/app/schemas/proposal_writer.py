@@ -105,6 +105,7 @@ class PricingCostModel(BaseModel):
     milestones: list[PricingMilestoneEstimate] = []
     deferred_items: list[str] = []
     constraint_rationale: str = ""
+    pricing_method: SkipJsonSchema[str | None] = None
     client_budget: SkipJsonSchema[float | None] = None
     client_monthly_budget: SkipJsonSchema[float | None] = None
     budget_gap_reason: SkipJsonSchema[str] = ""
@@ -125,7 +126,7 @@ class PricingCostModel(BaseModel):
     @model_serializer(mode="wrap")
     def _omit_empty_rc3_fields(self, handler):
         data = handler(self)
-        for key in ("client_budget", "client_monthly_budget", "budget_gap_reason", "monthly_fee", "term_months",
+        for key in ("pricing_method", "client_budget", "client_monthly_budget", "budget_gap_reason", "monthly_fee", "term_months",
                     "payment_terms", "start_date", "start_date_assumed", "blackouts", "faster_option",
                     "engagement_term", "client_dates"):
             value = data.get(key)

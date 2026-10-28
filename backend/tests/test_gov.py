@@ -703,3 +703,50 @@ def test_gov_draft_without_msa_placeholders_field_exports_without_the_finding(se
     run.output_json = json.dumps(raw); session.add(run); session.commit()
     assert latest_proposal_draft(session, proposal.id).msa_placeholders == []
     assert _msa_findings(docs.generate_markdown(session, proposal.id, force=True)) == []
+
+
+def test_gov_cost_without_a_rate_refuses_before_the_model(session, monkeypatch):
+    proposal = seed(session)
+    monkeypatch.setattr(gov, "_call_json", lambda *a, **k: pytest.fail("gov.cost was called"))
+    with pytest.raises(ValueError, match="no billing rate"):
+        gov._price(session, proposal, None, [], [], None, ProposalWriterRequest(pricing_method="t_and_m"), {})
+    estimate = PricingCostModel.model_validate({"milestones": [{"milestone": "M1", "scope": "All", "hours": 10, "estimate": 0}]})
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role, **_: estimate)
+    price, _, _, _ = gov._price(session, proposal, None, [], [], None, ProposalWriterRequest(pricing_method="t_and_m", billing_rate_override=180), {})
+    assert "$1,800.00" in json.dumps(price.table.rows)
+
+
+def test_gov_evidence_and_prose_carry_no_internal_ids(session):
+    proposal = seed(session)
+    run, draft = generate(session, proposal)
+    assert [d["source"] for d in json.loads(run.input_json)["evidence"]["discovery"]] == ["Discovery Q1"]
+    from app.services.gov_document_service import _body
+    section = next(s for s in draft.sections if s.id == "technical_approach")
+    section.content = "See qualifications_past_performance for the team."
+    labels = {"qualifications_past_performance": "8. Qualifications and Relevant Past Performance"}
+    assert _body(section, labels).startswith("See 8. Qualifications and Relevant Past Performance for the team.")
+    matrix = next(s for s in draft.sections if s.id == "requirements_matrix")
+    matrix.table.rows[0]["Source"] = "QA:ef0e1d35-1111-2222-3333-444455556666"
+    assert "QA:" not in _body(matrix, {}) and "Discovery notes" in _body(matrix, {})
+
+
+def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypatch):
+    """OI-RATE through the route: no client rate and no override is a client error (agents.py:82-83 maps ValueError to 404;
+    PlanningPricingError is a ValueError), and gov.cost never runs."""
+    from app.api.deps import get_session
+    from app.main import app
+    proposal = seed(session)
+    client = session.get(Client, proposal.client_id)
+    # No authoritative existing quote: this scenario must obtain a new hourly price.
+    for existing in session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all():
+        session.delete(existing)
+    # The database requires a non-null rate; zero represents no approved rate.
+    client.billing_rate = 0
+    session.add(client); session.commit()
+    monkeypatch.setattr(gov, "_call_json", lambda *a, **k: pytest.fail("a gov model call ran"))
+    app.dependency_overrides[get_session] = lambda: session
+    try:
+        response = TestClient(app).post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal", json={})
+    finally:
+        app.dependency_overrides.clear()
+    assert 400 <= response.status_code < 500 and "no billing rate" in response.text

@@ -45,9 +45,15 @@ def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
 
 def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile, engine_stale: str | None = None,
                    engine_run_changed: bool = False, chart_omissions=(), visual_pending=(), visual_ready=None) -> ExportFacts:
+    from app.services import proposal_writer_service as pws
+
+    model = getattr(draft, "pricing_model", None)
     msa_missing, msa_placeholders = _msa_gaps(proposal, client, draft)
     return ExportFacts(
         format=fmt,
+        client_budget=model.client_budget if model else None,
+        client_monthly_budget=model.client_monthly_budget if model else None,
+        budget_over=pws.budget_over(model, model.pricing_method or "") if model else False,
         upwork_safe=bool(proposal.upwork_safe),
         pricing_total=pricing_total(pricing, draft),
         payment_terms=resolve_terms(proposal, profile),
