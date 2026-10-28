@@ -125,9 +125,19 @@ def _deps() -> SimpleNamespace:
         registry=registry, split_prose_template=overrides.split_prose_template)
 
 
-def draft_hash(draft_raw: dict) -> str:
-    """sha256 of the canonical JSON of the stored draft: what the editor stamps on a kit and latest_kit compares."""
-    return hashlib.sha256(_deps().canonical(draft_raw).encode("utf-8")).hexdigest()
+def draft_hash(draft_raw: dict, offer_row_id: str | None = None) -> str:
+    """Bind a kit to the stored draft and the engine offer row that priced it (§3.12)."""
+    value = _deps().canonical(draft_raw)
+    if offer_row_id is not None:
+        value += "\noffer:" + offer_row_id
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def first_error(exc: ValidationError) -> str:
+    """The first validation problem, with its dotted field path when present."""
+    error = exc.errors()[0]
+    path = ".".join(str(part) for part in error["loc"])
+    return f"{path}: {error['msg']}" if path else error["msg"]
 
 
 def _text_rule_hits(section: str, text: str) -> list[str]:
