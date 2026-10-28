@@ -148,10 +148,14 @@ def _msa_hidden(proposal: Proposal | None) -> bool:
     return (proposal.msa_template or "").strip().lower() in {"", "none"}
 
 
+def glance_wanted(proposal, draft) -> bool:
+    return bool(getattr(proposal, "include_glance", True)) and not getattr(draft, "short_bid", False)
+
+
 def _glance_schedule(proposal: Proposal | None, draft, *, always: bool = False):
     """The bound engagement schedule when this render prints the glance page (WS12), else None. `always` ignores the
-    include_glance switch (the review packet: reviewers see the full page, the switch only governs exports)."""
-    if proposal is None or not (always or getattr(proposal, "include_glance", True)):
+    include_glance and short-bid switches (the review packet always includes the full page)."""
+    if proposal is None or not (always or glance_wanted(proposal, draft)):
         return None
     return (getattr(draft, "engagement", None) or {}).get("schedule")
 

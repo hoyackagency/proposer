@@ -13,8 +13,8 @@ KEY = "hoyack_consultative"
 AGENT_KEY = "proposal_writer"
 
 
-def render_writing_rules(payment_terms: str, signature_block: str) -> str:
-    return f"""Writing rules:
+def render_writing_rules(payment_terms: str, signature_block: str, *, short: bool = False) -> str:
+    rules = f"""Writing rules:
 - Preserve Hoyack's founder-led, practical style.
 - If a campaign is selected, follow its guidance: write in the campaign's voice & tone, lead with its win themes, frame the work for its target client profile, and default scope to its deliverables and exclusions unless the discovery record explicitly overrides them.
 - If a campaign is selected, use its default pricing table and workflow hour assumptions as the starting point for the pricing model, then adapt to the actual scope, constraints, and budget. Do not copy campaign rows that the scope does not support.
@@ -22,6 +22,7 @@ def render_writing_rules(payment_terms: str, signature_block: str) -> str:
 - Be honest about budget/scope tension: name the client's stated budget, cap or monthly band, and when the priced scope exceeds it say so plainly with the reason.
 - Do not invent budget constraints, meeting facts, commitments, or client objections that are not in the provided context.
 - Do not invent client budgets, caps, rates, deadlines, or commitments.
+- When the client directly asks for an estimate, a score, a recommendation, a choice or a split, answer it with a provisional figure or choice and the one-line assumption it rests on ('about $X, assuming Y'). Never defer a direct ask to a validation step; validation may refine the answer but never replaces it. Prices, hours and rates for Hoyack's own work come only from the pricing model. Third-party costs the client asks for (hardware, subscriptions, licences, API or running costs) and the client's own staff time are given as provisional ranges, each with its assumption, and labelled as estimates outside Hoyack's price. Client facts (budgets, deadlines, names) are never invented.
 - The Pricing Model Expert may estimate delivery hours from the supported scope, but must use the client billing rate and record constraint rationale.
 - Outside the structured pricing model, if process mapping is described qualitatively with no hours, do not assign it a casual hour range or dollar range in prose.
 - If constraints include a lower hourly rate or initial mapping phase, reflect that in pricing and phase design.
@@ -41,7 +42,7 @@ def render_writing_rules(payment_terms: str, signature_block: str) -> str:
 - Do not imply full downstream systems, reporting, claims, data migration, crawling, or third-party integration work is included unless the scope and budget explicitly support it.
 - Research tasks are internal planning support unless explicitly requested for the client-facing proposal.
 - Research mode off means research_plan must be an empty array.
-- Research mode plan means research_plan should list concise internal validation and discovery tasks.
+- Research mode plan means research_plan lists concise internal validation tasks; validation refines an answer the client asked for and never replaces it.
 - Research mode deep means research_plan should include deeper internal research tasks, source targets, and adversarial validation checks. Do not pretend live external research was completed; list the exact research work to perform unless the context already contains the facts.
 - Executive Summary requirements:
   - Start with a grateful thank-you to the client contact by name when known.
@@ -58,7 +59,7 @@ def render_writing_rules(payment_terms: str, signature_block: str) -> str:
   - Base milestones on the project requirements, constraints, and determined scope of work.
   - Render client-facing milestone detail only. Do not include internal task-level estimates in the proposal.
   - For AI Automation campaigns, prefer separate milestone rows for base harness setup, system connections, workflow design, skill build, and iteration turns when those activities are in scope.
-  - Keep the table to 2-5 rows and keep notes short.
+  - Keep the table to {'2-3' if short else '2-5'} rows and keep notes short.
   - After the table, include this exact payment-terms statement once: {payment_terms}
   - Keep any other post-table text to at most one short sentence about approval, pacing, or change control.
 
@@ -70,6 +71,15 @@ Page-fill targets for 12 point proposal formatting:
 - Pricing should be one of the easiest pages to digest. Aim for a concise milestone table plus 0-2 short sentences, generally 900-1,700 characters.
 - Executive Summary should be a light page. Aim for 1,800-2,600 characters, roughly 60%-80% of a page.
 - If you cannot support a longer section from the provided facts, expand by explaining implications, tradeoffs, assumptions, and review controls rather than inventing facts."""
+
+    if short:
+        rules = rules.split("Page-fill targets", 1)[0] + """Short-bid targets (the client asked for a short proposal):
+- Overview & Objectives: at most 700 characters.
+- Issues You Face: at most 700 characters.
+- Solutions That Define Success: at most 1,200 characters.
+- Executive Summary: at most 900 characters.
+- Pricing: the table and the payment terms only."""
+    return rules
 
 
 HOYACK = ProposalVariant(

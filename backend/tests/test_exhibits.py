@@ -113,3 +113,13 @@ def test_intro_line_breaks_are_rejected() -> None:
                                         ("Not Brandon-only execution.", ""), ("CEO-only review.", ""), ("Mapping work", "Mapping work")])
 def test_task_breakdown_blanks_internal_staffing_notes(note, kept) -> None:
     assert {row[3] for row in ex.build_task_breakdown_exhibit(cost_model(note=note)).rows} == {kept}
+
+
+def test_a_third_party_estimate_exhibit_may_carry_currency_and_no_other_may() -> None:
+    from app.schemas.proposal_writer import Exhibit
+    from app.services import exhibits as ex
+
+    table = dict(columns=["Item", "Range"], rows=[["Barcode scanners", "$2,400-$3,100, assuming 4 stations"]], source="writer")
+    assert ex.validate_exhibit(Exhibit(title="Hardware estimate (third-party, provisional)", **table)) == []
+    assert any("currency" in p for p in ex.validate_exhibit(Exhibit(title="Hardware estimate", **table)))
+    assert any("currency" in p for p in ex.validate_exhibit(Exhibit(title="Our fee estimate (third-party, provisional) notes", **table)))

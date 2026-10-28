@@ -120,7 +120,7 @@ def pipeline(pipeline_tmp, monkeypatch):
 
     holder: dict = {"draft": None}
 
-    def fake_writer(proposal, client, qa_records, pricing, request, run_id=None, engine_facts=None, *, session):
+    def fake_writer(proposal, client, qa_records, pricing, request, run_id=None, engine_facts=None, *, session, today=None):
         assert holder["draft"] is not None, "scenario set no draft"
         return ProposalDraft.model_validate(holder["draft"])
     monkeypatch.setattr(pws, "_run_writer_tasks", fake_writer)

@@ -3,10 +3,10 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 
-# (payment_terms, signature_block) -> writing-rules block.
+# (payment_terms, signature_block, *, short=False) -> writing-rules block.
 # Passed in by the caller so variants never import proposal_writer_service,
 # which would be circular.
-WritingRulesRenderer = Callable[[str, str], str]
+WritingRulesRenderer = Callable[..., str]
 
 
 @dataclass(frozen=True)

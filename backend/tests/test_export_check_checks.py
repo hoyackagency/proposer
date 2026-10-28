@@ -271,3 +271,16 @@ def test_internal_wording_ignores_gov_markdown_anchor_metadata_but_checks_visibl
         "Internal wording in client text: 'qualifications_past_performance'",
         "Internal wording in client text: 'schedule_deliverables'",
     }
+
+
+def test_stray_dollars_skips_provisional_estimates_but_still_hits_a_bare_figure() -> None:
+    facts = ExportFacts(format="pdf")
+    provisional = doc(("Solutions That Define Success", "Running costs are about $1,800 a month, assuming 40,000 calls. "
+                                                        "The scanners are estimated at $2,400-$3,100."))
+    assert ids(run(provisional, facts)) == []
+    exhibit = ExportText(sections=[Section(heading="Hardware estimate (third-party, provisional)", top="Solutions That Define Success",
+                                           text="| Scanner | $600 |")])
+    assert ids(run(exhibit, ExportFacts(format="md"))) == []
+    bare = doc(("Solutions That Define Success", "Running costs are about $1,800 a month, assuming 40,000 calls. The build is $40,000."))
+    report = run(bare, facts)
+    assert ids(report) == ["stray_dollars"] and "$40,000" in report.findings[0].message

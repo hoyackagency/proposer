@@ -178,3 +178,18 @@ def test_planning_and_thunderstaff_contexts_have_no_experience_block(session) ->
 def test_named_entries_prefix_the_client_name() -> None:
     profile = CompanyProfile(past_performance=[entry("y", client_name="Beta Grid", may_name_client=True, summary="Built a grid tool.")])
     assert xp.apply_experience(draft(["y"]), profile, {}).relevant_experience[0].text.startswith("For Beta Grid: Built a grid tool.")
+
+
+def test_prompt_asks_for_zero_to_four_fitting_ids_and_lists_tags_and_client_type() -> None:
+    profile = CompanyProfile(past_performance=[entry("a", tags=["erp", "inventory"], client_type="a bike shop")])
+    block = xp.prompt_block(profile, {})
+    assert ("Return relevant_experience_ids: 0-4 ids, only entries whose work matches this client's industry or the proposed "
+            "scope; an empty array is correct when none fit.") in block
+    assert "the 2-4 ids most relevant" not in block
+    assert "- a: A: Worked for a utility on a. (client type: a bike shop; tags: erp, inventory)" in block
+    assert "(client type: a utility; tags: none)" in xp.prompt_block(PROFILE, {})
+
+
+def test_no_fitting_entry_and_no_pin_gives_no_section() -> None:
+    assert xp.apply_experience(draft([]), PROFILE, {}).relevant_experience == []
+    assert [e.id for e in xp.apply_experience(draft([]), PROFILE, {"pinned": ["b"]}).relevant_experience] == ["b"]  # pins stay

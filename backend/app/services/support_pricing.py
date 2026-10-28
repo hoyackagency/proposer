@@ -41,6 +41,13 @@ def _percent(rate: Decimal) -> str:
     return f"{rate.normalize():f}%"
 
 
+def support_line(proposal: Proposal | None) -> str:
+    percent = proposal.support_annual_percent if proposal else None
+    if not percent:
+        return "Ongoing support: not offered"
+    return f"Ongoing support: offered at {_percent(Decimal(str(percent)))} of the project price per year, as an option"
+
+
 def _installments(terms: SupportTerms) -> str:
     text = f"paid in 12 monthly installments of {_usd(terms.monthly)}"
     if terms.final_monthly != terms.monthly:

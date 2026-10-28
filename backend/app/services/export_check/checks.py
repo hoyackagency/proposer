@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Callable, Literal
 
 from app.services.document_profiles import GOV_SECTIONS
+from app.services.exhibits import THIRD_PARTY_TITLE_RE
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
 from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES, address_pattern
 from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
@@ -272,17 +273,26 @@ def check_internal_wording(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return _finditer(sections, INTERNAL_WORDING_RES, lambda m: f"Internal wording in client text: {m.group(0)!r}")
 
 
+PROVISIONAL_RE = re.compile(r"(?i)\b(?:estimate[sd]?|estimating|assuming)\b")
 DOLLAR_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|K|M|million|billion))?")
 PRICED_HEADING_RE = re.compile(r"(?i)pric|cost|fee|budget|invest|schedule|appendi|exhibit|relevant experience|^engagement at a glance$")
 
 
 def check_stray_dollars(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)]
+    sections = [s for s in _authored(text) if not s.in_sow and not PRICED_HEADING_RE.search(s.heading) and not PRICED_HEADING_RE.search(s.top)
+                and not THIRD_PARTY_TITLE_RE.search(s.heading) and not THIRD_PARTY_TITLE_RE.search(s.top)]
     hits = []
     for section in sections:
         spans = [m.span() for m in BUDGET_SENTENCE_RE.finditer(section.text)]
         for match in DOLLAR_RE.finditer(section.text):
             if any(start <= match.start() < end for start, end in spans):
+                continue
+            # Sentence boundaries ignore decimal points and preserve newline-separated table/prose rows.
+            before = list(re.finditer(r"[.!?](?:\s|$)|\n", section.text[:match.start()]))
+            start = before[-1].end() if before else 0
+            after = re.search(r"[.!?](?:\s|$)|\n", section.text[match.end():])
+            end = match.end() + after.start() if after else len(section.text)
+            if PROVISIONAL_RE.search(section.text[start:end]):
                 continue
             amount = match.group(0).replace("$", "").replace(",", "").strip()
             try:

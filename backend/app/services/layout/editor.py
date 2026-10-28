@@ -410,7 +410,7 @@ def _run_job(engine, job_id: UUID, lease_lost: threading.Event) -> bool:
             section_texts = _section_texts(draft)
             schedule = (draft.engagement or {}).get("schedule")
             exclude = excluded_kinds(schedule.basis if schedule is not None else "model", schedule,
-                                     glance=bool(getattr(proposal, "include_glance", True)))
+                                     glance=docs.glance_wanted(proposal, draft))
             request = pws._writer_request_from_run(pws._origin_writer_run(s, latest))
             config = pws._resolve_llm_config(request, role=ROLE, session=s)
         except Exception as exc:

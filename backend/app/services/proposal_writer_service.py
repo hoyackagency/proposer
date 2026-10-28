@@ -30,6 +30,7 @@ from app.schemas.company_profile import CompanyProfile
 from app.schemas.proposal_writer import (
     ClientDates,
     DateRange,
+    EngagementTerm,
     FasterOption,
     HERMES_PROFILE_RE,
     PLANNING_ENGAGEMENT_KINDS,
@@ -44,6 +45,8 @@ from app.schemas.proposal_writer import (
 from app.schemas.gov import GovDraftUpdate, GovProposalDraft
 from app.services.variants import registry as variant_registry
 from app.services import exhibits as exhibits_service
+from app.services.support_pricing import support_line
+from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks
 
 
@@ -77,13 +80,42 @@ EXHIBITS_WRITER_RULE = (
     "Also include the key exhibits: an array (at most 6) of supporting tables for the Exhibits section, each an object with "
     "title, intro, columns (2-8 short labels) and rows (arrays of plain-text cells, one per column). Add a table only for tabular "
     "facts stated in the input or adversarial constraints, such as scope by workflow, schedule, capacity options or the P50-P80 range. "
-    "Copy those facts exactly; never invent or derive numbers. Never put dollar amounts or any currency in an exhibit; money belongs in "
-    "the Pricing section only. Do not use the characters |, < or > in exhibits. Do not add a milestone task table; Hoyack adds that one. "
+    "Copy those facts exactly. A risk's likelihood and impact may be rated Low, Medium or High as a stated provisional judgement; never a numeric score. "
+    "Never put dollar amounts or any currency in an exhibit, except in one titled '<subject> estimate (third-party, provisional)' "
+    "that gives the third-party costs the client asked for (hardware, subscriptions, licences, API or running costs) as provisional ranges, "
+    "each with its assumption; Hoyack's own prices belong in the Pricing section only. Do not use the characters |, < or > in exhibits. Do not add a milestone task table; Hoyack adds that one. "
     "Use an empty array when the input has no such facts. "
 )
 
-# Agent-config keys that route the model call (Hermes owns them); the prompt never shows them.
-PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "role_profiles", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens"})
+# Agent-config keys used only by the app; the prompt never shows them.
+PROMPT_EXCLUDED_SETTINGS = frozenset({"hermes_profile", "role_profiles", "llm_provider", "llm_model", "reasoning_effort", "thinking_mode", "thinking_budget_tokens", "short_bid_budget_max"})
+
+
+SHORT_BID_RE = re.compile(r"\b(?:one|1|single)[- ]page\b|\bwon'?t (?:be )?read (?:a )?long\b|\bkeep it (?:short|brief)\b", re.IGNORECASE)
+SHORT_BID_BUDGET_MAX = 10000
+MONTH_TO_MONTH_RE = re.compile(r"(?i)\bmonth[- ]to[- ]month\b")
+SUPPORT_UNSET_RE = re.compile(r"(?i)support.*not (?:been )?established")
+
+
+def short_bid_mode(request: ProposalWriterRequest, *, discovery: str, constraints: str, session: Session) -> bool:
+    if request.short_bid is not None:
+        return request.short_bid
+    threshold = float(_active_agent_settings(session, AGENT_KEY).get("short_bid_budget_max", SHORT_BID_BUDGET_MAX))
+    if request.target_budget is not None and 0 < request.target_budget <= threshold:
+        return True
+    return bool(SHORT_BID_RE.search(discovery + "\n" + constraints))
+
+
+def _apply_short_bid_and_term(draft: ProposalDraft, request: ProposalWriterRequest, *, discovery: str) -> ProposalDraft:
+    update = {"short_bid": bool(request.short_bid)}
+    if request.short_bid:
+        update["research_plan"] = []
+    if draft.pricing_model is not None:
+        term = request.engagement_term
+        if term is None and MONTH_TO_MONTH_RE.search(discovery + "\n" + (request.adversarial_constraints or "")):
+            term = EngagementTerm(initial_months=draft.pricing_model.term_months, then="month_to_month")
+        update["pricing_model"] = draft.pricing_model.model_copy(update={"engagement_term": term})
+    return draft.model_copy(update=update)
 
 
 @dataclass(frozen=True)
@@ -402,7 +434,12 @@ def run_proposal_writer(
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     requested_terms = request.payment_terms  # only terms the request itself carried are ever stored (WS12)
     if _is_standard_writer_path(proposal, request):
-        request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal)})
+        short = short_bid_mode(request, discovery=discovery_text(proposal, qa_records),
+                               constraints=request.adversarial_constraints or "", session=session)
+        request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal), "short_bid": short,
+                                             **({"include_exhibits": False, "research_mode": "off", "allow_research_plan": False} if short else {})})
+    else:
+        request = request.model_copy(update={"short_bid": None})
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
     # Every model call below is ledgered against this proposal and run (WS14); each call site names its caller.
     with llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
@@ -505,13 +542,14 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         )
         stage_started = time.perf_counter()
         draft = _finalize_client_facing_draft(
-            _sanitize_client_facing_draft(raw_draft),
+            _sanitize_client_facing_draft(raw_draft, support_offered=bool(proposal.support_annual_percent)),
             client,
             request,
             proposal=proposal,
             session=session,
             today=today,
         )
+        draft = _apply_short_bid_and_term(draft, request, discovery=discovery_text(proposal, qa_records))
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
         if view:
@@ -553,6 +591,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             raise
         stage_started = time.perf_counter()
         draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request, proposal=proposal, session=session, today=today)
+        draft = _apply_short_bid_and_term(draft, request, discovery=discovery_text(proposal, qa_records))
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
         _log_generation_event(
@@ -1083,6 +1122,7 @@ def _regenerate_pricing_section(
     normalized = _normalize_writer_pricing(cost_model, _effective_billing_rate(client, writer_request, proposal),
                                            writer_request, method, session)
     if normalized:
+        normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
         normalized = _apply_calendar(normalized, writer_request, today=today)
     normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session)
     data = current.model_dump()
@@ -1100,6 +1140,8 @@ def _regenerate_pricing_section(
             "regenerated_from_run_id": str(latest_run.id),
             "section_key": "pricing",
             "instruction": instruction,
+            **({"target_budget": writer_request.target_budget} if writer_request.target_budget is not None else {}),
+            **_rc3_request_fields(writer_request),
             "pricing_model_id": str(cost_model_record.id) if cost_model_record else None,
             "hermes_profile": writer_request.hermes_profile,
             "research_mode": writer_request.research_mode,
@@ -1399,7 +1441,7 @@ def _run_writer_tasks(
             "weekly_burn, timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale, budget_gap_reason, monthly_fee, term_months, client_dates. "
             "budget_gap_reason is one client-facing sentence saying why the protected scope needs more than the client's budget; required when total_budget exceeds target_budget or the monthly figure exceeds target_monthly_budget, otherwise an empty string. "
             "Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. "
-            "milestones must be an array of 2-5 objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
+            f"milestones must be an array of {'2-3' if request.short_bid else '2-5'} objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
             "tasks must be an array of high-level internal task objects with keys: task, hours, notes. "
             "Use the client billing_rate from context as the blended billing rate. If absent, use 125. "
             "Use the selected pricing method from context. "
@@ -1457,8 +1499,8 @@ def _run_writer_tasks(
             "After the call to action, the executive_summary must end with this exact signature block:\n"
             f"{EXECUTIVE_SIGNATURE_BLOCK}\n"
             "Keep the excitement credible and grounded in the provided facts. "
-            "Write the client-facing sections as full proposal pages, not short section summaries.\n\n"
-            f"{context}"
+            + ("Write the client-facing sections as full proposal pages, not short section summaries." if not request.short_bid else "")
+            + "\n\n" + context
         ),
         expected_output="Valid JSON matching the requested keys.",
         # With engine facts the engine prices the work, so the pricing sizing task never runs (WS3c).
@@ -1552,7 +1594,7 @@ Existing structured pricing model: {current.pricing_model.model_dump_json() if c
             "timeline_weeks, total_hours, total_budget, milestones, deferred_items, constraint_rationale, budget_gap_reason, monthly_fee, term_months, client_dates. "
             "budget_gap_reason is one client-facing sentence saying why the protected scope needs more than the client's budget; required when total_budget exceeds target_budget or the monthly figure exceeds target_monthly_budget, otherwise an empty string. "
             "Task notes print in the client's Exhibit A: no staffing caveats, no names of Hoyack people. "
-            "milestones must be an array of 2-5 objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
+            f"milestones must be an array of {'2-3' if request.short_bid else '2-5'} objects with keys: milestone, scope, tasks, hours, estimate, notes, start_week, end_week, blackout_safe. "
             "tasks must be high-level internal task objects with keys: task, hours, notes. "
             "Use the client billing_rate from context as the blended billing rate. If absent, use 125. "
             "Use the selected pricing method from context. "
@@ -1822,6 +1864,7 @@ def _proposal_context(
         resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", company_profile.get_profile(session),
                               discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request),
         EXECUTIVE_SIGNATURE_BLOCK,
+        short=standard_path and bool(request.short_bid),
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
     experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience) if standard_path else ""
@@ -1837,6 +1880,7 @@ def _proposal_context(
         planning_rules = PLANNING_RULES_BLOCK
     request_facts = "\n".join(_request_fact_lines(request))
     request_facts = f"\n{request_facts}" if request_facts else ""
+    support_fact = f"{support_line(proposal)}\n" if standard_path else ""
     context = f"""
 Client: {client_text}
 Proposal: {proposal_text}
@@ -1850,7 +1894,7 @@ Selected pricing method: {pricing_method}{planning_suffix}
 Research mode: {research_mode}
 {_pace_line(request, proposal, session)}
 Target client budget: {request.target_budget if request.target_budget is not None else "not provided"}{request_facts}
-Adversarial constraints:
+{support_fact}Adversarial constraints:
 {request.adversarial_constraints or "none provided"}
 
 Discovery record:
@@ -1952,12 +1996,13 @@ INTERNAL_ONLY_PATTERNS = [
 ]
 
 
-def _sanitize_client_facing_draft(draft: ProposalDraft) -> ProposalDraft:
+def _sanitize_client_facing_draft(draft: ProposalDraft, *, support_offered: bool = False) -> ProposalDraft:
     """Remove internal-estimate language if the model leaks it into client fields."""
     data = draft.model_dump()
     for field in ["overview_objectives", "issues_you_face", "solutions_that_define_success", "pricing", "executive_summary"]:
         data[field] = _remove_internal_language(str(data[field]))
-    data["scope_limitations"] = [_remove_internal_language(item) for item in data["scope_limitations"]]
+    data["scope_limitations"] = [_remove_internal_language(item) for item in data["scope_limitations"]
+                                 if not (support_offered and SUPPORT_UNSET_RE.search(item))]
     data["research_plan"] = [_remove_internal_language(item) for item in data["research_plan"]]
     return ProposalDraft.model_validate(data)
 

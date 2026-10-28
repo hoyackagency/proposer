@@ -183,3 +183,42 @@ def test_over_budget_fixed_price_write_names_the_budget(pipeline) -> None:
     assert "| Fixed price |" in pricing and "Recommended weekly burn" not in pricing and pricing.count("Payment terms:") == 1
     glance = result.markdown.split("# Engagement at a Glance", 1)[1].split("\n# ", 1)[0]
     assert "Month " not in glance and "Payment terms:" not in glance
+
+
+TERM_SENTENCE = ("Term: notwithstanding Section 5.1.1, this Statement of Work runs for an initial six months and then month to month; "
+                 "either Party may end it on thirty (30) days' notice.")
+CLIENT = {"company_name": "Acme Intake (synthetic)", "contact_name": "Jordan Lee", "contact_title": "Operations Lead", "billing_rate": 150}
+
+
+def test_subscription_month_to_month_prints_the_fee_and_the_sow_term(pipeline) -> None:
+    draft = {**DRAFT, "pricing_model": {**DRAFT["pricing_model"], "monthly_fee": 2500, "term_months": 6}}
+    scenario = flow.Scenario(
+        name="subscription-m2m", client=CLIENT, draft=draft, visuals=False, layout=False,
+        proposal={"title": "Acme ops subscription", "project_name": "Acme ops subscription", "pricing_method": "subscription",
+                  "msa_template": "MSA-2026.md"},
+        expected_warns=["msa_placeholder", "msa_placeholder", "msa_placeholder"],
+        write_body={"input_text": "Six months, then month to month.", "force_llm": True, "allow_research_plan": False,
+                    "research_mode": "off", "pricing_method": "subscription",
+                    "engagement_term": {"initial_months": 6, "then": "month_to_month"}})
+    result = flow.run_pipeline(pipeline, scenario)
+    assert TERM_SENTENCE in result.markdown
+    assert result.markdown.count("Term: notwithstanding Section 5.1.1") == 1   # 5.1.1 itself stays standard: pinned by tests/test_msa_fields.py
+    # (the pipeline fixture tests/pipeline/fixtures/MSA-2026.md has no 5.1.1 clause and no {{initial_term_months}})
+    assert "$2,500" in result.markdown.split("# Pricing", 1)[1]        # Task 13's monthly-fee terms print the fee
+
+
+def test_short_bid_write_omits_the_glance_and_experience_and_keeps_the_msa(pipeline) -> None:
+    scenario = flow.Scenario(
+        name="short-bid", client=CLIENT, draft=DRAFT, visuals=False, layout=False,
+        proposal={"title": "Acme intake fix", "project_name": "Acme intake fix", "pricing_method": "t_and_m",
+                  "msa_template": "MSA-2026.md", "payment_terms": {"type": "deposit_monthly", "advance_percent": 20}},
+        expected_warns=["msa_placeholder", "msa_placeholder", "msa_placeholder"],
+        write_body={"input_text": "Please keep it to one page if possible.", "force_llm": True, "allow_research_plan": False,
+                    "research_mode": "off"})
+    result = flow.run_pipeline(pipeline, scenario)
+    runs = flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/agents/runs"))
+    first = min((r for r in runs if r["agent_name"] == "proposal_writer"), key=lambda r: r["created_at"])
+    assert json.loads(first["input_json"])["short_bid"] is True
+    assert "Engagement at a Glance" not in result.markdown and "Relevant Experience" not in result.markdown
+    assert "Master Services Agreement" in result.markdown   # §12 Q2
+    assert art.print_html_chart_count(result.print_html) <= 2   # no investment chart; phases (never hours beside it, Q1)

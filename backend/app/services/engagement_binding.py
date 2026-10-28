@@ -67,8 +67,10 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
         terms_text = pricing_caption or (_structured_payment_terms(terms) if terms else None)
     update: dict = {"engagement": {"schedule": schedule, "terms_text": terms_text}}
     if charts and chart_service.wanted(session, proposal, draft):
+        from app.services.document_service import glance_wanted
+
         kinds = tuple(k for k in chart_service.kinds_for(basis, schedule) if k in chart_service.data.SCHEDULE_KINDS
-                      and (k != "investment" or getattr(proposal, "include_glance", True)))  # investment prints only on the glance page
+                      and (k != "investment" or glance_wanted(proposal, draft)))  # investment prints only on the glance page
         resolved = chart_service.resolve(schedule=schedule, kinds=kinds, mask=mask)
         base = draft.engine_charts or {"images": {}, "omitted": []}
         update["engine_charts"] = {"images": {**base["images"], **resolved["images"]},

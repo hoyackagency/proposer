@@ -1,5 +1,5 @@
 # backend/app/services/exhibits.py
-"""Exhibits: dollar-free supporting tables for the standard template (spec 2026-10-12-exhibits-design)."""
+"""Supporting tables; currency is reserved for explicitly labelled provisional third-party estimates."""
 
 import re
 
@@ -11,6 +11,7 @@ MIN_COLUMNS, MAX_COLUMNS = 2, 8
 MAX_ROWS = 60
 MAX_TITLE, MAX_INTRO, MAX_COLUMN, MAX_CELL = 120, 600, 60, 300
 TASK_BREAKDOWN_TITLE = "Milestone task breakdown"
+THIRD_PARTY_TITLE_RE = re.compile(r"(?i)\bestimate \(third-party, provisional\)\s*$")
 INTERNAL_NOTE_RE = re.compile(r"(?i)\bbrandon(?:['’]s\b|-only\b)|\b(?:ceo|founder)-only\b|\battendance\b[^.]{0,40}\bassumed\b")
 CURRENCY_RE = re.compile(r"\$\s?\d|\d[\d,.]*\s?(?:USD|dollars?)\b|\bUSD\s?\d", re.IGNORECASE)
 CELL_MARKUP_RE = re.compile(r"[|<>\n\r]")
@@ -38,7 +39,7 @@ def validate_exhibit(ex: Exhibit) -> list[str]:
     texts = [ex.title, *ex.columns, *(cell for row in ex.rows for cell in row)]
     if any(CELL_MARKUP_RE.search(text) for text in texts) or INTRO_MARKUP_RE.search(ex.intro):
         problems.append("text may not contain |, <, > or line breaks")
-    if any(CURRENCY_RE.search(text) for text in [*texts, ex.intro]):
+    if not THIRD_PARTY_TITLE_RE.search(ex.title) and any(CURRENCY_RE.search(text) for text in [*texts, ex.intro]):
         problems.append("contains a currency amount (dollar figures belong in the Pricing section)")
     return problems
 

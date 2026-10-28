@@ -674,3 +674,31 @@ def test_stored_risk_rows_load_under_forbid(env):
         kit, state = editor.latest_kit(s, pid, raw)
     assert state == "ready"
     assert kit.fillers[0].risks[0].owner == "Hoyack, Saltmarsh and the vendor" and kit.fillers[1].rows == [STORED_CADENCE_ROW]
+
+
+@pytest.mark.parametrize("short, expected", [(True, False), (False, True)])
+def test_kit_offer_excludes_investment_only_when_the_glance_prints(env, monkeypatch, short, expected):
+    engine, pid = env
+    raw = {**base_raw(env), "short_bid": short}
+    with Session(engine) as s:
+        proposal = s.get(Proposal, pid)
+        proposal.include_glance = True
+        s.add(proposal)
+        s.add(AgentRun(proposal_id=pid, agent_name="proposal_writer", output_json=canonical(raw), input_json="{}", model_used="test-writer"))
+        s.commit()
+    settle_dispatch(engine, pid)
+    seen = []
+    real = editor.excluded_kinds
+
+    def excluded(basis, schedule, *, glance):
+        seen.append(glance)
+        return real(basis, schedule, glance=glance)
+
+    monkeypatch.setattr(editor, "excluded_kinds", excluded)
+    monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(
+        LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)]), []))
+    with Session(engine) as s:
+        editor.enqueue_layout_kit(s, pid, reason="on_demand")
+        s.commit()
+    assert editor.process_layout_jobs(engine) == 1
+    assert seen == [expected]

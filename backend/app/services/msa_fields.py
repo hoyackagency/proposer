@@ -3,7 +3,7 @@
 import re
 
 from app.models import Client, Proposal
-from app.schemas.proposal_writer import Exhibit, ProposalDraft
+from app.schemas.proposal_writer import EngagementTerm, Exhibit, ProposalDraft
 
 PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Za-z0-9_\\]+)\s*\}\}")
 BLANK = "\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_"
@@ -157,6 +157,21 @@ def _without_chart_markers(text: str) -> str:
     return CHART_MARKER_LINE_RE.sub("", text)
 
 
+MONTH_WORDS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+
+
+def sow_term_sentence(term: EngagementTerm | None) -> str | None:
+    if term is None or term.then != "month_to_month":
+        return None
+    duration = "month to month"
+    if term.initial_months:
+        months = term.initial_months
+        words = MONTH_WORDS[months - 1] if 1 <= months <= 12 else str(months)
+        duration = f"for an initial {words} months and then month to month"
+    return (f"Term: notwithstanding Section 5.1.1, this Statement of Work runs {duration}; "
+            "either Party may end it on thirty (30) days' notice.")
+
+
 def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> dict[str, str]:
     schedules = sow_schedules(draft.exhibits)
     scope = (
@@ -173,9 +188,11 @@ def _sow_values(proposal: Proposal, draft: ProposalDraft, overrides: dict) -> di
         schedule = f"{schedule}\n\n{contract['schedule']}"
     if proposal.upwork_safe:
         fees = f"{fees}\n\n{UPWORK_PAYMENT_CLAUSE}"
-    additional = "None."
+    additional = ""
     if draft.scope_limitations and not proposal.hide_scope_limitations:
         additional = "Exclusions and conditions:\n\n" + "\n".join(f"- {_scalar(item)}" for item in draft.scope_limitations)
+    term = sow_term_sentence(getattr(draft.pricing_model, "engagement_term", None))
+    additional = "\n\n".join(part for part in (term, additional) if part) or "None."
     texts = {"scope": scope, "schedule": schedule, "fees": fees, "support": _support_text(proposal, draft), "additional": additional}
     return {SOW_KEYS[section]: _with_schedules(texts[section], schedules[section]) for section in SOW_ORDER}
 
