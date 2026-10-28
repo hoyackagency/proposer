@@ -616,3 +616,24 @@ def test_a_blank_pricing_effort_leaves_the_profiles_own(writer_env, db_session, 
     client, proposal = _client_and_proposal()
     pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
     assert "model_options" not in writer_env.requests[0]["body"]
+
+
+@pytest.mark.parametrize('second_hard_invalid', [False, True])
+def test_writer_context_uses_cleaned_pricing_json_after_planned_week_fallback(writer_env, db_session, second_hard_invalid):
+    from datetime import date
+    from tests.test_pace_and_dates import m380, FREEZE
+
+    clash = m380(weeks=[(0, 4), (4, 12), (12, 20), (18, 27)])
+    _pricing_responder(writer_env, [clash.model_dump_json(), '{}' if second_hard_invalid else clash.model_dump_json()])
+    client, proposal = _client_and_proposal()
+    draft = pws._run_writer_tasks(proposal, client, [], None,
+                                  ProposalWriterRequest(start_date=date(2026, 1, 5), blackouts=[FREEZE]), session=db_session)
+    assert _systems(writer_env) == [
+        'You are Adversarial Proposal Estimator', 'You are Pricing Model Expert',
+        'You are Pricing Model Expert', 'You are Hoyack Proposal Writer',
+    ]
+    writer_user = _messages(writer_env.requests[-1])[1]['content']
+    pricing_json = writer_user.split("This is the context you're working with:\nESTIMATE MEMO\n\n", 1)[1]
+    writer_model = pws.PricingCostModel.model_validate_json(pricing_json)
+    assert writer_model == draft.pricing_model
+    assert all(m.start_week is None and m.end_week is None and not m.blackout_safe for m in writer_model.milestones)

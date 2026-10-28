@@ -1,4 +1,5 @@
 import json
+import math
 from datetime import date
 
 import pytest
@@ -322,3 +323,33 @@ def test_regeneration_keeps_final_fee_pace_calendar_and_terms_coherent(db_sessio
 @pytest.mark.parametrize('fee,rate', [(-1, 175), (22750, -175), (0, 175), (22750, 0)])
 def test_subscription_pace_requires_a_positive_fee_and_rate(fee, rate):
     assert pws.opening_pace(ProposalWriterRequest(), m380(monthly_fee=fee, billing_rate=rate), None) == 15
+
+
+def test_skewed_subscription_weeks_are_checked_at_final_fee_pace(monkeypatch, db_session):
+    from tests.test_payment_terms import finalize, seed
+    from app.services.engagement import from_pricing_model
+
+    skewed = m380(weeks=[(0, 4), (4, 10), (10, 15), (15, 20)],
+                  monthly_fee=22750, term_months=6, total_budget=136500)
+    check = checks(method='subscription', pace=None, blackouts=())
+    _model, _text, problems = pws._priced_cost_model(reply(skewed), check)
+    assert any('380 hours at 14.62 hrs/week take at least 26 weeks' in p for p in problems)
+    model, corrections = run_validated(reply(skewed), reply(skewed), check, monkeypatch)
+    assert len(corrections) == 1
+    assert all(m.start_week is None and m.end_week is None for m in model.milestones)
+    draft = finalize(db_session, seed(db_session), model, method='subscription',
+                     start_date=JAN5, target_date=date(2026, 6, 1))
+    final = draft.pricing_model
+    assert (final.total_budget, final.monthly_fee, final.recommended_weekly_hours, final.timeline_weeks) == (66500, 11083.33, 14.62, 26)
+    assert final.timeline_weeks >= math.ceil(final.total_hours / final.recommended_weekly_hours)
+    assert from_pricing_model(final, final.payment_terms).phase_basis == 'derived'
+    assert final.faster_option.weekly_hours == 18 and final.faster_option.end_date <= date(2026, 6, 1)
+
+
+def test_direct_finalization_drops_spans_invalidated_by_normalized_subscription_fee(db_session):
+    from tests.test_payment_terms import finalize, seed
+    skewed = m380(weeks=[(0, 4), (4, 10), (10, 15), (15, 20)],
+                  monthly_fee=22750, term_months=6, total_budget=136500)
+    final = finalize(db_session, seed(db_session), skewed, method='subscription').pricing_model
+    assert final.timeline_weeks == 26
+    assert all(m.start_week is None and m.end_week is None for m in final.milestones)

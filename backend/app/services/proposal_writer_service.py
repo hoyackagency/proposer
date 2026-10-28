@@ -1605,13 +1605,19 @@ def _validated_pricing(
     if cost_model is not None:
         if problems:
             LOGGER.warning("writer.pricing_soft_problems task=%s problems=%s", task.name, "; ".join(problems))
-        return _checked_pricing_weeks(cost_model, problems), text
+        return _checked_pricing_reply(cost_model, text, problems)
     if first_model is not None:
         LOGGER.warning("writer.pricing_soft_problems task=%s using_first_reply", task.name)
-        return _checked_pricing_weeks(first_model, first_problems), first_text
+        return _checked_pricing_reply(first_model, first_text, first_problems)
     raise WriterOutputError(
         f"The pricing step did not return a usable pricing model after one correction: {'; '.join(problems)}."
     )
+
+
+def _checked_pricing_reply(model: PricingCostModel, text: str, problems: list[str]) -> tuple[PricingCostModel, str]:
+    checked = _checked_pricing_weeks(model, problems)
+    # The prose writer must receive the same accepted plan that finalisation will store.
+    return checked, checked.model_dump_json() if checked is not model else text
 
 
 def _checked_pricing_weeks(model: PricingCostModel, problems: list[str]) -> PricingCostModel:
@@ -1699,6 +1705,13 @@ def _unpriced_figures(data: dict, checks: PricingChecks | None = None) -> list[s
     return problems
 
 
+def _pace_week_problem(hours: float, pace: float, last: float) -> str | None:
+    need = math.ceil(hours / pace)
+    if last < need:
+        return f"the last end_week is {last:g}, but {hours:g} hours at {pace:g} hrs/week take at least {need} weeks"
+    return None
+
+
 def _planned_week_problems(data: dict, milestones: list, checks: PricingChecks) -> list[str]:
     from app.services.engagement import blackout_week_bounds
 
@@ -1714,17 +1727,22 @@ def _planned_week_problems(data: dict, milestones: list, checks: PricingChecks) 
             spans.append((start, end))
     if problems or len(spans) != len(milestones):
         return [PLANNED_WEEKS_PROBLEM + problem for problem in problems]
+    # Validate against the same normalized hours and subscription money that finalisation uses.
+    # Null/malformed figures remain the full model validator's responsibility.
+    try:
+        normalized = _normalize_pricing_model(_method_fields(PricingCostModel.model_validate(data), checks.method), DEFAULT_BILLING_RATE)
+    except ValidationError:
+        normalized = None
     pace = checks.pace
     if pace is None and checks.method == "subscription":
-        fee, rate = data.get("monthly_fee"), data.get("billing_rate")
+        fee = normalized.monthly_fee if normalized else data.get("monthly_fee")
+        rate = normalized.billing_rate if normalized else data.get("billing_rate")
         if all(isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 for value in (fee, rate)):
-            pace = fee * 12 / 52 / rate
-    hours = data.get("total_hours")
+            pace = round(fee * 12 / 52 / rate, 2)
+    hours = normalized.total_hours if normalized else data.get("total_hours")
     if pace and isinstance(hours, (int, float)) and math.isfinite(hours):
-        need = math.ceil(hours / pace)
-        last = max(end for _, end in spans)
-        if last < need:
-            problems.append(f"the last end_week is {last:g}, but {hours:g} hours at {pace:g} hrs/week take at least {need} weeks")
+        if problem := _pace_week_problem(hours, pace, max(end for _, end in spans)):
+            problems.append(problem)
     try:
         dates = ClientDates.model_validate(data.get("client_dates") or {})
     except ValidationError:
@@ -2147,7 +2165,7 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
     monthly_fee = cost_model.monthly_fee
     if monthly_fee and cost_model.term_months:
         monthly_fee = round(total_budget / cost_model.term_months, 2)
-    return PricingCostModel.model_validate({
+    normalized = PricingCostModel.model_validate({
         **cost_model.model_dump(),
         "billing_rate": rate,
         "recommended_weekly_hours": weekly_hours,
@@ -2158,6 +2176,13 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
         "monthly_fee": monthly_fee,
         "milestones": milestones,
     })
+
+    if pace is not None and planned_weeks_valid(normalized):
+        problem = _pace_week_problem(total_hours, weekly_hours, max(m.end_week for m in normalized.milestones))
+        if problem:
+            normalized = _checked_pricing_weeks(normalized, [PLANNED_WEEKS_PROBLEM + problem])
+            normalized = normalized.model_copy(update={"timeline_weeks": max(1, math.ceil(total_hours / weekly_hours))})
+    return normalized
 
 
 def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
