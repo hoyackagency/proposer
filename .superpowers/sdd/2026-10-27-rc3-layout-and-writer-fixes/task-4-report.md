@@ -60,3 +60,23 @@ Reviewed the full scoped implementation/test diff, lazy dependency imports and c
 No outstanding implementation concerns. Broader integration/Python 3.12 validation remains with the final Docker gate, as assigned.
 
 Final review: only the five owned files are included in the Task 4 commit; final `git diff --check` passed. Import consolidation and removal of one extra blank line were the only edits after the final focused kit run; they do not alter behavior.
+
+
+## Review fix round 1
+
+Fix base: `521199c4c14ce444fe154c482df9386bd4fb6609`.
+Important finding: the numeric occurrence matcher could reuse the `70` prefix of `70k USD` to license `$70` when the only actual plain `70` represented hours. The complete scaled value is 70,000, so the prefix must not back an unscaled dollar amount.
+
+Change: `_money_shaped` now excludes recognized short and word scale continuations when searching for occurrences of a plain value near currency context. This covers k/K, m/M, mm, bn/b, an optional space before a short suffix, and thousand/million/billion. Complete money-shaped matches retain their existing behavior; no provenance order or adversarial parser changes were made.
+
+Covering test file: `backend/tests/layout/test_kit_accept.py`. Added nine distinct-value cases alongside existing decimal/thousands boundaries: `70k`, `70K`, `70M`, `70mm`, `70bn`, `70 k`, `70 thousand`, `70 million`, and `70 billion`, each in a corpus that otherwise states 70 hours.
+
+RED command (cwd `backend`):
+`/home/hoyack/anaconda3/envs/proposer/bin/python -m pytest tests/layout/test_kit_accept.py -q -k money_plain_currency_context`
+Output: `9 failed, 7 passed, 79 deselected in 0.80s`. Every added scaled-value case incorrectly returned no missing dollar figure; the seven existing context/boundary cases passed.
+
+GREEN covering command (cwd `backend`):
+`/home/hoyack/anaconda3/envs/proposer/bin/python -m pytest tests/layout/test_kit_accept.py -q`
+Output: `95 passed in 1.87s`.
+
+Self-review checked the continuation alternatives against recognized numeric multiplier forms, preservation of complete-value and three-token behavior, and the scoped diff. `git diff --check` passed. Export checks were unaffected and were not repeated; the broader required group remains the original 1,070-pass result, with final integration/Python 3.12 assigned to the Docker gate. No remaining concern from this finding.

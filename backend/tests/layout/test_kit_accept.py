@@ -725,6 +725,15 @@ def test_money_plain_backs_a_dollar_figure() -> None:
     ("70 hours; the budget is 170 USD", False),
     ("70 hours; the budget is 1,070 USD", False),
     ("70 hours; the budget is 70.5 USD", False),
+    ("70 hours; the budget is 70k USD", False),
+    ("70 hours; the budget is 70K USD", False),
+    ("70 hours; the budget is 70M USD", False),
+    ("70 hours; the budget is 70mm USD", False),
+    ("70 hours; the budget is 70bn USD", False),
+    ("70 hours; the budget is 70 k USD", False),
+    ("70 hours; the budget is 70 thousand USD", False),
+    ("70 hours; the budget is 70 million USD", False),
+    ("70 hours; the budget is 70 billion USD", False),
 ])
 def test_money_plain_currency_context_has_three_token_and_number_boundaries(corpus, stated) -> None:
     assert (_Figures(figures, corpus).missing(["$70"]) is None) is stated

@@ -271,7 +271,9 @@ def _money_shaped(matched: str, text: str) -> bool:
     """A plain number backs money only through its format or a nearby currency word."""
     if re.search(r"\d,\d{3}", matched) or re.search(r"[kKM]$", matched):
         return True
-    for occurrence in re.finditer(r"(?<!\d)(?<!\d[.,])" + re.escape(matched) + r"(?!\d|[.,]\d)", text):
+    # Do not borrow currency context from the mantissa of a different scaled value (70k != 70).
+    continuation = r"(?!\d|[.,]\d|(?:\s?(?:k|mm|m|bn|b)|\s+(?:thousand|million|billion))\b)"
+    for occurrence in re.finditer(r"(?<!\d)(?<!\d[.,])" + re.escape(matched) + continuation, text, re.IGNORECASE):
         before = text[:occurrence.start()].split()[-3:]
         after = text[occurrence.end():].split()[:3]
         if any(MONEY_WORD_RE.search(token) for token in [*before, *after]):
