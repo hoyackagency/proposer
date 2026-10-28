@@ -789,9 +789,11 @@ def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
 # draft's `outline` is the plan its section calls were written to, never rendered or reviewed: it
 # licenses no figure, wording or commercial term for the master revision or an owner-answer pass
 # (client_texts skips these keys at any depth; no standard-draft key is named outline).
+# The rc.3 finalisation keys are not client-facing text and license no figure. client_budget,
+# client_monthly_budget, monthly_fee and budget_gap_reason stay licensed because they print.
 UNLICENSED_KEYS = frozenset(
     {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders",
-     "outline"}
+     "outline", "short_bid", "faster_option", "start_date_assumed", "payment_terms", "engagement_term", "client_dates"}
 )
 CHARACTERS_REASON = "Unsupported characters in revised text"
 COMMERCIAL_REASON = "Would author a commercial commitment"
@@ -1274,6 +1276,14 @@ def original_text(raw: dict, evidence=()) -> OriginalText:
                 (kind, value) for kind, value, _ in _money(view, distributive=False)
             )
         _license(original, text, corpus)
+    # These rc.3 amounts print during finalisation, but may not yet appear in a Pricing
+    # sentence. License only the named monetary fields, never arbitrary numeric metadata.
+    cost_model = raw.get("pricing_model")
+    if isinstance(cost_model, dict):
+        for key in ("client_budget", "client_monthly_budget", "monthly_fee"):
+            value = cost_model.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+                original.money.add(("money", _number_value(repr(value))))
     for text in evidence:
         if isinstance(text, str) and text.strip():
             _license(original, text, None)
@@ -1635,7 +1645,8 @@ def authoritative_money(raw: dict, engine_raw: dict | None = None) -> set:
                 money.add(amount + "/hour")
         elif isinstance(value, dict):
             for k, v in value.items():
-                walk(v, str(k))
+                if k not in UNLICENSED_KEYS:
+                    walk(v, str(k))
         elif isinstance(value, (list, tuple)):
             for v in value:
                 walk(v, key)
