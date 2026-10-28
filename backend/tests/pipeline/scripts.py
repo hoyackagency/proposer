@@ -128,11 +128,29 @@ def milestone_scopes(call: Call) -> str:
 
 
 def layout_kit(call: Call) -> str:
-    """The layout editor's one structured answer: a numeric candidate for Pricing (no rows: registry code computes the
-    pricing breakdown) and one pull line for the small Issues hole; draft_hash is a placeholder the app overwrites with the
-    stored draft's hash."""
-    return LayoutKit(draft_hash="scripted", candidates=[ChartCandidate(section="Pricing", kind="pricing_bar")],
-                     pull_lines=[PullLine(section="Issues You Face", text=PULL_LINE)]).model_dump_json()
+    """Nominate Pricing's numeric bar and a sourced Issues table before the Issues pull line.
+
+    The nine-row current/future table needs a half footprint, so the small Issues hole rejects it for size. Every cell quotes
+    the synthetic draft verbatim, and source_quotes carry the future state from Solutions into the Issues nomination.
+    """
+    changes = [
+        ("Manual entry delays purchasing.", "A coordinator confirms or corrects each field instead of typing it"),
+        ("fields are missed under load", "places each proposed value next to the region of the page it came from"),
+        ("approvals wait in personal inboxes", "the item moves to the approver the finance rules name"),
+        ("Nobody can see which orders are stuck or why", "The queue shows how many items are waiting in each state and for how long"),
+        ("month-end reconciliation re-reads every email.", "Month-end reconciliation reads that trail directly."),
+        ("the only way to find the state of an order is to search for it.", "Exceptions are visible rather than hidden."),
+        ("both can end up retyped.", "Corrections are kept"),
+        ("Errors surface later, at receiving or at invoice matching", "the confirmed values on one screen"),
+        ("the finance team rebuilds the approval trail by hand",
+         "Each item keeps its source document, the proposed values, every correction, the approval and the posting reference."),
+    ]
+    return LayoutKit(draft_hash="scripted", candidates=[
+        ChartCandidate(section="Pricing", kind="pricing_bar"),
+        ChartCandidate(section="Issues You Face", kind="current_future",
+                       rows=[{"current": current, "future": future} for current, future in changes],
+                       source_quotes=[text for pair in changes for text in pair]),
+    ], pull_lines=[PullLine(section="Issues You Face", text=PULL_LINE)]).model_dump_json()
 
 
 def standard_script(models: dict[str, str]) -> dict:

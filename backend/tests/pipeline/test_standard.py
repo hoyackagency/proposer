@@ -5,6 +5,7 @@ import pytest
 
 import app.services.document_service as document_service
 from app.services.layout.holes import LIMITS
+from app.services.layout.repair import GRAPH_TRIED, NO_FIT
 from tests.pipeline import artifacts as art, flow, scripts
 
 pytestmark = pytest.mark.pipeline
@@ -134,6 +135,7 @@ def test_pipeline_exports_with_kit(pipeline) -> None:
     result = flow.run_pipeline(pipeline, scenario)
     assert result.review["status"] == "completed" and result.review["revision_status"] == "applied", result.review
     assert result.layout["state"] == "ready" and result.layout["declined"] == [], result.layout
+    assert result.layout["counts"]["candidates"] == 2, result.layout
     assert result.layout["counts"]["pull_lines"] == 1 and result.layout["prepared_at"], result.layout
     (kit_call,) = pipeline.gateway.calls_of("layout_kit")
     assert kit_call.profile == "layout-editor" and kit_call.schema_title == "LayoutKit"
@@ -142,7 +144,9 @@ def test_pipeline_exports_with_kit(pipeline) -> None:
     layout = result.checks["pdf"]["layout"]
     assert layout["repairs"], layout   # LC1: this scenario must place at least one kit item
     assert any(r["rung"] in ("chart", "labelled_figure", "pull_line", "filler", "tightened") for r in layout["repairs"]), layout
-    assert all(r["rung"] != "pull_line" or r["detail"].startswith("graph tried: ") for r in layout["repairs"]), layout
+    assert all(r["rung"] != "pull_line" or r["detail"] == GRAPH_TRIED.format(reason=NO_FIT) for r in layout["repairs"]), layout
+    assert any(d["item"] == "candidate current_future (Issues You Face)"
+               and d["reason"] == "half footprint does not serve a small hole" for d in layout["declined"]), layout
     assert layout["kit_state"] == "ready" and layout["renders"] <= 4, layout
     assert result.checks["docx"]["layout"] is None  # repairs are PDF-only
     status = flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/automatic-review"))
