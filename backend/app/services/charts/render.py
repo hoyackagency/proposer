@@ -21,6 +21,8 @@ from app.services.design_tokens import chart_theme, font_face_css
 LOGGER = logging.getLogger(__name__)
 STATIC = Path(__file__).resolve().parents[2] / "charts_static"
 STATIC_VERSION = (STATIC / "VERSION").read_text(encoding="utf-8").split()[2]
+# Wrapper changes affect measured SVG geometry even when the kind scripts stay the same.
+RENDER_VERSION = "font-ready-1"
 SCRIPTS = ("d3.min.js", "common.js", "catalog.js")
 TIMEOUT = 20
 SVG_RE = re.compile(r"<svg[\s\S]*?</svg>")
@@ -109,7 +111,7 @@ def _read(name: str) -> str:
 
 
 def _key(spec: dict) -> str:
-    blob = (json.dumps(spec, sort_keys=True, separators=(",", ":")) + STATIC_VERSION
+    blob = (json.dumps(spec, sort_keys=True, separators=(",", ":")) + STATIC_VERSION + RENDER_VERSION
             + _read("common.js") + _read("catalog.js") + _read(f"{spec['kind']}.js") + _read("chart.css")
             + json.dumps(chart_theme(), sort_keys=True))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
@@ -119,8 +121,14 @@ def _page(spec: dict) -> str:
     js = "\n".join(_read(name) for name in (*SCRIPTS, f"{spec['kind']}.js"))
     data = json.dumps(spec).replace("<", "\\u003c")  # no </script> or <!-- can survive in the spec
     theme = json.dumps(chart_theme()).replace("<", "\\u003c")
+    # @font-face declarations alone do not load a font. Fit/axis code must measure the
+    # same regular/bold faces that the PNG and the exported inline SVG will display.
+    draw = ("(async () => { const font = window.CHART_THEME.font; "
+            "await Promise.all([document.fonts.load('400 10px ' + font), "
+            "document.fonts.load('700 13px ' + font)]); await document.fonts.ready;\n"
+            + js + "\n})();")
     return (f"<!doctype html><html><head><meta charset='utf-8'><style>{font_face_css('data')}{_read('chart.css')}</style></head>"
-            f"<body><div id='chart'></div><script>window.CHART_THEME={theme};</script><script>window.CHART_SPEC={data};</script><script>{js}</script></body></html>")
+            f"<body><div id='chart'></div><script>window.CHART_THEME={theme};</script><script>window.CHART_SPEC={data};</script><script>{draw}</script></body></html>")
 
 
 def _chromium(args: list[str]) -> subprocess.CompletedProcess:
