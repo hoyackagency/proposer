@@ -1,18 +1,22 @@
 """Task 9: the kit rungs of the repair planner — the ladder per hole class, budgets, variety, stale spans."""
 
+from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import app.services.layout.registry as registry
 import app.services.layout.repair as repair
-from app.services.layout.holes import LIMITS
+from app.services.layout.holes import LIMITS, find_holes
 from app.services.layout.kit import ChartCandidate, Declined, FillerSection, LayoutKit, PullLine, RiskRow, TightenedSection, _cells
 from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, LayoutMeasure, PageFill, SectionEnd
 from app.services.layout.overrides import LayoutOverrides
 from app.services.layout.registry import ChartKind
-from app.services.layout.repair import (BUDGET_SPENT, FILLER_BUDGET, KIND_USED, LEFT_LARGE, LEFT_MEDIUM, LEFT_SMALL, NO_FIT,
-                                        SECTION_HAS_FIGURE, TIGHTEN_BUDGET, TIGHTEN_SHORT, plan_repairs)
+from app.services.layout.repair import (BUDGET_SPENT, FILLER_BUDGET, KIND_USED, LEFT_LARGE, LEFT_MEDIUM, LEFT_SMALL, NO_CANDIDATE, NO_FIT,
+                                        SECTION_HAS_FIGURE, TIGHTEN_BUDGET, TIGHTEN_SHORT, plan_repairs,
+                                        CHARTS_OFF, GRAPH_TRIED, LADDER, LABELLED_BUDGET, SHORT_LADDER, SPANS_TIGHTENED,
+                                        TEXT_RULE, Repair, run_layout_pass)
 
 GLANCE, OV, ISS, SOL, EXP, SCOPE, PRICING, EXEC = ("Engagement at a Glance", "Overview & Objectives", "Issues You Face",
                                                   "Solutions That Define Success", "Relevant Experience",
@@ -28,7 +32,7 @@ TEXTS = {GLANCE: "| Total price | $36,000 |\n\n<!-- chart:investment -->",
          EXEC: "summary " * 100}
 DRAFT_RAW = {"overview_objectives": "o", "issues_you_face": "i", "solutions_that_define_success": "s",
              "scope_limitations": [], "pricing": "p", "executive_summary": "e", "adversarial_estimate_notes": []}
-IMG = SimpleNamespace(title="Retyping falls from 40 to 12 hours a week", caption="", alt="", svg="<svg/>")
+IMG = SimpleNamespace(title="Retyping falls from 40 to 12 hours a week", caption="Each segment is a milestone's share of the total investment.", alt="", svg="<svg/>")
 
 
 def build_measure(spans, page_count=None) -> LayoutMeasure:
@@ -60,6 +64,7 @@ def kind(key, sections, footprint, *, renderer="d3", priority=1):
                      min_density=None, footprint=footprint, action_title_template="{title}", claim="test", priority=priority)
 
 
+REAL_FIGURE_HTML = repair.figure_html
 REAL_REGISTRY = dict(registry.REGISTRY)   # captured at import, before the autouse `controlled` fixture swaps it; test_layout_pass_with_kit.py imports it
 REG = {"kpi_before_after": kind("kpi_before_after", (ISS, SOL), "quarter"),
        "gate": kind("gate", (OV,), "quarter", renderer="table"),
@@ -92,9 +97,9 @@ def tightened(section, ratio) -> TightenedSection:
     return TightenedSection(section=section, text="tight " * int(len(TEXTS[section]) * ratio / 6), must_keep=[])
 
 
-def plan(measure, k, *, include_charts=True, state=None, overrides=None, seed=0):
-    return plan_repairs(measure, k, draft_raw=DRAFT_RAW, section_texts=TEXTS, include_charts=include_charts, limits=LIMITS,
-                        seed=seed, state=state or repair.initial_state(TEXTS), overrides=overrides or LayoutOverrides())
+def plan(measure, k, *, include_charts=True, state=None, overrides=None, seed=0, texts=TEXTS, **kw):
+    return plan_repairs(measure, k, draft_raw=DRAFT_RAW, section_texts=texts, include_charts=include_charts, limits=LIMITS,
+                        seed=seed, state=state or repair.initial_state(texts), overrides=overrides or LayoutOverrides(), **kw)
 
 
 def test_small_hole_takes_quarter_chart_else_pull_line() -> None:
@@ -102,12 +107,16 @@ def test_small_hole_takes_quarter_chart_else_pull_line() -> None:
     overrides, repairs, declined = plan(spill(7.5), kit(candidates=[cand(SOL, "kpi_before_after")], pull_lines=[line]))
     assert [(r.rung, r.kind, r.hole.page, r.hole.cls) for r in repairs] == [("chart", "kpi_before_after", 7, "small")]
     (insert,) = overrides.inserts
-    assert (insert.heading, insert.kind, insert.wording) == (SOL, "kpi_before_after", IMG.title)
+    assert (insert.heading, insert.kind, insert.wording) == (SOL, "kpi_before_after", IMG.caption)
+    assert repairs[0].wording == IMG.title + "\n" + IMG.caption
     assert insert.html.startswith('<svg class="kpi_before_after">')   # a body, never a <figure>: _parse_markdown wraps, numbers and captions it
     overrides, repairs, declined = plan(spill(7.5), kit(pull_lines=[line]))                  # no candidate: the pull line serves
     assert [(r.rung, r.wording) for r in repairs] == [("pull_line", line.text)]
     assert overrides.inserts[0].html == '<div class="pull-line">Slow is smooth and smooth is fast.</div>'
-    assert overrides.inserts[0].kind is None and Declined(item=f"page 7 ({SOL})", reason=NO_FIT) in declined
+    assert overrides.inserts[0].kind is None and Declined(item=f"page 7 ({SOL})", reason=NO_CANDIDATE) in declined
+    assert repairs[0].detail == GRAPH_TRIED.format(reason=NO_CANDIDATE) == "graph tried: no chart candidate for this section"
+    _, repairs, _ = plan(spill(7.5), kit(pull_lines=[line]), include_charts=False)
+    assert repairs[0].detail == GRAPH_TRIED.format(reason=CHARTS_OFF)
     assert plan(spill(7.5), None)[1:] == ([], [])   # no kit: the plan ends after rung 1 and declines nothing (Task 6's `declined == []` pins hold)
 
 
@@ -121,7 +130,7 @@ def test_medium_hole_prefers_chart_then_tightened() -> None:
     # 70% frees 4.4 in: the spill stays, the hole is left and says why
     overrides, repairs, declined = plan(spill(6.0), kit(tightened=[tightened(SOL, 0.7)]))
     assert repairs == [] and overrides.replaces == []
-    assert [d.reason for d in declined if d.item == f"page 7 ({SOL})"][-3:] == [NO_FIT, TIGHTEN_SHORT, LEFT_MEDIUM]
+    assert [d.reason for d in declined if d.item == f"page 7 ({SOL})"][-3:] == [NO_CANDIDATE, TIGHTEN_SHORT, LEFT_MEDIUM]
 
 
 def test_large_hole_prefers_tightened_then_chart_then_filler() -> None:
@@ -175,18 +184,6 @@ def test_table_caption_is_the_registry_action_title(monkeypatch) -> None:
     assert [(r.rung, r.kind, r.hole.page) for r in repairs] == [("chart", "commitments", 10)]
     (insert,) = overrides.inserts
     assert insert.kind == "commitments" and insert.wording == "3 commitments, each tied to a milestone"
-
-
-def test_budget_five_charts_counting_existing() -> None:
-    three = [(OV, 4, 4, 7.5), (ISS, 5, 5, 7.5), (SOL, 6, 6, 7.5), (PRICING, 7, 7, 9.7), (EXEC, 8, 8, 9.0)]   # three equal small holes
-    cands = [cand(OV, "gate", rows=[{"a": "b"}], title="g"), cand(ISS, "kpi_before_after"), cand(SOL, "cf", rows=[{"a": "b"}], title="c")]
-    state = repair.initial_state(TEXTS)
-    assert (state.used_kinds, state.charts_total) == ({"investment", "phases", "hours"}, 3)   # today's glance and Pricing charts
-    _, repairs, declined = plan(build_measure(three), kit(candidates=cands), state=state)
-    assert [(r.hole.section, r.kind) for r in repairs] == [(OV, "gate"), (ISS, "kpi_before_after")] and state.charts_total == 5
-    assert Declined(item=f"page 6 ({SOL})", reason=BUDGET_SPENT) in declined
-    _, repairs, _ = plan(build_measure(three, page_count=31), kit(candidates=cands), state=repair.initial_state(TEXTS))
-    assert len(repairs) == 3                                                                # eight above 30 pages
 
 
 def test_one_added_per_section() -> None:
@@ -323,3 +320,150 @@ def test_filler_wording_is_what_prints(monkeypatch) -> None:
     rows = "\n".join(" | ".join(_cells(m)) for m in meetings)
     assert repairs[0].kind == "cadence" and repairs[0].wording.endswith("\n" + rows)
     assert repairs[0].wording.count(" | ") == 3 * 2
+
+
+RISKS = [RiskRow(risk=f"Vendor risk {i}", likelihood="Medium", impact="High", mitigation="Weekly review") for i in range(5)]
+
+
+def risk_filler(n: int = 5) -> FillerSection:
+    return FillerSection(key="risk_management", heading="How we manage risk", text="risk " * 130, risks=RISKS[:n])
+
+
+def test_ladder_order_by_hole_class() -> None:
+    assert LADDER == {"small": ("chart", "labelled_figure", "pull_line"), "medium": ("chart", "labelled_figure", "tighten"),
+                      "large": ("tighten_removes_page", "chart", "labelled_figure", "filler")}
+    assert SHORT_LADDER == {"small": ("chart", "pull_line"), "medium": ("chart",), "large": ("chart",)} and LIMITS.max_labelled == 2
+
+
+def test_medium_hole_places_a_labelled_risk_figure(monkeypatch) -> None:
+    """Spec §3.1 P6: no chart candidate, no tightened text, a 5-risk filler -> the register prints alone under the proposed label.
+    spill(6.0): free 0.441, window [0.191, 0.441]; risk_register h = (48 + 5 x 22 + 32 + 24) / 902 = 0.237."""
+    monkeypatch.setattr(registry, "REGISTRY", REAL_REGISTRY)
+    state = repair.initial_state(TEXTS)
+    overrides, repairs, _ = plan(spill(6.0), kit(fillers=[risk_filler()], images={}), state=state)
+    (r,) = repairs
+    assert (r.rung, r.kind, r.detail) == ("labelled_figure", "risk_register", "risk figure (proposed approach)")
+    (insert,) = overrides.inserts
+    assert insert.heading == SOL and insert.kind == "risk_register" and overrides.filler is None
+    assert insert.html.startswith(f'<p class="proposed-label">{repair.PROPOSED_LABEL}</p>') and 'class="risk_register"' in insert.html
+    assert insert.wording == "5 risks, each with a mitigation"                                     # the figcaption
+    assert r.wording.startswith(repair.PROPOSED_LABEL + "\n5 risks, each with a mitigation\n") and len(r.wording.splitlines()) == 7
+    assert (state.labelled, state.used_filler_figures, state.charts_total, state.added_per_section[SOL]) == (1, {"risk_management"}, 1, 1)
+    # With its drawing available, the heat map (priority 1; h = (320 + 32 + 24) / 902 = 0.417) is preferred.
+    _, repairs, _ = plan(spill(6.0), kit(fillers=[risk_filler()], images={"risk_heatmap": IMG}))
+    assert [(r.rung, r.kind) for r in repairs] == [("labelled_figure", "risk_heatmap")]
+
+
+def test_four_risks_place_no_labelled_figure(monkeypatch) -> None:
+    monkeypatch.setattr(registry, "REGISTRY", REAL_REGISTRY)
+    _, repairs, declined = plan(spill(6.0), kit(fillers=[risk_filler(4)], images={}))
+    assert repairs == [] and Declined(item=f"page 7 ({SOL})", reason="risk figure needs 5 risks (4 given)") in declined
+
+
+def test_labelled_budget_and_a_filler_figure_prints_once(monkeypatch) -> None:
+    monkeypatch.setattr(registry, "REGISTRY", REAL_REGISTRY)
+    spent = repair.initial_state(TEXTS)
+    spent.labelled = 2
+    _, repairs, declined = plan(spill(6.0), kit(fillers=[risk_filler()], images={}), state=spent)
+    assert repairs == [] and Declined(item=f"page 7 ({SOL})", reason=LABELLED_BUDGET) in declined
+    state = repair.initial_state(TEXTS)
+    overrides, repairs, _ = plan(spill(6.0), kit(fillers=[risk_filler()], images={}), state=state)
+    assert [r.rung for r in repairs] == ["labelled_figure"]
+    # The same section then becomes a large hole: the filler's prose still goes in, its figure never prints twice.
+    overrides, repairs, _ = plan(spill(2.5), kit(fillers=[risk_filler()], images={}), state=state, overrides=overrides)
+    assert [(r.rung, r.kind, r.detail) for r in repairs] == [("filler", None, "risk_management; without figure")]
+
+
+def test_budget_counts_kit_charts_only(monkeypatch) -> None:
+    """D2: the glance and Pricing charts do not count. With investment, phases and hours printed, five kit charts are placed
+    before BUDGET_SPENT (eight above 30 pages)."""
+    for key, section in (("exp_t", EXP), ("scope_t", SCOPE), ("exec_t", EXEC)):
+        monkeypatch.setitem(REG, key, kind(key, (section,), "quarter", renderer="table"))
+    spans = [(OV, 4, 4, 7.5), (ISS, 5, 5, 7.5), (SOL, 6, 6, 7.5), (EXP, 7, 7, 7.5), (SCOPE, 8, 8, 7.5), (PRICING, 9, 9, 9.7), (EXEC, 10, 10, 7.5)]
+    cands = [cand(OV, "gate", rows=[{"a": "b"}], title="g"), cand(ISS, "kpi_before_after"), cand(SOL, "cf", rows=[{"a": "b"}], title="c"),
+             *(cand(s, k, rows=[{"a": "b"}], title=k) for k, s in (("exp_t", EXP), ("scope_t", SCOPE), ("exec_t", EXEC)))]
+    state = repair.initial_state(TEXTS)
+    assert (state.used_kinds, state.charts_total) == ({"investment", "phases", "hours"}, 0)
+    _, repairs, declined = plan(build_measure(spans), kit(candidates=cands), state=state)
+    assert [r.kind for r in repairs] == ["gate", "kpi_before_after", "cf", "exp_t", "scope_t"] and state.charts_total == 5
+    assert Declined(item=f"page 10 ({EXEC})", reason=BUDGET_SPENT) in declined
+    _, repairs, _ = plan(build_measure(spans, page_count=31), kit(candidates=cands))
+    assert len(repairs) == 6
+
+
+def test_lmi_shaped_state_places_kit_charts_and_left_names_the_budget() -> None:
+    """Four engine markers (LMI) no longer starve the kit; when the cap is reached, left says so."""
+    texts = {**TEXTS, PRICING: "<!-- chart:cone -->\n\n<!-- chart:heatmap -->\n\n<!-- chart:timeline -->"}
+    three = build_measure([(OV, 4, 4, 7.5), (ISS, 5, 5, 7.5), (SOL, 6, 6, 7.5), (PRICING, 7, 7, 9.7), (EXEC, 8, 8, 9.0)])
+    cands = [cand(OV, "gate", rows=[{"a": "b"}], title="g"), cand(ISS, "kpi_before_after"), cand(SOL, "cf", rows=[{"a": "b"}], title="c")]
+    state = repair.initial_state(texts)
+    assert state.used_kinds == {"investment", "cone", "heatmap", "timeline"} and state.charts_total == 0
+    _, repairs, declined = plan(three, kit(candidates=cands), texts=texts, state=state)
+    assert [r.kind for r in repairs] == ["gate", "kpi_before_after", "cf"] and BUDGET_SPENT not in [d.reason for d in declined]
+    result = run_layout_pass(lambda overrides: (Path("/x.pdf"), three), kit=kit(candidates=cands), kit_state="ready", draft_raw=DRAFT_RAW,
+                             section_texts=texts, include_charts=True, page_count_hint=0, seed=0, limits=replace(LIMITS, max_charts=2))
+    assert {left.page: left.reason for left in result.report.left}[6] == "no rung closed a small hole: the chart budget is spent"
+
+
+def test_table_restating_the_sections_own_figure_is_placed() -> None:
+    """Spec §3.5 item 2: placement compares a table's text rules against the section's own hits."""
+    row = [{"a": "$3.9 million in commissions"}]
+    texts = {**TEXTS, SOL: TEXTS[SOL] + "The agency earns $3.9 million in commissions."}
+    _, repairs, _ = plan(spill(7.5), kit(candidates=[cand(SOL, "cf", rows=row, title="c")]), texts=texts)
+    assert [(r.rung, r.kind) for r in repairs] == [("chart", "cf")]
+    _, repairs, declined = plan(spill(7.5), kit(candidates=[cand(SOL, "cf", rows=row, title="c")]))   # the section never states it
+    assert repairs == [] and Declined(item=f"candidate cf ({SOL})", reason=TEXT_RULE) in declined
+
+
+def test_omitted_kind_declines_with_its_reason() -> None:
+    k = kit(candidates=[cand(SOL, "kpi_before_after")], images={}).model_copy(
+        update={"omitted": {"kpi_before_after": "the engagement schedule is unavailable"}})
+    _, repairs, declined = plan(spill(7.5), k)
+    assert repairs == [] and Declined(item=f"candidate kpi_before_after ({SOL})", reason="the engagement schedule is unavailable") in declined
+    _, _, declined = plan(spill(7.5), kit(candidates=[cand(SOL, "kpi_before_after")], images={}))
+    assert Declined(item=f"candidate kpi_before_after ({SOL})", reason=repair.NOT_DRAWN) in declined
+
+
+def test_span_swap_is_skipped_in_a_tightened_section() -> None:
+    k = kit(candidates=[cand(SOL, "kpi_before_after", replaces=[SPAN])])
+    state = repair.initial_state(TEXTS)
+    overrides, repairs, _ = plan(spill(6.0), kit(tightened=[tightened(SOL, 0.5)]), state=state)   # tightened first
+    overrides, repairs, _ = plan(spill(7.5), k, state=state, overrides=overrides)
+    assert overrides.remove_spans == {} and repairs[0].detail == SPANS_TIGHTENED
+    state = repair.initial_state(TEXTS)
+    overrides, _, _ = plan(spill(7.5), k, state=state)                                            # the chart first
+    assert overrides.remove_spans == {SOL: [SPAN]}
+    overrides, repairs, _ = plan(spill(6.0), kit(candidates=k.candidates, tightened=[tightened(SOL, 0.5)]), state=state, overrides=overrides)
+    assert [r.rung for r in repairs] == ["tightened"] and overrides.remove_spans == {}
+    chart = Repair(find_holes(spill(7.5))[0], "chart", "replaces 1 span", "w", "kpi_before_after")
+    assert repair._reported_detail(chart, overrides) == SPANS_TIGHTENED
+
+
+def test_chart_cap_reads_the_kept_render() -> None:
+    spans = [(OV, 4, 4, 9.6), (ISS, 5, 5, 9.5), (SOL, 6, 7, 7.5), (EXP, 8, 8, 9.2), (SCOPE, 9, 9, 9.0), (PRICING, 10, 10, 9.7), (EXEC, 11, 11, 8.0)]
+    def full() -> repair.PassState:
+        state = repair.initial_state(TEXTS)
+        state.charts_total = 5
+        return state
+    k = kit(candidates=[cand(SOL, "kpi_before_after")])
+    assert [r.rung for r in plan(build_measure(spans, page_count=31), k, state=full())[1]] == ["chart"]            # cap 8
+    _, repairs, declined = plan(build_measure(spans, page_count=31), k, state=full(), kept_page_count=29)          # cap 5
+    assert repairs == [] and Declined(item=f"page 7 ({SOL})", reason=BUDGET_SPENT) in declined
+
+
+def test_short_mode_places_no_filler_or_labelled_figure(monkeypatch) -> None:
+    monkeypatch.setattr(registry, "REGISTRY", REAL_REGISTRY)
+    line = PullLine(section=SOL, text="Slow is smooth and smooth is fast.")
+    k = kit(fillers=[risk_filler()], pull_lines=[line], images={})
+    overrides, repairs, _ = plan(spill(7.5), k, short_bid=True)                       # small: the pull line, with its reason
+    assert [r.rung for r in repairs] == ["pull_line"] and overrides.filler is None
+    assert repairs[0].detail.startswith("graph tried: ") and all(insert.kind is None for insert in overrides.inserts)
+    for measure, left in ((spill(6.0), LEFT_MEDIUM), (spill(2.5), LEFT_LARGE)):        # D3: no pull line in a medium or large hole
+        overrides, repairs, declined = plan(measure, k, short_bid=True)
+        assert repairs == [] and overrides.inserts == [] and overrides.filler is None
+        assert declined[-1] == Declined(item=f"page 7 ({SOL})", reason=left)
+    assert [r.rung for r in plan(spill(6.0), k)[1]] == ["labelled_figure"]
+    # Through the loop: render 1 is the small hole, every later render (the pull line in) is clean, so render 2 is kept.
+    result = run_layout_pass(lambda overrides: (Path("/x.pdf"), spill(9.5) if overrides.inserts else spill(7.5)), kit=k, kit_state="ready",
+                             draft_raw=DRAFT_RAW, section_texts=TEXTS, include_charts=True, page_count_hint=0, seed=0, short_bid=True)
+    assert [r.rung for r in result.report.repairs] == ["pull_line"]

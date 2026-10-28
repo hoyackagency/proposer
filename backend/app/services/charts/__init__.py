@@ -9,7 +9,7 @@ from app.services import design_tokens
 from app.services.charts import data, render
 
 log = logging.getLogger("app.charts")
-MAX_CHARTS = 5  # kinds_for's truncation only; the layout pass counts a document's charts and tables itself
+MAX_CHARTS = 5  # kinds_for's truncation only; the layout pass's budget (Limits.max_charts) counts kit-added charts and tables only
 BUILDERS = {"heatmap": lambda view, run, schedule: data.heatmap_spec(view, run),
             "timeline": lambda view, run, schedule: data.timeline_spec(view),
             "cone": lambda view, run, schedule: data.cone_spec(view, run),

@@ -91,12 +91,12 @@ def test_generate_pdf_resolves_kit_charts_and_masks_text_before_the_pass(standar
     monkeypatch.setattr(docs, "_layout_kit", lambda session, proposal_id, draft_raw: (k, "ready"))
     monkeypatch.setattr(charts, "resolve_kit", lambda candidates, schedule, *, cache_dir, mask=None:
                         seen.update(candidates=list(candidates), schedule=schedule, cache_dir=cache_dir, mask=mask)
-                        or {"images": {"pricing_bar": IMG}, "rows": {"pricing_bar": [{"label": "M1", "share": 100}]}, "omitted": []})
+                        or {"images": {"pricing_bar": IMG}, "rows": {"pricing_bar": [{"label": "M1", "share": 100}]}, "omitted": [("timeline", "engine charts print only with an adopted offer")]})
     real_resolve = charts.resolve
     monkeypatch.setattr(charts, "resolve", lambda *a, **kw: seen.update(resolve_mask=kw.get("mask")) or real_resolve(*a, **kw))
     real_pass = docs.run_layout_pass
     monkeypatch.setattr(docs, "run_layout_pass", lambda render, **kw:
-                        seen.update(kit=kw["kit"], kit_state=kw["kit_state"], texts=kw["section_texts"], seed=kw["seed"]) or real_pass(render, **kw))
+                        seen.update(kit=kw["kit"], kit_state=kw["kit_state"], texts=kw["section_texts"], seed=kw["seed"], short_bid=kw["short_bid"]) or real_pass(render, **kw))
 
     def blank_pdf(html_path: Path, pdf_path: Path) -> None:
         writer = PdfWriter()
@@ -108,6 +108,7 @@ def test_generate_pdf_resolves_kit_charts_and_masks_text_before_the_pass(standar
     record = docs.generate_pdf(s, proposal.id, force=True, output_dir=tmp_path / "pdf", persist=False)
     assert [c.kind for c in seen["candidates"]] == ["pricing_bar"] and seen["schedule"] is not None and seen["cache_dir"] is not None
     assert seen["kit"].images == {"pricing_bar": IMG} and seen["kit"].pull_lines[0].text == "Mail ##########" and seen["kit_state"] == "ready"
+    assert seen["kit"].omitted == {"timeline": "engine charts print only with an adopted offer"} and seen["short_bid"] is False
     assert seen["kit"].candidates[0].rows == [{"label": "M1", "share": 100}]   # the numeric candidate reaches the planner with the rows resolve_kit computed
     assert seen["mask"] is not None and seen["mask"]("Mail brandon@hoyack.com") == "Mail ##########"   # the SVGs are masked at render (A6)
     assert seen["resolve_mask"] is not None   # today's six kinds take the same mask through engagement_binding.bind
@@ -181,7 +182,7 @@ def test_a_dropped_chart_is_neither_a_kind_used_nor_counted() -> None:
     texts = docs._section_texts(markdown, set(guarded["images"]))
     assert "<!-- chart:investment -->" not in texts[docs.GLANCE_HEADING] and "<!-- chart:phases -->" in texts[PRICING]
     state = repair.initial_state(texts)
-    assert (state.used_kinds, state.charts_total) == ({"phases", "hours"}, 2)
+    assert (state.used_kinds, state.charts_total) == ({"phases", "hours"}, 0)
     assert "Master Services Agreement" not in texts
 
 
@@ -237,3 +238,21 @@ def test_chart_smaller_than_its_hole_is_named_in_left(tmp_path) -> None:
     reasons = {left.page: left.reason for left in result.report.left}
     assert reasons[7] == CHART_SMALL.format(h=0.25, free=0.271)   # the stub kind has no height_px: h is the quarter fraction
     assert [(r.rung, r.page) for r in result.report.repairs] == [("chart", 7)]
+
+
+def test_real_labelled_register_reports_its_placed_height_and_prints_rows_once(tmp_path, monkeypatch) -> None:
+    """F6: the actual labelled rung carries its label-inclusive height into a kept residual hole."""
+    from tests.layout.test_repair_kit import REAL_FIGURE_HTML, risk_filler
+
+    monkeypatch.setattr(registry, "REGISTRY", REAL_REGISTRY)
+    monkeypatch.setattr(repair, "figure_html", REAL_FIGURE_HTML)
+    render, _ = scripted(tmp_path, spill(6.0), spill(6.5))
+    result = run(render, kit(fillers=[risk_filler()], images={}))
+    assert [r.rung for r in result.report.repairs] == ["labelled_figure"]
+    height = (48 + 5 * 22 + registry.CAPTION_PX + repair.PROPOSED_LABEL_PX) / registry.PAGE_BODY_PX
+    assert result.report.left[0].reason == CHART_SMALL.format(h=height, free=1 - result.measure.pages[6].fill)
+    rendered = docs._parse_markdown(f"# Proposal\n\n# {SOL}\n\nA source paragraph.\n", tmp_path, layout=result.overrides)
+    assert rendered.count('class="proposed-label"') == 1
+    assert rendered.count("5 risks, each with a mitigation</figcaption>") == 1
+    assert all(rendered.count(f"Vendor risk {i}") == 1 for i in range(5))
+    assert result.report.wording[0].text.startswith(repair.PROPOSED_LABEL + "\n5 risks, each with a mitigation\n")

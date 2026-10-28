@@ -485,7 +485,7 @@ def test_left_matches_declines_by_section_on_the_kept_render() -> None:
     result = run_layout_pass(render, kit=LayoutKit(draft_hash="x"), kit_state="ready", draft_raw={}, section_texts={}, include_charts=True,
                              page_count_hint=0, seed=7, limits=replace(LIMITS, max_renders=3))
     assert [(left.page, left.reason) for left in result.report.left] == [
-        (8, NEVER_PLANNED.format(k=2, n=3) + "; " + LEFT_SMALL)]
+        (8, NEVER_PLANNED.format(k=2, n=3) + "; " + LEFT_SMALL + ": no chart candidate for this section")]
     assert [(r.rung, r.page, r.planned_page) for r in result.report.repairs] == [("glance_fit", 3, 4)]
 
 

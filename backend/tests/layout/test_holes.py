@@ -24,7 +24,7 @@ def test_classify_thresholds(free, expected) -> None:
     # The one constants block (Global Constraints): these exact values.
     assert LIMITS == Limits() == Limits(not_hole_below=0.25, small_max=0.35, medium_max=0.60, max_renders=4, max_charts=5,
                                         max_charts_long=8, long_doc_pages=30, max_added_per_section=1, max_tightened=2,
-                                        max_fillers=1, pull_line_max_words=18)
+                                        max_fillers=1, max_labelled=2, pull_line_max_words=18)
     assert classify(0.26, Limits(not_hole_below=0.30)) is None
 
 

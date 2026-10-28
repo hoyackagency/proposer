@@ -494,12 +494,13 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                     # validate empty rows and drop every numeric candidate for want of density.
                     resolved = chart_service.resolve_kit([*kit.candidates, *filler_candidates(kit)], (draft.engagement or {}).get("schedule"),
                                                          cache_dir=chart_service.render.cache_dir(), mask=mask)
-                    kit = kit.model_copy(update={"images": resolved["images"], "candidates": [
+                    kit = kit.model_copy(update={"images": resolved["images"], "omitted": dict(resolved["omitted"]), "candidates": [
                         c if c.rows is not None or c.kind not in resolved["rows"] else c.model_copy(update={"rows": resolved["rows"][c.kind]})
                         for c in kit.candidates]})
             section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}))
             result = run_layout_pass(render, kit=kit, kit_state=kit_state, draft_raw=draft_raw, section_texts=section_texts,
-                                     include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id))
+                                     include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id),
+                                     short_bid=getattr(draft, "short_bid", False))
             key = _layout_key(result.overrides)
             if toc_cache[key] != printed[key]:
                 result.report.repaginated = True

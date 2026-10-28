@@ -15,12 +15,13 @@ class Limits:
     small_max: float = 0.35  # free space from not_hole_below up to here is a small hole
     medium_max: float = 0.60  # up to here medium, from here large (the nearly empty page)
     max_renders: int = 4  # Chromium renders per PDF export
-    max_charts: int = 5  # charts or tables per proposal, today's glance and Pricing charts included
-    max_charts_long: int = 8  # the same, above long_doc_pages pages
+    max_charts: int = 5  # kit-added charts or tables per proposal; the glance and Pricing charts do not count
+    max_charts_long: int = 8  # kit-added charts or tables per proposal; the glance and Pricing charts do not count
     long_doc_pages: int = 30
     max_added_per_section: int = 1  # a chart, table or pull line added to one section
     max_tightened: int = 2  # sections swapped for the kit's tighter text
     max_fillers: int = 1  # a new section for the largest hole nothing else closed
+    max_labelled: int = 2  # proposed-approach figures placed alone in a hole (D3; §10 Q6)
     pull_line_max_words: int = 18
 
 

@@ -4,24 +4,26 @@ full as it will get.
 plan_repairs decides which holes of a measured render get which repair: one repair per hole per render, holes served largest
 free fraction first (find_holes' order). It holds the first two rungs: the glance fit (the glance page itself, never packing)
 and rung 1, move up (the next section packs onto the hole page when its measured height fits the free space); the kit rungs
-(chart, tightened, filler, pull line) are added behind the same signature. run_layout_pass drives it over a render callable,
+(chart, labelled figure, tightened, filler, pull line) are added behind the same signature. run_layout_pass drives it over a render callable,
 at most limits.max_renders renders, keeps the render with the fewest holes and writes the layout report. Neither renders
 anything itself: the render callable does."""
 
 import html
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
-from app.services.charts import tables
+from app.services.charts import data, tables
 from app.services.engagement import GLANCE_HEADING
 from app.services.engine_pricing_render import MARKER_RE
 from app.services.layout import registry
 from app.services.layout.holes import LIMITS, Hole, Limits, find_holes
-from app.services.layout.kit import PROPOSED_LABEL, ChartCandidate, LayoutKit, _cells, _text_rule_hits
+from app.services.layout.kit import (PROPOSED_LABEL, RISK_FIGURE_REASON, ChartCandidate, FillerSection, LayoutKit, _cells,
+                                     _text_rule_hits, baseline_rule_hits)
 from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, LayoutMeasure, PageFill
 from app.services.layout.overrides import (FillerInsert, LayoutOverrides, SectionInsert, SectionReplace, split_prose_template)
 from app.services.layout.overrides import prose_html as _prose_html
@@ -38,6 +40,16 @@ BUDGET_SPENT = "the chart budget is spent"
 SECTION_HAS_FIGURE = "a figure was already added to this section"
 KIND_USED = "kind already used in this document"
 NO_FIT = "no candidate fits the hole"
+NO_CANDIDATE = "no chart candidate for this section"
+GRAPH_TRIED = "graph tried: {reason}"
+LABELLED_DETAIL = "{noun} figure (proposed approach)"
+LABELLED_BUDGET = "two labelled figures are already placed"
+SPANS_TIGHTENED = "adds; prose kept (section already tightened)"
+PROPOSED_LABEL_PX = 24
+LADDER = {"small": ("chart", "labelled_figure", "pull_line"),
+          "medium": ("chart", "labelled_figure", "tighten"),
+          "large": ("tighten_removes_page", "chart", "labelled_figure", "filler")}
+SHORT_LADDER = {"small": ("chart", "pull_line"), "medium": ("chart",), "large": ("chart",)}
 NOT_DRAWN = "the chart could not be drawn"
 TEXT_RULE = "chart text fails the export text rules"
 TIGHTEN_SHORT = "the tightened text does not pull the section back"
@@ -77,13 +89,15 @@ class Repair:
 
 @dataclass
 class PassState:
-    """What the pass has spent so far; seeded from the document's own charts, grown by the kit rungs."""
+    """Kinds are seeded from the document's charts; counters count kit-added figures only, including labelled and filler figures."""
 
     used_kinds: set[str]
     added_per_section: dict[str, int]
     tightened: int
     fillers: int
     charts_total: int
+    labelled: int = 0
+    used_filler_figures: set[str] = field(default_factory=set)
 
 
 def effective_compact(measure: LayoutMeasure) -> set[str]:
@@ -188,9 +202,9 @@ def section_extent(measure: LayoutMeasure, heading: str) -> tuple[float, float]:
 
 
 def initial_state(section_texts: dict[str, str]) -> PassState:
-    """The pass's budgets seeded from the document's own charts: the kinds of the marker lines already count as used."""
+    """Seed used kinds from the document's marker lines; the kit-only figure budget starts at zero."""
     kinds = _existing_kinds(section_texts)
-    return PassState(used_kinds=set(kinds), added_per_section={}, tightened=0, fillers=0, charts_total=len(kinds))
+    return PassState(used_kinds=set(kinds), added_per_section={}, tightened=0, fillers=0, charts_total=0)
 
 
 def filler_candidates(kit: LayoutKit) -> list[ChartCandidate]:
@@ -204,11 +218,11 @@ def filler_candidates(kit: LayoutKit) -> list[ChartCandidate]:
 
 
 def _caption(candidate: ChartCandidate, kind: registry.ChartKind, image) -> str:
-    """The figcaption _parse_markdown prints. A drawn chart: its title, plus the assumption on a new line. A table: the action title
+    """The figcaption _parse_markdown prints. A drawn chart: its caption, plus the assumption on a new line. A table: the action title
     registry code fills from its rows (spec §5.4, A4), never the kit's title; kinds without a schema fall back to the title."""
     if kind.renderer == "d3":
-        title = image.title if image is not None else (candidate.title or kind.label)
-        return f"{title}\n{candidate.assumption}" if candidate.assumption else title
+        caption = image.caption if image is not None else (candidate.title or kind.label)
+        return f"{caption}\n{candidate.assumption}" if candidate.assumption else caption
     if kind.data_schema is not None:
         try:
             return registry.action_title(kind, kind.data_schema.model_validate({"rows": candidate.rows or []}))
@@ -219,6 +233,8 @@ def _caption(candidate: ChartCandidate, kind: registry.ChartKind, image) -> str:
 
 def _wording(candidate: ChartCandidate, kind: registry.ChartKind, image) -> str:
     """What the owner reads in the report: the caption and, for a table, every row's cells (one row per line, cells joined by ' | ')."""
+    if kind.renderer == "d3" and image is not None:
+        return "\n".join(part for part in (image.title, _caption(candidate, kind, image)) if part)
     lines = [_caption(candidate, kind, image)]
     if kind.renderer == "table":
         lines += [" | ".join(_cells(row)) for row in candidate.rows or []]
@@ -236,13 +252,16 @@ def _strings(value):
             yield from _strings(item)
 
 
-def _guard_figure_text(candidate: ChartCandidate, kind: registry.ChartKind, image, section: str) -> list[str]:
+def _guard_figure_text(candidate: ChartCandidate, kind: registry.ChartKind, image, section: str,
+                       section_text: str | None = None) -> list[str]:
     """The export text rules over everything the figure prints (spec §5.6, A6): a drawn chart's title, caption, alt and text nodes;
     a table's caption and string cells. The hit messages; empty when the figure may print."""
     if kind.renderer == "d3":
         texts = [image.title, image.caption, image.alt, *re.findall(r">([^<]+)</text>", image.svg)] if image is not None else []
     else:
         texts = [_caption(candidate, kind, None), *_strings(candidate.rows or [])]
+    if kind.renderer == "table" and section_text is not None:
+        return baseline_rule_hits(section, "\n".join(texts), section_text)
     return _text_rule_hits(section, "\n".join(texts))
 
 
@@ -268,8 +287,8 @@ def _drawn(candidate: ChartCandidate, kind: registry.ChartKind, every: list[Char
     return first == candidate
 
 
-def _chart_cap(measure: LayoutMeasure, limits: Limits) -> int:
-    return limits.max_charts_long if measure.page_count > limits.long_doc_pages else limits.max_charts
+def _chart_cap(page_count: int, limits: Limits) -> int:
+    return limits.max_charts_long if page_count > limits.long_doc_pages else limits.max_charts
 
 
 def _span_swap(spans: list[str], section_text: str) -> bool:
@@ -284,14 +303,14 @@ def _span_swap(spans: list[str], section_text: str) -> bool:
     return True
 
 
-def _chart_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: LayoutOverrides, state: PassState, section_texts: dict[str, str],
+def _chart_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides, state: PassState, section_texts: dict[str, str],
                 include_charts: bool, limits: Limits, seed: int, declined: list[Declined]) -> Repair | None:
     where = f"page {hole.page} ({hole.section})"
     section = hole.section
     if not include_charts:
         declined.append(Declined(item=where, reason=CHARTS_OFF))
         return None
-    if state.charts_total >= _chart_cap(measure, limits):
+    if state.charts_total >= cap:
         declined.append(Declined(item=where, reason=BUDGET_SPENT))
         return None
     if state.added_per_section.get(section, 0) >= limits.max_added_per_section:
@@ -316,7 +335,7 @@ def _chart_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Layo
                 reason = f"{footprint} footprint does not serve a {hole.cls} hole" if footprint else "rows do not fit the kind's schema"
                 declined.append(Declined(item=item, reason=reason))
             elif kind.renderer == "d3" and _image(kit, kind) is None:
-                declined.append(Declined(item=item, reason=NOT_DRAWN))
+                declined.append(Declined(item=item, reason=(kit.omitted or {}).get(candidate.kind, NOT_DRAWN)))
             else:
                 pool.append(candidate)
     while pool:
@@ -332,7 +351,7 @@ def _chart_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Layo
             declined.append(Declined(item=item, reason=NO_FIT))
             pool.remove(pick)
             continue
-        if _guard_figure_text(pick, kind, image, section):
+        if _guard_figure_text(pick, kind, image, section, section_texts.get(section, "")):
             declined.append(Declined(item=item, reason=TEXT_RULE))
             pool.remove(pick)
             continue
@@ -347,14 +366,25 @@ def _chart_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Layo
         state.added_per_section[section] = state.added_per_section.get(section, 0) + 1
         detail = "adds"
         if pick.replaces:
-            if _span_swap(pick.replaces, section_texts.get(section, "")):
+            if any(r.heading == section for r in new.replaces):
+                detail = SPANS_TIGHTENED
+            elif _span_swap(pick.replaces, section_texts.get(section, "")):
                 new.remove_spans.setdefault(section, []).extend(pick.replaces)
                 detail = f"replaces {len(pick.replaces)} span{'s' if len(pick.replaces) != 1 else ''}"
             else:
                 detail = "adds; prose kept (replaced spans no longer match)"
         return Repair(hole, "chart", detail, _wording(pick, kind, image), pick.kind, height=height)
-    declined.append(Declined(item=where, reason=NO_FIT))
+    reason = NO_FIT if any(c.section == section for c in kit.candidates) else NO_CANDIDATE
+    declined.append(Declined(item=where, reason=reason))
     return None
+
+
+def _reported_detail(repair: Repair, overrides: LayoutOverrides) -> str:
+    if repair.rung == "chart" and repair.detail.startswith("replaces") and any(
+        replacement.heading == repair.hole.section for replacement in overrides.replaces
+    ):
+        return SPANS_TIGHTENED
+    return repair.detail
 
 
 def _tightened_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: LayoutOverrides, state: PassState, section_texts: dict[str, str],
@@ -383,11 +413,39 @@ def _tightened_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: 
         declined.append(Declined(item=where, reason=TIGHTEN_SHORT))
         return None
     new.replaces.append(SectionReplace(heading=section, html=_prose_html(tight.text), wording=tight.text))
+    new.remove_spans.pop(section, None)
     state.tightened += 1
     return Repair(hole, "tightened", f"{ratio:.0%} of the original frees {total * (1 - ratio):.1f} in", tight.text, None)
 
 
-def _filler_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: LayoutOverrides, state: PassState, include_charts: bool,
+def _filler_figures(kit: LayoutKit, kind_filter: Callable[[registry.ChartKind, float], bool], *, filler: FillerSection,
+                    used_kinds: set[str], guard_section: str) -> list[tuple[ChartCandidate, registry.ChartKind, Any, float]]:
+    """Valid, drawn filler figures, in stable registry priority order; guards stay absolute under the proposed label."""
+    every = [*kit.candidates, *filler_candidates(kit)]
+    fits: list[tuple[ChartCandidate, registry.ChartKind, Any, float]] = []
+    for candidate in filler_candidates(kit.model_copy(update={"fillers": [filler]})):
+        kind = registry.REGISTRY.get(candidate.kind)
+        if kind is None or kind.renderer is None or candidate.kind in used_kinds or not _drawn(candidate, kind, every):
+            continue
+        image = _image(kit, kind)
+        if kind.renderer == "d3" and image is None:
+            continue
+        if kind.data_schema is not None:
+            validated = registry._validated(kind, candidate)
+            if validated is None or (kind.min_density is not None and not kind.min_density(validated)):
+                continue
+        height = registry.height_fraction(kind, candidate, title=image.title if image is not None else None)
+        if height is None:
+            footprint = registry.footprint_for(kind, candidate)
+            if footprint is None:
+                continue
+            height = registry.FOOTPRINT_FRACTION[footprint]
+        if kind_filter(kind, height) and not _guard_figure_text(candidate, kind, image, guard_section):
+            fits.append((candidate, kind, image, height))
+    return sorted(fits, key=lambda entry: entry[1].priority)
+
+
+def _filler_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides, state: PassState, include_charts: bool,
                  limits: Limits, seed: int, declined: list[Declined]) -> Repair | None:
     from app.services.document_service import PAGE_UNIT_CAPACITY, SECTION_HEADING_UNITS
 
@@ -399,35 +457,15 @@ def _filler_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Lay
     filler = kit.fillers[seed % len(kit.fillers)]
     remaining = hole.free - (len(filler.text) + SECTION_HEADING_UNITS) / PAGE_UNIT_CAPACITY
     figure = None
-    if include_charts and state.charts_total < _chart_cap(measure, limits):
-        every = [*kit.candidates, *filler_candidates(kit)]
-        fits: list[tuple[int, ChartCandidate, registry.ChartKind]] = []
-        for candidate in filler_candidates(kit.model_copy(update={"fillers": [filler]})):
-            kind = registry.REGISTRY.get(candidate.kind)
-            if kind is None or kind.renderer is None or candidate.kind in state.used_kinds or not _drawn(candidate, kind, every):
-                continue
-            image = _image(kit, kind)
-            if kind.renderer == "d3" and image is None:
-                continue
-            if kind.data_schema is not None:
-                validated = registry._validated(kind, candidate)
-                if validated is None or (kind.min_density is not None and not kind.min_density(validated)):
-                    continue
-            height = registry.height_fraction(kind, candidate, title=image.title if image is not None else None)
-            if height is None:
-                footprint = registry.footprint_for(kind, candidate)
-                if footprint is None:
-                    continue
-                height = registry.FOOTPRINT_FRACTION[footprint]
-            if height <= remaining and not _guard_figure_text(candidate, kind, image, filler.heading):
-                fits.append((kind.priority, candidate, kind))
+    if include_charts and state.charts_total < cap and filler.key not in state.used_filler_figures:
+        fits = _filler_figures(kit, lambda kind, h: h <= remaining, filler=filler, used_kinds=state.used_kinds,
+                               guard_section=filler.heading)
         if fits:
-            best = min(entry[0] for entry in fits)
-            group = [entry for entry in fits if entry[0] == best]
-            _, candidate, kind = group[seed % len(group)]
+            group = [entry for entry in fits if entry[1].priority == fits[0][1].priority]
+            candidate, kind, image, height = group[seed % len(group)]
             body = figure_html(candidate, kind, kit.images)
             if body is not None:
-                figure = (candidate, kind, _image(kit, kind), body)
+                figure = (candidate, kind, image, body)
     markup = f'<p class="proposed-label">{html.escape(PROPOSED_LABEL, quote=False)}</p>' + _prose_html(filler.text)
     wording = "\n".join([filler.heading, PROPOSED_LABEL, filler.text])
     state.fillers += 1
@@ -437,45 +475,105 @@ def _filler_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Lay
         new.inserts.append(SectionInsert(heading=filler.heading, html=body, wording=_caption(candidate, kind, image), kind=kind.key))
         state.used_kinds.add(kind.key)
         state.charts_total += 1
+        state.used_filler_figures.add(filler.key)
         kind_key = kind.key
         wording += "\n" + _wording(candidate, kind, image)
     new.filler = FillerInsert(after_heading=hole.section, heading=filler.heading, html=markup, wording=wording)
     return Repair(hole, "filler", f"{filler.key}; {'with' if figure else 'without'} figure", wording, kind_key, target=filler.heading)
 
 
-def _pull_line_rung(hole: Hole, kit: LayoutKit, *, new: LayoutOverrides, state: PassState, limits: Limits) -> Repair | None:
+def _labelled_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides, state: PassState, include_charts: bool,
+                   limits: Limits, seed: int, declined: list[Declined]) -> Repair | None:
+    if not kit.fillers:
+        return None
+    section = hole.section
+    where = f"page {hole.page} ({section})"
+    reason = None
+    if not include_charts:
+        reason = CHARTS_OFF
+    elif state.charts_total >= cap:
+        reason = BUDGET_SPENT
+    elif state.labelled >= limits.max_labelled:
+        reason = LABELLED_BUDGET
+    elif new.filler is not None:
+        reason = FILLER_BUDGET
+    elif state.added_per_section.get(section, 0) >= limits.max_added_per_section:
+        reason = SECTION_HAS_FIGURE
+    if reason is not None:
+        declined.append(Declined(item=where, reason=reason))
+        return None
+    had_figures = False
+    for index in range(len(kit.fillers)):
+        filler = kit.fillers[(seed + index) % len(kit.fillers)]
+        if filler.key in state.used_filler_figures:
+            continue
+        if filler.key == "risk_management" and len(filler.risks) < data.MIN_RISKS:
+            declined.append(Declined(item=where, reason=RISK_FIGURE_REASON.format(n=len(filler.risks))))
+            continue
+        figures = _filler_figures(kit, lambda kind, h: True, filler=filler, used_kinds=state.used_kinds, guard_section=section)
+        had_figures |= bool(figures)
+        for candidate, kind, image, height in figures:
+            placed_height = height + PROPOSED_LABEL_PX / registry.PAGE_BODY_PX
+            if not hole.free - 0.25 <= placed_height <= hole.free:
+                continue
+            body = figure_html(candidate, kind, kit.images)
+            if body is None:
+                continue
+            markup = f'<p class="proposed-label">{html.escape(PROPOSED_LABEL, quote=False)}</p>' + body
+            new.inserts.append(SectionInsert(heading=section, html=markup, wording=_caption(candidate, kind, image), kind=kind.key))
+            state.labelled += 1
+            state.charts_total += 1
+            state.used_kinds.add(kind.key)
+            state.used_filler_figures.add(filler.key)
+            state.added_per_section[section] = state.added_per_section.get(section, 0) + 1
+            noun = {"risk_management": "risk", "engagement_cadence": "cadence", "phase_gates": "phase-gate"}[filler.key]
+            return Repair(hole, "labelled_figure", LABELLED_DETAIL.format(noun=noun),
+                          PROPOSED_LABEL + "\n" + _wording(candidate, kind, image), kind.key, height=placed_height)
+    if had_figures:
+        declined.append(Declined(item=where, reason=NO_FIT))
+    return None
+
+
+def _pull_line_rung(hole: Hole, kit: LayoutKit, *, new: LayoutOverrides, state: PassState, limits: Limits,
+                    tried: list[str]) -> Repair | None:
     section = hole.section
     line = next((p for p in kit.pull_lines if p.section == section), None)
     if line is None or state.added_per_section.get(section, 0) >= limits.max_added_per_section:
         return None
     new.inserts.append(SectionInsert(heading=section, html=f'<div class="pull-line">{html.escape(line.text)}</div>', wording=line.text, kind=None))
     state.added_per_section[section] = state.added_per_section.get(section, 0) + 1
-    return Repair(hole, "pull_line", "small hole", line.text, None)
+    return Repair(hole, "pull_line", GRAPH_TRIED.format(reason="; ".join(tried) or NO_CANDIDATE), line.text, None)
 
 
-def _kit_rungs(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: LayoutOverrides, state: PassState, section_texts: dict[str, str],
-               include_charts: bool, limits: Limits, seed: int) -> tuple[Repair | None, list[Declined]]:
-    """The ladder for one hole by class (spec §5.3): small chart, pull line; medium chart, tightened; large tightened, chart,
-    filler. The first rung that places something wins; the declines name every rung that did not, ending with the LEFT reason."""
+def _kit_rungs(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, cap: int, new: LayoutOverrides, state: PassState,
+               section_texts: dict[str, str], include_charts: bool, limits: Limits, seed: int,
+               short_bid: bool) -> tuple[Repair | None, list[Declined]]:
+    """Walk D3's ladder, returning the first placement and all declines that led to it."""
     declined: list[Declined] = []
 
     def chart() -> Repair | None:
-        return _chart_rung(hole, kit, measure=measure, new=new, state=state, section_texts=section_texts, include_charts=include_charts,
+        return _chart_rung(hole, kit, cap=cap, new=new, state=state, section_texts=section_texts, include_charts=include_charts,
                            limits=limits, seed=seed, declined=declined)
+
+    def labelled() -> Repair | None:
+        return _labelled_rung(hole, kit, cap=cap, new=new, state=state, include_charts=include_charts,
+                             limits=limits, seed=seed, declined=declined)
 
     def tighten() -> Repair | None:
         return _tightened_rung(hole, kit, measure=measure, new=new, state=state, section_texts=section_texts, limits=limits, declined=declined)
 
     def pull_line() -> Repair | None:
-        return _pull_line_rung(hole, kit, new=new, state=state, limits=limits)
+        tried = list(dict.fromkeys(d.reason for d in declined if d.item == f"page {hole.page} ({hole.section})"))
+        return _pull_line_rung(hole, kit, new=new, state=state, limits=limits, tried=tried)
 
     def filler() -> Repair | None:
-        return _filler_rung(hole, kit, measure=measure, new=new, state=state, include_charts=include_charts, limits=limits, seed=seed,
+        return _filler_rung(hole, kit, cap=cap, new=new, state=state, include_charts=include_charts, limits=limits, seed=seed,
                             declined=declined)
 
-    ladder = {"small": (chart, pull_line), "medium": (chart, tighten), "large": (tighten, chart, filler)}[hole.cls]
-    for rung in ladder:
-        repair = rung()
+    rungs = {"chart": chart, "labelled_figure": labelled, "tighten": tighten, "tighten_removes_page": tighten,
+             "pull_line": pull_line, "filler": filler}
+    for name in (SHORT_LADDER if short_bid else LADDER)[hole.cls]:
+        repair = rungs[name]()
         if repair is not None:
             return repair, declined
     declined.append(Declined(item=f"page {hole.page} ({hole.section})", reason=LEFT[hole.cls]))
@@ -484,13 +582,15 @@ def _kit_rungs(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: Layou
 
 def plan_repairs(measure: LayoutMeasure, kit: LayoutKit | None, *, draft_raw: dict, section_texts: dict[str, str],
                  include_charts: bool, limits: Limits, seed: int, state: PassState,
-                 overrides: LayoutOverrides) -> tuple[LayoutOverrides, list[Repair], list[Declined]]:
+                 overrides: LayoutOverrides, short_bid: bool = False,
+                 kept_page_count: int | None = None) -> tuple[LayoutOverrides, list[Repair], list[Declined]]:
     """The next render's overrides, the repairs they carry (one per hole at most) and the candidates declined on the way. A
     copy of `overrides` is changed, never the one passed in; with nothing to repair the copy equals it and the list is empty,
     which is how the loop knows it has reached a fixed point."""
     new = replace(overrides, compact_headings=None if overrides.compact_headings is None else set(overrides.compact_headings),
                   inserts=list(overrides.inserts), replaces=list(overrides.replaces),
                   remove_spans={heading: list(spans) for heading, spans in overrides.remove_spans.items()})
+    cap = _chart_cap(kept_page_count or measure.page_count, limits)
     holes = find_holes(measure, limits)
     served: dict[int, Repair] = {}   # hole index -> its repair, so the list keeps the holes' order
     moved: set[str] = set()          # the sections this plan moves up onto the previous page
@@ -517,8 +617,8 @@ def plan_repairs(measure: LayoutMeasure, kit: LayoutKit | None, *, draft_raw: di
             if hole.section in moved:
                 declined.append(Declined(item=f"page {hole.page} ({hole.section})", reason=MOVES_UP))
                 continue
-            repair, notes = _kit_rungs(hole, kit, measure=measure, new=new, state=state, section_texts=section_texts,
-                                       include_charts=include_charts, limits=limits, seed=seed)
+            repair, notes = _kit_rungs(hole, kit, measure=measure, cap=cap, new=new, state=state, section_texts=section_texts,
+                                       include_charts=include_charts, limits=limits, seed=seed, short_bid=short_bid)
             declined += notes
             if repair is not None:
                 served[index] = repair
@@ -547,7 +647,7 @@ class _Best:
 
 def _existing_kinds(section_texts: dict[str, str]) -> list[str]:
     """The kinds of the chart marker lines in the bound Markdown, once each, in the order they print: the charts the document
-    already carries (markers exist only for charts that rendered). They seed the pass's chart budget and the report's kinds_used."""
+    already carries (markers exist only for charts that rendered). They seed used kinds and the report's kinds_used; kit-only counters start at zero."""
     kinds: list[str] = []
     for text in section_texts.values():
         for line in text.splitlines():
@@ -559,7 +659,7 @@ def _existing_kinds(section_texts: dict[str, str]) -> list[str]:
 
 def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasure]], *, kit: LayoutKit | None, kit_state: KitState,
                     draft_raw: dict, section_texts: dict[str, str], include_charts: bool, page_count_hint: int,
-                    limits: Limits = LIMITS, seed: int) -> LayoutResult:
+                    limits: Limits = LIMITS, seed: int, short_bid: bool = False) -> LayoutResult:
     """Render with measuring marks, find the holes, plan repairs and render again, until no holes remain, the plan changes
     nothing, or only the final render is left (a document renders at most limits.max_renders times: the measured renders and
     one without marks). The render with the fewest holes wins (then the least free space; the earlier of equals), and the final
@@ -588,7 +688,8 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         if not holes or renders >= limits.max_renders - 1:  # one render is kept for the final
             break
         new, repairs, declined = plan_repairs(measure, kit, draft_raw=draft_raw, section_texts=section_texts, include_charts=include_charts,
-                                              limits=limits, seed=seed, state=state, overrides=overrides)
+                                              limits=limits, seed=seed, state=state, overrides=overrides, short_bid=short_bid,
+                                              kept_page_count=best.measure.page_count)
         planned_renders.add(renders)
         planned_on.update({id(r): renders for r in repairs})
         last_other: dict[str, str] = {}
@@ -619,7 +720,7 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
     placed: list[tuple[Repair, int]] = []
     for repair in best.applied:
         section = repair.target or repair.hole.section
-        detail = repair.detail
+        detail = _reported_detail(repair, best.overrides)
         if section not in ends:
             page = repair.hole.page
             detail += PLANNED_ON.format(k=planned_on[id(repair)])
