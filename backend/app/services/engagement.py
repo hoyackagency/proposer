@@ -111,11 +111,29 @@ def _allocate(weights: list[float], total: int) -> list[int]:
     return parts
 
 
-def _model_invoices(terms: PaymentTerms, phases: list[Phase], total: int, weekly_burn: float, weeks: float) -> list[Invoice]:
+def _cap(amounts: list[int], cap: int) -> list[int]:
+    if sum(amounts) > len(amounts) * cap:
+        raise ValueError(
+            f"Monthly invoice ceiling of ${cap / 100:,.2f} cannot cover the remaining ${sum(amounts) / 100:,.2f} "
+            f"across {len(amounts)} invoices before the plan finishes. Raise the ceiling or reduce the agreed scope and total."
+        )
+    out = [min(a, cap) for a in amounts]
+    excess = sum(amounts) - sum(out)
+    for i in range(len(out) - 1, -1, -1):
+        take = min(cap - out[i], excess)
+        out[i] += take
+        excess -= take
+    return out
+
+
+def _model_invoices(terms: PaymentTerms, phases: list[Phase], total: int, weeks: float) -> list[Invoice]:
     deposit = _cents(total / 100 * terms.advance_percent / 100)
     allocated = _allocate([p.price for p in phases], total)
     raw: list[Row] = []
-    if terms.type == "upwork_escrow":
+    if terms.type == "monthly_fee":
+        parts = _allocate([1.0] * terms.term_months, total)
+        raw.extend((f"Month {k}", WEEKS_PER_MONTH * (k - 1), None, part) for k, part in enumerate(parts, 1))
+    elif terms.type == "upwork_escrow":
         for phase, price in zip(phases, allocated):
             advance = _cents(price / 100 * terms.advance_percent / 100)
             raw.append((f"{phase.id} advance", phase.begin, None, advance))
@@ -128,17 +146,15 @@ def _model_invoices(terms: PaymentTerms, phases: list[Phase], total: int, weekly
                 raw.append((f"{phase.id} acceptance", phase.end, None, price - share))
         elif terms.type == "substantial_completion":
             raw.append(("Substantial completion", weeks, None, total - deposit))
-        else:  # deposit_monthly
-            remaining, previous, month = total - deposit, 0.0, 1
-            while remaining > 0 and WEEKS_PER_MONTH * month < weeks:
-                week = WEEKS_PER_MONTH * month
-                amount = min(_cents(weekly_burn * (week - previous)), remaining)
-                if amount > 0:
-                    raw.append((f"Month {month}", week, None, amount))
-                    remaining -= amount
-                previous, month = week, month + 1
-            if remaining > 0:
-                raw.append(("Final", weeks, None, remaining))
+        else:  # Time accrued, with the deposit credited pro rata; the final row stays at the plan's finish.
+            bounds = [WEEKS_PER_MONTH * m for m in range(1, math.ceil(weeks / WEEKS_PER_MONTH)) if WEEKS_PER_MONTH * m < weeks] + [weeks]
+            lengths = [b - a for a, b in zip([0.0] + bounds, bounds)]
+            accrued = _allocate(lengths, total)
+            rows = [a - share for a, share in zip(accrued, _allocate([float(a) for a in accrued], deposit))]
+            if terms.monthly_ceiling:
+                rows = _cap(rows, _cents(terms.monthly_ceiling))
+            labels = [f"Month {n}" for n in range(1, len(bounds))] + ["Final"]
+            raw.extend((label, week, None, amount) for label, week, amount in zip(labels, bounds, rows))
     return _close(raw)
 
 
@@ -205,7 +221,7 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
             phases.append(Phase(m.milestone, m.milestone, h, price, begin, end, None, None))
             begin = end
     weekly_burn = float(model.weekly_burn)
-    invoices = _model_invoices(terms, phases, _cents(total_price), weekly_burn if math.isfinite(weekly_burn) else 0.0, weeks) if terms else []
+    invoices = _model_invoices(terms, phases, _cents(total_price), weeks) if terms else []
     rate = float(model.billing_rate)
     return EngagementSchedule("model", None, total_hours, total_price, weekly_hours, weekly_burn, weeks, phases, invoices, terms, None,
                               billing_rate=rate if _finite_positive(rate) else None,
@@ -264,7 +280,9 @@ _ESCROW_ONLY = re.compile(r"100% of each milestone price is funded in (?:Upwork 
 _ESCROW_ADVANCE = re.compile(r"invoice (\d+(?:\.\d+)?)% of each milestone price as an advance")
 _DEPOSIT = re.compile(r"invoice (\d+(?:\.\d+)?)% of the approved project budget up front as a project deposit")
 _DAYS_AFTER = re.compile(r"payment due (\d+) days after")
-_DUE_WITHIN = re.compile(r"Invoices are due within (\d+) days")
+_DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d+) days")
+_MONTHLY_FEE = re.compile(r"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?) at the start of each month for (\d+) months?")
+_CEILING = re.compile(r"Monthly invoices will not exceed \$([\d,]+(?:\.\d+)?)\.")
 _REVIEW = re.compile(r"(\d+) business days to review")
 
 
@@ -287,6 +305,14 @@ def terms_from_pricing_text(text: str) -> PaymentTerms | None:
     deposit = _DEPOSIT.search(sentence)
     advance = float(deposit.group(1)) if deposit else 0.0
     kind, net_days = None, None
+    if match := _MONTHLY_FEE.search(sentence):
+        due = _DUE_WITHIN.search(sentence)
+        try:
+            return PaymentTerms(type="monthly_fee", advance_percent=0, review_days=review_days,
+                                net_days=int(due.group(1)) if due else None,
+                                monthly_amount=float(match.group(1).replace(",", "")), term_months=int(match.group(2)))
+        except ValueError:
+            return None
     if match := _UPWORK_ADVANCE.search(sentence) or _ESCROW_ADVANCE.search(sentence):
         kind, advance = "upwork_escrow", float(match.group(1))
     elif _ESCROW_ONLY.search(sentence):
@@ -307,17 +333,19 @@ def terms_from_pricing_text(text: str) -> PaymentTerms | None:
             return None
         net_days = int(days.group(1))
     try:
-        return PaymentTerms(type=kind, advance_percent=advance, review_days=review_days, net_days=net_days)
+        ceiling = _CEILING.search(sentence) if kind == "deposit_monthly" else None
+        return PaymentTerms(type=kind, advance_percent=advance, review_days=review_days, net_days=net_days,
+                            monthly_ceiling=float(ceiling.group(1).replace(",", "")) if ceiling else None)
     except ValueError:
         return None
 
 
 def resolve_schedule_terms_and_caption(proposal, profile, draft) -> tuple[PaymentTerms | None, str | None]:
     """The schedule's terms and, when they were read from the draft's Pricing text, that "Payment terms: ..." paragraph
-    verbatim (the glance caption then repeats Pricing's own words). Stored or default terms give no caption."""
+    verbatim for binding the invoice table. Stored, model or default terms give no caption."""
     from app.services.export_check.facts import resolve_terms
 
-    terms = resolve_terms(proposal, profile)
+    terms = resolve_terms(proposal, profile, draft)
     if terms is not None:
         return terms, None
     pricing = getattr(draft, "pricing", "") or ""
@@ -326,7 +354,7 @@ def resolve_schedule_terms_and_caption(proposal, profile, draft) -> tuple[Paymen
 
 
 def resolve_schedule_terms(proposal, profile, draft) -> PaymentTerms | None:
-    """Stored or default terms (with the Upwork-safe override), else the terms the draft's own Pricing text states, else None."""
+    """Stored, model or default terms (with the Upwork-safe override), else the terms the draft's own Pricing text states, else None."""
     return resolve_schedule_terms_and_caption(proposal, profile, draft)[0]
 
 
@@ -558,12 +586,11 @@ _TRIM_LEVELS = (
 )
 
 
-def _compose(schedule, draft, level, *, terms_text, support_text, scope_hidden, chart) -> str:
+def _compose(schedule, draft, level, *, terms_text, scope_hidden, chart) -> str:
     cell_limit, collapse, assumptions_kept, out_limit = level
     parts = [_summary(schedule), _scope_table(schedule, draft, cell_limit)]
     if schedule.invoices and terms_text:
         parts.append(_payment_table(schedule, collapse))
-        parts.append(" ".join(t for t in (terms_text.strip(), (support_text or "").strip()) if t))
         if chart and len(schedule.invoices) >= 2:
             parts.append("<!-- chart:investment -->")
     bullets = _assumption_bullets(schedule, draft)[:assumptions_kept]
@@ -576,7 +603,7 @@ def _compose(schedule, draft, level, *, terms_text, support_text, scope_hidden, 
     return "\n\n".join(parts)
 
 
-def glance_markdown(schedule: EngagementSchedule, draft, *, terms_text: str | None, support_text: str | None,
+def glance_markdown(schedule: EngagementSchedule, draft, *, terms_text: str | None,
                     scope_hidden: bool, chart: bool) -> str:
     """The glance section body, trimmed step by step until it fits one page; the chart is never trimmed.
 
@@ -585,7 +612,7 @@ def glance_markdown(schedule: EngagementSchedule, draft, *, terms_text: str | No
     """
     body = ""
     for level in _TRIM_LEVELS:
-        body = _compose(schedule, draft, level, terms_text=terms_text, support_text=support_text, scope_hidden=scope_hidden, chart=chart)
+        body = _compose(schedule, draft, level, terms_text=terms_text, scope_hidden=scope_hidden, chart=chart)
         if _fits(body):
             break
     return body

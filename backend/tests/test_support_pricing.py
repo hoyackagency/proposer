@@ -69,3 +69,10 @@ def test_markdown_pricing_and_sow_carry_the_support_offer(tmp_path) -> None:
     support = mf.msa_field_values(p, Client(company_name="LMI"), d)["sow_support_and_maintenance"]
     assert "$110,358.90 per year" in support and "quoted on request" not in support
     assert docs._pricing_text(proposal(None), d) == d.pricing
+
+
+def test_pricing_text_appends_the_support_paragraph_once() -> None:
+    from app.services.document_service import _pricing_text
+    p, d = proposal(), draft(735726.4)
+    once = _pricing_text(p, d)
+    assert _pricing_text(p, d.model_copy(update={"pricing": once})).count("Ongoing support (optional):") == 1

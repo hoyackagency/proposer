@@ -158,17 +158,13 @@ def _glance_schedule(proposal: Proposal | None, draft, *, always: bool = False):
 
 def _glance_body(proposal: Proposal | None, draft, *, always: bool = False) -> str | None:
     """The "Engagement at a Glance" section body (no heading line), or None when the switch is off or there is no
-    schedule (Gov, Planning, Thunderstaff and degenerate drafts). The terms caption is the one Pricing prints, followed
-    by the support sentence Pricing appends; the chart marker appears only when the investment chart was rendered."""
-    from app.services.support_pricing import pricing_paragraph, support_terms
-
+    schedule (Gov, Planning, Thunderstaff and degenerate drafts). The glance prints the payment table and chart;
+    payment terms and support sentences print once, in Pricing."""
     schedule = _glance_schedule(proposal, draft, always=always)
     if schedule is None:
         return None
-    support = support_terms(proposal, draft)
     images = (_draft_charts(draft) or {}).get("images") or {}
     return glance_markdown(schedule, draft, terms_text=draft.engagement.get("terms_text"),
-                           support_text=pricing_paragraph(support) if support else None,
                            scope_hidden=_scope_hidden(proposal), chart="investment" in images)
 
 
@@ -1914,7 +1910,7 @@ def _pricing_text(proposal: Proposal | None, draft: ProposalDraft) -> str:
     from app.services.support_pricing import pricing_paragraph, support_terms
 
     terms = support_terms(proposal, draft)
-    return f"{draft.pricing.rstrip()}\n\n{pricing_paragraph(terms)}" if terms else draft.pricing
+    return f"{draft.pricing.rstrip()}\n\n{pricing_paragraph(terms)}" if terms and "Ongoing support (optional):" not in draft.pricing else draft.pricing
 
 
 def _fill_msa_template(text: str, proposal: Proposal | None, client: Client | None, draft: ProposalDraft | None) -> str:

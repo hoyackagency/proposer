@@ -1,3 +1,4 @@
+from app.services.proposal_writer_service import PRICING_PAYMENT_TERMS
 # backend/tests/test_export_check_checks.py
 import pytest
 
@@ -239,3 +240,34 @@ def test_stray_dollars_skips_the_budget_figures_and_sentences() -> None:
     text = doc(("Executive Summary", "This price is $11,500 (21%) above your stated budget of $55,000. "
                                      "Your $25,000 monthly band holds. Also $4,000 elsewhere."))
     assert [h.message for h in check_stray_dollars(text, facts)] == ["Dollar amount $4,000 outside Pricing and the contract"]
+
+
+@pytest.mark.parametrize("terms, sentence", [
+    (PaymentTerms(type="net", advance_percent=0, net_days=30),
+     "Payment terms: Hoyack will invoice on acceptance of each milestone, with payment due 30 days after invoice."),
+    (PaymentTerms(type="net", advance_percent=20, net_days=30),
+     "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit, credited against the "
+     "milestone acceptance invoices. Hoyack will invoice on acceptance of each milestone, with payment due 30 days after invoice."),
+    (PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750, term_months=6),
+     "Payment terms: Hoyack will invoice a flat monthly fee of $22,750 at the start of each month for 6 months; invoices are due within 15 days."),
+    (PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11400),
+     PRICING_PAYMENT_TERMS + " Monthly invoices will not exceed $11,400."),
+])
+def test_payment_conflict_silent_on_the_method_sentences(terms, sentence) -> None:
+    table = "| Fixed price | $66,500 |\n| Monthly fee | $22,750/month for 6 months |\n| Pace | 15 hrs/week |"
+    assert "payment_conflict" not in ids(run(doc(("Pricing", f"{table}\n\n{sentence}")), ExportFacts(format="pdf", payment_terms=terms)))
+
+
+def test_internal_wording_ignores_gov_markdown_anchor_metadata_but_checks_visible_labels():
+    from app.services.export_check.extract import from_markdown
+    from app.services.export_check.checks import check_internal_wording
+
+    clean = from_markdown('# Table of Contents\n\n- [1. Executive Summary](#executive_summary)\n\n<a id="executive_summary"></a>\n\n## 1. Executive Summary\n\nSupported client prose.')
+    assert check_internal_wording(clean, ExportFacts(format="md")) == []
+    visible = from_markdown('# Technical Approach\n\n[qualifications_past_performance](#qualifications_past_performance) and bare schedule_deliverables.')
+    hits = check_internal_wording(visible, ExportFacts(format="md"))
+    assert len(hits) == 2
+    assert {hit.message for hit in hits} == {
+        "Internal wording in client text: 'qualifications_past_performance'",
+        "Internal wording in client text: 'schedule_deliverables'",
+    }

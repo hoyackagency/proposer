@@ -108,6 +108,7 @@ def write(session, monkeypatch, proposal, request):
     run = pws.run_proposal_writer(session, proposal.id, request)
     assert run.status == "completed"
     session.refresh(proposal)
+    return run
 
 
 def test_writer_stores_rendered_terms(session, monkeypatch):
@@ -120,7 +121,7 @@ def test_writer_stores_rendered_terms(session, monkeypatch):
 def test_writer_keeps_existing_terms(session, monkeypatch):
     existing = {"type": "substantial_completion", "advance_percent": 0, "review_days": None, "net_days": 60}
     proposal = seed(session, json.dumps(existing))
-    write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True, payment_terms=PaymentTerms(type="net", net_days=45)))
+    write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True))
     assert proposal.payment_terms == existing
 
 
@@ -160,3 +161,139 @@ def test_writer_stores_request_terms_as_given_on_upwork_safe(session, monkeypatc
     terms = PaymentTerms(type="net", advance_percent=10, net_days=45)
     write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True, payment_terms=terms))
     assert proposal.payment_terms == terms.model_dump()
+
+
+@pytest.mark.parametrize("terms", [
+    PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750, term_months=6),
+    PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=11375.5, term_months=1, review_days=5),
+    PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11400),
+    PaymentTerms(type="deposit_monthly", advance_percent=10, net_days=45, monthly_ceiling=22800),
+    PaymentTerms(type="net", advance_percent=20, net_days=30),
+    PaymentTerms(type="net", advance_percent=0, net_days=30),
+])
+def test_rc3_sentences_round_trip(terms):
+    text = _structured_payment_terms(terms)
+    assert terms_from_pricing_text("| x |\n\n" + text + "\n\nAdditional work is billed at the rate.") == terms
+
+
+def test_method_sentences_verbatim():
+    assert _structured_payment_terms(PaymentTerms(type="net", advance_percent=0, net_days=30)) == (
+        "Payment terms: Hoyack will invoice on acceptance of each milestone, with payment due 30 days after invoice.")
+    assert _structured_payment_terms(PaymentTerms(type="net", advance_percent=20, net_days=30)) == (
+        "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit, credited against "
+        "the milestone acceptance invoices. Hoyack will invoice on acceptance of each milestone, with payment due 30 days after invoice.")
+    assert _structured_payment_terms(PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750,
+                                                  term_months=6)) == (
+        "Payment terms: Hoyack will invoice a flat monthly fee of $22,750 at the start of each month for 6 months; "
+        "invoices are due within 15 days.")
+    assert _structured_payment_terms(PaymentTerms(type="deposit_monthly", advance_percent=20, monthly_ceiling=11400)) == (
+        PRICING_PAYMENT_TERMS + " Monthly invoices will not exceed $11,400.")
+    # the default T&M sentence (no ceiling) is still today's constant, byte for byte
+    assert _structured_payment_terms(PaymentTerms(type="deposit_monthly", advance_percent=20)) == PRICING_PAYMENT_TERMS
+
+
+PRE_RC3_MODEL = {"billing_rate": 150, "recommended_weekly_hours": 20, "weekly_burn": 3000, "timeline_weeks": 12, "total_hours": 240,
+                 "total_budget": 36000, "milestones": [{"milestone": f"M{i}", "scope": "Build.", "tasks": [], "hours": 80,
+                                                        "estimate": 12000, "notes": None} for i in (1, 2, 3)],
+                 "deferred_items": [], "constraint_rationale": ""}
+PRE_RC3_PRICING = (
+    "| Milestone | Scope | Hours | Estimate | Notes |\n| --- | --- | ---: | ---: | --- |\n| M1 | Build. | 80 | $12,000 |  |\n"
+    "| M2 | Build. | 80 | $12,000 |  |\n| M3 | Build. | 80 | $12,000 |  |\n\n| Pricing Summary | Amount |\n| --- | ---: |\n"
+    "| Blended billing rate | $150/hr |\n| Total estimated hours | 240 |\n| Total estimated budget | $36,000 |\n"
+    "| Recommended weekly burn | 20 hrs/week ($3,000/week) |\n| Estimated timeline | 12 weeks |\n\n"
+    "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. After kickoff, Hoyack "
+    "will invoice monthly based on time accrued.\n\nAdditional work should be approved in writing before Hoyack expands beyond "
+    "the agreed scope.")
+
+
+def test_pre_rc3_cost_model_prints_as_before():
+    """A stored draft from before rc.3 (no payment_terms, no monthly fee) keeps today's Pricing and terms, and its T&M
+    invoices run to the plan's end (the drawdown fix applies to every draft)."""
+    model = PricingCostModel.model_validate(PRE_RC3_MODEL)
+    assert model.payment_terms is None and model.monthly_fee is None and model.term_months is None
+    assert pws._render_pricing_model_markdown(model, PRICING_PAYMENT_TERMS) == PRE_RC3_PRICING  # the default method is t_and_m
+    draft = SimpleNamespace(pricing=PRE_RC3_PRICING, pricing_model=model)
+    from app.services.engagement import from_pricing_model, resolve_schedule_terms_and_caption
+    terms, caption = resolve_schedule_terms_and_caption(proposal_ns(), PROFILE, draft)
+    assert (terms, caption) == (PaymentTerms(type="deposit_monthly", advance_percent=20), PRICING_PAYMENT_TERMS)
+    schedule = from_pricing_model(model, terms)
+    assert (schedule.invoices[-1].label, schedule.invoices[-1].week, schedule.invoices[-1].cumulative) == ("Final", 12, 36000)
+
+
+def test_chain_reads_the_cost_model_terms_before_the_default():
+    fixed = PaymentTerms(type="net", advance_percent=20, net_days=30)
+    model = PricingCostModel.model_validate({**PRE_RC3_MODEL, "payment_terms": fixed.model_dump()})
+    draft = SimpleNamespace(pricing="x", pricing_model=model)
+    default = CompanyProfile(default_payment_terms=PaymentTerms(type="deposit_monthly", advance_percent=10))
+    assert resolve_schedule_terms(proposal_ns(), default, draft) == fixed
+    stored = {"type": "substantial_completion", "advance_percent": 0, "net_days": 60}
+    assert resolve_schedule_terms(proposal_ns(stored), default, draft).type == "substantial_completion"  # stored still wins
+    assert resolve_schedule_terms(proposal_ns(upwork_safe=True), default, draft).type == "upwork_escrow"
+    from app.services.export_check.facts import resolve_terms
+    assert resolve_terms(proposal_ns(), default) == default.default_payment_terms  # no draft: engine and gov paths unchanged
+
+
+@pytest.mark.parametrize("upwork_safe", [False, True])
+def test_explicit_request_replaces_stored_terms_across_writer_and_export(session, monkeypatch, upwork_safe):
+    from app.services import document_service, engagement_binding
+    from app.services.company_profile import get_profile
+    from app.services.export_check.facts import standard_facts
+
+    proposal = seed(session, json.dumps({"type": "substantial_completion", "advance_percent": 50, "net_days": 60}))
+    proposal.upwork_safe = upwork_safe
+    proposal.msa_template = "none"
+    session.add(proposal)
+    session.commit()
+    asked = PaymentTerms(type="net", advance_percent=0, net_days=30)
+    run = write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True, pricing_method="fixed_price", payment_terms=asked))
+    assert proposal.payment_terms == asked.model_dump()
+    draft = ProposalDraft.model_validate_json(run.output_json)
+    resolved = asked.model_copy(update={"type": "upwork_escrow"}) if upwork_safe else asked
+    assert draft.pricing_model.payment_terms == resolved
+    assert _structured_payment_terms(resolved) in draft.pricing
+    bound = engagement_binding.bind(session, proposal, draft, charts=False)
+    schedule = bound.engagement["schedule"]
+    assert schedule.terms == resolved and bound.engagement["terms_text"] == _structured_payment_terms(resolved)
+    facts = standard_facts(proposal, session.get(Client, proposal.client_id), None, draft, "markdown", get_profile(session))
+    assert facts.payment_terms == resolved
+    glance = document_service._glance_body(proposal, bound)
+    assert "Payment terms:" not in glance and "Month " not in glance and ("balance" if upwork_safe else "acceptance") in glance
+    assert schedule.invoices[-1].week == schedule.timeline_weeks
+    assert schedule.invoices[-1].cumulative == draft.pricing_model.total_budget
+    assert document_service._pricing_text(proposal, bound).count("Payment terms:") == 1
+    for invoice in schedule.invoices:
+        assert f"${invoice.amount:,.0f}" in glance
+
+
+@pytest.mark.parametrize("constraints,expected", [
+    ("No deposit; invoice on substantial completion, net 30.", PaymentTerms(type="substantial_completion", advance_percent=0, net_days=30)),
+    ("No deposit.", None),
+])
+def test_resolved_constraint_text_stays_authoritative_over_company_default(session, monkeypatch, constraints, expected):
+    from app.services import engagement_binding
+    from app.services.export_check.facts import standard_facts
+
+    _with_default(monkeypatch, DEFAULT_TERMS)
+    proposal = seed(session)
+    proposal.msa_template = "none"
+    session.add(proposal)
+    session.commit()
+    run = write(session, monkeypatch, proposal, ProposalWriterRequest(force_llm=True, adversarial_constraints=constraints))
+    draft = ProposalDraft.model_validate_json(run.output_json)
+    assert "will not invoice a project deposit" in draft.pricing
+    bound = engagement_binding.bind(session, proposal, draft, charts=False)
+    assert bound.engagement["schedule"].terms == expected
+    assert standard_facts(proposal, session.get(Client, proposal.client_id), None, draft, "markdown", CompanyProfile(default_payment_terms=DEFAULT_TERMS)).payment_terms == expected
+    assert bool(bound.engagement["schedule"].invoices) == (expected is not None)
+    from app.services.document_service import _glance_body
+    glance = _glance_body(proposal, bound)
+    assert "Payment terms:" not in glance and "Ongoing support" not in glance
+    assert ("| When | Invoice | Amount | Cumulative |" in glance) == (expected is not None)
+    if expected is not None:
+        assert "Substantial completion" in glance and "Deposit" not in glance
+
+
+@pytest.mark.parametrize("amount,months", [("0", 6), ("100", 0), ("100", 121)])
+def test_invalid_monthly_fee_text_returns_no_terms(amount, months):
+    sentence = f"Payment terms: Hoyack will invoice a flat monthly fee of ${amount} at the start of each month for {months} months; invoices are due within 15 days."
+    assert terms_from_pricing_text(sentence) is None

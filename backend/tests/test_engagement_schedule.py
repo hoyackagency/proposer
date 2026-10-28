@@ -166,7 +166,7 @@ def test_invoices_always_positive_and_exact(kind, advance, weeks, burn, total):
 def test_monthly_budget_exhausted_before_final_has_no_negative_final():
     s = from_pricing_model(model(total_budget=5625, weekly_burn=1875.37 / 4.345 * 4.345, timeline_weeks=26), terms("deposit_monthly"))
     _assert_clean(s)
-    assert s.invoices[-1].label.startswith("Month")
+    assert (s.invoices[-1].label, s.invoices[-1].week) == ("Final", 26)
     s = from_pricing_model(model(total_budget=15999.20, weekly_burn=3000, timeline_weeks=52), terms("deposit_monthly"))
     _assert_clean(s)
 
@@ -278,3 +278,43 @@ def test_inclusive_single_day_blackout_keeps_the_first_working_day(day, expected
     assert overlaps(schedule.phases[0].begin, schedule.phases[0].end)
     assert not overlaps(begin - 0.2, begin)
     assert not overlaps(end, end + 0.2)
+
+
+def test_t_and_m_drawdown_ends_at_timeline_weeks_with_24s_numbers():
+    ms = [milestone("Platform", hours=390, estimate=68250), milestone("Operations", hours=390, estimate=68250)]
+    s = from_pricing_model(model(milestones=ms, total_hours=780, total_budget=136500, weekly_burn=5250, timeline_weeks=26,
+                                 recommended_weekly_hours=30), terms("deposit_monthly"))
+    assert [(i.label, round(i.week, 3), i.amount) for i in s.invoices] == [
+        ("Deposit", 0.0, 27300.0), ("Month 1", 4.345, 18249.0), ("Month 2", 8.69, 18249.0), ("Month 3", 13.035, 18249.0),
+        ("Month 4", 17.38, 18249.0), ("Month 5", 21.725, 18249.0), ("Final", 26.0, 17955.0)]
+    _assert_clean(s)
+
+
+def test_monthly_ceiling_caps_every_month():
+    ms = [milestone("Platform", hours=390, estimate=68250), milestone("Operations", hours=390, estimate=68250)]
+    ceiling = PaymentTerms(type="deposit_monthly", advance_percent=0, monthly_ceiling=22800)
+    s = from_pricing_model(model(milestones=ms, total_hours=780, total_budget=136500, weekly_burn=5250, timeline_weeks=26), ceiling)
+    assert [i.amount for i in s.invoices] == [22800.0] * 5 + [22500.0]  # $22,811.25 a month uncapped; the excess moves to the last
+    assert all(i.amount <= 22800 for i in s.invoices)
+    _assert_clean(s)
+
+
+def test_monthly_fee_gives_equal_rows_and_no_deposit():
+    ms = [milestone("Platform", hours=390, estimate=68250), milestone("Operations", hours=390, estimate=68250)]
+    fee = PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750, term_months=6)
+    s = from_pricing_model(model(milestones=ms, total_hours=780, total_budget=136500, timeline_weeks=26), fee)
+    assert [i.label for i in s.invoices] == [f"Month {n}" for n in range(1, 7)]
+    assert [i.amount for i in s.invoices] == [22750.0] * 6
+    assert [round(i.week, 3) for i in s.invoices] == [0.0, 4.345, 8.69, 13.035, 17.38, 21.725]
+    _assert_clean(s)
+
+
+def test_net_one_acceptance_invoice_per_milestone_after_the_deposit():
+    s = from_pricing_model(model(), terms("net"))
+    assert [(i.label, i.amount) for i in s.invoices] == [("Deposit", 7200.0), ("M1 acceptance", 9600.0),
+                                                         ("M2 acceptance", 9600.0), ("M3 acceptance", 9600.0)]
+
+
+def test_infeasible_explicit_monthly_ceiling_fails_actionably():
+    with pytest.raises(ValueError, match=r"Monthly invoice ceiling.*cannot.*Raise.*ceiling.*reduce"):
+        from_pricing_model(model(), PaymentTerms(type="deposit_monthly", advance_percent=0, monthly_ceiling=1000))

@@ -29,12 +29,12 @@ def build(n=3, scope="Delivers the thing. It also does more.", rationale="", def
 
 
 def page(schedule, draft, **over):
-    kw = dict(terms_text=TERMS_TEXT, support_text=None, scope_hidden=False, chart=True)
+    kw = dict(terms_text=TERMS_TEXT, scope_hidden=False, chart=True)
     return glance_markdown(schedule, draft, **{**kw, **over})
 
 
 def at_level(schedule, draft, level):
-    return eg._compose(schedule, draft, eg._TRIM_LEVELS[level], terms_text=TERMS_TEXT, support_text=None, scope_hidden=False, chart=True)
+    return eg._compose(schedule, draft, eg._TRIM_LEVELS[level], terms_text=TERMS_TEXT, scope_hidden=False, chart=True)
 
 
 def test_order():
@@ -118,8 +118,8 @@ def fmt(value):
 def test_model_invoice_cents_print_only_when_needed():
     s, d = build()
     body = page(s, d)
-    assert "| Deposit | $7,200 | $7,200 |" in body and "| Month 1 | Monthly invoice | $13,035 |" in body
-    s, d = build(weeks=24, burn=1001)
+    assert "| Deposit | $7,200 | $7,200 |" in body and "| Month 1 | Monthly invoice | $10,428 |" in body
+    s, d = build(weeks=13, burn=1001)
     assert any(round(i.amount * 100) % 100 for i in s.invoices) and re.search(r"\| \$\d[\d,]*\.\d{2} \|", page(s, d))
 
 
@@ -157,10 +157,13 @@ def test_chart_off_keeps_table():
     assert "| When |" in body and "chart:investment" not in body
 
 
-def test_support_sentence_follows_terms():
+def test_glance_prints_the_payment_table_without_the_terms_or_support_sentence():
     s, d = build()
-    body = page(s, d, support_text="Support is 15% a year.")
-    assert f"{TERMS_TEXT} Support is 15% a year." in body
+    for level in range(len(eg._TRIM_LEVELS)):
+        body = at_level(s, d, level)
+        assert "| When | Invoice | Amount | Cumulative |" in body
+        assert "Payment terms:" not in body and "Ongoing support" not in body
+    assert "| When |" not in page(build()[0], d, terms_text=None)  # terms_text still decides whether a table prints
 
 
 def test_glance_hides_out_of_scope_when_scope_hidden():
@@ -245,7 +248,7 @@ def test_trim_step(step):
         assert "w" * 79 + "…" in body and "w" * 80 not in body
     if step == 2:
         assert re.search(r"\| … \| \d+ more monthly invoices \| \$[\d,.]+ \| \$[\d,.]+ \|", body)
-        assert "| Month 1 |" in body and "| Month 2 |" not in body and "| Month 5 | Monthly invoice |" in body
+        assert "| Month 1 |" in body and "| Month 2 |" not in body and "| Week 30 | Final | $2,515.20 |" in body
     if step == 3:
         assert body.count("- x") == 3 and eg.OUT_OF_SCOPE_POINTER in body
     if step == 4:

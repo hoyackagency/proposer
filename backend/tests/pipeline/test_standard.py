@@ -177,3 +177,9 @@ def test_over_budget_fixed_price_write_names_the_budget(pipeline) -> None:
     assert sentence in summary, summary
     for fmt, check in result.checks.items():
         assert flow.block_names(check) == [] and "budget_unstated" not in flow.warn_names(check), (fmt, check)
+
+    pricing = result.markdown.split("# Pricing", 1)[1].split("\n# ", 1)[0]
+    assert "credited against the milestone acceptance invoices" in pricing and "on acceptance of each milestone" in pricing
+    assert "| Fixed price |" in pricing and "Recommended weekly burn" not in pricing and pricing.count("Payment terms:") == 1
+    glance = result.markdown.split("# Engagement at a Glance", 1)[1].split("\n# ", 1)[0]
+    assert "Month " not in glance and "Payment terms:" not in glance

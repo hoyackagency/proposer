@@ -220,20 +220,12 @@ def _glance(html: str) -> str:
     return glance[:glance.index("</section>")]
 
 
-def test_glance_terms_and_support_are_two_callouts(standard_bound) -> None:
-    """The frozen Markdown joins "Payment terms: ..." and "Ongoing support (optional): ..." into one glance paragraph;
-    it prints as two consecutive cards after the glance tables, each reading "Label: body"."""
+def test_glance_prints_no_terms_or_support_callout(standard_bound) -> None:
     s, p, tmp_path = standard_bound
-    glance = _glance(_html(s, p, tmp_path))
-    after_tables = glance[glance.rindex("</table>") + len("</table>"):].lstrip()
-    assert re.match(r'<div class="callout"><p><span class="callout-label">Payment terms:</span> Hoyack will invoice [^<]+'
-                    r'</p></div>\n<div class="callout"><p><span class="callout-label">Ongoing support \(optional\):</span> '
-                    r'Hoyack provides [^<]+</p></div>', after_tables)
-    terms = after_tables[:after_tables.index("</div>")]
-    assert "Ongoing support" not in terms
-    text = extract.from_print_html(glance).sections[0].text
-    assert re.search(r"^Payment terms: Hoyack will invoice .*Invoices are due within 15 days\.$", text, re.M)
-    assert re.search(r"^Ongoing support \(optional\): Hoyack provides ", text, re.M)
+    html = _html(s, p, tmp_path)
+    glance = _glance(html)
+    assert "callout-label\">Payment terms:" not in glance and "Ongoing support" not in glance
+    assert '<span class="callout-label">Ongoing support (optional):</span>' in html  # Pricing keeps it once
 
 
 def test_split_callout() -> None:

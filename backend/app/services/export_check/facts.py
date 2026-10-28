@@ -7,9 +7,23 @@ from app.schemas.proposal_writer import ProposalDraft
 from app.services.export_check.model import ExportFacts
 
 
-def resolve_terms(proposal, profile: CompanyProfile) -> PaymentTerms | None:
-    """Proposal terms, then the company default; Upwork-safe always means Upwork escrow (as the writer resolves them)."""
-    terms = PaymentTerms.model_validate(proposal.payment_terms) if proposal.payment_terms else profile.default_payment_terms
+def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms | None:
+    """Proposal terms, then resolved draft terms/text, then the company default; Upwork-safe always means Upwork escrow (as the writer resolves them)."""
+    model = getattr(draft, "pricing_model", None)
+    if proposal.payment_terms:
+        terms = PaymentTerms.model_validate(proposal.payment_terms)
+    elif getattr(model, "payment_terms", None) is not None:
+        terms = model.payment_terms
+    else:
+        from app.services.engagement import pricing_terms_paragraph, terms_from_pricing_text
+
+        pricing = getattr(draft, "pricing", "") or ""
+        if getattr(model, "pricing_method", None) and pricing_terms_paragraph(pricing):
+            # Newly finalised free-text terms are authoritative, including unparseable timing (no invoice table).
+            # Older drafts and engine/Gov calls without a model keep the company-default precedence.
+            terms = terms_from_pricing_text(pricing)
+        else:
+            terms = profile.default_payment_terms
     if terms is not None and proposal.upwork_safe and terms.type != "upwork_escrow":
         terms = terms.model_copy(update={"type": "upwork_escrow"})
     return terms
@@ -56,7 +70,7 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         budget_over=pws.budget_over(model, model.pricing_method or "") if model else False,
         upwork_safe=bool(proposal.upwork_safe),
         pricing_total=pricing_total(pricing, draft),
-        payment_terms=resolve_terms(proposal, profile),
+        payment_terms=resolve_terms(proposal, profile, draft),
         msa_missing=msa_missing,
         msa_placeholders=msa_placeholders,
         client_address=client.address if client else None,

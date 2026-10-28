@@ -55,8 +55,8 @@ def test_markdown_section_position(fake_render, standard_bound) -> None:
     assert toc.index("Document Version History") < toc.index(GLANCE_HEADING) < toc.index("Overview & Objectives")
     glance = _section(md, GLANCE_HEADING)
     assert SUMMARY in glance and "| When | Invoice | Amount | Cumulative |" in glance
-    assert "Payment terms: Hoyack will invoice 25% of the approved project budget up front" in glance
-    assert "Ongoing support (optional)" in glance  # the support sentence Pricing appends (15% default)
+    assert "Payment terms:" not in glance and "Ongoing support" not in glance
+    assert _section(md, "Pricing").count("Payment terms:") == 1 and "Ongoing support (optional)" in _section(md, "Pricing")
 
 
 def test_markdown_figures(fake_render, standard_bound) -> None:
@@ -330,7 +330,7 @@ def test_engine_basis_glance_uses_the_engine_pricing_terms(fake_render, offered)
     md = _markdown(s, proposal, tmp_path / "md")
     glance, pricing = _section(md, GLANCE_HEADING), _section(md, "Pricing")
     terms = payment_terms_text(s, proposal)
-    assert terms in glance and terms in pricing
+    assert terms in pricing and "Payment terms:" not in glance and "Ongoing support" not in glance
     assert len(FIGURE_RE.findall(glance)) == 1 and len(FIGURE_RE.findall(pricing)) == 3
 
 
@@ -393,3 +393,11 @@ def test_first_content_page_pointer_allows_any_space() -> None:
     pages = ["cover", "toc", "history", "See Scope Limitations (Phase 1).", "See\nScope Limitations (Phase 1).",
              "Scope Limitations (Phase 1) start here."]
     assert _first_content_page(pages, "Scope Limitations (Phase 1)") == 5
+
+
+def test_fixed_price_glance_has_no_month_rows() -> None:
+    from app.schemas.payment_terms import PaymentTerms
+    from app.services.engagement import from_pricing_model, glance_markdown
+    schedule = from_pricing_model(STANDARD.pricing_model, PaymentTerms(type="net", advance_percent=20, net_days=30))
+    body = glance_markdown(schedule, STANDARD, terms_text="Payment terms: x", scope_hidden=False, chart=False)
+    assert "| When | Invoice | Amount | Cumulative |" in body and "Month " not in body and "acceptance" in body

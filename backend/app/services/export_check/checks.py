@@ -2,7 +2,7 @@
 """The export checks: pure functions over the shipped text and the structured facts."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Literal
 
 from app.services.document_profiles import GOV_SECTIONS
@@ -259,8 +259,17 @@ def check_budget_unstated(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
+# Gov Markdown emits both TOC fragment destinations and empty HTML anchor definitions.
+# They are navigation metadata; their visible labels and all ordinary prose remain checked.
+_MD_ANCHOR_METADATA = re.compile(r'\]\(\#[^)\n]*\)|<a\s+id=["\'][^"\']+["\']\s*>\s*</a>', re.I)
+
+
 def check_internal_wording(text: ExportText, facts: ExportFacts) -> list[Hit]:
-    return _finditer(_authored(text), INTERNAL_WORDING_RES, lambda m: f"Internal wording in client text: {m.group(0)!r}")
+    sections = _authored(text)
+    if facts.format in {"md", "markdown"}:
+        sections = [replace(section, text=_MD_ANCHOR_METADATA.sub(lambda m: " " * len(m.group(0)), section.text))
+                    for section in sections]
+    return _finditer(sections, INTERNAL_WORDING_RES, lambda m: f"Internal wording in client text: {m.group(0)!r}")
 
 
 DOLLAR_RE = re.compile(r"\$\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:k|K|M|million|billion))?")

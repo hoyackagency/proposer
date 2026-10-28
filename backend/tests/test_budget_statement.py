@@ -239,7 +239,7 @@ def test_normalization_keeps_optional_model_and_milestone_fields():
     assert (out.milestones[0].start_week, out.milestones[0].end_week, out.milestones[0].blackout_safe) == (0, 5, True)
 
 
-@pytest.mark.parametrize("method, fields", [("subscription", {"monthly_fee": 27000}), ("t_and_m", {})])
+@pytest.mark.parametrize("method, fields", [("subscription", {"monthly_fee": 13300, "term_months": 5}), ("t_and_m", {})])
 def test_monthly_overage_requests_one_reason_correction(monkeypatch, method, fields):
     from dataclasses import replace
     checks = replace(CHECKS, target_budget=None, target_monthly_budget=10000, method=method)

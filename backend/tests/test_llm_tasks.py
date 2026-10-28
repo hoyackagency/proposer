@@ -508,7 +508,7 @@ def test_unpriced_pricing_reply_gets_one_corrective_call(writer_env) -> None:
     writer_user = _messages(writer_env.requests[3])[1]["content"]
     assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + corrected)
     stored = pws.latest_proposal_draft(session, proposal.id)
-    assert stored.pricing_model == _expert_model()
+    assert stored.pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20)})
     with Session(db.engine) as s:
         rows = s.exec(select(LlmCall)).all()
         assert [r.caller for r in rows] == ["writer.draft"] * 4
@@ -539,7 +539,7 @@ def test_the_stored_pricing_model_is_the_experts_not_the_writers_copy(writer_env
     _pricing_responder(writer_env, [_expert_model().model_dump_json()], writer_model=writer_copy)
     response, session, proposal = _post_write()
     assert response.status_code == 200, response.text
-    assert pws.latest_proposal_draft(session, proposal.id).pricing_model == _expert_model()
+    assert pws.latest_proposal_draft(session, proposal.id).pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20)})
 
 
 def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
@@ -559,7 +559,7 @@ def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
     assert _unpriced_json() in follow_up and "That pricing model is not usable: " in follow_up
     assert follow_up.endswith("do not leave figures null.")
     draft = json.loads(run.output_json)
-    assert draft["pricing_model"] == json.loads(regenerated.model_dump_json())
+    assert draft["pricing_model"] == json.loads(regenerated.model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20)}).model_dump_json())
     assert "Regenerated pilot" in draft["pricing"]
     assert run.model_used != "deterministic-pricing-fallback"
 
@@ -577,3 +577,13 @@ def test_engine_facts_path_has_no_pricing_validation_call(writer_env, db_session
     client, proposal = _client_and_proposal()
     pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), engine_facts="FACTS LINE", session=db_session)
     assert _systems(writer_env) == ["You are Adversarial Proposal Estimator", "You are Hoyack Proposal Writer"]
+
+
+def test_pricing_prompts_state_the_payment_events_and_the_monthly_fee(writer_env, db_session) -> None:
+    client, proposal = _client_and_proposal()
+    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), session=db_session)
+    pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
+    pricing_users = [_messages(r)[1]["content"] for r in writer_env.requests if r["path"] == "/p/proposal-pricing/v1/chat/completions"]
+    assert len(pricing_users) == 2
+    for user in pricing_users:
+        assert pws.PRICING_METHOD_RULE in user and "monthly_fee, term_months" in user

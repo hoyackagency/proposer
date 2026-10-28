@@ -384,12 +384,13 @@ def test_extract_pdf_toc_pages_reads_the_headings_it_is_given(tmp_path) -> None:
 
 @needs_chromium
 def test_export_fits_a_spilled_glance_on_a_real_render(standard_bound, monkeypatch, request) -> None:
-    """The glance, with its chart drawn at the old 300 px, spills onto a second page. The export takes the glance fit on a real
-    render: level 2 first (a spill reads as a spill once the front matter is measured with the rest, and one Out of scope
-    bullet leaves level 1 nothing to gain), then level 3, the lower chart cap. The glance ships on one page, Overview starts
-    the next, and the table of contents says so."""
+    """A forced 420 px chart spills the shorter glance after the terms/support callouts were removed.
+
+    Compact spacing (level 2) fits it on one page; the report names that kept level, Overview starts the next page,
+    and the table of contents follows the actual PDF. One exclusion leaves level 1 nothing to gain.
+    """
     s, p, _ = standard_bound
-    monkeypatch.setattr(docs.design_tokens, "GLANCE_CHART_HEIGHT_PX", 300)
+    monkeypatch.setattr(docs.design_tokens, "GLANCE_CHART_HEIGHT_PX", 420)
     monkeypatch.setattr(charts.render, "_default_dir", lambda: Path.home() / ".cache" / "proposer-chart-tests" / "layout-loop")  # snap Chromium
     directory = Path(tempfile.mkdtemp(prefix="layout-pdf-", dir=Path(__file__).resolve().parent))
     request.addfinalizer(lambda: shutil.rmtree(directory, ignore_errors=True))
@@ -399,7 +400,7 @@ def test_export_fits_a_spilled_glance_on_a_real_render(standard_bound, monkeypat
     pdf = directory / record.storage_key
     pages = docs._pdf_page_text(pdf)
     assert [(r["rung"], r["detail"]) for r in layout["repairs"] if r["rung"] == "glance_fit"] == [
-        ("glance_fit", "level 3: lower chart cap")]
+        ("glance_fit", "level 2: compact spacing")]
     assert not any("glance" in left["reason"] for left in layout["left"]) and layout["renders"] <= LIMITS.max_renders
     glance = next(index for index, text in enumerate(pages) if index >= 2 and GLANCE_HEADING in text)
     assert OVERVIEW in pages[glance + 1]  # the glance is one page
