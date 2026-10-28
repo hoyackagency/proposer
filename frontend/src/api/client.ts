@@ -175,7 +175,10 @@ export type DateRange = { start: string; end: string; label?: "Freeze" | "Blacko
 export type EngagementTerm = { initial_months?: number | null; then?: "month_to_month" | "renew" | "end" };
 
 export type PaymentTerms = {
-  type: "upwork_escrow" | "deposit_monthly" | "substantial_completion" | "net";
+  type: "upwork_escrow" | "deposit_monthly" | "substantial_completion" | "net" | "monthly_fee";
+  monthly_amount?: number | null;
+  term_months?: number | null;
+  monthly_ceiling?: number | null;
   advance_percent?: number;
   review_days?: number | null;
   net_days?: number | null;

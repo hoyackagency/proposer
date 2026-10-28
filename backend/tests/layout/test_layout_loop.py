@@ -234,7 +234,9 @@ def test_final_toc_pages_match_final_render(standard_bound, fake_render, tmp_pat
     monkeypatch.setattr(docs, "_render_html_to_pdf", fake_print)
     digits = iter([{"Pricing": 5}, {"Pricing": 6}, {"Pricing": 6}])  # read after pass 1, after the final, after the re-render
     monkeypatch.setattr(docs, "_extract_pdf_toc_pages", lambda path, headings=None: next(digits))
-    record = docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False)
+    captured = []
+    record = docs.generate_pdf(s, p.id, force=True, output_dir=tmp_path / "pdf", persist=False, capture_print=captured.append)
+    assert captured == [printed[-1]]
     assert len(printed) == 3
     assert "<td>6  Pricing</td><td></td>" in printed[0] and "<td>6  Pricing</td><td>5</td>" in printed[1] and "<td>6  Pricing</td><td>6</td>" in printed[2]
     assert SENTINEL_PREFIX in printed[0] and SENTINEL_PREFIX not in printed[1] and SENTINEL_PREFIX not in printed[2]
@@ -584,3 +586,39 @@ def test_residual_hole_uses_the_latest_kept_figure_height(monkeypatch, first_run
     assert [r.rung for r in result.report.repairs] == expected_rungs
     assert result.report.left[0].reason == CHART_SMALL.format(h=height, free=free)
     _pages_true(result.report)
+
+@pytest.mark.parametrize('chopped_kept', [False, True])
+def test_final_print_capture_scans_kept_insert_not_discarded(standard_bound, fake_render, tmp_path, monkeypatch, chopped_kept):
+    """Production print conversion + final capture + scanner, with a scripted kit insertion/resize decision."""
+    from app.services.charts.render import ChartImage
+    from app.services.layout.overrides import SectionInsert
+    from app.services.layout.report import LayoutReport
+    from scripts.render_samples import PrintCapture
+    from scripts.layout_before_after import kept_label_cuts
+
+    session, proposal, _ = standard_bound
+    capture = PrintCapture(tmp_path / 'proof')
+    printed = []
+    def printer(html_path, pdf_path):
+        printed.append(html_path.read_text())
+        _blank_pdf(pdf_path)
+    monkeypatch.setattr(docs, '_render_html_to_pdf', printer)
+    # Stable pagination here; final TOC rerender capture is tested independently above.
+    monkeypatch.setattr(docs, '_extract_pdf_toc_pages', lambda *a, **kw: {})
+    def draw(spec):
+        text = 'discarde' if spec['title'] == 'discarded readiness' else ('launc' if chopped_kept else 'launch readiness')
+        return ChartImage('phase_gate', f'<svg><text>{text}</text></svg>', tmp_path/'x.png', spec['title'], '', '')
+    def layout(render, **kwargs):
+        discarded = capture.render(draw, {'title':'discarded readiness'})
+        kept = capture.render(draw, {'title':'launch readiness'})
+        render(LayoutOverrides(inserts=[SectionInsert(SOLUTIONS, discarded.svg, 'Discarded figure', 'phase_gate')]))
+        overrides = LayoutOverrides(inserts=[SectionInsert(SOLUTIONS, kept.svg, 'Kept figure', 'phase_gate')])
+        pdf, measure = render(overrides)
+        report = LayoutReport(kit_state='ready', renders=2, pages=[], repairs=[], declined=[], kinds_used=['phase_gate'],left=[],wording=[])
+        return SimpleNamespace(overrides=overrides, pdf_path=pdf, measure=measure, report=report, renders=2)
+    monkeypatch.setattr(docs, 'run_layout_pass', layout)
+    docs.generate_pdf(session, proposal.id, force=True, persist=False, output_dir=tmp_path/'pdf', capture_print=capture.keep)
+    assert (capture.out/'kept-print.html').read_text() == printed[-1]
+    assert 'discarde' in printed[0] and 'discarde' not in printed[-1]
+    assert json.loads((capture.out/'chart_specs.json').read_text()) == [{'title':'launch readiness'}]
+    assert bool(kept_label_cuts(capture.out)) is chopped_kept

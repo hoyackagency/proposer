@@ -23,7 +23,7 @@ from app.services.engine_pricing_render import MARKER_RE
 from app.services.layout import registry
 from app.services.layout.holes import LIMITS, Hole, Limits, find_holes
 from app.services.layout.kit import (PROPOSED_LABEL, RISK_FIGURE_REASON, ChartCandidate, FillerSection, LayoutKit, _cells,
-                                     _text_rule_hits, baseline_rule_hits)
+                                     _text_rule_hits, baseline_rule_hits, claim_rule_hits)
 from app.services.layout.measure import PAGE_BODY_BOTTOM_IN, PAGE_BODY_TOP_IN, LayoutMeasure, PageFill
 from app.services.layout.overrides import (FillerInsert, LayoutOverrides, SectionInsert, SectionReplace, split_prose_template)
 from app.services.layout.overrides import prose_html as _prose_html
@@ -270,6 +270,10 @@ def _guard_figure_text(candidate: ChartCandidate, kind: registry.ChartKind, imag
         texts = [image.title, image.caption, image.alt, *re.findall(r">([^<]+)</text>", image.svg)] if image is not None else []
     else:
         texts = [_caption(candidate, kind, None), *_strings(candidate.rows or [])]
+    if section_text is not None and not registry.computes_own_data(kind):
+        problems = claim_rule_hits(section, [*texts, *([candidate.title] if candidate.title else [])], section_text, candidate.source_quotes)
+        if problems:
+            return problems
     if kind.renderer == "table" and section_text is not None:
         return baseline_rule_hits(section, "\n".join(texts), section_text)
     return _text_rule_hits(section, "\n".join(texts))

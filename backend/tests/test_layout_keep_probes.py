@@ -81,4 +81,12 @@ def test_heading_number_reads_with_a_space(standard_bound, fake_render, pdf_dir)
     draft = engagement_binding.bind(s, p, bind_standard(s, p, docs.latest_proposal_draft(s, p.id), charts=True), charts=True)
     markdown = docs._render_markdown(p, client, [], None, draft, base_dir, visuals=None)
     body = "\n".join(_pages(markdown, pdf_dir, "doc")[2:])  # past the cover and the contents page (its rows have their own gap)
-    assert re.search(r"(^|\n)3 Issues You Face", body) and "3Issues" not in body
+    assert re.search(r"(^|\n)3[^\S\r\n]+Issues You Face", body) and "3Issues" not in body
+
+
+def test_heading_gap_accepts_pdf_spacing_but_rejects_joined_tokens():
+    pattern = r"(^|\n)3[^\S\r\n]+Issues You Face"
+    assert re.search(pattern, "3 Issues You Face")
+    assert re.search(pattern, "3  Issues You Face")
+    assert not re.search(pattern, "3Issues You Face")
+    assert not re.search(pattern, "3\nIssues You Face")

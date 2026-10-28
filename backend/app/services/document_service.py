@@ -424,7 +424,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
 
 
 def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, output_dir: Path | None = None, persist: bool = True,
-                 limits: Limits = LIMITS) -> GeneratedDocument:
+                 limits: Limits = LIMITS, capture_print: Callable[[str], None] | None = None) -> GeneratedDocument:
     gov = _gov_export_context(session, proposal_id)
     if gov:
         from app.services.gov_document_service import export
@@ -521,6 +521,9 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
             layout_report = result.report
         draft_pdf_path.unlink(missing_ok=True)
         print_html = html_path.read_text(encoding="utf-8")  # the last HTML written: the one the shipped PDF was printed from
+
+        if capture_print is not None:
+            capture_print(print_html)
 
         facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),

@@ -151,7 +151,7 @@ def test_render_uses_before_checkout_defaults_and_after_collects_evidence(tmp_pa
     assert command[1] == str(old / "backend/scripts/render_samples.py") and kw["cwd"] == old
     assert "--layout" not in command and "--chart-specs" not in command
     lba._render("pid", tmp_path, "after", tmp_path / "log", None, None)
-    assert "--preview" in seen[-1][0] and "--chart-specs" in seen[-1][0]
+    assert "--print-html" in seen[-1][0] and "--chart-specs" in seen[-1][0]
     lba._render("pid", tmp_path, "before", tmp_path / "log", None, None)
     assert seen[-1][0][-4:] == ["--break-rules", "off", "--layout", "off"]
 
@@ -178,7 +178,7 @@ def test_main_deduplicates_ids_scans_pdf_budget_and_inline_labels(tmp_path, monk
         fake_pdf(pdf, [[(0.75, 1.0, BODY, False, "Cover")],
                        [(0.75, 1.0, BODY, False, "Budget $55,000"), (0.75, 5.0, BODY, False, "Body")]])
         if mode == "after":
-            (target / f"{proposal_id}-preview.html").write_text('<svg><text>launc</text></svg>')
+            (target / "kept-print.html").write_text('<svg><text>launc</text></svg>')
             (target / "chart_specs.json").write_text(json.dumps([{"title": "launch readiness"}]))
         return pdf, None
 
@@ -189,3 +189,16 @@ def test_main_deduplicates_ids_scans_pdf_budget_and_inline_labels(tmp_path, monk
     md = report.read_text()
     assert "bid: budget $55,000=1" in md and "1 chart label cut(s)" in md
     assert "PNG chart labels require the separate PDF/image visual read" in md
+
+
+def test_missing_kept_artifacts_fail_proof(tmp_path):
+    import pytest
+    with pytest.raises(RuntimeError, match="Missing required kept"):
+        lba.kept_label_cuts(tmp_path)
+
+
+def test_unavailable_revision_is_honest(monkeypatch):
+    def absent(*args, **kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(lba.subprocess, "run", absent)
+    assert lba.revision() == "unavailable (git or checkout metadata missing)"

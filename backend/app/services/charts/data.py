@@ -427,8 +427,9 @@ def milestone_spec(schedule: EngagementSchedule) -> dict:
     _check_phases(schedule)
     if len(schedule.phases) < 3:
         raise ChartOmitted("fewer than three milestones")
-    last = schedule.phases[-1]
-    points = [{"id": p.id, "label": p.label, "week": round(p.end, 1), "key": p is last} for p in schedule.phases]
+    phases = sorted(schedule.phases, key=lambda phase: (phase.end, phase.begin))
+    last = phases[-1]
+    points = [{"id": p.id, "label": p.label, "week": round(p.end, 1), "key": p is last} for p in phases]
     weeks = round(schedule.timeline_weeks, 1)
     return {
         "kind": "milestone",

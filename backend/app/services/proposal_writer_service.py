@@ -1,5 +1,4 @@
 import functools
-import itertools
 import json
 import logging
 import logging.handlers
@@ -266,9 +265,11 @@ def faster_option(cost_model: PricingCostModel, *, start: date, target_date: dat
     milestones = cost_model.milestones
     if not milestones or pace <= 0:
         return None
-    ends = ([m.end_week for m in milestones] if engagement.planned_weeks_valid(cost_model)
-            else list(itertools.accumulate(m.hours / pace for m in milestones)))
-    index = len(milestones) - 1
+    schedule = engagement.from_pricing_model(cost_model, None)
+    if schedule is None:
+        return None
+    ends = [phase.end for phase in schedule.phases]
+    index = max(range(len(ends)), key=ends.__getitem__)
     wanted = (target_milestone or "").strip()
     if wanted.isdigit() and 1 <= int(wanted) <= len(milestones):
         index = int(wanted) - 1
@@ -278,13 +279,19 @@ def faster_option(cost_model: PricingCostModel, *, start: date, target_date: dat
     if calendar.end_date(start, Decimal(str(due_week))) <= target_date:
         return None
     hours_due = sum(m.hours for m, end in zip(milestones, ends) if end <= due_week)
-    wait = max(0.0, due_week - hours_due / pace)
+    wait = max(0.0, due_week - hours_due / pace) if schedule.phase_basis == "planned" else 0.0
     available = float(calendar.working_weeks(start, target_date)) - wait
-    fast = math.ceil(hours_due / available) if available > 0 else None
-    if fast is None or fast > MAX_WEEKLY_HOURS:
-        return FasterOption(weekly_hours=None, weeks=None, end_date=None, meets=target_date)
-    return FasterOption(weekly_hours=fast, weeks=math.ceil(cost_model.total_hours / fast + wait),
-                        end_date=calendar.end_date(start, Decimal(str(hours_due / fast + wait))), meets=target_date)
+    fast = max(math.floor(pace) + 1, math.ceil(hours_due / available)) if available > 0 else None
+    while fast is not None and fast <= MAX_WEEKLY_HOURS:
+        weeks = math.ceil(cost_model.total_hours / fast + wait)
+        # A derived option uses the same rounded horizon and proportional phase endpoints as export.
+        due = (due_week / schedule.timeline_weeks * weeks if schedule.phase_basis == "derived"
+               else hours_due / fast + wait)
+        end = calendar.end_date(start, Decimal(str(due)))
+        if end <= target_date:
+            return FasterOption(weekly_hours=fast, weeks=weeks, end_date=end, meets=target_date)
+        fast += 1
+    return FasterOption(weekly_hours=None, weeks=None, end_date=None, meets=target_date)
 
 
 def _apply_calendar(cost_model: PricingCostModel, request: ProposalWriterRequest | None, *, today: date) -> PricingCostModel:
@@ -1130,7 +1137,7 @@ def _regenerate_pricing_section(
         normalized = normalized.model_copy(update={"client_budget": writer_request.target_budget or None, "client_monthly_budget": writer_request.target_monthly_budget or None, "pricing_method": method})
         data["pricing_model"] = normalized.model_dump()
         data["pricing"] = _render_pricing_model_markdown(normalized, resolved.text, method=method)
-    merged = exhibits_service.refresh_computed_exhibit(ensure_budget_statement(ProposalDraft.model_validate(data)))
+    merged = exhibits_service.refresh_computed_exhibit(ensure_budget_statement(ProposalDraft.model_validate(data), previous=current.pricing_model))
     cost_model_record = _save_ai_cost_model(session, proposal_id, normalized)
     return _save_draft_run(
         session,
@@ -1529,6 +1536,11 @@ def _run_writer_tasks(
             # The pricing reply is checked before the writer copies it: the writer reads the checked JSON.
             outputs = llm_tasks.run_sequence(profile, [estimate_task, pricing_task], timeout=timeout)
             cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=_pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today))
+            cost_model = _apply_calendar(cost_model, request, today=today)
+            cost_model, _resolved, method = _terms_for_draft(cost_model, request, proposal, session)
+            cost_model = cost_model.model_copy(update={"pricing_method": method, "client_budget": request.target_budget or None,
+                                                       "client_monthly_budget": request.target_monthly_budget or None})
+            outputs["pricing"] = cost_model.model_dump_json()
             outputs |= llm_tasks.run_sequence(profile, [writer_task], timeout=timeout, prior=outputs)
     _log_generation_event(
         "writer.kickoff.completed",
@@ -1639,7 +1651,7 @@ def _validated_pricing(
     cost_model, text, problems = _priced_cost_model(reply, checks)
     first_model, first_text, first_problems = cost_model, text, problems
     if cost_model is not None and not problems:
-        return cost_model, text
+        return _checked_pricing_reply(cost_model, text, problems, checks)
     LOGGER.warning("writer.pricing_unusable task=%s problems=%s", task.name, "; ".join(problems))
     message = PRICING_CORRECTION.format(problems="; ".join(problems))
     retry = llm_tasks.follow_up(profile, task, outputs, reply, message, timeout=timeout)
@@ -1647,18 +1659,24 @@ def _validated_pricing(
     if cost_model is not None:
         if problems:
             LOGGER.warning("writer.pricing_soft_problems task=%s problems=%s", task.name, "; ".join(problems))
-        return _checked_pricing_reply(cost_model, text, problems)
+        return _checked_pricing_reply(cost_model, text, problems, checks)
     if first_model is not None:
         LOGGER.warning("writer.pricing_soft_problems task=%s using_first_reply", task.name)
-        return _checked_pricing_reply(first_model, first_text, first_problems)
+        return _checked_pricing_reply(first_model, first_text, first_problems, checks)
     raise WriterOutputError(
         f"The pricing step did not return a usable pricing model after one correction: {'; '.join(problems)}."
     )
 
 
-def _checked_pricing_reply(model: PricingCostModel, text: str, problems: list[str]) -> tuple[PricingCostModel, str]:
+def _checked_pricing_reply(model: PricingCostModel, text: str, problems: list[str], checks: PricingChecks | None = None) -> tuple[PricingCostModel, str]:
     checked = _checked_pricing_weeks(model, problems)
-    # The prose writer must receive the same accepted plan that finalisation will store.
+    if checks is not None:
+        checked = _normalize_pricing_model(_method_fields(checked, checks.method), checked.billing_rate)
+        pace = checks.pace
+        if pace is None and checks.method == "subscription":
+            pace = opening_pace(None, checked, None)
+        checked = _normalize_pricing_model(checked, checked.billing_rate, pace=pace)
+    # Serialize the accepted representation on first success and after correction alike.
     return checked, checked.model_dump_json() if checked is not model else text
 
 
@@ -2081,11 +2099,24 @@ def budget_statement(cost_model: PricingCostModel, method: str, *, within: bool 
     return text + (f" {reason}" if reason and any(over for _, _, over in parts) else "")
 
 
-def ensure_budget_statement(draft: ProposalDraft) -> ProposalDraft:
+def ensure_budget_statement(draft: ProposalDraft, *, previous: PricingCostModel | None = None) -> ProposalDraft:
     m = draft.pricing_model
     if m is None:
         return draft
     summary = draft.executive_summary
+    # Remove only app-owned canonical disclosures. The previous model identifies its generated reason.
+    if previous is not None:
+        for _, sentence, _ in _budget_sentences(previous, previous.pricing_method or "", within=True):
+            summary = summary.replace(sentence, "")
+        old_reason = previous.budget_gap_reason.strip()
+        if old_reason and budget_over(previous, previous.pricing_method or ""):
+            summary = summary.replace(old_reason, "")
+    canonical = re.compile(r"This price is (?:\$[\d,]+ \(\d+%\) above|within) your stated budget of \$[\d,]+\.|"
+                           r"This monthly (?:fee|burn) \(\$[\d,]+\) is (?:above|within) your stated monthly budget of \$[\d,]+\.|"
+                           r"Your stated monthly budget is up to \$[\d,]+/month\.")
+    current_sentences = {s for _, s, _ in _budget_sentences(m, m.pricing_method or "", within=True)}
+    summary = canonical.sub(lambda match: match[0] if match[0] in current_sentences else "", summary)
+    draft = draft.model_copy(update={"executive_summary": summary})
     collapsed = " ".join(summary.split())
     parts = _budget_sentences(m, m.pricing_method or "", within=True)
     missing = []
@@ -2098,7 +2129,7 @@ def ensure_budget_statement(draft: ProposalDraft) -> ProposalDraft:
         # Equal printed figures cannot be attributed from the amount alone, including noncanonical prose.
         # Conservatively require each budget's own sentence in that case.
         ambiguous = sum(other_money == money for other_money, _, _ in parts) > 1
-        present = sentence in collapsed if over or ambiguous else money in own_text
+        present = sentence in collapsed if over or ambiguous or previous is not None else money in own_text
         if not present:
             missing.append(sentence)
     reason = m.budget_gap_reason.strip()

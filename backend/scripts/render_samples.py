@@ -11,7 +11,8 @@ importable. --layout-report (implies --pdf) writes the PDF's layout report to <o
 so). --break-rules off drops the keep rules (the CSS of design_tokens.break_rules_css) from the print stylesheet and --layout
 off turns the layout pass off (document_service.LAYOUT_PASS_ENABLED: today's two renders, no sentinels, no repairs); both
 default on. The "before" of a before/after render is --break-rules off --layout off. The API never turns either off.
---chart-specs records a deep copy of every rendered chart spec to chart_specs.json and restores the renderer after export.
+--chart-specs records only the final kept print render specs to chart_specs.json. --print-html preserves that exact HTML.
+Preview and discarded render specs are excluded; inline SVG proof does not certify PNG labels.
 Settings come from the environment as for the app: DATABASE_URL, and
 CLIENT_ASSETS_DIR for the visuals and the chart cache (the chart cache is written to, so point it at a copy when the folder
 belongs to a running system).
@@ -26,7 +27,9 @@ import argparse
 import copy
 import json
 import os
+import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
@@ -77,6 +80,28 @@ def _summary(record) -> str:
     return f"{len(findings)} check findings" + (": " + ", ".join(f"{f.get('id')} ({f.get('severity')})" for f in findings) if findings else "")
 
 
+class PrintCapture:
+    """Attach capture-local IDs to rendered SVGs; retain only IDs in the final kept print HTML."""
+
+    def __init__(self, out: Path):
+        self.out = out
+        self.specs: dict[str, dict] = {}
+        self.captured = False
+
+    def render(self, renderer, spec, *args, **kwargs):
+        key = str(len(self.specs))
+        self.specs[key] = copy.deepcopy(spec)
+        image = renderer(spec, *args, **kwargs)
+        return replace(image, svg=image.svg.replace("<svg", f'<svg data-proof-chart="{key}"', 1))
+
+    def keep(self, html: str):
+        keys = list(dict.fromkeys(re.findall(r'data-proof-chart="(\d+)"', html)))
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / "kept-print.html").write_text(html, encoding="utf-8")
+        (self.out / "chart_specs.json").write_text(json.dumps([self.specs[key] for key in keys], indent=2), encoding="utf-8")
+        self.captured = True
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("proposal_id", type=UUID)
@@ -85,7 +110,8 @@ def main(argv=None) -> int:
     parser.add_argument("--docx", action="store_true")
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--raster", action="store_true", help="one PNG per PDF page (needs --pdf and pypdfium2)")
-    parser.add_argument("--chart-specs", action="store_true", help="write every chart spec rendered to <out>/chart_specs.json, for rc3_scan.label_cuts")
+    parser.add_argument("--print-html", action="store_true", help="preserve final kept print HTML (implies --pdf and --chart-specs)")
+    parser.add_argument("--chart-specs", action="store_true", help="write kept print chart specs and HTML for rc3_scan.label_cuts (implies --pdf)")
     parser.add_argument("--layout-report", action="store_true", help="print the PDF's layout report and write <out>/layout.json (implies --pdf)")
     parser.add_argument("--layout", choices=("on", "off"), default="on", help="off: no layout pass, today's two renders (document_service.LAYOUT_PASS_ENABLED)")
     parser.add_argument("--break-rules", choices=("on", "off"), default="on", help="off: no keep rules in the print CSS (design_tokens.BREAK_RULES_ENABLED)")
@@ -93,6 +119,10 @@ def main(argv=None) -> int:
     parser.add_argument("--docs", type=Path, help="folder with the MSA templates (default: <repo>/docs)")
     parser.add_argument("--logos", type=Path, help="folder with logo-light.png and logo-dark.png (default: <repo>/assets)")
     args = parser.parse_args(argv)
+    if args.print_html:
+        args.chart_specs = True
+    if args.chart_specs:
+        args.pdf = True
     if args.layout_report:
         args.pdf = True
     if not (args.pdf or args.docx or args.preview):
@@ -122,19 +152,20 @@ def main(argv=None) -> int:
     written: list[Path] = []
     from app.services.charts import render as chart_render
 
-    specs: list[dict] = []
+    capture = PrintCapture(out)
     original = chart_render.render_chart
 
     def record_chart(spec, *a, **kw):
-        specs.append(copy.deepcopy(spec))
-        return original(spec, *a, **kw)
+        return capture.render(original, spec, *a, **kw)
 
     if args.chart_specs:
         chart_render.render_chart = record_chart
     try:
         with Session(engine) as session:
             if args.pdf:
-                record = document_service.generate_pdf(session, args.proposal_id, output_dir=out, persist=False)
+                record = document_service.generate_pdf(session, args.proposal_id, output_dir=out, persist=False, **({"capture_print": capture.keep} if args.chart_specs else {}))
+                if args.chart_specs and not capture.captured:
+                    raise RuntimeError("Missing required kept print HTML capture")
                 pdf = out / record.storage_key
                 written.append(pdf)
                 print(f"pdf: {_summary(record)}", file=sys.stderr)
@@ -161,9 +192,7 @@ def main(argv=None) -> int:
         if args.chart_specs:
             chart_render.render_chart = original
     if args.chart_specs:
-        target = out / "chart_specs.json"
-        target.write_text(json.dumps(specs, indent=2), encoding="utf-8")
-        written.append(target)
+        written += [out / "chart_specs.json", out / "kept-print.html"]
     for path in written:
         print(path)
     return 0

@@ -47,7 +47,10 @@ ATTRIBUTION_RES = (
 )
 COMMERCIAL_FAMILIES = ("guarante", "warrant", "refund", "discount", "waiv", "rebate", "complimentary", "free of charge",
                        "at no cost", "no charge", "money back")
-OFFER_ACTORS = ("we", "our", "us", "hoyack", "hoyack's")
+OFFER_ACTORS = ("we", "our", "us", "you", "your", "they", "their", "client", "vendor", "hoyack", "hoyack's")
+CLAIM_CONDITION_RE = re.compile(r"\b(?:if|unless|until|except|only|provided|when|once|upon|subject to)\b.*", re.I)
+
+
 GENERIC_TERMS = frozenset({"API", "SLA", "SLO", "KPI", "ROI", "ERP", "CRM", "POS", "PMS", "OTA", "AI", "IT", "UI", "UX", "PDF",
                            "CSV", "SQL", "SSO", "MFA", "QA", "MVP", "SaaS"})
 POLARITY_RE = re.compile(r"\b(?:not|no|never|without|unless|except|only|until|excluded?|excludes|out of scope|optional)\b|n't", re.IGNORECASE)
@@ -311,6 +314,13 @@ class _Problem(NamedTuple):
     excerpt: str | None = None
 
 
+def claim_rule_hits(section: str, texts, section_text: str, quotes: Sequence[str] = ()) -> list[str]:
+    """Recheck the restatement licence at export, including older stored kits."""
+    acceptance = _Acceptance({BACKING_KEYS.get(section, ""): section_text}, section_text, False)
+    problem = acceptance.commercial(texts, section, quotes) or acceptance.claim_polarity(texts, section, quotes)
+    return [problem.reason] if problem else []
+
+
 class _Acceptance:
     """One accept_kit call: the corpus's figure values are computed once, every kit string is cleaned (spaces collapsed, Upwork-safe
     masking) before any rule reads it, and each failing item is dropped with a Declined."""
@@ -344,6 +354,28 @@ class _Acceptance:
             self._section_texts[section] = "\n".join(_cells(self.draft_raw.get(BACKING_KEYS.get(section, ""))))
         return self._section_texts[section]
 
+    def claim_clauses(self, text: str) -> list[str]:
+        clauses = []
+        for sentence in self.deps.sentences(text):
+            for independent in sentence.split(";"):
+                actor = ""
+                # A conjunction inside a condition belongs to the same commitment.
+                boundaries = re.finditer(r"\b(?:and|but)\s+(?=(?:we|you|they|Hoyack|client|vendor|posts?|approves?|reviews?|refunds?)\b)", independent, re.I)
+                pieces, begin = [], 0
+                for boundary in boundaries:
+                    if not CLAIM_CONDITION_RE.search(independent[begin:boundary.start()]):
+                        pieces.append(independent[begin:boundary.start()])
+                        begin = boundary.end()
+                pieces.append(independent[begin:])
+                for clause in pieces:
+                    named = re.match(r"\s*(we|you|they|Hoyack|client|vendor)\b", clause, re.I)
+                    if named:
+                        actor = named[1]
+                    elif actor and re.match(r"\s*(?:posts?|approves?|reviews?|refunds?)\b", clause, re.I):
+                        clause = actor + " " + clause.strip()
+                    clauses.append(clause)
+        return clauses
+
     def commercial_licensed(self, sentence: str, section: str, quotes: Sequence[str] = ()) -> bool:
         """A section may restate its commercial wording without adding words or offer actors."""
         backing = [self.section_text(section), *quotes]
@@ -356,15 +388,41 @@ class _Acceptance:
             tokens = {_POSSESSIVE_RE.sub("", word.lower().replace("’", "'")) for word in _WORD_RE.findall(text)}
             return tokens & {_POSSESSIVE_RE.sub("", actor) for actor in OFFER_ACTORS}
 
-        families = {family(phrase) for phrase in self.deps.commitment_phrases(sentence)}
-        if not families or None in families:
-            return False
-        family_sentences = [s for text in backing for s in self.deps.sentences(text)
-                            if families.intersection(family(phrase) for phrase in self.deps.commitment_phrases(s))]
-        stated_families = {family(phrase) for s in family_sentences for phrase in self.deps.commitment_phrases(s)}
-        return (families <= stated_families
-                and set(_content_words(sentence)) <= set(_content_words("\n".join(backing)))
-                and actors(sentence) <= set().union(*(actors(s) for s in family_sentences)))
+        def markers(text):
+            return {m.lower() for m in POLARITY_RE.findall(text)} | set(re.findall(r"\b(?:if|when|provided)\b", text.lower()))
+
+        sources = [clause for text in backing for clause in self.claim_clauses(text)]
+        for claim in self.claim_clauses(sentence):
+            families = {family(phrase) for phrase in self.deps.commitment_phrases(claim)}
+            if not families:
+                continue
+            if None in families:
+                return False
+            supported = False
+            for source in sources:
+                source_families = {family(p) for p in self.deps.commitment_phrases(source)}
+                if not (families <= source_families and set(_content_words(claim)) <= set(_content_words(source))
+                        and actors(claim) <= actors(source) and markers(claim) == markers(source)):
+                    continue
+                # A condition cannot be reduced to its marker alone ("if approved" != "if pilot fails").
+                condition = CLAIM_CONDITION_RE.search(source)
+                if condition and not set(_content_words(condition[0])) <= set(_content_words(claim)):
+                    continue
+                # Preserve order of content, actors and polarity: identical word sets can still reverse a promise.
+                def tokens(text):
+                    content = set(_content_words(text))
+                    return [_stem(word) for word in _WORD_RE.findall(text)
+                            if _stem(word) in content or word.lower() in OFFER_ACTORS or POLARITY_RE.fullmatch(word)]
+                source_tokens = iter(tokens(source))
+                if not all(any(token == backed for backed in source_tokens) for token in tokens(claim)):
+                    continue
+                if re.search(r"\b(?:require|requires|with) your approval\b", source, re.I) and "approval" not in claim.lower():
+                    continue
+                supported = True
+                break
+            if not supported:
+                return False
+        return True
 
     def commercial(self, texts, section: str | None = None, quotes: Sequence[str] = ()) -> _Problem | None:
         """Commercial phrases need the section's licence; fillers remain absolute."""
@@ -375,6 +433,28 @@ class _Acceptance:
                     continue
                 if phrases:
                     return _Problem(f"commercial phrase: {phrases[0]}", excerpt=sentence[:EXCERPT_MAX])
+        return None
+
+    def claim_polarity(self, texts, section: str, quotes: Sequence[str] = ()) -> _Problem | None:
+        """Do not reverse a supported clause in a title, cell, or pull line, commercial or otherwise."""
+        sources = [clause for text in [self.section_text(section), *quotes] for clause in self.claim_clauses(text)]
+        def markers(text):
+            return {m.lower() for m in POLARITY_RE.findall(text)} | set(re.findall(r"\b(?:if|when|provided)\b", text.lower()))
+        for text in texts:
+            for target in self.claim_clauses(text):
+                actor = re.match(r"\s*(we|you|they|Hoyack|client|vendor)\b", target, re.I)
+                if actor:
+                    supporting = [source for source in sources if set(_content_words(target)) <= set(_content_words(source))]
+                    if not any(re.match(r"\s*" + re.escape(actor[1]) + r"\b", source, re.I) for source in supporting):
+                        return _Problem("claim changes its supporting clause's actor", excerpt=target[:EXCERPT_MAX])
+                for source in sources:
+                    target_words, source_words = set(_content_words(target)), set(_content_words(source))
+                    related = _jaccard(source, target) >= 0.5 or (len(target_words) >= 2 and target_words <= source_words)
+                    if related and markers(source) != markers(target):
+                        return _Problem(CONDITION_REASON.format(sentence60=source[:60]))
+                    condition = CLAIM_CONDITION_RE.search(source)
+                    if related and condition and not set(_content_words(condition[0])) <= target_words:
+                        return _Problem(CONDITION_REASON.format(sentence60=source[:60]))
         return None
 
     def unbacked(self, c: ChartCandidate) -> str | None:
@@ -462,6 +542,10 @@ class _Acceptance:
                 unbacked = self.unbacked(c)
                 if unbacked is not None:
                     return no(f"row not backed by its source quotes or the section: {unbacked}")
+        if not registry.computes_own_data(kind):
+            problem = self.claim_polarity(texts, c.section, c.source_quotes)
+            if problem:
+                return no(problem)
         if any(k.section == c.section and k.kind == c.kind for k in kept):
             return no("duplicate candidate")
         missing = [span for span in c.replaces if not _found(span, self.corpus)]
@@ -575,7 +659,7 @@ class _Acceptance:
             return None, _Problem("attributed quotation")
         if any(_jaccard(text, sentence) >= 0.6 for sentence in self.deps.sentences(self.section_text(p.section))):
             return None, _Problem(RESTATES_REASON)
-        problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text]) or self.commercial([text], p.section)
+        problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text]) or self.commercial([text], p.section) or self.claim_polarity([text], p.section)
         if problem:
             return None, problem
         return p.model_copy(update={"text": text}), None

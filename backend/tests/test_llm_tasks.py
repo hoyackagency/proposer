@@ -217,8 +217,8 @@ def test_writer_three_tasks_without_engine_facts(writer_env, db_session) -> None
     ]
     writer_user = _messages(writer_env.requests[2])[1]["content"]
     assert writer_user.endswith(
-        # the checked pricing JSON, without the reply's lead-in
-        "This is the context you're working with:\nESTIMATE MEMO\n\n" + cost_model().model_dump_json()
+        # The writer sees the normalized accepted model, including authoritative terms/budget.
+        "This is the context you're working with:\nESTIMATE MEMO\n\n" + draft.pricing_model.model_dump_json()
     )
     assert "This is the expected criteria for your final answer: Valid JSON matching the requested keys." in writer_user
 
@@ -238,7 +238,7 @@ def test_writer_two_tasks_with_engine_facts(writer_env, db_session) -> None:
 def test_pricing_modeler_is_one_call(writer_env, db_session) -> None:
     client, proposal = _client_and_proposal()
     model = pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
-    assert model == cost_model()
+    assert model == cost_model().model_copy(update={"recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
     assert _systems(writer_env) == ["You are Pricing Model Expert"]
     user = _messages(writer_env.requests[0])[1]["content"]
     assert "Current proposal draft:" in user and "This is the context you're working with" not in user
@@ -506,8 +506,8 @@ def test_unpriced_pricing_reply_gets_one_corrective_call(writer_env) -> None:
         "constraint_rationale; do not leave figures null."
     )
     writer_user = _messages(writer_env.requests[3])[1]["content"]
-    assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + corrected)
     stored = pws.latest_proposal_draft(session, proposal.id)
+    assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + stored.pricing_model.model_dump_json())
     assert stored.pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20), "recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
     with Session(db.engine) as s:
         rows = s.exec(select(LlmCall)).all()

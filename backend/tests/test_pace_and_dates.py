@@ -153,7 +153,7 @@ def test_a_subscription_is_checked_at_the_pace_its_fee_buys():
 def test_22s_late_milestone_prints_the_faster_option():
     model = pws._normalize_pricing_model(m380(), 175, pace=15)
     option = pws.faster_option(model, start=JAN5, target_date=APR1, target_milestone="3", pace=15)
-    assert option == FasterOption(weekly_hours=23, weeks=17, end_date=date(2026, 3, 30), meets=APR1)
+    assert option == FasterOption(weekly_hours=23, weeks=17, end_date=date(2026, 4, 1), meets=APR1)
     dated = pws._apply_calendar(model, ProposalWriterRequest(start_date=JAN5, target_date=APR1, target_milestone="3"), today=date(2026, 10, 27))
     assert "| Faster option | 23 hrs/week ($4,025/week), 17 weeks, meets Wed Apr 1 |" in pws._render_pricing_model_markdown(dated, pws.PRICING_PAYMENT_TERMS)
     assert dated.recommended_weekly_hours == 15 and dated.total_budget == 66500  # the price and the opening pace never change
@@ -196,7 +196,7 @@ def test_unmatched_target_milestone_uses_last():
     june1 = date(2026, 6, 1)
     unmatched = pws.faster_option(model, start=JAN5, target_date=june1, target_milestone="Data warehouse", pace=15)
     assert unmatched == pws.faster_option(model, start=JAN5, target_date=june1, target_milestone=None, pace=15)
-    assert (unmatched.weekly_hours, unmatched.weeks, unmatched.end_date) == (18, 22, june1)
+    assert (unmatched.weekly_hours, unmatched.weeks, unmatched.end_date) == (19, 20, date(2026, 5, 22))
 
 
 def test_assumed_start_prints_to_be_confirmed_and_request_dates_beat_the_replys():
@@ -343,7 +343,7 @@ def test_skewed_subscription_weeks_are_checked_at_final_fee_pace(monkeypatch, db
     assert (final.total_budget, final.monthly_fee, final.recommended_weekly_hours, final.timeline_weeks) == (66500, 11083.33, 14.62, 26)
     assert final.timeline_weeks >= math.ceil(final.total_hours / final.recommended_weekly_hours)
     assert from_pricing_model(final, final.payment_terms).phase_basis == 'derived'
-    assert final.faster_option.weekly_hours == 18 and final.faster_option.end_date <= date(2026, 6, 1)
+    assert final.faster_option.weekly_hours == 19 and final.faster_option.end_date <= date(2026, 6, 1)
 
 
 def test_direct_finalization_drops_spans_invalidated_by_normalized_subscription_fee(db_session):

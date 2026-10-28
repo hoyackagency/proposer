@@ -238,7 +238,7 @@ def _render(proposal_id: str, target: Path, mode: str, log: Path, docs: Path | N
     tree = before_tree if mode == "before" and before_tree else REPO
     command = [sys.executable, str(tree / "backend" / "scripts" / "render_samples.py"), proposal_id, "--out", str(target), "--pdf", "--layout-report"]
     if mode == "after":
-        command += ["--preview", "--chart-specs"]
+        command += ["--print-html", "--chart-specs"]
     if mode == "before" and before_tree is None:
         command += ["--break-rules", "off", "--layout", "off"]
     if docs:
@@ -253,6 +253,23 @@ def _render(proposal_id: str, target: Path, mode: str, log: Path, docs: Path | N
     pdf = next(Path(line) for line in done.stdout.splitlines() if line.endswith(".pdf"))
     layout = target / "layout.json"
     return pdf, (json.loads(layout.read_text(encoding="utf-8")) if layout.exists() else None)
+
+
+def kept_label_cuts(directory: Path) -> list[str]:
+    html, specs = directory / "kept-print.html", directory / "chart_specs.json"
+    if not html.is_file() or not specs.is_file():
+        raise RuntimeError(f"Missing required kept print HTML/spec artifacts in {directory}")
+    return rc3_scan.label_cuts(html.read_text(encoding="utf-8"), json.loads(specs.read_text(encoding="utf-8")))
+
+
+def revision() -> str:
+    try:
+        result = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+    except OSError:
+        pass
+    return "unavailable (git or checkout metadata missing)"
 
 
 def main(argv=None) -> int:
@@ -288,14 +305,11 @@ def main(argv=None) -> int:
         pid = results[sid]["proposal_id"]
         before_pdf, _ = _render(pid, out / sid / "before", "before", log, args.docs, args.logos, before_tree)
         after_pdf, report = _render(pid, out / sid / "after", "after", log, args.docs, args.logos)
-        html = out / sid / "after" / f"{pid}-preview.html"
-        specs = out / sid / "after" / "chart_specs.json"
-        cuts = rc3_scan.label_cuts(html.read_text(encoding="utf-8"), json.loads(specs.read_text(encoding="utf-8"))) \
-            if html.exists() and specs.exists() else []
+        cuts = kept_label_cuts(out / sid / "after")
         rows.append(Row(sid, pid[:8], page_metrics(before_pdf), page_metrics(after_pdf), report,
                         scan=rc3_scan.scan_pdf(after_pdf, budgets=budgets.get(sid, ())), cuts=cuts))
         print(f"measured {sid}", file=sys.stderr)
-    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+    commit = revision()
     markdown = render_report(rows, commit=commit, when=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
                              before_tree=str(before_tree) if before_tree else None, set_name=args.set)
     args.report.parent.mkdir(parents=True, exist_ok=True)
