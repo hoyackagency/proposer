@@ -14,8 +14,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         The layout kit is what lets the PDF fill a short page well: section-tied charts and tables, a
         tightened section, a held-back filler section or a pull line, prepared by the layout editor.
-        Proposer queues a kit itself when the review settles and whenever the final draft changes, so
-        call this only to prepare one on demand. Returns 202 {run_id, state: "running"} at once. The
+        Proposer queues a kit itself when the review settles (also when automatic review is off),
+        whenever the final draft changes and when the engine offer changes, so call this only to prepare
+        one on demand. Returns 202 {run_id, state: "running"} at once. The
         export never waits for the kit: a PDF exported without a ready kit gets the cover, the break
         rules and the deterministic fit only. Poll get_layout_status until state is ready or failed.
         409 means a review or owner-answer pass is running, the proposal is not a standard proposal,

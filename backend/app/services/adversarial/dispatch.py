@@ -28,6 +28,7 @@ def settle_disabled(session):
     automatic review is off are never reviewed (and revised) later in a burst when it is
     switched on; the owner can still start a review manually. Commits nothing itself."""
     count = 0
+    proposal_ids = {}
     for item in session.exec(
         select(ReviewDispatch).where(
             ReviewDispatch.status == "queued", ReviewDispatch.panel_id == None  # noqa: E711
@@ -37,6 +38,12 @@ def settle_disabled(session):
         item.error = DISABLED_NOTE
         session.add(item)
         count += 1
+        proposal_ids[item.proposal_id] = None
+    if proposal_ids:
+        from app.services.layout import editor
+
+        for proposal_id in proposal_ids:
+            editor.try_enqueue(session, proposal_id, reason="review_disabled")
     return count
 
 
