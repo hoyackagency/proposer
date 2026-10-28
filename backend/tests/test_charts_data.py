@@ -607,3 +607,22 @@ def test_chart_money_matches_each_basis_table(basis) -> None:
     assert stacked["total_label"] == payments["total_label"] == _price(schedule, schedule.total_price)
     assert [p["price_label"] for p in stacked["parts"]] == [_price(schedule, p.price) for p in schedule.phases]
     assert [p["amount_label"] for p in payments["points"]] == [_invoice_money(schedule, i.amount) for i in schedule.invoices]
+
+
+def test_phases_spec_planned_keeps_overlaps_caption_and_band() -> None:
+    from tests.test_engagement_schedule import ALDER_WEEKS, BLACKOUT, START, alder
+
+    spec = data.phases_spec(from_pricing_model(alder(start_date=START, blackouts=[BLACKOUT]), None))
+    assert [(b["begin"], b["end"]) for b in spec["bars"]] == ALDER_WEEKS and spec["total_weeks"] == 16
+    assert spec["caption"] == data.PLANNED_CAPTION == "Bars show each milestone's planned weeks; overlapping bars run in parallel."
+    assert spec["bands"] == [{"start": 4.8, "end": 7.0, "label": "Blackout"}]
+    assert [b["weeks_label"] for b in spec["bars"]] == ["1w", "5w", "10w", "13w", "7w"]
+    assert [b["final"] for b in spec["bars"]] == [False, False, False, False, True]
+
+
+def test_phases_spec_derived_keeps_todays_caption() -> None:
+    spec = data.phases_spec(_schedule())
+    assert spec["caption"] == data.DERIVED_CAPTION == ("Each bar runs from the end of the previous milestone to that milestone's "
+                                                       "estimated completion.")
+    assert spec["bands"] == [] and [b["weeks_label"] for b in spec["bars"]] == ["4w", "4w", "4w"]
+    assert [b["final"] for b in spec["bars"]] == [False, False, True]

@@ -45,6 +45,8 @@ PAYMENT_HOLDBACK_TITLE = "{pct}% of the fee is paid at {trigger}"
 PAYMENT_TITLE = "{n} payments; the largest, {label}, is {pct}% of the fee"
 INVESTMENT_TITLE_HOLDBACKS = ("Final", "Substantial completion")
 INVESTMENT_CAPTION = "Each bar is one invoice: its amount, its share of the fee and when it is due."
+PLANNED_CAPTION = "Bars show each milestone's planned weeks; overlapping bars run in parallel."
+DERIVED_CAPTION = "Each bar runs from the end of the previous milestone to that milestone's estimated completion."
 STACKED_TITLE = "{largest} is {pct}% of the {total} investment"  # the catalog page's pricing_bar template
 KPI_TITLE = "{metric} moves from {current} to {target} {unit}"
 RISKMAP_TITLE = "{hot} of {n} risks in the high-likelihood, high-impact corner"
@@ -226,17 +228,20 @@ def _check_phases(schedule: EngagementSchedule) -> None:
 
 def phases_spec(schedule: EngagementSchedule) -> dict:
     _check_phases(schedule)
+    final = max(range(len(schedule.phases)), key=lambda i: (schedule.phases[i].end, i))
     bars = [{"id": p.id, "label": p.label, "begin": round(p.begin, 2), "end": round(p.end, 2), "hours": p.hours,
-             "hours_label": pricing_hours(schedule, p.hours)} for p in schedule.phases]
+             "hours_label": pricing_hours(schedule, p.hours), "weeks_label": f"{_num(round(p.end - p.begin, 1))}w",
+             "final": i == final} for i, p in enumerate(schedule.phases)]
     largest = max(schedule.phases, key=lambda p: p.hours)
     weeks = round(schedule.timeline_weeks, 1)
     return {
         "kind": "phases", "title": "Milestones over time",
-        "caption": "Each bar runs from the end of the previous milestone to that milestone's estimated completion.",
+        "caption": PLANNED_CAPTION if schedule.phase_basis == "planned" else DERIVED_CAPTION,
         "alt": (f"{_plural(len(bars), 'milestone')} over {_num(weeks)} weeks; {_title_label(largest.id)} is the largest at "
                 f"{_num(largest.hours)} hours."),
         "source": SOURCE, "width": WIDTH, "height": row_height("phases", len(bars)),
         "axis": "weeks", "total_weeks": weeks, "bars": bars,
+        "bands": [{"start": round(b.start_week, 2), "end": round(b.end_week, 2), "label": b.label} for b in schedule.bands],
     }
 
 

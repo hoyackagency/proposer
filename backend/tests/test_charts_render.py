@@ -505,3 +505,21 @@ def test_many_payment_amounts_stay_inside_and_keep_the_table_strings(months, fin
                    for i, a in enumerate(boxes) for b in boxes[i + 1:])
     for point in spec["points"]:
         assert f'>{point["amount_label"]}<' in image.svg
+
+
+@needs_chromium
+def test_phases_draws_ramp_durations_diamonds_and_the_band_behind_the_bars() -> None:
+    from app.services.charts import data
+    from app.services.engagement import from_pricing_model
+    from tests.test_engagement_schedule import BLACKOUT, START, alder
+
+    spec = data.phases_spec(from_pricing_model(alder(start_date=START, blackouts=[BLACKOUT]), None))
+    svg = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / "phases-planned").svg
+    fills = re.findall(r'class="bar"[^>]*? fill="([^"]+)"', svg)
+    assert fills == list(design_tokens.BLUE_RAMP) and len(set(fills)) == 5  # bar i takes ramp q(i+1)
+    assert svg.count('class="band"') == 1 and svg.index('class="band"') < svg.index('class="bar"')  # behind the bars
+    x, width = (float(v) for v in re.search(r'class="band" x="([\d.]+)" y="[\d.]+" width="([\d.]+)"', svg).groups())
+    assert 230 < x and x + width <= spec["width"] - 84  # inside the plot, inside the SVG
+    assert ">Blackout</text>" in svg
+    assert all(f">{label}</text>" in svg for label in ("1w", "5w", "10w", "13w", "7w"))
+    assert svg.count('class="diamond') == 5 and svg.count('class="diamond final"') == 1
