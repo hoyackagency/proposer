@@ -140,6 +140,9 @@ def test_pipeline_exports_with_kit(pipeline) -> None:
     assert kit_call.body["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
     assert "Set draft_hash" in kit_call.user_text and DRAFT["issues_you_face"][:60] in kit_call.user_text
     layout = result.checks["pdf"]["layout"]
+    assert layout["repairs"], layout   # LC1: this scenario must place at least one kit item
+    assert any(r["rung"] in ("chart", "labelled_figure", "pull_line", "filler", "tightened") for r in layout["repairs"]), layout
+    assert all(r["rung"] != "pull_line" or r["detail"].startswith("graph tried: ") for r in layout["repairs"]), layout
     assert layout["kit_state"] == "ready" and layout["renders"] <= 4, layout
     assert result.checks["docx"]["layout"] is None  # repairs are PDF-only
     status = flow._ok(pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/automatic-review"))

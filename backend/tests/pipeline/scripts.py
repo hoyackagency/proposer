@@ -22,7 +22,7 @@ NEW_LIMITATION = "Delivery dates are proposed and become firm only after Acme ac
 # limitation that quotes the answer's own wording.
 OWNER_ANSWER = "Human approval stays on every ERP posting, and round-the-clock support is not part of this pilot."
 ANSWER_LIMITATION = "Round-the-clock support is not part of this pilot; human approval stays on every ERP posting."
-PULL_LINE = "Clear scope early makes every later decision easier."
+PULL_LINE = "Shared visibility makes every handoff easier to trust."
 MILESTONE_SCOPE = "Delivers the agreed work for stage {id} of the Acme program."
 SCENE = "A commercial highway corridor at dusk with rows of roadway lights along a gently curving road."
 FINDING_PROFILE = "adversary-cfo-astra"
@@ -129,9 +129,10 @@ def milestone_scopes(call: Call) -> str:
 
 def layout_kit(call: Call) -> str:
     """The layout editor's one structured answer: a numeric candidate for Pricing (no rows: registry code computes the
-    roadmap) and one pull line; draft_hash is a placeholder the app overwrites with the stored draft's hash."""
-    return LayoutKit(draft_hash="scripted", candidates=[ChartCandidate(section="Pricing", kind="phases")],
-                     pull_lines=[PullLine(section="Overview & Objectives", text=PULL_LINE)]).model_dump_json()
+    pricing breakdown) and one pull line for the small Issues hole; draft_hash is a placeholder the app overwrites with the
+    stored draft's hash."""
+    return LayoutKit(draft_hash="scripted", candidates=[ChartCandidate(section="Pricing", kind="pricing_bar")],
+                     pull_lines=[PullLine(section="Issues You Face", text=PULL_LINE)]).model_dump_json()
 
 
 def standard_script(models: dict[str, str]) -> dict:
