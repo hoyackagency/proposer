@@ -415,3 +415,21 @@ def test_docx_msa_signature_and_approval_blocks_chain(fake_render, standard_boun
     approval = paragraphs[first:first + 3]
     assert [x.text for x in approval] == ["Approval", "Client signature: ____ Date: ____", "Hoyack signature: ____ Date: ____"]
     assert all(x.paragraph_format.keep_with_next for x in approval[:-1]) and approval[-1].paragraph_format.keep_with_next is not True
+
+
+def test_docx_approval_and_schedule_intro_keep_with_next(fake_render, standard_bound) -> None:
+    """rc.3 §3.6 and §3.7 in Word: the paragraph before the Approval heading keeps with it, and a schedule's intro keeps with
+    its table; the block's own last line is left as it was."""
+    from tests.test_msa_2026 import TEMPLATE
+
+    s, p, tmp_path = standard_bound
+    tail = ("\n### Schedule A-2 — Fees\n\nThe fees below.\n\n| Item | Amount |\n| --- | ---: |\n| Build | $1,000 |\n\n"
+            "Closing clause.\n\n## **Approval**\n\nClient signature: ____ Date: ____\n")
+    (tmp_path / "MSA-2026.md").write_text(TEMPLATE + tail)
+    paragraphs = Document(_docx(s, p, tmp_path)).paragraphs
+    texts = [x.text for x in paragraphs]
+    intro = texts.index("The fees below.")
+    assert paragraphs[intro].paragraph_format.keep_with_next is True
+    approval = texts.index("Approval")
+    assert texts[approval - 1] == "Closing clause." and paragraphs[approval - 1].paragraph_format.keep_with_next is True
+    assert paragraphs[texts.index("Client signature: ____ Date: ____")].paragraph_format.keep_with_next is not True

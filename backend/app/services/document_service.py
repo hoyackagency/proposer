@@ -121,9 +121,10 @@ CHART_PRINT_UNITS = 1100
 TILES_PRINT_UNITS = 350
 # A table with more body rows than this may break across pages (its header row repeats).
 LONG_TABLE_ROWS = 12
-# Blocks that print as one unit (spec §5.2): heading text -> the level whose next heading closes the block (the MSA's
-# Signatures article, the Statement of Work's Approval block). The glance tail starts at its first run-in label.
-KEPT_BLOCK_HEADINGS: dict[str, int] = {"Signatures": 1, "Approval": 2}
+# Blocks that print as one unit (spec §5.2): heading text -> (the level whose next heading closes the block, whether the block
+# also keeps with the block before it). The MSA's Signatures article; the Statement of Work's Approval block, which pulls the
+# block before it onto its page so it never prints alone (rc.3 §3.6, D4). The glance tail starts at its first run-in label.
+KEPT_BLOCK_HEADINGS: dict[str, tuple[int, bool]] = {"Signatures": (1, False), "Approval": (2, True)}
 GLANCE_TAIL_LABELS = ("Assumptions", "Out of scope")
 CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
 VISUAL_CSS = design_tokens.VISUAL_CSS
@@ -1251,11 +1252,14 @@ def _parse_markdown(
         figure_count += 1
         return f"{figure_section}.{figure_count}"
 
-    def open_keep(kind: str) -> None:
+    def open_keep(kind: str, with_previous: bool = False) -> None:
         nonlocal keep_open, block_start
         if kind == "block":
             block_start = len(output)
-        output.append('<div class="keep-with-next">' if kind == "next" else '<div class="keep-together">')
+        if kind == "next":
+            output.append('<div class="keep-with-next">')
+        else:
+            output.append('<div class="keep-together keep-with-previous">' if with_previous else '<div class="keep-together">')
         keep_open = kind
 
     def close_keep() -> None:
@@ -1275,9 +1279,10 @@ def _parse_markdown(
         nonlocal keep_level
         if not wrappers_allowed:
             return
-        if KEPT_BLOCK_HEADINGS.get(text) == level:
+        kept = KEPT_BLOCK_HEADINGS.get(text)
+        if kept is not None and kept[0] == level:
             close_keep()
-            open_keep("block")
+            open_keep("block", with_previous=kept[1])
             keep_level = level
         elif keep_open == "block" and level <= keep_level:
             close_keep()
@@ -1558,7 +1563,7 @@ def _parse_markdown(
                 in_msa = True
                 class_name = "msa"
             if skip_body:
-                if (in_msa and KEPT_BLOCK_HEADINGS.get(text) == level) or (level == 1 and class_name):
+                if (in_msa and KEPT_BLOCK_HEADINGS.get(text, (0, False))[0] == level) or (level == 1 and class_name):
                     skip_body = False  # the contract's Signatures or Approval block starts and stays; or the next section opens
                 else:
                     continue  # a sub-heading, or an authored heading, inside the replaced prose
@@ -2158,6 +2163,8 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
             rows = [rows[0], *rows[2:]]
         if not rows:
             return
+        if doc.paragraphs and doc.paragraphs[-1].text.strip():
+            doc.paragraphs[-1].paragraph_format.keep_with_next = True  # a schedule's intro stays with its table (rc.3 §3.7)
         table = doc.add_table(rows=1, cols=len(rows[0]))
         table.style = "Table Grid"
         for index, value in enumerate(rows[0]):
@@ -2182,9 +2189,12 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
         """The Signatures and Approval blocks keep together: one opens at its heading and closes at the next heading of
         its level or higher (or of another kept block)."""
         nonlocal kept_start, kept_level
-        opens = KEPT_BLOCK_HEADINGS.get(text) == level
+        kept = KEPT_BLOCK_HEADINGS.get(text, (0, False))
+        opens = kept[0] == level
         if kept_start is not None and (opens or level <= kept_level):
             close_kept()
+        if opens and kept[1] and doc.paragraphs:
+            doc.paragraphs[-1].paragraph_format.keep_with_next = True  # Approval pulls the block before it onto its page
         if opens:
             kept_start, kept_level = len(doc.paragraphs), level
         _add_section_heading(doc, text, level=level, toc=toc)

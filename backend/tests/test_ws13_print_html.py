@@ -336,9 +336,9 @@ def test_signature_block_kept_together() -> None:
     assert ('<div class="keep-together">\n<h1>Signatures</h1>\n<p>IN WITNESS WHEREOF.</p>\n<h2>Client</h2>\n<p>By: ____</p>\n'
             '<p>Date: ____</p>\n<h2>Hoyack LLC</h2>\n<p>By: ____</p>\n<p>Date: ____</p>\n</div>\n'
             '<div class="keep-with-next">\n<h1>Exhibit A Statement of Work</h1>\n<p>Project: X</p>\n</div>') in html
-    assert ('<div class="keep-together">\n<h2>Approval</h2>\n<p>Client signature: ____ Date: ____</p>\n'
+    assert ('<div class="keep-together keep-with-previous">\n<h2>Approval</h2>\n<p>Client signature: ____ Date: ____</p>\n'
             '<p>Hoyack signature: ____ Date: ____</p>\n</div>\n</section>') in html
-    assert docs.KEPT_BLOCK_HEADINGS == {"Signatures": 1, "Approval": 2}
+    assert docs.KEPT_BLOCK_HEADINGS == {"Signatures": (1, False), "Approval": (2, True)}
 
 
 def test_glance_tail_kept_together(standard_bound) -> None:
@@ -382,3 +382,32 @@ def test_keep_unit_closes_after_a_list_that_swallowed_a_text_line() -> None:
     section = html[html.index('<section class="section pricing'):]
     assert section.count('<div class="keep-with-next">') == 1
     assert section.index("<li>b</li>") < section.index("</ul>") < section.index("</div>") < section.index("<p>After.</p>")
+
+
+SOW_TAIL = ("# T\n\n# Master Services Agreement\n\nTerms.\n\n# Signatures\n\nIN WITNESS WHEREOF.\n\n## Client\n\nBy: ____\n\n"
+            "# Exhibit A Statement of Work\n\nProject: X\n\n### Schedule A-2 — Fees\n\nThe fees below.\n\n"
+            "| Item | Amount |\n| --- | ---: |\n| Build | $1,000 |\n\n## Approval\n\nClient signature: ____ Date: ____\n")
+
+
+def test_approval_keeps_with_the_block_before_it_and_signatures_does_not() -> None:
+    """rc.3 §3.6 (D4): the Approval block pulls the block before it onto its page; Signatures stays a plain kept block."""
+    html = docs._parse_markdown(SOW_TAIL, Path("/tmp"))
+    assert '<div class="keep-together keep-with-previous">\n<h2>Approval</h2>\n<p>Client signature: ____ Date: ____</p>\n</div>' in html
+    assert '<div class="keep-together">\n<h1>Signatures</h1>' in html and html.count("keep-with-previous") == 1
+    assert docs.KEPT_BLOCK_HEADINGS == {"Signatures": (1, False), "Approval": (2, True)}
+
+
+def test_schedule_heading_and_intro_sit_right_before_their_table() -> None:
+    """rc.3 §3.7: the schedule's heading and intro are one keep-with-next unit and the table follows it directly, so the
+    `.keep-with-next + table` rule holds the table's first row on the unit's page."""
+    html = docs._parse_markdown(SOW_TAIL, Path("/tmp"))
+    assert '<div class="keep-with-next">\n<h3>Schedule A-2 — Fees</h3>\n<p>The fees below.</p>\n</div>\n<table>\n' in html
+
+
+def test_keep_with_previous_and_table_rules_follow_the_break_rules_switch(monkeypatch) -> None:
+    css = dt.break_rules_css()
+    assert ".keep-with-previous { break-before: avoid; page-break-before: avoid; }" in css
+    assert ".keep-with-next + table { break-before: avoid; page-break-before: avoid; }" in css
+    monkeypatch.setattr(dt, "BREAK_RULES_ENABLED", False)
+    assert dt.break_rules_css() == "" and "keep-with-previous {" not in dt.print_css(
+        preview=False, charts=False, visuals=False, header_left="T", header_right="C", footer_left="F", fonts="")
