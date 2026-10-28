@@ -743,6 +743,44 @@ def _existing_kinds(section_texts: dict[str, str]) -> list[str]:
     return kinds
 
 
+class _DeclineAttempt(NamedTuple):
+    decline: Declined
+    section: str | None
+    end_offset: int | None
+
+
+def _decline_attempt(decline: Declined, measure: LayoutMeasure) -> _DeclineAttempt:
+    """Keep a planning page's position within its section, before later renders move it."""
+    match = re.fullmatch(r"page (\d+) \((.+)\)", decline.item)
+    if match is None:
+        return _DeclineAttempt(decline, None, None)
+    page, section = int(match.group(1)), match.group(2)
+    end = next((end.page for end in measure.sections if end.heading == section), None)
+    valid = any(p.page == page and section in p.sections for p in measure.pages)
+    offset = end - page if valid and end is not None and end >= page else None
+    return _DeclineAttempt(decline.model_copy(update={"planned_page": page}), section, offset)
+
+
+def _reported_declines(attempts: Sequence[_DeclineAttempt], measure: LayoutMeasure) -> list[Declined]:
+    """Remap history to the kept section page, never to unrelated body/front-matter/contract ink.
+
+    A removed section or continuation page remains section-scoped history with its original
+    planned_page/render provenance. Repeated and discarded attempts remain distinct.
+    """
+    ends = {end.heading: end.page for end in measure.sections}
+    pages = {page.page: page.sections for page in measure.pages}
+    result = []
+    for decline, section, offset in attempts:
+        if section is None:
+            result.append(decline)
+            continue
+        page = ends[section] - offset if section in ends and offset is not None else None
+        item = (f"page {page} ({section})" if section in pages.get(page, ())
+                else f"section {section} (planning history)")
+        result.append(decline.model_copy(update={"item": item}))
+    return result
+
+
 def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasure]], *, kit: LayoutKit | None, kit_state: KitState,
                     draft_raw: dict, section_texts: dict[str, str], include_charts: bool, page_count_hint: int,
                     limits: Limits = LIMITS, seed: int, short_bid: bool = False, redraw: Redraw | None = None,
@@ -758,7 +796,7 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
     state = initial_state(section_texts)
     state.table_heights = table_heights
     overrides, applied, planned = LayoutOverrides(sentinels=True), [], []
-    declined_all: dict[tuple[str, str], Declined] = {}
+    declined_all: list[_DeclineAttempt] = []
     left_by_section: dict[str, Declined] = {}
     # Preserve each page's latest planning result, even when a fallback succeeds
     # and there is no LEFT decline. Offsets from the section end survive earlier
@@ -798,7 +836,7 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         last_other: dict[str, str] = {}
         for decline in declined:
             decline = decline.model_copy(update={"render": renders})
-            declined_all.setdefault((decline.item, decline.reason), decline)
+            declined_all.append(_decline_attempt(decline, measure))
             match = re.fullmatch(r"page \d+ \((.+)\)", decline.item)
             if match is None:
                 continue
@@ -875,7 +913,7 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
     report = LayoutReport(
         kit_state=kit_state, renders=renders,
         pages=[PageOut(page=page.page, fill=round(page.fill, 3), sections=list(page.sections)) for page in best.measure.pages],
-        repairs=repair_rows, declined=list(declined_all.values()),
+        repairs=repair_rows, declined=_reported_declines(declined_all, best.measure),
         kinds_used=[*kinds, *dict.fromkeys(r.kind for r in best.applied if r.kind and r.kind not in kinds)],
         left=left,
         wording=[PlacedWording(rung=r.rung, section=r.target or r.hole.section, text=r.wording) for r in best.applied if r.wording],
