@@ -416,6 +416,19 @@ class _Acceptance:
                 source_tokens = iter(tokens(source))
                 if not all(any(token == backed for backed in source_tokens) for token in tokens(claim)):
                     continue
+                # An infinitive commitment can belong to an embedded actor: "we ask you to refund"
+                # does not license "we refund". Keep its governing actor/predicate prefix intact.
+                governed = []
+                for phrase in self.deps.commitment_phrases(source):
+                    if family(phrase) not in families:
+                        continue
+                    action = re.search(re.escape(phrase), source, re.I)
+                    prefix = source[:action.start()] if action else ""
+                    if re.search(r"\bto\b", prefix, re.I):
+                        target_tokens = iter(tokens(claim))
+                        governed.append(all(any(token == backed for backed in target_tokens) for token in tokens(prefix)))
+                if governed and not all(governed):
+                    continue
                 if re.search(r"\b(?:require|requires|with) your approval\b", source, re.I) and "approval" not in claim.lower():
                     continue
                 supported = True

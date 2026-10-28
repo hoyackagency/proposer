@@ -589,10 +589,14 @@ def _labelled_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides
 
 
 def _pull_line_rung(hole: Hole, kit: LayoutKit, *, new: LayoutOverrides, state: PassState, limits: Limits,
-                    tried: list[str]) -> Repair | None:
+                    tried: list[str], section_text: str, declined: list[Declined]) -> Repair | None:
     section = hole.section
     line = next((p for p in kit.pull_lines if p.section == section), None)
     if line is None or state.added_per_section.get(section, 0) >= limits.max_added_per_section:
+        return None
+    problems = claim_rule_hits(section, [line.text], section_text)
+    if problems:
+        declined.append(Declined(item=f"pull line {section}", reason="; ".join(problems)))
         return None
     new.inserts.append(SectionInsert(heading=section, html=f'<div class="pull-line">{html.escape(line.text)}</div>', wording=line.text, kind=None))
     state.added_per_section[section] = state.added_per_section.get(section, 0) + 1
@@ -618,7 +622,8 @@ def _kit_rungs(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, cap: int, 
 
     def pull_line() -> Repair | None:
         tried = list(dict.fromkeys(d.reason for d in declined if d.item == f"page {hole.page} ({hole.section})"))
-        return _pull_line_rung(hole, kit, new=new, state=state, limits=limits, tried=tried)
+        return _pull_line_rung(hole, kit, new=new, state=state, limits=limits, tried=tried,
+                               section_text=section_texts.get(hole.section, ""), declined=declined)
 
     def filler() -> Repair | None:
         return _filler_rung(hole, kit, cap=cap, new=new, state=state, include_charts=include_charts, limits=limits, seed=seed,
