@@ -1,5 +1,6 @@
 """Task 9: run_layout_pass with a kit — the report's wording, charts off, non-ready kits, Upwork masking, export plumbing."""
 
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -300,3 +301,18 @@ def test_kept_resize_residual_hole_reports_its_latest_height(tmp_path, monkeypat
     assert left.reason == CHART_SMALL.format(h=height, free=0.26)
     assert result.overrides.inserts[0].html == '<svg height="420"/>'
     assert result.renders == len(calls) == 4
+
+
+def test_markdown_drops_the_same_chart_the_pdf_drops(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
+    """OI-LC2: the Markdown export runs today's charts through the export-text-rule guard the PDF and the DOCX run, so the
+    failing chart prints no figure line and the check report names it."""
+    s, proposal, _ = standard_bound
+    inner = charts.render.render_chart
+    monkeypatch.setattr(charts.render, "render_chart",
+                        lambda spec, cache_dir=None: inner({**spec, "title": "Kickoff on TBD"} if spec["kind"] == "investment" else spec, cache_dir))
+    record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md", persist=False)
+    text = (tmp_path / "md" / record.filename).read_text(encoding="utf-8")
+    assert "Kickoff on TBD" not in text and "*Figure: Milestones over time." in text
+    assert not re.search(r"\*Figure: (?:\d+% of the fee is paid at|\d+ payments; the largest)", text)   # Task 8's investment titles
+    report = CheckReport.model_validate_json(record.check_report_json)
+    assert any("Chart investment was left out" in f.message and TEXT_RULE in f.message for f in report.findings)

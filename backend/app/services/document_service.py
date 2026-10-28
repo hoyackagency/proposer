@@ -395,7 +395,8 @@ def _write_markdown_file(session: Session, proposal_id: UUID, output_dir: Path, 
     visuals = _export_visuals(session, proposal, client, draft)
     markdown = _render_markdown(proposal, client, qa, pricing, draft, output_dir, visuals=visuals)
     if chart_links:
-        markdown = _chart_markdown_links(markdown, _draft_charts(draft), output_dir)
+        # The export text rules guard these charts as they guard the PDF's and the DOCX's (OI-LC2): the same charts drop.
+        markdown = _chart_markdown_links(markdown, _guard_chart_text(_draft_charts(draft)), output_dir)
         markdown = visual_placement.markdown_export_lines(markdown, visuals)
     path.write_text(markdown, encoding="utf-8")
     return proposal, client, pricing, draft, path, visuals
@@ -412,7 +413,7 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
     with discarded_on_failure(path):
         facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                                engine_run_changed=draft_run_mismatch(session, proposal, draft),
-                               chart_omissions=(_draft_charts(draft) or {}).get("omitted", []),
+                               chart_omissions=(_guard_chart_text(_draft_charts(draft)) or {}).get("omitted", []),
                                visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="md", path=path, filename=path.name,
                       version=proposal.version, text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts,
