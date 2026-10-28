@@ -2182,8 +2182,18 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
         opens = kept[0] == level
         if kept_start is not None and (opens or level <= kept_level):
             close_kept()
-        if opens and kept[1] and doc.paragraphs:
-            doc.paragraphs[-1].paragraph_format.keep_with_next = True  # Approval pulls the block before it onto its page
+        if opens and kept[1]:
+            # Approval pulls the preceding content onto its page, through any spacing paragraphs after a table.
+            for block in reversed(list(doc.iter_inner_content())):
+                if isinstance(block, Paragraph):
+                    block.paragraph_format.keep_with_next = True
+                    if block.text.strip():
+                        break
+                else:  # a table's final row joins the spacer/heading; earlier rows can still paginate normally
+                    for cell in block.rows[-1].cells:
+                        for paragraph in cell.paragraphs:
+                            paragraph.paragraph_format.keep_with_next = True
+                    break
         if opens:
             kept_start, kept_level = len(doc.paragraphs), level
         _add_section_heading(doc, text, level=level, toc=toc)
