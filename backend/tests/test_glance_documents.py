@@ -64,14 +64,14 @@ def test_markdown_figures(fake_render, standard_bound) -> None:
     md = _markdown(s, proposal, tmp_path / "md")
     glance, pricing = _section(md, GLANCE_HEADING), _section(md, "Pricing")
     assert len(FIGURE_RE.findall(glance)) == 1 and re.match(r"\d+% of the fee is paid at |\d+ payments; the largest, ", FIGURE_RE.findall(glance)[0])
-    assert len(FIGURE_RE.findall(pricing)) == 2
-    assert len(FIGURE_RE.findall(md)) == 3 and "<!-- chart:" not in md
+    assert len(FIGURE_RE.findall(pricing)) == 1
+    assert len(FIGURE_RE.findall(md)) == 2 and "<!-- chart:" not in md
 
 
-def test_preview_three_figures(fake_render, standard_bound) -> None:
+def test_preview_two_figures(fake_render, standard_bound) -> None:
     s, proposal, _ = standard_bound
     html = docs.render_preview_html(s, proposal.id)
-    assert html.count('<figure class="chart"') == 3
+    assert html.count('<figure class="chart"') == 2
     glance = html[html.index('<section class="section glance density-dense">'):html.index("Overview &amp; Objectives</h1>")]
     assert glance.count('<figure class="chart"') == 1 and '<svg class="investment">' in glance
     # The page's bold sub-headings are run-in labels, never 18 pt cover brand lines.
@@ -100,14 +100,14 @@ def _docx_figures(path) -> list[tuple[str, str]]:
     return found
 
 
-def test_docx_three_charts_and_heading(fake_render, standard_bound) -> None:
+def test_docx_two_charts_and_heading(fake_render, standard_bound) -> None:
     s, proposal, tmp_path = standard_bound
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
     bound = engagement_binding.bind(s, proposal, bind_standard(s, proposal, docs.latest_proposal_draft(s, proposal.id), charts=True),
                                     charts=True)
     alt = {kind: image.alt for kind, image in bound.engine_charts["images"].items()}
     figures = _docx_figures(tmp_path / "docx" / record.storage_key)
-    assert figures == [(GLANCE_HEADING, alt["investment"]), ("Pricing", alt["phases"]), ("Pricing", alt["hours"])]
+    assert figures == [(GLANCE_HEADING, alt["investment"]), ("Pricing", alt["phases"])]
     doc = Document(tmp_path / "docx" / record.storage_key)
     assert [p.text for p in doc.paragraphs if p.style.name == "Section Heading" and p.text.endswith(GLANCE_HEADING)] == [f"1\t{GLANCE_HEADING}"]
     label = next(p for p in doc.paragraphs if p.text == "Out of scope")  # a bold run, as the print HTML shows it
@@ -159,20 +159,20 @@ def test_include_glance_false(fake_render, standard_bound) -> None:
     s, proposal, tmp_path = standard_bound
     _set(s, proposal, include_glance=False)
     md = _markdown(s, proposal, tmp_path / "md")
-    assert GLANCE_HEADING not in md and len(FIGURE_RE.findall(md)) == 2
+    assert GLANCE_HEADING not in md and len(FIGURE_RE.findall(md)) == 1
     html = docs.render_preview_html(s, proposal.id)
-    assert GLANCE_HEADING not in html and html.count('<figure class="chart"') == 2
+    assert GLANCE_HEADING not in html and html.count('<figure class="chart"') == 1
     record = docs.generate_docx(s, proposal.id, force=True, output_dir=tmp_path / "docx")
     doc = Document(tmp_path / "docx" / record.storage_key)
     assert GLANCE_HEADING not in _docx_toc(doc) and "Overview & Objectives" in _docx_toc(doc)
-    assert GLANCE_HEADING not in _docx_sections(doc) and len(_docx_figures(tmp_path / "docx" / record.storage_key)) == 2
+    assert GLANCE_HEADING not in _docx_sections(doc) and len(_docx_figures(tmp_path / "docx" / record.storage_key)) == 1
 
 
 def test_include_glance_false_skips_the_investment_render(fake_render, standard_bound) -> None:
     s, proposal, _ = standard_bound
     _set(s, proposal, include_glance=False)
     bound = engagement_binding.bind(s, proposal, docs.latest_proposal_draft(s, proposal.id), charts=True)
-    assert set(bound.engine_charts["images"]) == {"phases", "hours"} and bound.engine_charts["omitted"] == []
+    assert set(bound.engine_charts["images"]) == {"phases"} and bound.engine_charts["omitted"] == []
 
 
 def test_include_charts_false_keeps_page(fake_render, standard_bound) -> None:
@@ -187,7 +187,7 @@ def test_include_charts_false_keeps_page(fake_render, standard_bound) -> None:
     assert _docx_figures(tmp_path / "docx" / record.storage_key) == []
 
 
-def test_no_terms_two_charts(fake_render, standard_bound) -> None:
+def test_no_terms_one_chart(fake_render, standard_bound) -> None:
     from app.services.proposal_writer_service import _render_pricing_model_markdown
 
     s, proposal, tmp_path = standard_bound
@@ -198,7 +198,7 @@ def test_no_terms_two_charts(fake_render, standard_bound) -> None:
     md = _markdown(s, proposal, tmp_path / "md")
     glance = _section(md, GLANCE_HEADING)
     assert SUMMARY in glance and "| When |" not in glance and "Payment terms:" not in glance
-    assert FIGURE_RE.findall(glance) == [] and len(FIGURE_RE.findall(md)) == 2
+    assert FIGURE_RE.findall(glance) == [] and len(FIGURE_RE.findall(md)) == 1
 
 
 def test_stray_dollars_quiet_and_total_mismatch_scans(fake_render, standard_bound, monkeypatch) -> None:

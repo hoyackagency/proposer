@@ -164,7 +164,7 @@ def test_glance_fit_level_3_redraws_investment_at_the_fit_height(standard_bound,
     s, p, _ = standard_bound
     draft = _bound_draft(s, p)
     charts = docs._draft_charts(draft)
-    assert set(charts["images"]) == {"investment", "phases", "hours"}
+    assert set(charts["images"]) == {"investment", "phases"}
     specs: list[dict] = []
     faked = chart_service.render.render_chart  # the fake_render fixture's fake
 
@@ -223,9 +223,9 @@ def test_insert_appended_after_section_content_and_numbered(standard_bound, fake
                      r'</figure>\n</section>$', _section(html, "Issues You Face"))
     assert _section(html, "Pricing").endswith(
         '<figure class="chart"><svg class="pricing_bar"><title>Share by phase</title></svg><figcaption class="numbered">'
-        '<span class="fig-num">Figure 6.3</span> — Build is 58% of the total</figcaption></figure>\n</section>')
+        '<span class="fig-num">Figure 6.2</span> — Build is 58% of the total</figcaption></figure>\n</section>')
     assert re.search(r'<p[^>]*>o</p>\n</div>\n<div class="pull-line">Build once, run everywhere\.</div>\n</section>$', _section(html, "Overview & Objectives"))
-    assert _figures(html) == ["1.1", "3.1", "6.1", "6.2", "6.3"]  # a pull line takes no number
+    assert _figures(html) == ["1.1", "3.1", "6.1", "6.2"]  # a pull line takes no number
     text = extract.from_print_html(html)
     assert any("Build once, run everywhere." in sec.text for sec in text.sections)  # a pull line is checked text
     assert not any("Unbilled work" in sec.text or "58%" in sec.text for sec in text.sections)  # figure text is hidden, as charts today
@@ -309,8 +309,8 @@ def test_replace_swaps_body_keeps_heading(standard_bound, fake_render) -> None:
                         r"<p>Shorter overview\.</p>\n</div>\n</section>", _section(html, "Overview & Objectives"))
     pricing = _section(html, "Pricing")
     assert "<p>Pricing, tightened.</p>" in pricing and "<table" not in pricing
-    assert pricing.count('<figure class="chart">') == 2  # marker lines survive a swap: the figures stay
-    assert _figures(html) == ["1.1", "6.1", "6.2"]
+    assert pricing.count('<figure class="chart">') == 1  # marker lines survive a swap: the figure stays
+    assert _figures(html) == ["1.1", "6.1"]
     assert _section(html, "Issues You Face") == _section(_html(s, p, tmp_path), "Issues You Face")
     assert "<p>o</p>" not in html
 
@@ -453,7 +453,7 @@ def test_filler_is_numbered_section_without_page_break(standard_bound, fake_rend
     assert html.index("Solutions That Define Success</h1>") < html.index("How we run the engagement</h1>") < html.index("Scope Limitations (Phase 1)</h1>")
     assert "<td>5  How we run the engagement</td>" in html and "<td>6  Scope Limitations (Phase 1)</td>" in html
     assert "<td>7  Pricing</td>" in html and "<td>8  Executive Summary</td>" in html
-    assert _figures(html) == ["1.1", "5.1", "7.1", "7.2"]  # the filler's own figure, then Pricing renumbered
+    assert _figures(html) == ["1.1", "5.1", "7.1"]  # the filler's own figure, then Pricing renumbered
     assert ".proposed-label {" in html
     assert ".section.filler {" not in html  # no rule of its own: `.section.compact` (the component CSS) removes the page break
     # An anchor the document does not have: the filler is ignored, nothing else changes.
@@ -552,8 +552,8 @@ def test_levers_keep_the_measurement_marks_where_the_pass_reads_them(standard_bo
     slugs = sentinel_slugs(marked)
     assert slugs.count("how-we-run-the-engagement") == 1 and "how-we-run-the-engagement-fig1" in slugs
     assert slugs.index("how-we-run-the-engagement-fig1") < slugs.index("how-we-run-the-engagement") < slugs.index("scope-limitations-phase-1")
-    assert slugs[slugs.index("pricing-fig2") + 1] == "pricing-fig3" and "overview-objectives" in slugs
-    assert f"Share by phase</figcaption>\n{sentinel_html('pricing-fig3')}</figure>" in marked
+    assert slugs[slugs.index("pricing-fig1") + 1] == "pricing-fig2" and "overview-objectives" in slugs
+    assert f"Share by phase</figcaption>\n{sentinel_html('pricing-fig2')}</figure>" in marked
     # An insert placed above the section's closing rule keeps its figure sentinel last in its figure and the section's sentinel last.
     assert (f"Timeline</figcaption>\n{sentinel_html('executive-summary-fig1')}</figure>\n<hr>\n"
             f"{sentinel_html('executive-summary')}\n</section>") in marked

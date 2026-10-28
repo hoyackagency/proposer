@@ -551,3 +551,9 @@ def test_failed_resize_keeps_the_original_insert_and_counters(monkeypatch) -> No
     assert first.inserts == second.inserts and first.inserts[0] is second.inserts[0]
     assert state.stretched[PRICING].px == 211 and state.charts_total == state.added_per_section[PRICING] == 1
     assert repairs == [] and Declined(item=f"page 9 ({PRICING})", reason=NOT_DRAWN) in declined
+
+
+def test_a_printed_phases_chart_spends_the_hours_kind() -> None:
+    """Q1: a stored kit that nominates "hours" (kits before rc.3 were offered every kind) never prints it beside phases."""
+    assert repair.initial_state({"Pricing": "Text.\n\n<!-- chart:phases -->\n"}).used_kinds == {"phases", "hours"}
+    assert repair.initial_state({"Pricing": "Text."}).used_kinds == set()

@@ -269,11 +269,12 @@ def test_blackouts_without_start_date_draw_no_band():
 def test_inclusive_single_day_blackout_keeps_the_first_working_day(day, expected):
     window = DateRange(start=day, end=day)
     assert blackout_week_bounds(START, window) == expected
-    schedule = from_pricing_model(alder(start_date=START, blackouts=[window]), None)
+    weeks = [expected, *ALDER_WEEKS[1:]]
+    schedule = from_pricing_model(alder(weeks=weeks, start_date=START, blackouts=[window]), None)
     assert schedule.bands == (Band(*expected, "Blackout"),)
     # Task 14's half-open milestone overlap check catches work on the first day.
     begin, end = blackout_week_bounds(START, window)
     overlaps = lambda a, b: a < end and b > begin
-    assert overlaps(begin, end)
+    assert overlaps(schedule.phases[0].begin, schedule.phases[0].end)
     assert not overlaps(begin - 0.2, begin)
     assert not overlaps(end, end + 0.2)

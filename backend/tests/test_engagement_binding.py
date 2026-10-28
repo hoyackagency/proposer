@@ -74,12 +74,12 @@ def test_markers_after_a_table_that_ends_the_text() -> None:
     assert insert_markers(text, ()) == text
 
 
-def test_bind_model_path_renders_three(fake_render, standard_bound) -> None:
+def test_bind_model_path_renders_two(fake_render, standard_bound) -> None:
     s, proposal, _ = standard_bound
     d = bind(s, proposal, bind_standard(s, proposal, _latest(s, proposal), charts=True), charts=True)
-    assert set(d.engine_charts["images"]) == {"phases", "hours", "investment"}
+    assert set(d.engine_charts["images"]) == {"phases", "investment"}
     assert d.engagement["schedule"].basis == "model"
-    assert "<!-- chart:phases -->" in d.pricing and "<!-- chart:hours -->" in d.pricing
+    assert "<!-- chart:phases -->" in d.pricing and "<!-- chart:hours -->" not in d.pricing
     assert "<!-- chart:investment -->" not in d.pricing  # the glance page carries it (Task 6)
     assert len(d.engine_charts["images"]) <= charts.MAX_CHARTS
     assert "engagement" not in d.model_dump() and "engine_charts" not in d.model_dump()
@@ -152,10 +152,10 @@ def test_exports_bind_the_schedule_charts(fake_render, standard_bound) -> None:
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md")
     text = open(tmp_path / "md" / record.storage_key, encoding="utf-8").read()
     figures = re.findall(r"^\*Figure: (.+)\*$", text, re.M)
-    assert len(figures) == 3 and re.match(r"\d+% of the fee is paid at |\d+ payments; the largest, ", figures[0])  # the glance page comes first
-    assert figures[1].startswith("Milestones over time") and figures[2].startswith("Estimated hours")
+    assert len(figures) == 2 and re.match(r"\d+% of the fee is paid at |\d+ payments; the largest, ", figures[0])  # the glance page comes first
+    assert figures[1].startswith("Milestones over time") and "Estimated hours" not in text
     html = docs.render_preview_html(s, proposal.id)
-    assert html.count('<figure class="chart">') == 3  # investment on the glance page; phases + hours in Pricing
+    assert html.count('<figure class="chart">') == 2  # investment on the glance page; phases in Pricing
 
 
 def test_msa_fees_never_carry_chart_markers(fake_render, bound) -> None:

@@ -233,7 +233,7 @@ def test_kinds_and_max_charts() -> None:
     assert data.KINDS == ("heatmap", "timeline", "cone", "phases", "hours", "investment")  # the two marker paths, unchanged
     assert data.KIT_KINDS == ("pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone")  # drawn only through resolve_kit, never by a marker
     assert charts.MAX_CHARTS == 5  # Task 7: the pass budgets five charts or tables, counting today's glance and Pricing charts
-    assert charts.kinds_for("model", s) == ("phases", "hours", "investment")
+    assert charts.kinds_for("model", s) == ("phases", "investment")  # Q1: no hours beside phases
     assert len(charts.kinds_for("engine", s)) == 4 <= charts.MAX_CHARTS  # the engine path still prints four
 
 
@@ -626,3 +626,11 @@ def test_phases_spec_derived_keeps_todays_caption() -> None:
                                                        "estimated completion.")
     assert spec["bands"] == [] and [b["weeks_label"] for b in spec["bars"]] == ["4w", "4w", "4w"]
     assert [b["final"] for b in spec["bars"]] == [False, False, True]
+
+
+def test_kinds_for_never_pairs_hours_with_phases() -> None:
+    from app.services import charts
+
+    for milestones in (2, 3, 6):
+        kinds = charts.kinds_for("model", _schedule(milestones=milestones))
+        assert "phases" in kinds and "hours" not in kinds

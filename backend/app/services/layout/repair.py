@@ -213,7 +213,8 @@ def section_extent(measure: LayoutMeasure, heading: str) -> tuple[float, float]:
 def initial_state(section_texts: dict[str, str]) -> PassState:
     """Seed used kinds from the document's marker lines; the kit-only figure budget starts at zero."""
     kinds = _existing_kinds(section_texts)
-    return PassState(used_kinds=set(kinds), added_per_section={}, tightened=0, fillers=0, charts_total=0)
+    used = set(kinds) | ({"hours"} if "phases" in kinds else set())  # Q1: no hours beside phases
+    return PassState(used_kinds=used, added_per_section={}, tightened=0, fillers=0, charts_total=0)
 
 
 def filler_candidates(kit: LayoutKit) -> list[ChartCandidate]:

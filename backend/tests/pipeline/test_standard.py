@@ -74,7 +74,7 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     # WS13: numbered sections in the text layer, and the glance chart is Figure 1.1.
     assert art.pdf_has_numbered_headings(text), text[:1500]
     assert art.pdf_first_figure_ok(text, art.print_html_chart_count(result.print_html)), text[:3000]
-    assert art.print_html_chart_count(result.print_html) == 3 and art.docx_chart_count(docx) == 3 and len(art.markdown_figures(md)) == 3
+    assert art.print_html_chart_count(result.print_html) == 2 and art.docx_chart_count(docx) == 2 and len(art.markdown_figures(md)) == 2
     assert "Engagement at a Glance" in result.markdown
     assert art.docx_visual_count(docx) == 1
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []

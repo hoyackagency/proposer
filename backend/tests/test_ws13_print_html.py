@@ -171,9 +171,9 @@ def test_figure_numbers_restart_per_section(standard_bound, fake_render) -> None
     s, p, tmp_path = standard_bound
     place_all(s, p)
     html = _html(s, p, tmp_path)
-    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "6.1", "6.2"]
+    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "6.1"]
     assert re.search(r'<figure class="chart"><svg[^>]*>.*?</svg><figcaption class="numbered"><span class="fig-num">Figure 6\.1</span> — ', html)
-    assert html.count('<figcaption class="numbered"><span class="fig-num">') == 3
+    assert html.count('<figcaption class="numbered"><span class="fig-num">') == 2
     assert "Figure" not in html[html.index('<img class="cover-art"'):html.index('<div class="cover-body">')]
 
 
@@ -267,7 +267,7 @@ def test_authored_heading_in_a_body_takes_no_number(standard_bound, fake_render,
     html = _html(s, p, tmp_path)
     assert "<h1>Foo</h1>" in html and "<h1>Bar</h1>" in html
     assert re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', html) == before
-    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "6.1", "6.2"]
+    assert re.findall(r'<span class="fig-num">Figure (\d+\.\d+)</span>', html) == ["1.1", "6.1"]
 
 
 def test_msa_with_a_non_standard_title_keeps_its_articles_unnumbered(standard_bound) -> None:

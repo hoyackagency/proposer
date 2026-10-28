@@ -347,7 +347,7 @@ def test_export_without_kit_reports_absent(standard_bound, fake_render, monkeypa
     assert all(0.0 <= page["fill"] <= 1.0 for page in layout["pages"])
     assert layout["pages"][0]["sections"] == [] and layout["pages"][1]["sections"] == []  # the cover, the TOC page
     assert any(GLANCE_HEADING in page["sections"] for page in layout["pages"]) and any("Pricing" in page["sections"] for page in layout["pages"])
-    assert layout["kinds_used"] == ["investment", "phases", "hours"]  # document order
+    assert layout["kinds_used"] == ["investment", "phases"]  # document order
     for left in layout["left"]:
         assert left["fill"] <= 0.75 and left["reason"]
         if left["scope"] == "front_matter":

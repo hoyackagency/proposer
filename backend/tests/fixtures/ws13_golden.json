@@ -1,6 +1,6 @@
 {
   "engine_offered": {
-    "markdown_export": "ad604973ce885fdf8c8de29518ad54fa19467babc7ca886186bded9948c6293c",
+    "markdown_export": "dabe5e1e184c82bb743adf3fe7b17872dd79cc29e6236de748f1400288e5a15f",
     "render_markdown": "71c1ad27fdf101fbfa062e0274c4ddbdde4cf75f7c6fb2d83c9f55bd57f0282a"
   },
   "glance_mid_ladder": {
@@ -12,20 +12,20 @@
     "render_markdown": "bf83dff149be96a10e2e3a7e1cf275cc0288046b91d3e4a024ef602ada723034"
   },
   "glance_no_terms": {
-    "markdown_export": "5d23a57f7dccf4c67b71889bb9c84d42b5a8be31e8f9b7b0693ae524fb4cf6dc",
-    "render_markdown": "88e9b0374d067e216a3687dc42bc942902ccc14523881de079bb8d94e615e2d5"
+    "markdown_export": "428f155446781ef01dfc2ac6f3b2ce27ca6651cab4ba464073d69d5cb7bbc66e",
+    "render_markdown": "f1355a0ed5d2ac01ef344d6259e8c5bfdb6a9092f52a38782a6e85dab30a4912"
   },
   "glance_rationale": {
-    "markdown_export": "3e6d1d625a8c36588d7813d74f22bf425f9253221b2759a85ec9a887a241a22d",
-    "render_markdown": "f991a4932cb8a3a99250dbb5481b92daf546ce5b28bdfe0e9983aaa0b22e326d"
+    "markdown_export": "feedb65960a3d3a7e98c2705ef399340e644eae0d95fd5fd0a5d0001b1a3e92c",
+    "render_markdown": "f8b7d842dc676e82a7e256e6e1a796cc53dae60f847a8615639b459b98ce3cba"
   },
   "glance_trimmed": {
-    "markdown_export": "15db6cd0dc5e8f88d5029fbc841683a0c017ab6f64e5c7265d4fb9b25d87d026",
-    "render_markdown": "eb663935a71454f45fa77c9434c2c2c29f7fcfe2604792cf86f1333d591696e3"
+    "markdown_export": "4c2bcd74d04232b9d534973da0968035e37956606350e22620756367ab894712",
+    "render_markdown": "e832ee043bfac20d27381f431fbadada4056c7b173ce4f91d7b529e939353f05"
   },
   "standard_model": {
-    "markdown_export": "3e6d1d625a8c36588d7813d74f22bf425f9253221b2759a85ec9a887a241a22d",
-    "render_markdown": "f991a4932cb8a3a99250dbb5481b92daf546ce5b28bdfe0e9983aaa0b22e326d"
+    "markdown_export": "feedb65960a3d3a7e98c2705ef399340e644eae0d95fd5fd0a5d0001b1a3e92c",
+    "render_markdown": "f8b7d842dc676e82a7e256e6e1a796cc53dae60f847a8615639b459b98ce3cba"
   },
   "visuals_placed": {
     "markdown_export": "95af15ef1ee8fa96c5c547bf4cd3019df4d9c105bc264b7b44660ebf0b48a116",

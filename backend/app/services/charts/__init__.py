@@ -143,11 +143,14 @@ def redraw_kit(kind: str, schedule, *, height: int, cache_dir=None, mask=None) -
 
 
 def kinds_for(basis: Literal["engine", "model"], schedule) -> tuple[str, ...]:
-    """The charts a document carries: model path draws the schedule charts, engine path the engine charts plus investment."""
+    """The model path draws phases (never hours beside it: Q1, owner 2026-10-27) and investment.
+
+    The engine path draws the engine charts plus investment.
+    """
     drawn = []
     if basis == "model":
         if not data.is_trivial_for_charts(schedule):
-            drawn += ["phases", "hours"]
+            drawn += ["phases"]
     else:
         drawn += list(data.ENGINE_KINDS)
     if len(schedule.invoices) >= 2:
