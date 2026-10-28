@@ -9,6 +9,7 @@ at most limits.max_renders renders, keeps the render with the fewest holes and w
 anything itself: the render callable does."""
 
 import html
+import math
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -107,6 +108,7 @@ class PassState:
     labelled: int = 0
     used_filler_figures: set[str] = field(default_factory=set)
     stretched: dict[str, Stretched] = field(default_factory=dict)
+    table_heights: dict[str, float] | None = None  # actual figure fractions; missing measurement means it cannot be placed
 
 
 def effective_compact(measure: LayoutMeasure) -> set[str]:
@@ -271,7 +273,8 @@ def _guard_figure_text(candidate: ChartCandidate, kind: registry.ChartKind, imag
     else:
         texts = [_caption(candidate, kind, None), *_strings(candidate.rows or [])]
     if section_text is not None and not registry.computes_own_data(kind):
-        problems = claim_rule_hits(section, [*texts, *([candidate.title] if candidate.title else [])], section_text, candidate.source_quotes)
+        problems = claim_rule_hits(section, [*texts, *([candidate.title] if candidate.title else [])], section_text, candidate.source_quotes,
+                                   candidate=candidate)
         if problems:
             return problems
     if kind.renderer == "table" and section_text is not None:
@@ -286,6 +289,24 @@ def figure_html(candidate: ChartCandidate, kind: registry.ChartKind, images: dic
         return tables.table_html(kind.key, candidate.rows or [], alt=_caption(candidate, kind, None))
     image = (images or {}).get(candidate.kind)
     return image.svg if image is not None else None
+
+
+def table_figures(kit: LayoutKit) -> dict[str, str]:
+    """All table options, rendered with the export's caption and conservative figure-number width."""
+    result = {}
+    for candidate in [*kit.candidates, *filler_candidates(kit)]:
+        kind = registry.REGISTRY.get(candidate.kind)
+        if kind is not None and kind.renderer == "table" and registry._validated(kind, candidate) is not None:
+            result[registry.table_measure_key(candidate)] = tables.table_figure_html(
+                kind.key, candidate.rows or [], title=_caption(candidate, kind, None), figure="99.99")
+    return result
+
+
+def _figure_height(kind: registry.ChartKind, candidate: ChartCandidate, image, table_heights: dict[str, float] | None,
+                   *, px: int | None = None) -> float | None:
+    if kind.renderer == "table" and table_heights is not None:
+        return table_heights.get(registry.table_measure_key(candidate), math.inf)
+    return registry.height_fraction(kind, candidate, title=image.title if image is not None else None, px=px)
 
 
 def _image(kit: LayoutKit, kind: registry.ChartKind):
@@ -354,7 +375,7 @@ def _chart_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides, s
                 pool.append(candidate)
     attempted_stretch: set[str] = set()
     while pool:
-        pick = registry.choose(section, hole, pool, state.used_kinds, seed)
+        pick = registry.choose(section, hole, pool, state.used_kinds, seed, table_heights=state.table_heights)
         if pick is None:
             break
         kind, item = registry.REGISTRY[pick.kind], f"candidate {pick.kind} ({section})"
@@ -371,7 +392,7 @@ def _chart_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides, s
                 declined.append(Declined(item=item, reason=NOT_DRAWN))
                 pool.remove(pick)
                 continue
-        height = registry.height_fraction(kind, pick, title=image.title if image is not None else None, px=target)
+        height = _figure_height(kind, pick, image, state.table_heights, px=target)
         if height is None:
             height = registry.FOOTPRINT_FRACTION[registry.footprint_for(kind, pick)]
         if height is not None and not hole.free - 0.25 <= height <= hole.free:
@@ -473,7 +494,8 @@ def _tightened_rung(hole: Hole, kit: LayoutKit, *, measure: LayoutMeasure, new: 
 
 
 def _filler_figures(kit: LayoutKit, kind_filter: Callable[[registry.ChartKind, float], bool], *, filler: FillerSection,
-                    used_kinds: set[str], guard_section: str) -> list[tuple[ChartCandidate, registry.ChartKind, Any, float]]:
+                    used_kinds: set[str], guard_section: str,
+                    table_heights: dict[str, float] | None = None) -> list[tuple[ChartCandidate, registry.ChartKind, Any, float]]:
     """Valid, drawn filler figures, in stable registry priority order; guards stay absolute under the proposed label."""
     every = [*kit.candidates, *filler_candidates(kit)]
     fits: list[tuple[ChartCandidate, registry.ChartKind, Any, float]] = []
@@ -488,7 +510,7 @@ def _filler_figures(kit: LayoutKit, kind_filter: Callable[[registry.ChartKind, f
             validated = registry._validated(kind, candidate)
             if validated is None or (kind.min_density is not None and not kind.min_density(validated)):
                 continue
-        height = registry.height_fraction(kind, candidate, title=image.title if image is not None else None)
+        height = _figure_height(kind, candidate, image, table_heights)
         if height is None:
             footprint = registry.footprint_for(kind, candidate)
             if footprint is None:
@@ -513,7 +535,7 @@ def _filler_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides, 
     figure = None
     if include_charts and state.charts_total < cap and filler.key not in state.used_filler_figures:
         fits = _filler_figures(kit, lambda kind, h: h <= remaining, filler=filler, used_kinds=state.used_kinds,
-                               guard_section=filler.heading)
+                               guard_section=filler.heading, table_heights=state.table_heights)
         if fits:
             group = [entry for entry in fits if entry[1].priority == fits[0][1].priority]
             candidate, kind, image, height = group[seed % len(group)]
@@ -564,7 +586,8 @@ def _labelled_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides
         if filler.key == "risk_management" and len(filler.risks) < data.MIN_RISKS:
             declined.append(Declined(item=where, reason=RISK_FIGURE_REASON.format(n=len(filler.risks))))
             continue
-        figures = _filler_figures(kit, lambda kind, h: True, filler=filler, used_kinds=state.used_kinds, guard_section=section)
+        figures = _filler_figures(kit, lambda kind, h: True, filler=filler, used_kinds=state.used_kinds, guard_section=section,
+                                  table_heights=state.table_heights)
         had_figures |= bool(figures)
         for candidate, kind, image, height in figures:
             placed_height = height + PROPOSED_LABEL_PX / registry.PAGE_BODY_PX
@@ -722,7 +745,8 @@ def _existing_kinds(section_texts: dict[str, str]) -> list[str]:
 
 def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasure]], *, kit: LayoutKit | None, kit_state: KitState,
                     draft_raw: dict, section_texts: dict[str, str], include_charts: bool, page_count_hint: int,
-                    limits: Limits = LIMITS, seed: int, short_bid: bool = False, redraw: Redraw | None = None) -> LayoutResult:
+                    limits: Limits = LIMITS, seed: int, short_bid: bool = False, redraw: Redraw | None = None,
+                    table_heights: dict[str, float] | None = None) -> LayoutResult:
     """Render with measuring marks, find the holes, plan repairs and render again, until no holes remain, the plan changes
     nothing, or only the final render is left (a document renders at most limits.max_renders times: the measured renders and
     one without marks). The render with the fewest holes wins (then the least free space; the earlier of equals), and the final
@@ -732,9 +756,14 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         kit = None
     kinds = _existing_kinds(section_texts)
     state = initial_state(section_texts)
+    state.table_heights = table_heights
     overrides, applied, planned = LayoutOverrides(sentinels=True), [], []
     declined_all: dict[tuple[str, str], Declined] = {}
     left_by_section: dict[str, Declined] = {}
+    # Preserve each page's latest planning result, even when a fallback succeeds
+    # and there is no LEFT decline. Offsets from the section end survive earlier
+    # page shifts without merging separate continuation pages of the same section.
+    budget_plans: dict[int, dict[tuple[str, int], str | None]] = {}
     planned_renders: set[int] = set()
     planned_on: dict[int, int] = {}
     tried_glance, best, renders = 0, None, 0
@@ -744,7 +773,13 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         _, measure = render(overrides)
         renders += 1
         holes = find_holes(measure, limits)
-        key = (len(holes), sum(hole.free for hole in holes))  # fewest holes, then least free; the earlier render keeps a tie
+        # Repair eligibility excludes the first page of a continuing section: no
+        # later section can move into that space. Quality must still count it.
+        # Otherwise an oversized figure can push onto a new page, hide its old
+        # page's hole from find_holes(), and make a worse render appear better.
+        body_free = [1 - page.fill for page in measure.pages
+                     if page.sections and 1 - page.fill >= limits.not_hole_below]
+        key = (len(body_free), sum(body_free))  # fewest body holes, then least free; earlier keeps a tie
         carried.update({id(r): key for r in fresh})
         if best is None or key < best.key:
             best = _Best(overrides, measure, holes, list(applied), key, renders)
@@ -755,6 +790,11 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
                                               kept_page_count=best.measure.page_count, redraw=redraw)
         planned_renders.add(renders)
         planned_on.update({id(r): renders for r in repairs})
+        section_ends = {end.heading: end.page for end in measure.sections}
+        budget_plans[renders] = {
+            (hole.section, section_ends[hole.section] - hole.page): next(
+                (d.reason for d in declined if d.item == f"page {hole.page} ({hole.section})" and d.reason == BUDGET_SPENT), None)
+            for hole in holes if hole.section in section_ends}
         last_other: dict[str, str] = {}
         for decline in declined:
             decline = decline.model_copy(update={"render": renders})
@@ -799,10 +839,14 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         else:
             repair_rows.append(row)
     unplanned = (best.render, limits.max_renders) if planned_renders and best.render not in planned_renders else None
+    kept_charts = sum(r.kind is not None and r.rung in ("chart", "labelled_figure", "filler") for r in best.applied)
+    kept_budget_plans = ([plan for render_number, plan in budget_plans.items() if render_number <= best.render]
+                         if kept_charts >= _chart_cap(best.measure.page_count, limits) else [])
     left = [LeftPage(page=hole.page, fill=round(fills[hole.page], 3),
                      reason=_left_reason(hole, best.measure, best.overrides, kit=kit, tried_glance=tried_glance, planned=planned,
                                          applied=best.applied, carried=carried, kept_key=best.key, left_by_section=left_by_section,
-                                         unplanned=unplanned, placed=placed, planned_on=planned_on, fill=fills[hole.page]))
+                                         unplanned=unplanned, placed=placed, planned_on=planned_on, fill=fills[hole.page],
+                                         budget_plans=kept_budget_plans))
             for hole in best.holes]
     hole_pages = {hole.page for hole in best.holes}
     sectioned = [page.page for page in best.measure.pages if page.sections]
@@ -844,7 +888,8 @@ def _left_reason(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides,
                  planned: list[Repair], applied: list[Repair], declined: list[Declined] | None = None,
                  carried: dict[int, tuple[int, float]] | None = None, kept_key: tuple[int, float] | None = None,
                  left_by_section: dict[str, Declined] | None = None, unplanned: tuple[int, int] | None = None,
-                 placed: Sequence[tuple[Repair, int]] = (), planned_on: dict[int, int] | None = None, fill: float = 0.0) -> str:
+                 placed: Sequence[tuple[Repair, int]] = (), planned_on: dict[int, int] | None = None, fill: float = 0.0,
+                 budget_plans: Sequence[dict[tuple[str, int], str | None]] = ()) -> str:
     """Explain the kept hole using its latest figure state, planning history and section's declines."""
     if hole.section == GLANCE_HEADING:
         if hole.origin != "spill":
@@ -855,7 +900,15 @@ def _left_reason(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides,
     figure = next((r for r, page in reversed(placed) if page == hole.page and r.rung in ("chart", "resize", "labelled_figure")
                    and r.height is not None), None)
     if figure is not None:
-        return CHART_SMALL.format(h=figure.height, free=hole.free)
+        reason = CHART_SMALL.format(h=figure.height, free=hole.free)
+        section = figure.target or figure.hole.section
+        end = next((end for end in measure.sections if end.heading == section), None)
+        if end is not None:
+            key = (section, end.page - hole.page)
+            budget = next((plan[key] for plan in reversed(budget_plans) if key in plan), None)
+            if budget is not None:
+                reason += "; " + budget
+        return reason
     reason = _move_up_verdict(hole, measure, overrides, planned, applied, declined or [], carried or {}, kept_key,
                               left_by_section=left_by_section, planned_on=planned_on)
     if unplanned is not None:

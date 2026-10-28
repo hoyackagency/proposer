@@ -271,6 +271,94 @@ def _jaccard(left: str, right: str) -> float:
     return len(a & b) / len(a | b) if a or b else 0.0
 
 
+def _supported_improvement_disclaimer(source: str, claim: str) -> bool:
+    """Recognize one bounded nominalization, not a general synonym/polarity licence.
+
+    ``X configuration will be improved where supported, without guaranteeing Y`` may become
+    ``Supported X improvements do not guarantee Y``. X and Y stay identical; only ``universal``
+    may disappear from the negated outcome (neither wording promises that outcome). Full-clause
+    matching preserves the support condition and excludes embedded actors, other conditions,
+    extra commitments and affirmative guarantees.
+    """
+    def plain(text):
+        return " ".join(text.strip().removesuffix(".").lower().split())
+
+    noun = r"[a-z][a-z'’\-]*(?: [a-z][a-z'’\-]*)*"
+    before = re.fullmatch(rf"(?P<topic>{noun}) configuration will be improved where supported, "
+                         rf"without guaranteeing (?P<outcome>{noun})", plain(source))
+    after = re.fullmatch(rf"supported (?P<topic>{noun}) improvements do not guarantee (?P<outcome>{noun})", plain(claim))
+    if not before or not after or before["topic"] != after["topic"]:
+        return False
+    # A subject/object must be nominal; do not disguise a governing predicate or a further
+    # condition as X/Y merely because the outer sentence matches the two templates.
+    nominal = before["topic"] + " " + before["outcome"] + " " + after["outcome"]
+    if (CLAIM_CONDITION_RE.search(nominal) or POLARITY_RE.search(nominal)
+            or set(nominal.split()) & set(OFFER_ACTORS)
+            or re.search(r"\b(?:will|shall|must|may|can|cannot|could|should|would|require[sd]?|asks?|promis\w*|guarante\w*)\b", nominal)):
+        return False
+    return after["outcome"] in {before["outcome"], before["outcome"].removeprefix("universal ")}
+
+
+def _discount_accounting_reference(source: str, claim: str) -> bool:
+    """Expand ``that discount`` from its one explicit antecedent in the same sentence.
+
+    The target must retain the same subject and positive ``must account for`` obligation.
+    A final ``, not just ...`` contrasts another accounting factor; it does not negate that
+    obligation. This cannot license granting a discount or changing its amount/description.
+    """
+    def plain(text):
+        return " ".join(text.strip().removesuffix(".").lower().split())
+
+    before = re.fullmatch(r"(?:a|an|the) (?P<factor>[^,;.!?]+? discount) [^,;.!?]+, but "
+                          r"(?P<subject>[a-z][a-z'’ -]*) must account for that discount"
+                          r"(?:, not just [^,;.!?]+)?", plain(source))
+    after = re.fullmatch(r"(?P<subject>[a-z][a-z'’ -]*) must account for the (?P<factor>[^,;.!?]+? discount)", plain(claim))
+    if not before or not after:
+        return False
+    main = plain(source).split(", not just ", 1)[0]
+    if (CLAIM_CONDITION_RE.search(main) or POLARITY_RE.search(main)
+            or len(re.findall(r"\bdiscounts?\b", main)) != 2):
+        return False
+    return before["subject"] == after["subject"] and before["factor"] == after["factor"]
+
+
+def _bounded_restatement_family(source: str, claim: str) -> str | None:
+    if _supported_improvement_disclaimer(source, claim):
+        return "guarante"
+    if _discount_accounting_reference(source, claim):
+        return "discount"
+    return None
+
+
+def _claim_actor(text: str):
+    """Find the governing actor after an optional numeric calendar adjunct, not inside it.
+
+    This only locates the subject; the original clause still supplies its words, conditions
+    and polarity. Conditional prefixes such as ``only after approval`` are not stripped.
+    """
+    text = re.sub(r"^\s*(?:across|during|in|over)\s+(?:days?|weeks?|months?)\s+\d+"
+                  r"(?:\s*[-–—]\s*\d+)?\s*,\s*", "", text, flags=re.I)
+    return re.match(r"\s*(we|you|they|Hoyack|client|vendor)\b", text, re.I)
+
+
+def _backed_nominal_object(claim: str, source: str) -> bool:
+    """A client/vendor modifier in an exact deliverable object is not an asserted actor.
+
+    Only a complete object introduced by deliver/provide/develop + an article qualifies;
+    governed actions (ask/require ... to), finite predicates and commercial phrases do not.
+    """
+    label = claim.strip().removesuffix(".")
+    if not re.match(r"(?:client|vendor)\b", label, re.I):
+        return False
+    if (POLARITY_RE.search(label) or CLAIM_CONDITION_RE.search(label)
+            or any(family in label.lower() for family in COMMERCIAL_FAMILIES)
+            or re.search(r"\b(?:will|shall|must|may|can|cannot|could|should|would|is|are|was|were|has|have|had|"
+                         r"do|does|did|to|posts?|approves?|reviews?|refunds?|requires?|asks?|guarante\w*|promis\w*)\b", label, re.I)):
+        return False
+    return bool(re.search(r"\b(?:deliver|provide|develop)\s+(?:the|a|an)\s+" + re.escape(label)
+                          + r"(?=\s*[,.;]|\s*$)", source, re.I))
+
+
 def _money_shaped(matched: str, text: str) -> bool:
     """A plain number backs money only through its format or a nearby currency word."""
     if re.search(r"\d,\d{3}", matched) or re.search(r"[kKM]$", matched):
@@ -314,10 +402,11 @@ class _Problem(NamedTuple):
     excerpt: str | None = None
 
 
-def claim_rule_hits(section: str, texts, section_text: str, quotes: Sequence[str] = ()) -> list[str]:
+def claim_rule_hits(section: str, texts, section_text: str, quotes: Sequence[str] = (),
+                    *, candidate: ChartCandidate | None = None) -> list[str]:
     """Recheck the restatement licence at export, including older stored kits."""
     acceptance = _Acceptance({BACKING_KEYS.get(section, ""): section_text}, section_text, False)
-    problem = acceptance.commercial(texts, section, quotes) or acceptance.claim_polarity(texts, section, quotes)
+    problem = acceptance.commercial(texts, section, quotes) or acceptance.claim_polarity(texts, section, quotes, candidate=candidate)
     return [problem.reason] if problem else []
 
 
@@ -360,7 +449,8 @@ class _Acceptance:
             for independent in sentence.split(";"):
                 actor = ""
                 # A conjunction inside a condition belongs to the same commitment.
-                boundaries = re.finditer(r"\b(?:and|but)\s+(?=(?:we|you|they|Hoyack|client|vendor|posts?|approves?|reviews?|refunds?)\b)", independent, re.I)
+                boundaries = re.finditer(r"\b(?:and|but)\s+(?=(?:we|you|they|Hoyack|client|vendor|posts?|approves?|reviews?|refunds?)\b)"
+                                         r"|,\s+so\s+(?!(?:that|long\s+as)\b)", independent, re.I)
                 pieces, begin = [], 0
                 for boundary in boundaries:
                     if not CLAIM_CONDITION_RE.search(independent[begin:boundary.start()]):
@@ -401,6 +491,9 @@ class _Acceptance:
             supported = False
             for source in sources:
                 source_families = {family(p) for p in self.deps.commitment_phrases(source)}
+                if families == source_families == {_bounded_restatement_family(source, claim)}:
+                    supported = True
+                    break
                 if not (families <= source_families and set(_content_words(claim)) <= set(_content_words(source))
                         and actors(claim) <= actors(source) and markers(claim) == markers(source)):
                     continue
@@ -448,22 +541,58 @@ class _Acceptance:
                     return _Problem(f"commercial phrase: {phrases[0]}", excerpt=sentence[:EXCERPT_MAX])
         return None
 
-    def claim_polarity(self, texts, section: str, quotes: Sequence[str] = ()) -> _Problem | None:
+    def claim_polarity(self, texts, section: str, quotes: Sequence[str] = (),
+                       *, candidate: ChartCandidate | None = None) -> _Problem | None:
         """Do not reverse a supported clause in a title, cell, or pull line, commercial or otherwise."""
         sources = [clause for text in [self.section_text(section), *quotes] for clause in self.claim_clauses(text)]
+        # Exit criteria name the condition, not an unconditional authorization. Only exempt
+        # the full condition predicate when the SAME row prints its source-exact Decision.
+        # Count occurrences: an identical unguarded criterion in another row must still fail.
+        from collections import Counter
+
+        gate_conditions = Counter()
+        if candidate is not None and candidate.kind == "phase_gates":
+            def plain(text):
+                return " ".join(text.strip().removesuffix(".").lower().split())
+            printed = {plain(text) for text in texts if isinstance(text, str)}
+            source_sentences = {plain(sentence) for text in [self.section_text(section), *quotes]
+                                for sentence in self.deps.sentences(text)}
+            for row in candidate.rows or []:
+                decision = row.get("decision")
+                if not isinstance(decision, str) or plain(decision) not in printed & source_sentences:
+                    continue
+                condition = re.search(r"\bonly (?:after|if)\s+(.+)", plain(decision))
+                if condition:
+                    for criterion in row.get("exit_criteria") or []:
+                        if isinstance(criterion, str) and plain(criterion) == condition[1]:
+                            gate_conditions[plain(criterion)] += 1
         def markers(text):
             return {m.lower() for m in POLARITY_RE.findall(text)} | set(re.findall(r"\b(?:if|when|provided)\b", text.lower()))
+        def same_actor(source, target, actor):
+            backed = _claim_actor(source)
+            if backed is None or backed[1].lower() != actor[1].lower():
+                return False
+            target_calendar = target[:len(target) - len(actor.string)]
+            source_calendar = source[:len(source) - len(backed.string)]
+            if target_calendar and " ".join(target_calendar.lower().split()) != " ".join(source_calendar.lower().split()):
+                return False
+            # New calendar-prefix support is for the exact following clause, not a licence
+            # to turn "we ask the client to review" into "we review" after dropping it.
+            return backed.string == source or backed.string.lower().startswith(actor.string.strip().removesuffix(".").lower())
         for text in texts:
             for target in self.claim_clauses(text):
-                actor = re.match(r"\s*(we|you|they|Hoyack|client|vendor)\b", target, re.I)
+                if gate_conditions and gate_conditions[plain(target)]:
+                    gate_conditions[plain(target)] -= 1
+                    continue
+                actor = _claim_actor(target)
                 if actor:
                     supporting = [source for source in sources if set(_content_words(target)) <= set(_content_words(source))]
-                    if not any(re.match(r"\s*" + re.escape(actor[1]) + r"\b", source, re.I) for source in supporting):
+                    if not any(same_actor(source, target, actor) or _backed_nominal_object(target, source) for source in supporting):
                         return _Problem("claim changes its supporting clause's actor", excerpt=target[:EXCERPT_MAX])
                 for source in sources:
                     target_words, source_words = set(_content_words(target)), set(_content_words(source))
                     related = _jaccard(source, target) >= 0.5 or (len(target_words) >= 2 and target_words <= source_words)
-                    if related and markers(source) != markers(target):
+                    if related and markers(source) != markers(target) and not _bounded_restatement_family(source, target):
                         return _Problem(CONDITION_REASON.format(sentence60=source[:60]))
                     condition = CLAIM_CONDITION_RE.search(source)
                     if related and condition and not set(_content_words(condition[0])) <= target_words:
@@ -556,7 +685,7 @@ class _Acceptance:
                 if unbacked is not None:
                     return no(f"row not backed by its source quotes or the section: {unbacked}")
         if not registry.computes_own_data(kind):
-            problem = self.claim_polarity(texts, c.section, c.source_quotes)
+            problem = self.claim_polarity(texts, c.section, c.source_quotes, candidate=c)
             if problem:
                 return no(problem)
         if any(k.section == c.section and k.kind == c.kind for k in kept):
@@ -638,6 +767,7 @@ class _Acceptance:
             markers = {marker.lower() for marker in POLARITY_RE.findall(source)}
             if markers and any(_jaccard(source, target) >= 0.5
                                and markers != {marker.lower() for marker in POLARITY_RE.findall(target)}
+                               and not _bounded_restatement_family(source, target)
                                for target in deps.sentences(text)):
                 return None, _Problem(CONDITION_REASON.format(sentence60=source[:60]))
         original_licences = self.original_licences()

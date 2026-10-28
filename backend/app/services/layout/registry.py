@@ -484,7 +484,13 @@ def stretch_target(kind: ChartKind, free: float, title: str | None) -> int | Non
     return min(hi, max(lo, math.floor(raw + 1e-6)))
 
 
-def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kinds: set[str], seed: int) -> ChartCandidate | None:
+def table_measure_key(candidate: ChartCandidate) -> str:
+    """Content identity for one export's measured table; filler candidates are recreated between passes."""
+    return json.dumps([candidate.kind, candidate.rows, candidate.title], sort_keys=True, separators=(",", ":"))
+
+
+def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kinds: set[str], seed: int,
+           table_heights: dict[str, float] | None = None) -> ChartCandidate | None:
     """§5.4 / §9 call 26: the candidate for this hole, or None. A candidate stays when its kind is registered with a renderer, lists the
     section and is unused, its rows pass the kind's schema and density, and its computed height h fits the hole's window
     free - 0.25 <= h <= free (it fits the free space and lifts the page above 75 %). h falls back to the class fraction only when
@@ -507,6 +513,8 @@ def choose(section: str, hole: Hole, candidates: list[ChartCandidate], used_kind
         if footprint is None:
             continue
         height = height_fraction(kind, candidate, px=stretch_target(kind, hole.free, None))
+        if kind.renderer == "table" and table_heights is not None:
+            height = table_heights.get(table_measure_key(candidate), math.inf)
         if height is None:
             height = FOOTPRINT_FRACTION[footprint]
         if hole.free - 0.25 <= height <= hole.free:

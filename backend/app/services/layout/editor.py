@@ -235,7 +235,23 @@ KIT_ROWS_SENTENCE = "source_quotes is a field of the candidate, not of a row; ro
 KIT_QUOTES_SENTENCE = ("source_quotes may come from any section of the draft. Every word of every cell must appear in one of the quotes "
                        "or in the candidate's section. You may shorten by dropping words. Never add a word, reorder words into a new claim, or swap a "
                        "word for a synonym: 'not included' stays 'not included', never 'excluded'. A quote never spans two bullets.")
+KIT_CONDITIONS_SENTENCE = ("When shortening, preserve the complete approval or conditional clause verbatim, including its actor, "
+                           "date, polarity and qualifiers such as before, after, when, if, unless, only and until. Never turn a "
+                           "conditional action into an unconditional commitment. If a row cannot retain these conditions, "
+                           "use another supported candidate rather than drop them.")
+KIT_COVERAGE_SENTENCE = ("Graph-first coverage: consider every supplied section for the listed kinds whose fits_sections include it. "
+                        "Nominate supported chart or table candidates, including supported alternatives when available, before "
+                        "considering pull lines. Every nomination must meet the listed row count, density and quoted backing. "
+                        "The app chooses what fits the page; do not omit a supported candidate because a pull line is easier, "
+                        "and never invent facts to fill a section.")
 KIT_ASSUMPTION_SENTENCE = "assumption restates a draft sentence about what the targets depend on"
+KIT_KPI_SENTENCE = ("When kpi_before_after is listed, search across all sections for at least two quoted current/target pairs "
+                   "for the same measures and matching units. If those pairs and a draft sentence about the targets' dependencies "
+                   "are present, nominate kpi_before_after in one of its fits_sections, with source_quotes for each current "
+                   "figure, each target figure and the assumption. Current and target may be stated in separate sentences or "
+                   "sections. Preserve target qualifiers and dependencies in the assumption; targets are not achieved results "
+                   "or guarantees. If the required pairs or assumption are missing, omit this kind rather than invent values "
+                   "or infer a target from another measure.")
 PROPOSED_MAX_ITEMS, PROPOSED_MAX_BYTES = 20, 8192
 
 
@@ -248,20 +264,23 @@ def kit_prompt(section_texts: dict[str, str], kinds: list[dict], *, draft_hash: 
     return "\n".join([
         f"Set draft_hash to exactly {draft_hash} in your answer.",
         "You prepare the layout kit for this finished proposal draft. Use only the listed kinds and the section texts below.",
+        KIT_COVERAGE_SENTENCE,
         "Chart and table candidates: name the section and a kind. Give rows only for kinds marked needs_rows true: between rows.min "
         "and rows.max of them, each with exactly the kind's row_fields; every row cell restates its source quotes or its section "
         "(a table prints without the proposed-approach label, so it never adds detail the draft does not state); replaces holds prose "
         "spans of that section quoted verbatim, or is empty. For kinds marked needs_rows false give no rows and no number in the title: "
         "the app computes them.",
-        KIT_ROWS_SENTENCE, KIT_QUOTES_SENTENCE,
+        KIT_ROWS_SENTENCE, KIT_QUOTES_SENTENCE, KIT_CONDITIONS_SENTENCE,
         "kpi_before_after also takes assumption, a field of the candidate: " + KIT_ASSUMPTION_SENTENCE + ".",
+        KIT_KPI_SENTENCE,
         "Tightened sections: for a prose section, one version at about 70 percent of its length that keeps every number, money amount, "
         "percent, date and name, with must_keep listing the sentences that must survive verbatim. The text shown is the section's prose.",
         "Fillers: at most two filler sections, key one of engagement_cadence, risk_management, phase_gates, 120 to 220 words each. "
         "engagement_cadence and phase_gates rows use exactly the row_fields listed under Filler fields; "
         f"risk_management carries {chart_data.MIN_RISKS} to {chart_data.MAX_RISKS} risks with the listed risk_fields, likelihood and impact "
         "rated Low, Medium or High and never a numeric score. Write no label line; the app prints it.",
-        "Pull lines: one per section, at most 18 words, unattributed, about that section's point, never a quotation of a person.",
+        "Pull lines: optional fallbacks, at most one per section and at most 18 words, unattributed, about that section's point, "
+        "never a quotation of a person. They do not replace supported graph nominations; the app decides whether a fallback may print.",
         "Use only facts in the draft for prices, hours, dates and commitments.",
         "Kinds:", json.dumps(kinds, ensure_ascii=False),
         "Filler fields:", json.dumps(fillers, ensure_ascii=False),

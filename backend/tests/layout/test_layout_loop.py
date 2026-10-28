@@ -18,7 +18,7 @@ from app.services.layout.holes import LIMITS, find_holes
 from app.services.layout.kit import FillerSection, LayoutKit, PullLine
 from app.services.layout.measure import SENTINEL_PREFIX, measure_pdf
 from app.services.layout.overrides import FillerInsert, LayoutOverrides
-from app.services.layout.repair import (CHART_SMALL, LAST_PAGE_SUFFIX, LEFT_CONTRACT, LEFT_FRONT, LEFT_NOT_LAST, LEFT_SECTIONLESS, LEFT_SMALL,
+from app.services.layout.repair import (BUDGET_SPENT, CHART_SMALL, LAST_PAGE_SUFFIX, LEFT_CONTRACT, LEFT_FRONT, LEFT_NOT_LAST, LEFT_SECTIONLESS, LEFT_SMALL,
                                         NEVER_PLANNED, REPAGINATED_NOTE)
 from app.services.layout.repair import PassState, Repair, _existing_kinds, _left_reason, plan_repairs, run_layout_pass
 from app.services.layout.report import PageOut
@@ -75,6 +75,29 @@ def test_layout_loop_keeps_best_render() -> None:
     assert "Issues You Face" in result.report.left[2].reason and "was tried and reverted: that render had more holes" in result.report.left[2].reason  # render 2 had 4 holes to render 1's 3
     assert result.report.pages[1] == PageOut(page=4, fill=0.55, sections=[OVERVIEW]) and len(result.report.pages) == 6
     assert result.report.wording == [] and result.report.declined == []
+
+
+def test_quality_counts_holes_on_first_page_of_continuing_section(monkeypatch) -> None:
+    """A wrapped figure cannot conceal its original hole by moving to a new page."""
+    first = _measure([(.68, (OVERVIEW,)), (.60, (ISSUES,))],
+                     {OVERVIEW: (4, _y(.68)), ISSUES: (5, _y(.60))}, first_page=4)
+    overflow = _measure([(.66, (OVERVIEW,)), (.48, (OVERVIEW,)), (.90, (ISSUES,))],
+                        {OVERVIEW: (5, _y(.48)), ISSUES: (6, _y(.90))}, first_page=4)
+    assert len(find_holes(first)) == 2 and len(find_holes(overflow)) == 1
+    repair = Repair(find_holes(first)[0], "chart", "adds", "Example", "current_future")
+    calls_to_plan = 0
+
+    def plan(*args, **kwargs):
+        nonlocal calls_to_plan
+        calls_to_plan += 1
+        return (LayoutOverrides(sentinels=True, compact_headings={ISSUES}), [repair], []) if calls_to_plan == 1 else (
+            kwargs["overrides"], [], [])
+
+    monkeypatch.setattr("app.services.layout.repair.plan_repairs", plan)
+    render, calls = _scripted([first, overflow])
+    result = _run(render)
+    assert result.measure is first
+    assert calls[-1] == LayoutOverrides(sentinels=False)
 
 
 def test_layout_loop_stops_at_four() -> None:
@@ -523,6 +546,84 @@ def test_budget_reason_reaches_left() -> None:
     result = run_layout_pass(render, kit=LayoutKit(draft_hash="x"), kit_state="ready", draft_raw={}, section_texts={}, include_charts=True,
                              page_count_hint=0, seed=7, limits=replace(LIMITS, max_charts=0))
     assert [(left.page, left.reason) for left in result.report.left] == [(4, "no rung closed a small hole: the chart budget is spent")]
+
+
+@pytest.mark.parametrize("cap", [1, 2])
+def test_chart_small_keeps_applicable_budget_after_a_filler_changes_the_page_tail(monkeypatch, cap) -> None:
+    """LMI A5: a budget refusal can precede a successful prose filler, so no LEFT decline exists for the chart's section.
+    Only the actual kept figure count can substantiate that refusal; a discarded insertion must not spend its budget."""
+    from app.services.layout.report import Declined
+
+    first = _measure([(0.30, (OVERVIEW,)), (0.95, (ISSUES,))],
+                     {OVERVIEW: (4, _y(0.30)), ISSUES: (5, _y(0.95))}, first_page=4)
+    second = _measure([(0.50, (OVERVIEW,)), (0.95, (ISSUES,))],
+                      {OVERVIEW: (4, _y(0.50)), ISSUES: (5, _y(0.95))}, first_page=4)
+    kept = _measure([(0.637, (OVERVIEW, FILLER)), (0.95, (ISSUES,))],
+                    {OVERVIEW: (4, _y(0.50)), FILLER: (4, _y(0.637)), ISSUES: (5, _y(0.95))}, first_page=4)
+    calls = 0
+
+    def plan(measure, kit, *, overrides, **kw):
+        nonlocal calls
+        calls += 1
+        hole = find_holes(measure)[0]
+        if calls == 1:
+            return replace(overrides), [Repair(hole, "labelled_figure", "risk figure", None, "risk_register", height=0.26)], []
+        return replace(overrides), [Repair(hole, "filler", "engagement_cadence; without figure", "cadence", None, target=FILLER)], [
+            Declined(item=f"page 4 ({OVERVIEW})", reason=BUDGET_SPENT)]
+
+    monkeypatch.setattr("app.services.layout.repair.plan_repairs", plan)
+    render, _ = _scripted([first, second, kept])
+    result = run_layout_pass(render, kit=LayoutKit(draft_hash="x"), kit_state="ready", draft_raw={}, section_texts={},
+                             include_charts=True, page_count_hint=0, seed=7, limits=replace(LIMITS, max_charts=cap))
+    assert result.measure is kept
+    assert [(r.rung, r.section) for r in result.report.repairs] == [("labelled_figure", OVERVIEW), ("filler", FILLER)]
+    assert [(d.reason, d.render) for d in result.report.declined] == [(BUDGET_SPENT, 2)]
+    assert result.report.left[0].reason == CHART_SMALL.format(h=0.26, free=0.363) + ("; " + BUDGET_SPENT if cap == 1 else "")
+
+
+def test_chart_small_does_not_borrow_a_budget_decline_from_a_discarded_later_render(monkeypatch) -> None:
+    from app.services.layout.report import Declined
+
+    def pages(fill):
+        return _measure([(fill, (OVERVIEW,)), (0.95, (ISSUES,))],
+                        {OVERVIEW: (4, _y(fill)), ISSUES: (5, _y(0.95))}, first_page=4)
+
+    first, kept, worse = pages(0.30), pages(0.65), pages(0.50)
+    calls = 0
+
+    def plan(measure, kit, *, overrides, **kw):
+        nonlocal calls
+        calls += 1
+        hole = find_holes(measure)[0]
+        if calls == 1:
+            return replace(overrides), [Repair(hole, "chart", "adds", None, "pricing_bar", height=0.26)], []
+        if calls == 2:
+            return replace(overrides), [Repair(hole, "tightened", "shorter text", "text", None)], []
+        return replace(overrides), [], [Declined(item=f"page 4 ({OVERVIEW})", reason=BUDGET_SPENT)]
+
+    monkeypatch.setattr("app.services.layout.repair.plan_repairs", plan)
+    render, _ = _scripted([first, kept, worse])
+    result = run_layout_pass(render, kit=LayoutKit(draft_hash="x"), kit_state="ready", draft_raw={}, section_texts={},
+                             include_charts=True, page_count_hint=0, seed=7, limits=replace(LIMITS, max_charts=1, max_renders=5))
+    assert result.measure is kept and [r.rung for r in result.report.repairs] == ["chart"]
+    assert [(d.reason, d.render) for d in result.report.declined] == [(BUDGET_SPENT, 3)]
+    assert result.report.left[0].reason == CHART_SMALL.format(h=0.26, free=0.35)
+
+
+@pytest.mark.parametrize("plans, expected", [
+    ([{(OVERVIEW, 0): BUDGET_SPENT}], BUDGET_SPENT),
+    ([{(OVERVIEW, 0): BUDGET_SPENT}, {(OVERVIEW, 0): None}], None),
+    ([{(OVERVIEW, 1): BUDGET_SPENT}], None),
+    ([{(ISSUES, 0): BUDGET_SPENT}], None),
+])
+def test_chart_small_uses_latest_budget_for_its_section_and_continuation_page(plans, expected) -> None:
+    measure = _measure([(0.60, (OVERVIEW,)), (0.95, (ISSUES,))],
+                       {OVERVIEW: (4, _y(0.60)), ISSUES: (5, _y(0.95))}, first_page=4)
+    hole = find_holes(measure)[0]
+    figure = Repair(hole, "chart", "adds", None, "pricing_bar", height=0.26)
+    reason = _left_reason(hole, measure, LayoutOverrides(), kit=LayoutKit(draft_hash="x"), tried_glance=0,
+                          planned=[figure], applied=[figure], placed=[(figure, 4)], budget_plans=plans)
+    assert reason == CHART_SMALL.format(h=0.26, free=0.40) + ("; " + expected if expected else "")
 
 
 def test_left_reports_front_matter_contract_and_unrepairable_body_pages() -> None:
