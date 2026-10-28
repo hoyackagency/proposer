@@ -18,6 +18,7 @@ from app.models import Client, GeneratedDocument
 from app.services.document_profiles import GOV_SECTIONS, GOV_BY_ID
 
 GOV_SECTION_ID_RE = re.compile(r"\b(?:" + "|".join(re.escape(s.id) for s in GOV_SECTIONS if "_" in s.id) + r")\b")
+QA_SOURCE_ID_RE = re.compile(r"\bQA:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", re.IGNORECASE)
 
 
 def _incomplete(draft):
@@ -38,14 +39,14 @@ def _body(section, labels=None):
         columns = [c for c in section.table.columns if c not in {"Evaluation factor", "Reference"} or any(row[c].strip() for row in section.table.rows)]
         table = ["| " + " | ".join(columns) + " |", "| " + " | ".join("---" for _ in columns) + " |"]
         def value(row, column):
-            if column == "Source" and re.fullmatch(r"QA:[0-9a-f-]{36}", row[column]):
-                return "Discovery notes"
             if column == "Response section":
                 return "; ".join((labels or {}).get(ref.strip(), "Response needs review") for ref in row[column].split(";") if ref.strip())
             return row[column]
         table += ["| " + " | ".join(cell(value(row, c)) for c in columns) + " |" for row in section.table.rows]
         body += "\n\n" + "\n".join(table)
-    return body.strip()
+    # Older saved drafts may cite discovery IDs in prose or any table cell,
+    # not only the matrix's Source column. All export formats share this body.
+    return QA_SOURCE_ID_RE.sub("Discovery notes", body).strip()
 
 
 def _cover(draft):

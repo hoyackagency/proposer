@@ -4,6 +4,7 @@ matters, then checks the shipped CSS on that same document."""
 import re
 from pathlib import Path
 
+import pytest
 from pypdf import PdfReader
 
 import app.services.design_tokens as dt
@@ -72,6 +73,46 @@ def test_schedule_heading_lands_with_its_first_table_row(pdf_dir, monkeypatch) -
     monkeypatch.setattr(dt, "KEEP_RULES_CSS", shipped)
     kept = _pages(_clauses(n) + schedule, pdf_dir, f"kept-{n}")
     assert _page_of(kept, "Schedule A-2") == _page_of(kept, "Row 1")
+
+
+@needs_chromium
+@pytest.mark.parametrize(("row_count", "intro"), [(1, False), (4, True), (40, True)])
+def test_approval_keeps_complete_signatures_with_final_schedule_row(pdf_dir, row_count, intro) -> None:
+    """R0 Ironbridge: a fitting table followed by Approval split off the last date.
+
+    A whole-table keep wrapper also fails for longer schedules. Keep the actual
+    final row with every signature line, without losing/repeating data or the
+    schedule heading's first row. Four rows/22 clauses orphan Approval before
+    this repair; 40 rows proves the table is still allowed to paginate.
+    """
+    clauses = "\n\n".join(
+        f"Clause {i} applies. Several details explain the agreement and both parties confirm them."
+        for i in range(22)
+    )
+    heading = "\n\n### Schedule A-1 — Deliverables\n\n"
+    if intro:
+        heading += "The schedule below defines the complete delivery scope.\n\n"
+    table = "| Item | Scope |\n| --- | --- |\n" + "\n".join(
+        f"| DELIVERABLE_{i:03d} | Evidence includes access approval, delivery records, final validation and a signed confirmation. |"
+        for i in range(1, row_count + 1)
+    )
+    approval = ("\n\n## Approval\n\nClient signature: CLIENT_SIGN  \nDate: CLIENT_DATE  \n"
+                "Hoyack signature: HOYACK_SIGN  \nDate: HOYACK_DATE\n")
+    pages = _pages("# T\n\n# Master Services Agreement\n\n" + clauses + heading + table + approval,
+                   pdf_dir, f"approval-tail-{row_count}-{intro}")
+    first = _page_of(pages, "DELIVERABLE_001")
+    last = _page_of(pages, f"DELIVERABLE_{row_count:03d}")
+    assert _page_of(pages, "Schedule A-1") == first
+    if intro:
+        assert _page_of(pages, "The schedule below") == first
+    for text in ("Approval", "CLIENT_SIGN", "CLIENT_DATE", "HOYACK_SIGN", "HOYACK_DATE"):
+        assert _page_of(pages, text) == last
+        assert "\n".join(pages).count(text) == 1
+    assert pages[last].index(f"DELIVERABLE_{row_count:03d}") < pages[last].index("Approval")
+    for i in range(1, row_count + 1):
+        assert "\n".join(pages).count(f"DELIVERABLE_{i:03d}") == 1
+    if row_count == 40:
+        assert last > first
 
 
 @needs_chromium

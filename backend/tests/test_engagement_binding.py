@@ -118,6 +118,30 @@ def test_charts_false_sets_schedule_without_rendering(standard_bound, monkeypatc
     assert d.engine_charts is None and d.engagement["schedule"].total_price == 36000 and "<!-- chart:" not in d.pricing
 
 
+@pytest.mark.parametrize("basis", ["model", "engine"])
+def test_exact_scope_payment_duplicate_is_removed_only_from_render_copy(basis, request):
+    from app.services.engine_pricing import payment_terms_text
+
+    s, proposal = request.getfixturevalue("standard_bound" if basis == "model" else "offered")[:2]
+    draft = bind_standard(s, proposal, _latest(s, proposal))
+    terms = payment_terms_text(s, proposal) if basis == "engine" else _structured_payment_terms(TERMS)
+    distinct = terms + " Hardware is purchased directly by the client."
+    draft = draft.model_copy(update={"scope_limitations": ["Hosting is excluded.", terms.replace(" ", "\n"), distinct]})
+    before = draft.model_dump_json()
+    rendered = bind(s, proposal, draft, charts=False)
+    assert rendered.scope_limitations == ["Hosting is excluded.", distinct]
+    assert terms in rendered.pricing
+    assert draft.model_dump_json() == before
+
+
+def test_scope_terms_are_preserved_if_pricing_does_not_repeat_them(standard_bound):
+    s, proposal, _ = standard_bound
+    terms = _structured_payment_terms(TERMS)
+    draft = _latest(s, proposal).model_copy(update={"scope_limitations": [terms],
+                                                  "pricing": "Payment terms: Payment timing needs review."})
+    assert bind(s, proposal, draft, charts=False).scope_limitations == [terms]
+
+
 def test_degenerate_schedule_leaves_the_draft(fake_render, standard_bound) -> None:
     s, proposal, _ = standard_bound
     draft = STANDARD.model_copy(update={"pricing_model": None})

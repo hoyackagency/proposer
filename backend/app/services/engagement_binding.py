@@ -66,6 +66,14 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
     else:
         terms_text = pricing_caption or (_structured_payment_terms(terms) if terms else None)
     update: dict = {"engagement": {"schedule": schedule, "terms_text": terms_text}}
+    printed_terms = engagement.pricing_terms_paragraph(draft.pricing)
+    if terms_text and printed_terms and " ".join(printed_terms.split()) == " ".join(terms_text.split()):
+        # Legacy drafts sometimes repeat the complete Pricing terms as a scope
+        # bullet, which Exhibit A then repeats again. Remove only that exact
+        # duplicate on this render copy; retain every distinct scope condition.
+        canonical_terms = " ".join(terms_text.split())
+        update["scope_limitations"] = [item for item in draft.scope_limitations
+                                       if " ".join(item.split()) != canonical_terms]
     if charts and chart_service.wanted(session, proposal, draft):
         from app.services.document_service import glance_wanted
 

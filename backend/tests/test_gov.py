@@ -730,6 +730,38 @@ def test_gov_evidence_and_prose_carry_no_internal_ids(session):
     assert "QA:" not in _body(matrix, {}) and "Discovery notes" in _body(matrix, {})
 
 
+def test_gov_saved_discovery_ids_are_hidden_in_prose_and_table_cells(session, tmp_path):
+    """Legacy writer citations are presentation-only across Markdown, PDF HTML and Word."""
+    from app.services import gov_document_service as exports
+    from docx import Document
+
+    proposal = seed(session)
+    _, draft = generate(session, proposal)
+    source = "QA:ef0e1d35-4720-4b2c-a432-6aa5e97da792"
+    section = next(s for s in draft.sections if s.id == "technical_approach")
+    section.content = f"Source: {source}. QA: quality assurance remains in scope."
+    matrix = next(s for s in draft.sections if s.id == "requirements_matrix")
+    matrix.content = f"The input (Source: {source}) establishes the requirements."
+    matrix.table.rows[0]["Source"] = f"Discovery ({source.upper()})"
+    matrix.table.rows[0]["Requirement"] = f"As requested in {source}, preserve the audit trail."
+    before = draft.model_dump_json()
+    client = session.get(Client, proposal.client_id)
+    markdown = exports.markdown(draft, proposal, client)
+    html = exports.preview(draft, proposal, client)
+    path = tmp_path / "legacy-discovery.docx"
+    exports._docx(draft, proposal, client, path)
+    doc = Document(path)
+    word = "\n".join([p.text for p in doc.paragraphs] +
+                     [c.text for table in doc.tables for row in table.rows for c in row.cells])
+    for rendered in (markdown, html, word):
+        assert source.lower() not in rendered.lower()
+        assert "Source: Discovery notes" in rendered
+        assert "Discovery (Discovery notes)" in rendered
+        assert "As requested in Discovery notes" in rendered
+        assert "QA: quality assurance remains in scope." in rendered
+    assert draft.model_dump_json() == before
+
+
 def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypatch):
     """OI-RATE through the route: no client rate and no override is a client error (agents.py:82-83 maps ValueError to 404;
     PlanningPricingError is a ValueError), and gov.cost never runs."""

@@ -196,6 +196,7 @@ h1 + p, h1 + ul, h1 + ol, h1 + table, h2 + p, h2 + ul, h2 + ol, h2 + table, h3 +
 p { orphans: 3; widows: 3; }
 .keep-with-previous { break-before: avoid; page-break-before: avoid; }
 .keep-with-next + table { break-before: avoid; page-break-before: avoid; }
+.approval-tail .keep-with-previous { break-before: auto; page-break-before: auto; }
 """
 
 def break_rules_css() -> str:
@@ -476,6 +477,14 @@ tr.total td {{
 .msa table td {{
   padding: 12px 10px;
 }}
+.msa table.approval-table tbody tr.approval-row > td {{
+  padding: 0;
+  border: 0;
+  background: transparent;
+  {_type_css("legal")}
+}}
+.msa table.approval-table tbody tr.approval-final-row.even > td {{ background: {c["zebra"]}; }}
+.msa table.approval-table > tbody:not(.approval-tail) > tr:nth-last-child(2) > td {{ padding-bottom: 12px; }}
 .msa table tr:nth-last-child(-n+2) td {{
   padding-bottom: 20px;
 }}

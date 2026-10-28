@@ -393,7 +393,8 @@ def test_schedule_heading_and_intro_sit_right_before_their_table() -> None:
     """rc.3 §3.7: the schedule's heading and intro are one keep-with-next unit and the table follows it directly, so the
     `.keep-with-next + table` rule holds the table's first row on the unit's page."""
     html = docs._parse_markdown(SOW_TAIL, Path("/tmp"))
-    assert '<div class="keep-with-next">\n<h3>Schedule A-2 — Fees</h3>\n<p>The fees below.</p>\n</div>\n<table>\n' in html
+    assert ('<div class="keep-with-next">\n<h3>Schedule A-2 — Fees</h3>\n<p>The fees below.</p>\n</div>\n'
+            '<table class="long approval-table">\n') in html
 
 
 def test_keep_with_previous_and_table_rules_follow_the_break_rules_switch(monkeypatch) -> None:
