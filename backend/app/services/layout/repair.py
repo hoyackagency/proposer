@@ -273,7 +273,8 @@ def _guard_figure_text(candidate: ChartCandidate, kind: registry.ChartKind, imag
     else:
         texts = [_caption(candidate, kind, None), *_strings(candidate.rows or [])]
     if section_text is not None and not registry.computes_own_data(kind):
-        problems = claim_rule_hits(section, [*texts, *([candidate.title] if candidate.title else [])], section_text, candidate.source_quotes)
+        problems = claim_rule_hits(section, [*texts, *([candidate.title] if candidate.title else [])], section_text, candidate.source_quotes,
+                                   candidate=candidate)
         if problems:
             return problems
     if kind.renderer == "table" and section_text is not None:
