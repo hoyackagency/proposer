@@ -297,3 +297,74 @@ def test_resolved_constraint_text_stays_authoritative_over_company_default(sessi
 def test_invalid_monthly_fee_text_returns_no_terms(amount, months):
     sentence = f"Payment terms: Hoyack will invoice a flat monthly fee of ${amount} at the start of each month for {months} months; invoices are due within 15 days."
     assert terms_from_pricing_text(sentence) is None
+
+
+def monthly_writer_draft(*, cents=False):
+    amounts = [80, 80, 80.01] if cents else [80, 80, 80]
+    months, fee = (7, 5143.07) if cents else (6, 6000)
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=26,
+                             total_hours=sum(amounts), total_budget=round(sum(amounts) * 150, 2), monthly_fee=fee,
+                             term_months=months, milestones=[dict(milestone=f"M{i}", scope="Pilot", hours=h, estimate=h * 150)
+                                                            for i, h in enumerate(amounts, 1)])
+    return ProposalDraft(overview_objectives="Plan.", issues_you_face="Manual.", solutions_that_define_success="Automate.",
+                         scope_limitations=[], pricing="Rendered.", pricing_model=model, adversarial_estimate_notes=[],
+                         executive_summary="Pat, thank you. The next step is to approve this proposal.")
+
+
+@pytest.mark.parametrize("source", ["request", "stored"])
+@pytest.mark.parametrize("force_llm", [False, True])
+@pytest.mark.parametrize("amount,months", [(5000, 6), (9000, 4)])
+def test_writer_rejects_monthly_contract_conflict_before_save_or_fallback(session, monkeypatch, source, force_llm, amount, months):
+    from sqlmodel import select
+    from app.models import AgentRun, PricingModel
+
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=amount, term_months=months, net_days=15)
+    proposal = seed(session, requested.model_dump_json() if source == "stored" else None)
+    proposal.pricing_method = "subscription"
+    session.add(proposal)
+    session.commit()
+    candidate = monthly_writer_draft()
+    before = candidate.model_dump()
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *a, **k: candidate)
+    request = ProposalWriterRequest(force_llm=force_llm, payment_terms=requested if source == "request" else None)
+    with pytest.raises(ValueError, match="Monthly payment terms conflict.*Update"):
+        pws.run_proposal_writer(session, proposal.id, request)
+    assert candidate.model_dump() == before
+    assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all() == []
+    run = session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal.id)).one()
+    assert run.status == "failed" and run.output_json == "{}"
+    assert "Monthly payment terms conflict" in run.error_message
+    session.refresh(proposal)
+    assert proposal.payment_terms == (requested.model_dump() if source == "stored" else None)
+
+
+@pytest.mark.parametrize("source", ["request", "stored"])
+@pytest.mark.parametrize("cents", [False, True])
+def test_matching_monthly_writer_terms_reach_pricing_schedule_glance_and_export(session, monkeypatch, source, cents):
+    from app.services import document_service, engagement_binding
+    from app.services.export_check.facts import standard_facts
+
+    candidate = monthly_writer_draft(cents=cents)
+    model = candidate.pricing_model
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=model.monthly_fee,
+                             term_months=model.term_months, net_days=15)
+    proposal = seed(session, requested.model_dump_json() if source == "stored" else None)
+    proposal.pricing_method = "subscription"
+    proposal.msa_template = "none"
+    session.add(proposal)
+    session.commit()
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *a, **k: candidate)
+    request = ProposalWriterRequest(force_llm=True, payment_terms=requested if source == "request" else None)
+    run = pws.run_proposal_writer(session, proposal.id, request)
+    assert run.status == "completed"
+    draft = ProposalDraft.model_validate_json(run.output_json)
+    assert draft.pricing_model.payment_terms == requested and _structured_payment_terms(requested) in draft.pricing
+    bound = engagement_binding.bind(session, proposal, draft, charts=False)
+    schedule = bound.engagement["schedule"]
+    assert schedule.terms == requested and len(schedule.invoices) == requested.term_months
+    assert schedule.invoices[0].week == 0 and schedule.invoices[-1].cumulative == model.total_budget
+    assert all(abs(round(invoice.amount * 100) - round(requested.monthly_amount * 100)) <= 1 for invoice in schedule.invoices)
+    assert standard_facts(proposal, session.get(Client, proposal.client_id), None, draft, "markdown", CompanyProfile()).payment_terms == requested
+    glance = document_service._glance_body(proposal, bound)
+    assert "Monthly invoice" in glance and "Payment terms:" not in glance
+    assert bound.engagement["terms_text"] == _structured_payment_terms(requested)

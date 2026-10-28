@@ -318,3 +318,44 @@ def test_net_one_acceptance_invoice_per_milestone_after_the_deposit():
 def test_infeasible_explicit_monthly_ceiling_fails_actionably():
     with pytest.raises(ValueError, match=r"Monthly invoice ceiling.*cannot.*Raise.*ceiling.*reduce"):
         from_pricing_model(model(), PaymentTerms(type="deposit_monthly", advance_percent=0, monthly_ceiling=1000))
+
+
+@pytest.mark.parametrize("amount,months,fields", [
+    (5000, 6, {"monthly_fee": 6000, "term_months": 6}),
+    (9000, 4, {"monthly_fee": 6000, "term_months": 6}),  # same total, different fee/term contract
+    (6000, 5, {"monthly_fee": 6000, "term_months": 6}),
+    (5000, 6, {}),  # an older model still has an authoritative total
+])
+def test_monthly_schedule_rejects_conflicting_terms_without_changing_money(amount, months, fields):
+    priced = model(**fields)
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=amount, term_months=months)
+    before = (priced.model_dump(), requested.model_dump())
+    with pytest.raises(ValueError, match="Monthly payment terms conflict.*Update"):
+        from_pricing_model(priced, requested)
+    assert (priced.model_dump(), requested.model_dump()) == before
+
+
+def test_monthly_schedule_allows_cent_allocation_rounding():
+    priced = model(billing_rate=175, total_hours=800, total_budget=140000, monthly_fee=23333.33, term_months=6,
+                   milestones=[milestone("Platform", hours=400, estimate=70000), milestone("Operations", hours=400, estimate=70000)])
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=23333.33, term_months=6)
+    schedule = from_pricing_model(priced, requested)
+    assert len(schedule.invoices) == 6 and schedule.invoices[0].week == 0
+    assert {invoice.amount for invoice in schedule.invoices} == {23333.33, 23333.34}
+    assert schedule.invoices[-1].cumulative == 140000
+    assert sum(round(invoice.amount * 100) for invoice in schedule.invoices) == 14000000
+
+
+def test_monthly_schedule_rejects_more_than_fee_rounding():
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=6000.01, term_months=6)
+    with pytest.raises(ValueError, match="Monthly payment terms conflict.*Update"):
+        from_pricing_model(model(), requested)
+
+
+def test_monthly_schedule_allows_either_adjacent_cent_at_a_rounding_tie():
+    priced = model(total_budget=36000.03, monthly_fee=6000.01, term_months=6)
+    requested = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=6000, term_months=6)
+    schedule = from_pricing_model(priced, requested)
+    assert {invoice.amount for invoice in schedule.invoices} == {6000, 6000.01}
+    assert schedule.invoices[-1].cumulative == 36000.03
+    assert sum(round(invoice.amount * 100) for invoice in schedule.invoices) == 3600003

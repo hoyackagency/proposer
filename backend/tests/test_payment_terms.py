@@ -333,3 +333,27 @@ def test_upwork_override_also_handles_unstructured_and_prepricing_text(method, c
     assert r.terms.advance_percent == (25 if "25%" in constraints else 0)
     if "5 business days" in constraints:
         assert r.terms.review_days == 5 and "5 business days" in r.text
+
+
+def test_monthly_terms_conflict_is_rejected_by_direct_render_and_save(session):
+    conflicting = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=20000, term_months=6)
+    priced = model_sub(payment_terms=conflicting)
+    with pytest.raises(ValueError, match="Monthly payment terms conflict.*Update"):
+        pws._render_pricing_model_markdown(priced, pws._structured_payment_terms(conflicting), method="subscription")
+    proposal = seed(session)
+    with pytest.raises(ValueError, match="Monthly payment terms conflict.*Update"):
+        pws._save_ai_cost_model(session, proposal.id, priced)
+    assert session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal.id)).all() == []
+
+
+def test_direct_pricing_render_rejects_conflicting_monthly_sentence():
+    conflicting = PaymentTerms(type="monthly_fee", advance_percent=0, monthly_amount=20000, term_months=6)
+    with pytest.raises(ValueError, match="Monthly payment terms conflict.*Update"):
+        pws._render_pricing_model_markdown(model_sub(), pws._structured_payment_terms(conflicting), method="subscription")
+
+
+def test_method_monthly_fee_uses_cent_rounding_even_when_model_drift_is_under_one_dollar(session):
+    draft = finalize(session, seed(session), model_sub(monthly_fee=22750.10), method="subscription")
+    assert draft.pricing_model.total_budget == 136500
+    assert draft.pricing_model.monthly_fee == 22750
+    assert draft.pricing_model.payment_terms.monthly_amount == 22750

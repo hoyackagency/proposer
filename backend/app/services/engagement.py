@@ -111,6 +111,42 @@ def _allocate(weights: list[float], total: int) -> list[int]:
     return parts
 
 
+class MonthlyPaymentTermsError(ValueError):
+    """Conflicting contractual monthly money must not trigger replacement pricing or fallback."""
+
+
+def _monthly_total_rounds(amount: float, months: int, total: float) -> bool:
+    # A fee rounded to cents can differ from the exact monthly share by at most half a cent.
+    # Allocate those residual cents across invoices, without permitting a different contractual fee.
+    return 2 * abs(_cents(amount) * months - _cents(total)) <= months
+
+
+def validate_monthly_payment_terms(model: PricingCostModel, terms: PaymentTerms | None) -> None:
+    """Resolved monthly terms must agree with model money and any explicit subscription term.
+
+    Older models without fee/term fields still have an authoritative total. Half-cent rounding ties may use either
+    adjacent cent for the quoted fee; invoice allocation preserves the exact total and differs by at most one cent.
+    """
+    if terms is None or terms.type != "monthly_fee":
+        return
+    amount, months, total = terms.monthly_amount, terms.term_months, model.total_budget
+    problems = []
+    if model.term_months is not None and months != model.term_months:
+        problems.append(f"term is {months} months, but the pricing model states {model.term_months} months")
+    if model.monthly_fee is not None and _cents(amount) != _cents(model.monthly_fee):
+        rounding_tie = (_monthly_total_rounds(amount, months, total)
+                        and _monthly_total_rounds(model.monthly_fee, model.term_months or months, total))
+        if not rounding_tie:
+            problems.append(f"monthly fee is ${amount:,.2f}, but the pricing model states ${model.monthly_fee:,.2f}")
+    if not _monthly_total_rounds(amount, months, total):
+        problems.append(f"${amount:,.2f} × {months} months does not match the agreed total of ${total:,.2f}")
+    if problems:
+        raise MonthlyPaymentTermsError(
+            "Monthly payment terms conflict with the pricing model: " + "; ".join(problems)
+            + ". Update the requested or stored monthly fee and term to match the agreed pricing, or revise the pricing model before generating the proposal."
+        )
+
+
 def _cap(amounts: list[int], cap: int) -> list[int]:
     if sum(amounts) > len(amounts) * cap:
         raise ValueError(
@@ -197,6 +233,7 @@ def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> E
     Planned weeks on every milestone draw as given, overlaps kept, over max(end_week) weeks;
     otherwise the milestones run end to end over timeline_weeks.
     """
+    validate_monthly_payment_terms(model, terms)
     planned = planned_weeks_valid(model)
     weeks = max(float(m.end_week) for m in model.milestones) if planned else float(model.timeline_weeks)
     total_hours, total_price = float(model.total_hours), _cents(float(model.total_budget)) / 100

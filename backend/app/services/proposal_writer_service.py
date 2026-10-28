@@ -436,7 +436,9 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             error_message=hermes_client.redact(str(exc)),
             traceback=hermes_client.redact(traceback.format_exc(limit=8)),
         )
-        if request.force_llm:
+        from app.services.engagement import MonthlyPaymentTermsError
+
+        if request.force_llm or isinstance(exc, MonthlyPaymentTermsError):
             run.status = "failed"
             run.error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
             run.completed_at = datetime.now(timezone.utc)
@@ -1003,6 +1005,9 @@ def _regenerate_pricing_section(
 def _save_ai_cost_model(session: Session, proposal_id: UUID, cost_model: PricingCostModel | None) -> PricingModel | None:
     if cost_model is None:
         return None
+    from app.services.engagement import validate_monthly_payment_terms
+
+    validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
     deposit_percentage = cost_model.payment_terms.advance_percent / 100 if cost_model.payment_terms else 0.20
     record = PricingModel(
         proposal_id=proposal_id,
@@ -1893,6 +1898,10 @@ def _terms_for_draft(cost_model: PricingCostModel | None, request: ProposalWrite
     qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
     resolved = resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "",
                                      company_profile.get_profile(session), cost_model=cost_model, discovery=discovery_text(proposal, qa))
+    if cost_model is not None:
+        from app.services.engagement import validate_monthly_payment_terms
+
+        validate_monthly_payment_terms(cost_model, resolved.terms)
     return (cost_model.model_copy(update={"payment_terms": resolved.terms}) if cost_model else None, resolved, method)
 
 
@@ -1911,6 +1920,10 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
             from app.services import engine_pricing
             payment_terms = engine_pricing.payment_terms_text(session, proposal)
     if pricing_model:
+        if proposal is None or session is None:
+            from app.services.engagement import validate_monthly_payment_terms
+
+            validate_monthly_payment_terms(pricing_model, request.payment_terms if request else None)
         pricing_model = pricing_model.model_copy(update={"pricing_method": method, **({"client_budget": request.target_budget or None, "client_monthly_budget": request.target_monthly_budget or None} if request else {})})
         data["pricing_model"] = pricing_model.model_dump()
         data["pricing"] = _render_pricing_model_markdown(pricing_model, payment_terms, method=method)
@@ -1950,7 +1963,7 @@ def _normalize_pricing_model(cost_model: PricingCostModel | None, fallback_rate:
     total_budget = round(sum(item["estimate"] for item in milestones), 2)
     timeline_weeks = max(1, math.ceil(total_hours / weekly_hours)) if weekly_hours else 1
     monthly_fee = cost_model.monthly_fee
-    if monthly_fee and cost_model.term_months and abs(monthly_fee * cost_model.term_months - total_budget) > 1:
+    if monthly_fee and cost_model.term_months:
         monthly_fee = round(total_budget / cost_model.term_months, 2)
     return PricingCostModel.model_validate({
         **cost_model.model_dump(),
@@ -1982,6 +1995,10 @@ def _summary_rows(cost_model: PricingCostModel, method: str) -> list[str]:
 
 
 def _render_pricing_model_markdown(cost_model: PricingCostModel, payment_terms: str = PRICING_PAYMENT_TERMS, *, method: str = "t_and_m") -> str:
+    from app.services.engagement import terms_from_pricing_text, validate_monthly_payment_terms
+
+    validate_monthly_payment_terms(cost_model, cost_model.payment_terms)
+    validate_monthly_payment_terms(cost_model, terms_from_pricing_text(payment_terms))
     lines = [
         "| Milestone | Scope | Hours | Estimate | Notes |",
         "| --- | --- | ---: | ---: | --- |",
