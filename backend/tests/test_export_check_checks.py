@@ -131,6 +131,19 @@ def test_warranty_language_warns_but_skips_negations() -> None:
     assert ids(run(doc(("Pricing", "Hoyack provides no warranty.")), ExportFacts(format="pdf"))) == []
 
 
+@pytest.mark.parametrize("text", ["That timing warrants investigation.", "Neither is a guaranteed result.", "The result isn't guaranteed.",
+                                  "Targets are aspirations, not promises, commitments or guarantees."])
+def test_warranty_language_skips_hedges_and_the_bare_verb(text) -> None:
+    assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == []
+
+
+@pytest.mark.parametrize("text", ["We guarantee 99.9% uptime.", "Hoyack warrants that the code is defect-free.",
+                                  "Each release carries a 30-day warranty.", "There is no SOW change; we guarantee uptime.",
+                                  "We warrant the deliverables for 90 days.", "We cannot promise dates but we guarantee quality."])
+def test_warranty_language_still_hits_offers(text) -> None:
+    assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == ["warranty_language"]
+
+
 def test_stray_dollars_warns_outside_pricing_sections() -> None:
     facts = ExportFacts(format="pdf")
     assert ids(run(doc(("Executive Summary", "for $48,000 you get")), facts)) == ["stray_dollars"]

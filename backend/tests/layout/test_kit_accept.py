@@ -3,10 +3,11 @@
 import pytest
 from pydantic import ValidationError
 
-from app.services.layout.kit import (DENSITY_REASON, DUPLICATE_FILLER_REASON, FILLER_HEADINGS, FILLER_ROWS_REASON, QUOTE_REASON,
-                                     RISK_FIGURE_REASON, SCHEMA_REASON, SHADOW_REASON, ChartCandidate, Declined, FillerSection,
-                                     KitRejected, LayoutKit, PullLine, RiskRow, TightenedSection, _collapse, _stem, accept_kit,
-                                     draft_hash, first_error)
+from app.services.adversarial.revision import figures
+from app.services.layout.kit import (CONDITION_REASON, DENSITY_REASON, DUPLICATE_FILLER_REASON, FILLER_HEADINGS, FILLER_ROWS_REASON,
+                                     QUOTE_REASON, RESTATES_REASON, RISK_FIGURE_REASON, SCHEMA_REASON, SHADOW_REASON, ChartCandidate,
+                                     Declined, FillerSection, KitRejected, LayoutKit, PullLine, RiskRow, TightenedSection, _Figures,
+                                     _collapse, _stem, accept_kit, baseline_rule_hits, draft_hash, first_error)
 from app.services.layout.overrides import split_prose_template
 from app.services.layout.registry import REGISTRY
 from tests.layout.row_fixtures import dense_rows
@@ -152,12 +153,6 @@ def test_accept_kit_drops_tightened_that_loses_a_figure() -> None:
             "The pilot gives Acme a reviewed intake queue in eight weeks.")             # the 40 hours are gone
     accepted, declined = accept(kit(tightened=[TightenedSection(section=OV, text=lost, must_keep=[KEEP])], pull_lines=[KEEP_ALIVE]))
     assert accepted.tightened == [] and declined[0].item == f"tightened {OV}" and "40" in declined[0].reason
-
-
-def test_accept_kit_drops_tightened_that_loses_a_name() -> None:
-    lost = "Two coordinators retype supplier PDFs, 40 hours a week. The pilot gives Acme a reviewed intake queue in eight weeks."   # ERP is gone
-    accepted, declined = accept(kit(tightened=[TightenedSection(section=OV, text=lost, must_keep=[KEEP])], pull_lines=[KEEP_ALIVE]))
-    assert accepted.tightened == [] and declined[0] == Declined(item=f"tightened {OV}", reason="drops a figure or name: ERP")
 
 
 def test_accept_kit_tightened_names_ignore_sentence_final_punctuation() -> None:
@@ -571,3 +566,175 @@ def test_accept_kit_declines_a_duplicate_filler_key() -> None:
 def test_collapse_keeps_the_leading_indent() -> None:
     """LC6: a nested list item keeps its indent; inner runs collapse and trailing spaces go."""
     assert _collapse("  - nested  item  \nnext   line ") == "  - nested item\nnext line"
+
+
+SHAPES = {   # bid: (draft key, heading, the section as drafted, the kit's tightened text); every one was declined in rounds 3-4
+    "nimbus-17": ("issues_you_face", ISS, NIMBUS_ISSUES, "Seven beta users were charged twice in September; manual refunds after "
+                                                          "webhook retries will keep creating duplicate charges."),
+    "spokehouse-25": ("issues_you_face", ISS, "Each cancellation brings a customer call and a refund, and the support queue grows every week.",
+                      "Cancellations bring customer calls and refunds."),
+    "saltmarsh-22": ("solutions_that_define_success", SOL, "Assess savings alongside the member discount, and keep the direct offer "
+                                                           "simple for returning guests.", "Assess savings alongside member discounts."),
+    "ironbridge-24": ("issues_you_face", ISS, "Raj's view that inconsistent discounting loses 4% to 6% of revenue remains a hypothesis "
+                                             "that the pilot data must test.",
+                      "Raj's view that inconsistent discounting loses 4% to 6% of revenue remains a hypothesis."),
+}
+
+
+@pytest.mark.parametrize("bid", sorted(SHAPES))
+def test_commercial_licence_accepts_the_pool_shapes(bid) -> None:
+    key, heading, original, tightened = SHAPES[bid]
+    accepted, declined = accept_on({**DRAFT_RAW, key: original}, kit(tightened=[TightenedSection(section=heading, text=tightened, must_keep=[])]))
+    assert declined == [] and [t.text for t in accepted.tightened] == [tightened]
+
+
+def test_commercial_licence_keeps_a_current_future_cell_quoting_refunds() -> None:
+    rows = [{"current": "Manual refunds after webhook retries", "future": "Refunds with your approval"},
+            {"current": "Duplicate charges", "future": "Financial actions with your approval"},
+            {"current": "Duplicate subscriptions", "future": "Subscriptions reconciled against Stripe"},
+            {"current": "Beta users charged twice", "future": "Customer communications with your approval"}]
+    quotes = ["Manual refunds after webhook retries will keep creating duplicate charges and duplicate subscriptions.", NIMBUS_SOLUTIONS]
+    accepted, declined = accept_on(NIMBUS, kit(candidates=[ChartCandidate(section=ISS, kind="current_future", rows=rows, source_quotes=quotes)]))
+    assert declined == [] and len(accepted.candidates) == 1
+
+
+def test_commercial_licence_allows_an_actor_the_section_uses() -> None:
+    """Nimbus Solutions: the refunds sentence itself says "We will reconcile ...", so "we" is licensed there."""
+    line = PullLine(section=SOL, text="We will reconcile subscriptions; refunds require your approval.")
+    accepted, declined = accept_on(NIMBUS, kit(pull_lines=[line]))
+    assert declined == [] and accepted.pull_lines[0].text == line.text
+
+
+@pytest.mark.parametrize("section,text,phrase", [
+    (ISS, "Hoyack refunds the deposit if the pilot fails.", "refunds"),   # (b) words the section never states
+    (ISS, "We will refund duplicate charges.", "refund"),                 # (c) "we" is in no refunds sentence of Issues
+    (OV, "Discounted intake for Acme.", "discounted")])                   # (a) Overview never uses the family
+def test_commercial_licence_declines(section, text, phrase) -> None:
+    _, declined = accept_on(NIMBUS, kit(pull_lines=[PullLine(section=section, text=text), KEEP_ALIVE]))
+    assert declined == [Declined(item=f"pull line {section}", reason=f"commercial phrase: {phrase}", excerpt=text)]
+
+
+def test_filler_commercial_stays_strict() -> None:
+    draft = {**DRAFT_RAW, "solutions_that_define_success": SHAPES["saltmarsh-22"][2]}
+    filler = FillerSection(key="engagement_cadence", heading="x", text=" ".join(["cadence"] * 130) + " Member discounts stay with the hotel.")
+    accepted, declined = accept_on(draft, kit(fillers=[filler], pull_lines=[KEEP_ALIVE]))
+    assert accepted.fillers == [] and [(d.item, d.reason) for d in declined] == [("filler engagement_cadence", "commercial phrase: discounts")]
+
+
+SALT = {**DRAFT_RAW, "overview_objectives": "The agency commissions cost $3.9 million a year and the build budget is $70,000.",
+        "executive_summary": ("Agency commissions cost $3.9 million a year, and direct booking is the way to keep more of that money "
+                              "with the hotels.")}
+
+
+def test_rule_baseline_licenses_the_sections_own_dollars() -> None:
+    keep = TightenedSection(section=EXEC, text="Agency commissions cost $3.9 million a year; direct booking keeps more of it.", must_keep=[])
+    once = PullLine(section=EXEC, text="Commissions cost $3.9 million a year.")
+    accepted, declined = accept_on(SALT, kit(tightened=[keep], pull_lines=[once]))
+    assert declined == [] and len(accepted.tightened) == 1 and len(accepted.pull_lines) == 1
+
+
+def test_rule_baseline_still_declines_new_and_repeated_dollars() -> None:
+    added = TightenedSection(section=EXEC, text="Agency commissions cost $3.9 million a year; a $70,000 build keeps more of it.", must_keep=[])
+    twice = PullLine(section=EXEC, text="Commissions cost $3.9 million a year, $3.9 million a year too many.")
+    _, declined = accept_on(SALT, kit(tightened=[added], pull_lines=[twice, KEEP_ALIVE]))
+    assert [(d.item, d.reason) for d in declined] == [
+        (f"tightened {EXEC}", "Dollar amount $70,000 outside Pricing and the contract"),
+        (f"pull line {EXEC}", "Dollar amount $3.9 million outside Pricing and the contract")]
+
+
+def test_baseline_rule_hits_counts_occurrences() -> None:
+    assert baseline_rule_hits(EXEC, "$3.9 million and $70,000", "Costs $3.9 million.") == ["Dollar amount $70,000 outside Pricing and the contract"]
+    assert baseline_rule_hits(EXEC, "$3.9 million, $3.9 million", "Costs $3.9 million.") == ["Dollar amount $3.9 million outside Pricing and the contract"]
+    assert baseline_rule_hits(EXEC, "Kickoff on TBD.", "") == ["Unfilled placeholder 'TBD'"]
+
+
+NAMED_OV = ("Acme runs purchase-order intake by hand. Two coordinators move records from Access through to QuickBooks Online and "
+            "spend 40 hours a week on it. The pilot gives Acme a reviewed intake queue in eight weeks.")
+
+
+@pytest.mark.parametrize("lost,name", [
+    ("Two coordinators move records to QuickBooks Online, 40 hours a week. The pilot gives Acme a reviewed intake queue in eight weeks.", "Access"),
+    ("Two coordinators move records from Access, 40 hours a week. The pilot gives Acme a reviewed intake queue in eight weeks.", "QuickBooks")])
+def test_accept_kit_drops_tightened_that_loses_a_name(lost, name) -> None:
+    accepted, declined = accept_on({**DRAFT_RAW, "overview_objectives": NAMED_OV},
+                                   kit(tightened=[TightenedSection(section=OV, text=lost, must_keep=[KEEP])], pull_lines=[KEEP_ALIVE]))
+    assert accepted.tightened == [] and declined == [Declined(item=f"tightened {OV}", reason=f"drops a figure or name: {name}")]
+
+
+def test_accept_kit_tightened_may_drop_generic_terms_and_dates() -> None:
+    """§3.5 item 4: API, ERP, PDFs, weekday and month heads ("Saturday-night") are not names."""
+    erp = "Two coordinators retype supplier PDFs, 40 hours a week. The pilot gives Acme a reviewed intake queue in eight weeks."
+    accepted, declined = accept(kit(tightened=[TightenedSection(section=OV, text=erp, must_keep=[KEEP])]))
+    assert declined == [] and accepted.tightened[0].text == erp
+    issues = ("Bookings fail after the API connection drops. A Saturday-night outage stayed unnoticed until Monday morning. "
+              "Guests then call the front desk.")
+    shorter = "Bookings fail after the connection drops; an outage stayed unnoticed until morning. Guests then call the front desk."
+    accepted, declined = accept_on({**DRAFT_RAW, "issues_you_face": issues}, kit(tightened=[TightenedSection(section=ISS, text=shorter, must_keep=[])]))
+    assert declined == [] and accepted.tightened[0].text == shorter
+
+
+POLAR_OV = ("Acme approves every posting today. Hoyack does not post any invoice to QuickBooks without Acme approval. "
+            "The pilot runs for eight weeks.")
+
+
+def test_tightened_that_flips_a_condition_is_declined() -> None:
+    """LC1 (e): the probe that turned "does not post ... without Acme approval" into "posts ... without Acme approval"."""
+    source = "Hoyack does not post any invoice to QuickBooks without Acme approval."
+    flipped = "Acme approves every posting today. Hoyack posts invoices to QuickBooks without Acme approval. The pilot runs for eight weeks."
+    kept = "Acme approves every posting. Hoyack does not post invoices to QuickBooks without Acme approval. The pilot runs for eight weeks."
+    draft = {**DRAFT_RAW, "overview_objectives": POLAR_OV}
+    accepted, declined = accept_on(draft, kit(tightened=[TightenedSection(section=OV, text=flipped, must_keep=[])], pull_lines=[KEEP_ALIVE]))
+    assert accepted.tightened == [] and declined == [Declined(item=f"tightened {OV}", reason=CONDITION_REASON.format(sentence60=source[:60]))]
+    accepted, declined = accept_on(draft, kit(tightened=[TightenedSection(section=OV, text=kept, must_keep=[])]))
+    assert declined == [] and accepted.tightened[0].text == kept
+
+
+def test_pull_line_that_restates_a_sentence_is_declined() -> None:
+    """Bid 23 p. 10: content-word Jaccard 8/13 = 0.615 with the section's sentence; the paraphrase scores 3/13."""
+    draft = {**DRAFT_RAW, "solutions_that_define_success": ("Make the files easier to work with and harder to lose, without introducing a "
+                                                            "custom system. Every record stays in the archive the team already uses.")}
+    repeat = PullLine(section=SOL, text="Make project files easier to use and harder to lose without adding a custom system.")
+    accepted, declined = accept_on(draft, kit(pull_lines=[repeat, KEEP_ALIVE.model_copy(update={"section": OV})]))
+    assert declined == [Declined(item=f"pull line {SOL}", reason=RESTATES_REASON)]
+    paraphrase = PullLine(section=SOL, text="Every file stays findable without a new system.")
+    accepted, declined = accept_on(draft, kit(pull_lines=[paraphrase]))
+    assert declined == [] and accepted.pull_lines[0].text == paraphrase.text
+
+
+@pytest.mark.parametrize("text,kept", [("As Raj put it, discounting loses revenue.", False), ("Raj notes that discounting loses revenue.", False),
+                                       ("Raj says discounting loses revenue.", False), ("The notes stay with every build.", True)])
+def test_pull_line_attribution_patterns(text, kept) -> None:
+    accepted, declined = accept(kit(pull_lines=[PullLine(section=ISS, text=text), KEEP_ALIVE]))
+    assert (len(accepted.pull_lines) == 2) is kept
+    if not kept:
+        assert declined == [Declined(item=f"pull line {ISS}", reason="attributed quotation")]
+
+
+def test_money_plain_backs_a_dollar_figure() -> None:
+    """LC3: a "$" figure stands on a plain corpus number only when that number is money-shaped."""
+    for corpus in ("55,000 USD", "a 55,000 budget", "The budget is 55,000 in USD.", "USD budget: 55000"):
+        assert _Figures(figures, corpus).missing(["$55,000"]) is None, corpus
+    assert _Figures(figures, "The pilot takes 70 hours.").missing(["$70"]) == "$70"
+
+
+@pytest.mark.parametrize("corpus,stated", [
+    ("70, in USD", True),
+    ("USD pilot budget: 70", True),
+    ("USD budget for pilot: 70", False),
+    ("70 is the pilot budget in USD", False),
+    ("70 hours; the budget is 170 USD", False),
+    ("70 hours; the budget is 1,070 USD", False),
+    ("70 hours; the budget is 70.5 USD", False),
+])
+def test_money_plain_currency_context_has_three_token_and_number_boundaries(corpus, stated) -> None:
+    assert (_Figures(figures, corpus).missing(["$70"]) is None) is stated
+
+
+def test_licensed_commercial_sentence_still_checks_new_figures() -> None:
+    original = "The pilot refunds 4% to 6% of requests while the queue records each reviewed duplicate charge carefully."
+    text = "The pilot refunds 4% to 6% and 99% of requests."
+    accepted, declined = accept_on({**DRAFT_RAW, "issues_you_face": original},
+                                   kit(tightened=[TightenedSection(section=ISS, text=text, must_keep=[])], pull_lines=[KEEP_ALIVE]))
+    assert accepted.tightened == [] and len(declined) == 1
+    assert declined[0].item == f"tightened {ISS}"
+    assert declined[0].reason.startswith("new figure: 99")

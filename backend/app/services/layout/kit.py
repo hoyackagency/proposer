@@ -9,7 +9,7 @@ layout/report.py, so a module-level import of either here would be a cycle that 
 import hashlib
 import re
 from types import SimpleNamespace
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from pydantic.json_schema import SkipJsonSchema
@@ -41,7 +41,21 @@ ATTRIBUTION_RES = (
     re.compile(r"[—–-]\s*[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*)*\s*$"),
     re.compile(r"(?i)\b(?:said|says|wrote|according to)\b"),
     re.compile(r"\bby\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s*$"),
+    re.compile(r"(?i:\bas)\s+[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*)*\s+put\s+it\b"),
+    re.compile(r"\b(?!(?:The|A|An|This|That|These|Those|Our|Your|Their|Its|Each|Every)\b)[A-Z][\w'’-]*\s+notes\b"),
 )
+COMMERCIAL_FAMILIES = ("guarante", "warrant", "refund", "discount", "waiv", "rebate", "complimentary", "free of charge",
+                       "at no cost", "no charge", "money back")
+OFFER_ACTORS = ("we", "our", "us", "hoyack", "hoyack's")
+GENERIC_TERMS = frozenset({"API", "SLA", "SLO", "KPI", "ROI", "ERP", "CRM", "POS", "PMS", "OTA", "AI", "IT", "UI", "UX", "PDF",
+                           "CSV", "SQL", "SSO", "MFA", "QA", "MVP", "SaaS"})
+POLARITY_RE = re.compile(r"\b(?:not|no|never|without|unless|except|only|until|excluded?|excludes|out of scope|optional)\b|n't", re.IGNORECASE)
+CONDITION_REASON = "drops a condition: {sentence60}"
+RESTATES_REASON = "restates a sentence of the section"
+MONEY_WORD_RE = re.compile(r"(?i)\b(?:usd|dollars?)\b")
+_DATE_HEADS = frozenset("Monday Tuesday Wednesday Thursday Friday Saturday Sunday January February March April May June July August "
+                        "September October November December Mon Tue Tues Wed Thu Thur Thurs Fri Sat Sun Jan Feb Mar Apr Jun Jul Aug "
+                        "Sep Sept Oct Nov Dec".split())
 _NAME_RE = re.compile(r"[A-Z][A-Za-z0-9&'.-]*")
 _POSSESSIVE_RE = re.compile(r"['’]s$")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z'’]*")
@@ -132,6 +146,7 @@ def _deps() -> SimpleNamespace:
 
     return SimpleNamespace(
         canonical=canonical, figures=revision.figures, sentences=revision.sentences, figure_problems=revision.figure_problems,
+        sentence_figures=revision.sentence_figures,
         original_text=revision.original_text, commitment_phrases=revision.commitment_phrases, CHECKS=checks.REGISTRY,
         ExportText=model.ExportText, Section=model.Section, ExportFacts=model.ExportFacts,
         plain_text=document_service._plain_text_for_layout, upwork_safe_text=document_service._upwork_safe_text,
@@ -164,6 +179,24 @@ def _text_rule_findings(section: str, text: str) -> list[tuple[str, str]]:
 
 def _text_rule_hits(section: str, text: str) -> list[str]:
     return [message for message, _ in _text_rule_findings(section, text)]
+
+
+def _beyond(findings: list[tuple[str, str]], baseline_messages: Sequence[str]) -> list[tuple[str, str]]:
+    """Remove only as many occurrences of a finding as the section itself carries."""
+    from collections import Counter
+
+    remaining = Counter(baseline_messages)
+    hits = []
+    for message, excerpt in findings:
+        if remaining[message]:
+            remaining[message] -= 1
+        else:
+            hits.append((message, excerpt))
+    return hits
+
+
+def baseline_rule_hits(section: str, text: str, section_text: str) -> list[str]:
+    return [message for message, _ in _beyond(_text_rule_findings(section, text), _text_rule_hits(section, section_text))]
 
 
 def _collapse(text: str) -> str:
@@ -229,22 +262,42 @@ def _content_words(text: str) -> list[str]:
             if part and part.lower() not in _FUNCTION_WORDS]
 
 
+def _jaccard(left: str, right: str) -> float:
+    a, b = set(_content_words(left)), set(_content_words(right))
+    return len(a & b) / len(a | b) if a or b else 0.0
+
+
+def _money_shaped(matched: str, text: str) -> bool:
+    """A plain number backs money only through its format or a nearby currency word."""
+    if re.search(r"\d,\d{3}", matched) or re.search(r"[kKM]$", matched):
+        return True
+    for occurrence in re.finditer(r"(?<!\d)(?<!\d[.,])" + re.escape(matched) + r"(?!\d|[.,]\d)", text):
+        before = text[:occurrence.start()].split()[-3:]
+        after = text[occurrence.end():].split()[:3]
+        if any(MONEY_WORD_RE.search(token) for token in [*before, *after]):
+            return True
+    return False
+
+
 class _Figures:
     """The figures of a text for provenance (F3): money and percent figures match on (kind, value), so a percent never stands on an
-    equal bare number of hours; a plain number or a token matches any figure of the same value. Money formats stay normalised
-    ($38,500 = 38500 = 38.5k)."""
+    equal bare number of hours. Money can also stand on a money-shaped plain number; a plain number or a token matches any
+    figure of the same value. Money formats stay normalised ($38,500 = 38500 = 38.5k)."""
 
     def __init__(self, figures, text: str) -> None:
         self.figures = figures
         found = list(figures(text))
         self.values = {value for _, value, _ in found}
         self.typed = {(kind, value) for kind, value, _ in found if kind in ("money", "percent")}
+        self.money_plain = {value for kind, value, matched in found if kind == "plain" and _money_shaped(matched, text)}
 
     def missing(self, texts) -> str | None:
         """The first figure in the texts this text does not state, as written."""
         for text in texts:
             for kind, value, matched in self.figures(text):
                 stated = (kind, value) in self.typed if kind in ("money", "percent") else value in self.values
+                if kind == "money" and value in self.money_plain:
+                    stated = True
                 if not stated:
                     return matched
         return None
@@ -266,6 +319,7 @@ class _Acceptance:
         self.upwork_safe = upwork_safe
         self.corpus_figures = _Figures(self.deps.figures, corpus)
         self._original = None
+        self._section_texts: dict[str, str] = {}
 
     def values(self, text: str) -> set[str]:
         return {value for _, value, _ in self.deps.figures(text)}
@@ -279,11 +333,40 @@ class _Acceptance:
         matched = self.corpus_figures.missing(texts)
         return _Problem(f"number {matched} is not in the draft") if matched is not None else None
 
-    def commercial(self, texts) -> _Problem | None:
-        """The fillers' commercial-phrase rule (no charge, complimentary, guarantee, discount...) over every sentence (F9)."""
+    def section_text(self, section: str) -> str:
+        if section not in self._section_texts:
+            self._section_texts[section] = "\n".join(_cells(self.draft_raw.get(BACKING_KEYS.get(section, ""))))
+        return self._section_texts[section]
+
+    def commercial_licensed(self, sentence: str, section: str, quotes: Sequence[str] = ()) -> bool:
+        """A section may restate its commercial wording without adding words or offer actors."""
+        backing = [self.section_text(section), *quotes]
+
+        def family(phrase: str) -> str | None:
+            phrase = phrase.replace("extra ", "").replace("additional ", "")
+            return next((name for name in COMMERCIAL_FAMILIES if name in phrase), None)
+
+        def actors(text: str) -> set[str]:
+            tokens = {_POSSESSIVE_RE.sub("", word.lower().replace("’", "'")) for word in _WORD_RE.findall(text)}
+            return tokens & {_POSSESSIVE_RE.sub("", actor) for actor in OFFER_ACTORS}
+
+        families = {family(phrase) for phrase in self.deps.commitment_phrases(sentence)}
+        if not families or None in families:
+            return False
+        family_sentences = [s for text in backing for s in self.deps.sentences(text)
+                            if families.intersection(family(phrase) for phrase in self.deps.commitment_phrases(s))]
+        stated_families = {family(phrase) for s in family_sentences for phrase in self.deps.commitment_phrases(s)}
+        return (families <= stated_families
+                and set(_content_words(sentence)) <= set(_content_words("\n".join(backing)))
+                and actors(sentence) <= set().union(*(actors(s) for s in family_sentences)))
+
+    def commercial(self, texts, section: str | None = None, quotes: Sequence[str] = ()) -> _Problem | None:
+        """Commercial phrases need the section's licence; fillers remain absolute."""
         for text in texts:
             for sentence in self.deps.sentences(text):
                 phrases = self.deps.commitment_phrases(sentence)
+                if section is not None and self.commercial_licensed(sentence, section, quotes):
+                    continue
                 if phrases:
                     return _Problem(f"commercial phrase: {phrases[0]}", excerpt=sentence[:EXCERPT_MAX])
         return None
@@ -307,7 +390,7 @@ class _Acceptance:
         return None
 
     def rule_hits(self, section: str, texts) -> _Problem | None:
-        hits = _text_rule_findings(section, "\n".join(texts))
+        hits = _beyond(_text_rule_findings(section, "\n".join(texts)), _text_rule_hits(section, self.section_text(section)))
         return _Problem("; ".join(message for message, _ in hits), excerpt=hits[0][1][:EXCERPT_MAX]) if hits else None
 
     def original_licences(self):
@@ -357,7 +440,7 @@ class _Acceptance:
             problem = self.unprovenanced(texts)
             if problem:
                 return no(problem)
-            problem = self.rule_hits(c.section, texts) or self.commercial(texts)
+            problem = self.rule_hits(c.section, texts) or self.commercial(texts, c.section, c.source_quotes)
             if problem:
                 return no(problem)
             if c.kind == "kpi_before_after":
@@ -412,6 +495,9 @@ class _Acceptance:
         for sentence in self.deps.sentences(text):
             for match in _NAME_RE.finditer(sentence):
                 name = _name(match.group(0))
+                if (name.split("-", 1)[0] in _DATE_HEADS or name in GENERIC_TERMS
+                        or (name.endswith("s") and name[:-1] in GENERIC_TERMS)):
+                    continue
                 if match.start() > 0 and name and name not in names:
                     names.append(name)
         return names
@@ -441,7 +527,18 @@ class _Acceptance:
         for sentence in must_keep:
             if not _found(sentence, text):
                 return None, _Problem(f"must-keep sentence missing: {sentence[:60]}")
-        commercial, numbers = deps.figure_problems(text, self.original_licences())
+        for source in deps.sentences(prose):
+            markers = {marker.lower() for marker in POLARITY_RE.findall(source)}
+            if markers and any(_jaccard(source, target) >= 0.5
+                               and markers != {marker.lower() for marker in POLARITY_RE.findall(target)}
+                               for target in deps.sentences(text)):
+                return None, _Problem(CONDITION_REASON.format(sentence60=source[:60]))
+        original_licences = self.original_licences()
+        commercial, numbers = deps.figure_problems(text, original_licences)
+        licensed = [sentence for sentence in commercial if self.commercial_licensed(sentence, t.section)]
+        commercial = [sentence for sentence in commercial if sentence not in licensed]
+        for sentence in licensed:
+            numbers.extend(deps.sentence_figures(sentence, original_licences))
         if commercial:
             return None, _Problem(f"commercial phrase: {deps.commitment_phrases(commercial[0])[0]}", excerpt=commercial[0][:EXCERPT_MAX])
         if numbers:
@@ -464,7 +561,9 @@ class _Acceptance:
             return None, _Problem(f"{words} words; a pull line has at most {LIMITS.pull_line_max_words}")
         if any(pattern.search(text) for pattern in ATTRIBUTION_RES):
             return None, _Problem("attributed quotation")
-        problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text]) or self.commercial([text])
+        if any(_jaccard(text, sentence) >= 0.6 for sentence in self.deps.sentences(self.section_text(p.section))):
+            return None, _Problem(RESTATES_REASON)
+        problem = self.unprovenanced([text]) or self.rule_hits(p.section, [text]) or self.commercial([text], p.section)
         if problem:
             return None, problem
         return p.model_copy(update={"text": text}), None

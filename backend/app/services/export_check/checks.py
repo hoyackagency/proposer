@@ -217,15 +217,17 @@ def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
-WARRANTY_RE = re.compile(r"(?i)\b(?:SLA guarantee|warrant(?:y|ies|ed|s)?|guarantee[sd]?)\b")
-NEGATION_RE = re.compile(r"(?i)\b(no|not|without|never)\b[^.]{0,20}$")
+WARRANTY_RE = re.compile(r"(?i)\b(?:SLA guarantee|warrant(?:y|ies)|(?:we|hoyack|it)\s+warrant(?:s|ed)?|warrants? that"
+                         r"|warranted (?:to|that)|guarantee[sd]?|guaranteeing)\b")
+# A negation within three words before the match, inside its clause (a word never carries . ; or :).
+NEGATION_RE = re.compile(r"(?i)\b(?:no|not|without|never|neither|nor|cannot|\w+n't)\s+(?:[^\s.;:]+\s+){0,3}$")
 
 
 def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
     hits = []
     for section in _authored(text):
         for match in WARRANTY_RE.finditer(section.text):
-            if NEGATION_RE.search(section.text[max(0, match.start() - 25):match.start()]):
+            if NEGATION_RE.search(section.text[max(0, match.start() - 60):match.start()]):
                 continue
             hits.append(Hit(section.heading, "Warranty or guarantee language conflicts with the no-warranty policy",
                             excerpt(section.text, match.start(), match.end())))
