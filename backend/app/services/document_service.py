@@ -1244,6 +1244,28 @@ def _parse_markdown(
     # the layout pass adds to a section goes above the run of them that ends it, never below the signatures.
     template_spans: list[tuple[int, int]] = []
     signature_start = block_start = 0
+    # The last emitted table can lend its final row to Approval's keep group. A
+    # break-before rule alone makes Chromium split the signatures when that
+    # table fits the remaining page but the signatures do not.
+    last_table: tuple[int, int, int, int, int, bool] | None = None
+    approval_table_closers: list[str] | None = None
+
+    def keep_table_tail() -> None:
+        nonlocal last_table, approval_table_closers
+        if not in_msa or last_table is None or last_table[3] != len(output):
+            return
+        start, last_row, close, _, columns, even = last_table
+        # Earlier rows remain splittable, with the original repeating header.
+        # Only the final data row and the full-width signature row stay together.
+        output[start] = '<table class="long approval-table">'
+        row = output[last_row]
+        classes = "approval-final-row" + (" even" if even else "")
+        row = (row.replace('class="', f'class="{classes} ', 1) if row.startswith('<tr class="')
+               else row.replace("<tr>", f'<tr class="{classes}">', 1))
+        approval_table_closers = ["</td></tr></tbody></table>", *output[close + 1:]]
+        output[last_row:] = ["</tbody>", '<tbody class="approval-tail keep-together">', row,
+                             f'<tr class="approval-row"><td colspan="{columns}">']
+        last_table = None
 
     def next_figure() -> str | None:
         nonlocal figure_count
@@ -1254,6 +1276,8 @@ def _parse_markdown(
 
     def open_keep(kind: str, with_previous: bool = False) -> None:
         nonlocal keep_open, block_start
+        if kind == "block" and with_previous:
+            keep_table_tail()
         if kind == "block":
             block_start = len(output)
         if kind == "next":
@@ -1263,10 +1287,13 @@ def _parse_markdown(
         keep_open = kind
 
     def close_keep() -> None:
-        nonlocal keep_open
+        nonlocal keep_open, approval_table_closers
         if keep_open is not None:
             output.append("</div>")
             if keep_open == "block":
+                if approval_table_closers is not None:
+                    output.extend(approval_table_closers)
+                    approval_table_closers = None
                 template_spans.append((block_start, len(output)))
             keep_open = None
 
@@ -1311,7 +1338,7 @@ def _parse_markdown(
             block_landed()
 
     def flush_table() -> None:
-        nonlocal table_rows
+        nonlocal table_rows, last_table
         if not table_rows:
             return
         rows = table_rows
@@ -1328,6 +1355,7 @@ def _parse_markdown(
             return f"<{tag}{align}>{_inline_markdown(value, base_dir)}</{tag}>"
 
         # A long table (the milestone table can run a page) may break across pages; its header row repeats.
+        table_start = len(output)
         output.append('<table class="long">' if len(body_rows) > LONG_TABLE_ROWS else "<table>")
         if header:
             output.append("<thead><tr>" + "".join(cell("th", index, value) for index, value in enumerate(header)) + "</tr></thead>")
@@ -1335,8 +1363,12 @@ def _parse_markdown(
         for row in body_rows:
             row_class = ' class="total"' if row and row[0] == "Total" else ""
             output.append(f"<tr{row_class}>" + "".join(cell("td", index, value) for index, value in enumerate(row)) + "</tr>")
+        table_close = len(output)
         output.append("</tbody></table>")
         block_landed()
+        last_table = ((table_start, table_close - 1, table_close, len(output),
+                       max(map(len, [header or [], *body_rows])), len(body_rows) % 2 == 0)
+                      if body_rows else None)
 
     def flush_all() -> None:
         flush_paragraph()
