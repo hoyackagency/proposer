@@ -73,6 +73,31 @@ def test_registry_uses_measured_height_and_can_choose_another_candidate():
     assert registry.choose(first.section, hole, [first, second], set(), 0, table_heights={}) is None
 
 
+@pytest.mark.parametrize("measured, fits", [(.328679, True), (.34, False), (.05, False), (None, False)])
+def test_coarse_quarter_table_uses_actual_height_window_in_small_hole(measured, fits):
+    """Ironbridge: wrapping must not promote an eligible quarter table to half when its actual height fits the hole.
+    The measured window still rejects tables above/below it, and missing measurements fail closed."""
+    source = "Manual review becomes tracked review."
+    candidate = ChartCandidate(section="Issues You Face", kind="current_future",
+                               rows=[{"current": "Manual review", "future": "Tracked review"} for _ in range(4)],
+                               source_quotes=[source])
+    assert registry.footprint_for(registry.REGISTRY[candidate.kind], candidate) == "quarter"
+    state = repair.initial_state({})
+    state.table_heights = {} if measured is None else {registry.table_measure_key(candidate): measured}
+    overrides, declined = LayoutOverrides(), []
+    result = repair._chart_rung(Hole(5, candidate.section, .329566, "small", "section_last"),
+                               LayoutKit(draft_hash="x", candidates=[candidate]), cap=5, new=overrides, state=state,
+                               section_texts={candidate.section: source}, include_charts=True, limits=LIMITS, seed=0,
+                               declined=declined)
+    if fits:
+        assert result is not None and result.kind == "current_future" and result.height == measured
+        assert len(overrides.inserts) == state.charts_total == 1
+        assert declined == []
+    else:
+        assert result is None and overrides.inserts == [] and state.charts_total == 0
+        assert declined[-1].reason == repair.NO_FIT
+
+
 def test_measurement_keys_survive_filler_reconstruction():
     candidate = ChartCandidate(section="Issues You Face", kind="current_future", rows=[{"future": "B", "current": "A"}])
     rebuilt = ChartCandidate.model_validate(json.loads(candidate.model_dump_json()))

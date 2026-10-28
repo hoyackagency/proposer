@@ -366,9 +366,6 @@ def _chart_rung(hole: Hole, kit: LayoutKit, *, cap: int, new: LayoutOverrides, s
             declined.append(Declined(item=item, reason=NOT_DRAWN))
         else:
             footprint = registry.footprint_for(kind, candidate)
-            if kind.renderer == "table" and state.table_heights is not None:
-                height = _figure_height(kind, candidate, None, state.table_heights)
-                footprint = registry.footprint_for_height(height * registry.PAGE_BODY_PX - registry.CAPTION_PX)
             if footprint not in registry.FOOTPRINTS_FOR_CLASS[hole.cls]:
                 reason = f"{footprint} footprint does not serve a {hole.cls} hole" if footprint else "rows do not fit the kind's schema"
                 declined.append(Declined(item=item, reason=reason))
@@ -763,6 +760,10 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
     overrides, applied, planned = LayoutOverrides(sentinels=True), [], []
     declined_all: dict[tuple[str, str], Declined] = {}
     left_by_section: dict[str, Declined] = {}
+    # Preserve each page's latest planning result, even when a fallback succeeds
+    # and there is no LEFT decline. Offsets from the section end survive earlier
+    # page shifts without merging separate continuation pages of the same section.
+    budget_plans: dict[int, dict[tuple[str, int], str | None]] = {}
     planned_renders: set[int] = set()
     planned_on: dict[int, int] = {}
     tried_glance, best, renders = 0, None, 0
@@ -789,6 +790,11 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
                                               kept_page_count=best.measure.page_count, redraw=redraw)
         planned_renders.add(renders)
         planned_on.update({id(r): renders for r in repairs})
+        section_ends = {end.heading: end.page for end in measure.sections}
+        budget_plans[renders] = {
+            (hole.section, section_ends[hole.section] - hole.page): next(
+                (d.reason for d in declined if d.item == f"page {hole.page} ({hole.section})" and d.reason == BUDGET_SPENT), None)
+            for hole in holes if hole.section in section_ends}
         last_other: dict[str, str] = {}
         for decline in declined:
             decline = decline.model_copy(update={"render": renders})
@@ -833,10 +839,14 @@ def run_layout_pass(render: Callable[[LayoutOverrides], tuple[Path, LayoutMeasur
         else:
             repair_rows.append(row)
     unplanned = (best.render, limits.max_renders) if planned_renders and best.render not in planned_renders else None
+    kept_charts = sum(r.kind is not None and r.rung in ("chart", "labelled_figure", "filler") for r in best.applied)
+    kept_budget_plans = ([plan for render_number, plan in budget_plans.items() if render_number <= best.render]
+                         if kept_charts >= _chart_cap(best.measure.page_count, limits) else [])
     left = [LeftPage(page=hole.page, fill=round(fills[hole.page], 3),
                      reason=_left_reason(hole, best.measure, best.overrides, kit=kit, tried_glance=tried_glance, planned=planned,
                                          applied=best.applied, carried=carried, kept_key=best.key, left_by_section=left_by_section,
-                                         unplanned=unplanned, placed=placed, planned_on=planned_on, fill=fills[hole.page]))
+                                         unplanned=unplanned, placed=placed, planned_on=planned_on, fill=fills[hole.page],
+                                         budget_plans=kept_budget_plans))
             for hole in best.holes]
     hole_pages = {hole.page for hole in best.holes}
     sectioned = [page.page for page in best.measure.pages if page.sections]
@@ -878,7 +888,8 @@ def _left_reason(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides,
                  planned: list[Repair], applied: list[Repair], declined: list[Declined] | None = None,
                  carried: dict[int, tuple[int, float]] | None = None, kept_key: tuple[int, float] | None = None,
                  left_by_section: dict[str, Declined] | None = None, unplanned: tuple[int, int] | None = None,
-                 placed: Sequence[tuple[Repair, int]] = (), planned_on: dict[int, int] | None = None, fill: float = 0.0) -> str:
+                 placed: Sequence[tuple[Repair, int]] = (), planned_on: dict[int, int] | None = None, fill: float = 0.0,
+                 budget_plans: Sequence[dict[tuple[str, int], str | None]] = ()) -> str:
     """Explain the kept hole using its latest figure state, planning history and section's declines."""
     if hole.section == GLANCE_HEADING:
         if hole.origin != "spill":
@@ -889,7 +900,15 @@ def _left_reason(hole: Hole, measure: LayoutMeasure, overrides: LayoutOverrides,
     figure = next((r for r, page in reversed(placed) if page == hole.page and r.rung in ("chart", "resize", "labelled_figure")
                    and r.height is not None), None)
     if figure is not None:
-        return CHART_SMALL.format(h=figure.height, free=hole.free)
+        reason = CHART_SMALL.format(h=figure.height, free=hole.free)
+        section = figure.target or figure.hole.section
+        end = next((end for end in measure.sections if end.heading == section), None)
+        if end is not None:
+            key = (section, end.page - hole.page)
+            budget = next((plan[key] for plan in reversed(budget_plans) if key in plan), None)
+            if budget is not None:
+                reason += "; " + budget
+        return reason
     reason = _move_up_verdict(hole, measure, overrides, planned, applied, declined or [], carried or {}, kept_key,
                               left_by_section=left_by_section, planned_on=planned_on)
     if unplanned is not None:
