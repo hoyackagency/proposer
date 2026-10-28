@@ -422,3 +422,23 @@ def test_cache_evicts_old_entries(monkeypatch, tmp_path) -> None:
     os.utime(root / f"{key}.svg", (now - 86400,) * 2)
     render.render_chart(spec, cache_dir=root)
     assert len(calls) == 1 and (root / f"{key}.svg").stat().st_mtime > now - 60  # a hit only refreshes the pair's age
+
+
+@needs_chromium
+@pytest.mark.parametrize("height", [150, 420])
+@pytest.mark.parametrize("parts", [4, 8])
+def test_pricing_bar_lays_out_against_its_height(height, parts) -> None:
+    """§3.9 item 1: bar height clamp(0.25 h, 36, 72); the two-column legend spreads its row pitch (13.5 to 28 px) and stays inside the
+    SVG, above the source line, at the 150 px default and the 420 px cap."""
+    from app.services.charts import data
+    from tests.test_charts_data import _ridgeline_schedule, _schedule
+
+    spec = data.stacked_spec(_ridgeline_schedule() if parts == 4 else _schedule(milestones=9), height=height)
+    image = render.render_chart(spec, cache_dir=Path.home() / ".cache" / "proposer-chart-tests" / f"pricing-bar-{height}-{parts}")
+    bar_h = {float(h) for h in re.findall(r'<rect x="[^"]*" y="[^"]*" width="[^"]*" height="([\d.]+)"[^>]*class="segment"', image.svg)}
+    assert bar_h == {min(72.0, max(36.0, 0.25 * height))}
+    bar_bottom = 30 + min(72.0, max(36.0, 0.25 * height))
+    ys = sorted(float(y) for y in re.findall(r'<text x="[^"]*" y="([\d.]+)" class="label"', image.svg))
+    assert len(ys) == len(spec["parts"]) and all(bar_bottom < y <= height - 18 for y in ys), ys
+    rows = sorted(set(ys))
+    assert all(13.5 - 0.1 <= b - a <= 28 + 0.1 for a, b in zip(rows, rows[1:])), rows

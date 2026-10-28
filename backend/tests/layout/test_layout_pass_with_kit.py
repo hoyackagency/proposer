@@ -16,7 +16,7 @@ from app.services.layout.registry import variety_seed
 from app.services.layout.repair import CHART_SMALL, CHARTS_OFF, NO_FIT, TEXT_RULE, run_layout_pass
 from app.services.layout.report import PlacedWording
 from tests.layout.test_repair_kit import (DRAFT_RAW, EXEC, EXP, IMG, ISS, OV, PRICING, REAL_REGISTRY, SCOPE, SOL, TEXTS,  # noqa: F401  (controlled is autouse)
-                                          build_measure, cand, controlled, kit, plan, spill)
+                                          build_measure, cand, controlled, kit, plan, spill, REAL_FIGURE_HTML, REG, STRETCH, BAR_IMG, drawing, pricing_hole)
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.visual_fixtures import visual_db  # noqa: F401
@@ -96,7 +96,7 @@ def test_generate_pdf_resolves_kit_charts_and_masks_text_before_the_pass(standar
     monkeypatch.setattr(charts, "resolve", lambda *a, **kw: seen.update(resolve_mask=kw.get("mask")) or real_resolve(*a, **kw))
     real_pass = docs.run_layout_pass
     monkeypatch.setattr(docs, "run_layout_pass", lambda render, **kw:
-                        seen.update(kit=kw["kit"], kit_state=kw["kit_state"], texts=kw["section_texts"], seed=kw["seed"], short_bid=kw["short_bid"]) or real_pass(render, **kw))
+                        seen.update(kit=kw["kit"], kit_state=kw["kit_state"], texts=kw["section_texts"], seed=kw["seed"], short_bid=kw["short_bid"], redraw=kw.get("redraw")) or real_pass(render, **kw))
 
     def blank_pdf(html_path: Path, pdf_path: Path) -> None:
         writer = PdfWriter()
@@ -107,6 +107,7 @@ def test_generate_pdf_resolves_kit_charts_and_masks_text_before_the_pass(standar
     monkeypatch.setattr(docs, "_render_html_to_pdf", blank_pdf)
     record = docs.generate_pdf(s, proposal.id, force=True, output_dir=tmp_path / "pdf", persist=False)
     assert [c.kind for c in seen["candidates"]] == ["pricing_bar"] and seen["schedule"] is not None and seen["cache_dir"] is not None
+    assert callable(seen["redraw"])
     assert seen["kit"].images == {"pricing_bar": IMG} and seen["kit"].pull_lines[0].text == "Mail ##########" and seen["kit_state"] == "ready"
     assert seen["kit"].omitted == {"timeline": "engine charts print only with an adopted offer"} and seen["short_bid"] is False
     assert seen["kit"].candidates[0].rows == [{"label": "M1", "share": 100}]   # the numeric candidate reaches the planner with the rows resolve_kit computed
@@ -256,3 +257,46 @@ def test_real_labelled_register_reports_its_placed_height_and_prints_rows_once(t
     assert rendered.count("5 risks, each with a mitigation</figcaption>") == 1
     assert all(rendered.count(f"Vendor risk {i}") == 1 for i in range(5))
     assert result.report.wording[0].text.startswith(repair.PROPOSED_LABEL + "\n5 risks, each with a mitigation\n")
+
+
+def test_redraws_are_not_document_renders(tmp_path, monkeypatch) -> None:
+    """§3.9 item 1 / Global Constraints: a chart redraw is not one of the max_renders document renders. Render 1 plans the bar at
+    211 px, render 2 resizes it to 420 px, render 3 has no hole, the final render ships: four renders, two redraws."""
+    monkeypatch.setitem(REG, "pricing_bar", STRETCH)
+    monkeypatch.setattr(repair, "figure_html", REAL_FIGURE_HTML)
+    render, calls = scripted(tmp_path, pricing_hole(0.30), pricing_hole(0.53), pricing_hole(0.10))
+    drawn: list = []
+    result = run(render, kit(candidates=[cand(PRICING, "pricing_bar")], images={"pricing_bar": BAR_IMG}), redraw=drawing(drawn))
+    assert result.renders == len(calls) == LIMITS.max_renders == 4
+    assert drawn == [("pricing_bar", 211), ("pricing_bar", 420)]
+    assert [(r.rung, r.kind) for r in result.report.repairs] == [("chart", "pricing_bar"), ("resize", "pricing_bar")]
+    assert result.report.kinds_used == [*TODAY, "pricing_bar"]
+
+
+def test_kit_redraw_renders_through_the_chart_cache_once_per_size(monkeypatch) -> None:
+    """DS owns rendering: the hook draws through charts.redraw_kit into the chart cache, with the export's mask, and asks for a
+    (kind, px) pair once per export however often the planner calls it."""
+    seen: list = []
+    monkeypatch.setattr(charts, "redraw_kit", lambda kind, schedule, *, height, cache_dir=None, mask=None:
+                        seen.append((kind, schedule, height, cache_dir, mask)) or IMG)
+    schedule, mask = object(), (lambda text: text)
+    hook = docs._kit_redraw(schedule, mask)
+    assert hook("pricing_bar", 300) is IMG and hook("pricing_bar", 300) is IMG and hook("pricing_bar", 420) is IMG
+    cache = charts.render.cache_dir()
+    assert seen == [("pricing_bar", schedule, 300, cache, mask), ("pricing_bar", schedule, 420, cache, mask)]
+
+
+def test_kept_resize_residual_hole_reports_its_latest_height(tmp_path, monkeypatch) -> None:
+    """F6: an actual retained resize, with free space remaining, reports the new drawn height."""
+    monkeypatch.setitem(REG, "pricing_bar", STRETCH)
+    monkeypatch.setattr(repair, "figure_html", REAL_FIGURE_HTML)
+    render, calls = scripted(tmp_path, pricing_hole(0.30), pricing_hole(0.29), pricing_hole(0.26))
+    drawn = []
+    result = run(render, kit(candidates=[cand(PRICING, "pricing_bar")], images={"pricing_bar": BAR_IMG}), redraw=drawing(drawn))
+    assert drawn == [("pricing_bar", 211), ("pricing_bar", 420)]
+    assert [r.rung for r in result.report.repairs] == ["chart", "resize"]
+    height = registry.height_fraction(STRETCH, None, title=BAR_IMG.title, px=420)
+    left = next(row for row in result.report.left if row.page == 9)
+    assert left.reason == CHART_SMALL.format(h=height, free=0.26)
+    assert result.overrides.inserts[0].html == '<svg height="420"/>'
+    assert result.renders == len(calls) == 4

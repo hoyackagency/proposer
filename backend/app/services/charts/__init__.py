@@ -128,7 +128,7 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
     return {"images": images, "rows": rows, "omitted": omitted}
 
 
-def redraw_kit(kind, schedule, *, height, cache_dir=None, mask=None):
+def redraw_kit(kind: str, schedule, *, height: int, cache_dir=None, mask=None) -> render.ChartImage | None:
     """Redraw a stretchable schedule chart through the same masks and cache as resolve_kit."""
     if kind not in STRETCH_BUILDERS or schedule is None:
         return None

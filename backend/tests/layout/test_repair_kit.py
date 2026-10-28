@@ -1,5 +1,6 @@
 """Task 9: the kit rungs of the repair planner — the ladder per hole class, budgets, variety, stale spans."""
 
+import dataclasses
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from app.services.layout.registry import ChartKind
 from app.services.layout.repair import (BUDGET_SPENT, FILLER_BUDGET, KIND_USED, LEFT_LARGE, LEFT_MEDIUM, LEFT_SMALL, NO_CANDIDATE, NO_FIT,
                                         SECTION_HAS_FIGURE, TIGHTEN_BUDGET, TIGHTEN_SHORT, plan_repairs,
                                         CHARTS_OFF, GRAPH_TRIED, LADDER, LABELLED_BUDGET, SHORT_LADDER, SPANS_TIGHTENED,
-                                        TEXT_RULE, Repair, run_layout_pass)
+                                        TEXT_RULE, Repair, run_layout_pass, NOT_DRAWN, RESIZE_DETAIL, Stretched)
 
 GLANCE, OV, ISS, SOL, EXP, SCOPE, PRICING, EXEC = ("Engagement at a Glance", "Overview & Objectives", "Issues You Face",
                                                   "Solutions That Define Success", "Relevant Experience",
@@ -467,3 +468,86 @@ def test_short_mode_places_no_filler_or_labelled_figure(monkeypatch) -> None:
     result = run_layout_pass(lambda overrides: (Path("/x.pdf"), spill(9.5) if overrides.inserts else spill(7.5)), kit=k, kit_state="ready",
                              draft_raw=DRAFT_RAW, section_texts=TEXTS, include_charts=True, page_count_hint=0, seed=0, short_bid=True)
     assert [r.rung for r in result.report.repairs] == ["pull_line"]
+
+
+STRETCH = dataclasses.replace(kind("pricing_bar", (PRICING,), "quarter"), height_px=150, stretch_px=(150, 420))
+BAR_IMG = SimpleNamespace(title="Build is 54% of the $120,000 investment", alt="Four parts of the $120,000 investment.",
+                          caption="Each segment is a milestone's share of the total investment.", svg='<svg height="150"/>', height=150)
+
+
+def pricing_hole(free: float) -> LayoutMeasure:
+    """Pricing ends on page 9 with `free` of the page left (0.53 is LMI p. 12's hole). No other page is a hole (Executive Summary
+    on page 10 fills 0.771) and Executive Summary (0.77 of a page) never moves up, so rung 1 stays out of the way."""
+    return build_measure([(OV, 4, 4, 9.6), (ISS, 5, 5, 9.5), (SOL, 6, 6, 9.4), (EXP, 7, 7, 9.2), (SCOPE, 8, 8, 9.0),
+                          (PRICING, 9, 9, PAGE_BODY_TOP_IN + (1 - free) * BODY), (EXEC, 10, 10, 8.0)])
+
+
+def drawing(calls: list):
+    """A stub Redraw: records (kind, px) and answers BAR_IMG drawn at that height."""
+    def redraw(kind: str, px: int):
+        calls.append((kind, px))
+        return SimpleNamespace(**{**vars(BAR_IMG), "svg": f'<svg height="{px}"/>', "height": px})
+    return redraw
+
+
+def test_a_053_hole_redraws_the_pricing_bar_at_its_target(monkeypatch) -> None:
+    """§3.9 item 1: without a hook the 150 px bar (h 0.202) misses the window [0.28, 0.53]; with one it is drawn at 419 px
+    (h 0.500), that drawing serves this insert only, and the section remembers the stretched chart."""
+    monkeypatch.setitem(REG, "pricing_bar", STRETCH)
+    monkeypatch.setattr(repair, "figure_html", REAL_FIGURE_HTML)
+    k = kit(candidates=[cand(PRICING, "pricing_bar")], images={"pricing_bar": BAR_IMG})
+    _, repairs, declined = plan(pricing_hole(0.53), k)
+    assert repairs == [] and Declined(item=f"candidate pricing_bar ({PRICING})", reason=NO_FIT) in declined
+    calls, state = [], repair.initial_state(TEXTS)
+    overrides, repairs, _ = plan(pricing_hole(0.53), k, state=state, redraw=drawing(calls))
+    assert calls == [("pricing_bar", 419)]
+    assert [(r.rung, r.kind, r.hole.page, r.hole.cls) for r in repairs] == [("chart", "pricing_bar", 9, "medium")]
+    (insert,) = overrides.inserts
+    assert insert.html == '<svg height="419"/>' and k.images["pricing_bar"] is BAR_IMG
+    assert 0.53 - 0.25 <= registry.height_fraction(STRETCH, None, title=BAR_IMG.title, px=419) <= 0.53
+    assert state.stretched == {PRICING: Stretched("pricing_bar", 419, BAR_IMG.title)} and state.charts_total == 1
+    _, repairs, declined = plan(pricing_hole(0.53), k, redraw=lambda kind, px: None)   # the hook could not draw
+    assert repairs == [] and Declined(item=f"candidate pricing_bar ({PRICING})", reason=NOT_DRAWN) in declined
+
+
+def test_resize_redraws_a_placed_bar_whose_page_stays_a_hole(monkeypatch) -> None:
+    """Planned at 211 px in a 0.30 hole (h 0.269); the next render leaves page 9 at 0.53 free with the bar on it, so the bar's hole is
+    0.53 + 0.269 = 0.799 and it is redrawn at the 420 px cap: one resize repair, the insert replaced in place, no chart counted.
+    At the cap nothing can grow, so a later plan runs the ladder instead of redrawing."""
+    monkeypatch.setitem(REG, "pricing_bar", STRETCH)
+    monkeypatch.setattr(repair, "figure_html", REAL_FIGURE_HTML)
+    k = kit(candidates=[cand(PRICING, "pricing_bar")], images={"pricing_bar": BAR_IMG})
+    calls, state = [], repair.initial_state(TEXTS)
+    first, repairs, _ = plan(pricing_hole(0.30), k, state=state, redraw=drawing(calls))
+    assert calls == [("pricing_bar", 211)] and [r.rung for r in repairs] == ["chart"]
+    second, repairs, _ = plan(pricing_hole(0.53), k, state=state, overrides=first, redraw=drawing(calls))
+    assert calls == [("pricing_bar", 211), ("pricing_bar", 420)]
+    assert [(r.rung, r.kind, r.hole.page, r.detail) for r in repairs] == [
+        ("resize", "pricing_bar", 9, RESIZE_DETAIL.format(kind="pricing_bar", px=420, old=211))]
+    assert [i.html for i in second.inserts] == ['<svg height="420"/>'] and first.inserts[0].html == '<svg height="211"/>'
+    assert repairs[0].wording is None and state.charts_total == 1 and state.stretched[PRICING].px == 420
+    _, repairs, declined = plan(pricing_hole(0.30), k, state=state, overrides=second, redraw=drawing(calls))
+    assert len(calls) == 2 and "resize" not in [r.rung for r in repairs]
+    assert Declined(item=f"page 9 ({PRICING})", reason=SECTION_HAS_FIGURE) in declined
+
+
+def test_failed_stretch_is_drawn_once_per_kind_per_hole(monkeypatch) -> None:
+    """A failed redraw cannot spend another draw on a second nomination of the same kind."""
+    monkeypatch.setitem(REG, "pricing_bar", STRETCH)
+    calls = []
+    k = kit(candidates=[cand(PRICING, "pricing_bar"), cand(PRICING, "pricing_bar")], images={"pricing_bar": BAR_IMG})
+    _, repairs, declined = plan(pricing_hole(0.53), k, redraw=lambda kind, px: calls.append((kind, px)))
+    assert calls == [("pricing_bar", 419)] and repairs == []
+    assert Declined(item=f"candidate pricing_bar ({PRICING})", reason=NOT_DRAWN) in declined
+
+
+def test_failed_resize_keeps_the_original_insert_and_counters(monkeypatch) -> None:
+    monkeypatch.setitem(REG, "pricing_bar", STRETCH)
+    monkeypatch.setattr(repair, "figure_html", REAL_FIGURE_HTML)
+    state, calls = repair.initial_state(TEXTS), []
+    k = kit(candidates=[cand(PRICING, "pricing_bar")], images={"pricing_bar": BAR_IMG})
+    first, _, _ = plan(pricing_hole(0.30), k, state=state, redraw=drawing(calls))
+    second, repairs, declined = plan(pricing_hole(0.53), k, state=state, overrides=first, redraw=lambda kind, px: None)
+    assert first.inserts == second.inserts and first.inserts[0] is second.inserts[0]
+    assert state.stretched[PRICING].px == 211 and state.charts_total == state.added_per_section[PRICING] == 1
+    assert repairs == [] and Declined(item=f"page 9 ({PRICING})", reason=NOT_DRAWN) in declined

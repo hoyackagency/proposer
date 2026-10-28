@@ -2,7 +2,7 @@
 (function () {
   const P = window.hoyackPalette, C = window.hoyackCatalog;
   const s = window.CHART_SPEC, fit = window.hoyackFit, svg = window.hoyackChart(s);
-  const m = { left: 0, right: 16, top: 30, barH: 36 };
+  const m = { left: 0, right: 16, top: 30, barH: Math.min(72, Math.max(36, 0.25 * s.height)) };
   const total = d3.sum(s.parts, p => p.price) || 1, span = s.width - m.left - m.right;
   const colour = i => P.series[i % P.series.length], dark = i => i % P.series.length < 2;
   let x = m.left;
@@ -13,8 +13,10 @@
     x += w;
   });
   const col = span / 2;   // a two-column legend under the bar
+  const legendTop = m.top + m.barH + 24, rows = Math.ceil(s.parts.length / 2);
+  const pitch = rows > 1 ? Math.min(28, Math.max(13.5, (s.height - 18 - legendTop) / (rows - 1))) : 0;
   s.parts.forEach((p, i) => {
-    const lx = m.left + (i % 2) * col, ly = 90 + Math.floor(i / 2) * 14;
+    const lx = m.left + (i % 2) * col, ly = legendTop + Math.floor(i / 2) * pitch;
     C.rect(svg, lx, ly - 9, 10, 10, colour(i), { rx: 2, c: "swatch" });
     C.text(svg, lx + 16, ly, p.label + " · " + p.price_label, { c: "label" }).call(fit, col - 24);
   });
