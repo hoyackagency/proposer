@@ -140,9 +140,12 @@ def layout_kit(call: Call) -> str:
         ("Nobody can see which orders are stuck or why", "The queue shows how many items are waiting in each state and for how long"),
         ("month-end reconciliation re-reads every email.", "Month-end reconciliation reads that trail directly."),
         ("the only way to find the state of an order is to search for it.", "Exceptions are visible rather than hidden."),
-        ("both can end up retyped.", "Corrections are kept"),
-        ("Errors surface later, at receiving or at invoice matching", "the confirmed values on one screen"),
-        ("the finance team rebuilds the approval trail by hand",
+        # Keep the complete supporting clauses: clipped fragments can drop their qualifying conditions.
+        ("When a supplier sends a corrected document, the earlier version is still in the thread and both can end up retyped.",
+         "Corrections are kept"),
+        ("Errors surface later, at receiving or at invoice matching, when they are more expensive to unwind and the person who made them no longer remembers the order.",
+         "the confirmed values on one screen"),
+        ("At month end the finance team rebuilds the approval trail by hand, opening each thread to confirm who approved what and when.",
          "Each item keeps its source document, the proposed values, every correction, the approval and the posting reference."),
     ]
     return LayoutKit(draft_hash="scripted", candidates=[
