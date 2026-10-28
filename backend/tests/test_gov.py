@@ -750,3 +750,15 @@ def test_gov_write_without_a_rate_is_a_4xx_and_calls_no_model(session, monkeypat
     finally:
         app.dependency_overrides.clear()
     assert 400 <= response.status_code < 500 and "no billing rate" in response.text
+
+
+def test_gov_cost_asks_for_effort_high(session, monkeypatch):
+    proposal = seed(session)
+    proposal.bid_context_json = json.dumps(_explicit_context(amounts=[], hours=[]))
+    session.add(proposal); session.commit()
+    seen = {}
+    estimate = PricingCostModel.model_validate({"billing_rate": 160, "milestones": [{"milestone": "M1", "scope": "All", "hours": 100, "estimate": 0}]})
+    monkeypatch.setattr(gov, "_call_json", lambda prompt, model, request, role, **kw: seen.update(kw, role=role) or estimate)
+    gov._price(session, proposal, session.get(Client, proposal.client_id), [], [], None,
+               ProposalWriterRequest(pricing_method="fixed_price", billing_rate_override=160), {})
+    assert seen["role"] == "pricing" and seen["reasoning_effort"] == "high"

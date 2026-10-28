@@ -56,7 +56,7 @@ def seed(session: Session) -> Proposal:
 def run(session, monkeypatch, request: ProposalWriterRequest, exhibits=None) -> dict:
     seen = {}
 
-    def fake_writer(proposal, client, qa, pricing, req, run_id=None, *, session):
+    def fake_writer(proposal, client, qa, pricing, req, run_id=None, *, session, today=None):
         seen["request"] = req
         return writer_draft(exhibits)
 

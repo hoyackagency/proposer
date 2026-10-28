@@ -50,7 +50,10 @@ class Settings(BaseSettings):
     gov_section_workers: int = Field(default=4, ge=1, le=8)
     gov_section_reasoning_effort: str = "high"
 
-    @field_validator("gov_section_reasoning_effort", mode="before")
+    # Pricing tasks (writer.draft, writer.pricing and gov.cost); blank keeps the profile's own.
+    pricing_reasoning_effort: str = "high"
+
+    @field_validator("gov_section_reasoning_effort", "pricing_reasoning_effort", mode="before")
     @classmethod
     def _effort_without_whitespace(cls, value):
         # Sent to the gateway and recorded in the ledger as given, so " high" or a blank value must not travel as is: a

@@ -43,6 +43,7 @@ def test_gov_proposal_with_msa_runs_end_to_end(pipeline) -> None:
     # One outline call, then one call per model-written section.
     assert len(pipeline.gateway.calls_of("gov_outline")) == 1 and len(pipeline.gateway.calls_of("gov_narrative")) == 8
     assert len(pipeline.gateway.calls_of("pricing_cost_model")) == 1
+    assert pipeline.gateway.calls_of("pricing_cost_model")[0].body["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
     assert pipeline.gateway.calls_of("unknown") == [], [c.user_text[:200] for c in pipeline.gateway.calls_of("unknown")]
     assert pipeline.http.get(f"{flow.API}/proposals/{result.proposal_id}/visuals").json()["applies"] is False
     for fmt, check in result.checks.items():

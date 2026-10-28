@@ -508,7 +508,7 @@ def test_unpriced_pricing_reply_gets_one_corrective_call(writer_env) -> None:
     writer_user = _messages(writer_env.requests[3])[1]["content"]
     assert writer_user.endswith("This is the context you're working with:\nESTIMATE MEMO\n\n" + corrected)
     stored = pws.latest_proposal_draft(session, proposal.id)
-    assert stored.pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20)})
+    assert stored.pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20), "recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
     with Session(db.engine) as s:
         rows = s.exec(select(LlmCall)).all()
         assert [r.caller for r in rows] == ["writer.draft"] * 4
@@ -539,7 +539,7 @@ def test_the_stored_pricing_model_is_the_experts_not_the_writers_copy(writer_env
     _pricing_responder(writer_env, [_expert_model().model_dump_json()], writer_model=writer_copy)
     response, session, proposal = _post_write()
     assert response.status_code == 200, response.text
-    assert pws.latest_proposal_draft(session, proposal.id).pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20)})
+    assert pws.latest_proposal_draft(session, proposal.id).pricing_model == _expert_model().model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20), "recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2})
 
 
 def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
@@ -559,7 +559,7 @@ def test_pricing_regeneration_corrects_an_unpriced_reply(writer_env) -> None:
     assert _unpriced_json() in follow_up and "That pricing model is not usable: " in follow_up
     assert follow_up.endswith("do not leave figures null.")
     draft = json.loads(run.output_json)
-    assert draft["pricing_model"] == json.loads(regenerated.model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20)}).model_dump_json())
+    assert draft["pricing_model"] == json.loads(regenerated.model_copy(update={"pricing_method": "t_and_m", "payment_terms": pws.PaymentTerms(type="deposit_monthly", advance_percent=20), "recommended_weekly_hours": 15.0, "weekly_burn": 2250.0, "timeline_weeks": 2}).model_dump_json())
     assert "Regenerated pilot" in draft["pricing"]
     assert run.model_used != "deterministic-pricing-fallback"
 
@@ -587,3 +587,32 @@ def test_pricing_prompts_state_the_payment_events_and_the_monthly_fee(writer_env
     assert len(pricing_users) == 2
     for user in pricing_users:
         assert pws.PRICING_METHOD_RULE in user and "monthly_fee, term_months" in user
+        assert pws.PRICING_PACE_RULE in user and "use the one hardest to meet" in user
+
+
+def test_run_sequence_and_follow_up_pass_a_task_effort_only_when_set(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(hermes_client, "chat_text", lambda *args, **kwargs: calls.append(kwargs) or "r")
+    high, plain = TaskSpec("h", P, "Do X.", "JSON.", reasoning_effort="high"), TaskSpec("p", P, "Do Y.", "JSON.")
+    run_sequence("ceo", [high, plain], timeout=5)
+    llm_tasks.follow_up("ceo", high, {}, "R", "M", timeout=5)
+    assert calls == [{"timeout": 5, "reasoning_effort": "high"}, {"timeout": 5}, {"timeout": 5, "reasoning_effort": "high"}]
+
+
+def test_pricing_calls_ask_for_effort_high_and_the_others_do_not(writer_env, db_session) -> None:
+    client, proposal = _client_and_proposal()
+    pws._run_writer_tasks(proposal, client, [], None, ProposalWriterRequest(target_budget=5000), session=db_session)
+    estimator, pricing, writer = (r["body"] for r in writer_env.requests)
+    assert pricing["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
+    assert "model_options" not in estimator and "model_options" not in writer
+    writer_env.requests.clear()
+    pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
+    assert writer_env.requests[0]["body"]["model_options"] == {"reasoning": {"enabled": True, "effort": "high"}}
+
+
+def test_a_blank_pricing_effort_leaves_the_profiles_own(writer_env, db_session, monkeypatch) -> None:
+    monkeypatch.setenv("PRICING_REASONING_EFFORT", "  ")
+    config.get_settings.cache_clear()
+    client, proposal = _client_and_proposal()
+    pws._run_pricing_modeler(proposal, client, [], None, writer_draft(), ProposalWriterRequest(), session=db_session)
+    assert "model_options" not in writer_env.requests[0]["body"]

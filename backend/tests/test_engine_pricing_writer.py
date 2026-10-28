@@ -203,7 +203,7 @@ def fake_crew(monkeypatch, db_session):
 # engine-path change and re-taken in WS8 (its only change: the agent settings in the prompt no longer show the
 # LLM-routing keys): the no-offer crew must stay byte-identical. WS14 (CrewAI retired) keeps the same digest: the
 # personas and task texts moved verbatim, and the context counts are those of the tasks that read earlier output.
-NO_FACTS_CREW_SHA = "65684b666b33862bd5d77691f4802014c2cbcad199c5c51140ac9480e7ebafe8"
+NO_FACTS_CREW_SHA = "fdaeeae2e624995bac9d193189473a0dfcdd9a7af4a9d003a95ce59cc1311510"
 
 
 def _crew_fingerprint(crew) -> str:

@@ -358,12 +358,15 @@ def _price(session, proposal, client, qa, campaigns, pricing, request, evidence)
         if method not in {"auto", "t_and_m", "fixed_price"}:
             raise ValueError("Calculate and save pricing for this pricing method before generating Gov")
         rate = resolve_billing_rate(client, proposal, request.billing_rate_override)
+        from app.core.config import get_settings
+
         with llm_ledger.scope(caller="gov.cost"):
             cost = _call_json(
                 "Estimate the supplied scope using the existing hours-based pricing model. Do not defer required scope. "
                 "Use 2-5 milestones with task hours and evidence-based assumptions. "
                 f"Pricing method: {method}. Billing rate: {rate}. Preserve the buyer's requirements.\n" + json.dumps(evidence),
                 PricingCostModel, request, role="pricing", session=session,
+                reasoning_effort=get_settings().pricing_reasoning_effort or None,
             )
         cost.billing_rate = rate
         cost = pws._normalize_pricing_model(cost, rate)
