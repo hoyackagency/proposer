@@ -1,4 +1,10 @@
+import dataclasses
 import json
+
+import pytest
+from pydantic import ValidationError
+
+from app.schemas.payment_terms import PaymentTerms, ResolvedTerms
 from app.schemas.proposal_writer import ProposalWriterRequest
 from app.services import proposal_writer_service as pws
 
@@ -50,9 +56,6 @@ def test_upwork_escrow_advance_is_paid_through_upwork_not_invoiced() -> None:
     assert "paid through Upwork as an advance" in text and "invoice" not in text
 
 
-from app.schemas.payment_terms import PaymentTerms
-
-
 def structured(**kw) -> str:
     return pws._payment_terms_for_request(ProposalWriterRequest(payment_terms=PaymentTerms(**kw), adversarial_constraints="No deposit; net 45."))
 
@@ -76,3 +79,32 @@ def test_payment_terms_are_restored_from_the_run() -> None:
 
     run = SimpleNamespace(input_json=json.dumps({"payment_terms": {"type": "net", "net_days": 15}}), output_json="{}", id=None)
     assert pws._writer_request_from_run(run).payment_terms == PaymentTerms(type="net", net_days=15)
+
+
+def test_monthly_fee_terms_need_amount_and_term() -> None:
+    for partial in ({}, {"monthly_amount": 22750}, {"term_months": 6}):
+        with pytest.raises(ValidationError, match="monthly_fee terms need monthly_amount and term_months"):
+            PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, **partial)
+    terms = PaymentTerms(type="monthly_fee", advance_percent=0, net_days=15, monthly_amount=22750, term_months=6)
+    assert (terms.monthly_amount, terms.term_months, terms.monthly_ceiling) == (22750, 6, None)
+
+
+def test_monthly_ceiling_and_amounts_are_positive() -> None:
+    assert PaymentTerms(type="deposit_monthly", monthly_ceiling=11400).monthly_ceiling == 11400
+    for bad in ({"monthly_ceiling": 0}, {"monthly_amount": -1}, {"term_months": 0}, {"term_months": 121}):
+        with pytest.raises(ValidationError):
+            PaymentTerms(type="deposit_monthly", **bad)
+
+
+def test_pre_rc3_terms_json_dumps_unchanged() -> None:
+    stored = '{"type":"upwork_escrow","advance_percent":25.0,"review_days":null,"net_days":null}'
+    assert PaymentTerms.model_validate_json(stored).model_dump_json() == stored
+    assert PaymentTerms(type="net", net_days=30).model_dump() == {"type": "net", "advance_percent": 20, "review_days": None,
+                                                                    "net_days": 30}
+
+
+def test_resolved_terms_is_a_frozen_record() -> None:
+    resolved = ResolvedTerms(terms=None, text="Payment terms: x.", source="escrow_constraints")
+    assert (resolved.terms, resolved.text, resolved.source) == (None, "Payment terms: x.", "escrow_constraints")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        resolved.text = "other"

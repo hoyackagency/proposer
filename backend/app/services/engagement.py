@@ -9,7 +9,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import PricingCostModel
@@ -41,6 +41,12 @@ class Invoice:
     cumulative: float
 
 
+class Band(NamedTuple):
+    start_week: float
+    end_week: float
+    label: str
+
+
 @dataclass(frozen=True)
 class EngagementSchedule:
     basis: Literal["engine", "model"]
@@ -57,6 +63,8 @@ class EngagementSchedule:
     target_state: str | None = None
     billing_rate: float | None = None  # model basis: the blended rate Pricing's summary table prints
     team: str | None = None  # engine basis: the team and pace exactly as engine Pricing prints them
+    phase_basis: Literal["planned", "derived"] = "derived"
+    bands: tuple[Band, ...] = ()
 
 
 def is_trivial_for_charts(schedule: EngagementSchedule) -> bool:
