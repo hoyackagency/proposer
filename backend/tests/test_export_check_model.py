@@ -52,5 +52,5 @@ def test_check_report_layout_round_trip() -> None:
     report = CheckReport(format="pdf", layout=layout)
     again = CheckReport.model_validate_json(report.model_dump_json())
     assert again.layout == layout and again.layout.repairs[0].kind is None
-    assert json.loads(report.model_dump_json())["layout"]["left"] == [{"page": 7, "fill": 0.4, "reason": "no section follows; layout kit not ready"}]
+    assert json.loads(report.model_dump_json())["layout"]["left"] == [{"page": 7, "fill": 0.4, "reason": "no section follows; layout kit not ready", "scope": "body"}]
     assert CheckReport(format="docx").layout is None and json.loads(CheckReport(format="docx").model_dump_json())["layout"] is None
