@@ -8,12 +8,13 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal, NamedTuple
 
 from app.schemas.payment_terms import PaymentTerms
-from app.schemas.proposal_writer import PricingCostModel
+from app.schemas.proposal_writer import DateRange, PricingCostModel
 from app.services.engine_pricing import OfferView
+from app.services.engine_runs.calendar import working_weeks
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE, target_state, team
 from app.services.visuals import placement as visual_placement
 
@@ -86,7 +87,7 @@ def _close(raw: list[Row]) -> list[Invoice]:
     """Invoices from rows in cents: zero rows are dropped, so every amount is positive and the cumulative strictly rises."""
     invoices: list[Invoice] = []
     running = 0
-    for label, week, when, amount in raw:
+    for label, week, when, amount in sorted(raw, key=lambda row: row[1]):
         if amount <= 0:
             continue
         running += amount
@@ -141,29 +142,74 @@ def _model_invoices(terms: PaymentTerms, phases: list[Phase], total: int, weekly
     return _close(raw)
 
 
+def planned_weeks_valid(model: PricingCostModel) -> bool:
+    """Every milestone carries finite planned weeks with 0 <= start < end."""
+    def ok(m) -> bool:
+        if m.start_week is None or m.end_week is None:
+            return False
+        start, end = float(m.start_week), float(m.end_week)
+        return math.isfinite(start) and math.isfinite(end) and 0 <= start < end
+    return bool(model.milestones) and all(ok(m) for m in model.milestones)
+
+
+def blackout_week_bounds(start: date, window: DateRange) -> tuple[float, float]:
+    """Inclusive client dates as half-open working-week offsets, shared by charts and validation.
+
+    Work on the first blackout day is included, including a one-working-day window.
+    Dates before kickoff clamp to zero through working_weeks; no plan-end clipping here.
+    """
+    return (float(working_weeks(start, window.start - timedelta(days=1))),
+            float(working_weeks(start, window.end)))
+
+
+def _bands(model: PricingCostModel, weeks: float) -> tuple[Band, ...]:
+    """Client blackout windows in working weeks, clipped to the plan; none without a start date."""
+    if model.start_date is None:
+        return ()
+    bands = []
+    for window in model.blackouts:
+        begin, end = blackout_week_bounds(model.start_date, window)
+        end = min(end, weeks)
+        if begin < end:
+            bands.append(Band(begin, end, window.label))
+    return tuple(bands)
+
+
 def from_pricing_model(model: PricingCostModel, terms: PaymentTerms | None) -> EngagementSchedule | None:
-    """The schedule from the writer's pricing model; None when the model is degenerate (no page, no charts)."""
-    weeks = float(model.timeline_weeks)
+    """The writer's schedule; None when degenerate (no page, no charts).
+
+    Planned weeks on every milestone draw as given, overlaps kept, over max(end_week) weeks;
+    otherwise the milestones run end to end over timeline_weeks.
+    """
+    planned = planned_weeks_valid(model)
+    weeks = max(float(m.end_week) for m in model.milestones) if planned else float(model.timeline_weeks)
     total_hours, total_price = float(model.total_hours), _cents(float(model.total_budget)) / 100
     if not model.milestones or weeks < 1 or not (_finite_positive(total_hours) and _finite_positive(total_price)):
         return None
     hours = [max(float(m.hours), 0.0) if math.isfinite(float(m.hours)) else 0.0 for m in model.milestones]
     weekly_hours = float(model.recommended_weekly_hours)
-    lengths = [h / weekly_hours for h in hours] if _finite_positive(weekly_hours) else list(hours)
-    if not _finite_positive(sum(lengths)):
-        lengths = [1.0] * len(hours)
-    scale = weeks / sum(lengths)
-    phases, begin = [], 0.0
-    for index, (m, h, length) in enumerate(zip(model.milestones, hours, lengths)):
-        end = weeks if index == len(hours) - 1 else begin + length * scale
-        price = float(m.estimate) if math.isfinite(float(m.estimate)) else 0.0
-        phases.append(Phase(m.milestone, m.milestone, h, price, begin, end, None, None))
-        begin = end
+    phases = []
+    if planned:
+        for m, h in zip(model.milestones, hours):
+            price = float(m.estimate) if math.isfinite(float(m.estimate)) else 0.0
+            phases.append(Phase(m.milestone, m.milestone, h, price, float(m.start_week), float(m.end_week), None, None))
+    else:
+        lengths = [h / weekly_hours for h in hours] if _finite_positive(weekly_hours) else list(hours)
+        if not _finite_positive(sum(lengths)):
+            lengths = [1.0] * len(hours)
+        scale = weeks / sum(lengths)
+        begin = 0.0
+        for index, (m, h, length) in enumerate(zip(model.milestones, hours, lengths)):
+            end = weeks if index == len(hours) - 1 else begin + length * scale
+            price = float(m.estimate) if math.isfinite(float(m.estimate)) else 0.0
+            phases.append(Phase(m.milestone, m.milestone, h, price, begin, end, None, None))
+            begin = end
     weekly_burn = float(model.weekly_burn)
     invoices = _model_invoices(terms, phases, _cents(total_price), weekly_burn if math.isfinite(weekly_burn) else 0.0, weeks) if terms else []
     rate = float(model.billing_rate)
     return EngagementSchedule("model", None, total_hours, total_price, weekly_hours, weekly_burn, weeks, phases, invoices, terms, None,
-                              billing_rate=rate if _finite_positive(rate) else None)
+                              billing_rate=rate if _finite_positive(rate) else None,
+                              phase_basis="planned" if planned else "derived", bands=_bands(model, weeks))
 
 
 def _weeks_between(start: date, when: date) -> float:

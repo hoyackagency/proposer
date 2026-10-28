@@ -2,6 +2,10 @@ from datetime import date
 
 import pytest
 
+from app.schemas.proposal_writer import DateRange
+from app.services.charts import data as chart_data
+from app.services.engagement import Band, blackout_week_bounds, planned_weeks_valid
+
 from app.schemas.payment_terms import PaymentTerms
 from app.schemas.proposal_writer import PricingCostModel, PricingMilestoneEstimate
 from app.services.engagement import WEEKS_PER_MONTH, from_offer_view, from_pricing_model, is_trivial_for_charts
@@ -185,3 +189,91 @@ def test_engine_milestone_without_invoice_entry_is_degenerate():
 
 def test_engine_offer_view_is_clean():
     _assert_clean(from_offer_view(offer_view(), None))
+
+
+# Alder Peak (bid 20): the text's weeks 1-1, 2-6, 5-14, 3-15 and 10-16; week n runs from n - 1 to n weeks after kickoff.
+ALDER_WEEKS = [(0, 1), (1, 6), (4, 14), (2, 15), (9, 16)]
+ALDER_HOURS = (20, 60, 120, 80, 60)
+START = date(2027, 1, 4)  # a Monday
+BLACKOUT = DateRange(start=date(2027, 2, 5), end=date(2027, 2, 19))  # 23's Feb 5-19 blackout
+
+
+def alder(weeks=tuple(ALDER_WEEKS), **over):
+    ms = [PricingMilestoneEstimate(milestone=f"M{i + 1}", scope="s", hours=h, estimate=h * 150,
+                                   **({} if w is None else {"start_week": w[0], "end_week": w[1]}))
+          for i, (h, w) in enumerate(zip(ALDER_HOURS, weeks))]
+    return model(**{"milestones": ms, "total_hours": 340, "total_budget": 51000, "timeline_weeks": 17, **over})
+
+
+def test_planned_weeks_draw_alders_overlaps():
+    assert planned_weeks_valid(alder())
+    s = from_pricing_model(alder(), None)
+    assert s.phase_basis == "planned"
+    assert [(p.begin, p.end) for p in s.phases] == ALDER_WEEKS
+    assert s.timeline_weeks == 16  # max(end_week), not the model's 17
+
+
+@pytest.mark.parametrize("bad", [None, "start_only", (6, 6), (7, 5), (-1, 3), (float("nan"), 3)])
+def test_partial_planned_weeks_fall_back_to_derived(bad):
+    """Review Focus 2: one milestone missing a week, start >= end, a negative or non-finite week: end to end, and the chart and
+    the invoice table still build."""
+    weeks = list(ALDER_WEEKS)
+    weeks[2] = None if bad in (None, "start_only") else bad
+    broken = alder(weeks=weeks)
+    if bad == "start_only":
+        ms = list(broken.milestones)
+        ms[2] = ms[2].model_copy(update={"start_week": 4})
+        broken = broken.model_copy(update={"milestones": ms})
+    assert not planned_weeks_valid(broken)
+    s = from_pricing_model(broken, terms("net"))
+    assert s.phase_basis == "derived" and s.timeline_weeks == 17
+    assert s.phases[0].begin == 0 and all(a.end == b.begin for a, b in zip(s.phases, s.phases[1:]))
+    assert chart_data.phases_spec(s)["bars"][-1]["end"] == 17  # the chart still builds
+    assert s.invoices[-1].cumulative == 51000 and [i.week for i in s.invoices] == sorted(i.week for i in s.invoices)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_planned_invoices_stay_week_sorted(kind):
+    s = from_pricing_model(alder(), terms(kind))
+    assert [i.week for i in s.invoices] == sorted(i.week for i in s.invoices)
+    assert all(a.cumulative < b.cumulative for a, b in zip(s.invoices, s.invoices[1:]))
+    assert s.invoices[-1].cumulative == 51000
+
+
+def test_overlapping_escrow_rows_are_sorted_by_week():
+    s = from_pricing_model(alder(), terms("upwork_escrow"))
+    assert [i.label for i in s.invoices] == ["M1 advance", "M1 balance", "M2 advance", "M4 advance", "M3 advance", "M2 balance",
+                                             "M5 advance", "M3 balance", "M4 balance", "M5 balance"]
+
+
+def test_blackout_becomes_a_band_at_working_week_offsets():
+    s = from_pricing_model(alder(start_date=START, blackouts=[BLACKOUT]), None)
+    assert s.bands == (Band(4.8, 7.0, "Blackout"),)  # 24 working days before Feb 5, 35 through Feb 19
+    derived = from_pricing_model(alder(weeks=[None] * 5, start_date=START, blackouts=[BLACKOUT]), None)
+    assert derived.phase_basis == "derived" and derived.bands == (Band(4.8, 7.0, "Blackout"),)
+
+
+def test_blackouts_without_start_date_draw_no_band():
+    """Review Focus 2: no start date, a window wholly after the plan or before the start, or one with no working day: no band.
+    A window running past the plan's end is clipped to it."""
+    assert from_pricing_model(alder(blackouts=[BLACKOUT]), None).bands == ()
+    after = DateRange(start=date(2027, 5, 15), end=date(2027, 9, 15), label="Freeze")  # 22's freeze, after a 16-week plan
+    before = DateRange(start=date(2026, 12, 1), end=date(2026, 12, 20))
+    weekend = DateRange(start=date(2027, 1, 9), end=date(2027, 1, 10))  # a Saturday and Sunday: no working day
+    assert from_pricing_model(alder(start_date=START, blackouts=[after, before, weekend]), None).bands == ()
+    tail = DateRange(start=date(2027, 4, 12), end=date(2027, 5, 28), label="Freeze")  # runs past the plan's end: clipped
+    assert from_pricing_model(alder(start_date=START, blackouts=[tail]), None).bands == (Band(14.0, 16.0, "Freeze"),)
+
+
+@pytest.mark.parametrize("day, expected", [(START, (0.0, 0.2)), (date(2027, 2, 5), (4.8, 5.0))])
+def test_inclusive_single_day_blackout_keeps_the_first_working_day(day, expected):
+    window = DateRange(start=day, end=day)
+    assert blackout_week_bounds(START, window) == expected
+    schedule = from_pricing_model(alder(start_date=START, blackouts=[window]), None)
+    assert schedule.bands == (Band(*expected, "Blackout"),)
+    # Task 14's half-open milestone overlap check catches work on the first day.
+    begin, end = blackout_week_bounds(START, window)
+    overlaps = lambda a, b: a < end and b > begin
+    assert overlaps(begin, end)
+    assert not overlaps(begin - 0.2, begin)
+    assert not overlaps(end, end + 0.2)
