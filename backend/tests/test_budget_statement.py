@@ -279,3 +279,40 @@ def test_equal_valued_budgets_are_still_named_independently():
     over = pws.budget_statement(m, "subscription")
     out = pws.ensure_budget_statement(draft(m, summary=over))
     assert "This monthly fee ($22,750) is within your stated monthly budget of $25,000." in out.executive_summary
+
+
+@pytest.mark.parametrize("split, monthly_fee, summary, restored", [
+    ((20000,), 22750, "Your total budget is $25,000.",
+     "This monthly fee ($22,750) is within your stated monthly budget of $25,000."),
+    ((35000, 31500), 22750, "Our price is above your total budget of $25,000.",
+     "This monthly fee ($22,750) is within your stated monthly budget of $25,000."),
+    ((20000,), 22750, "Your monthly budget is $25,000.",
+     "This price is within your stated budget of $25,000."),
+    ((20000,), 27000, "Our monthly fee is above your monthly budget of $25,000.",
+     "This price is within your stated budget of $25,000."),
+])
+@pytest.mark.parametrize("through_revision", [False, True], ids=["finalize", "revision-removal"])
+def test_noncanonical_equal_budget_mentions_do_not_name_the_other_budget(
+    split, monthly_fee, summary, restored, through_revision,
+):
+    m = model(split=split, client_budget=25000, client_monthly_budget=25000, monthly_fee=monthly_fee,
+              pricing_method="subscription", budget_gap_reason=REASON)
+    candidate = draft(m, summary=f"Revised. {summary}")
+    if through_revision:
+        from app.schemas.adversarial import MasterRevision
+        from tests.test_adversarial import _live_prepared
+        prepared = _live_prepared()
+        prepared.raw = pws.ensure_budget_statement(draft(m)).model_dump(mode="json")
+        screened = revision.Screened(revision=MasterRevision(summary="s", edits=[]),
+                                     candidate=candidate.model_dump(mode="json"), applied=[], dropped=[])
+        result = revision.conclude(prepared, screened, None, None)
+        assert result.changed and result.record["changed"]
+        out = ProposalDraft.model_validate(result.candidate)
+    else:
+        out = pws.ensure_budget_statement(candidate)
+    assert restored in out.executive_summary
+    assert summary in out.executive_summary
+    assert out.executive_summary.endswith(pws.EXECUTIVE_SIGNATURE_BLOCK)
+    if pws.budget_over(m, "subscription"):
+        assert REASON in out.executive_summary
+    assert pws.ensure_budget_statement(out) == out

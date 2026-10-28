@@ -1847,7 +1847,10 @@ def ensure_budget_statement(draft: ProposalDraft) -> ProposalDraft:
         for _, other, _ in parts:
             if other != sentence:
                 own_text = own_text.replace(other, "")
-        present = sentence in collapsed if over else money in own_text
+        # Equal printed figures cannot be attributed from the amount alone, including noncanonical prose.
+        # Conservatively require each budget's own sentence in that case.
+        ambiguous = sum(other_money == money for other_money, _, _ in parts) > 1
+        present = sentence in collapsed if over or ambiguous else money in own_text
         if not present:
             missing.append(sentence)
     reason = m.budget_gap_reason.strip()
