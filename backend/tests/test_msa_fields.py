@@ -1,3 +1,4 @@
+import app.services.document_service as docs
 from app.models import Client, Proposal
 from app.schemas.proposal_writer import Exhibit, PricingCostModel, ProposalDraft
 from app.services import msa_fields as mf
@@ -163,3 +164,14 @@ def test_fill_msa_reports_no_client_key_missing() -> None:
 def test_whitespace_only_override_still_prints_the_generic_word() -> None:
     values, gaps = mf.msa_values_and_gaps(proposal(msa_fields_json='{"client_entity_type": "   "}'), None, None)
     assert values["client_entity_type"] == "company" and "client_entity_type" in gaps
+
+
+def test_unknown_address_clause_is_dropped_when_the_address_is_a_gap():
+    text = ("and {{client_legal_name}}, a {{client_formation_jurisdiction}} {{client_entity_type}} with offices located at "
+            "{{client_notice_address}} (“Client”).")
+    values, gaps = mf.msa_values_and_gaps(proposal(), client(), None)
+    assert mf.fill_msa(mf.drop_unknown_address(text, gaps), values)[0] == "and Lighting Maintenance Inc., a privately held company (“Client”)."
+    assert mf.drop_unknown_address(text, []) == text
+    assert "offices" not in mf.drop_unknown_address(text.replace("client_notice_address", "client\\_notice\\_address"), gaps)
+    assert "Unknown address" not in docs._fill_msa_template(text, proposal(), client(), None)
+    assert values["client_notice_address"] == "Unknown address"

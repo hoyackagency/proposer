@@ -556,7 +556,8 @@ def add_cover_body(doc: Document, *, client_name: str, client_logo: Path | None,
     if lines[1:]:
         # One paragraph with line breaks, as the pre-WS13 cover printed the company and address block.
         _run(_tight(doc.add_paragraph()), "\n".join(lines[1:]), color="ink_soft")
-    _run(_tight(doc.add_paragraph(), before=8, after=4), url_line, color="ink_soft")
+    if url_line:
+        _run(_tight(doc.add_paragraph(), before=8, after=4), url_line, color="ink_soft")
     _run(_tight(doc.add_paragraph(), after=12), date_line, color="ink_soft", bold=True)
 
 

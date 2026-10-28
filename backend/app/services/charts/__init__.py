@@ -82,9 +82,21 @@ def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data
     Engine kinds need view and run, schedule kinds need schedule. `resolve(view, run)` keeps WS4's engine behaviour.
     """
     images, omitted = {}, []
-    view, schedule = _masked_sources(view, schedule, mask)
+    view_reason = schedule_reason = None
+    try:
+        view, _ = _masked_sources(view, None, mask)
+    except data.ChartOmitted as exc:
+        view_reason = str(exc.args[0]) if exc.args else "unavailable"
+    try:
+        _, schedule = _masked_sources(None, schedule, mask)
+    except data.ChartOmitted as exc:
+        schedule_reason = str(exc.args[0]) if exc.args else "unavailable"
     for kind in kinds:
         try:
+            if kind in data.ENGINE_KINDS and view_reason is not None:
+                raise data.ChartOmitted(view_reason)
+            if kind in data.SCHEDULE_KINDS and schedule_reason is not None:
+                raise data.ChartOmitted(schedule_reason)
             if kind in data.SCHEDULE_KINDS and schedule is None:
                 raise data.ChartOmitted("the engagement schedule is unavailable")
             if kind in data.ENGINE_KINDS and (view is None or run is None):
@@ -104,7 +116,11 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
     tables and unrendered kinds are ignored (the HTML stage prints them); engine kinds print only with an adopted offer. `mask` runs
     over every printed string before the render (spec §5.6, A6). Failures become omissions, never exceptions."""
     images, rows, omitted, seen = {}, {}, [], set()
-    _, schedule = _masked_sources(None, schedule, mask)
+    schedule_reason = None
+    try:
+        _, schedule = _masked_sources(None, schedule, mask)
+    except data.ChartOmitted as exc:
+        schedule_reason = str(exc.args[0]) if exc.args else "unavailable"
     for candidate in candidates:
         kind = candidate.kind
         if kind in seen or not (kind in _KIT_BUILDERS or kind in data.SCHEDULE_KINDS or kind in data.ENGINE_KINDS):
@@ -113,6 +129,8 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
         try:
             if kind in data.ENGINE_KINDS:
                 raise data.ChartOmitted("engine charts print only with an adopted offer")
+            if kind in _NEEDS_SCHEDULE and schedule_reason is not None:
+                raise data.ChartOmitted(schedule_reason)
             if kind in _NEEDS_SCHEDULE and schedule is None:
                 raise data.ChartOmitted("the engagement schedule is unavailable")
             spec = _KIT_BUILDERS[kind](candidate, schedule) if kind in _KIT_BUILDERS else BUILDERS[kind](None, None, schedule)

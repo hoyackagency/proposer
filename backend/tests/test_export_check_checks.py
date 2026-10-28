@@ -68,9 +68,10 @@ def test_raw_markdown_blocks_in_pdf_and_docx_not_md(snippet) -> None:
     assert ids(run(text, ExportFacts(format="md"))) == []
 
 
-def test_upwork_placeholder_is_not_raw_markdown_or_placeholder() -> None:
-    text = doc(("Cover", "##########\n########## Hoyack\nwith offices located at ##########"))
-    assert ids(run(text, ExportFacts(format="pdf", upwork_safe=True))) == []
+def test_upwork_cover_without_contacts_raises_no_leak() -> None:
+    assert ids(run(doc(("Cover", "Prepared by: Brandon Cross\nHoyack, LLC\nUpwork client 1020326286")), ExportFacts(format="pdf", upwork_safe=True))) == []
+    assert ids(run(doc(("Cover", "Hoyack, LLC\n118 Broadway")), ExportFacts(format="pdf", upwork_safe=True))) == ["upwork_leak"]
+    assert ids(run(doc(("Cover", "Office (512) 967-3270")), ExportFacts(format="pdf", upwork_safe=True))) == ["upwork_leak"]
 
 
 def test_total_mismatch_blocks_when_total_differs() -> None:

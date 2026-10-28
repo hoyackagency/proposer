@@ -74,6 +74,14 @@ CLIENT_GENERICS: dict[str, str] = {
 }
 
 
+UNKNOWN_ADDRESS_CLAUSE_RE = re.compile(r"\s+with offices located at\s+\{\{\s*client\\?_notice\\?_address\s*\}\}")
+
+
+def drop_unknown_address(text: str, gaps: list[str]) -> str:
+    """Omit the office clause when its address is a gap; retain the gap report."""
+    return UNKNOWN_ADDRESS_CLAUSE_RE.sub("", text) if "client_notice_address" in gaps else text
+
+
 def _key(raw: str) -> str:
     return raw.replace("\\", "")
 

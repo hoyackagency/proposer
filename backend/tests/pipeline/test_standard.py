@@ -80,7 +80,7 @@ def test_standard_proposal_runs_end_to_end(pipeline) -> None:
     assert art.placeholders(result.markdown) == [] and art.internal_leaks(result.markdown) == []
     assert scripts.GUARANTEE not in result.markdown and scripts.FIXED_SUMMARY in result.markdown and scripts.NEW_LIMITATION in result.markdown
     preamble = art.msa_preamble(result.markdown)
-    assert "Acme Intake (synthetic), a privately held company with offices located at Unknown address" in preamble, preamble
+    assert "Acme Intake (synthetic), a privately held company (“Client”)" in preamble, preamble
 
     # The owner answers that claim; one answer pass applies it and its run becomes the finalized draft.
     status = flow.answer_and_apply(pipeline.http, result.proposal_id, review["panel_id"], outside, scripts.OWNER_ANSWER)

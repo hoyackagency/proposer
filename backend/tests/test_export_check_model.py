@@ -3,7 +3,7 @@ import json
 
 from app.models import Client, Proposal
 from app.services.export_check.model import CheckReport, ExportBlocked, Finding, Section, excerpt
-from app.services.export_check.patterns import CONTACT_PATTERNS, UPWORK_PLACEHOLDER
+from app.services.export_check.patterns import CONTACT_PATTERNS
 from app.services.layout.report import LayoutReport, LeftPage, PageOut, PlacedWording, RepairOut
 import app.services.document_service as docs
 
@@ -39,8 +39,7 @@ def test_scrubber_still_scrubs_everything_the_patterns_find() -> None:
     scrubbed = docs._upwork_safe_text(raw, proposal, None)
     for _label, pattern in CONTACT_PATTERNS:
         assert not pattern.search(scrubbed)
-    assert "118 Broadway" not in scrubbed and UPWORK_PLACEHOLDER in scrubbed
-    assert docs.UPWORK_PLACEHOLDER == UPWORK_PLACEHOLDER
+    assert "118 Broadway" not in scrubbed and "##########" not in scrubbed
 
 
 def test_check_report_layout_round_trip() -> None:

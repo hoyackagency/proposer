@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Callable, Literal
 
 from app.services.export_check.model import ExportFacts, ExportText, Hit, Section, excerpt
-from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES
+from app.services.export_check.patterns import CONTACT_PATTERNS, HOYACK_ADDRESSES, address_pattern
 from app.services.visuals.slots import BY_KEY as VISUAL_SLOTS
 
 ALL_FORMATS = frozenset({"md", "docx", "pdf"})
@@ -58,9 +58,9 @@ def check_upwork_leak(text: ExportText, facts: ExportFacts) -> list[Hit]:
     needles = [address for address in (*HOYACK_ADDRESSES, facts.client_address) if address]
     for section in text.sections:
         for needle in needles:
-            index = section.text.find(needle)
-            if index >= 0:
-                hits.append(Hit(section.heading, "Address visible in an Upwork-safe export", excerpt(section.text, index, index + len(needle))))
+            match = address_pattern(needle).search(section.text)
+            if match:
+                hits.append(Hit(section.heading, "Address visible in an Upwork-safe export", excerpt(section.text, match.start(), match.end())))
                 break
         for label, pattern in CONTACT_PATTERNS:
             for match in pattern.finditer(section.text):

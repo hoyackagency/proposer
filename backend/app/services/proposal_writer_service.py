@@ -57,6 +57,8 @@ brandon@hoyack.com
 Schedule a meeting:
 https://calendly.com/hoyack"""
 
+UPWORK_SIGNATURE_BLOCK = "-Brandon Cross\nCEO, Hoyack LLC"
+
 PRICING_PAYMENT_TERMS = (
     "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. "
     "After kickoff, Hoyack will invoice monthly based on time accrued."

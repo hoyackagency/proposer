@@ -501,6 +501,7 @@ def test_masking_and_unsafe_source_text_are_not_rendered_as_html(session):
     rendered = docs.render_preview_html(session, proposal.id)
     assert "<script>" not in rendered and "&lt;script&gt;" in rendered
     assert "bidder@example.com" not in rendered
+    assert "##########" not in rendered
     assert any(r.id == "check:contact_masking" for r in draft.review_items)
 
 

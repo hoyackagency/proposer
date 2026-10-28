@@ -115,7 +115,16 @@ def _visuals_placed(request):
     return db.session, db.proposal
 
 
+def _upwork_safe(request):
+    """Standard fixture exported without contact details or placeholders."""
+    s, proposal = _standard_model(request)
+    proposal.upwork_safe = True
+    s.add(proposal); s.commit(); s.refresh(proposal)
+    return s, proposal
+
+
 FIXTURES = {
+    "upwork_safe": _upwork_safe,
     "standard_model": _standard_model,
     "engine_offered": _engine,
     "glance_no_terms": _glance_no_terms,

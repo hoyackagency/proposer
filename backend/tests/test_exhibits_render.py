@@ -81,7 +81,8 @@ def test_upwork_safe_sanitizes_exhibit_cells_in_docx_and_markdown(env, monkeypat
     monkeypatch.setattr(docs, "latest_proposal_draft", lambda _s, _pid: draft([leaky]))
     document = DocxDocument(tmp_path / docs.generate_docx(s, proposal.id).storage_key)
     cells = [c.text for t in document.tables for r in t.rows for c in r.cells]
-    assert "pat@golden.example" not in cells and docs.UPWORK_PLACEHOLDER in cells
+    assert "pat@golden.example" not in cells and "##########" not in cells
+    assert [r.cells[1].text for t in document.tables for r in t.rows if r.cells[0].text == "Contact"] == [""]
     assert "pat@golden.example" not in markdown(env, [leaky])
 
 

@@ -467,7 +467,7 @@ def test_upwork_safe_mask_covers_the_full_label(monkeypatch) -> None:
     for spec in seen:
         printed = json.dumps(spec)
         assert "acmehealth" not in printed and "support@" not in printed, spec["kind"]
-        assert "##########" in printed, spec["kind"]
+        assert "##########" not in printed, spec["kind"]
 
 
 def test_stacked_spec_takes_a_height_and_redraw_kit_draws_through_render(monkeypatch) -> None:
@@ -634,3 +634,48 @@ def test_kinds_for_never_pairs_hours_with_phases() -> None:
     for milestones in (2, 3, 6):
         kinds = charts.kinds_for("model", _schedule(milestones=milestones))
         assert "phases" in kinds and "hours" not in kinds
+
+
+def test_a_contact_in_a_phase_label_omits_the_schedule_charts(monkeypatch):
+    from types import SimpleNamespace
+    from app.services.charts import render
+    import app.services.document_service as docs
+    from app.services.layout.repair import TEXT_RULE
+
+    milestones = [PricingMilestoneEstimate(milestone="Mail support@acmehealth.com" if i == 0 else f"M{i + 1}",
+                                           scope="s", hours=80, estimate=12000) for i in range(3)]
+    model = PricingCostModel(billing_rate=150, recommended_weekly_hours=20, weekly_burn=3000, timeline_weeks=12,
+                             total_hours=240, total_budget=36000, milestones=milestones)
+    schedule = from_pricing_model(model, PaymentTerms(type="deposit_monthly", advance_percent=20))
+    monkeypatch.setattr(render, "render_chart", lambda spec, cache_dir=None: SimpleNamespace(kind=spec["kind"]))
+    mask = docs._chart_mask(SimpleNamespace(upwork_safe=True), None)
+    assert charts.resolve(schedule=schedule, kinds=("phases", "hours"), mask=mask) == {
+        "images": {}, "omitted": [("phases", TEXT_RULE), ("hours", TEXT_RULE)]}
+    kit = charts.resolve_kit([SimpleNamespace(kind="pricing_bar", rows=None, assumption=None)], schedule, mask=mask)
+    assert kit["images"] == {} and kit["omitted"] == [("pricing_bar", TEXT_RULE)]
+
+
+@pytest.mark.parametrize("contaminated", ["view", "schedule"])
+def test_contact_source_omissions_do_not_poison_independent_charts(monkeypatch, contaminated):
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from app.services.charts import render
+    import app.services.document_service as docs
+    from app.services.layout.repair import TEXT_RULE
+
+    schedule = _uneven_schedule()
+    view, run = build()
+    if contaminated == "view":
+        view = view.model_copy(update={"milestones": [{**view.milestones[0], "label": "Mail pat@golden.example"}, *view.milestones[1:]]})
+        omitted, kept = "timeline", "phases"
+    else:
+        schedule = replace(schedule, phases=[replace(schedule.phases[0], label="Mail pat@golden.example"), *schedule.phases[1:]])
+        omitted, kept = "phases", "timeline"
+    mask = docs._chart_mask(SimpleNamespace(upwork_safe=True), None)
+    monkeypatch.setattr(render, "render_chart", lambda spec, cache_dir=None: SimpleNamespace(kind=spec["kind"]))
+    result = charts.resolve(view, run, schedule=schedule, kinds=("timeline", "phases"), mask=mask)
+    assert set(result["images"]) == {kept} and result["omitted"] == [(omitted, TEXT_RULE)]
+    if contaminated == "schedule":
+        kit = charts.resolve_kit([SimpleNamespace(kind="pricing_bar", rows=None, assumption=None),
+                                  SimpleNamespace(kind="kpi_before_after", rows=KPI_PAIRS, assumption=ASSUMPTION)], schedule, mask=mask)
+        assert set(kit["images"]) == {"kpi_before_after"} and kit["omitted"] == [("pricing_bar", TEXT_RULE)]

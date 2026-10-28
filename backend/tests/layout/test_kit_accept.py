@@ -5,7 +5,7 @@ from pydantic import ValidationError
 
 from app.services.adversarial.revision import figures
 from app.services.layout.kit import (CONDITION_REASON, DENSITY_REASON, DUPLICATE_FILLER_REASON, FILLER_HEADINGS, FILLER_ROWS_REASON,
-                                     QUOTE_REASON, RESTATES_REASON, RISK_FIGURE_REASON, SCHEMA_REASON, SHADOW_REASON, ChartCandidate,
+                                     UPWORK_CONTACT_REASON, QUOTE_REASON, RESTATES_REASON, RISK_FIGURE_REASON, SCHEMA_REASON, SHADOW_REASON, ChartCandidate,
                                      Declined, FillerSection, KitRejected, LayoutKit, PullLine, RiskRow, TightenedSection, _Figures,
                                      _collapse, _stem, accept_kit, baseline_rule_hits, draft_hash, first_error)
 from app.services.layout.overrides import split_prose_template
@@ -311,10 +311,11 @@ def test_accept_kit_one_tightened_and_one_pull_line_per_section() -> None:
                         Declined(item="pull line Nowhere", reason="unknown section")]
 
 
-def test_accept_kit_upwork_safe_masks_text() -> None:
+def test_accept_kit_upwork_safe_declines_contact_text() -> None:
     line = PullLine(section=OV, text="Write to brandon@hoyack.com before www.hoyack.com changes")
-    accepted, declined = accept(kit(pull_lines=[line]), upwork_safe=True)
-    assert declined == [] and accepted.pull_lines[0].text == "Write to ########## before ########## changes"
+    accepted, declined = accept(kit(pull_lines=[line, KEEP_ALIVE]), upwork_safe=True)
+    assert [p.section for p in accepted.pull_lines] == [SOL]
+    assert declined == [Declined(item=f"pull line {OV}", reason=UPWORK_CONTACT_REASON)]
     untouched, _ = accept(kit(pull_lines=[line]), upwork_safe=False)
     assert untouched.pull_lines[0].text == line.text
 
@@ -747,3 +748,25 @@ def test_licensed_commercial_sentence_still_checks_new_figures() -> None:
     assert accepted.tightened == [] and len(declined) == 1
     assert declined[0].item == f"tightened {ISS}"
     assert declined[0].reason.startswith("new figure: 99")
+
+
+@pytest.mark.parametrize("field", ["text", "must_keep"])
+def test_upwork_safe_declines_tightened_contacts_through_accept_kit(field):
+    tightened = TightenedSection(section=OV, text=TIGHT_OK, must_keep=[KEEP])
+    tightened = tightened.model_copy(update={field: TIGHT_OK + " Mail brandon@hoyack.com." if field == "text" else [KEEP, "Mail brandon@hoyack.com."]})
+    accepted, declined = accept(kit(tightened=[tightened], pull_lines=[KEEP_ALIVE]), upwork_safe=True)
+    assert accepted.tightened == []
+    assert declined == [Declined(item=f"tightened {OV}", reason=UPWORK_CONTACT_REASON)]
+
+
+@pytest.mark.parametrize("path", ["candidate", "filler"])
+def test_upwork_safe_contact_rejection_precedes_other_item_rules(path):
+    if path == "candidate":
+        parts = {"candidates": [ChartCandidate(section=SOL, kind="current_future", rows=[{"current": "brandon@hoyack.com", "future": "Queue"}])]}
+        item = f"candidate current_future ({SOL})"
+    else:
+        parts = {"fillers": [FillerSection(key="risk_management", heading="How we manage risk", text="Mail brandon@hoyack.com")]}
+        item = "filler risk_management"
+    accepted, declined = accept(kit(**parts, pull_lines=[KEEP_ALIVE]), upwork_safe=True)
+    assert not accepted.candidates and not accepted.fillers
+    assert declined == [Declined(item=item, reason=UPWORK_CONTACT_REASON)]

@@ -1,6 +1,7 @@
 """Task 9: run_layout_pass with a kit — the report's wording, charts off, non-ready kits, Upwork masking, export plumbing."""
 
 import re
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ import app.services.layout.repair as repair
 from app.services import charts
 from app.services.export_check.model import CheckReport
 from app.services.layout.holes import LIMITS
-from app.services.layout.kit import ChartCandidate, Declined, LayoutKit, PullLine
+from app.services.layout.kit import ChartCandidate, Declined, LayoutKit, PullLine, TightenedSection
 from app.services.layout.registry import variety_seed
 from app.services.layout.repair import CHART_SMALL, CHARTS_OFF, NO_FIT, TEXT_RULE, run_layout_pass
 from app.services.layout.report import PlacedWording
@@ -76,11 +77,11 @@ def test_pass_ignores_kit_unless_ready(tmp_path) -> None:
 def test_pass_upwork_safe_masks_kit_text(tmp_path) -> None:
     raw = kit(pull_lines=[PullLine(section=SOL, text="Write to brandon@hoyack.com or www.hoyack.com")])
     masked = docs._upwork_safe_kit(raw, SimpleNamespace(upwork_safe=True), None)
-    assert masked.pull_lines[0].text == "Write to ########## or ##########" and masked.images is raw.images
+    assert masked.pull_lines == [] and masked.images is raw.images
     assert docs._upwork_safe_kit(raw, SimpleNamespace(upwork_safe=False), None) is raw
     render, _ = scripted(tmp_path, spill(7.5), CLEAN)
     result = run(render, masked)
-    assert result.report.wording == [PlacedWording(rung="pull_line", section=SOL, text="Write to ########## or ##########")]
+    assert result.report.wording == []
 
 
 def test_generate_pdf_resolves_kit_charts_and_masks_text_before_the_pass(standard_bound, fake_render, tmp_path, monkeypatch) -> None:
@@ -110,10 +111,12 @@ def test_generate_pdf_resolves_kit_charts_and_masks_text_before_the_pass(standar
     record = docs.generate_pdf(s, proposal.id, force=True, output_dir=tmp_path / "pdf", persist=False)
     assert [c.kind for c in seen["candidates"]] == ["pricing_bar"] and seen["schedule"] is not None and seen["cache_dir"] is not None
     assert callable(seen["redraw"])
-    assert seen["kit"].images == {"pricing_bar": IMG} and seen["kit"].pull_lines[0].text == "Mail ##########" and seen["kit_state"] == "ready"
+    assert seen["kit"].images == {"pricing_bar": IMG} and seen["kit"].pull_lines == [] and seen["kit_state"] == "ready"
     assert seen["kit"].omitted == {"timeline": "engine charts print only with an adopted offer"} and seen["short_bid"] is False
     assert seen["kit"].candidates[0].rows == [{"label": "M1", "share": 100}]   # the numeric candidate reaches the planner with the rows resolve_kit computed
-    assert seen["mask"] is not None and seen["mask"]("Mail brandon@hoyack.com") == "Mail ##########"   # the SVGs are masked at render (A6)
+    with pytest.raises(charts.data.ChartOmitted):
+        seen["mask"]("Mail brandon@hoyack.com")
+    assert seen["mask"]("Mail the team") == "Mail the team"
     assert seen["resolve_mask"] is not None   # today's six kinds take the same mask through engagement_binding.bind
     assert "<!-- chart:phases -->" in seen["texts"]["Pricing"] and seen["seed"] == variety_seed(proposal.id)
     assert CheckReport.model_validate_json(record.check_report_json).layout.kit_state == "ready"
@@ -157,7 +160,7 @@ def test_upwork_safe_kit_masks_strings_only() -> None:
     masked = docs._upwork_safe_kit(raw, SimpleNamespace(upwork_safe=True), None)
     assert masked.candidates[0].title is None and masked.candidates[0].assumption is None
     assert masked.candidates[0].rows == [{"metric": "Hours", "current": 40.5, "target": 12, "unit": "h"}]
-    assert masked.fillers[0].risks[0].owner is None and masked.fillers[0].risks[0].risk == "Mail ##########"
+    assert masked.fillers == []
 
 
 def test_level_3_glance_redraw_is_masked(standard_bound, monkeypatch) -> None:
@@ -343,3 +346,11 @@ def test_filler_render_measures_a_section_end_for_the_filler(standard_bound, fak
     headings = [end.heading for end in measure.sections]
     assert "How we run the engagement" in headings
     assert headings.index("Solutions That Define Success") + 1 == headings.index("How we run the engagement")
+
+
+def test_upwork_safe_kit_drops_a_reformatted_client_address():
+    raw = kit(tightened=[TightenedSection(section=SOL, text="Visit 4500 Fredericksburg Rd San Antonio TX 78201 weekly.", must_keep=[])],
+              pull_lines=[PullLine(section=SOL, text=LINE)])
+    client = SimpleNamespace(address="4500 Fredericksburg Rd, San Antonio, TX 78201")
+    safe = docs._upwork_safe_kit(raw, SimpleNamespace(upwork_safe=True), client)
+    assert safe.tightened == [] and [p.text for p in safe.pull_lines] == [LINE]

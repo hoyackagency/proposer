@@ -34,6 +34,7 @@ RISK_FIGURE_REASON = "risk figure needs 5 risks ({n} given)"
 FILLER_ROWS_REASON = "filler rows do not match {kind} fields: {err}"
 QUOTE_REASON = "source quote not in the draft"
 DUPLICATE_FILLER_REASON = "duplicate filler"
+UPWORK_CONTACT_REASON = "contact detail in an Upwork-safe export"
 EXCERPT_MAX = 80
 FILLER_WORDS = (120, 220)
 TEXT_RULES = ("placeholder", "stray_dollars", "internal_leak", "warranty_language")
@@ -327,8 +328,11 @@ class _Acceptance:
         return {value for _, value, _ in self.deps.figures(text)}
 
     def clean(self, text: str) -> str:
-        text = _collapse(text)
-        return self.deps.upwork_safe_text(text, _UPWORK_ON, None) if self.upwork_safe else text
+        return _collapse(text)
+
+    def has_contact(self, texts) -> bool:
+        return self.upwork_safe and any(self.deps.upwork_safe_text(t, _UPWORK_ON, None) != t
+                                        for t in texts if isinstance(t, str))
 
     def unprovenanced(self, texts) -> _Problem | None:
         """The first figure in the texts that the draft does not state, as `number X is not in the draft`."""
@@ -426,6 +430,8 @@ class _Acceptance:
             c = c.model_copy(update={"rows": _mapped(c.rows, self.clean) if c.rows is not None else None,
                                      "title": self.clean(c.title) if c.title is not None else None,
                                      "assumption": self.clean(c.assumption) if c.assumption is not None else None})
+            if self.has_contact([c.title, c.assumption, *_cells(c.rows)]):
+                return no(UPWORK_CONTACT_REASON)
             if kind.data_schema is not None:
                 payload = {"rows": c.rows or [], **({"assumption": c.assumption} if c.assumption is not None else {})}  # as registry.choose validates
                 try:
@@ -513,6 +519,8 @@ class _Acceptance:
         deps = self.deps
         text = self.clean(t.text)
         must_keep = [self.clean(sentence) for sentence in t.must_keep]
+        if self.has_contact([text, *must_keep]):
+            return None, _Problem(UPWORK_CONTACT_REASON)
         original = self.draft_raw.get(key)
         prose, template = deps.split_prose_template(original if isinstance(original, str) else "")
         template_lines = {line.strip() for line in template.splitlines() if line.strip()}
@@ -558,6 +566,8 @@ class _Acceptance:
         if any(k.section == p.section for k in kept):
             return None, _Problem("duplicate pull line")
         text = self.clean(p.text)
+        if self.has_contact([text]):
+            return None, _Problem(UPWORK_CONTACT_REASON)
         words = len(text.split())
         if words > LIMITS.pull_line_max_words:
             return None, _Problem(f"{words} words; a pull line has at most {LIMITS.pull_line_max_words}")
@@ -583,6 +593,8 @@ class _Acceptance:
         def fatal(problem: _Problem):
             return None, [Declined(item=item, reason=problem.reason, excerpt=problem.excerpt)]
 
+        if self.has_contact([text, self.clean(f.heading), *_cells(rows), *_cells([risk.model_dump() for risk in risks])]):
+            return fatal(_Problem(UPWORK_CONTACT_REASON))
         words = len(text.split())
         if not FILLER_WORDS[0] <= words <= FILLER_WORDS[1]:
             return fatal(_Problem(f"{words} words; a filler has {FILLER_WORDS[0]} to {FILLER_WORDS[1]}"))

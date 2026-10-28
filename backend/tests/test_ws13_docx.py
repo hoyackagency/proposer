@@ -139,7 +139,8 @@ def test_cover_and_header_are_upwork_safe(fake_render, standard_bound) -> None:
     d = Document(_docx(s, p, tmp_path))
     text = "\n".join(p.text for p in d.paragraphs) + "\n".join(c.text for t in d.tables[:2] for r in t.rows for c in r.cells)
     assert "hoyack.com" not in text and "118 Broadway" not in text
-    assert [c.text for c in d.tables[1].rows[0].cells][0] == docs.UPWORK_PLACEHOLDER
+    assert [c.text for c in d.tables[1].rows[0].cells][0] == ""
+    assert "##########" not in text
 
 
 def test_hoyack_tables_total_row_and_zebra(fake_render, offered) -> None:
