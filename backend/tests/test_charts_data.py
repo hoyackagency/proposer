@@ -556,7 +556,7 @@ def test_investment_spec_prints_the_table_amounts_and_payment_title() -> None:
     assert [p["share"] for p in spec["points"]] == [20, 62, 18]
     assert [p["when_label"] for p in spec["points"]] == ["Kickoff", "Month 1", "Week 12"]
     assert [p["trigger"] for p in spec["points"]] == ["Deposit", "Monthly invoice", "Final"]
-    assert spec["holdback"] is True and spec["title"] == "18% of the fee is paid at the final invoice"
+    assert spec["holdback"] is True and spec["title"] == "18% of the fee is invoiced at the final invoice"
     assert spec["caption"] == data.INVESTMENT_CAPTION and spec["points"][-1]["cumulative"] == 36750.0
     assert spec["alt"] == "3 invoices totalling $36,750, the first of $7,350 and the last of $6,588.75."
     assert data.investment_spec(_invoiced([("Deposit", 0.0, 13300.0), ("Month 1", 4.345, 26600.0), ("Final", 12.0, 26600.0)],
@@ -564,9 +564,9 @@ def test_investment_spec_prints_the_table_amounts_and_payment_title() -> None:
     net = data.investment_spec(_invoiced([("Deposit", 0.0, 3000.0), ("M1 acceptance", 4.0, 5000.0), ("M2 acceptance", 8.0, 7000.0)], 15000.0))
     assert net["holdback"] is False and net["title"] == "3 payments; the largest, M2 acceptance, is 47% of the fee"
     done = data.investment_spec(_invoiced([("Deposit", 0.0, 2000.0), ("Substantial completion", 12.0, 8000.0)], 10000.0))
-    assert done["title"] == "80% of the fee is paid at substantial completion"
+    assert done["title"] == "80% of the fee is invoiced at substantial completion"
     escrow = data.investment_spec(_invoiced([("M1 advance", 0.0, 1000.0), ("M1 balance", 6.0, 4000.0)], 5000.0))
-    assert escrow["holdback"] is True and escrow["title"] == "80% of the fee is paid at the M1 balance"
+    assert escrow["holdback"] is True and escrow["title"] == "80% of the fee is invoiced at the M1 balance"
 
 
 def test_investment_spec_collapses_many_monthly_invoices() -> None:
@@ -576,7 +576,7 @@ def test_investment_spec_collapses_many_monthly_invoices() -> None:
     assert [p["trigger"] for p in spec["points"]] == ["Deposit", "Monthly invoice", "9 more monthly invoices", "Final"]
     assert [p["amount_label"] for p in spec["points"]] == ["$2,000", "$1,000", "$9,000", "$500"]
     assert spec["points"][2]["when_label"] == "…" and [p["share"] for p in spec["points"]] == [16, 8, 72, 4]
-    assert spec["title"] == "4% of the fee is paid at the final invoice" and spec["alt"].startswith("12 invoices totalling $12,500")
+    assert spec["title"] == "4% of the fee is invoiced at the final invoice" and spec["alt"].startswith("12 invoices totalling $12,500")
     eight = [("Deposit", 0.0, 2000.0), *[(f"Month {m}", 4.345 * m, 1000.0) for m in range(1, 9)], ("Final", 40.0, 500.0)]
     assert len(data.investment_spec(_invoiced(eight, 10500.0))["points"]) == 10   # eight monthly invoices print as they are
 
