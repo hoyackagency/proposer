@@ -416,7 +416,7 @@ h1 .num {{
   /* A translucent colour, not opacity: an opacity span is drawn in its own transparency group, which the PDF text
      layer reads after the rest of the page, so the heading would lose its number there. */
   color: {_rgba(c["blue"], NUMBER_ALPHA)};
-  margin-right: 6pt;
+  margin-right: 3pt;
 }}
 h2 {{
   color: {c["navy"]};

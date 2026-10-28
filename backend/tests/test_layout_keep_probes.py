@@ -8,7 +8,13 @@ from pypdf import PdfReader
 
 import app.services.design_tokens as dt
 import app.services.document_service as docs
+from app.models import Client
+from app.services import engagement_binding
+from app.services.engine_pricing import bind_standard
 from tests.layout.test_measure import needs_chromium, pdf_dir  # noqa: F401
+from tests.test_charts_binding import fake_render  # noqa: F401
+from tests.test_engagement_binding import standard_bound  # noqa: F401
+from tests.visual_fixtures import visual_db  # noqa: F401
 
 PREVIOUS_RULE = ".keep-with-previous { break-before: avoid; page-break-before: avoid; }\n"
 TABLE_RULE = ".keep-with-next + table { break-before: avoid; page-break-before: avoid; }\n"
@@ -66,3 +72,13 @@ def test_schedule_heading_lands_with_its_first_table_row(pdf_dir, monkeypatch) -
     monkeypatch.setattr(dt, "KEEP_RULES_CSS", shipped)
     kept = _pages(_clauses(n) + schedule, pdf_dir, f"kept-{n}")
     assert _page_of(kept, "Schedule A-2") == _page_of(kept, "Row 1")
+
+
+@needs_chromium
+def test_heading_number_reads_with_a_space(standard_bound, fake_render, pdf_dir) -> None:
+    s, p, base_dir = standard_bound
+    client = s.get(Client, p.client_id)
+    draft = engagement_binding.bind(s, p, bind_standard(s, p, docs.latest_proposal_draft(s, p.id), charts=True), charts=True)
+    markdown = docs._render_markdown(p, client, [], None, draft, base_dir, visuals=None)
+    body = "\n".join(_pages(markdown, pdf_dir, "doc")[2:])  # past the cover and the contents page (its rows have their own gap)
+    assert re.search(r"(^|\n)3 Issues You Face", body) and "3Issues" not in body

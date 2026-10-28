@@ -18,6 +18,7 @@ from app.services.layout.repair import CHART_SMALL, CHARTS_OFF, NO_FIT, TEXT_RUL
 from app.services.layout.report import PlacedWording
 from tests.layout.test_repair_kit import (DRAFT_RAW, EXEC, EXP, IMG, ISS, OV, PRICING, REAL_REGISTRY, SCOPE, SOL, TEXTS,  # noqa: F401  (controlled is autouse)
                                           build_measure, cand, controlled, kit, plan, spill, REAL_FIGURE_HTML, REG, STRETCH, BAR_IMG, drawing, pricing_hole)
+from tests.layout.test_measure import needs_chromium, pdf_dir  # noqa: F401
 from tests.test_charts_binding import fake_render  # noqa: F401
 from tests.test_engagement_binding import standard_bound  # noqa: F401
 from tests.visual_fixtures import visual_db  # noqa: F401
@@ -316,3 +317,29 @@ def test_markdown_drops_the_same_chart_the_pdf_drops(standard_bound, fake_render
     assert not re.search(r"\*Figure: (?:\d+% of the fee is paid at|\d+ payments; the largest)", text)   # Task 8's investment titles
     report = CheckReport.model_validate_json(record.check_report_json)
     assert any("Chart investment was left out" in f.message and TEXT_RULE in f.message for f in report.findings)
+
+
+@needs_chromium
+def test_filler_render_measures_a_section_end_for_the_filler(standard_bound, fake_render, pdf_dir) -> None:
+    """rc.3 §3.13: the unnumbered filler still ends with its own sentinel in a measuring render, so the measure has a SectionEnd
+    for its heading and the pass can read its last page."""
+    from app.models import Client
+    from app.services import engagement_binding
+    from app.services.engine_pricing import bind_standard
+    from app.services.layout.measure import measure_pdf
+    from app.services.layout.overrides import FillerInsert, LayoutOverrides
+
+    s, p, base_dir = standard_bound
+    client = s.get(Client, p.client_id)
+    draft = engagement_binding.bind(s, p, bind_standard(s, p, docs.latest_proposal_draft(s, p.id), charts=True), charts=True)
+    markdown = docs._render_markdown(p, client, [], None, draft, base_dir, visuals=None)
+    filler = FillerInsert("Solutions That Define Success", "How we run the engagement",
+                          '<p class="proposed-label">Label.</p><p>A weekly call and a written status note.</p>', "A weekly call.")
+    layout = LayoutOverrides(sentinels=True, filler=filler)
+    html = docs._markdown_text_to_print_html(markdown, base_dir, "t", layout=layout, charts=docs._draft_charts(draft))
+    (pdf_dir / "filler.html").write_text(html, encoding="utf-8")
+    docs._render_html_to_pdf(pdf_dir / "filler.html", pdf_dir / "filler.pdf")
+    measure = measure_pdf(pdf_dir / "filler.pdf", docs._layout_sentinels(markdown, layout))
+    headings = [end.heading for end in measure.sections]
+    assert "How we run the engagement" in headings
+    assert headings.index("Solutions That Define Success") + 1 == headings.index("How we run the engagement")

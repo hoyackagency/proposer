@@ -104,7 +104,7 @@ def test_section_numbers_match_the_print_html(fake_render, standard_bound) -> No
     from tests.test_ws13_tiles import _html
 
     html = _html(s, p, tmp_path)
-    printed = re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', html)
+    printed = re.findall(r'<h1><span class="num">(\d+)</span> ([^<]+)</h1>', html)
     d = Document(_docx(s, p, tmp_path))
     word = [tuple(p.text.split("\t")) for p in d.paragraphs if p.style.name == "Section Heading" and "\t" in p.text]
     assert word == [(n, docs.html.unescape(t)) for n, t in printed]
@@ -358,7 +358,7 @@ def test_section_numbers_match_the_print_html_with_authored_headings(fake_render
 
     s, p, tmp_path = standard_bound
     _with_authored_headings(monkeypatch)
-    printed = re.findall(r'<h1><span class="num">(\d+)</span>([^<]+)</h1>', _html(s, p, tmp_path))
+    printed = re.findall(r'<h1><span class="num">(\d+)</span> ([^<]+)</h1>', _html(s, p, tmp_path))
     d = Document(_docx(s, p, tmp_path))
     word = [tuple(p.text.split("\t")) for p in d.paragraphs if p.style.name == "Section Heading" and "\t" in p.text]
     assert word == [(n, docs.html.unescape(t)) for n, t in printed]

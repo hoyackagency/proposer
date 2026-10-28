@@ -362,7 +362,7 @@ def test_export_without_kit_reports_absent(standard_bound, fake_render, monkeypa
 
 
 def test_layout_key_and_toc_headings() -> None:
-    """The key names the layout, not the measuring marks or the order a set was built in; a filler section is a TOC row."""
+    """The key names the layout, not the measuring marks or the order a set was built in."""
     marked = LayoutOverrides(sentinels=True, compact_headings={ISSUES, SOLUTIONS}, glance_fit_level=2)
     final = LayoutOverrides(sentinels=False, compact_headings={SOLUTIONS, ISSUES}, glance_fit_level=2)
     assert docs._layout_key(marked) == docs._layout_key(final)
@@ -371,9 +371,7 @@ def test_layout_key_and_toc_headings() -> None:
     assert docs._layout_key(final) != docs._layout_key(replace(final, compact_headings={ISSUES}))
     filler = FillerInsert(after_heading=PRICING, heading="Engagement cadence", html="<p>x</p>", wording="x")
     assert docs._layout_key(final) != docs._layout_key(replace(final, filler=filler))
-    assert docs._toc_headings(LayoutOverrides()) == docs.TOC_ITEMS and docs._toc_headings(LayoutOverrides()) is not docs.TOC_ITEMS
-    with_filler = docs._toc_headings(LayoutOverrides(filler=filler))
-    assert with_filler[with_filler.index(PRICING) + 1] == "Engagement cadence" and len(with_filler) == len(docs.TOC_ITEMS) + 1
+    assert not hasattr(docs, "_toc_headings")  # rc.3 §3.13: a filler is no TOC row, so the TOC reads TOC_ITEMS alone
 
 
 def test_extract_pdf_toc_pages_reads_the_headings_it_is_given(tmp_path) -> None:

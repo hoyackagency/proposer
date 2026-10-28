@@ -388,7 +388,7 @@ def plain_section_pages(plain_html: str, plain_pdf: Path, tail: int = 24) -> dic
     for attrs, body in re.findall(r"<section\b([^>]*)>(.*?)</section>", plain_html, re.S):
         if 'class="cover"' in attrs:
             continue  # the cover is never measured
-        heading = html_mod.unescape(_TAG.sub("", re.sub(r'<span class="num">.*?</span>', "", re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S).group(1))))
+        heading = html_mod.unescape(_TAG.sub("", re.sub(r'<span class="num">.*?</span> ?', "", re.search(r"<h1[^>]*>(.*?)</h1>", body, re.S).group(1))))
         last = _alnum(html_mod.unescape(_TAG.sub(" ", _NOT_TEXT.sub(" ", body))))[-tail:]
         at = flat.find(last, cursor)
         assert at >= 0, f"the end of {heading!r} is not in the plain render's text"

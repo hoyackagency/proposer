@@ -126,6 +126,7 @@ LONG_TABLE_ROWS = 12
 # block before it onto its page so it never prints alone (rc.3 §3.6, D4). The glance tail starts at its first run-in label.
 KEPT_BLOCK_HEADINGS: dict[str, tuple[int, bool]] = {"Signatures": (1, False), "Approval": (2, True)}
 GLANCE_TAIL_LABELS = ("Assumptions", "Out of scope")
+SCOPE_INTRO = "Phase 1 covers the smallest useful version of the work:"
 CHART_FIGURE_CSS = design_tokens.CHART_FIGURE_CSS  # Gov imports it from here
 VISUAL_CSS = design_tokens.VISUAL_CSS
 FOOTER_LEFT = "Hoyack, LLC · Confidential"
@@ -465,7 +466,7 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                 markdown_path, toc_pages=printed[key], charts=_glance_fit_charts(charts, draft, overrides.glance_fit_level, mask=mask),
                 visuals=visuals, title=title, header=header, fonts=fonts, tiles=tiles, layout=overrides), encoding="utf-8")
             _render_html_to_pdf(html_path, target)
-            digits = _extract_pdf_toc_pages(target, headings=_toc_headings(overrides))
+            digits = _extract_pdf_toc_pages(target)
             if not overrides.sentinels:
                 toc_cache[key] = digits
                 return target, measure_pdf(target, {})
@@ -605,15 +606,6 @@ def _layout_key(overrides: LayoutOverrides) -> str:
     """The layout a render prints, as one canonical string: every lever of the overrides but the measuring marks. A measuring
     render and the final render of the same layout share a key, so the final can print the TOC digits the first one read."""
     return json.dumps(asdict(replace(overrides, sentinels=False)), sort_keys=True, separators=(",", ":"), default=sorted)
-
-
-def _toc_headings(overrides: LayoutOverrides) -> list[str]:
-    """The headings the printed TOC gives a page for: TOC_ITEMS, and a filler section's heading right after its anchor."""
-    items = list(TOC_ITEMS)
-    filler = overrides.filler
-    if filler is not None and filler.after_heading in items:
-        items.insert(items.index(filler.after_heading) + 1, filler.heading)
-    return items
 
 
 def _layout_sentinels(markdown: str, overrides: LayoutOverrides) -> dict[str, str]:
@@ -886,7 +878,7 @@ def _estimate_print_units(heading: str, body: str, *, tiles: bool = False) -> in
 
 
 def _extract_pdf_toc_pages(pdf_path: Path, headings: list[str] | None = None) -> dict[str, int]:
-    """The page each TOC heading first prints on (TOC_ITEMS, or `headings`: a layout filler section is a TOC row too)."""
+    """The page each TOC heading first prints on (TOC_ITEMS, or `headings`)."""
     reader = PdfReader(str(pdf_path))
     pages = [page.extract_text() or "" for page in reader.pages]
     toc_pages: dict[str, int] = {}
@@ -1187,15 +1179,12 @@ def _parse_markdown(
     # Section numbers are rendered here, never written into the Markdown (WS13): only the TOC sections, as Word numbers
     # them, so an authored `# ` line in a draft body or an MSA article never takes (or shifts) a number.
     numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
-    # The layout pass's filler is a section of its own: it takes a number and a TOC row right after the section it follows,
-    # and everything after it is renumbered. It is ignored when that section is not a numbered one of this document, or
-    # when the document already has a heading of that name.
+    # The layout pass's filler is an unnumbered sub-section of the section it follows (rc.3 §3.13): no number, no TOC row,
+    # so later sections keep the numbers the DOCX gives them. It is ignored when that section is not a numbered one of
+    # this document, or when the document already has a heading of that name.
     filler = layout.filler if layout is not None else None
     if filler is not None and (numbers.get(filler.after_heading) is None or filler.heading in present_headings):
         filler = None
-    if filler is not None:
-        toc_items.insert(toc_items.index(filler.after_heading) + 1, filler.heading)
-        numbers = design_tokens.numbered_sections(toc_items, msa_heading=MSA_SECTION_HEADING)
     inserts: dict[str, list[SectionInsert]] = {}
     replacements: dict[str, SectionReplace] = {}
     if layout is not None:
@@ -1419,16 +1408,16 @@ def _parse_markdown(
 
     def write_filler() -> None:
         """The layout pass's filler section, printed where the section it follows ends. `compact` takes away the page
-        break, so it starts on that section's last page when it fits there; its heading and its first block (the label
-        line) are one keep-with-next unit, like every heading's, and the rest of its html follows the unit."""
-        nonlocal section_open, section_heading, section_figures, figure_section, figure_count
-        number = numbers[filler.heading]
+        break, so it starts on that section's last page when it fits there: an unnumbered <h2> sub-section of that section,
+        whose figures number on from the section's own. Its heading and its first block (the label line) are one
+        keep-with-next unit, like every heading's, and the rest of its html follows the unit. Measuring renders still
+        end it with its own sentinel, so the pass reads its last page."""
+        nonlocal section_open, section_heading, section_figures
         output.append('<section class="section filler compact density-body">')
         section_open = True
         section_heading, section_figures = filler.heading, 0
-        figure_section, figure_count = number, 0
         open_keep("next")
-        output.append(_h1_html(filler.heading, number))
+        output.append(f"<h2>{html.escape(filler.heading)}</h2>")
         emit_after_heading(filler.html)
         emit_inserts(filler.heading)
         if sentinels_on:
@@ -1662,8 +1651,9 @@ def _parse_markdown(
 
 
 def _h1_html(text: str, number: int | None) -> str:
-    """A top-level heading; a numbered section's number sits in its own span, with no space before the text."""
-    prefix = f'<span class="num">{number}</span>' if number is not None else ""
+    """A top-level heading; a numbered section's number sits in its own span, then one space, so text extraction reads
+    "3 Issues You Face" (rc.3 §3.13); the CSS margin after the number is the rest of the gap."""
+    prefix = f'<span class="num">{number}</span> ' if number is not None else ""
     return f"<h1>{prefix}{html.escape(text)}</h1>"
 
 
@@ -1858,14 +1848,13 @@ def _render_html_to_pdf(html_path: Path, pdf_path: Path) -> None:
 
 
 def _default_scope_intro(proposal: Proposal | None) -> str:
-    project = proposal.title if proposal and proposal.title else "this engagement"
-    return f"Phase 1 should focus on the smallest useful version of {project}:"
+    """The scope lead-in: never the proposal title, which read as pasted into the sentence (rc.3 §3.13)."""
+    return SCOPE_INTRO
 
 
 def _default_scope_items(proposal: Proposal | None) -> list[str]:
-    project = proposal.title if proposal and proposal.title else "the proposed work"
     return [
-        f"Confirm the business objective, target users, inputs, outputs, and approval criteria for {project}.",
+        "Confirm the business objective, target users, inputs, outputs, and approval criteria for the proposed work.",
         "Document the current workflow, data sources, handoffs, and constraints before implementation begins.",
         "Deliver only the first approved implementation increment unless a broader scope is explicitly authorized.",
         "Keep integrations limited to systems, credentials, and data sources confirmed during kickoff.",
