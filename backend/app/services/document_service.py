@@ -48,7 +48,8 @@ from app.services.layout.overrides import (CALENDLY_LINE, SIGNATURE_LINE, Layout
                                            survives_replacement)
 from app.services.layout.kit import LayoutKit, _cells, _text_rule_hits
 from app.services.layout.registry import variety_seed
-from app.services.layout.repair import REPAGINATED_NOTE, TEXT_RULE, Redraw, filler_candidates, run_layout_pass
+from app.services.layout.repair import REPAGINATED_NOTE, TEXT_RULE, Redraw, filler_candidates, run_layout_pass, table_figures
+from app.services.layout.table_measure import measure_tables
 from app.services.layout.report import KitState
 from app.services.msa_template_service import DEFAULT_MSA_FILENAME, read_msa_template, resolve_msa_path
 from app.services.proposal_writer_service import EXECUTIVE_SIGNATURE_BLOCK, UPWORK_SIGNATURE_BLOCK
@@ -502,11 +503,12 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
                         c if c.rows is not None or c.kind not in resolved["rows"] else c.model_copy(update={"rows": resolved["rows"][c.kind]})
                         for c in kit.candidates]})
             section_texts = _section_texts(markdown, set((charts or {}).get("images") or {}))
+            table_heights = measure_tables(table_figures(kit), directory) if kit is not None and include_charts else {}
             result = run_layout_pass(render, kit=kit, kit_state=kit_state, draft_raw=draft_raw, section_texts=section_texts,
                                      include_charts=include_charts, page_count_hint=0, limits=limits, seed=variety_seed(proposal.id),
                                      short_bid=getattr(draft, "short_bid", False),
                                      redraw=_kit_redraw((draft.engagement or {}).get("schedule"), mask)
-                                     if kit is not None and include_charts else None)
+                                     if kit is not None and include_charts else None, table_heights=table_heights)
             key = _layout_key(result.overrides)
             if toc_cache[key] != printed[key]:
                 result.report.repaginated = True

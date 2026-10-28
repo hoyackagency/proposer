@@ -77,6 +77,29 @@ def test_layout_loop_keeps_best_render() -> None:
     assert result.report.wording == [] and result.report.declined == []
 
 
+def test_quality_counts_holes_on_first_page_of_continuing_section(monkeypatch) -> None:
+    """A wrapped figure cannot conceal its original hole by moving to a new page."""
+    first = _measure([(.68, (OVERVIEW,)), (.60, (ISSUES,))],
+                     {OVERVIEW: (4, _y(.68)), ISSUES: (5, _y(.60))}, first_page=4)
+    overflow = _measure([(.66, (OVERVIEW,)), (.48, (OVERVIEW,)), (.90, (ISSUES,))],
+                        {OVERVIEW: (5, _y(.48)), ISSUES: (6, _y(.90))}, first_page=4)
+    assert len(find_holes(first)) == 2 and len(find_holes(overflow)) == 1
+    repair = Repair(find_holes(first)[0], "chart", "adds", "Example", "current_future")
+    calls_to_plan = 0
+
+    def plan(*args, **kwargs):
+        nonlocal calls_to_plan
+        calls_to_plan += 1
+        return (LayoutOverrides(sentinels=True, compact_headings={ISSUES}), [repair], []) if calls_to_plan == 1 else (
+            kwargs["overrides"], [], [])
+
+    monkeypatch.setattr("app.services.layout.repair.plan_repairs", plan)
+    render, calls = _scripted([first, overflow])
+    result = _run(render)
+    assert result.measure is first
+    assert calls[-1] == LayoutOverrides(sentinels=False)
+
+
 def test_layout_loop_stops_at_four() -> None:
     # Every measured render has two holes (the section that ends short and the one under it) and one section that fits;
     # the pass stops at three measured renders plus the final. Free fractions: one 0.70 + 0.50 = 1.20, two 0.70 + 0.40 = 1.10,
