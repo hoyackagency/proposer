@@ -223,13 +223,20 @@ WARRANTY_RE = re.compile(r"(?i)\b(?:SLA guarantee|warrant(?:y|ies)|(?:we|hoyack|
                          r"|warranted (?:to|that)|guarantee[sd]?|guaranteeing)\b")
 # A negation within three words before the match, inside its clause (a word never carries . ; or :).
 NEGATION_RE = re.compile(r"(?i)\b(?:no|not|without|never|neither|nor|cannot|\w+n't)\s+(?:[^\s.;:]+\s+){0,3}$")
+NON_GUARANTEED_PREFIX_RE = re.compile(r"(?i)(?<![\w-])non-$")
 
 
 def check_warranty_language(text: ExportText, facts: ExportFacts) -> list[Hit]:
     hits = []
     for section in _authored(text):
         for match in WARRANTY_RE.finditer(section.text):
-            if NEGATION_RE.search(section.text[max(0, match.start() - 60):match.start()]):
+            prefix = section.text[max(0, match.start() - 60):match.start()]
+            if NEGATION_RE.search(prefix):
+                continue
+            compound = NON_GUARANTEED_PREFIX_RE.search(prefix)
+            # Exempt this exact compound, never a later promise in its clause.
+            # Keep double negatives such as "not non-guaranteed" conservative.
+            if match.group(0).lower() == "guaranteed" and compound and not NEGATION_RE.search(prefix[:compound.start()]):
                 continue
             hits.append(Hit(section.heading, "Warranty or guarantee language conflicts with the no-warranty policy",
                             excerpt(section.text, match.start(), match.end())))

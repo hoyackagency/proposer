@@ -139,6 +139,30 @@ def test_warranty_language_skips_hedges_and_the_bare_verb(text) -> None:
     assert ids(run(doc(("Solutions That Define Success", text)), ExportFacts(format="pdf"))) == []
 
 
+@pytest.mark.parametrize("text", ["Current measures and non-guaranteed business goals",
+                                  "NON-GUARANTEED goals are planning assumptions."])
+def test_warranty_language_skips_non_guaranteed_compound(text) -> None:
+    assert ids(run(doc(("Issues You Face", text)), ExportFacts(format="pdf"))) == []
+
+
+@pytest.mark.parametrize("text", [
+    "These are non-guaranteed goals and we guarantee delivery.",
+    "These are non-guaranteed goals; we guarantee uptime.",
+    "These are non-guaranteed goals. Each release carries a warranty.",
+    "Non-guaranteed goals accompany guaranteed delivery.",
+])
+def test_non_guaranteed_compound_does_not_license_a_separate_promise(text) -> None:
+    assert ids(run(doc(("Issues You Face", text)), ExportFacts(format="pdf"))) == ["warranty_language"]
+
+
+@pytest.mark.parametrize("text", ["These goals are not non-guaranteed.",
+                                  "We offer no non-guaranteed outcomes.",
+                                  "These are non-non-guaranteed results.",
+                                  "These are not-non-guaranteed results."])
+def test_non_guaranteed_double_negations_remain_flagged(text) -> None:
+    assert ids(run(doc(("Issues You Face", text)), ExportFacts(format="pdf"))) == ["warranty_language"]
+
+
 @pytest.mark.parametrize("text", ["We guarantee 99.9% uptime.", "Hoyack warrants that the code is defect-free.",
                                   "Each release carries a 30-day warranty.", "There is no SOW change; we guarantee uptime.",
                                   "We warrant the deliverables for 90 days.", "We cannot promise dates but we guarantee quality."])
