@@ -577,8 +577,10 @@ def test_investment_spec_collapses_many_monthly_invoices() -> None:
     assert [p["amount_label"] for p in spec["points"]] == ["$2,000", "$1,000", "$9,000", "$500"]
     assert spec["points"][2]["when_label"] == "…" and [p["share"] for p in spec["points"]] == [16, 8, 72, 4]
     assert spec["title"] == "4% of the fee is invoiced at the final invoice" and spec["alt"].startswith("12 invoices totalling $12,500")
+    assert spec["caption"] == "Bars show invoice amounts and fee shares; some combine monthly invoices."
     eight = [("Deposit", 0.0, 2000.0), *[(f"Month {m}", 4.345 * m, 1000.0) for m in range(1, 9)], ("Final", 40.0, 500.0)]
     assert len(data.investment_spec(_invoiced(eight, 10500.0))["points"]) == 10   # eight monthly invoices print as they are
+    assert data.investment_spec(_invoiced(eight, 10500.0))["caption"] == data.INVESTMENT_CAPTION
 
 
 @pytest.mark.parametrize("names, amounts, title, pct", [

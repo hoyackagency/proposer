@@ -45,6 +45,7 @@ PAYMENT_HOLDBACK_TITLE = "{pct}% of the fee is invoiced at {trigger}"
 PAYMENT_TITLE = "{n} payments; the largest, {label}, is {pct}% of the fee"
 INVESTMENT_TITLE_HOLDBACKS = ("Final", "Substantial completion")
 INVESTMENT_CAPTION = "Each bar is one invoice: its amount, its share of the fee and when it is issued."
+GROUPED_INVESTMENT_CAPTION = "Bars show invoice amounts and fee shares; some combine monthly invoices."
 PLANNED_CAPTION = "Bars show each milestone's planned weeks; overlapping bars run in parallel."
 DERIVED_CAPTION = "Each bar runs from the end of the previous milestone to that milestone's estimated completion."
 STACKED_TITLE = "{largest} is {pct}% of the {total} investment"  # the catalog page's pricing_bar template
@@ -293,7 +294,7 @@ def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
         largest = max(points, key=lambda p: p["amount"])
         title = PAYMENT_TITLE.format(n=len(schedule.invoices), label=_title_label(largest["label"]), pct=largest["share"])
     spec = {
-        "kind": "investment", "title": title, "caption": INVESTMENT_CAPTION,
+        "kind": "investment", "title": title, "caption": GROUPED_INVESTMENT_CAPTION if hidden else INVESTMENT_CAPTION,
         "alt": (f"{_plural(len(schedule.invoices), 'invoice')} totalling {total_label}, the first of "
                 f"{first['amount_label']} and the last of {last['amount_label']}."),
         "source": SOURCE, "width": WIDTH, "height": height, "holdback": holdback,
