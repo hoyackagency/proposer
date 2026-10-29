@@ -711,6 +711,10 @@ section figure figcaption.numbered, figcaption.numbered {{
 }}
 .section h1 {{
   margin-top: 0;
+  /* Teko's tall parentheses extend above its line box. Keep their ink inside a new page's body clip. These exact
+     CSS-pixel values (2px + 2px) preserve the original 3pt total without fractional layout-unit rounding. */
+  padding-top: 1.5pt;
+  padding-bottom: 1.5pt;
 }}
 .section.glance table {{
   margin: 0.04in 0 0.1in;
