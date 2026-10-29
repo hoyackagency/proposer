@@ -355,7 +355,7 @@ CLAIMS = {
     "architecture": "How do the systems connect?", "raci": "Who is responsible, accountable, consulted and informed for each task?",
     "team_structure": "Who on our side works with whom on the client's side?", "cadence": "How often do we meet, and who attends?",
     "risk_heatmap": "Where do the risks sit by likelihood and impact?", "risk_register": "What are the risks and how is each managed?",
-    "pricing_bar": "How is the investment split across the milestones?", "investment": "When is each invoice due, and how does the total build up?",
+    "pricing_bar": "How is the investment split across the milestones?", "investment": "When is each invoice issued, and how does the total build up?",
     "good_better_best": "What does each option include at what price?", "roi_payback": "When does the cumulative value pass the cost?",
     "waterfall": "Which levers move the baseline to the future figure?", "kpi_before_after": "How far does each measure move?",
     "effort_impact": "Which initiatives are quick wins and which are big bets?", "weighted_matrix": "Which option wins once the criteria are weighted?",

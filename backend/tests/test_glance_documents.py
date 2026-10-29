@@ -63,7 +63,7 @@ def test_markdown_figures(fake_render, standard_bound) -> None:
     s, proposal, tmp_path = standard_bound
     md = _markdown(s, proposal, tmp_path / "md")
     glance, pricing = _section(md, GLANCE_HEADING), _section(md, "Pricing")
-    assert len(FIGURE_RE.findall(glance)) == 1 and re.match(r"\d+% of the fee is paid at |\d+ payments; the largest, ", FIGURE_RE.findall(glance)[0])
+    assert len(FIGURE_RE.findall(glance)) == 1 and re.match(r"\d+% of the fee is invoiced at |\d+ payments; the largest, ", FIGURE_RE.findall(glance)[0])
     assert len(FIGURE_RE.findall(pricing)) == 1
     assert len(FIGURE_RE.findall(md)) == 2 and "<!-- chart:" not in md
 

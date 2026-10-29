@@ -17,6 +17,7 @@ class Declined(BaseModel):
     reason: str
     excerpt: str | None = None  # offending sentence, cut to 80 characters by its writer
     render: int | None = None
+    planned_page: int | None = None  # original measuring-render page; item uses the kept page when it can be mapped
 
 
 class PageOut(BaseModel):

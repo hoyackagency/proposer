@@ -20,7 +20,8 @@ def test_rung_adds_labelled_figure_and_resize() -> None:
 
 
 def test_new_fields_are_optional() -> None:
-    assert report.Declined(item="candidate x", reason="r").model_dump() == {"item": "candidate x", "reason": "r", "excerpt": None, "render": None}
+    assert report.Declined(item="candidate x", reason="r").model_dump() == {
+        "item": "candidate x", "reason": "r", "excerpt": None, "render": None, "planned_page": None}
     repair = report.RepairOut(page=3, section="Pricing", rung="labelled_figure", detail="risk figure (proposed approach)")
     assert (repair.kind, repair.planned_page, repair.render) == (None, None, None)
     assert report.LeftPage(page=2, fill=0.52, reason="x").scope == "body"
@@ -33,3 +34,4 @@ def test_pre_rc3_report_loads_with_defaults() -> None:
     loaded = report.LayoutReport.model_validate(STORED)
     assert (loaded.repaginated, loaded.note) == (False, None)
     assert loaded.left[0].scope == "body" and loaded.declined[0].excerpt is None and loaded.repairs[0].planned_page is None
+    assert loaded.declined[0].planned_page is None

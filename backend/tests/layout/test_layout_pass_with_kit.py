@@ -317,7 +317,7 @@ def test_markdown_drops_the_same_chart_the_pdf_drops(standard_bound, fake_render
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md", persist=False)
     text = (tmp_path / "md" / record.filename).read_text(encoding="utf-8")
     assert "Kickoff on TBD" not in text and "*Figure: Milestones over time." in text
-    assert not re.search(r"\*Figure: (?:\d+% of the fee is paid at|\d+ payments; the largest)", text)   # Task 8's investment titles
+    assert not re.search(r"\*Figure: (?:\d+% of the fee is invoiced at|\d+ payments; the largest)", text)   # Task 8's investment titles
     report = CheckReport.model_validate_json(record.check_report_json)
     assert any("Chart investment was left out" in f.message and TEXT_RULE in f.message for f in report.findings)
 

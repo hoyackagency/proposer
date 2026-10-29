@@ -31,7 +31,7 @@ def _spec(kind):
     if kind == "investment":
         amounts = [31500, 23803.04, 23803.05, 23803.04, 23803.05, 23803.04, 6984.78]
         names = ["Deposit", *[f"Month {i}" for i in range(1, 6)], "Final"]
-        return {**common, "height": 182, "title": "5% of the fee is paid at the final invoice", "holdback": True,
+        return {**common, "height": 182, "title": "5% of the fee is invoiced at the final invoice", "holdback": True,
                 "total": 157500, "total_label": "$157,500", "axis": "weeks", "total_weeks": 23,
                 "points": [{"label": name, "week": week, "date": None, "amount": amount,
                             "cumulative": sum(amounts[:i + 1]), "amount_label": f"${amount:,.2f}".removesuffix(".00"),

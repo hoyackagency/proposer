@@ -131,3 +131,72 @@ def test_heading_gap_accepts_pdf_spacing_but_rejects_joined_tokens():
     assert re.search(pattern, "3  Issues You Face")
     assert not re.search(pattern, "3Issues You Face")
     assert not re.search(pattern, "3\nIssues You Face")
+
+
+@needs_chromium
+def test_section_heading_ink_stays_on_its_page(pdf_dir) -> None:
+    """P21-05: Teko parentheses leaked through the previous page's body clip.
+
+    Seven forced section starts exercise Chromium's fractional page offsets,
+    including the page 7 -> 8 boundary seen in Coldstream and Ironbridge.
+    Read every text run: the stray glyphs have a baseline below the body band
+    and would be hidden by the layout measurement's body-only filter.
+    """
+    css = dt.print_css(preview=False, charts=False, visuals=False, header_left="Ink probe",
+                       header_right="", footer_left="", fonts=dt.font_face_css("data"))
+    body = '<section class="cover"><div class="cover-band"><h1>Heading ink probe</h1></div></section>'
+    for number in range(1, 8):
+        details = "<br>".join(f"DETAIL_{number}_{line}: The delivery scope stays on this page." for line in range(20))
+        rows = "".join(f"<tr><td>ROW_{number}_{row}</td><td>Delivery evidence.</td></tr>" for row in range(10))
+        body += ('<section class="section scope density-dense"><div class="keep-with-next">'
+                 + docs._h1_html(f"Scope Limitations (Phase {number})", number)
+                 + f'<p>INTRO_{number}: Phase {number} covers the smallest useful version of the work.</p>'
+                 + f'</div><p>{details}</p><table><tbody>{rows}</tbody></table></section>')
+
+    def render(name, extra_css=""):
+        html_path, pdf_path = pdf_dir / f"{name}.html", pdf_dir / f"{name}.pdf"
+        html_path.write_text(f'<!doctype html><meta charset="utf-8"><style>{css}{extra_css}</style><body>{body}</body>',
+                             encoding="utf-8")
+        docs._render_html_to_pdf(html_path, pdf_path)
+        return PdfReader(pdf_path)
+
+    bare = render("heading-ink-bare", ".section h1 { padding-top: 0; padding-bottom: 3pt; }")
+    assert (bare.pages[6].extract_text() or "").count("(") == 2  # the actual p7 -> p8 fragmentation defect
+    reader = render("heading-ink")
+    pages = [page.extract_text() or "" for page in reader.pages]
+    assert len(pages) == 8
+    for number, page in enumerate(pages[1:], 1):
+        assert f"Scope Limitations (Phase {number})" in page
+        assert f"INTRO_{number}:" in page
+        assert page.count("(") == page.count(")") == 1, (number + 1, page)
+
+    def text_runs(page):
+        runs = []
+        def visit(text, cm, tm, font_dict, font_size):
+            if text.strip():
+                runs.append((text, str(font_dict.get("/BaseFont", "")) if font_dict else "", cm, tm, font_size))
+        page.extract_text(visitor_text=visit)
+        return runs
+
+    assert len(bare.pages) == len(reader.pages)
+    # The section on p2 also leaks a pair onto this deliberately short cover;
+    # its own title must keep exactly the same position and font.
+    assert [r for r in text_runs(bare.pages[0]) if r[0].strip() != "( )"] == text_runs(reader.pages[0])
+    for number, page in enumerate(reader.pages[1:], 2):
+        fixed_runs, bare_runs = text_runs(page), text_runs(bare.pages[number - 1])
+        # Exact positions matter: a 1pt/2pt split rounds each fraction separately
+        # in Chromium and shifts some downstream lines despite the same total.
+        assert [r for r in fixed_runs if "Teko" not in r[1]] == [r for r in bare_runs if "Teko" not in r[1]]
+        heading_runs = [r for r in fixed_runs if "Teko" in r[1]]
+        assert heading_runs
+        for text, _, cm, tm, font_size in heading_runs:
+            baseline = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+            size = font_size * abs(cm[3])
+            assert baseline >= dt.PAGE.bottom_in * 72, (number, text, baseline)
+            if "(" in text or ")" in text:
+                # Bundled Teko-Medium: paren glyph yMax=797, unitsPerEm=1000.
+                # Its ink must be inside the new page too, not merely absent
+                # from the old page's extracted text after clipping.
+                ink_top = baseline + size * 797 / 1000
+                body_top = float(page.mediabox.height) - dt.PAGE.top_in * 72
+                assert ink_top <= body_top + 0.01, (number, text, ink_top, body_top)

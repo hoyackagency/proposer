@@ -176,7 +176,7 @@ def test_exports_bind_the_schedule_charts(fake_render, standard_bound) -> None:
     record = docs.generate_markdown(s, proposal.id, force=True, output_dir=tmp_path / "md")
     text = open(tmp_path / "md" / record.storage_key, encoding="utf-8").read()
     figures = re.findall(r"^\*Figure: (.+)\*$", text, re.M)
-    assert len(figures) == 2 and re.match(r"\d+% of the fee is paid at |\d+ payments; the largest, ", figures[0])  # the glance page comes first
+    assert len(figures) == 2 and re.match(r"\d+% of the fee is invoiced at |\d+ payments; the largest, ", figures[0])  # the glance page comes first
     assert figures[1].startswith("Milestones over time") and "Estimated hours" not in text
     html = docs.render_preview_html(s, proposal.id)
     assert html.count('<figure class="chart">') == 2  # investment on the glance page; phases in Pricing
