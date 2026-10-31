@@ -77,6 +77,7 @@ class FakeConch:
         self.fail_always: int | None = None  # every request fails with this status while set
         self.forbid_start_retry: bool = False  # /start or /retry fails the test while set
         self.forbidden: list[tuple[str, str]] = []
+        self.fail_job_get: int | None = None  # GET /jobs/{id} (status only) fails with this status while set
         self.transport = httpx.MockTransport(self)
 
     # -- test helpers -----------------------------------------------------------------------------------------------
@@ -132,6 +133,8 @@ class FakeConch:
         if job is None:
             return _error(404, "NOT_FOUND", "Job not found")
         action = match.group(2)
+        if action is None and request.method == "GET" and self.fail_job_get is not None:
+            return _error(self.fail_job_get, "NOT_FOUND", "Injected status failure")
         if action is None and request.method == "GET":
             return httpx.Response(200, json=job)
         if action == "/start" and request.method == "POST":

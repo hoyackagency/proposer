@@ -251,7 +251,10 @@ def _process(engine, event_id: UUID, client: ConchClient, now: datetime) -> None
     except ValueError:
         raise _Fail("Event carries an invalid transcript revision") from None
     if attempt > local_attempt:  # a callback can beat the retry response: learn the new attempt first
-        _refresh(engine, client, submission_id, job_id)
+        try:  # best effort: a status failure never blocks the pinned import
+            _refresh(engine, client, submission_id, job_id)
+        except Exception as exc:
+            LOG.info("conch status refresh before import skipped (%s)", type(exc).__name__)
     bundle = _fetch(client, job_id, revision)  # pinned: never falls back to the current revision
     _validate(bundle, job_id=job_id, attempt=attempt, revision=revision)
     with Session(engine) as session:  # one short transaction: the source and the inbox state commit together
@@ -375,6 +378,9 @@ def _bind_unbound(engine, service_id: str, now: datetime) -> None:
 def _recover_published(engine, client: ConchClient, service_id: str) -> None:
     """Import the current published transcript of a job whose readiness callback never arrived.
 
+    A source from an older attempt does not count: after a retry, the newer attempt is still recovered (as a new,
+    unselected source; the older one is left as it is).
+
     Skipped when a readiness event for the current attempt was received at all (even one that failed): the pinned
     path owns that import, and recovery must never become a fallback from a pinned revision to the current one.
     """
@@ -389,7 +395,8 @@ def _recover_published(engine, client: ConchClient, service_id: str) -> None:
                 continue
             has_source = session.exec(select(ProposalSource.id).where(
                 ProposalSource.proposal_id == submission.proposal_id, ProposalSource.service_id == service_id,
-                ProposalSource.job_id == submission.job_id)).first()
+                ProposalSource.job_id == submission.job_id,
+                ProposalSource.attempt >= submission.attempt)).first()
             if has_source is not None:
                 continue
             heard = session.exec(select(ConchEventInbox.id).where(

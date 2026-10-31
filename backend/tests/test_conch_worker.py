@@ -371,6 +371,20 @@ def test_future_attempt_event_refreshes_status_first(env) -> None:
     assert submission(engine, sub.id).attempt == 2
 
 
+def test_future_attempt_status_failure_does_not_block_the_pinned_import(env) -> None:
+    engine, fake, client = env
+    sub = make_submission(engine, fake, attempt=1)
+    fake.jobs[sub.job_id].update(attempt=2)
+    bundle = fake.publish(make_bundle(sub.job_id, attempt=2))
+    event_id = add_event(engine, sub, revision=bundle["revision"], attempt=2)
+    fake.fail_job_get = 404
+    run_once(engine, client)
+    row = event_row(engine, event_id)
+    assert row.state == "processed" and row.error is None
+    [source] = sources(engine)
+    assert source.revision == bundle["revision"] and source.attempt == 2
+
+
 def test_event_for_deleted_proposal_is_ignored_without_fetching(env) -> None:
     engine, fake, client = env
     sub = make_submission(engine, fake, with_proposal=False)
@@ -423,6 +437,28 @@ def test_reconcile_recovers_readiness_without_callbacks(env) -> None:
     assert len(sources(engine)) == 1
     current = [r for r in bundle_requests(fake) if r.url.params.get("revision") is None]
     assert len(current) == 1  # a submission with a source is not fetched again
+
+
+def test_reconcile_recovers_a_newer_attempt_despite_an_older_source(env) -> None:
+    engine, fake, client = env
+    sub = make_submission(engine, fake, attempt=2, status="complete", execution_state="terminal")
+    older = make_bundle(sub.job_id, attempt=1, last_text="Attempt one.")
+    with Session(engine) as session:
+        row = conch_import_service.import_bundle(session, proposal_id=sub.proposal_id, service_id="conch", bundle=older)
+        row.selected, row.reviewed_at = True, NOW
+        session.add(row)
+        session.commit()
+        older_id = row.id
+    newer = fake.publish(make_bundle(sub.job_id, attempt=2, last_text="Attempt two."))
+    worker.reconcile(engine, client, NOW)  # no inbox rows: every attempt-2 callback was exhausted
+    rows = {s.id: s for s in sources(engine)}
+    assert len(rows) == 2
+    kept = rows.pop(older_id)
+    assert kept.selected is True and kept.revision == older["revision"] and kept.text.endswith("Attempt one.")
+    [recovered] = rows.values()
+    assert recovered.revision == newer["revision"] and recovered.attempt == 2 and recovered.selected is False
+    worker.reconcile(engine, client, NOW)
+    assert len(sources(engine)) == 2
 
 
 def test_reconcile_waits_while_no_transcript_is_published(env) -> None:
