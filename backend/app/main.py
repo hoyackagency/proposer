@@ -50,6 +50,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # uvicorn.error keeps its own handler, so this line also shows under uvicorn's formatting in
         # `docker compose logs backend` (the spec's ops check that the worker started).
         logging.getLogger("uvicorn.error").info("%s thread started", visuals.name)
+    if settings.conch_enabled and settings.conch_inbox_worker_enabled:
+        from app.services import conch_inbox_worker
+        conch = threading.Thread(target=conch_inbox_worker.run_worker, args=(engine, stop), daemon=True,
+                                 name="conch-inbox-worker")
+        conch.start()
+        logging.getLogger("uvicorn.error").info("%s thread started", conch.name)
     try:
         yield
     finally:

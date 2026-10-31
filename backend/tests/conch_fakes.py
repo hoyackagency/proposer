@@ -73,6 +73,10 @@ class FakeConch:
         self.fail_next: int | None = None
         self.drop_upload_response: bool = False
         self.last_upload: httpx.Request | None = None
+        self.requests: list[httpx.Request] = []  # every request, query string included
+        self.fail_always: int | None = None  # every request fails with this status while set
+        self.forbid_start_retry: bool = False  # /start or /retry fails the test while set
+        self.forbidden: list[tuple[str, str]] = []
         self.transport = httpx.MockTransport(self)
 
     # -- test helpers -----------------------------------------------------------------------------------------------
@@ -103,6 +107,14 @@ class FakeConch:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         self.calls.append((request.method, path))
+        self.requests.append(request)
+        if self.forbid_start_retry and path.endswith(("/start", "/retry")):
+            self.forbidden.append((request.method, path))
+            import pytest
+
+            pytest.fail(f"Conch {path.rsplit('/', 1)[1]} must never be called here")  # BaseException: not swallowed
+        if self.fail_always is not None:
+            return _error(self.fail_always, "UPSTREAM", "Injected failure")
         if self.fail_next is not None:
             status, self.fail_next = self.fail_next, None
             return _error(status, "UPSTREAM", "Injected failure")
