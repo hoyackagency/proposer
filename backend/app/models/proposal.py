@@ -78,6 +78,8 @@ class Proposal(SQLModel, table=True):
     billing_rate_override: float | None = None
     upwork_safe: bool = False
     include_charts: bool = True
+    # True once the proposal is written from selected sources (Conch transcripts, documents, notes) instead of meeting_notes.
+    source_backed: bool = False
     include_glance: bool = True
     include_visuals: bool = True
     hide_scope_limitations: bool = False
