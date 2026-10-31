@@ -43,9 +43,9 @@ CASCADE_FKS = (
     "reviewround_panel_id_fkey", "reviewanswerpass_panel_id_fkey", "reviewjob_round_id_fkey",
     "reviewfinding_round_id_fkey", "reviewcorrection_round_id_fkey", "reviewanswerpass_round_id_fkey",
     "reviewattempt_job_id_fkey",
-    # 0009_conch_sources: sources and snapshots go with their proposal.
-    "proposalsource_proposal_id_fkey", "proposaldefinitionsnapshot_proposal_id_fkey",
 )
+# 0009_conch_sources: sources and snapshots go with their proposal. Head state only: a downgrade below 0009 drops them.
+CASCADE_FKS_0009 = ("proposalsource_proposal_id_fkey", "proposaldefinitionsnapshot_proposal_id_fkey")
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -213,7 +213,7 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
 
     actions = _delete_actions(postgres)
     assert len(actions) == 28
-    assert actions == {**{name: "c" for name in CASCADE_FKS}, **{name: "n" for name in SET_NULL_FKS}, RESTRICT_FK: "r"}
+    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009}, **{name: "n" for name in SET_NULL_FKS}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:
