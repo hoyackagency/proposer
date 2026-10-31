@@ -24,7 +24,7 @@ from app.core.db import session_of
 from app.models.client import CLIENT_INTERNAL_FIELDS
 from app.models import AgentConfig, AgentRun, Campaign, Client, PricingModel, Proposal, QARecord
 from app.schemas.planning import PlanningPricingTable, PlanningScopeInputs
-from app.schemas.payment_terms import PaymentTerms, ResolvedTerms, TermsSource
+from app.schemas.payment_terms import PaymentTerms, ResolvedTerms, TermsSource, upwork_terms
 from app.schemas.company_profile import CompanyProfile
 from app.schemas.proposal_writer import (
     ClientDates,
@@ -193,8 +193,8 @@ def _resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal) -
     terms = request.payment_terms
     if terms is None and proposal.payment_terms:
         terms = PaymentTerms.model_validate(proposal.payment_terms)
-    if terms is not None and proposal.upwork_safe and terms.type != "upwork_escrow":
-        terms = terms.model_copy(update={"type": "upwork_escrow"})
+    if terms is not None and proposal.upwork_safe:
+        terms = upwork_terms(terms, effective_pricing_method(request, proposal, _proposal_campaigns(proposal)))
     return terms
 
 
@@ -2342,6 +2342,10 @@ def _structured_payment_terms(terms: PaymentTerms) -> str:
     deposit = f"Hoyack will invoice {advance}% of the approved project budget up front as a project deposit. " if advance else ""
     if terms.type == "upwork_escrow":
         return _escrow_text(advance, "Upwork escrow") + review
+    if terms.type == "upwork_hourly":
+        limit = f", with a weekly limit of {terms.weekly_hours_limit} hours" if terms.weekly_hours_limit else ""
+        return (f"Payment terms: Hoyack bills the hours worked each week through an Upwork hourly contract{limit}. "
+                "There is no advance payment and no escrow.") + review
     if terms.type == "monthly_fee":  # never a deposit: the fee is billed at the start of each month
         months = f"{terms.term_months} month{'s' if terms.term_months != 1 else ''}"
         due = f"; invoices are due within {terms.net_days} days." if terms.net_days else "."
@@ -2449,12 +2453,14 @@ def resolve_payment_terms(request: ProposalWriterRequest, proposal: Proposal, ca
                               discovery=discovery, profile=profile, cost_model=cost_model)
         source = "method"
     text = _structured_payment_terms(terms) if terms else (text or SUBSCRIPTION_PROMPT_TERMS)
-    if proposal.upwork_safe and (terms is None or terms.type != "upwork_escrow"):
+    if proposal.upwork_safe:
         # Coerce the resolved text as well: free-text/no-deposit and pre-pricing subscription have no structured terms yet.
         from app.services.engagement import terms_from_pricing_text
-        terms = terms or terms_from_pricing_text(text) or PaymentTerms(type="upwork_escrow", advance_percent=0)
-        terms = terms.model_copy(update={"type": "upwork_escrow"})
-        text, source = _structured_payment_terms(terms), "upwork"
+        method = effective_pricing_method(request, proposal, campaigns)
+        upwork = upwork_terms(terms or terms_from_pricing_text(text), method,
+                              cost_model.recommended_weekly_hours if cost_model else None)
+        if upwork != terms:
+            terms, text, source = upwork, _structured_payment_terms(upwork), "upwork"
     return ResolvedTerms(terms, text, source)
 
 

@@ -1,5 +1,6 @@
 """Client-safe chart specs from an engine offer (WS4). Pure: no browser, no database."""
 
+import math
 import re
 from calendar import monthrange
 from datetime import date, timedelta
@@ -9,7 +10,7 @@ from app.estimation.engine.uncertainty import multiplier, normal_cdf, sigmas
 from app.estimation.registry import registry
 from app.services.engine_pricing_render import hours as fmt_hours
 from app.services.engagement import (
-    EngagementSchedule, _cents, _clip, _hidden_months, _invoice_label, _invoice_money,
+    WEEKS_PER_MONTH, EngagementSchedule, _cents, _clip, _hidden_months, _invoice_label, _invoice_money,
     _price, _when, is_trivial_for_charts, pricing_hours,
 )
 from app.services.engine_pricing_render import money, team
@@ -46,6 +47,8 @@ PAYMENT_TITLE = "{n} payments; the largest, {label}, is {pct}% of the fee"
 INVESTMENT_TITLE_HOLDBACKS = ("Final", "Substantial completion")
 INVESTMENT_CAPTION = "Each bar is one invoice: its amount, its share of the fee and when it is issued."
 GROUPED_INVESTMENT_CAPTION = "Bars show invoice amounts and fee shares; some combine monthly invoices."
+WEEKLY_INVESTMENT_CAPTION = "Each bar combines one month of weekly Upwork billing: its amount and its share of the fee."
+WEEKLY_PAYMENT_TITLE = "{n} weekly billings over {months} months; the largest month is {pct}% of the fee"
 PLANNED_CAPTION = "Bars show each milestone's planned weeks; overlapping bars run in parallel."
 DERIVED_CAPTION = "Each bar runs from the end of the previous milestone to that milestone's estimated completion."
 STACKED_TITLE = "{largest} is {pct}% of the {total} investment"  # the catalog page's pricing_bar template
@@ -260,9 +263,45 @@ def hours_spec(schedule: EngagementSchedule) -> dict:
     }
 
 
+def _weekly_points(schedule: EngagementSchedule) -> list[dict]:
+    """Weekly Upwork billing grouped into months of WEEKS_PER_MONTH weeks: a week belongs to the month its end falls in."""
+    groups: dict[int, list] = {}
+    for invoice in schedule.invoices:
+        groups.setdefault(max(math.ceil(invoice.week / WEEKS_PER_MONTH - 1e-9), 1), []).append(invoice)
+    points = []
+    for month, invoices in groups.items():
+        first, last = math.ceil(invoices[0].week), math.ceil(invoices[-1].week)
+        amount = round(sum(_cents(i.amount) for i in invoices)) / 100
+        points.append({"label": f"Month {month}", "week": round(invoices[-1].week, 2),
+                       "date": None, "amount": amount, "cumulative": invoices[-1].cumulative,
+                       "amount_label": _invoice_money(schedule, amount),
+                       "when_label": f"Weeks {first}–{last}" if first != last else f"Week {last}",
+                       "trigger": _plural(len(invoices), "weekly billing")})
+    return points
+
+
+def _weekly_investment_spec(schedule: EngagementSchedule, height: int) -> dict:
+    points = _weekly_points(schedule)
+    for point, share in zip(points, _shares([p["amount"] for p in points])):
+        point["share"] = share
+    total_label = _price(schedule, schedule.total_price)
+    largest = max(points, key=lambda p: p["amount"])
+    return {
+        "kind": "investment", "caption": WEEKLY_INVESTMENT_CAPTION, "holdback": False,
+        "title": WEEKLY_PAYMENT_TITLE.format(n=len(schedule.invoices), months=len(points), pct=largest["share"]),
+        "alt": (f"{_plural(len(schedule.invoices), 'weekly billing')} totalling {total_label} over "
+                f"{_plural(len(points), 'month')}, the first month {points[0]['amount_label']} and the last {points[-1]['amount_label']}."),
+        "source": SOURCE, "width": WIDTH, "height": height, "axis": "weeks", "total": schedule.total_price,
+        "total_label": total_label, "points": points,
+        "total_weeks": round(max(schedule.timeline_weeks, schedule.invoices[-1].week), 2),
+    }
+
+
 def investment_spec(schedule: EngagementSchedule, *, height: int = 300) -> dict:
     if len(schedule.invoices) < 2:
         raise ChartOmitted("the payment schedule has a single invoice")
+    if schedule.terms is not None and schedule.terms.type == "upwork_hourly" and schedule.basis == "model":
+        return _weekly_investment_spec(schedule, height)
     dated = schedule.basis == "engine"
     if dated and any(i.date is None for i in schedule.invoices):
         raise ChartOmitted("the payment schedule has no dates")

@@ -169,6 +169,10 @@ def _model_invoices(terms: PaymentTerms, phases: list[Phase], total: int, weeks:
     if terms.type == "monthly_fee":
         parts = _allocate([1.0] * terms.term_months, total)
         raw.extend((f"Month {k}", WEEKS_PER_MONTH * (k - 1), None, part) for k, part in enumerate(parts, 1))
+    elif terms.type == "upwork_hourly":  # Upwork bills the hours each week: no advance, the last row may be a part week
+        bounds = [float(w) for w in range(1, math.ceil(weeks)) if w < weeks] + [weeks]
+        lengths = [b - a for a, b in zip([0.0] + bounds, bounds)]
+        raw.extend((f"Week {n}", week, None, amount) for n, (week, amount) in enumerate(zip(bounds, _allocate(lengths, total)), 1))
     elif terms.type == "upwork_escrow":
         for phase, price in zip(phases, allocated):
             advance = _cents(price / 100 * terms.advance_percent / 100)
@@ -321,6 +325,7 @@ _DUE_WITHIN = re.compile(r"[Ii]nvoices are due within (\d+) days")
 _MONTHLY_FEE = re.compile(r"invoice a flat monthly fee of \$([\d,]+(?:\.\d+)?) at the start of each month for (\d+) months?")
 _CEILING = re.compile(r"Monthly invoices will not exceed \$([\d,]+(?:\.\d+)?)\.")
 _REVIEW = re.compile(r"(\d+) business days to review")
+_UPWORK_HOURLY = re.compile(r"bills the hours worked each week through an Upwork hourly contract(?:, with a weekly limit of (\d+) hours)?")
 
 
 def pricing_terms_paragraph(text: str) -> str | None:
@@ -350,6 +355,9 @@ def terms_from_pricing_text(text: str) -> PaymentTerms | None:
                                 monthly_amount=float(match.group(1).replace(",", "")), term_months=int(match.group(2)))
         except ValueError:
             return None
+    if match := _UPWORK_HOURLY.search(sentence):
+        return PaymentTerms(type="upwork_hourly", review_days=review_days,
+                            weekly_hours_limit=int(match.group(1)) if match.group(1) else None)
     if match := _UPWORK_ADVANCE.search(sentence) or _ESCROW_ADVANCE.search(sentence):
         kind, advance = "upwork_escrow", float(match.group(1))
     elif _ESCROW_ONLY.search(sentence):
@@ -539,20 +547,22 @@ def _when(schedule: EngagementSchedule, invoice: Invoice) -> str:
 
     if schedule.basis == "engine" and invoice.date:
         return day(invoice.date.isoformat())
-    if invoice.label.startswith("Month "):
+    if invoice.label.startswith(("Month ", "Week ")):
         return invoice.label
     return "Kickoff" if invoice.week <= 0 else f"Week {max(math.floor(invoice.week + 0.5), 1)}"  # half-up, not banker's
 
 
 def _invoice_label(invoice: Invoice) -> str:
     """The Invoice column: a monthly row says what it is; its month already sits in the When column."""
+    if invoice.label.startswith("Week "):
+        return "Weekly billing"
     return "Monthly invoice" if invoice.label.startswith("Month ") else invoice.label
 
 
 def _hidden_months(schedule: EngagementSchedule) -> list[int]:
-    """Indexes of the monthly rows a collapse hides: all but the first month and the final invoice (two or more, or none)."""
+    """Indexes of the monthly (or weekly) rows a collapse hides: all but the first and the final invoice (two or more, or none)."""
     last = len(schedule.invoices) - 1
-    months = [i for i, inv in enumerate(schedule.invoices) if inv.label.startswith("Month ") and i != last]
+    months = [i for i, inv in enumerate(schedule.invoices) if inv.label.startswith(("Month ", "Week ")) and i != last]
     return months[1:] if len(months) >= 3 else []
 
 
@@ -565,7 +575,8 @@ def _payment_table(schedule: EngagementSchedule, collapse: bool) -> str:
                 before = schedule.invoices[index - 1].cumulative
                 after = schedule.invoices[hidden[-1]].cumulative
                 summed = (_cents(after) - _cents(before)) / 100
-                rows.append(f"| … | {len(hidden)} more monthly invoices | {_invoice_money(schedule, summed)} | {_invoice_money(schedule, after)} |")
+                more = "weekly billings" if schedule.invoices[index].label.startswith("Week ") else "monthly invoices"
+                rows.append(f"| … | {len(hidden)} more {more} | {_invoice_money(schedule, summed)} | {_invoice_money(schedule, after)} |")
             continue
         rows.append(f"| {_cell_text(_when(schedule, inv))} | {_cell_text(_invoice_label(inv))} | {_invoice_money(schedule, inv.amount)} | "
                     f"{_invoice_money(schedule, inv.cumulative)} |")

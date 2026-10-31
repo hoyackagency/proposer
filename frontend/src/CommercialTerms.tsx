@@ -11,6 +11,7 @@ export function CommercialTerms({ proposal, onSaved }: { proposal: Proposal; onS
   const [advancePercent, setAdvancePercent] = useState("20");
   const [reviewDays, setReviewDays] = useState("");
   const [netDays, setNetDays] = useState("");
+  const [weeklyLimit, setWeeklyLimit] = useState("");
   const [pinnedExperience, setPinnedExperience] = useState("");
   const [excludedExperience, setExcludedExperience] = useState("");
   useEffect(() => {
@@ -19,6 +20,7 @@ export function CommercialTerms({ proposal, onSaved }: { proposal: Proposal; onS
     setAdvancePercent(String(proposal.payment_terms?.advance_percent ?? 20));
     setReviewDays(proposal.payment_terms?.review_days ? String(proposal.payment_terms.review_days) : "");
     setNetDays(proposal.payment_terms?.net_days ? String(proposal.payment_terms.net_days) : "");
+    setWeeklyLimit(proposal.payment_terms?.weekly_hours_limit ? String(proposal.payment_terms.weekly_hours_limit) : "");
     setPinnedExperience((proposal.experience?.pinned ?? []).join(", "));
     setExcludedExperience((proposal.experience?.excluded ?? []).join(", "));
   }, [proposal]);
@@ -31,11 +33,13 @@ export function CommercialTerms({ proposal, onSaved }: { proposal: Proposal; onS
           ? {
               // Untouched additive fields survive unrelated saves. A deliberate type change clears fee-only facts.
               ...proposal.payment_terms,
-              ...(paymentType !== proposal.payment_terms?.type ? { monthly_amount: null, term_months: null, monthly_ceiling: null } : {}),
+              ...(paymentType !== proposal.payment_terms?.type ? { monthly_amount: null, term_months: null, monthly_ceiling: null, weekly_hours_limit: null } : {}),
               type: paymentType as PaymentTerms["type"],
               advance_percent: Number(advancePercent) || 0,
               review_days: reviewDays ? Number(reviewDays) : null,
               net_days: netDays ? Number(netDays) : null,
+              // Hourly only; blank lets the writer use the pricing model's weekly pace.
+              ...(paymentType === "upwork_hourly" ? { weekly_hours_limit: weeklyLimit ? Number(weeklyLimit) : null } : {}),
             }
           : null,
         experience: { pinned: splitIds(pinnedExperience), excluded: splitIds(excludedExperience) },
@@ -59,6 +63,7 @@ export function CommercialTerms({ proposal, onSaved }: { proposal: Proposal; onS
         <select id="commercial-payment-type" className="select" value={paymentType} onChange={(event) => setPaymentType(event.target.value)}>
           <option value="">Read from constraints (legacy)</option>
           <option value="upwork_escrow">Upwork escrow per milestone</option>
+          <option value="upwork_hourly">Upwork hourly, billed weekly (no advance, no escrow)</option>
           <option value="deposit_monthly">Deposit then monthly</option>
           <option value="substantial_completion">On substantial completion</option>
           <option value="net">On milestone acceptance, net days</option>
@@ -66,9 +71,10 @@ export function CommercialTerms({ proposal, onSaved }: { proposal: Proposal; onS
         </select>
       </FormControl>
       <HStack>
-        <Input type="number" min={0} max={100} placeholder="Advance %" value={advancePercent} onChange={(event) => setAdvancePercent(event.target.value)} isDisabled={!paymentType} />
+        <Input type="number" min={0} max={100} placeholder="Advance %" value={advancePercent} onChange={(event) => setAdvancePercent(event.target.value)} isDisabled={!paymentType || paymentType === "upwork_hourly"} />
         <Input type="number" min={1} placeholder="Review days" value={reviewDays} onChange={(event) => setReviewDays(event.target.value)} isDisabled={!paymentType} />
-        <Input type="number" min={1} placeholder="Net days" value={netDays} onChange={(event) => setNetDays(event.target.value)} isDisabled={!paymentType} />
+        <Input type="number" min={1} placeholder="Net days" value={netDays} onChange={(event) => setNetDays(event.target.value)} isDisabled={!paymentType || paymentType === "upwork_hourly"} />
+        {paymentType === "upwork_hourly" && <Input type="number" min={1} max={80} placeholder="Weekly hour limit" aria-label="Weekly hour limit" value={weeklyLimit} onChange={(event) => setWeeklyLimit(event.target.value)} />}
       </HStack>
       <FormControl>
         <FormLabel>Relevant experience: pinned ids (comma separated)</FormLabel>

@@ -96,7 +96,7 @@ Short-bid targets (the client asked for a short proposal):
 Hoyack policies (always follow; they override any conflicting constraint or input):
 - Never offer, promise or describe a warranty or warranty period; Hoyack provides no warranty.
 - Ongoing support is offered only through the support setting; do not invent other support or maintenance terms.
-- When the proposal is Upwork-safe, all payments run through Upwork milestone escrow; never ask for payment outside Upwork.
+- When the proposal is Upwork-safe, all payments run through Upwork: time-and-materials work is billed weekly through an Upwork hourly contract with no advance and no escrow, and fixed-price work is funded per milestone in Upwork milestone escrow; never ask for payment outside Upwork.
 - Do not name team members other than Brandon Cross; their names are disclosed after the MSA is executed.
 - Never mention margins, cost rates, utilization, platform fees, financing, rate floors or internal pricing mechanics.
 

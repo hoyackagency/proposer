@@ -106,9 +106,12 @@ def register(mcp: Any, client: ProposerClient) -> None:
         See get_msa_fields for the filled values and what is still missing.
         support_annual_percent: optional ongoing support priced at this % of the total project price per year,
         paid in 12 monthly installments (shown in Pricing and the SOW). New proposals default to 15; 0 turns it off.
-        payment_terms: structured terms {type: upwork_escrow|deposit_monthly|substantial_completion|net,
-        advance_percent (default 20), review_days, net_days}; when set the writer uses them instead of parsing
-        the constraint text.
+        payment_terms: structured terms {type: upwork_escrow|upwork_hourly|deposit_monthly|substantial_completion|net,
+        advance_percent (default 20), review_days, net_days, weekly_hours_limit}; when set the writer uses them
+        instead of parsing the constraint text. upwork_hourly bills weekly through an Upwork hourly contract with
+        no advance and no escrow (weekly_hours_limit optional; blank uses the pricing model's weekly pace). An
+        Upwork-safe proposal always gets Upwork terms: Upwork types set here are kept, other types become
+        upwork_hourly for time-and-materials pricing and upwork_escrow otherwise.
         experience: {pinned: [ids], excluded: [ids]} for the past performance library (get_company_profile);
         pinned entries always appear in Relevant Experience, excluded never do, the writer picks the rest.
         """

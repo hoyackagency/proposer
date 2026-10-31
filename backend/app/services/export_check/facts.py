@@ -2,13 +2,13 @@
 """Structured truth an export is checked against."""
 
 from app.schemas.company_profile import CompanyProfile
-from app.schemas.payment_terms import PaymentTerms
+from app.schemas.payment_terms import PaymentTerms, upwork_terms
 from app.schemas.proposal_writer import ProposalDraft
 from app.services.export_check.model import ExportFacts
 
 
 def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms | None:
-    """Proposal terms, then resolved draft terms/text, then the company default; Upwork-safe always means Upwork escrow (as the writer resolves them)."""
+    """Proposal terms, then resolved draft terms/text, then the company default; Upwork-safe always means Upwork terms (as the writer resolves them)."""
     model = getattr(draft, "pricing_model", None)
     if proposal.payment_terms:
         terms = PaymentTerms.model_validate(proposal.payment_terms)
@@ -24,9 +24,18 @@ def resolve_terms(proposal, profile: CompanyProfile, draft=None) -> PaymentTerms
             terms = terms_from_pricing_text(pricing)
         else:
             terms = profile.default_payment_terms
-    if terms is not None and proposal.upwork_safe and terms.type != "upwork_escrow":
-        terms = terms.model_copy(update={"type": "upwork_escrow"})
+    if terms is not None and proposal.upwork_safe:
+        terms = upwork_terms(terms, _hourly_method(draft), getattr(model, "recommended_weekly_hours", None))
     return terms
+
+
+def _hourly_method(draft) -> str | None:
+    """The pricing method that decides weekly hourly against milestone escrow: the finalised draft's own method. No draft
+    (the engine and Gov engine paths), an engine-priced draft or a draft without a pricing model bills by milestone."""
+    model = getattr(draft, "pricing_model", None)
+    if draft is None or getattr(draft, "engine_run_id", None) or model is None:
+        return None
+    return getattr(model, "pricing_method", None)
 
 
 def pricing_total(pricing, draft) -> float | None:
