@@ -73,6 +73,16 @@ def _error_from_response(response: httpx.Response) -> ConchError:
     return ConchError(message, status=status, code=code, retryable=retryable)
 
 
+def _json_object(response: httpx.Response) -> dict:
+    try:
+        body = response.json()
+    except ValueError as exc:
+        raise ConchError("Conch returned a response that is not JSON", status=response.status_code) from exc
+    if not isinstance(body, dict):
+        raise ConchError("Conch returned an unexpected response", status=response.status_code)
+    return body
+
+
 class ConchClient:
     def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None):
         self._settings = settings
@@ -102,13 +112,7 @@ class ConchClient:
         response = self._request(method, path, **kwargs)
         if not response.is_success:
             raise _error_from_response(response)
-        try:
-            body = response.json()
-        except ValueError as exc:
-            raise ConchError("Conch returned a response that is not JSON", status=response.status_code) from exc
-        if not isinstance(body, dict):
-            raise ConchError("Conch returned an unexpected response", status=response.status_code)
-        return body
+        return _json_object(response)
 
     def capabilities(self) -> dict:
         return self._json("GET", "/capabilities")
@@ -155,7 +159,7 @@ class ConchClient:
             return None
         if not response.is_success:
             raise _error_from_response(response)
-        return response.json()
+        return _json_object(response)
 
     def get_job(self, job_id: str) -> dict:
         return self._json("GET", f"/jobs/{validate_job_id(job_id)}")

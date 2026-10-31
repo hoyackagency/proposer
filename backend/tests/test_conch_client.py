@@ -192,14 +192,14 @@ def route_client(monkeypatch):
     fake = FakeConch()
     monkeypatch.setattr(conch_client, "TRANSPORT", fake.transport)
     settings = get_settings()
-    settings.conch_base_url = "http://conch.test"
-    settings.conch_api_token = "t"
+    monkeypatch.setattr(settings, "conch_base_url", "http://conch.test")
+    monkeypatch.setattr(settings, "conch_api_token", "t")
     return TestClient(app), fake, settings
 
 
-def test_capabilities_route_disabled_makes_no_call(route_client) -> None:
+def test_capabilities_route_disabled_makes_no_call(route_client, monkeypatch) -> None:
     client, fake, settings = route_client
-    settings.conch_enabled = False
+    monkeypatch.setattr(settings, "conch_enabled", False)
     response = client.get("/api/v1/integrations/conch/capabilities")
     assert response.status_code == 200
     assert response.json() == {"enabled": False, "ok": False, "error": "Conch integration is disabled",
@@ -207,9 +207,9 @@ def test_capabilities_route_disabled_makes_no_call(route_client) -> None:
     assert fake.calls == []
 
 
-def test_capabilities_route_enabled_reports_limits(route_client) -> None:
+def test_capabilities_route_enabled_reports_limits(route_client, monkeypatch) -> None:
     client, fake, settings = route_client
-    settings.conch_enabled = True
+    monkeypatch.setattr(settings, "conch_enabled", True)
     body = client.get("/api/v1/integrations/conch/capabilities").json()
     assert body["enabled"] is True and body["ok"] is True and body["error"] is None
     assert body["max_upload_bytes"] == default_capabilities()["max_upload_bytes"]
@@ -219,7 +219,7 @@ def test_capabilities_route_enabled_reports_limits(route_client) -> None:
 
 def test_capabilities_route_unreachable_is_ok_false(route_client, monkeypatch) -> None:
     client, fake, settings = route_client
-    settings.conch_enabled = True
+    monkeypatch.setattr(settings, "conch_enabled", True)
 
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)
@@ -229,3 +229,21 @@ def test_capabilities_route_unreachable_is_ok_false(route_client, monkeypatch) -
     assert response.status_code == 200
     body = response.json()
     assert body["enabled"] is True and body["ok"] is False and body["error"]
+
+
+def test_bundle_cap_applies_to_responses_without_content_length() -> None:
+    def chunked(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=httpx.ByteStream(b"x" * 500))
+
+    response = chunked(httpx.Request("GET", "http://conch.test"))
+    assert "content-length" not in response.headers
+    with pytest.raises(ConchError) as caught:
+        _client(chunked, conch_max_bundle_bytes=100).get_bundle(str(uuid4()), None)
+    assert caught.value.code == "BUNDLE_TOO_LARGE" and caught.value.retryable is False
+
+
+@pytest.mark.parametrize("body", [b"not json", b"[1, 2]"])
+def test_lookup_submission_guards_non_object_json(body) -> None:
+    client = _client(lambda request: httpx.Response(200, content=body))
+    with pytest.raises(ConchError):
+        client.lookup_submission("k-1")
