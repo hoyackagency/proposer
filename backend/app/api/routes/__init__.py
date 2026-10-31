@@ -32,3 +32,6 @@ api_router.include_router(visuals.router)
 
 from app.api.routes import layout
 api_router.include_router(layout.router)
+
+from app.api.routes import conch
+api_router.include_router(conch.router)

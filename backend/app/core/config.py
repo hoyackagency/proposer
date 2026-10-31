@@ -83,6 +83,21 @@ class Settings(BaseSettings):
     visuals_job_timeout_minutes: int = 30
     visuals_art_direction_timeout_seconds: float = 240.0
 
+    # Conch transcription service (docs: conch/docs/integrations/proposer-implementation-guide.md). Off by default; a
+    # disabled or unreachable Conch leaves every other Proposer workflow untouched.
+    conch_enabled: bool = False
+    conch_base_url: str = "http://conch-api:8000"
+    conch_api_token: str | None = None
+    conch_service_id: str = "conch"
+    conch_callback_target: str = "proposer"
+    conch_callback_secret: str | None = None
+    conch_request_timeout_seconds: float = 30
+    conch_upload_timeout_seconds: float = 600
+    conch_max_upload_size_mb: int = 10240
+    conch_max_bundle_bytes: int = 50 * 1024 * 1024
+    conch_max_transcript_chars: int = 2_000_000
+    conch_inbox_worker_enabled: bool = False
+
     adversarial_worker_enabled: bool = True
 
 
