@@ -569,7 +569,15 @@ def _guard_chart_text(charts: dict | None) -> dict | None:
 def _layout_kit(session: Session, proposal_id: UUID, draft_raw: dict) -> tuple[LayoutKit | None, KitState]:
     """The layout kit the pass may use and its state: the newest completed kit bound to this very draft (layout.editor.latest_kit).
     A stale, failed, running or absent kit reaches the pass as None with its state, and the pass repairs with rung 1 alone."""
-    return editor.latest_kit(session, proposal_id, draft_raw)
+    kit, state = editor.latest_kit(session, proposal_id, draft_raw)
+    if kit is not None:
+        from app.services.charts.advisory import specs as advisory_specs
+
+        if advisory_specs(ProposalDraft.model_validate(draft_raw)) is not None:
+            # A block's flexible agenda does not substantiate added cadence/risk
+            # commitments. Preserve the approved prose when adding its graphs.
+            kit = kit.model_copy(update={'tightened': [], 'fillers': [], 'pull_lines': []})
+    return kit, state
 
 
 def _upwork_safe_kit(kit: LayoutKit, proposal: Proposal, client: Client | None) -> LayoutKit:
@@ -667,6 +675,8 @@ def _render_markdown(
         "Proposal For:  ",
         f"**{client_name}**",
         "",
+        *([f'<p class="cover-contact">Attention: {html.escape(client.contact_name)}</p>']
+          if client and client.contact_name else []),
         '<p class="cover-prepared"><strong>Prepared by: Brandon Cross</strong></p>',
         '<p class="cover-contact">Hoyack, LLC</p>',
         *([] if proposal.upwork_safe else [
@@ -1493,6 +1503,9 @@ def _parse_markdown(
 
     for raw_line in lines:
         line = raw_line.rstrip()
+        if in_msa and line.strip() == '#':
+            flush_all()
+            continue
         if signature_open and (line.strip() == "---" or re.match(r"^#{1,6}\s", line)):
             # The signature normally ends at the Calendly link; Upwork-safe mode masks that link, so a rule or a
             # heading (the MSA after the executive summary) also ends it and is then rendered normally.
@@ -1663,7 +1676,10 @@ def _parse_markdown(
             tag = "ul" if bullet else "ol"
             if list_type != tag:
                 flush_list()
-                output.append(f"<{tag}>")
+                # Legacy contracts use separated Markdown lists for numbered
+                # articles. Preserve their explicit numbers across paragraphs.
+                start = int(re.match(r'^(\d+)\.', line.strip())[1]) if numbered and in_msa else 1
+                output.append(f'<ol start="{start}">' if tag == 'ol' and start != 1 else f"<{tag}>")
                 list_type = tag
             output.append(f"<li>{_inline_markdown(item, base_dir)}</li>")
             continue
@@ -1984,7 +2000,7 @@ def _body_exhibits(proposal: Proposal | None, draft) -> list:
 def _populate_msa_customer_fields(msa_text: str, client: Client | None) -> str:
     if not client:
         return msa_text
-    customer_name = _escape_msa_value(client.company_name)
+    customer_name = _escape_msa_value(client.legal_name or client.company_name)
     customer_address = _escape_msa_value(client.address)
     if customer_name:
         msa_text = re.sub(
@@ -1994,6 +2010,12 @@ def _populate_msa_customer_fields(msa_text: str, client: Client | None) -> str:
             count=1,
         )
         msa_text = msa_text.replace("| Customer | Hoyack LLC |", f"| {customer_name} | Hoyack LLC |")
+    if client.formation_jurisdiction and client.entity_type:
+        entity = f'{_escape_msa_value(client.formation_jurisdiction)} {_escape_msa_value(client.entity_type)}'
+        msa_text = re.sub(
+            r',\s+a\s+(?:\\_)+\s+(?:\\_)+\s+with offices located at',
+            lambda _: f', a {entity} with offices located at', msa_text, count=1,
+        )
     if customer_address:
         msa_text = re.sub(
             r"with offices located at\s+\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_\\_",
@@ -2001,6 +2023,9 @@ def _populate_msa_customer_fields(msa_text: str, client: Client | None) -> str:
             msa_text,
             count=1,
         )
+    for label, value in (('Name', client.contact_name), ('Title', client.contact_title)):
+        if value:
+            msa_text = msa_text.replace(f'| **{label}:** |', f'| **{label}:** {_escape_msa_value(value)} |', 1)
     return msa_text
 
 
@@ -2167,7 +2192,8 @@ def _add_cover_page(doc: Document, proposal: Proposal, client: Client | None, co
     docx_theme.add_cover_body(doc, client_name=client_name,
                               client_logo=_docx_safe_image(client_logo) if client_logo and client_logo.exists() else None,
                               lines=["Prepared by: Brandon Cross", "Hoyack, LLC", *address], url_line=url,
-                              date_line=f"Prepared {datetime.now().strftime('%B %-d, %Y')}")
+                              date_line=f"Prepared {datetime.now().strftime('%B %-d, %Y')}",
+                              attention=client.contact_name if client else None)
     docx_theme.add_cover_foot(doc, left=url, right=f"Confidential · Prepared for {client_name}")
     doc.add_page_break()
 
@@ -2303,7 +2329,9 @@ def _append_msa(doc: Document, msa_template: str | None = DEFAULT_MSA_FILENAME, 
         elif line.lstrip().startswith(("- ", "* ")):
             docx_theme.set_density(doc.add_paragraph(_clean_markdown(line.lstrip()[2:]), style="List Bullet"), "legal")
         elif line.lstrip()[:2].replace(".", "").isdigit() and "." in line.lstrip()[:4]:
-            docx_theme.set_density(doc.add_paragraph(line.lstrip(), style="List Number"), "legal")
+            # The contract already supplies its legal numbering. Word's list
+            # counter would add another number and renumber the articles.
+            doc.add_paragraph(line.lstrip(), style=docx_theme.LEGAL_STYLE)
         else:
             doc.add_paragraph(line, style=docx_theme.LEGAL_STYLE)  # the contract is set in type.legal
     flush_table()

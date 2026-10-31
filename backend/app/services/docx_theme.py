@@ -541,7 +541,7 @@ def add_cover_band(doc: Document, *, logo: Path | None, title: str, version: str
 
 
 def add_cover_body(doc: Document, *, client_name: str, client_logo: Path | None, lines: list[str], url_line: str,
-                   date_line: str) -> None:
+                   date_line: str, attention: str | None = None) -> None:
     """Under the band: "PREPARED FOR", the client logo and name, the prepared-by block (first line bold, the rest one paragraph with line breaks), the URL line
     and the date. Every string arrives Upwork-safe."""
     eyebrow = _tight(doc.add_paragraph(), before=18, after=4)
@@ -551,6 +551,8 @@ def add_cover_body(doc: Document, *, client_name: str, client_logo: Path | None,
         _picture(_tight(doc.add_paragraph(), after=4), client_logo, height=Inches(CLIENT_LOGO_MAX_IN))
     name = _tight(doc.add_paragraph(), after=14)
     _run(name, client_name, font=FONT_DISPLAY, size=30, color="navy")
+    if attention:
+        _run(_tight(doc.add_paragraph(), after=6), f'Attention: {attention}', color='ink_soft')
     if lines:
         _run(_tight(doc.add_paragraph(), after=6), lines[0], color="ink_soft", bold=True)
     if lines[1:]:

@@ -1,38 +1,38 @@
 {
   "engine_offered": {
-    "markdown_export": "cf0b8d51e147510ba0e48548943f5a58c531d3a50732d657cb1d21861f9e3a8e",
-    "render_markdown": "3464541b4a552e3e18f2c942daf9f571d18acf261b4b44485bab38140adc044c"
+    "markdown_export": "9e53f7916b77545afc66928a0b63103ce818572e2dfd03fca3fd50c5f9950e10",
+    "render_markdown": "46ac86072b31b5c899e192accc77469f84f91f8ae1f391e51e109a7deb98d181"
   },
   "glance_mid_ladder": {
-    "markdown_export": "25c55bb0119582c00c04d3cfdd59851694a9bdac33b60cc2052929cc6f744789",
-    "render_markdown": "25c55bb0119582c00c04d3cfdd59851694a9bdac33b60cc2052929cc6f744789"
+    "markdown_export": "8a855cce7c8ab0f710cf9ea6c95184d4eebf0419f2f684a1fe6e3c80777cd0a7",
+    "render_markdown": "8a855cce7c8ab0f710cf9ea6c95184d4eebf0419f2f684a1fe6e3c80777cd0a7"
   },
   "glance_no_charts": {
-    "markdown_export": "e24270cc076783bda7c2dcde4ab3a8c8a0d26722ab9e90db66913da5b20e5b9e",
-    "render_markdown": "e24270cc076783bda7c2dcde4ab3a8c8a0d26722ab9e90db66913da5b20e5b9e"
+    "markdown_export": "3a53f4281b0aeb94c7f174851e98126548b0192b5a34c9f38fcd98a9097575e0",
+    "render_markdown": "3a53f4281b0aeb94c7f174851e98126548b0192b5a34c9f38fcd98a9097575e0"
   },
   "glance_no_terms": {
-    "markdown_export": "223069d52a0c82538e24435d81969ce0748646e4ae8635cd77f6dbfa68682906",
-    "render_markdown": "6bb2a23eeac728d8b4a62b1e822d89e1ddeeed6949d1f16b5960eb8e4380796c"
+    "markdown_export": "ecff5efc3e511b71c9805771441f4ad20803e58d39d98347b9f9ca62ff598423",
+    "render_markdown": "f70d3040a35f3b11eff81cf3f47ce9c9f107a175c73835522136a4f10318f566"
   },
   "glance_rationale": {
-    "markdown_export": "837f23b59727d42e2ac19cb9453a8a47823bb75bfdaa4e253b1ef83a53923b23",
-    "render_markdown": "0391175777b09fe7070f32a9a6cacb4268b1a0a32f482fdb1091ad87cb2feb76"
+    "markdown_export": "2a5e0d68cadb05fc16e355ded4249aa8e57b3feff3fccc559ea01f80cd50ab46",
+    "render_markdown": "313da2d55f6ced8f0be05c0c17eb675e00d846e9a3da29474ed11ffc3448445c"
   },
   "glance_trimmed": {
-    "markdown_export": "90e5578204bee9a362bdb98e37de0a62508fdf13e8906a3381ac30b8aae98919",
-    "render_markdown": "6b1b55c613b4b4aee895dad9b56ab07dd5970d7cad0f06a99419b01e96e58e39"
+    "markdown_export": "a5c2721cbb234f21b402fc6c7d9342efb36c862923a77e720efc014a908bfdcc",
+    "render_markdown": "662b09220580af18046c39df74f7012d5cfc11de509261dcb747c68806995886"
   },
   "standard_model": {
-    "markdown_export": "837f23b59727d42e2ac19cb9453a8a47823bb75bfdaa4e253b1ef83a53923b23",
-    "render_markdown": "0391175777b09fe7070f32a9a6cacb4268b1a0a32f482fdb1091ad87cb2feb76"
+    "markdown_export": "2a5e0d68cadb05fc16e355ded4249aa8e57b3feff3fccc559ea01f80cd50ab46",
+    "render_markdown": "313da2d55f6ced8f0be05c0c17eb675e00d846e9a3da29474ed11ffc3448445c"
   },
   "upwork_safe": {
-    "markdown_export": "52aebe6e3ceb4ee4acdb90cde5fe902d425b7c73e3499437253ceda8abf9277e",
-    "render_markdown": "47b56c356aada1dab0857714fa25e82b812a761e3cbc5793b572b1139f08d6e9"
+    "markdown_export": "c5e8af0b528a77976a0b9d81062866c7c3ede1fb29c4f6a52b7b9fdd5da74aaf",
+    "render_markdown": "e868c5eb13edd62976ec852a768b541b3c3583285b1e0ea11ebf0eda9edb5e4e"
   },
   "visuals_placed": {
-    "markdown_export": "2b67e46a50161d8c01a28a5dd5e7fc3e74aaa30017920bb4806a11b2f2252fa1",
-    "render_markdown": "1570a6588a8f17690ccf4be4dd2c25bf172f5e86cffc930000f978fa1b43d957"
+    "markdown_export": "ad4697387079b9306f436291cd6ba79d32e565e6c8140b83ba92de93d903d9de",
+    "render_markdown": "1785e2c78992c15536d5859844b42181b31db387174564e447d84540985b4303"
   }
 }

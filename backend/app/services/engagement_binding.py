@@ -47,6 +47,25 @@ def bind(session, proposal, draft, *, charts: bool, mask=None):
 
     if not isinstance(draft, ProposalDraft) or not standard_template(session, proposal, draft):
         return draft
+    # An advisory block purchases time, not the writer's estimated delivery phases.
+    # Its confirmed offer supplies these graphs without a schedule or invoice forecast.
+    from app.services.charts.advisory import specs as advisory_specs
+
+    block_specs = advisory_specs(draft)
+    if block_specs is not None:
+        if not charts or not chart_service.wanted(session, proposal, draft):
+            return draft
+        images, omitted = {}, []
+        for spec in block_specs:
+            try:
+                images[spec['kind']] = chart_service.render.render_chart(chart_service.masked_spec(spec, mask))
+            except Exception:
+                log.warning('advisory chart %s failed', spec['kind'], exc_info=True)
+                omitted.append((spec['kind'], 'the advisory chart could not be drawn'))
+        return draft.model_copy(update={
+            'engine_charts': {'images': images, 'omitted': omitted},
+            'pricing': insert_markers(draft.pricing, tuple(images)),
+        })
     terms, pricing_caption = engagement.resolve_schedule_terms_and_caption(proposal, get_profile(session), draft)
     view = engine_offer_view(session, proposal)
     if view is not None:

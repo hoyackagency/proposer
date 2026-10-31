@@ -57,6 +57,13 @@ Every draft is an `AgentRun` (`proposal_writer`). Edits and section regeneration
 history is kept. Normalized proposals can be imported: `POST /api/v1/imports/scan-proposal` writes
 nothing and reports what it found, then `POST /api/v1/proposals/import` commits the reviewed report.
 
+Charts and cover art are enabled by default (`include_charts`, `include_visuals`). Cover art must also
+be generated and a candidate selected in the Visuals panel before it prints. Graphs require supported
+source data. Advisory offers with a block pricing table (Proposal scope, Hourly rate, Hours per block,
+Block 1 fee) show the shared hour allowance and its arithmetic value at the stated rate, rather than a
+delivery timeline or invoice forecast. These block exports preserve the approved narrative instead of
+inserting layout-generated prose. Inconsistent block prices are not charted.
+
 ## Campaigns
 
 A campaign is a reusable blueprint: voice and tone, win themes, target client, default deliverables and
