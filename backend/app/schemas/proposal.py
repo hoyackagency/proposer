@@ -115,6 +115,7 @@ class ProposalRead(BaseModel):
     payment_terms: PaymentTerms | None = None
     experience: ExperienceSelection = Field(default_factory=lambda: ExperienceSelection())
     engine_offer: dict | None = None
+    source_backed: bool = False
     created_at: datetime
     updated_at: datetime
 
