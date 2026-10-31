@@ -177,11 +177,14 @@ ADVANCE_WIDE_RE = re.compile(r"(?i)\b(\d{1,3})\s*%\s*(?:of\s+[^.;%\n]{0,40}?)?\s
 
 def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
     terms = facts.payment_terms
-    escrow = facts.upwork_safe or (terms is not None and terms.type == "upwork_escrow")
+    hourly = terms is not None and terms.type == "upwork_hourly"
+    escrow = not hourly and (facts.upwork_safe or (terms is not None and terms.type == "upwork_escrow"))
+    upwork = escrow or hourly
+    upwork_name = "weekly Upwork hourly billing" if hourly else "Upwork escrow"
     if terms is None and not escrow:
         return []
     expected_days = None
-    if terms is not None and not escrow:
+    if terms is not None and not upwork:
         expected_days = terms.net_days or (30 if terms.type in ("net", "substantial_completion") else None)
     hits = []
 
@@ -197,14 +200,18 @@ def check_payment_conflict(text: ExportText, facts: ExportFacts) -> list[Hit]:
                 if not about_payment(match):
                     continue
                 days = int(match.group(1))
-                if escrow:
-                    add(section, match, "Invoice-and-pay terms contradict Upwork escrow")
+                if upwork:
+                    add(section, match, f"Invoice-and-pay terms contradict {upwork_name}")
                 elif expected_days is not None and days != expected_days:
                     add(section, match, f"{days}-day payment terms contradict the structured {expected_days} days")
-        if escrow:
+        if upwork:
             for match in OFF_PLATFORM_RE.finditer(section.text):
-                add(section, match, "Payment outside Upwork contradicts Upwork escrow")
-        elif ESCROW_RE.search(section.text):
+                add(section, match, f"Payment outside Upwork contradicts {upwork_name}")
+        if hourly:
+            for match in ESCROW_RE.finditer(section.text):
+                if not NEGATION_RE.search(section.text[max(0, match.start() - 60):match.start()]):
+                    add(section, match, "Escrow language contradicts weekly Upwork hourly billing")
+        elif not escrow and ESCROW_RE.search(section.text):
             match = ESCROW_RE.search(section.text)
             add(section, match, "Escrow language contradicts the structured payment terms")
         if terms is not None:

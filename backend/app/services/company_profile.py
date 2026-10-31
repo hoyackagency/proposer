@@ -8,11 +8,17 @@ from app.models import AgentConfig
 from app.schemas.company_profile import CompanyProfile, ExperienceEntry
 
 AGENT_KEY = "company_profile"
+# Alembic 0008 rewrites the previous sentence in stored profiles to this one; keep the two in step.
+UPWORK_PAYMENT_POLICY = (
+    "When the proposal is Upwork-safe, all payments run through Upwork: time-and-materials work is billed weekly through an "
+    "Upwork hourly contract with no advance and no escrow, and fixed-price work is funded per milestone in Upwork milestone "
+    "escrow; never ask for payment outside Upwork."
+)
 DEFAULT_PROFILE = CompanyProfile(
     policies=[
         "Never offer, promise or describe a warranty or warranty period; Hoyack provides no warranty.",
         "Ongoing support is offered only through the support setting; do not invent other support or maintenance terms.",
-        "When the proposal is Upwork-safe, all payments run through Upwork milestone escrow; never ask for payment outside Upwork.",
+        UPWORK_PAYMENT_POLICY,
         "Do not name team members other than Brandon Cross; their names are disclosed after the MSA is executed.",
         "Never mention margins, cost rates, utilization, platform fees, financing, rate floors or internal pricing mechanics.",
     ],

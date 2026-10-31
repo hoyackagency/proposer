@@ -218,11 +218,13 @@ def test_stored_and_request_terms_still_win():
     assert (r.terms, r.source) == (asked, "request")
 
 
-def test_upwork_safe_turns_any_terms_into_escrow():
+def test_upwork_safe_turns_any_terms_into_upwork_terms():
     r = resolve("fixed_price", proposal=prop(upwork_safe=True))
     assert (r.terms.type, r.terms.advance_percent, r.source) == ("upwork_escrow", 20, "upwork")
-    r = resolve("t_and_m", proposal=prop(upwork_safe=True), payment_terms=PaymentTerms(type="net", advance_percent=0, net_days=30))
+    r = resolve("fixed_price", proposal=prop(upwork_safe=True), payment_terms=PaymentTerms(type="net", advance_percent=0, net_days=30))
     assert r.terms.type == "upwork_escrow" and "Upwork escrow" in r.text and "invoice" not in r.text and "30 days" not in r.text
+    r = resolve("t_and_m", proposal=prop(upwork_safe=True), payment_terms=PaymentTerms(type="net", advance_percent=0, net_days=30))
+    assert r.terms.type == "upwork_hourly" and "Upwork hourly contract" in r.text and "invoice" not in r.text and "30 days" not in r.text
 
 
 def test_constraint_text_steps_are_unchanged():

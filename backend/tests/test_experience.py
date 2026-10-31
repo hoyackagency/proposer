@@ -163,9 +163,11 @@ def test_regenerating_pricing_keeps_structured_payment_terms(session, monkeypatc
     assert "paid through Upwork as an advance" in pricing and "invoice 20% of the approved project budget" not in pricing
 
 
-def test_upwork_safe_coerces_invoice_terms_to_upwork_escrow(session) -> None:
+def test_upwork_safe_coerces_invoice_terms_to_upwork_terms_by_method(session) -> None:
     p = seed(session, payment_terms_json='{"type": "net", "advance_percent": 20, "net_days": 30}', upwork_safe=True)
-    terms = pws._resolve_payment_terms(ProposalWriterRequest(), p)
+    terms = pws._resolve_payment_terms(ProposalWriterRequest(), p)  # auto pricing is time and materials
+    assert terms.type == "upwork_hourly" and terms.advance_percent == 0
+    terms = pws._resolve_payment_terms(ProposalWriterRequest(pricing_method="fixed_price"), p)
     assert terms.type == "upwork_escrow" and terms.advance_percent == 20
 
 

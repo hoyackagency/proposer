@@ -203,7 +203,8 @@ def fake_crew(monkeypatch, db_session):
 # engine-path change and re-taken in WS8 (its only change: the agent settings in the prompt no longer show the
 # LLM-routing keys): the no-offer crew must stay byte-identical. WS14 (CrewAI retired) keeps the same digest: the
 # personas and task texts moved verbatim, and the context counts are those of the tasks that read earlier output.
-NO_FACTS_CREW_SHA = "214742ac2c2909cbcadb2cfc3dc75f14b396a4cf718b57b5351c6e9ca3735ec5"
+# Re-taken for the Upwork hourly payment type (2026-10-30): its only change is the reworded Upwork payment policy.
+NO_FACTS_CREW_SHA = "e838bb7fc8affb1ff8de4eb6031612c17492fd22fe9d140229c3c6b7e637ede4"
 
 
 def _crew_fingerprint(crew) -> str:
