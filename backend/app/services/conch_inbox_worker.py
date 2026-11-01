@@ -287,11 +287,10 @@ def reconcile(engine, client: ConchClient, now: datetime) -> None:
 
 def _recover_unknown_outcomes(engine, client: ConchClient, service_id: str) -> None:
     """Lookup-only: unknown outcomes, and "uploading" rows whose relay can no longer be running (crash or restart)."""
-    settings = get_settings()
     with Session(engine) as session:
         rows = session.exec(select(ConchSubmission).where(
             ConchSubmission.service_id == service_id, ConchSubmission.outcome.in_(("unknown", "uploading")))).all()
-        pending = [(row.id, row.submission_key) for row in rows if needs_reconcile(row, settings)]
+        pending = [(row.id, row.submission_key) for row in rows if needs_reconcile(row)]
     for submission_id, key in pending:
         try:
             job = client.lookup_submission(key)
@@ -300,7 +299,7 @@ def _recover_unknown_outcomes(engine, client: ConchClient, service_id: str) -> N
             continue
         with Session(engine) as session:
             submission = session.get(ConchSubmission, submission_id)
-            if submission is None or not needs_reconcile(submission, settings):
+            if submission is None or not needs_reconcile(submission):
                 continue
             if not isinstance(job, dict):  # 404: still in flight, or never committed; the route may retransmit
                 if submission.outcome == "uploading":

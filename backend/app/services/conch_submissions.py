@@ -44,7 +44,12 @@ UNKNOWN = "Submission outcome unknown; reconciliation pending"
 REJECTED_PREFIX = "Conch rejected the upload: "
 ALREADY_MAPPED = "Conch returned a job that is already mapped to another recording"
 KEY_CONFLICT = "A different upload already used this key"
-STALE_UPLOAD_MARGIN_SECONDS = 60
+CREDENTIALS = "Conch rejected Proposer's credentials"
+UPLOAD_HEARTBEAT_SECONDS = 30  # a live relay refreshes updated_at this often while httpx reads the spool
+UPLOAD_HEARTBEAT_STALE_SECONDS = 120  # an "uploading" row quiet for longer has no live relay
+
+# Injectable for tests: the heartbeat throttle reads this clock.
+CLOCK = time.monotonic
 
 # Injectable for tests: the reconcile backoff waits through this.
 SLEEP = time.sleep
@@ -199,59 +204,125 @@ def create_submission(session: Session, client: ConchClient, proposal_id: UUID, 
     return _transmit(session, client, submission, first=True)
 
 
-def _transmit(session: Session, client: ConchClient, submission: ConchSubmission, *, first: bool) -> ConchSubmission:
-    """Send the spooled bytes under the submission's own key. A lost or ambiguous response leaves it unknown."""
+class _HeartbeatReader:
+    """Wraps the recording handed to httpx: while bytes are read, bump the row's updated_at at most every 30 s."""
+
+    def __init__(self, handle, beat) -> None:
+        self._handle = handle
+        self._beat = beat
+
+    def read(self, *args):
+        self._beat()
+        return self._handle.read(*args)
+
+    def __iter__(self):
+        while chunk := self.read(CHUNK_BYTES):
+            yield chunk
+
+    def __getattr__(self, name):
+        return getattr(self._handle, name)
+
+
+def heartbeat(engine, submission_id: UUID):
+    """A callable that refreshes updated_at in its own short session, at most once per UPLOAD_HEARTBEAT_SECONDS."""
+    last = CLOCK()
+
+    def beat() -> None:
+        nonlocal last
+        now = CLOCK()
+        if now - last < UPLOAD_HEARTBEAT_SECONDS:
+            return
+        last = now
+        try:
+            with Session(engine) as session:
+                row = session.get(ConchSubmission, submission_id)
+                if row is not None:
+                    row.updated_at = _now()
+                    session.add(row)
+                    session.commit()
+        except Exception as exc:  # a missed heartbeat must never break the upload
+            LOG.warning("conch upload heartbeat failed (%s)", type(exc).__name__)
+
+    return beat
+
+
+def heartbeat_reader(engine, submission_id: UUID, handle) -> _HeartbeatReader:
+    return _HeartbeatReader(handle, heartbeat(engine, submission_id))
+
+
+def _engine_of(session: Session):
+    bind = session.get_bind()
+    return getattr(bind, "engine", bind)
+
+
+def _keep_unknown(session: Session, submission: ConchSubmission, error: str) -> None:
+    submission = session.get(ConchSubmission, submission.id)
+    submission.outcome, submission.error = "unknown", error[:500]
+    session.add(submission)
+    session.commit()
+
+
+def _transmit(session: Session, client: ConchClient, submission: ConchSubmission, *, first: bool,
+              may_be_live: bool = False) -> ConchSubmission:
+    """Send the spooled bytes under the submission's own key. A lost or ambiguous response leaves it unknown.
+
+    may_be_live marks a retransmission of a row that was still "uploading": its original relay could still be
+    running, so no 4xx answer to this copy is taken as final.
+    """
+    engine, submission_id = _engine_of(session), submission.id
     try:
         job = client.submit_job(
             key=submission.submission_key, path=Path(submission.spool_path), filename=submission.filename,
             content_type=submission.content_type, external_id=str(submission.proposal_ref), title=submission.title,
             language_hint=submission.language_hint, speaker_count_hint=submission.speaker_count_hint,
+            wrap_file=lambda handle: heartbeat_reader(engine, submission_id, handle),
         )
     except ConchError as exc:
         if exc.status is None or exc.status >= 500:  # Conch may have committed it: keep the spool, reconcile later
-            submission.outcome, submission.error = "unknown", UNKNOWN
-            session.add(submission)
-            session.commit()
-            return submission
-        if not first and exc.status in (401, 403):  # Proposer's credentials, not the upload: stay recoverable
-            submission.error = f"Conch refused Proposer's credentials (HTTP {exc.status})"
-            session.add(submission)
-            session.commit()
-            raise RecordingError(502, submission.error) from None
+            _keep_unknown(session, submission, UNKNOWN)
+            return session.get(ConchSubmission, submission_id)
+        if exc.status in (401, 403):  # Proposer's own credentials, not the recording: keep it recoverable
+            _keep_unknown(session, submission, CREDENTIALS)
+            raise RecordingError(502, CREDENTIALS) from None
         if not first and exc.status == 409 and exc.code == "IDEMPOTENCY_CONFLICT":
-            return _resolve_conflict(session, client, submission)
-        submission.outcome = "rejected"  # Conch answered definitively: never looked up again
-        submission.error = (REJECTED_PREFIX + exc.message)[:500]
+            return _resolve_conflict(session, client, submission, may_be_live=may_be_live)
+        message = (REJECTED_PREFIX + exc.message)[:500]
+        if may_be_live:
+            _keep_unknown(session, submission, message)
+            raise RecordingError(exc.status, message) from None
+        submission.outcome, submission.error = "rejected", message  # definitive: never looked up again
         session.add(submission)
         session.commit()
         discard_spool(session, submission)
-        raise RecordingError(502 if exc.status in (401, 403) else exc.status, submission.error) from None
+        raise RecordingError(exc.status, message) from None
     except Exception as exc:  # e.g. the spool could not be read: keep the row recoverable rather than "uploading"
         LOG.warning("conch upload failed unexpectedly (%s)", type(exc).__name__)
-        submission.outcome, submission.error = "unknown", UNKNOWN
-        session.add(submission)
-        session.commit()
-        return submission
+        _keep_unknown(session, submission, UNKNOWN)
+        return session.get(ConchSubmission, submission_id)
+    return _adopt_found(session, submission, job)
+
+
+def _adopt_found(session: Session, submission: ConchSubmission, job: dict) -> ConchSubmission:
     if not adopt_job(session, submission, job):
-        submission = session.get(ConchSubmission, submission.id)
-        submission.outcome, submission.error = "unknown", ALREADY_MAPPED
-        session.add(submission)
-        session.commit()
+        _keep_unknown(session, submission, ALREADY_MAPPED)
         raise RecordingError(409, ALREADY_MAPPED)
     discard_spool(session, submission)
     return submission
 
 
-def _resolve_conflict(session: Session, client: ConchClient, submission: ConchSubmission) -> ConchSubmission:
+def _resolve_conflict(session: Session, client: ConchClient, submission: ConchSubmission, *,
+                      may_be_live: bool) -> ConchSubmission:
     """A retransmission hit IDEMPOTENCY_CONFLICT: one final lookup adopts the key's job, else the row is rejected."""
     try:
         job = client.lookup_submission(submission.submission_key)
     except ConchError:
-        job = None
-    if job is not None and adopt_job(session, submission, job):
-        discard_spool(session, submission)
-        return submission
-    submission = session.get(ConchSubmission, submission.id)
+        _keep_unknown(session, submission, UNKNOWN)
+        raise RecordingError(503, "Conch could not be reached to resolve the key conflict") from None
+    if job is not None:
+        return _adopt_found(session, submission, job)
+    if may_be_live:
+        _keep_unknown(session, submission, KEY_CONFLICT)
+        raise RecordingError(409, KEY_CONFLICT)
     submission.outcome, submission.error = "rejected", KEY_CONFLICT
     session.add(submission)
     session.commit()
@@ -259,13 +330,8 @@ def _resolve_conflict(session: Session, client: ConchClient, submission: ConchSu
     raise RecordingError(409, KEY_CONFLICT)
 
 
-def stale_upload_cutoff(settings: Settings, now: datetime | None = None) -> datetime:
-    """An "uploading" row last touched before this moment was abandoned (crash or restart mid-relay)."""
-    return (now or _now()) - timedelta(seconds=settings.conch_upload_timeout_seconds + STALE_UPLOAD_MARGIN_SECONDS)
-
-
-def needs_reconcile(submission: ConchSubmission, settings: Settings, now: datetime | None = None) -> bool:
-    """Unknown outcomes, and uploads whose relay can no longer be running, are resolved lookup-first."""
+def needs_reconcile(submission: ConchSubmission, now: datetime | None = None) -> bool:
+    """Unknown outcomes, and uploads whose relay stopped heartbeating, are resolved lookup-first."""
     if submission.outcome == "unknown":
         return True
     if submission.outcome != "uploading":
@@ -273,14 +339,15 @@ def needs_reconcile(submission: ConchSubmission, settings: Settings, now: dateti
     touched = submission.updated_at
     if touched.tzinfo is None:  # SQLite hands datetimes back naive; they were written in UTC
         touched = touched.replace(tzinfo=timezone.utc)
-    return touched < stale_upload_cutoff(settings, now)
+    return touched < (now or _now()) - timedelta(seconds=UPLOAD_HEARTBEAT_STALE_SECONDS)
 
 
 def reconcile_unknown(session: Session, client: ConchClient, submission: ConchSubmission, *,
                       sleep=None) -> ConchSubmission:
     """Resolve an unknown (or abandoned uploading) outcome: lookup first, retransmit the same spool once, never re-key."""
-    if not needs_reconcile(submission, get_settings()):
+    if not needs_reconcile(submission):
         return submission
+    may_be_live = submission.outcome == "uploading"
     sleep = sleep or SLEEP
     job = None
     for delay in LOOKUP_BACKOFF_SECONDS:
@@ -292,16 +359,9 @@ def reconcile_unknown(session: Session, client: ConchClient, submission: ConchSu
             break
         sleep(delay)
     if job is not None:
-        if not adopt_job(session, submission, job):
-            submission = session.get(ConchSubmission, submission.id)
-            submission.error = ALREADY_MAPPED
-            session.add(submission)
-            session.commit()
-            raise RecordingError(409, ALREADY_MAPPED)
-        discard_spool(session, submission)
-        return submission
+        return _adopt_found(session, submission, job)
     if submission.spool_path and Path(submission.spool_path).is_file():
-        return _transmit(session, client, submission, first=False)
+        return _transmit(session, client, submission, first=False, may_be_live=may_be_live)
     submission.outcome, submission.error = "unknown", UNKNOWN
     submission.spool_path = None
     submission.updated_at = _now()

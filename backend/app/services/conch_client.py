@@ -128,7 +128,9 @@ class ConchClient:
         title: str | None,
         language_hint: str | None,
         speaker_count_hint: int | None,
+        wrap_file=None,
     ) -> dict:
+        """wrap_file, when given, wraps the open recording (e.g. to heartbeat while httpx reads it)."""
         _validate_key(key)
         data = {
             "profile": "transcription",
@@ -143,13 +145,14 @@ class ConchClient:
         if speaker_count_hint is not None:
             data["speaker_count_hint"] = str(speaker_count_hint)
         with open(path, "rb") as handle:  # streamed by httpx; the recording is never read into memory
+            body = wrap_file(handle) if wrap_file is not None else handle
             return self._json(
                 "POST",
                 "/jobs",
                 timeout=self._settings.conch_upload_timeout_seconds,
                 headers={"Idempotency-Key": key},
                 data=data,
-                files={"file": (filename, handle, content_type)},
+                files={"file": (filename, body, content_type)},
             )
 
     def lookup_submission(self, key: str) -> dict | None:

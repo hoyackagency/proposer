@@ -79,6 +79,7 @@ class FakeConch:
         self.forbidden: list[tuple[str, str]] = []
         self.fail_job_get: int | None = None  # GET /jobs/{id} (status only) fails with this status while set
         self.lookup_misses: int = 0  # the next N submission lookups answer 404 even for a committed key
+        self.lookup_error: int | None = None  # once lookup_misses is used up, lookups fail with this status
         self.on_upload = None  # called with the request when an upload arrives, before anything is stored
         self.uploads: list[tuple[str | None, bytes]] = []  # (Idempotency-Key, file bytes) of every upload received
         self.fingerprints: dict[str, str] = {}  # Idempotency-Key -> fingerprint of the first input under that key
@@ -132,6 +133,8 @@ class FakeConch:
             if self.lookup_misses > 0:
                 self.lookup_misses -= 1
                 return _error(404, "NOT_FOUND", "Submission not found")
+            if self.lookup_error is not None:
+                return _error(self.lookup_error, "UPSTREAM", "Injected lookup failure")
             job = self.submissions.get(path.rsplit("/", 1)[1])
             return httpx.Response(200, json=job) if job else _error(404, "NOT_FOUND", "Submission not found")
         match = JOB_PATH.match(path)

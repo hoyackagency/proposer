@@ -549,12 +549,11 @@ def _abandon_upload(engine, fake: FakeConch, proposal_id: UUID, *, age_seconds: 
         return sub
 
 
-def test_stale_uploading_row_is_adopted_by_the_worker_and_a_fresh_one_is_left_alone(env, monkeypatch) -> None:
+def test_stale_uploading_row_is_adopted_by_the_worker_and_a_fresh_one_is_left_alone(env) -> None:
     _, engine, fake, _, spool = env
-    monkeypatch.setattr(get_settings(), "conch_upload_timeout_seconds", 600)
     proposal_id = make_proposal(engine)
-    stale = _abandon_upload(engine, fake, proposal_id, age_seconds=700, committed_remotely=True, spool=spool)
-    fresh = _abandon_upload(engine, fake, proposal_id, age_seconds=30, committed_remotely=True, spool=spool)
+    stale = _abandon_upload(engine, fake, proposal_id, age_seconds=130, committed_remotely=True, spool=spool)
+    fresh = _abandon_upload(engine, fake, proposal_id, age_seconds=60, committed_remotely=True, spool=spool)
 
     worker.reconcile(engine, ConchClient(get_settings(), transport=fake.transport), datetime.now(timezone.utc))
 
@@ -568,12 +567,11 @@ def test_stale_uploading_row_is_adopted_by_the_worker_and_a_fresh_one_is_left_al
     assert not job_calls(fake, "/start") and fake.uploads == []
 
 
-def test_stale_uploading_row_without_remote_job_is_reconciled_by_the_route(env, monkeypatch) -> None:
+def test_stale_uploading_row_without_remote_job_is_reconciled_by_the_route(env) -> None:
     http, engine, fake, sleeps, spool = env
-    monkeypatch.setattr(get_settings(), "conch_upload_timeout_seconds", 600)
     proposal_id = make_proposal(engine)
-    fresh = _abandon_upload(engine, fake, proposal_id, age_seconds=30, committed_remotely=False, spool=spool)
-    stale = _abandon_upload(engine, fake, proposal_id, age_seconds=700, committed_remotely=False, spool=spool)
+    fresh = _abandon_upload(engine, fake, proposal_id, age_seconds=60, committed_remotely=False, spool=spool)
+    stale = _abandon_upload(engine, fake, proposal_id, age_seconds=130, committed_remotely=False, spool=spool)
 
     left = http.post(f"{base(proposal_id)}/{fresh.id}/reconcile")
     assert left.status_code == 200 and left.json()["outcome"] == "uploading" and fake.calls == []
@@ -581,3 +579,120 @@ def test_stale_uploading_row_without_remote_job_is_reconciled_by_the_route(env, 
     done = http.post(f"{base(proposal_id)}/{stale.id}/reconcile")
     assert done.status_code == 200 and done.json()["outcome"] == "submitted"
     assert sleeps == [1, 2, 4] and fake.uploads == [(stale.submission_key, WAV)]  # same key, identical bytes
+
+
+def test_heartbeat_bumps_updated_at_during_a_slow_read(env, monkeypatch) -> None:
+    import io
+    from datetime import timedelta
+
+    _, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    sub = _abandon_upload(engine, fake, proposal_id, age_seconds=3600, committed_remotely=False, spool=spool)
+    ticks = iter(range(0, 10_000, 10))  # every clock read is 10 s later: a slow read
+    monkeypatch.setattr(conch_submissions, "CLOCK", lambda: next(ticks))
+    beats: list[datetime] = []
+
+    def updated_at() -> datetime:
+        with Session(engine) as session:
+            value = session.get(ConchSubmission, sub.id).updated_at
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+    reader = conch_submissions.heartbeat_reader(engine, sub.id, io.BytesIO(b"x" * 10))
+    before = updated_at()
+    reader.read(1), reader.read(1)  # 10 s and 20 s after the start: throttled, no write
+    assert updated_at() == before
+    reader.read(1)  # 30 s: one heartbeat
+    beats.append(updated_at())
+    assert beats[0] > before + timedelta(minutes=59)
+    assert not conch_submissions.needs_reconcile(session_row(engine, sub.id))
+    reader.read(1), reader.read(1)  # 40 s, 50 s: throttled again
+    assert updated_at() == beats[0]
+
+
+def session_row(engine, submission_id: UUID) -> ConchSubmission:
+    with Session(engine) as session:
+        return session.get(ConchSubmission, submission_id)
+
+
+def test_recent_heartbeat_is_left_alone_and_a_quiet_one_is_reconciled(env) -> None:
+    http, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    live = _abandon_upload(engine, fake, proposal_id, age_seconds=100, committed_remotely=False, spool=spool)
+    quiet = _abandon_upload(engine, fake, proposal_id, age_seconds=121, committed_remotely=True, spool=spool)
+    assert not conch_submissions.needs_reconcile(session_row(engine, live.id))
+    assert conch_submissions.needs_reconcile(session_row(engine, quiet.id))
+    assert http.post(f"{base(proposal_id)}/{live.id}/reconcile").json()["outcome"] == "uploading"
+    assert http.post(f"{base(proposal_id)}/{quiet.id}/reconcile").json()["outcome"] == "submitted"
+    assert fake.uploads == []
+
+
+def test_rejected_retransmission_of_a_possibly_live_upload_is_not_final(env) -> None:
+    http, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    stale = _abandon_upload(engine, fake, proposal_id, age_seconds=130, committed_remotely=False, spool=spool)
+    fake.lookup_misses = 3
+    from tests.conch_fakes import _error
+
+    fake._upload = lambda request: _error(422, "INVALID_CONFIG", "Unsupported recording")
+    response = http.post(f"{base(proposal_id)}/{stale.id}/reconcile")
+    assert response.status_code == 422
+    row = session_row(engine, stale.id)
+    assert row.outcome == "unknown" and "Unsupported recording" in row.error and Path(row.spool_path).exists()
+
+
+def test_credential_refusal_keeps_the_recording_recoverable(env) -> None:
+    http, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    from tests.conch_fakes import _error
+
+    original = fake._upload
+    fake._upload = lambda request: _error(401, "UNAUTHORIZED", "Bad token")
+    response = upload(http, proposal_id)
+    assert response.status_code == 502 and response.json()["detail"] == "Conch rejected Proposer's credentials"
+    (row,) = rows(engine)
+    assert row.outcome == "unknown" and row.error == "Conch rejected Proposer's credentials"
+    assert Path(row.spool_path).exists()
+
+    fake._upload = original  # credentials fixed: reconcile looks up, then retransmits the kept spool
+    fake.lookup_misses = 3
+    done = http.post(f"{base(proposal_id)}/{row.id}/reconcile")
+    assert done.status_code == 200 and done.json()["outcome"] == "submitted" and spooled(spool) == []
+
+
+def test_conflict_lookup_failure_keeps_unknown_and_spool(env) -> None:
+    http, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    fake.drop_upload_response = True
+    created = upload(http, proposal_id).json()
+    fake.drop_upload_response = False
+    (row,) = rows(engine)
+    Path(row.spool_path).write_bytes(WAV + b"-altered")
+    fake.lookup_misses, fake.lookup_error = 3, 503  # the final lookup after the conflict fails
+
+    response = http.post(f"{base(proposal_id)}/{created['id']}/reconcile")
+    assert response.status_code == 503
+    (row,) = rows(engine)
+    assert row.outcome == "unknown" and Path(row.spool_path).exists()
+
+
+def test_conflict_whose_job_is_mapped_elsewhere_reports_already_mapped(env) -> None:
+    http, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    fake.drop_upload_response = True
+    created = upload(http, proposal_id).json()
+    fake.drop_upload_response = False
+    (row,) = rows(engine)
+    job_id = list(fake.jobs)[0]
+    with Session(engine) as session:
+        session.add(ConchSubmission(proposal_id=proposal_id, proposal_ref=proposal_id, service_id="conch",
+                                    submission_key=str(uuid4()), filename="b.wav", content_type="audio/wav",
+                                    size_bytes=1, sha256="b" * 64, outcome="submitted", job_id=job_id))
+        session.commit()
+    Path(row.spool_path).write_bytes(WAV + b"-altered")
+    fake.lookup_misses = 3
+
+    response = http.post(f"{base(proposal_id)}/{created['id']}/reconcile")
+    assert response.status_code == 409
+    assert response.json()["detail"] == conch_submissions.ALREADY_MAPPED
+    row = session_row(engine, row.id)
+    assert row.outcome == "unknown" and row.error == conch_submissions.ALREADY_MAPPED
