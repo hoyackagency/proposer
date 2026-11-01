@@ -227,6 +227,19 @@ class _HeartbeatReader:
         return getattr(self._handle, name)
 
 
+def _touch(engine, submission_id: UUID) -> None:
+    """Refresh updated_at in its own short session. A missed heartbeat must never break the upload."""
+    try:
+        with Session(engine) as session:
+            row = session.get(ConchSubmission, submission_id)
+            if row is not None:
+                row.updated_at = _now()
+                session.add(row)
+                session.commit()
+    except Exception as exc:
+        LOG.warning("conch upload heartbeat failed (%s)", type(exc).__name__)
+
+
 def heartbeat(engine, submission_id: UUID):
     """A callable that refreshes updated_at in its own short session, at most once per UPLOAD_HEARTBEAT_SECONDS."""
     last = CLOCK()
@@ -237,17 +250,38 @@ def heartbeat(engine, submission_id: UUID):
         if now - last < UPLOAD_HEARTBEAT_SECONDS:
             return
         last = now
-        try:
-            with Session(engine) as session:
-                row = session.get(ConchSubmission, submission_id)
-                if row is not None:
-                    row.updated_at = _now()
-                    session.add(row)
-                    session.commit()
-        except Exception as exc:  # a missed heartbeat must never break the upload
-            LOG.warning("conch upload heartbeat failed (%s)", type(exc).__name__)
+        _touch(engine, submission_id)
 
     return beat
+
+
+class UploadPulse:
+    """Beats every UPLOAD_HEARTBEAT_SECONDS on a daemon thread for as long as the relay call runs.
+
+    The per-read beat only fires while httpx reads the spool; after the last chunk Conch may spend minutes copying and
+    hashing a large body, and the row must not look abandoned meanwhile. stop() ends the thread before returning."""
+
+    def __init__(self, engine, submission_id: UUID, interval: float | None = None) -> None:
+        self._engine, self._submission_id = engine, submission_id
+        self._interval = UPLOAD_HEARTBEAT_SECONDS if interval is None else interval
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="conch-upload-heartbeat", daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            _touch(self._engine, self._submission_id)
+
+    def start(self) -> "UploadPulse":
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=10)
+
+    @property
+    def alive(self) -> bool:
+        return self._thread.is_alive()
 
 
 def heartbeat_reader(engine, submission_id: UUID, handle) -> _HeartbeatReader:
@@ -275,12 +309,17 @@ def _transmit(session: Session, client: ConchClient, submission: ConchSubmission
     """
     engine, submission_id = _engine_of(session), submission.id
     try:
-        job = client.submit_job(
-            key=submission.submission_key, path=Path(submission.spool_path), filename=submission.filename,
-            content_type=submission.content_type, external_id=str(submission.proposal_ref), title=submission.title,
-            language_hint=submission.language_hint, speaker_count_hint=submission.speaker_count_hint,
-            wrap_file=lambda handle: heartbeat_reader(engine, submission_id, handle),
-        )
+        pulse = UploadPulse(engine, submission_id).start()  # also covers the wait after the last byte is sent
+        try:
+            job = client.submit_job(
+                key=submission.submission_key, path=Path(submission.spool_path), filename=submission.filename,
+                content_type=submission.content_type, external_id=str(submission.proposal_ref),
+                title=submission.title, language_hint=submission.language_hint,
+                speaker_count_hint=submission.speaker_count_hint,
+                wrap_file=lambda handle: heartbeat_reader(engine, submission_id, handle),
+            )
+        finally:
+            pulse.stop()
     except ConchError as exc:
         if exc.status is None or exc.status >= 500:  # Conch may have committed it: keep the spool, reconcile later
             _keep_unknown(session, submission, UNKNOWN)

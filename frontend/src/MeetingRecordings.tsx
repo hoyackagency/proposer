@@ -28,7 +28,8 @@ import { invalidateSourceQueries } from "./ProposalSources";
 const POLL_MS = 5_000;
 const ACTIVE_EXECUTION = new Set(["queued", "running", "cancel_requested"]);
 
-/** Whether a recording can still change without user action (so the list keeps polling). */
+/** Whether a recording can still change without user action (so the list keeps polling). Rejected, lost and
+ * settled jobs (terminal, interrupted) are not polled. */
 export function recordingIsActive(recording: Recording): boolean {
   return (
     recording.outcome === "uploading" ||
@@ -45,6 +46,7 @@ export function recordingStateLabel(recording: Recording): Label {
   if (recording.outcome === "uploading") return { text: "Uploading", color: "blue" };
   if (recording.outcome === "unknown") return { text: "Outcome unknown — reconciling", color: "orange" };
   if (recording.outcome === "rejected") return { text: `Rejected: ${recording.error ?? "Conch refused the upload"}`, color: "red" };
+  if (recording.outcome === "lost") return { text: `Lost: ${recording.error ?? "the upload could not be confirmed"}`, color: "red" };
   switch (recording.execution_state) {
     case "held":
       return { text: "Awaiting approval", color: "purple" };
@@ -73,6 +75,8 @@ export function recordingStateLabel(recording: Recording): Label {
 
 export function transcriptLabel(recording: Recording): Label | null {
   if (recording.import_state === "imported") return { text: "Transcript available", color: "green" };
+  if (recording.import_state === "pending" && recording.import_error)
+    return { text: `Import retrying: ${recording.import_error}`, color: "orange" };
   if (recording.import_state === "pending") return { text: "Transcript importing", color: "blue" };
   if (recording.import_state === "failed") return { text: `Import failed: ${recording.import_error ?? "unknown error"}`, color: "red" };
   return null;
@@ -244,7 +248,7 @@ export function MeetingRecordings({ proposalId }: { proposalId: string }) {
                     {recording.stale && <Badge colorScheme="yellow">Status may be out of date</Badge>}
                   </HStack>
                 </HStack>
-                {recording.error && recording.outcome !== "rejected" && <Text fontSize="sm" color="red.600">{recording.error}</Text>}
+                {recording.error && !["rejected", "lost"].includes(recording.outcome) && <Text fontSize="sm" color="red.600">{recording.error}</Text>}
                 <HStack flexWrap="wrap">
                   {held && (
                     <Button size="sm" colorScheme="blue" onClick={() => setConfirming(recording)} isLoading={start.isPending && start.variables?.id === recording.id}>

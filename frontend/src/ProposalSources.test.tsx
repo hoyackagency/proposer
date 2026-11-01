@@ -127,3 +127,20 @@ it("the stale-preview message clears on the next preview fetch", async () => {
   await client.refetchQueries({ queryKey: ["definition", "p"] });
   await waitFor(() => expect(screen.queryByText(STALE)).toBeNull());
 });
+
+it("previous input imports as an excluded note to review first", async () => {
+  vi.spyOn(api, "listSources").mockResolvedValue([]);
+  vi.spyOn(api, "previewDefinition").mockResolvedValue(preview);
+  const add = vi.spyOn(api, "addNoteSource").mockResolvedValue(transcript({ kind: "notes", title: "Previous input", selected: false }));
+  render(
+    <ChakraProvider>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ProposalSources proposalId="p" writerSettings={() => ({})} previousInput={"## Smartform Interrogation\n\nQ: Goal?"} />
+      </QueryClientProvider>
+    </ChakraProvider>,
+  );
+  const user = userEvent.setup();
+  expect(await screen.findByText(/review it before including it/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Import previous input as a note for review" }));
+  await waitFor(() => expect(add).toHaveBeenCalledWith("p", { title: "Previous input", text: "## Smartform Interrogation\n\nQ: Goal?", selected: false }));
+});

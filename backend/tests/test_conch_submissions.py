@@ -687,6 +687,45 @@ def test_heartbeat_bumps_updated_at_during_a_slow_read(env, monkeypatch) -> None
     assert updated_at() == beats[0]
 
 
+def test_timer_heartbeat_keeps_a_post_eof_wait_fresh_and_stops_after(env, monkeypatch) -> None:
+    from datetime import timedelta
+
+    http, engine, fake, _, _ = env
+    proposal_id = make_proposal(engine)
+    monkeypatch.setattr(conch_submissions, "UPLOAD_HEARTBEAT_SECONDS", 0.05)
+    seen: dict[str, datetime] = {}
+
+    def updated_at() -> datetime:
+        with Session(engine) as session:
+            (row,) = session.exec(select(ConchSubmission)).all()
+            value = row.updated_at
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+    def slow_processing(request) -> None:  # the whole body has arrived; Conch now copies and hashes it
+        seen["eof"] = updated_at()
+        time.sleep(0.5)
+        seen["late"] = updated_at()
+        threads = [t for t in threading.enumerate() if t.name == "conch-upload-heartbeat"]
+        seen["alive"] = bool(threads) and all(t.is_alive() for t in threads)
+
+    fake.on_upload = slow_processing
+    created = upload(http, proposal_id)
+    assert created.status_code == 201, created.text
+    assert seen["alive"] is True
+    assert seen["late"] >= seen["eof"] + timedelta(seconds=0.2)  # beats kept landing during the post-EOF wait
+    assert not [t for t in threading.enumerate() if t.name == "conch-upload-heartbeat"]  # stopped with submit_job
+    settled = updated_at()
+    time.sleep(0.2)
+    assert updated_at() == settled
+
+
+def test_upload_pulse_stops_promptly() -> None:
+    pulse = conch_submissions.UploadPulse(None, uuid4(), interval=3600).start()
+    assert pulse.alive
+    pulse.stop()
+    assert not pulse.alive
+
+
 def session_row(engine, submission_id: UUID) -> ConchSubmission:
     with Session(engine) as session:
         return session.get(ConchSubmission, submission_id)

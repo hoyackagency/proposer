@@ -875,7 +875,7 @@ export type Recording = {
   filename: string;
   title?: string | null;
   size_bytes: number;
-  outcome: "uploading" | "unknown" | "submitted" | "rejected" | string;
+  outcome: "uploading" | "unknown" | "submitted" | "rejected" | "lost" | string;
   job_id?: string | null;
   attempt: number;
   remote_status?: string | null;
@@ -957,7 +957,8 @@ export const api = {
     body.append("file", file);
     return uploadRequest<ProposalSource>(`/proposals/${proposalId}/sources/documents`, body);
   },
-  addNoteSource: (proposalId: string, note: { title: string; text: string; supersedes_id?: string | null }) =>
+  /** selected=false creates the note excluded from the definition (text to review first); omitted means selected. */
+  addNoteSource: (proposalId: string, note: { title: string; text: string; supersedes_id?: string | null; selected?: boolean }) =>
     request<ProposalSource>(`/proposals/${proposalId}/sources/notes`, { method: "POST", body: JSON.stringify(note) }),
   importRecordingSource: (proposalId: string, jobId: string) =>
     request<ProposalSource>(`/proposals/${proposalId}/sources/recordings`, { method: "POST", body: JSON.stringify({ job_id: jobId }) }),

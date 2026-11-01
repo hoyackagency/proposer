@@ -98,7 +98,8 @@ export function ProposalSources({
     onError: onError("Document not added"),
   });
   const addNote = useMutation({
-    mutationFn: (note: { title: string; text: string; supersedes_id?: string | null }) => api.addNoteSource(proposalId, note),
+    mutationFn: (note: { title: string; text: string; supersedes_id?: string | null; selected?: boolean }) =>
+      api.addNoteSource(proposalId, note),
     onSuccess: () => {
       setNoteTitle("");
       setNoteText("");
@@ -184,10 +185,13 @@ export function ProposalSources({
           <Alert status="info" borderRadius="md">
             <AlertIcon />
             <HStack justify="space-between" width="100%" flexWrap="wrap">
-              <Text fontSize="sm">This proposal has earlier General Input ({previousInput.trim().length.toLocaleString()} chars).</Text>
+              <Text fontSize="sm">
+                This proposal has earlier General Input ({previousInput.trim().length.toLocaleString()} chars). It is imported
+                as an excluded note: review it before including it, since it may repeat the smartform answers.
+              </Text>
               <Button
                 size="sm"
-                onClick={() => addNote.mutate({ title: "Previous input", text: previousInput.trim() })}
+                onClick={() => addNote.mutate({ title: "Previous input", text: previousInput.trim(), selected: false })}
                 isLoading={addNote.isPending}
               >
                 Import previous input as a note for review
