@@ -403,7 +403,11 @@ def test_tick_survives_a_judging_crash(w, monkeypatch) -> None:
 
     monkeypatch.setattr(worker, "_judge_candidates", broken)
     w.batch("ready", "ready")
+    [waiting] = w.batch("queued")  # the Comfy part of the tick submits it
     w.tick()  # no exception escapes
+    with Session(w.engine) as s:
+        assert s.get(Candidate, waiting.id).status == "submitted"
+    assert w.comfy.submit_calls == 1 and w.fake.calls == []
 
 
 def _b64(path: Path) -> str:
@@ -499,3 +503,86 @@ def test_worker_never_calls_retry_when_auto_retry_false(w) -> None:
     assert len(w.fake.calls) == 1
     w.session.expire_all()
     assert len(w.session.exec(select(Candidate)).all()) == 2
+
+
+# --- the save path re-checks under a row lock (final review I2/I3) and one judgement per tick (M1) --------------
+
+def test_owner_clear_during_call_skips_and_does_not_pick(w) -> None:
+    w.batch("ready", "ready")
+    _during(w, lambda s: service.pick(s, s.get(Proposal, w.proposal.id), "cover", None, picked_by="owner"))
+    w.tick()
+    assert len(w.fake.calls) == 1
+    assert w.slot().approved_candidate_id is None and w.slot().picked_by is None
+    [verdict] = w.judgements()
+    assert verdict.status == "skipped" and verdict.candidate_id is None and "owner changed the cover" in verdict.reason
+
+
+def test_owner_pick_between_the_judges_read_and_write_survives(w, monkeypatch) -> None:
+    first, _ = w.batch("ready", "ready")
+    w.fake.verdict = Verdict(decision="pick", index=1, reason="Best")
+    original = worker._changed_during_call
+
+    def owner_picks_after_the_read(session, proposal, row, batch_id):
+        reason = original(session, proposal, row, batch_id)  # the judge has read the slot: nothing changed yet
+        with Session(w.engine) as other:
+            service.pick(other, other.get(Proposal, w.proposal.id), "cover", first.id, picked_by="owner")
+        return reason
+
+    monkeypatch.setattr(worker, "_changed_during_call", owner_picks_after_the_read)
+    w.tick()
+    assert (w.slot().approved_candidate_id, w.slot().picked_by) == (first.id, "owner")
+    [verdict] = w.judgements()
+    assert verdict.status == "skipped" and verdict.candidate_id is None and verdict.lease_owner is None
+
+
+def test_review_started_during_call_skips(w, monkeypatch) -> None:
+    w.batch("ready", "ready")
+    w.fake.during = lambda: monkeypatch.setattr(adversarial, "review_in_progress", lambda *a: True)
+    w.tick()
+    assert len(w.fake.calls) == 1
+    assert w.slot() is None or w.slot().approved_candidate_id is None
+    [verdict] = w.judgements()
+    assert verdict.status == "skipped" and "review" in verdict.reason
+
+
+def test_judge_disabled_during_call_skips(w) -> None:
+    w.batch("ready", "ready")
+    _during(w, lambda s: s.add(AgentConfig(name="Art", agent_key="visual_art_director",
+                                           settings_json=json.dumps({"cover_judge_enabled": False}))))
+    w.tick()
+    assert len(w.fake.calls) == 1
+    assert w.slot() is None or w.slot().approved_candidate_id is None
+    [verdict] = w.judgements()
+    assert verdict.status == "skipped" and "no longer applies" in verdict.reason
+
+
+def test_reject_after_an_owner_pick_during_call_is_skipped(w) -> None:
+    first, _ = w.batch("ready", "ready")
+    w.fake.verdict = Verdict(decision="reject", reason="Garbled", revised_scene=REVISED)
+    _during(w, lambda s: service.pick(s, s.get(Proposal, w.proposal.id), "cover", first.id, picked_by="owner"))
+    w.tick()
+    assert (w.slot().approved_candidate_id, w.slot().picked_by) == (first.id, "owner")
+    [verdict] = w.judgements()
+    assert verdict.status == "skipped" and verdict.revised_scene is None
+
+
+def test_one_judgement_per_tick(w) -> None:
+    from tests.visual_fixtures import seed_standard
+
+    w.batch("ready", "ready")
+    other = seed_standard(w.session)
+    batch_id = uuid4()
+    for _ in range(2):
+        candidate = Candidate(proposal_id=other.id, slot="cover", scene=SCENE, prompt="p", model="m", resolution="2K",
+                              aspect_ratio=slots.get("cover").aspect_ratio, seed=1, status="ready", batch_id=batch_id)
+        processed = images.process(_png(200), slots.get("cover").final_ratio)
+        w.session.add(candidate)
+        w.session.commit()
+        for name, value in storage.write_candidate(other.id, candidate.id, processed).items():
+            setattr(candidate, name, value)
+        w.session.add(candidate)
+        w.session.commit()
+    w.tick()
+    assert len(w.fake.calls) == 1 and len(w.judgements()) == 1
+    w.tick()
+    assert len(w.fake.calls) == 2 and {j.proposal_id for j in w.judgements()} == {w.proposal.id, other.id}
