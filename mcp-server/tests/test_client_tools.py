@@ -1,4 +1,6 @@
 """Client tools carry the deal source and the legal-gap filter (spec 2026-10-18-ws17)."""
+import asyncio
+
 from proposer_mcp.server import build_server
 
 from .test_planning_tools import FakeClient, call
@@ -39,7 +41,5 @@ def test_delete_client_proxies_to_the_delete_route() -> None:
 
 
 def test_delete_client_description_warns() -> None:
-    from .test_planning_tools import tool_names  # noqa: F401
-    import asyncio
     tool = next(t for t in asyncio.run(build_server(FakeClient()).list_tools()) if t.name == "delete_client")
     assert "cannot be undone" in tool.description and "proposals exist" in tool.description

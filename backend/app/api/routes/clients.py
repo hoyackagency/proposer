@@ -68,7 +68,9 @@ def delete_client(client_id: UUID, session: SessionDep) -> Response:
     session.commit()
     if logo_path:
         try:
-            Path(logo_path).unlink(missing_ok=True)
+            target = Path(logo_path).resolve()
+            if target.is_file() and target.is_relative_to(Path(get_settings().client_assets_dir).resolve()):
+                target.unlink(missing_ok=True)
         except OSError:
             pass  # the row is gone; a stray file is harmless
     return Response(status_code=204)

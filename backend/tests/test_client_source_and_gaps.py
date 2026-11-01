@@ -91,3 +91,18 @@ def test_delete_client_removes_logo_file(session, tmp_path, monkeypatch) -> None
     assert logo.exists()
     assert api(session).delete(f"/api/v1/clients/{cid}").status_code == 204
     assert not logo.exists()
+
+
+def test_delete_client_keeps_logo_outside_assets_dir(session, tmp_path, monkeypatch) -> None:
+    from app.core.config import get_settings
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    monkeypatch.setattr(get_settings(), "client_assets_dir", str(assets))
+    outside = tmp_path / "precious.txt"
+    outside.write_text("keep")
+    traversal = str(assets / ".." / "precious.txt")
+    for logo_path in (str(outside), traversal):
+        client = Client(company_name="Evil Co", logo_path=logo_path)
+        session.add(client); session.commit()
+        assert api(session).delete(f"/api/v1/clients/{client.id}").status_code == 204
+        assert outside.exists()
