@@ -5,30 +5,40 @@ comfy_prompt_id is only ever polled, never resubmitted. A failed submit is retri
 when the job surely never reached Comfy; an unconfirmed one fails the candidate at once, and the owner can
 regenerate it. Known limitation: if the process dies in the milliseconds between Comfy accepting a job and the
 prompt id commit, that one job is submitted again; apart from that crash window an unconfirmed submit is never retried.
+After that, every tick judges the newest settled cover batch of each judge-eligible proposal once (design
+2026-11-01-cover-judge §4): a claim with an expiring lease, the Hermes call outside any session, then a save that
+re-reads the slot and the candidate. A judge failure is contained: it is recorded and never stops the tick.
 A submit Comfy refuses for credits (HTTP 402) is not retried either: submitting stops, every queued candidate that has no
 job yet fails with CREDITS_MESSAGE, and so does the latest request of each proposal that held one (design §5.9).
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import socket
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 from sqlalchemy import or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import Session, func, select
 
 from app.core.config import get_settings
 from app.models import Client, Proposal
-from app.models.visual import ProposalVisualCandidate as Candidate, ProposalVisualRequest as Request
+from app.models.visual import (ProposalVisualCandidate as Candidate, ProposalVisualJudgement as Judgement,
+                               ProposalVisualRequest as Request)
 from app.services import llm_ledger
 from app.services.hermes_client import HermesError
-from app.services.visuals import art_direction, images, service, slots, storage
+from app.services.visuals import art_direction, guard, images, service, slots, storage
+from app.services.visuals import judge as judge_module
 from app.services.visuals.comfy import ComfyClient, ComfyCreditsExhausted, ComfyError, ComfySubmitFailed
 from app.services.visuals.config import load_config
 
@@ -41,6 +51,12 @@ MAX_REQUEST_ATTEMPTS = 2
 NO_KEY = "COMFY_CLOUD_API_KEY is not configured"
 UNEXPECTED = "The visuals request failed unexpectedly"
 CREDITS_MESSAGE = service.CREDITS_MESSAGE  # the literal lives in service.py: a service -> worker import would be circular
+JUDGE_TIMEOUT_SECONDS = 240.0  # one short vision call, well under the gateway's 600 s stale wall
+JUDGE_LEASE_SECONDS = 360  # longer than the call, so a live judge keeps its claim; a crashed one's expires
+JUDGE_UNEXPECTED = "The cover judge call failed unexpectedly"
+NO_READY = "no ready candidates"
+OPEN_JUDGEMENT = ("pending", "running")
+WORKER_ID = f"visuals-{socket.gethostname()}-{os.getpid()}"
 CLIENT_FIELDS = ("company_name", "legal_name", "contact_name", "website", "industry", "location", "known_context")
 
 
@@ -60,6 +76,7 @@ class Deps:
     comfy: Callable[[], ComfyClient | None] = _comfy
     write_scenes: Callable[..., dict] = art_direction.write_scenes
     now: Callable[[], datetime] = _now
+    judge: Callable[..., judge_module.Verdict] = judge_module.judge
 
 
 def recover(engine) -> None:
@@ -105,6 +122,7 @@ def _log_settled_batches(engine) -> None:
 def tick(engine, deps: Deps) -> None:
     _tick(engine, deps)
     _log_settled_batches(engine)
+    _judge_settled(engine, deps)
 
 
 def _tick(engine, deps: Deps) -> None:
@@ -415,3 +433,209 @@ def _poll_one(engine, deps: Deps, comfy, candidate_id, proposal_id, slot_key, pr
     if not _update(engine, candidate_id, status="ready", completed_at=now, width=processed.width, height=processed.height, **names):
         storage.delete_candidate_files(proposal_id, candidate_id)
         storage.remove_empty_proposal_dir(proposal_id)
+
+
+# --- the cover judge -------------------------------------------------------------------------------------------
+
+def _aware(value: datetime | None) -> datetime | None:
+    return value if value is None or value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _lease_free(judgement: Judgement, now: datetime) -> bool:
+    return judgement.lease_owner is None or judgement.lease_expires_at is None or _aware(judgement.lease_expires_at) < now
+
+
+def _judge_settled(engine, deps: Deps) -> None:
+    """Judge each eligible proposal's newest settled cover batch. Never raises: the art direction and Comfy work of the
+    tick must not depend on the judge."""
+    try:
+        due = _judge_candidates(engine, deps.now())
+    except Exception:
+        LOG.exception("cover judge: looking for settled batches failed")
+        return
+    for proposal_id, batch_id in due:
+        try:
+            _judge_batch(engine, deps, proposal_id, batch_id)
+        except Exception:
+            LOG.exception("cover judge: batch %s of proposal %s failed unexpectedly", batch_id, proposal_id)
+
+
+def _judge_candidates(engine, now: datetime) -> list[tuple]:
+    """(proposal id, batch id) of each proposal created since the cut-off whose newest cover batch has no settled
+    judgement and no live claim. Whether the batch is settled and the slot open is checked per batch."""
+    with Session(engine) as session:
+        since = service.judge_since(session)
+        if since is None:
+            return []
+        rows = session.exec(
+            select(Candidate.proposal_id, Candidate.batch_id, func.max(Candidate.created_at))
+            .join(Proposal, Proposal.id == Candidate.proposal_id)
+            .where(Candidate.slot == service.JUDGE_SLOT, Candidate.batch_id.is_not(None), Proposal.created_at >= since)
+            .group_by(Candidate.proposal_id, Candidate.batch_id)).all()
+        newest: dict = {}
+        for proposal_id, batch_id, created in rows:
+            if proposal_id not in newest or _aware(created) > newest[proposal_id][0]:
+                newest[proposal_id] = (_aware(created), batch_id)
+        if not newest:
+            return []
+        batch_ids = [batch_id for _, batch_id in newest.values()]
+        judged = {j.batch_id: j for j in session.exec(select(Judgement).where(Judgement.batch_id.in_(batch_ids))).all()}
+    due = []
+    for proposal_id, (_, batch_id) in newest.items():
+        existing = judged.get(batch_id)
+        if existing is None or (existing.status in OPEN_JUDGEMENT and _lease_free(existing, now)):
+            due.append((proposal_id, batch_id))
+    return due
+
+
+def _claim(session, proposal_id, batch_id, ready_ids: list, profile: str, now: datetime) -> tuple | None:
+    """Lease the batch's judgement (created when missing) to a fresh owner: (judgement id, owner), or None when another
+    worker holds it or it is settled."""
+    owner = f"{WORKER_ID}-{uuid4().hex[:8]}"
+    lease_until = now + timedelta(seconds=JUDGE_LEASE_SECONDS)
+    sent = json.dumps([str(candidate_id) for candidate_id in ready_ids])
+    existing = session.exec(select(Judgement).where(Judgement.batch_id == batch_id)).first()
+    if existing is None:
+        judgement = Judgement(proposal_id=proposal_id, slot=service.JUDGE_SLOT, batch_id=batch_id, status="running",
+                              candidate_ids_json=sent, profile=profile, lease_owner=owner, lease_expires_at=lease_until,
+                              created_at=now)
+        session.add(judgement)
+        try:
+            session.commit()
+        except IntegrityError:  # another worker created it first
+            session.rollback()
+            return None
+        return judgement.id, owner
+    if existing.status not in OPEN_JUDGEMENT or not _lease_free(existing, now):
+        return None
+    free = or_(Judgement.lease_owner.is_(None), Judgement.lease_expires_at.is_(None), Judgement.lease_expires_at < now)
+    claimed = session.execute(
+        update(Judgement).where(Judgement.id == existing.id, Judgement.status.in_(OPEN_JUDGEMENT), free)
+        .values(status="running", candidate_ids_json=sent, profile=profile, lease_owner=owner, lease_expires_at=lease_until))
+    session.commit()
+    return (existing.id, owner) if claimed.rowcount == 1 else None
+
+
+def _settle(session, judgement: Judgement, now: datetime, **fields) -> None:
+    for name, value in fields.items():
+        setattr(judgement, name, value)
+    judgement.lease_owner = judgement.lease_expires_at = None
+    judgement.finished_at = now
+    session.add(judgement)
+
+
+def _finish_judgement(engine, judgement_id, owner: str, now: datetime, **fields) -> None:
+    """Settle a judgement this owner still holds; a proposal deleted meanwhile took the row with it."""
+    try:
+        with Session(engine) as session:
+            judgement = session.get(Judgement, judgement_id)
+            if judgement is None or judgement.lease_owner != owner:
+                return
+            _settle(session, judgement, now, **fields)
+            session.commit()
+    except (StaleDataError, ObjectDeletedError, IntegrityError):
+        return  # the proposal was deleted between the read and the write
+
+
+def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> None:
+    from app.services.adversarial import service as adversarial
+
+    now = deps.now()
+    with Session(engine) as session:
+        proposal = session.get(Proposal, proposal_id)
+        if proposal is None:
+            return
+        row = service.slot_rows(session, proposal_id).get(service.JUDGE_SLOT)
+        if row is not None and (row.skipped or service.protected_pick(row)):
+            return  # an owner or agent pick is never replaced; a skipped slot takes no cover
+        batch = session.exec(select(Candidate).where(Candidate.batch_id == batch_id)
+                             .order_by(Candidate.created_at, Candidate.id)).all()
+        if not batch or any(c.status in service.IN_FLIGHT for c in batch):
+            return  # not settled yet
+        if adversarial.review_in_progress(session, proposal_id) or not service.judge_eligible(session, proposal):
+            return
+        cfg = load_config(session)  # judge_eligible loaded it already, so this does not raise
+        ready = [c for c in batch if c.status == "ready"]
+        ready_ids = [c.id for c in ready]
+        claim = _claim(session, proposal_id, batch_id, ready_ids, cfg.judge_profile, now)
+        if claim is None:
+            return
+        judgement_id, owner = claim
+        if not ready:
+            _finish_judgement(engine, judgement_id, owner, deps.now(), status="skipped", reason=NO_READY)
+            return
+        context = judge_module.proposal_context(session, proposal)
+        scene = ready[0].scene
+        paths = [storage.file_path(proposal_id, c.preview_file) if c.preview_file else None for c in ready]
+    try:
+        if any(path is None for path in paths):
+            raise judge_module.JudgeError("A cover candidate has no preview image")
+        previews = [judge_module.load_preview(path) for path in paths]
+    except (OSError, judge_module.JudgeError) as exc:
+        _finish_judgement(engine, judgement_id, owner, deps.now(), status="failed", error=str(exc))
+        return
+    started = time.perf_counter()
+    try:
+        with llm_ledger.attribution("visuals.judge", proposal_id=proposal_id):
+            verdict = deps.judge(context, scene, previews, cfg, timeout=JUDGE_TIMEOUT_SECONDS)
+    except (HermesError, judge_module.JudgeError) as exc:
+        _finish_judgement(engine, judgement_id, owner, deps.now(), status="failed", error=str(exc))
+        return
+    except Exception:
+        LOG.exception("cover judge call failed for batch %s of proposal %s", batch_id, proposal_id)
+        _finish_judgement(engine, judgement_id, owner, deps.now(), status="failed", error=JUDGE_UNEXPECTED)
+        return
+    LOG.info("visuals.judge batch=%s decision=%s ms=%d", batch_id, verdict.decision,
+             int((time.perf_counter() - started) * 1000))
+    _apply_verdict(engine, deps, judgement_id, owner, proposal_id, ready_ids, verdict)
+
+
+def _apply_verdict(engine, deps: Deps, judgement_id, owner: str, proposal_id, ready_ids: list, verdict) -> None:
+    """Record the verdict. A pick goes through service.pick (picked_by judge) only when the slot still has no owner or
+    agent pick and the candidate is still ready; a reject's revised scene must pass the scene guard."""
+    now = deps.now()
+    try:
+        with Session(engine) as session:
+            judgement = session.get(Judgement, judgement_id)
+            proposal = session.get(Proposal, proposal_id)
+            if judgement is None or proposal is None or judgement.lease_owner != owner:
+                return  # the proposal was deleted, or a later claim took the batch over
+            if verdict.decision == "reject":
+                problems = guard.check_scene(verdict.revised_scene, session.get(Client, proposal.client_id))
+                if problems:
+                    _settle(session, judgement, now, status="failed", reason=verdict.reason,
+                            error="The judge's revised scene was refused: " + "; ".join(problems))
+                else:
+                    _settle(session, judgement, now, status="rejected", reason=verdict.reason,
+                            revised_scene=" ".join(verdict.revised_scene.split()))
+                session.commit()
+                return
+            index = verdict.index
+            if index is None or not 0 <= index < len(ready_ids):
+                _settle(session, judgement, now, status="failed", error=f"The judge picked candidate {index}, which does not exist")
+                session.commit()
+                return
+            row = service.slot_rows(session, proposal_id).get(service.JUDGE_SLOT)
+            if service.protected_pick(row):
+                _settle(session, judgement, now, status="skipped",
+                        reason=f"The cover was picked by the {row.picked_by or 'owner'} while the judge ran; its pick was not applied")
+                session.commit()
+                return
+            if row is not None and row.skipped:
+                _settle(session, judgement, now, status="skipped", reason="The cover was skipped while the judge ran")
+                session.commit()
+                return
+            candidate = session.get(Candidate, ready_ids[index])
+            if candidate is None or candidate.proposal_id != proposal_id or candidate.status != "ready":
+                _settle(session, judgement, now, status="failed",
+                        error=f"The judge picked candidate {index}, which is no longer ready")
+                session.commit()
+                return
+            _settle(session, judgement, now, status="picked", index=index, candidate_id=candidate.id, reason=verdict.reason)
+            try:
+                service.pick(session, proposal, service.JUDGE_SLOT, candidate.id, picked_by="judge")  # commits both rows
+            except (LookupError, service.VisualConflict) as exc:
+                session.rollback()
+                _finish_judgement(engine, judgement_id, owner, now, status="failed", error=str(exc))
+    except (StaleDataError, ObjectDeletedError, IntegrityError):
+        return  # the proposal was deleted between the read and the write

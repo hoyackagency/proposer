@@ -9,11 +9,13 @@ import json
 import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from sqlmodel import select
 
 from app.models import Client
-from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
+from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
+                               ProposalVisualSlot)
 from app.services.visuals import guard, prompts, slots, storage
 from app.services.visuals.config import VisualConfig, load_config
 
@@ -247,12 +249,13 @@ def slot_row(session, proposal_id, key: str) -> ProposalVisualSlot:
 
 
 def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConfig) -> list[ProposalVisualCandidate]:
-    """Queue cfg.candidates_per_slot candidates for one slot. The caller commits."""
+    """Queue cfg.candidates_per_slot candidates for one slot as one batch (one shared batch_id). The caller commits."""
     slot = slots.get(key)
     prompt = prompts.build(key, scene, cfg.style)
+    batch_id = uuid4()
     queued = []
     for _ in range(cfg.candidates_per_slot):
-        candidate = ProposalVisualCandidate(proposal_id=proposal_id, slot=key, scene=scene, prompt=prompt,
+        candidate = ProposalVisualCandidate(proposal_id=proposal_id, slot=key, scene=scene, prompt=prompt, batch_id=batch_id,
                                             model=cfg.image_model, resolution=cfg.resolution,
                                             aspect_ratio=slot.aspect_ratio, seed=random.randint(0, 2**31 - 1))
         session.add(candidate)
@@ -334,7 +337,8 @@ def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skip
     return row
 
 
-def pick(session, proposal, key: str, candidate_id) -> ProposalVisualSlot:
+def pick(session, proposal, key: str, candidate_id, *, picked_by: str = "owner") -> ProposalVisualSlot:
+    """Pick a ready candidate (recording who: owner, agent or judge) or clear the pick (candidate_id None)."""
     if candidate_id is None:
         slots.get(key)  # "Clear pick" stays possible on a retired slot an older proposal still holds a pick in
     else:
@@ -342,6 +346,7 @@ def pick(session, proposal, key: str, candidate_id) -> ProposalVisualSlot:
     row = slot_row(session, proposal.id, key)
     if candidate_id is None:
         row.approved_candidate_id = None
+        row.picked_by = None
     else:
         candidate = session.get(ProposalVisualCandidate, candidate_id)
         if candidate is None or candidate.proposal_id != proposal.id or candidate.slot != key:
@@ -349,6 +354,7 @@ def pick(session, proposal, key: str, candidate_id) -> ProposalVisualSlot:
         if candidate.status != "ready":
             raise VisualConflict("Only a ready candidate can be picked")
         row.approved_candidate_id = candidate.id
+        row.picked_by = picked_by
         row.skipped = False
     row.updated_at = _now()
     session.commit()
@@ -365,3 +371,43 @@ def candidate_file(session, proposal_id, candidate_id, size: str) -> Path:
     if path is None or not path.is_file():
         raise LookupError("Image not found")
     return path
+
+
+# --- the cover judge -------------------------------------------------------------------------------------------
+
+JUDGE_SLOT = "cover"
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def judge_since(session) -> datetime | None:
+    """The judge cut-off (migration 0010's run time); None when the row is missing, and then nothing is judged."""
+    state = session.get(CoverJudgeState, 1)
+    return _aware(state.since_at) if state is not None and state.since_at is not None else None
+
+
+def judge_eligible(session, proposal) -> bool:
+    """Whether the cover judge may run for this proposal: created at or after the cut-off, visuals apply (switch on,
+    standard draft) and cover_judge_enabled. A config the visuals worker cannot load (or an unattested judge) is no."""
+    since = judge_since(session)
+    if since is None or proposal is None or proposal.created_at is None or _aware(proposal.created_at) < since:
+        return False
+    if not applies(session, proposal, standard_draft(session, proposal)):
+        return False
+    try:
+        return load_config(session).cover_judge_enabled
+    except (ValueError, RuntimeError):
+        return False
+
+
+def latest_judgement(session, proposal_id, key: str) -> ProposalVisualJudgement | None:
+    return session.exec(select(ProposalVisualJudgement).where(ProposalVisualJudgement.proposal_id == proposal_id,
+                                                              ProposalVisualJudgement.slot == key)
+                        .order_by(ProposalVisualJudgement.created_at.desc())).first()
+
+
+def protected_pick(row: ProposalVisualSlot | None) -> bool:
+    """A pick the judge never replaces: the owner's, an agent's, or one from before picked_by existed."""
+    return row is not None and row.approved_candidate_id is not None and row.picked_by != "judge"

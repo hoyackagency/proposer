@@ -21,6 +21,7 @@ from app.schemas.proposal_writer import ProposalDraft
 import app.services.document_service as document_service
 import app.services.msa_template_service as msa_template_service
 import app.services.proposal_writer_service as pws
+import app.services.visuals.service as visuals_service
 import app.services.visuals.worker as visuals_worker
 from tests.pipeline import flow, scripts
 from tests.pipeline.gateway import ScriptedGateway
@@ -117,6 +118,9 @@ def pipeline(pipeline_tmp, monkeypatch):
     monkeypatch.setattr(visuals_worker, "Deps", lambda: real_deps(comfy=lambda: comfy))
     monkeypatch.setattr(visuals_worker, "POLL_SECONDS", 0.2)
     monkeypatch.setattr(visuals_worker, "TICK_SECONDS", 0.2)
+    # The scenarios pick their cover by hand. On Postgres migration 0010 records the judge cut-off before the scenario's
+    # proposal exists, so the cover judge would race that pick; it is covered by tests/test_visuals_judge_worker.py.
+    monkeypatch.setattr(visuals_service, "judge_since", lambda session: None)
 
     holder: dict = {"draft": None}
 
