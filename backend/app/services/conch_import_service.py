@@ -79,6 +79,8 @@ def validate_bundle(bundle: dict, *, job_id: str, attempt: int | None, revision:
         raise BundleInvalid("Transcript bundle is malformed")
     if bundle.get("utterance_count") != len(utterances):
         raise BundleInvalid("Transcript utterance count does not match its utterances")
+    if not any(isinstance(u, dict) and isinstance(u.get("text"), str) and u["text"].strip() for u in utterances):
+        raise BundleInvalid("The transcript has no spoken text")
     if not isinstance(text, str) or not text.strip():
         raise BundleInvalid("Transcript is empty")
     speaker_ids = set()
