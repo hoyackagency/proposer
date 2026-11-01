@@ -496,8 +496,9 @@ def _claim(session, proposal_id, batch_id, ready_ids: list, profile: str, now: d
     sent = json.dumps([str(candidate_id) for candidate_id in ready_ids])
     existing = session.exec(select(Judgement).where(Judgement.batch_id == batch_id)).first()
     if existing is None:
+        retry_number = service.budget(session, proposal_id, service.JUDGE_SLOT)["used"]  # judged batches before this one
         judgement = Judgement(proposal_id=proposal_id, slot=service.JUDGE_SLOT, batch_id=batch_id, status="running",
-                              candidate_ids_json=sent, profile=profile, lease_owner=owner, lease_expires_at=lease_until,
+                              retry_number=retry_number, candidate_ids_json=sent, profile=profile, lease_owner=owner, lease_expires_at=lease_until,
                               created_at=now)
         session.add(judgement)
         try:
@@ -552,6 +553,8 @@ def _judge_batch(engine, deps: Deps, proposal_id, batch_id) -> None:
                              .order_by(Candidate.created_at, Candidate.id)).all()
         if not batch or any(c.status in service.IN_FLIGHT for c in batch):
             return  # not settled yet
+        if row is not None and row.owner_reset_at is not None and _aware(batch[0].created_at) <= _aware(row.owner_reset_at):
+            return  # the owner acted after this batch was made (a clear, say); only newer batches are judged
         if adversarial.review_in_progress(session, proposal_id) or not service.judge_eligible(session, proposal):
             return
         cfg = load_config(session)  # judge_eligible loaded it already, so this does not raise

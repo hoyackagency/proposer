@@ -454,3 +454,48 @@ def test_export_after_full_reject_has_no_cover_and_no_error(w) -> None:
     assert after.count("<pic:pic") == before.count("<pic:pic")
     html = docs.render_preview_html(w.session, w.proposal.id)
     assert '<img class="cover-art"' not in html
+
+
+def test_owner_clear_does_not_rejudge_existing_batch(w) -> None:
+    old = w.batch("ready")
+    service.pick(w.session, w.proposal, "cover", old[0].id, picked_by="owner")
+    w.batch("ready", "ready")  # settled, passed over because of the owner pick
+    w.tick()
+    assert w.fake.calls == []
+    service.pick(w.session, w.proposal, "cover", None)  # the owner clears it
+    assert w.slot().owner_reset_at is not None
+    w.tick()
+    w.tick()
+    assert w.fake.calls == [] and w.judgements() == []
+
+
+def test_owner_regenerate_after_clear_is_judged(w) -> None:
+    old = w.batch("ready")
+    service.pick(w.session, w.proposal, "cover", old[0].id, picked_by="owner")
+    w.batch("ready", "ready")
+    service.pick(w.session, w.proposal, "cover", None)
+    w.tick()
+    assert w.fake.calls == []
+    queued = service.regenerate(w.session, w.proposal, "cover", SCENE)
+    for index, candidate in enumerate(queued):
+        candidate.status = "ready"
+        w.session.add(candidate)
+        processed = images.process(_png(40 * (index + 1)), slots.get("cover").final_ratio)
+        for name, value in storage.write_candidate(w.proposal.id, candidate.id, processed).items():
+            setattr(candidate, name, value)
+    w.session.commit()
+    w.tick()
+    [call] = w.fake.calls
+    assert call.scene == SCENE
+    [verdict] = w.judgements()
+    assert verdict.batch_id == queued[0].batch_id and verdict.status == "picked"
+
+
+def test_worker_never_calls_retry_when_auto_retry_false(w) -> None:
+    w.batch("ready", "ready")
+    w.fake.verdict = Verdict(decision="reject", reason="Garbled", revised_scene=REVISED)
+    for _ in range(4):
+        w.tick()
+    assert len(w.fake.calls) == 1
+    w.session.expire_all()
+    assert len(w.session.exec(select(Candidate)).all()) == 2
