@@ -39,6 +39,9 @@ MAX_TITLE_CHARS = 500
 LOOKUP_BACKOFF_SECONDS = (1, 2, 4)  # three lookups; the wait after each miss gives an in-flight upload time to land
 TERMINAL_STATUSES = frozenset({"complete", "completed", "failed", "cancelled"})
 RETRYABLE_STATUSES = frozenset({"failed", "cancelled"})
+# Execution states that no longer own the job: Conch's retry_job accepts these (interrupted work is status "failed").
+RETRYABLE_EXECUTION_STATES = ("terminal", "interrupted", None)
+SETTLED_EXECUTION_STATES = frozenset({"terminal", "interrupted"})
 
 UNKNOWN = "Submission outcome unknown; reconciliation pending"
 REJECTED_PREFIX = "Conch rejected the upload: "
@@ -483,7 +486,7 @@ def retry(session: Session, client: ConchClient, submission: ConchSubmission) ->
             session.add(submission)
             session.commit()
             return submission
-        if submission.remote_status not in RETRYABLE_STATUSES or submission.execution_state not in ("terminal", None):
+        if submission.remote_status not in RETRYABLE_STATUSES or submission.execution_state not in RETRYABLE_EXECUTION_STATES:
             session.add(submission)
             session.commit()
             raise RecordingError(409, f"Only failed or cancelled recordings can be retried; {_describe(submission)}")
@@ -535,7 +538,7 @@ def is_active(submission: ConchSubmission) -> bool:
         return False
     if submission.execution_state is None:
         return submission.remote_status not in TERMINAL_STATUSES
-    return submission.execution_state != "terminal"
+    return submission.execution_state not in SETTLED_EXECUTION_STATES
 
 
 def list_recordings(session: Session, client: ConchClient | None, proposal_id: UUID) -> list[RecordingRead]:

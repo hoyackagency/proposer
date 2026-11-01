@@ -202,7 +202,9 @@ class FakeConch:
         return httpx.Response(200, json=job)
 
     def _retry(self, job: dict) -> httpx.Response:
-        if job["status"] not in ("failed", "cancelled") or job["execution_state"] not in ("terminal", None):
+        # Real Conch (jobs.py retry_job): refused only while execution or deletion owns the job.
+        if job["execution_state"] in ("queued", "running", "cancel_requested", "deleting") \
+                or job["status"] not in ("failed", "cancelled"):
             return _error(409, "INVALID_STATE", "Only failed or cancelled jobs can be retried")
         job["attempt"] += 1
         job["retry_count"] += 1

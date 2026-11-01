@@ -508,7 +508,8 @@ def _recorded_request(payload):
 def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, run):
     from app.services import proposal_writer_service as pws
     evidence = _evidence(proposal, client, qa, campaigns, request)
-    payload = {**_recorded_request(request.model_dump()), "template_key": "gov", "template_version": 1, "evidence": evidence}
+    payload = pws.with_definition_snapshot(
+        run, {**_recorded_request(request.model_dump()), "template_key": "gov", "template_version": 1, "evidence": evidence})
     run.input_json = json.dumps(payload)
     session.add(run)
     session.commit()

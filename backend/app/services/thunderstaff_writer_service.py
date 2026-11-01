@@ -235,7 +235,9 @@ def run_thunderstaff_writer(
         error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
         model_used = "thunderstaff-failed"
 
-    run.input_json = json.dumps(
+    from app.services import proposal_writer_service as pws  # local: pws imports this module
+
+    run.input_json = json.dumps(pws.with_definition_snapshot(run,
         {
             "variant": "thunderstaff_subscription",
             "proposal_title": proposal.title,
@@ -253,7 +255,7 @@ def run_thunderstaff_writer(
             "pricing_method": request.pricing_method,
             "billing_rate_override": request.billing_rate_override,
         }
-    )
+    ))
     run.model_used = model_used
     run.status = status
     run.error_message = error_message

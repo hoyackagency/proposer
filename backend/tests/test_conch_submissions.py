@@ -420,6 +420,27 @@ def test_retry_response_loss_does_not_create_another_attempt(env) -> None:
     assert not job_calls(fake, "/start")
 
 
+def test_interrupted_recording_can_be_retried_and_is_not_polled(env) -> None:
+    http, engine, fake, _, _ = env
+    proposal_id = make_proposal(engine)
+    created = upload(http, proposal_id).json()
+    job = fake.jobs[created["job_id"]]
+    # Real Conch's recover_interrupted: execution_state "interrupted", status "failed".
+    job.update(status="failed", execution_state="interrupted")
+    listed = http.get(base(proposal_id)).json()[0]
+    assert listed["execution_state"] == "interrupted"
+    (row,) = rows(engine)
+    assert conch_submissions.is_active(row) is False
+    gets_before = len(job_calls(fake, ""))
+    http.get(base(proposal_id))  # settled: listing does not poll Conch for it again
+    assert len(job_calls(fake, "")) == gets_before
+
+    retried = http.post(f"{base(proposal_id)}/{created['id']}/retry")
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["attempt"] == 2 and retried.json()["execution_state"] == "held"
+    assert len(job_calls(fake, "/retry")) == 1 and not job_calls(fake, "/start")
+
+
 def test_retry_adopts_a_newer_remote_attempt_without_calling_retry(env) -> None:
     http, engine, fake, _, _ = env
     proposal_id = make_proposal(engine)

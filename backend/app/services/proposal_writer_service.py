@@ -501,6 +501,15 @@ def _link_definition_snapshot(session: Session, snapshot_id: UUID, run: AgentRun
         session.commit()
 
 
+def with_definition_snapshot(run: AgentRun, payload: dict) -> dict:
+    """The payload a writer records as run.input_json, keeping the definition_snapshot_id the run was created with.
+
+    Gov, Planning and Thunderstaff rebuild their input at completion; the completion commit is where the review outbox
+    reads it, so the snapshot id must already be there (_record_definition_snapshot_safely stays as a backstop)."""
+    snapshot_id = _loads_dict(run.input_json).get("definition_snapshot_id")
+    return {**payload, "definition_snapshot_id": snapshot_id} if snapshot_id else payload
+
+
 def _record_definition_snapshot(session: Session, run: AgentRun, snapshot_id: UUID) -> None:
     data = _loads_dict(run.input_json)
     if data.get("definition_snapshot_id") == str(snapshot_id):
