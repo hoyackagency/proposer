@@ -17,6 +17,10 @@ DEFAULT_SETTINGS = {
     "resolution": "2K",
     "style": "editorial_illustration",
     "candidates_per_slot": 2,
+    "judge_profile": "cover-judge",
+    "cover_judge_enabled": True,
+    "cover_judge_max_retries": 2,
+    "cover_judge_auto_retry": False,
 }
 
 
@@ -26,11 +30,15 @@ class VisualConfig(BaseModel):
     resolution: Literal["1K", "2K", "4K"] = "2K"
     style: str = "editorial_illustration"
     candidates_per_slot: int = Field(default=2, ge=1, le=4)
+    judge_profile: str = "cover-judge"
+    cover_judge_enabled: bool = True
+    cover_judge_max_retries: int = Field(default=2, ge=0, le=5)
+    cover_judge_auto_retry: bool = False
 
 
 def load_config(session) -> VisualConfig:
     """The active config merged over the defaults. ValueError when a value is out of range or unknown; RuntimeError
-    when its profile (the art step's) is not attested and HERMES_REQUIRE_ATTESTATION is set."""
+    when its profile (the art step's, and the judge's while the judge is on) is not attested and HERMES_REQUIRE_ATTESTATION is set."""
     from app.services.visuals.prompts import STYLE_PRESETS
 
     record = session.exec(
@@ -50,4 +58,6 @@ def load_config(session) -> VisualConfig:
     if cfg.style not in STYLE_PRESETS:
         raise ValueError(f"Unknown visual style: {cfg.style}")
     hermes_client.require_attested(cfg.hermes_profile, "art")
+    if cfg.cover_judge_enabled:
+        hermes_client.require_attested(cfg.judge_profile, "judge")
     return cfg
