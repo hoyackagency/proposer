@@ -106,12 +106,11 @@ export function MeetingRecordings({ proposalId }: { proposalId: string }) {
   const cancelRef = useRef<HTMLButtonElement>(null);
 
   const invalidate = () => invalidateSourceQueries(queryClient, proposalId);
-  // A transcript imported by the inbox worker shows up through polling; refresh the sources and preview with it.
+  // A transcript imported by the inbox worker shows up through polling; refresh the sources, the preview and the
+  // proposal with it (the import makes the proposal source-backed, which switches the workspace's Generate path).
   const importedKey = (recordings.data ?? []).flatMap((recording) => recording.transcript_source_ids).sort().join(",");
   useEffect(() => {
-    if (!importedKey) return;
-    queryClient.invalidateQueries({ queryKey: ["sources", proposalId] });
-    queryClient.invalidateQueries({ queryKey: ["definition", proposalId] });
+    if (importedKey) invalidateSourceQueries(queryClient, proposalId);
   }, [importedKey, proposalId, queryClient]);
   const onError = (title: string) => (error: unknown) => toast({ status: "error", title, description: errorDetail(error) });
 

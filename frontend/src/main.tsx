@@ -1981,7 +1981,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     }
   };
   const onWriteError = (error: unknown) => {
-    toast({ status: "error", title: "Proposal generation failed", description: error instanceof Error ? error.message : "Unknown error" });
+    toast({ status: "error", title: "Proposal generation failed", description: errorDetail(error) });
   };
   const writeMutation = useMutation({
     mutationFn: async () => {

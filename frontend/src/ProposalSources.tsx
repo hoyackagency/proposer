@@ -80,6 +80,9 @@ export function ProposalSources({
   const [noteTitle, setNoteTitle] = useState("");
   const [noteText, setNoteText] = useState("");
   const [staleMessage, setStaleMessage] = useState<string | null>(null);
+  // The preview fetch that answered the stale 409; the message stays with that preview and clears on the next fetch.
+  const [staleShownAt, setStaleShownAt] = useState<number | null>(null);
+  const [staleSince, setStaleSince] = useState(0);
 
   const invalidate = () => invalidateSourceQueries(queryClient, proposalId);
   const onError = (title: string) => (error: unknown) => toast({ status: "error", title, description: errorDetail(error) });
@@ -132,6 +135,8 @@ export function ProposalSources({
       } catch (error) {
         if (error instanceof HttpError && error.status === 409) {
           setStaleMessage(STALE_PREVIEW_MESSAGE);
+          setStaleSince(Date.now());
+          setStaleShownAt(null);
           invalidate();
           return null;
         }
@@ -148,6 +153,17 @@ export function ProposalSources({
   useEffect(() => {
     onPendingChange?.(generate.isPending);
   }, [generate.isPending, onPendingChange]);
+
+  const previewUpdatedAt = definition.dataUpdatedAt;
+  useEffect(() => {
+    if (!staleMessage || definition.isFetching) return;
+    if (staleShownAt === null) {
+      if (previewUpdatedAt >= staleSince) setStaleShownAt(previewUpdatedAt);
+    } else if (previewUpdatedAt > staleShownAt) {
+      setStaleMessage(null);
+      setStaleShownAt(null);
+    }
+  }, [previewUpdatedAt, definition.isFetching, staleMessage, staleShownAt, staleSince]);
 
   const previewText = definition.data?.text ?? "";
   const previewLoading = definition.isFetching || !definition.data;

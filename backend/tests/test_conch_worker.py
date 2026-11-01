@@ -130,6 +130,20 @@ def test_ready_event_imports_one_unselected_source_and_marks_processed(env) -> N
     assert run_once(engine, client) is None  # nothing left to claim
 
 
+def test_worker_import_makes_the_proposal_source_backed(env) -> None:
+    """Ruling R13: a proposal whose only source is an uploaded recording's transcript switches to source mode."""
+    engine, fake, client = env
+    sub = make_submission(engine, fake)
+    with Session(engine) as session:
+        assert session.get(Proposal, sub.proposal_id).source_backed is False
+    bundle = fake.publish(make_bundle(sub.job_id))
+    add_event(engine, sub, revision=bundle["revision"])
+
+    assert run_once(engine, client) is not None
+    with Session(engine) as session:
+        assert session.get(Proposal, sub.proposal_id).source_backed is True
+
+
 # --- leases ---------------------------------------------------------------------------------------------------------
 
 def test_two_workers_never_import_the_same_event(env, monkeypatch) -> None:

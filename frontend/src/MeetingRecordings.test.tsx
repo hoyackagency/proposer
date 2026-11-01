@@ -118,3 +118,24 @@ it("hides the panel when Conch is disabled and shows the error when unreachable"
   expect(await screen.findByText(/Conch is unreachable/)).toBeTruthy();
   expect(screen.queryByLabelText("Recording file")).toBeNull();
 });
+
+it("a transcript imported while polling refreshes sources, the preview and the proposal", async () => {
+  const list = vi.spyOn(api, "listRecordings").mockResolvedValue([recording({ execution_state: "running", remote_status: "running" })]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <ChakraProvider>
+      <QueryClientProvider client={client}>
+        <MeetingRecordings proposalId="p" />
+      </QueryClientProvider>
+    </ChakraProvider>,
+  );
+  expect(await screen.findByText("Processing")).toBeTruthy();
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  list.mockResolvedValue([recording({ execution_state: "terminal", remote_status: "complete", import_state: "imported", transcript_source_ids: ["s1"] })]);
+  await client.refetchQueries({ queryKey: ["recordings", "p"] });
+  expect(await screen.findByText("Transcript available")).toBeTruthy();
+  await waitFor(() => {
+    const keys = invalidate.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey));
+    for (const key of [["sources", "p"], ["definition", "p"], ["proposal", "p"]]) expect(keys).toContain(JSON.stringify(key));
+  });
+});

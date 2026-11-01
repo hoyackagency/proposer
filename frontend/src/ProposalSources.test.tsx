@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ProposalSources } from "./ProposalSources";
 import { AgentRun, api, HttpError, ProposalSource } from "./api/client";
 
+const STALE = "Sources changed since the preview — review the updated preview";
 const REVISION = "abcdef0123456789".padEnd(64, "0");
 const JOB = "3f2a9c1e-0000-4000-8000-000000000001";
 
@@ -19,9 +20,12 @@ const transcript = (over: Partial<ProposalSource> = {}): ProposalSource => ({
 
 const preview = { text: "## Smartform Interrogation\n\nQ: Goal?\nA: SSO", manifest: [{ smartform_sha256: "x" }], definition_hash: "h1", chars: 42 };
 
-const view = (settings = () => ({ force_llm: true, research_mode: "plan" })) => (
+const view = (
+  settings = () => ({ force_llm: true, research_mode: "plan" }),
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) => (
   <ChakraProvider>
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <ProposalSources proposalId="p" writerSettings={settings} />
     </QueryClientProvider>
   </ChakraProvider>
@@ -101,4 +105,25 @@ it("generate is disabled while the preview is empty", async () => {
   render(view());
   await screen.findByText(/0 characters/);
   expect((screen.getByRole("button", { name: "Generate Proposal" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("the stale-preview message clears on the next preview fetch", async () => {
+  vi.spyOn(api, "listSources").mockResolvedValue([]);
+  const previewCall = vi.spyOn(api, "previewDefinition").mockResolvedValue(preview);
+  vi.spyOn(api, "createDefinitionSnapshot").mockRejectedValue(new HttpError(409, JSON.stringify({ detail: "stale" })));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(view(undefined, client));
+  const user = userEvent.setup();
+  const generate = await screen.findByRole("button", { name: "Generate Proposal" });
+  await waitFor(() => expect((generate as HTMLButtonElement).disabled).toBe(false));
+  const before = previewCall.mock.calls.length;
+  await user.click(generate);
+  expect(await screen.findByText(STALE)).toBeTruthy();
+  await waitFor(() => expect(previewCall.mock.calls.length).toBeGreaterThan(before));
+  // The refetched preview is the one the message asks the user to review: it stays visible with it.
+  await waitFor(() => expect((screen.getByRole("button", { name: "Generate Proposal" }) as HTMLButtonElement).disabled).toBe(false));
+  expect(screen.getByText(STALE)).toBeTruthy();
+  previewCall.mockResolvedValue({ ...preview, definition_hash: "h2" });
+  await client.refetchQueries({ queryKey: ["definition", "p"] });
+  await waitFor(() => expect(screen.queryByText(STALE)).toBeNull());
 });

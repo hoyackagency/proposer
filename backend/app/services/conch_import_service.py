@@ -14,7 +14,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app.models import ProposalSource
+from app.models import Proposal, ProposalSource
 from app.services.conch_client import ConchError
 
 
@@ -115,8 +115,15 @@ def _find_existing(session: Session, proposal_id: UUID, service_id: str, job_id:
 
 
 def import_bundle(session: Session, *, proposal_id: UUID, service_id: str, bundle: dict) -> ProposalSource:
-    """Store a validated bundle as an unselected, unreviewed source. Never commits; callers own the transaction."""
+    """Store a validated bundle as an unselected, unreviewed source. Never commits; callers own the transaction.
+
+    The owning proposal becomes source-backed (ruling R13): a transcript is a durable source even before review.
+    """
     job_id, revision = bundle["job_id"], bundle["revision"]
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is not None and not proposal.source_backed:
+        proposal.source_backed = True
+        session.add(proposal)
     existing = _find_existing(session, proposal_id, service_id, job_id, revision)
     if existing is not None:
         return existing
