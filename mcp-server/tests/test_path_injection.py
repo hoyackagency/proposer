@@ -144,3 +144,20 @@ def test_the_proposal_id_is_sent_in_its_canonical_form() -> None:
     for spelling in (PROPOSAL.upper(), "{" + PROPOSAL + "}", PROPOSAL.replace("-", "")):
         call(mcp, "get_visuals", {"proposal_id": spelling})
     assert [path for _, path, _ in sent] == [f"/proposals/{PROPOSAL}/visuals"] * 3
+
+
+@pytest.mark.parametrize("client_id", [
+    f"{PROPOSAL}/proposals?",
+    f"{PROPOSAL}#", f"{PROPOSAL}/logo", f"{PROPOSAL}/", "c1", "../x", "",
+])
+def test_delete_client_takes_only_a_client_uuid(client_id) -> None:
+    client, sent = recording_client()
+    with pytest.raises(ToolError, match="client_id"):
+        call(build_server(client), "delete_client", {"client_id": client_id})
+    assert sent == []
+
+
+def test_delete_client_sends_the_canonical_uuid() -> None:
+    client, sent = recording_client()
+    call(build_server(client), "delete_client", {"client_id": PROPOSAL.upper()})
+    assert [(m, p) for m, p, _ in sent] == [("DELETE", f"/clients/{PROPOSAL}")]

@@ -55,3 +55,39 @@ def test_proposals_filter_by_client(session) -> None:
     titles = {p["title"] for p in api(session).get("/api/v1/proposals", params={"client_id": str(a.id)}).json()}
     assert titles == {"A1", "A2"}
     assert api(session).get("/api/v1/proposals", params={"client_id": str(uuid4())}).json() == []
+
+
+def test_delete_client_204(session) -> None:
+    client = Client(company_name="Gone Co")
+    session.add(client); session.commit()
+    cid = client.id
+    assert api(session).delete(f"/api/v1/clients/{cid}").status_code == 204
+    assert api(session).get(f"/api/v1/clients/{cid}").status_code == 404
+
+
+def test_delete_client_404(session) -> None:
+    assert api(session).delete(f"/api/v1/clients/{uuid4()}").status_code == 404
+
+
+def test_delete_client_409_with_proposals(session) -> None:
+    client = Client(company_name="Busy Co")
+    session.add(client); session.commit()
+    session.add_all([Proposal(client_id=client.id, title="P1"), Proposal(client_id=client.id, title="P2")]); session.commit()
+    response = api(session).delete(f"/api/v1/clients/{client.id}")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "The client still has 2 proposal(s); delete them first"
+    assert api(session).get(f"/api/v1/clients/{client.id}").status_code == 200
+
+
+def test_delete_client_removes_logo_file(session, tmp_path, monkeypatch) -> None:
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "client_assets_dir", str(tmp_path / "assets"))
+    client = Client(company_name="Logo Co")
+    session.add(client); session.commit()
+    cid = client.id
+    up = api(session).post(f"/api/v1/clients/{cid}/logo", files={"logo": ("l.png", b"\x89PNGdata", "image/png")})
+    assert up.status_code == 200
+    logo = tmp_path / "assets" / f"{cid}.png"
+    assert logo.exists()
+    assert api(session).delete(f"/api/v1/clients/{cid}").status_code == 204
+    assert not logo.exists()
