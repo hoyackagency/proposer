@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Add pick_cover and retry_cover to the proposer MCP tool allowlist of a Hermes profile's config.yaml.
+"""Add the cover and source tools to the proposer MCP tool allowlist of a Hermes profile's config.yaml.
+
+The names are TOOLS below: pick_cover and retry_cover, and the recording and source read/review tools. Destructive tools
+(delete_client) are never added here: granting one is the owner's own edit.
 
 Usage: python3 scripts/ceo_allow_cover_tools.py ~/.hermes/profiles/ceo/config.yaml
 
@@ -18,7 +21,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-TOOLS = ("pick_cover", "retry_cover")
+TOOLS = ("pick_cover", "retry_cover", "list_recordings", "list_sources", "review_source", "get_definition_preview",
+         "create_definition_snapshot")
 ITEM = re.compile(r"^(\s*)-\s+(\S+)\s*$")
 
 

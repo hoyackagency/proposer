@@ -71,7 +71,7 @@ def delete_client(client_id: UUID, session: SessionDep) -> Response:
             target = Path(logo_path).resolve()
             if target.is_file() and target.is_relative_to(Path(get_settings().client_assets_dir).resolve()):
                 target.unlink(missing_ok=True)
-        except OSError:
+        except (OSError, RuntimeError):  # RuntimeError: resolve() on a symlink loop in older Pythons
             pass  # the row is gone; a stray file is harmless
     return Response(status_code=204)
 

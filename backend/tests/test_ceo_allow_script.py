@@ -47,7 +47,9 @@ def test_ceo_script_idempotent_with_backup(tmp_path) -> None:
     assert len(backups) == 1 and backups[0].read_text() == CONFIG
     loaded = yaml.safe_load(config.read_text())
     assert loaded["mcp_servers"]["proposer"]["tools"]["include"] == [
-        "get_visuals", "generate_visuals", "regenerate_visual", "update_visual_slot", "pick_cover", "retry_cover"]
+        "get_visuals", "generate_visuals", "regenerate_visual", "update_visual_slot", "pick_cover", "retry_cover",
+        "list_recordings", "list_sources", "review_source", "get_definition_preview", "create_definition_snapshot"]
+    assert "delete_client" not in config.read_text()  # destructive tools are the owner's to grant
     assert loaded["mcp_servers"]["other"]["tools"]["include"] == ["something_else"]  # only the proposer list changed
     assert loaded["platforms"] == {"api_server": {"enabled": True}}
     assert "+      - pick_cover" in first.stdout and "+      - retry_cover" in first.stdout
@@ -62,7 +64,10 @@ def test_ceo_script_adds_only_the_missing_tool(tmp_path) -> None:
     config.write_text(CONFIG.replace("      - update_visual_slot\n", "      - update_visual_slot\n      - pick_cover\n"))
     run(config)
     include = yaml.safe_load(config.read_text())["mcp_servers"]["proposer"]["tools"]["include"]
-    assert include.count("pick_cover") == 1 and include[-1] == "retry_cover"
+    assert include.count("pick_cover") == 1 and include[-1] == "create_definition_snapshot"
+    assert include[include.index("update_visual_slot") + 1:] == [
+        "pick_cover", "retry_cover", "list_recordings", "list_sources", "review_source", "get_definition_preview",
+        "create_definition_snapshot"]
 
 
 def test_ceo_script_refuses_a_config_without_the_list(tmp_path) -> None:

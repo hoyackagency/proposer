@@ -133,7 +133,7 @@ truth; the table is a copy and a test keeps every profile name here.
      `HERMES_REQUIRE_ATTESTATION=false` in the repo-root `.env` (Compose reads it for interpolation) or the shell
      running `docker compose`, then recreate the backend; `backend/.env` does not reach this setting. Then
      `curl -s http://localhost:8000/api/v1/llm/status` shows each role with its profile and whether it is
-     attested (9 of 9 roles attested).
+     attested (10 of 10 roles attested).
    - `POST http://localhost:8000/api/v1/adversarial/preflight` returns `"ready": true`: all 16 reviewers, plus
      `roles`, the attestation of the revision and auditor profiles the master revision runs on.
    - `python backend/scripts/live_smoke.py` runs one real write, one review and one export (about 10 minutes).
@@ -197,7 +197,7 @@ updated only after the backend that routes those steps elsewhere is running.
 4. **Rebuild the backend** (`docker compose up -d --build backend frontend`). It routes each step to its
    specialist and requires attestation by default.
 5. **Apply the writer:** `python hermes/bootstrap.py --apply --only proposal-writer`.
-6. **Confirm** `curl -s http://localhost:8000/api/v1/llm/status` shows 8 of 8 roles attested (at the time; now 9 of 9) before any write,
+6. **Confirm** `curl -s http://localhost:8000/api/v1/llm/status` shows 8 of 8 roles attested (at the time; now 10 of 10) before any write,
    then run `python backend/scripts/live_smoke.py` (exit 0).
 7. The old manifest `~/.hermes/secrets/proposer-review-profiles.json` is no longer written or mounted; delete it
    once the rollout is confirmed.

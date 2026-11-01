@@ -106,3 +106,20 @@ def test_delete_client_keeps_logo_outside_assets_dir(session, tmp_path, monkeypa
         session.add(client); session.commit()
         assert api(session).delete(f"/api/v1/clients/{client.id}").status_code == 204
         assert outside.exists()
+
+
+def test_delete_client_survives_a_logo_path_that_cannot_be_resolved(session, tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "client_assets_dir", str(tmp_path / "assets"))
+    client = Client(company_name="Loop Co", logo_path=str(tmp_path / "loop.png"))
+    session.add(client); session.commit()
+
+    def broken(self, strict=False):  # older Pythons raise RuntimeError on a symlink loop
+        raise RuntimeError("Symlink loop from 'loop.png'")
+
+    monkeypatch.setattr(Path, "resolve", broken)
+    assert api(session).delete(f"/api/v1/clients/{client.id}").status_code == 204
+    monkeypatch.undo()
+    assert api(session).get(f"/api/v1/clients/{client.id}").status_code == 404

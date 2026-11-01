@@ -291,3 +291,18 @@ def test_hint_rejected_with_no_retries_left() -> None:
     state["slots"][0]["budget"] = {"used": 3, "max": 3, "left": 0}
     hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
     assert "No retries are left" in hint and "no artwork" in hint and "paid image generation" not in hint
+
+
+def test_hint_after_the_owner_clears_a_judge_pick() -> None:
+    state = _judged("picked")
+    state["slots"][0].update(status="choose", approved_candidate_id=None, picked_by=None)
+    hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
+    assert "pick was cleared" in hint and "has no pick" in hint and "pick a candidate or regenerate" in hint
+    assert "No visual work is in progress" not in hint
+
+
+def test_module_docstring_does_not_say_the_judge_queues_retries() -> None:
+    from proposer_mcp.tools import visuals
+
+    flat = " ".join(visuals.__doc__.split())
+    assert "queue a bounded number of retries" not in flat and "never queues anything" in flat

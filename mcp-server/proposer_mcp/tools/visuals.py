@@ -1,9 +1,10 @@
 # mcp-server/proposer_mcp/tools/visuals.py
 """WS5 visuals: generate, inspect, edit the scene, regenerate, skip, pick and retry the cover.
 
-For new proposals a vision judge picks the cover itself and may queue a bounded number of retries. The agent reads that
-verdict here; pick_cover records a pick the owner names, and retry_cover (paid image generation) runs only on the owner's
-ask. Every call from this server acts as the agent, never as the owner.
+For new proposals a vision judge picks the cover from each settled batch by itself; it never queues anything (no retry,
+no new batch). The agent reads that verdict here; pick_cover records a pick the owner names, and retry_cover (paid image
+generation, within a bounded retry budget) runs only on the owner's ask. Every call from this server acts as the agent,
+never as the owner.
 """
 
 from __future__ import annotations
@@ -49,6 +50,9 @@ def _judge_sentence(slot: dict) -> str | None:
         return f"The judge is deciding on the {label}; poll get_visuals again shortly."
     if status == "picked" and slot.get("picked_by") == "judge":
         return f"The judge picked the {label} (index {verdict.get('index')}): {reason}."
+    if status == "picked" and not slot.get("has_pick"):
+        return (f"The judge's {label} pick was cleared, so the {label} has no pick. The owner can pick a candidate or "
+                "regenerate in the Visuals panel of the Proposer UI, or name one for pick_cover on the owner's ask.")
     if status == "rejected":
         if budget.get("left", 0) <= 0:
             return (f"The judge rejected every {label} candidate: {reason}.{kept} No retries are left, so the {label} "

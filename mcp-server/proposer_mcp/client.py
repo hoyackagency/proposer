@@ -41,7 +41,7 @@ class ProposerClient:
         if "?" in path or "#" in path:
             # httpx reads a `?` or `#` in a path as the start of the query or fragment. A tool argument that carried one
             # could cut off the rest of the path the tool built and reach a route the tool was never meant to (such as
-            # the UI-only pick route). No call site needs it: queries go through params=.
+            # a slot's pick route, from a tool that does not pick). No call site needs it: queries go through params=.
             raise ProposerError(
                 f"Refusing to send {method} {path!r}: a '?' or '#' in a path starts a query or fragment and changes "
                 "the route that is reached. Pass query values as params, and keep ids free of '?' and '#'."
