@@ -1,7 +1,7 @@
 // frontend/src/VisualsPanel.tsx
-import { Badge, Box, Button, HStack, Image, Input, Link, SimpleGrid, Spinner, Stack, Switch, Text, Textarea, useToast } from "@chakra-ui/react";
+import { AlertDialog, AlertDialogBody, AlertDialogContent, AlertDialogFooter, AlertDialogHeader, AlertDialogOverlay, Badge, Box, Button, HStack, Image, Input, Link, SimpleGrid, Spinner, Stack, Switch, Text, Textarea, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, errorDetail, visualImageUrl, type VisualCandidate, type VisualSlot, type VisualState } from "./api/client";
 
 const STATUS_COLOR: Record<VisualSlot["status"], string> = {
@@ -135,6 +135,11 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
     onSuccess: onState,
     onError: onError("Could not update the slot"),
   });
+  const retry = useMutation({
+    mutationFn: () => api.retryCover(proposalId, undefined),
+    onSuccess: onState,
+    onError: onError("Could not retry the cover"),
+  });
   const generating = slot.status === "generating";
   // A retired slot is read-only: no scene, no Save, no Regenerate, no Skip, no "Use this". Its pick can still be cleared.
   const legacy = Boolean(slot.legacy);
@@ -161,6 +166,7 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
           ) : null}
         </HStack>
       </HStack>
+      {!legacy && <JudgeNote slot={slot} onRetry={() => retry.mutate()} retrying={retry.isPending} />}
       <Text fontSize="xs" color="gray.600" mb={2}>{legacy ? LEGACY_PLACEMENT : PLACEMENT[slot.slot]}</Text>
       {!legacy && (
         <>
@@ -194,6 +200,68 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
         </HStack>
       )}
     </Box>
+  );
+}
+
+// How many images one batch makes: the candidates sharing the newest batch id (the judgement's, else the first
+// candidate's); 2 when no batch ids are known.
+function batchSize(slot: VisualSlot): number {
+  const newest = slot.judgement?.batch_id ?? slot.candidates.find((c) => c.batch_id)?.batch_id;
+  const size = newest ? slot.candidates.filter((c) => c.batch_id === newest).length : 0;
+  return size > 0 ? size : 2;
+}
+
+// The automatic cover judge's decision for a slot, and the confirmed retry it offers when it turned a batch down.
+function JudgeNote({ slot, onRetry, retrying }: { slot: VisualSlot; onRetry: () => void; retrying: boolean }) {
+  const [confirming, setConfirming] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const judgement = slot.judgement;
+  const lines: Array<{ text: string; color: string }> = [];
+  if (judgement?.status === "picked" && slot.picked_by === "judge") {
+    lines.push({ text: `Picked by the cover judge: ${judgement.reason ?? ""}`, color: "green.700" });
+  } else if (slot.picked_by === "owner" && slot.approved_candidate_id) {
+    lines.push({ text: "Picked by you", color: "gray.700" });
+  }
+  const rejected = judgement?.status === "rejected";
+  if (rejected) {
+    lines.push({
+      text: judgement.kept_earlier_pick
+        ? `Kept the earlier cover; the newer batch was rejected: ${judgement.reason ?? ""}`
+        : `Judge rejected all candidates: ${judgement.reason ?? ""}`,
+      color: "orange.700",
+    });
+  }
+  if (judgement?.status === "failed") lines.push({ text: `Judge failed: ${judgement.error ?? "unknown error"}`, color: "red.600" });
+  const exhausted = slot.budget != null && slot.budget.left <= 0;
+  const canRetry = rejected && slot.budget != null;
+  if (lines.length === 0 && !canRetry) return null;
+  const count = batchSize(slot);
+  return (
+    <Stack spacing={1} mb={2}>
+      {lines.map((line) => <Text key={line.text} fontSize="sm" color={line.color}>{line.text}</Text>)}
+      {canRetry && (
+        <HStack>
+          <Button size="xs" colorScheme="blue" variant="outline" onClick={() => setConfirming(true)} isLoading={retrying} isDisabled={exhausted}>
+            Retry with revised scene
+          </Button>
+          {exhausted && <Text fontSize="xs" color="red.600">Retry budget used — no artwork</Text>}
+        </HStack>
+      )}
+      <AlertDialog isOpen={confirming} leastDestructiveRef={cancelRef} onClose={() => setConfirming(false)}>
+        <AlertDialogOverlay>
+          <AlertDialogContent>
+            <AlertDialogHeader>Retry with revised scene</AlertDialogHeader>
+            <AlertDialogBody>
+              {`This generates ${count} new images on Comfy and uses one of your retries (${slot.budget?.left ?? 0} left). Continue?`}
+            </AlertDialogBody>
+            <AlertDialogFooter>
+              <Button ref={cancelRef} onClick={() => setConfirming(false)}>Cancel</Button>
+              <Button colorScheme="blue" ml={3} onClick={() => { setConfirming(false); onRetry(); }}>Retry with revised scene</Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialogOverlay>
+      </AlertDialog>
+    </Stack>
   );
 }
 

@@ -76,7 +76,23 @@ export type VisualCandidate = {
   approved: boolean;
   preview_url?: string | null;
   print_url?: string | null;
+  batch_id?: string | null;
 };
+
+export type CoverJudgement = {
+  status: "pending" | "running" | "picked" | "rejected" | "failed" | "skipped";
+  decision?: string | null;
+  index?: number | null;
+  candidate_id?: string | null;
+  reason?: string | null;
+  revised_scene?: string | null;
+  retry_number?: number | null;
+  error?: string | null;
+  batch_id?: string | null;
+  kept_earlier_pick: boolean;
+};
+
+export type VisualBudget = { used: number; max: number; left: number };
 
 export type VisualSlot = {
   slot: string;
@@ -86,6 +102,10 @@ export type VisualSlot = {
   scene?: string | null;
   caption?: string | null;
   approved_candidate_id?: string | null;
+  picked_by?: "owner" | "agent" | "judge" | null;
+  /** The automatic cover judge's latest verdict; null for a legacy slot or before any batch was judged. */
+  judgement?: CoverJudgement | null;
+  budget?: VisualBudget | null;
   skipped: boolean;
   /** A retired slot an older proposal still holds: shown read-only, never placed, only its pick can be cleared. */
   legacy?: boolean;
@@ -1103,11 +1123,13 @@ export const api = {
   visuals: (proposalId: string) => request<VisualState>(`/proposals/${proposalId}/visuals`),
   generateVisuals: (proposalId: string) => request<VisualState>(`/proposals/${proposalId}/visuals/generate`, { method: "POST" }),
   regenerateVisual: (proposalId: string, slot: string, scene?: string) =>
-    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}/regenerate`, { method: "POST", body: JSON.stringify(scene ? { scene } : {}) }),
+    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}/regenerate`, { method: "POST", body: JSON.stringify({ ...(scene ? { scene } : {}), actor: "owner" }) }),
   updateVisualSlot: (proposalId: string, slot: string, body: { scene?: string; caption?: string; skipped?: boolean }) =>
-    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}`, { method: "PUT", body: JSON.stringify(body) }),
+    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}`, { method: "PUT", body: JSON.stringify({ ...body, actor: "owner" }) }),
   pickVisual: (proposalId: string, slot: string, candidateId: string | null) =>
-    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}/pick`, { method: "POST", body: JSON.stringify({ candidate_id: candidateId }) }),
+    request<VisualState>(`/proposals/${proposalId}/visuals/${slot}/pick`, { method: "POST", body: JSON.stringify({ candidate_id: candidateId, actor: "owner" }) }),
+  retryCover: (proposalId: string, scene?: string) =>
+    request<VisualState>(`/proposals/${proposalId}/visuals/cover/retry`, { method: "POST", body: JSON.stringify(scene ? { scene } : {}) }),
   startReview: (proposalId: string, body: StartReviewBody) =>
     request<ReviewPanel>(`/proposals/${proposalId}/adversarial-reviews`, { method: "POST", body: JSON.stringify(body) }),
   cancelReview: (proposalId: string, panelId: string) =>
