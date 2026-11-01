@@ -317,7 +317,7 @@ def chat_text(profile: str, messages: list[dict], *, timeout: float,
                          reasoning_effort=reasoning_effort).content
 
 
-def chat_json_raw(profile: str, system: str, user: str, *, timeout: float,
+def chat_json_raw(profile: str, system: str, user: str | list[dict], *, timeout: float,
                   reasoning_effort: str | None = None, transport: httpx.BaseTransport | None = None) -> dict:
     """Return one JSON object without validation or retry; the caller validates item by item."""
     raw = chat_text(profile, [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -331,7 +331,7 @@ def chat_json_raw(profile: str, system: str, user: str, *, timeout: float,
     return value
 
 
-def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeout: float,
+def chat_json(profile: str, system: str, user: str | list[dict], model_cls: type[M], *, timeout: float,
               transport: httpx.BaseTransport | None = None, retries: int = 1,
               reasoning_effort: str | None = None) -> M:
     """Ask a Hermes profile for one JSON object that validates as model_cls.
@@ -340,6 +340,7 @@ def chat_json(profile: str, system: str, user: str, model_cls: type[M], *, timeo
     retries=0 makes a single attempt: the first invalid reply raises (the review path must not resend a prompt).
     Only an invalid reply is sent back: a HermesError from the call itself (the gateway gave up, a timeout, ...) ends
     the call at once.
+    `user` is a string or a list of content parts (text and image_url), sent as the user message content unchanged.
     The call runs in one gateway session, so the retry's correction continues the same conversation. reasoning_effort,
     when set, overrides the profile's effort on every post of the call.
     """

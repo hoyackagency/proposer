@@ -32,6 +32,7 @@ ROLES = {
     "auditor": "commitment-auditor",
     "layout": "layout-editor",
     "art": "art-director",
+    "judge": "cover-judge",
 }
 REVIEWERS = {f"adversary-{lens}-{family}" for lens in ("ceo", "cfo", "coo", "cto") for family in FAMILIES}
 
@@ -57,7 +58,7 @@ def test_root_is_the_repo_hermes_dir():
 
 
 def test_spec_declares_every_profile_and_role(spec):
-    assert len(spec.profiles) == 25
+    assert len(spec.profiles) == 26
     assert set(spec.profiles) == set(ROLES.values()) | REVIEWERS
     assert harness.role_profiles(spec) == ROLES
     assert spec.hermes_version
@@ -74,7 +75,7 @@ def test_spec_declares_every_profile_and_role(spec):
             assert (profile.model, profile.provider, profile.base_url) == FAMILIES[family]
             assert profile.reasoning_effort == "high"
             assert profile.extra_env == (("OLLAMA_API_KEY",) if family == "deepseek" else ())
-        elif name == "art-director":
+        elif name in ("art-director", "cover-judge"):
             assert profile.kind == "art"
             assert (profile.model, profile.provider, profile.base_url) == ("gpt-5.6-sol", *CODEX)
             assert profile.reasoning_effort == "medium" and profile.extra_env == ()
@@ -322,8 +323,10 @@ def test_render_leaves_providers_alone_without_a_declared_budget(spec):
 
 
 def test_the_real_declaration_gives_every_specialist_a_1500s_budget_and_nobody_else(spec):
+    # The cover judge is the one non-specialist with a budget: one vision call, 300 s.
     for name, profile in spec.profiles.items():
-        assert profile.stale_timeout_seconds == (1500 if profile.kind == "specialist" else None), name
+        expected = 1500 if profile.kind == "specialist" else 300 if name == "cover-judge" else None
+        assert profile.stale_timeout_seconds == expected, name
 
 
 @pytest.mark.parametrize("value", [0, -5, "1500", True, 1.5, 1500.0])

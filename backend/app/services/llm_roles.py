@@ -28,11 +28,12 @@ FALLBACK_ROLES: dict[str, str] = {
     "auditor": "commitment-auditor",
     "layout": "layout-editor",
     "art": "art-director",
+    "judge": "cover-judge",
 }
 # Ruling W: art and reviewer profiles are never writer-family profiles, so they never join the writer allowlist.
 NON_WRITER_KINDS = frozenset({"art", "reviewer"})
 FALLBACK_NON_WRITER_PROFILES = frozenset(
-    {"art-director"}
+    {"art-director", "cover-judge"}
     | {f"adversary-{lens}-{family}" for lens in ("ceo", "cfo", "coo", "cto") for family in ("sol", "astra", "deepseek", "grok")}
 )
 HERMES_DIRS = (Path("/app/hermes"), REPO_ROOT / "hermes")
@@ -57,6 +58,7 @@ CALLER_ROLES: dict[str, tuple[str, ...]] = {
     "review.audit": ("auditor",),
     "layout.kit": ("layout",),
     "visuals.scenes": ("art",),
+    "visuals.judge": ("judge",),
 }
 
 

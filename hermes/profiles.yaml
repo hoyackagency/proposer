@@ -127,6 +127,18 @@ profiles:
     max_turns: 4
     soul: souls/art-director.md
     extra_env: []
+  # Cover-art judge: sees the candidate covers and picks one or asks for a new scene (vision).
+  cover-judge:
+    kind: art
+    roles: [judge]
+    model: gpt-5.6-sol
+    provider: openai-codex
+    base_url: https://chatgpt.com/backend-api/codex
+    reasoning_effort: medium
+    max_turns: 4
+    stale_timeout_seconds: 300
+    soul: souls/cover-judge.md
+    extra_env: []
   # The adversarial review panel: four lenses across four models (as live).
   adversary-ceo-sol:
     kind: reviewer

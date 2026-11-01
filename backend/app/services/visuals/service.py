@@ -6,17 +6,22 @@ with `legacy: true`; an action on one is refused with a 409, except clearing a p
 from __future__ import annotations
 
 import json
+import logging
 import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
+from sqlalchemy import func
 from sqlmodel import select
 
 from app.models import Client
-from app.models.visual import ProposalVisualCandidate, ProposalVisualRequest, ProposalVisualSlot
+from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
+                               ProposalVisualSlot)
 from app.services.visuals import guard, prompts, slots, storage
 from app.services.visuals.config import VisualConfig, load_config
 
+LOG = logging.getLogger(__name__)
 ACTIVE = ("queued", "writing")
 IN_FLIGHT = ("queued", "submitted")
 UNSET = object()
@@ -142,6 +147,7 @@ def _candidate_payload(candidate: ProposalVisualCandidate, approved_id) -> dict:
         "error": candidate.error,
         "created_at": candidate.created_at.isoformat() if candidate.created_at else None,
         "approved": candidate.id == approved_id,
+        "batch_id": str(candidate.batch_id) if candidate.batch_id else None,
         "preview_url": _image_url(candidate.proposal_id, candidate.id, "preview") if ready else None,
         "print_url": _image_url(candidate.proposal_id, candidate.id, "print") if ready else None,
     }
@@ -155,6 +161,29 @@ def _request_payload(request: ProposalVisualRequest | None) -> dict | None:
         "active": request.status in ACTIVE,
         "created_at": request.created_at.isoformat() if request.created_at else None,
         "finished_at": request.finished_at.isoformat() if request.finished_at else None,
+    }
+
+
+def _judgement_payload(session, proposal_id, key: str, row: ProposalVisualSlot | None, grouped: list) -> dict | None:
+    """The latest verdict for the slot, or None. kept_earlier_pick is derived, not stored: the judge turned the newest
+    batch down (rejected, failed or skipped) while its own earlier pick, from another batch, stays placed."""
+    judgement = latest_judgement(session, proposal_id, key)
+    if judgement is None:
+        return None
+    picked = next((c for c in grouped if row is not None and c.id == row.approved_candidate_id), None)
+    kept = (judgement.status in ("rejected", "failed", "skipped") and row is not None and row.picked_by == "judge"
+            and picked is not None and picked.batch_id != judgement.batch_id)
+    return {
+        "status": judgement.status,
+        "decision": judgement.status,
+        "index": judgement.index,
+        "candidate_id": str(judgement.candidate_id) if judgement.candidate_id else None,
+        "reason": judgement.reason,
+        "revised_scene": judgement.revised_scene,
+        "retry_number": judgement.retry_number,
+        "error": judgement.error,
+        "batch_id": str(judgement.batch_id),
+        "kept_earlier_pick": bool(kept),
     }
 
 
@@ -181,6 +210,9 @@ def state(session, proposal) -> dict:
             "scene": row.scene if row else None, "caption": row.caption if row else None,
             "approved_candidate_id": str(approved_id) if approved_id else None,
             "skipped": bool(row.skipped) if row else False,
+            "picked_by": (row.picked_by if row else None) if approved_id else None,
+            "judgement": None if legacy else _judgement_payload(session, proposal.id, slot.key, row, grouped[slot.key]),
+            "budget": None if legacy else budget(session, proposal.id, slot.key),
             "candidates": [_candidate_payload(c, approved_id) for c in grouped[slot.key]],
         })
     return {
@@ -247,12 +279,13 @@ def slot_row(session, proposal_id, key: str) -> ProposalVisualSlot:
 
 
 def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConfig) -> list[ProposalVisualCandidate]:
-    """Queue cfg.candidates_per_slot candidates for one slot. The caller commits."""
+    """Queue cfg.candidates_per_slot candidates for one slot as one batch (one shared batch_id). The caller commits."""
     slot = slots.get(key)
     prompt = prompts.build(key, scene, cfg.style)
+    batch_id = uuid4()
     queued = []
     for _ in range(cfg.candidates_per_slot):
-        candidate = ProposalVisualCandidate(proposal_id=proposal_id, slot=key, scene=scene, prompt=prompt,
+        candidate = ProposalVisualCandidate(proposal_id=proposal_id, slot=key, scene=scene, prompt=prompt, batch_id=batch_id,
                                             model=cfg.image_model, resolution=cfg.resolution,
                                             aspect_ratio=slot.aspect_ratio, seed=random.randint(0, 2**31 - 1))
         session.add(candidate)
@@ -260,7 +293,10 @@ def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConf
     return queued
 
 
-def start_generation(session, proposal) -> ProposalVisualRequest:
+def start_generation(session, proposal, actor: str = "agent") -> ProposalVisualRequest:
+    """Queue the art director for every open slot. An agent's Generate on a judge-eligible proposal is refused (409) once
+    the cover's retry budget is used, like an agent regenerate or retry; the owner's is never refused for budget and,
+    once every check passed, starts a new budget (owner_reset_at)."""
     from app.services.proposal_writer_service import _latest_writer_run, lock_proposal_drafts
 
     _require_standard(session, proposal)
@@ -274,15 +310,56 @@ def start_generation(session, proposal) -> ProposalVisualRequest:
     wanted = [key for key, status in statuses(session, proposal.id).items() if status not in ("approved", "skipped", "generating")]
     if not wanted:
         raise VisualRejected("Every slot is approved, skipped or generating")
+    if actor != "owner" and JUDGE_SLOT in wanted and judge_eligible(session, proposal):
+        _require_budget(session, proposal.id, JUDGE_SLOT)
     run = _latest_writer_run(session, proposal.id)
     request = ProposalVisualRequest(proposal_id=proposal.id, slots_json=json.dumps(wanted), draft_run_id=run.id if run else None)
     session.add(request)
+    if actor == "owner" and JUDGE_SLOT in wanted:  # only after every check passed: a refused Generate leaves the row alone
+        row = slot_row(session, proposal.id, JUDGE_SLOT)
+        row.updated_at = row.owner_reset_at = _now()
     session.commit()
     session.refresh(request)
     return request
 
 
-def regenerate(session, proposal, key: str, scene: str | None = None) -> list[ProposalVisualCandidate]:
+BUDGET_EXHAUSTED = "retry budget used; no artwork"
+
+
+def budget(session, proposal_id, key: str) -> dict:
+    """The slot's batch budget: the batches (distinct batch_id) the slot holds that were created after the owner's last
+    own action (all of them when there was none), except a batch whose judgement is skipped, against
+    1 + cover_judge_max_retries. A batch counts from the moment it is queued, so every Generate, regenerate and retry
+    uses budget whether or not the judge has seen it yet. {"used", "max", "left"}."""
+    row = session.exec(select(ProposalVisualSlot).where(ProposalVisualSlot.proposal_id == proposal_id,
+                                                        ProposalVisualSlot.slot == key)).first()
+    reset = _aware(row.owner_reset_at) if row is not None and row.owner_reset_at is not None else None
+    starts = session.exec(select(ProposalVisualCandidate.batch_id, func.min(ProposalVisualCandidate.created_at)).where(
+        ProposalVisualCandidate.proposal_id == proposal_id, ProposalVisualCandidate.slot == key,
+        ProposalVisualCandidate.batch_id.is_not(None)).group_by(ProposalVisualCandidate.batch_id)).all()
+    skipped = set(session.exec(select(ProposalVisualJudgement.batch_id).where(
+        ProposalVisualJudgement.proposal_id == proposal_id, ProposalVisualJudgement.slot == key,
+        ProposalVisualJudgement.status == "skipped")).all())
+    used = sum(1 for batch_id, created in starts
+               if batch_id not in skipped and (reset is None or _aware(created) >= reset))
+    try:
+        retries = load_config(session).cover_judge_max_retries
+    except (ValueError, RuntimeError) as exc:
+        LOG.warning("cover retry budget: the visuals config could not be loaded (%s); using the default %d retries", exc,
+                    VisualConfig().cover_judge_max_retries)
+        retries = VisualConfig().cover_judge_max_retries
+    maximum = 1 + retries
+    return {"used": used, "max": maximum, "left": max(maximum - used, 0)}
+
+
+def _require_budget(session, proposal_id, key: str) -> None:
+    if budget(session, proposal_id, key)["left"] <= 0:
+        raise VisualConflict(BUDGET_EXHAUSTED)
+
+
+def regenerate(session, proposal, key: str, scene: str | None = None, actor: str = "agent") -> list[ProposalVisualCandidate]:
+    """New candidates for a slot. The owner's regenerate starts a new retry budget; an agent's counts against it and is
+    refused (409) once 1 + cover_judge_max_retries batches are used."""
     _require_active(key)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)
@@ -293,6 +370,8 @@ def regenerate(session, proposal, key: str, scene: str | None = None) -> list[Pr
     if credits_exhausted():  # likewise before any config or scene write: nothing is queued for an account Comfy just refused
         raise VisualConflict(CREDITS_MESSAGE)
     cfg = _config(session)
+    if actor != "owner":
+        _require_budget(session, proposal.id, key)
     row = slot_row(session, proposal.id, key)
     if scene is not None:
         problems = guard.check_scene(scene, session.get(Client, proposal.client_id))
@@ -303,12 +382,50 @@ def regenerate(session, proposal, key: str, scene: str | None = None) -> list[Pr
         raise VisualRejected("Generate visuals first or provide a scene")
     row.skipped = False
     row.updated_at = _now()
+    if actor == "owner":  # only after every check passed: a refused owner action leaves the row alone
+        row.owner_reset_at = row.updated_at
     queued = queue_candidates(session, proposal.id, key, row.scene, cfg)
     session.commit()
     return queued
 
 
-def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skipped=UNSET) -> ProposalVisualSlot:
+def retry_cover(session, proposal, *, scene: str | None = None) -> list[ProposalVisualCandidate]:
+    """Queue a new cover batch from the judge's revised scene (or a guarded override). Never automatic: nothing reads
+    cover_judge_auto_retry yet, it is the switch for a later go-ahead. A retry never resets the budget; only an owner
+    action in the UI does. Refused (409) with no scene, a batch in flight, a review running, an owner or agent pick,
+    a skipped cover or a used budget."""
+    key = JUDGE_SLOT
+    _require_standard(session, proposal)
+    _require_no_review(session, proposal)
+    if _covered(session, proposal.id, key) or _in_flight(session, proposal.id, key):
+        raise VisualConflict("New images for this slot are still being generated; wait for them to finish")
+    row = slot_row(session, proposal.id, key)
+    if protected_pick(row):
+        raise VisualConflict("The cover already has an explicit pick; clear it to retry")
+    if row.skipped:
+        raise VisualConflict("The cover is skipped")
+    if credits_exhausted():
+        raise VisualConflict(CREDITS_MESSAGE)
+    if scene is not None:
+        problems = guard.check_scene(scene, session.get(Client, proposal.client_id))
+        if problems:
+            raise VisualRejected("; ".join(problems))
+        text = " ".join(scene.split())
+    else:
+        latest = latest_judgement(session, proposal.id, key)
+        text = latest.revised_scene if latest is not None and latest.status == "rejected" else None
+        if not text:
+            raise VisualConflict("No revised scene to retry with; the judge has not rejected a batch with one")
+    cfg = _config(session)
+    _require_budget(session, proposal.id, key)
+    row.scene = text
+    row.updated_at = _now()
+    queued = queue_candidates(session, proposal.id, key, text, cfg)
+    session.commit()
+    return queued
+
+
+def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skipped=UNSET, actor: str = "agent") -> ProposalVisualSlot:
     slot = _require_active(key)
     if (scene is not UNSET or caption is not UNSET) and _covered(session, proposal.id, key):
         raise VisualConflict("The art director is writing this slot's scene; wait for it to finish")
@@ -329,12 +446,17 @@ def update_slot(session, proposal, key: str, *, scene=UNSET, caption=UNSET, skip
     if skipped is not UNSET:
         row.skipped = bool(skipped)
     row.updated_at = _now()
+    if actor == "owner":
+        row.owner_reset_at = row.updated_at
     session.commit()
     session.refresh(row)
     return row
 
 
-def pick(session, proposal, key: str, candidate_id) -> ProposalVisualSlot:
+def pick(session, proposal, key: str, candidate_id, *, picked_by: str = "agent", actor: str | None = None) -> ProposalVisualSlot:
+    """Pick a ready candidate (recording who: owner, agent or judge) or clear the pick (candidate_id None). An owner
+    pick or clear (actor, which defaults to picked_by) starts a new retry budget and ends the judge's claim on the
+    batches that already exist (owner_reset_at); agent and judge actions do not."""
     if candidate_id is None:
         slots.get(key)  # "Clear pick" stays possible on a retired slot an older proposal still holds a pick in
     else:
@@ -342,6 +464,7 @@ def pick(session, proposal, key: str, candidate_id) -> ProposalVisualSlot:
     row = slot_row(session, proposal.id, key)
     if candidate_id is None:
         row.approved_candidate_id = None
+        row.picked_by = None
     else:
         candidate = session.get(ProposalVisualCandidate, candidate_id)
         if candidate is None or candidate.proposal_id != proposal.id or candidate.slot != key:
@@ -349,8 +472,11 @@ def pick(session, proposal, key: str, candidate_id) -> ProposalVisualSlot:
         if candidate.status != "ready":
             raise VisualConflict("Only a ready candidate can be picked")
         row.approved_candidate_id = candidate.id
+        row.picked_by = picked_by
         row.skipped = False
     row.updated_at = _now()
+    if (actor or picked_by) == "owner":
+        row.owner_reset_at = row.updated_at
     session.commit()
     session.refresh(row)
     return row
@@ -365,3 +491,43 @@ def candidate_file(session, proposal_id, candidate_id, size: str) -> Path:
     if path is None or not path.is_file():
         raise LookupError("Image not found")
     return path
+
+
+# --- the cover judge -------------------------------------------------------------------------------------------
+
+JUDGE_SLOT = "cover"
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def judge_since(session) -> datetime | None:
+    """The judge cut-off (migration 0010's run time); None when the row is missing, and then nothing is judged."""
+    state = session.get(CoverJudgeState, 1)
+    return _aware(state.since_at) if state is not None and state.since_at is not None else None
+
+
+def judge_eligible(session, proposal) -> bool:
+    """Whether the cover judge may run for this proposal: created at or after the cut-off, visuals apply (switch on,
+    standard draft) and cover_judge_enabled. A config the visuals worker cannot load (or an unattested judge) is no."""
+    since = judge_since(session)
+    if since is None or proposal is None or proposal.created_at is None or _aware(proposal.created_at) < since:
+        return False
+    if not applies(session, proposal, standard_draft(session, proposal)):
+        return False
+    try:
+        return load_config(session).cover_judge_enabled
+    except (ValueError, RuntimeError):
+        return False
+
+
+def latest_judgement(session, proposal_id, key: str) -> ProposalVisualJudgement | None:
+    return session.exec(select(ProposalVisualJudgement).where(ProposalVisualJudgement.proposal_id == proposal_id,
+                                                              ProposalVisualJudgement.slot == key)
+                        .order_by(ProposalVisualJudgement.created_at.desc())).first()
+
+
+def protected_pick(row: ProposalVisualSlot | None) -> bool:
+    """A pick the judge never replaces: the owner's, an agent's, or one from before picked_by existed."""
+    return row is not None and row.approved_candidate_id is not None and row.picked_by != "judge"

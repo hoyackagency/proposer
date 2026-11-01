@@ -3,12 +3,13 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Response, UploadFile
+from sqlalchemy import func
 from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.core.config import get_settings
-from app.models import Client
+from app.models import Client, Proposal
 from app.schemas.client import ClientCreate, ClientRead, ClientUpdate
 
 router = APIRouter(prefix="/clients", tags=["clients"])
@@ -51,6 +52,28 @@ def update_client(client_id: UUID, payload: ClientUpdate, session: SessionDep) -
     session.commit()
     session.refresh(client)
     return client
+
+
+@router.delete("/{client_id}", status_code=204)
+def delete_client(client_id: UUID, session: SessionDep) -> Response:
+    """Delete a client with no proposals (proposal.client_id is the only reference), then its stored logo file."""
+    client = session.get(Client, client_id)
+    if client is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+    count = session.exec(select(func.count()).select_from(Proposal).where(Proposal.client_id == client_id)).one()
+    if count:
+        raise HTTPException(status_code=409, detail=f"The client still has {count} proposal(s); delete them first")
+    logo_path = client.logo_path
+    session.delete(client)
+    session.commit()
+    if logo_path:
+        try:
+            target = Path(logo_path).resolve()
+            if target.is_file() and target.is_relative_to(Path(get_settings().client_assets_dir).resolve()):
+                target.unlink(missing_ok=True)
+        except (OSError, RuntimeError):  # RuntimeError: resolve() on a symlink loop in older Pythons
+            pass  # the row is gone; a stray file is harmless
+    return Response(status_code=204)
 
 
 @router.post("/{client_id}/logo", response_model=ClientRead)

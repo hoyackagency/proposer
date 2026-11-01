@@ -1,4 +1,4 @@
-"""WS5 visuals: state, generation, scene edits, picks (UI only) and image files.
+"""WS5 visuals: state, generation, scene edits, picks and image files.
 
 One slot is active, the cover. The retired slot keys older proposals still hold are listed in the state with
 `legacy: true` and are read-only: a regenerate, a scene edit, a skip or a pick of a candidate on one is a 409
@@ -18,7 +18,21 @@ from app.services.visuals import service
 router = APIRouter(tags=["visuals"])
 
 
+# Who acts. Proposer has no auth, so the field is self-declared and fails closed: a body that omits it is an agent, which
+# counts against the cover retry budget and never resets it. The panel sends "owner" explicitly.
+Actor = Literal["owner", "agent"]
+
+
+class GenerateBody(BaseModel):
+    actor: Actor = "agent"
+
+
 class RegenerateBody(BaseModel):
+    scene: str | None = None
+    actor: Actor = "agent"
+
+
+class RetryBody(BaseModel):
     scene: str | None = None
 
 
@@ -26,10 +40,12 @@ class SlotUpdate(BaseModel):
     scene: str | None = None
     caption: str | None = None
     skipped: bool | None = None
+    actor: Actor = "agent"
 
 
 class PickBody(BaseModel):
     candidate_id: UUID | None = None
+    actor: Actor = "agent"
 
 
 def _proposal(session, proposal_id: UUID) -> Proposal:
@@ -56,16 +72,27 @@ def get_visuals(proposal_id: UUID, session: SessionDep) -> dict:
 
 
 @router.post("/proposals/{proposal_id}/visuals/generate")
-def generate_visuals(proposal_id: UUID, session: SessionDep) -> dict:
+def generate_visuals(proposal_id: UUID, session: SessionDep, body: GenerateBody | None = None) -> dict:
+    """Queue the art director. A body-less call is an agent's: on a judge-eligible proposal it is a 409 once the cover's
+    retry budget is used. The owner's Generate (actor "owner") is never refused for budget and starts a new one."""
     proposal = _proposal(session, proposal_id)
-    _call(service.start_generation, session, proposal)
+    _call(service.start_generation, session, proposal, (body or GenerateBody()).actor)
+    return service.state(session, proposal)
+
+
+@router.post("/proposals/{proposal_id}/visuals/cover/retry")
+def retry_cover(proposal_id: UUID, body: RetryBody, session: SessionDep) -> dict:
+    """Queue a new cover batch from the judge's revised scene (or `scene`, guarded). Paid image generation, never
+    automatic. 409 with no scene, a batch in flight, a review running, an explicit pick or a used budget."""
+    proposal = _proposal(session, proposal_id)
+    _call(service.retry_cover, session, proposal, scene=body.scene)
     return service.state(session, proposal)
 
 
 @router.post("/proposals/{proposal_id}/visuals/{slot}/regenerate")
 def regenerate_visual(proposal_id: UUID, slot: str, body: RegenerateBody, session: SessionDep) -> dict:
     proposal = _proposal(session, proposal_id)
-    _call(service.regenerate, session, proposal, slot, body.scene)
+    _call(service.regenerate, session, proposal, slot, body.scene, body.actor)
     return service.state(session, proposal)
 
 
@@ -79,9 +106,10 @@ def update_visual_slot(proposal_id: UUID, slot: str, body: SlotUpdate, session: 
 
 @router.post("/proposals/{proposal_id}/visuals/{slot}/pick")
 def pick_visual(proposal_id: UUID, slot: str, body: PickBody, session: SessionDep) -> dict:
-    """UI only: the MCP server deliberately has no pick tool, so a person always looks at the images."""
+    """Pick a ready candidate or clear the pick. `actor` (agent when omitted) is recorded as picked_by; an owner pick or clear
+    starts a new cover retry budget."""
     proposal = _proposal(session, proposal_id)
-    _call(service.pick, session, proposal, slot, body.candidate_id)
+    _call(service.pick, session, proposal, slot, body.candidate_id, picked_by=body.actor, actor=body.actor)
     return service.state(session, proposal)
 
 

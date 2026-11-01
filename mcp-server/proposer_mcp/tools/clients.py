@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from uuid import UUID
 
 from ..client import ProposerClient
 from ._util import compact
@@ -109,3 +110,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
             source_id=source_id,
         )
         return client.patch(f"/clients/{client_id}", json=body)
+
+    @mcp.tool()
+    def delete_client(client_id: UUID) -> dict:
+        """Delete a client (company) and its stored logo. This cannot be undone.
+
+        Refused (409) while any proposals exist for the client: delete them first with delete_proposal.
+        """
+        return client.delete(f"/clients/{str(client_id)}")

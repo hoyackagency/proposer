@@ -200,3 +200,20 @@ def test_bundle_error_messages() -> None:
     assert retryable is False and "not usable" in message
     message, retryable = msg(404, "NOT_FOUND")
     assert retryable is False and "revision no longer available" in message
+
+
+def test_zero_utterances_rejected(session, proposal) -> None:
+    bundle = make_bundle(JOB, utterances=0)
+    assert bundle["revision"] == revision_of(bundle)
+    with pytest.raises(BundleInvalid, match="The transcript has no spoken text"):
+        _ok(bundle)
+    assert session.exec(select(ProposalSource)).all() == []
+
+
+def test_blank_utterances_rejected(session, proposal) -> None:
+    bundle = make_bundle(JOB, utterances=2, last_text="   ")
+    bundle["utterances"][0]["text"] = "\n\t "
+    bundle["revision"] = revision_of(bundle)
+    with pytest.raises(BundleInvalid, match="The transcript has no spoken text"):
+        _ok(bundle)
+    assert session.exec(select(ProposalSource)).all() == []

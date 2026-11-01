@@ -6,7 +6,7 @@ and alembic_version land there). Alembic owns the Postgres schema only; on SQLit
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
@@ -46,6 +46,8 @@ CASCADE_FKS = (
 )
 # 0009_conch_sources: sources and snapshots go with their proposal. Head state only: a downgrade below 0009 drops them.
 CASCADE_FKS_0009 = ("proposalsource_proposal_id_fkey", "proposaldefinitionsnapshot_proposal_id_fkey")
+# 0010_cover_judge: a judgement goes with its proposal.
+CASCADE_FKS_0010 = ("proposal_visual_judgement_proposal_id_fkey",)
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -212,8 +214,8 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 28
-    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009}, **{name: "n" for name in SET_NULL_FKS}, RESTRICT_FK: "r"}
+    assert len(actions) == 29
+    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010}, **{name: "n" for name in SET_NULL_FKS}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:
@@ -227,6 +229,47 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert {types[key] for key in TIMESTAMPTZ_COLUMNS} == {"timestamp without time zone"}
     with postgres.connect() as connection:
         assert connection.execute(text("SELECT created_at FROM proposal LIMIT 1")).scalar() == datetime(2026, 5, 19, 20, 7, 27, 642000)
+
+
+def test_0010_cover_judge_marks_existing_picks_and_records_the_cut_off(postgres) -> None:
+    """0010: existing picks become the owner's, old candidates keep no batch id, the cut-off is the migration's run
+    time; downgrade drops the judgement and cut-off tables and the three columns."""
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        ids = live_shaped_rows(connection)
+    _alembic(postgres, "upgrade", "0009")
+    picked, unpicked = uuid4(), uuid4()
+    with postgres.begin() as connection:
+        for slot_id, proposal, approved in ((picked, ids["proposal_a"], ids["candidate"]), (unpicked, ids["proposal_b"], None)):
+            connection.execute(text(
+                "INSERT INTO proposal_visual_slot (id, proposal_id, slot, approved_candidate_id, skipped, updated_at) "
+                "VALUES (:id, :proposal, 'cover', :approved, false, now())"),
+                {"id": slot_id, "proposal": proposal, "approved": approved})
+    before = datetime.now(timezone.utc)
+    _alembic(postgres, "upgrade", "0010")
+    after = datetime.now(timezone.utc)
+
+    with postgres.connect() as connection:
+        picked_by = dict(connection.execute(text("SELECT id, picked_by FROM proposal_visual_slot")).all())
+        batch_ids = connection.execute(text("SELECT batch_id FROM proposal_visual_candidate")).scalars().all()
+        state = connection.execute(text("SELECT id, since_at FROM cover_judge_state")).all()
+        resets = connection.execute(text("SELECT owner_reset_at FROM proposal_visual_slot")).scalars().all()
+    assert picked_by == {picked: "owner", unpicked: None}
+    assert batch_ids == [None] and resets == [None, None]
+    assert len(state) == 1 and state[0][0] == 1 and before - timedelta(seconds=5) <= state[0][1] <= after + timedelta(seconds=5)
+    inspector = inspect(postgres)
+    assert {c["name"] for c in inspector.get_columns("proposal_visual_judgement")} == {
+        c.name for c in SQLModel.metadata.tables["proposal_visual_judgement"].columns}
+    assert _delete_actions(postgres)["proposal_visual_judgement_proposal_id_fkey"] == "c"
+
+    _alembic(postgres, "downgrade", "0009")
+    inspector = inspect(postgres)
+    assert not {"proposal_visual_judgement", "cover_judge_state"} & set(inspector.get_table_names())
+    assert not {"picked_by", "owner_reset_at"} & {c["name"] for c in inspector.get_columns("proposal_visual_slot")}
+    assert "batch_id" not in {c["name"] for c in inspector.get_columns("proposal_visual_candidate")}
+    with postgres.connect() as connection:
+        assert connection.execute(text("SELECT approved_candidate_id FROM proposal_visual_slot WHERE id = :id"),
+                                  {"id": picked}).scalar() == ids["candidate"]
 
 
 def test_cascade_delete_on_postgres(postgres) -> None:

@@ -58,8 +58,12 @@ def _profile(name: str) -> dict:
 
 
 def _role_profile(session, role: str) -> str:
-    """The profile that answers `role`: the visuals default for art (as art_director above), else llm_roles."""
-    return _VISUAL_DEFAULTS["hermes_profile"] if role == "art" else llm_roles.profile_for(role, session=session)
+    """The profile that answers `role`: the visuals defaults for art and judge (as art_director above), else llm_roles."""
+    if role == "art":
+        return _VISUAL_DEFAULTS["hermes_profile"]
+    if role == "judge":
+        return _VISUAL_DEFAULTS.get("judge_profile", "cover-judge")
+    return llm_roles.profile_for(role, session=session)
 
 
 def _role(session, role: str, verified_at: str | None) -> dict:

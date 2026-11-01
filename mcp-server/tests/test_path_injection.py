@@ -1,8 +1,8 @@
 # mcp-server/tests/test_path_injection.py
 """A tool argument must never choose a different API route.
 
-The owner's pick in the Proposer UI is the only guard against stray lettering or logos in the documents, so no MCP tool
-may reach POST /proposals/{id}/visuals/{slot}/pick. httpx reads a `?` or `#` in a path as the start of the query or
+The cover pick is the guard against stray lettering or logos in the documents, so only the two cover tools may reach
+POST /proposals/{id}/visuals/cover/pick and /retry, and only with UUID arguments. httpx reads a `?` or `#` in a path as the start of the query or
 fragment, so an argument that carried one could cut off the rest of the path a tool built and land on that route.
 """
 
@@ -90,6 +90,8 @@ VISUAL_CALLS = {
     "generate_visuals": {},
     "regenerate_visual": {"slot": "cover"},
     "update_visual_slot": {"slot": "cover", "skipped": True},
+    "pick_cover": {"candidate_id": CANDIDATE},
+    "retry_cover": {},
 }
 
 
@@ -101,6 +103,16 @@ def test_visual_tools_take_only_a_proposal_uuid(tool, proposal_id) -> None:
     client, sent = recording_client()
     with pytest.raises(ToolError, match="proposal_id"):
         call(build_server(client), tool, {"proposal_id": proposal_id, **VISUAL_CALLS[tool]})
+    assert sent == []
+
+
+@pytest.mark.parametrize("candidate_id", [
+    f"{CANDIDATE}/x?", f"{CANDIDATE}#", "c1", "../x", "", "cover/pick?",
+])
+def test_pick_cover_takes_only_a_candidate_uuid(candidate_id) -> None:
+    client, sent = recording_client()
+    with pytest.raises(ToolError, match="candidate_id"):
+        call(build_server(client), "pick_cover", {"proposal_id": PROPOSAL, "candidate_id": candidate_id})
     assert sent == []
 
 
@@ -132,3 +144,20 @@ def test_the_proposal_id_is_sent_in_its_canonical_form() -> None:
     for spelling in (PROPOSAL.upper(), "{" + PROPOSAL + "}", PROPOSAL.replace("-", "")):
         call(mcp, "get_visuals", {"proposal_id": spelling})
     assert [path for _, path, _ in sent] == [f"/proposals/{PROPOSAL}/visuals"] * 3
+
+
+@pytest.mark.parametrize("client_id", [
+    f"{PROPOSAL}/proposals?",
+    f"{PROPOSAL}#", f"{PROPOSAL}/logo", f"{PROPOSAL}/", "c1", "../x", "",
+])
+def test_delete_client_takes_only_a_client_uuid(client_id) -> None:
+    client, sent = recording_client()
+    with pytest.raises(ToolError, match="client_id"):
+        call(build_server(client), "delete_client", {"client_id": client_id})
+    assert sent == []
+
+
+def test_delete_client_sends_the_canonical_uuid() -> None:
+    client, sent = recording_client()
+    call(build_server(client), "delete_client", {"client_id": PROPOSAL.upper()})
+    assert [(m, p) for m, p, _ in sent] == [("DELETE", f"/clients/{PROPOSAL}")]

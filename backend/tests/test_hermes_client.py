@@ -758,3 +758,14 @@ def test_chat_json_raw_refuses_a_reply_that_is_not_one_object(gateway, content) 
     with pytest.raises(HermesError, match="returned no JSON object"):
         chat_json_raw("layout-editor", "s", "u", timeout=5, transport=serve([completion(content)]))
     assert len(calls) == 1   # never re-sent: the editor makes one attempt
+
+
+def test_chat_json_sends_content_parts(gateway) -> None:
+    serve, calls = gateway
+    parts = [{"type": "text", "text": "t"}, {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]
+    result = chat_json("cover-judge", "sys", parts, Reply, timeout=5, transport=serve([completion('{"answer": "x"}')]))
+    assert result == Reply(answer="x")
+    body = json.loads(calls[0].content)
+    assert body["messages"][1] == {"role": "user", "content": parts}
+    assert message_text_length(parts) == 1
+    check_message_sizes([{"role": "user", "content": parts}], cap=1)  # only the text part counts

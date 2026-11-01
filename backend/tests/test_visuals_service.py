@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from sqlmodel import select
 
 from app.models import AgentConfig
 from app.models.visual import ProposalVisualRequest
@@ -268,3 +269,34 @@ def test_offer_applies_is_unchanged_by_the_refactor(visual_db) -> None:
     assert standard_template(s, p, DRAFT) is True and offer_applies(s, p, DRAFT) is True
     planning = PlanningDraft.model_construct()
     assert standard_template(s, p, planning) is False and offer_applies(s, p, planning) is False
+
+
+def test_state_has_picked_by_judgement_budget(visual_db) -> None:
+    from app.models.visual import ProposalVisualJudgement as Judgement, ProposalVisualSlot
+
+    s, p = visual_db.session, visual_db.proposal
+    empty = service.state(s, p)["slots"]
+    assert empty == [] or empty[0]["judgement"] is None
+    first, second = add_candidate(s, p.id, "cover"), add_candidate(s, p.id, "cover")
+    first.batch_id, second.batch_id = uuid4(), uuid4()
+    s.add_all([first, second, ProposalVisualSlot(proposal_id=p.id, slot="cover", approved_candidate_id=first.id,
+                                                 picked_by="judge")])
+    s.add(Judgement(proposal_id=p.id, slot="cover", batch_id=first.batch_id, status="picked", candidate_id=first.id,
+                    index=0, reason="clean", retry_number=0))
+    s.commit()
+    slot = service.state(s, p)["slots"][0]
+    # two batches, one not judged yet: both count (the budget counts batches, final review I1)
+    assert slot["picked_by"] == "judge" and slot["budget"] == {"used": 2, "max": 3, "left": 1}
+    assert slot["judgement"]["status"] == "picked" and slot["judgement"]["reason"] == "clean"
+    assert slot["judgement"]["kept_earlier_pick"] is False
+    assert {c["batch_id"] for c in slot["candidates"]} == {str(first.batch_id), str(second.batch_id)}
+    s.add(Judgement(proposal_id=p.id, slot="cover", batch_id=second.batch_id, status="rejected", reason="lettering",
+                    revised_scene="x", retry_number=1))
+    s.commit()
+    slot = service.state(s, p)["slots"][0]
+    assert slot["judgement"]["status"] == "rejected" and slot["judgement"]["kept_earlier_pick"] is True
+    row = s.exec(select(ProposalVisualSlot)).first()
+    row.picked_by = "owner"
+    s.add(row)
+    s.commit()
+    assert service.state(s, p)["slots"][0]["judgement"]["kept_earlier_pick"] is False
