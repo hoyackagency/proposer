@@ -50,7 +50,8 @@ Add the contents of [`claude-mcp-config.example.json`](./claude-mcp-config.examp
 
 ## Tools
 
-Clients: `list_clients`, `get_client`, `create_client`, `update_client`
+Clients: `list_clients`, `get_client`, `create_client`, `update_client`, `delete_client` (cannot be undone;
+refused with 409 while the client still has proposals)
 
 Campaigns (reusable proposal blueprints — voice, win themes, deliverables, pricing assumptions):
 `list_campaigns`, `get_campaign`, `create_campaign`, `update_campaign`, `delete_campaign`
@@ -64,6 +65,17 @@ Discovery: `interview_status`, `answer_interview_question`
 
 Authoring: `run_cross_examination`, `run_pain_chain`, `write_proposal_from_input`,
 `write_proposal`, `get_latest_draft`, `list_agent_runs`, `update_draft`, `regenerate_section`
+
+Visuals (standard proposals): `generate_visuals`, `get_visuals`, `regenerate_visual`, `update_visual_slot`,
+`pick_cover`, `retry_cover`. For proposals created after the cover-judge deploy, the `cover-judge` Hermes vision
+profile picks the best cover automatically once the candidates are ready (or rejects them all and writes a revised
+scene). `get_visuals` lists each candidate with its preview URL, who picked (`picked_by`), the judge's decision and the
+retry budget. `pick_cover` records a pick the owner names. `retry_cover` starts paid image generation from the judge's
+revised scene; it is not part of the automatic flow, so call it only when the owner asks.
+
+Recordings and sources (read and review only; upload and Start transcription are the owner's actions in the UI):
+`list_recordings`, `list_sources`, `review_source`, `get_definition_preview`, `create_definition_snapshot`, then
+`write_proposal_from_input(definition_snapshot_id=...)`.
 
 Documents: `generate_document`, `list_documents`, `get_document_preview`,
 `get_document_download_url`
