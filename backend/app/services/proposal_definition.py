@@ -90,8 +90,9 @@ def _source_block(source: ProposalSource) -> tuple[str, str]:
     return f"Supporting Document: {source.title} (source {source.id}, revision {source.revision[:12]})", source.text
 
 
-def _qa_records(session: Session, proposal_id: UUID) -> list[QARecord]:
-    return list(session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id).order_by(QARecord.id)).all())
+def _qa_records(session: Session, proposal_id: UUID, *, ordered: bool = True) -> list[QARecord]:
+    query = select(QARecord).where(QARecord.proposal_id == proposal_id)
+    return list(session.exec(query.order_by(QARecord.id) if ordered else query).all())
 
 
 def selected_sources(session: Session, proposal_id: UUID) -> list[ProposalSource]:
@@ -178,12 +179,14 @@ def with_definition(records: Iterable[QARecord], proposal_id: UUID, definition: 
     return result
 
 
-def writer_qa_records(session: Session, proposal_id: UUID, run: AgentRun | None) -> list[QARecord]:
+def writer_qa_records(session: Session, proposal_id: UUID, run: AgentRun | None, *,
+                      ordered: bool = True) -> list[QARecord]:
     """QA records the writer sees for ``run``: the run's snapshot text replaces the mutable meeting_notes row.
 
-    The replacement is a transient QARecord, never added to the session.
+    The replacement is a transient QARecord, never added to the session. ``ordered=False`` is for readers that
+    always read unordered: a run without a snapshot then gets exactly that read, so legacy order never moves.
     """
-    records = _qa_records(session, proposal_id)
+    records = _qa_records(session, proposal_id, ordered=ordered)
     if run is None:
         return records
     definition = run_definition(session, run)

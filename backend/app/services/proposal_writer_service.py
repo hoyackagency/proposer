@@ -463,17 +463,28 @@ def run_proposal_writer(
     # Every model call below is ledgered against this proposal and run (WS14); each call site names its caller.
     try:
         with llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
-            return _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started,
-                              requested_terms=requested_terms, definition_snapshot_id=snapshot_id)
-    finally:
+            result = _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started,
+                                requested_terms=requested_terms, definition_snapshot_id=snapshot_id)
+    except BaseException:
         if snapshot_id is not None:
-            # The Gov, Planning and Thunderstaff writers record their own input; the snapshot id must survive there
-            # too (a failed run included), so every later reader of this run's input sees the same snapshot.
-            try:
-                _record_definition_snapshot(session, run, snapshot_id)
-            except Exception:  # never mask the writer's own outcome; the running payload already names the snapshot
-                session.rollback()
-                LOGGER.warning("writer.definition_snapshot_not_recorded run=%s snapshot=%s", run.id, snapshot_id)
+            # Drop whatever the failed writer left pending (never commit it), then keep the run's snapshot record.
+            session.rollback()
+            _record_definition_snapshot_safely(session, run, snapshot_id)
+        raise
+    if snapshot_id is not None:
+        _record_definition_snapshot_safely(session, run, snapshot_id)
+    return result
+
+
+def _record_definition_snapshot_safely(session: Session, run: AgentRun, snapshot_id: UUID) -> None:
+    """The Gov, Planning and Thunderstaff writers record their own input; the snapshot id must survive there too (a
+    failed run included), so every later reader of this run's input sees the same snapshot. Never masks the writer's
+    own outcome."""
+    try:
+        _record_definition_snapshot(session, run, snapshot_id)
+    except Exception:
+        session.rollback()
+        LOGGER.warning("writer.definition_snapshot_not_recorded run=%s snapshot=%s", run.id, snapshot_id)
 
 
 def _link_definition_snapshot(session: Session, snapshot_id: UUID, run: AgentRun) -> None:
@@ -1174,7 +1185,7 @@ def _regenerate_pricing_section(
     client = session.get(Client, proposal.client_id)
     from app.services.proposal_definition import writer_qa_records
 
-    qa_records = writer_qa_records(session, proposal_id, latest_run)
+    qa_records = writer_qa_records(session, proposal_id, latest_run, ordered=False)  # the legacy read was unordered
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     if _is_standard_writer_path(proposal, writer_request):
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})

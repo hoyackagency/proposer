@@ -634,7 +634,8 @@ def regenerate_gov_section(session, proposal_id, latest, request):
             writer_request.pricing_method = proposal.pricing_method
         from app.services.proposal_definition import writer_qa_records
 
-        qa = writer_qa_records(session, proposal_id, latest)  # a source-backed draft's snapshot, not meeting_notes
+        # A source-backed draft's snapshot, not meeting_notes; unordered, as the legacy read was.
+        qa = writer_qa_records(session, proposal_id, latest, ordered=False)
         client = session.get(Client, proposal.client_id)
         evidence = _evidence(proposal, client, qa, pws._proposal_campaigns(proposal), writer_request)
         if request.instruction:

@@ -352,3 +352,56 @@ def test_snapshot_of_another_proposal_is_404(env, monkeypatch) -> None:
     with Session(engine) as session:
         assert session.exec(select(AgentRun)).all() == []
         assert session.get(ProposalDefinitionSnapshot, UUID(snapshot["id"])).agent_run_id is None
+
+
+def test_unhandled_writer_failure_rolls_back_pending_changes_but_keeps_the_snapshot(env, monkeypatch) -> None:
+    http, engine = env
+    monkeypatch.setattr(pws, "_run_writer_tasks", Capture())
+
+    def leak_then_fail(session, proposal_id, proposal, client, qa_records, pricing, request, run, started, **kwargs):
+        # A branch writer (Gov/Planning/Thunderstaff) rewrote the run's input without the snapshot id and left a
+        # change pending, then failed without handling it.
+        run.input_json = json.dumps({"variant": "branch"})
+        proposal.title = "LEAKED PENDING CHANGE"
+        session.add_all([run, proposal])
+        raise RuntimeError("synthetic failure outside the writer's own handler")
+
+    monkeypatch.setattr(pws, "_write_run", leak_then_fail)
+    proposal_id = make_proposal(engine)
+    add_source(engine, proposal_id)
+    snapshot = snapshot_via_api(http, proposal_id)
+
+    response = generate(http, proposal_id, definition_snapshot_id=snapshot["id"], force_llm=True)
+    assert response.status_code == 502
+    with Session(engine) as session:
+        assert session.get(Proposal, proposal_id).title == "Pilot"
+        run = session.exec(select(AgentRun).where(AgentRun.proposal_id == proposal_id)).one()
+        assert session.get(ProposalDefinitionSnapshot, UUID(snapshot["id"])).agent_run_id == run.id
+        assert json.loads(run.input_json)["definition_snapshot_id"] == snapshot["id"]
+
+
+def test_legacy_pricing_regeneration_keeps_the_unordered_qa_read(env, monkeypatch) -> None:
+    http, engine = env
+    monkeypatch.setattr(pws, "_run_writer_tasks", Capture())
+    proposal_id = make_proposal(engine)
+    with Session(engine) as session:
+        for n in (9, 3, 7):  # insertion order differs from id order
+            session.add(QARecord(id=UUID(int=n), proposal_id=proposal_id, section="discovery", question_key=f"k{n}",
+                                 question=f"Q{n}", answer=f"A{n}"))
+            session.commit()
+    assert generate(http, proposal_id, input_text="Legacy notes.", force_llm=True).status_code == 200
+    seen = []
+
+    def pricing(proposal, client, qa_records, *args, **kwargs):
+        seen.append([r.question_key for r in qa_records])
+        return writer_draft().pricing_model
+
+    monkeypatch.setattr(pws, "_run_pricing_modeler", pricing)
+    with Session(engine) as session:
+        unordered = [r.question_key for r in session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()]
+        assert unordered != sorted(unordered, key=lambda key: session.exec(
+            select(QARecord).where(QARecord.question_key == key)).one().id)  # the fixture really differs
+        latest = pws._latest_writer_run(session, proposal_id)
+        assert [r.question_key for r in writer_qa_records(session, proposal_id, latest, ordered=False)] == unordered
+        pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    assert seen == [unordered]
