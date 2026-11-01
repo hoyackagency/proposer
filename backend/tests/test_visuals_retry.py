@@ -57,7 +57,7 @@ def test_retry_override_scene_guarded(visual_api) -> None:
     settled_batch(visual_api)
     bad = visual_api.http.post(url(visual_api, "cover/retry"), json={"scene": SCENE + " Five 24 hour depots."})
     assert bad.status_code == 400 and queued(visual_api) == []
-    good = visual_api.http.post(url(visual_api, "cover/retry"), json={"scene": SCENE, "actor": "agent"})
+    good = visual_api.http.post(url(visual_api, "cover/retry"), json={"scene": SCENE})
     assert good.status_code == 200 and {c.scene for c in queued(visual_api)} == {SCENE}
 
 
@@ -135,7 +135,7 @@ def test_owner_regenerate_resets_budget(visual_api) -> None:
         settled_batch(visual_api)
     assert service.budget(visual_api.session, visual_api.proposal.id, "cover")["left"] == 0
     assert visual_api.http.post(url(visual_api, "cover/retry"), json={}).status_code == 409
-    ok = visual_api.http.post(url(visual_api, "cover/regenerate"), json={"scene": SCENE})
+    ok = visual_api.http.post(url(visual_api, "cover/regenerate"), json={"scene": SCENE, "actor": "owner"})
     assert ok.status_code == 200
     row = service.slot_rows(visual_api.session, visual_api.proposal.id)["cover"]
     assert row.owner_reset_at is not None
@@ -150,18 +150,18 @@ def test_every_owner_action_sets_owner_reset_at_and_agent_actions_do_not(visual_
         row = service.slot_rows(visual_api.session, visual_api.proposal.id).get("cover")
         return row.owner_reset_at if row else None
 
-    assert visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": str(first.id), "actor": "agent"}).status_code == 200
+    assert visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": str(first.id)}).status_code == 200
     assert reset() is None
     assert service.slot_rows(visual_api.session, visual_api.proposal.id)["cover"].picked_by == "agent"
-    assert visual_api.http.put(url(visual_api, "cover"), json={"scene": SCENE, "actor": "agent"}).status_code == 200
+    assert visual_api.http.put(url(visual_api, "cover"), json={"scene": SCENE}).status_code == 200
     assert reset() is None
-    assert visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": None, "actor": "agent"}).status_code == 200
+    assert visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": None}).status_code == 200
     assert reset() is None
     steps = [
-        lambda: visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": str(first.id)}),
-        lambda: visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": None}),
-        lambda: visual_api.http.put(url(visual_api, "cover"), json={"scene": SCENE}),
-        lambda: visual_api.http.put(url(visual_api, "cover"), json={"skipped": True}),
+        lambda: visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": str(first.id), "actor": "owner"}),
+        lambda: visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": None, "actor": "owner"}),
+        lambda: visual_api.http.put(url(visual_api, "cover"), json={"scene": SCENE, "actor": "owner"}),
+        lambda: visual_api.http.put(url(visual_api, "cover"), json={"skipped": True, "actor": "owner"}),
     ]
     for step in steps:
         row = service.slot_row(visual_api.session, visual_api.proposal.id, "cover")
@@ -170,3 +170,34 @@ def test_every_owner_action_sets_owner_reset_at_and_agent_actions_do_not(visual_
         assert step().status_code == 200
         assert reset() is not None
     assert service.slot_rows(visual_api.session, visual_api.proposal.id)["cover"].picked_by is None
+
+
+def test_missing_actor_counts_as_agent(visual_api) -> None:
+    for _ in range(3):
+        settled_batch(visual_api)
+    refused = visual_api.http.post(url(visual_api, "cover/regenerate"), json={"scene": SCENE})
+    assert refused.status_code == 409 and refused.json()["detail"] == NO_ARTWORK
+    [first, _] = settled_batch(visual_api, judgement=None)
+    before = service.slot_rows(visual_api.session, visual_api.proposal.id).get("cover")
+    assert before is None or before.owner_reset_at is None
+    assert visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": str(first.id)}).status_code == 200
+    visual_api.session.expire_all()
+    row = service.slot_rows(visual_api.session, visual_api.proposal.id)["cover"]
+    assert row.picked_by == "agent" and row.owner_reset_at is None
+
+
+def test_rejected_owner_action_does_not_set_owner_reset_at(visual_api) -> None:
+    settled_batch(visual_api)
+    bad = {"scene": SCENE + " Five 24 hour depots.", "actor": "owner"}
+    assert visual_api.http.post(url(visual_api, "cover/regenerate"), json=bad).status_code == 400
+    assert visual_api.http.put(url(visual_api, "cover"), json=bad).status_code == 400
+    visual_api.session.expire_all()
+    row = service.slot_rows(visual_api.session, visual_api.proposal.id).get("cover")
+    assert row is None or row.owner_reset_at is None
+
+
+def test_judge_pick_does_not_block_retry(visual_api) -> None:
+    [first, _] = settled_batch(visual_api, judgement="rejected")
+    service.pick(visual_api.session, visual_api.proposal, "cover", first.id, picked_by="judge")
+    assert visual_api.http.post(url(visual_api, "cover/retry"), json={}).status_code == 200
+    assert len(queued(visual_api)) == VisualConfig().candidates_per_slot

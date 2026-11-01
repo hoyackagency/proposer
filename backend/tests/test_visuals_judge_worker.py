@@ -231,8 +231,8 @@ def test_agent_pick_never_replaced(w) -> None:
 
 def test_pick_records_picked_by_and_clearing_forgets_it(w) -> None:
     [ready] = w.batch("ready")
-    assert service.pick(w.session, w.proposal, "cover", ready.id).picked_by == "owner"
-    assert service.pick(w.session, w.proposal, "cover", None).picked_by is None
+    assert service.pick(w.session, w.proposal, "cover", ready.id, picked_by="owner").picked_by == "owner"
+    assert service.pick(w.session, w.proposal, "cover", None, picked_by="owner").picked_by is None
 
 
 def test_newer_batch_pick_replaces_judge_pick(w) -> None:
@@ -337,7 +337,7 @@ def test_apply_pick_of_unready_candidate_fails(w) -> None:
 def test_owner_pick_during_call_wins(w) -> None:
     first, _ = w.batch("ready", "ready")
     w.fake.verdict = Verdict(decision="pick", index=1, reason="Best")
-    _during(w, lambda s: service.pick(s, s.get(Proposal, w.proposal.id), "cover", first.id))
+    _during(w, lambda s: service.pick(s, s.get(Proposal, w.proposal.id), "cover", first.id, picked_by="owner"))
     w.tick()
     assert (w.slot().approved_candidate_id, w.slot().picked_by) == (first.id, "owner")
     [verdict] = w.judgements()
@@ -462,7 +462,7 @@ def test_owner_clear_does_not_rejudge_existing_batch(w) -> None:
     w.batch("ready", "ready")  # settled, passed over because of the owner pick
     w.tick()
     assert w.fake.calls == []
-    service.pick(w.session, w.proposal, "cover", None)  # the owner clears it
+    service.pick(w.session, w.proposal, "cover", None, actor="owner")  # the owner clears it
     assert w.slot().owner_reset_at is not None
     w.tick()
     w.tick()
@@ -473,10 +473,10 @@ def test_owner_regenerate_after_clear_is_judged(w) -> None:
     old = w.batch("ready")
     service.pick(w.session, w.proposal, "cover", old[0].id, picked_by="owner")
     w.batch("ready", "ready")
-    service.pick(w.session, w.proposal, "cover", None)
+    service.pick(w.session, w.proposal, "cover", None, actor="owner")
     w.tick()
     assert w.fake.calls == []
-    queued = service.regenerate(w.session, w.proposal, "cover", SCENE)
+    queued = service.regenerate(w.session, w.proposal, "cover", SCENE, actor="owner")
     for index, candidate in enumerate(queued):
         candidate.status = "ready"
         w.session.add(candidate)
