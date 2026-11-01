@@ -1,4 +1,4 @@
-"""scripts/ceo_allow_cover_tools.py adds the cover tools to a profile's proposer allowlist, once, with a backup."""
+"""backend/scripts/ceo_allow_cover_tools.py adds the cover tools to a profile's proposer allowlist, once, with a backup."""
 
 import subprocess
 import sys
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import yaml
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ceo_allow_cover_tools.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ceo_allow_cover_tools.py"  # backend/ on the host, /app in the image
 
 CONFIG = """\
 model:

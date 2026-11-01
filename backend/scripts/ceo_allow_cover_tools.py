@@ -4,7 +4,7 @@
 The names are TOOLS below: pick_cover and retry_cover, and the recording and source read/review tools. Destructive tools
 (delete_client) are never added here: granting one is the owner's own edit.
 
-Usage: python3 scripts/ceo_allow_cover_tools.py ~/.hermes/profiles/ceo/config.yaml
+Usage: python3 backend/scripts/ceo_allow_cover_tools.py ~/.hermes/profiles/ceo/config.yaml
 
 The owner runs this by hand; nothing in the repo or the agents does. It makes a timestamped backup next to the config
 (config.yaml.bak-YYYYmmddTHHMMSS), inserts the missing names after the last entry of mcp_servers.proposer.tools.include,
