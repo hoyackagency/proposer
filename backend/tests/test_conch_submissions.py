@@ -213,16 +213,52 @@ def test_changed_content_under_same_key_shows_conflict(env) -> None:
     (row,) = rows(engine)
     key = row.submission_key
     Path(row.spool_path).write_bytes(WAV + b"-altered")  # the retained input no longer matches the key
-    fake.lookup_misses = 3
+    fake.lookup_misses = 4  # three backoff lookups and the final lookup after the conflict all miss
 
     response = http.post(f"{base(proposal_id)}/{created['id']}/reconcile")
     assert response.status_code == 409, response.text
-    assert "different input" in response.json()["detail"]
+    assert response.json()["detail"] == "A different upload already used this key"
     (row,) = rows(engine)
-    assert row.submission_key == key and row.outcome == "unknown" and "different input" in row.error
+    assert row.submission_key == key and row.outcome == "rejected" and row.error == response.json()["detail"]
+    assert row.spool_path is None and spooled(spool) == []
     assert {k for k, _ in fake.uploads} == {key}  # never a new key
     listed = http.get(base(proposal_id)).json()
-    assert listed[0]["error"] and "different input" in listed[0]["error"]
+    assert listed[0]["outcome"] == "rejected" and listed[0]["error"] == "A different upload already used this key"
+    # A rejected row is final: reconcile does not look it up or retransmit again.
+    calls = len(fake.calls)
+    assert http.post(f"{base(proposal_id)}/{created['id']}/reconcile").json()["outcome"] == "rejected"
+    assert len(fake.calls) == calls
+
+
+def test_conflict_on_retransmission_adopts_the_job_a_final_lookup_finds(env) -> None:
+    http, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    fake.drop_upload_response = True
+    created = upload(http, proposal_id).json()
+    fake.drop_upload_response = False
+    (row,) = rows(engine)
+    Path(row.spool_path).write_bytes(WAV + b"-altered")
+    fake.lookup_misses = 3  # the final lookup after the conflict finds the job the key already has
+
+    body = http.post(f"{base(proposal_id)}/{created['id']}/reconcile").json()
+    assert body["outcome"] == "submitted" and body["job_id"] == list(fake.jobs)[0]
+    assert len(fake.jobs) == 1 and spooled(spool) == []
+
+
+def test_definitive_rejection_of_a_retransmission_is_final(env) -> None:
+    http, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    fake.drop_upload_response = True
+    created = upload(http, proposal_id).json()
+    fake.drop_upload_response = False
+    fake.lookup_misses = 3
+    from tests.conch_fakes import _error
+
+    fake._upload = lambda request: _error(422, "INVALID_CONFIG", "Unsupported recording")
+    response = http.post(f"{base(proposal_id)}/{created['id']}/reconcile")
+    assert response.status_code == 422
+    (row,) = rows(engine)
+    assert row.outcome == "rejected" and "Unsupported recording" in row.error and spooled(spool) == []
 
 
 def test_reconcile_without_spool_stays_unknown(env) -> None:
@@ -451,3 +487,97 @@ def test_disabled_or_unreachable_conch_returns_503_and_other_routes_work(env, mo
     legacy = http.post(f"/api/v1/proposals/{proposal_id}/agents/write-from-input", json={"input_text": "Notes."})
     assert legacy.status_code == 200, legacy.text
     assert not job_calls(fake, "/start")
+
+
+# --- chunked bodies and abandoned uploads -----------------------------------------------------------------------------
+
+def test_chunked_upload_over_the_limit_is_refused_while_reading(env, monkeypatch) -> None:
+    from starlette import formparsers
+
+    from app.api.routes import recordings
+
+    http, engine, fake, _, spool = env
+    proposal_id = make_proposal(engine)
+    fake.capabilities["max_upload_bytes"] = 1000
+    boundary = "recordingboundary"
+    sent: list[int] = []
+    parsed: list[int] = []  # bytes the multipart parser saw for parts (it spools file parts to temp files)
+    original = formparsers.MultiPartParser.on_part_data
+
+    def counting(self, data, start, end):
+        parsed.append(end - start)
+        return original(self, data, start, end)
+
+    monkeypatch.setattr(formparsers.MultiPartParser, "on_part_data", counting)
+
+    def body():
+        yield (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"call.wav\"\r\n"
+               "Content-Type: audio/wav\r\n\r\n").encode()
+        for _ in range(200):  # 200 x 4 KiB, far past limit + allowance; no Content-Length is sent
+            sent.append(4096)
+            yield b"x" * 4096
+        yield f"\r\n--{boundary}--\r\n".encode()
+
+    response = http.post(base(proposal_id), content=body(),
+                         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    assert response.status_code == 413, response.text
+    assert sum(parsed) <= 1000 + recordings.MULTIPART_ALLOWANCE  # refused at the cap, not after spooling it all
+    assert job_calls(fake) == [] and fake.uploads == []
+    assert rows(engine) == [] and spooled(spool) == []
+
+
+def _abandon_upload(engine, fake: FakeConch, proposal_id: UUID, *, age_seconds: int, committed_remotely: bool,
+                    spool: Path) -> ConchSubmission:
+    """An "uploading" row as a crash mid-relay leaves it, optionally with Conch having committed the job."""
+    from datetime import timedelta
+
+    spool.mkdir(parents=True, exist_ok=True)
+    spool_file = spool / str(uuid4())
+    spool_file.write_bytes(WAV)
+    key = str(uuid4())
+    if committed_remotely:
+        fake.submissions[key] = fake.add_job(external_id=str(proposal_id))
+    touched = datetime.now(timezone.utc) - timedelta(seconds=age_seconds)
+    with Session(engine) as session:
+        sub = ConchSubmission(proposal_id=proposal_id, proposal_ref=proposal_id, service_id="conch",
+                              submission_key=key, filename="call.wav", content_type="audio/wav", size_bytes=len(WAV),
+                              sha256="a" * 64, spool_path=str(spool_file), outcome="uploading", created_at=touched,
+                              updated_at=touched)
+        session.add(sub)
+        session.commit()
+        session.refresh(sub)
+        return sub
+
+
+def test_stale_uploading_row_is_adopted_by_the_worker_and_a_fresh_one_is_left_alone(env, monkeypatch) -> None:
+    _, engine, fake, _, spool = env
+    monkeypatch.setattr(get_settings(), "conch_upload_timeout_seconds", 600)
+    proposal_id = make_proposal(engine)
+    stale = _abandon_upload(engine, fake, proposal_id, age_seconds=700, committed_remotely=True, spool=spool)
+    fresh = _abandon_upload(engine, fake, proposal_id, age_seconds=30, committed_remotely=True, spool=spool)
+
+    worker.reconcile(engine, ConchClient(get_settings(), transport=fake.transport), datetime.now(timezone.utc))
+
+    with Session(engine) as session:
+        adopted, untouched = session.get(ConchSubmission, stale.id), session.get(ConchSubmission, fresh.id)
+    assert adopted.outcome == "submitted" and adopted.job_id == fake.submissions[stale.submission_key]["id"]
+    assert adopted.submission_key == stale.submission_key and adopted.spool_path is None
+    assert untouched.outcome == "uploading" and untouched.job_id is None and Path(untouched.spool_path).exists()
+    lookups = [c for c in fake.calls if "/job-submissions/" in c[1]]
+    assert lookups == [("GET", f"/api/v1/job-submissions/{stale.submission_key}")]
+    assert not job_calls(fake, "/start") and fake.uploads == []
+
+
+def test_stale_uploading_row_without_remote_job_is_reconciled_by_the_route(env, monkeypatch) -> None:
+    http, engine, fake, sleeps, spool = env
+    monkeypatch.setattr(get_settings(), "conch_upload_timeout_seconds", 600)
+    proposal_id = make_proposal(engine)
+    fresh = _abandon_upload(engine, fake, proposal_id, age_seconds=30, committed_remotely=False, spool=spool)
+    stale = _abandon_upload(engine, fake, proposal_id, age_seconds=700, committed_remotely=False, spool=spool)
+
+    left = http.post(f"{base(proposal_id)}/{fresh.id}/reconcile")
+    assert left.status_code == 200 and left.json()["outcome"] == "uploading" and fake.calls == []
+
+    done = http.post(f"{base(proposal_id)}/{stale.id}/reconcile")
+    assert done.status_code == 200 and done.json()["outcome"] == "submitted"
+    assert sleeps == [1, 2, 4] and fake.uploads == [(stale.submission_key, WAV)]  # same key, identical bytes

@@ -29,7 +29,8 @@ from app.services.conch_client import ConchClient, ConchError, get_conch_client,
 from app.services.conch_events import resolve_binding
 from app.services.conch_import_service import BundleInvalid, bundle_error_message, import_bundle, validate_bundle
 from app.services.conch_signature import CallbackRejected
-from app.services.conch_submissions import adopt_job, apply_job, discard_spool
+from app.services.conch_submissions import UNKNOWN as UNKNOWN_OUTCOME
+from app.services.conch_submissions import adopt_job, apply_job, discard_spool, needs_reconcile
 
 LOG = logging.getLogger(__name__)
 
@@ -285,20 +286,27 @@ def reconcile(engine, client: ConchClient, now: datetime) -> None:
 
 
 def _recover_unknown_outcomes(engine, client: ConchClient, service_id: str) -> None:
+    """Lookup-only: unknown outcomes, and "uploading" rows whose relay can no longer be running (crash or restart)."""
+    settings = get_settings()
     with Session(engine) as session:
-        pending = session.exec(select(ConchSubmission.id, ConchSubmission.submission_key).where(
-            ConchSubmission.service_id == service_id, ConchSubmission.outcome == "unknown")).all()
+        rows = session.exec(select(ConchSubmission).where(
+            ConchSubmission.service_id == service_id, ConchSubmission.outcome.in_(("unknown", "uploading")))).all()
+        pending = [(row.id, row.submission_key) for row in rows if needs_reconcile(row, settings)]
     for submission_id, key in pending:
         try:
             job = client.lookup_submission(key)
         except Exception as exc:  # ConchError or transport: try again on the next pass
             LOG.info("conch submission lookup failed (%s)", type(exc).__name__)
             continue
-        if not isinstance(job, dict):
-            continue  # 404: the upload may still be in flight, or never committed
         with Session(engine) as session:
             submission = session.get(ConchSubmission, submission_id)
-            if submission is None or submission.outcome != "unknown":
+            if submission is None or not needs_reconcile(submission, settings):
+                continue
+            if not isinstance(job, dict):  # 404: still in flight, or never committed; the route may retransmit
+                if submission.outcome == "uploading":
+                    submission.outcome, submission.error = "unknown", UNKNOWN_OUTCOME
+                    session.add(submission)
+                    session.commit()
                 continue
             if adopt_job(session, submission, job):
                 discard_spool(session, submission)

@@ -29,6 +29,25 @@ MULTIPART_ALLOWANCE = 64 * 1024
 T = TypeVar("T")
 
 
+class _BodyTooLarge(Exception):
+    """The request body passed the cap while it was being read."""
+
+
+def _bounded_receive(receive, cap: int):
+    total = 0
+
+    async def bounded():
+        nonlocal total
+        message = await receive()
+        if message.get("type") == "http.request":
+            total += len(message.get("body", b""))
+            if total > cap:
+                raise _BodyTooLarge()
+        return message
+
+    return bounded
+
+
 def _enabled_client() -> ConchClient:
     if not get_settings().conch_enabled:
         raise HTTPException(status_code=503, detail="Conch integration is disabled")
@@ -85,11 +104,17 @@ async def upload_recording(proposal_id: UUID, request: Request, response: Respon
     if not checked.ok:
         raise HTTPException(status_code=503, detail=checked.error or "Conch is not available")
     limit = conch_submissions.upload_limit_bytes(settings, checked)
+    body_cap = limit + MULTIPART_ALLOWANCE
     declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > limit + MULTIPART_ALLOWANCE:
+    if declared and declared.isdigit() and int(declared) > body_cap:
         raise HTTPException(status_code=413, detail=f"The recording is larger than the {limit} byte limit")
+    # Count the raw body as the multipart parser consumes it, so a chunked upload without Content-Length is refused
+    # at the cap instead of being spooled to an unbounded temporary file first.
+    bounded = Request(request.scope, receive=_bounded_receive(request.receive, body_cap))
     try:
-        form = await request.form(max_files=1, max_fields=10)
+        form = await bounded.form(max_files=1, max_fields=10)
+    except _BodyTooLarge:
+        raise HTTPException(status_code=413, detail=f"The recording is larger than the {limit} byte limit") from None
     except HTTPException:
         raise
     except Exception:

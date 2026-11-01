@@ -16,7 +16,7 @@ import logging
 import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -43,6 +43,8 @@ RETRYABLE_STATUSES = frozenset({"failed", "cancelled"})
 UNKNOWN = "Submission outcome unknown; reconciliation pending"
 REJECTED_PREFIX = "Conch rejected the upload: "
 ALREADY_MAPPED = "Conch returned a job that is already mapped to another recording"
+KEY_CONFLICT = "A different upload already used this key"
+STALE_UPLOAD_MARGIN_SECONDS = 60
 
 # Injectable for tests: the reconcile backoff waits through this.
 SLEEP = time.sleep
@@ -211,8 +213,14 @@ def _transmit(session: Session, client: ConchClient, submission: ConchSubmission
             session.add(submission)
             session.commit()
             return submission
-        if first:
-            submission.outcome = "rejected"
+        if not first and exc.status in (401, 403):  # Proposer's credentials, not the upload: stay recoverable
+            submission.error = f"Conch refused Proposer's credentials (HTTP {exc.status})"
+            session.add(submission)
+            session.commit()
+            raise RecordingError(502, submission.error) from None
+        if not first and exc.status == 409 and exc.code == "IDEMPOTENCY_CONFLICT":
+            return _resolve_conflict(session, client, submission)
+        submission.outcome = "rejected"  # Conch answered definitively: never looked up again
         submission.error = (REJECTED_PREFIX + exc.message)[:500]
         session.add(submission)
         session.commit()
@@ -234,10 +242,44 @@ def _transmit(session: Session, client: ConchClient, submission: ConchSubmission
     return submission
 
 
+def _resolve_conflict(session: Session, client: ConchClient, submission: ConchSubmission) -> ConchSubmission:
+    """A retransmission hit IDEMPOTENCY_CONFLICT: one final lookup adopts the key's job, else the row is rejected."""
+    try:
+        job = client.lookup_submission(submission.submission_key)
+    except ConchError:
+        job = None
+    if job is not None and adopt_job(session, submission, job):
+        discard_spool(session, submission)
+        return submission
+    submission = session.get(ConchSubmission, submission.id)
+    submission.outcome, submission.error = "rejected", KEY_CONFLICT
+    session.add(submission)
+    session.commit()
+    discard_spool(session, submission)
+    raise RecordingError(409, KEY_CONFLICT)
+
+
+def stale_upload_cutoff(settings: Settings, now: datetime | None = None) -> datetime:
+    """An "uploading" row last touched before this moment was abandoned (crash or restart mid-relay)."""
+    return (now or _now()) - timedelta(seconds=settings.conch_upload_timeout_seconds + STALE_UPLOAD_MARGIN_SECONDS)
+
+
+def needs_reconcile(submission: ConchSubmission, settings: Settings, now: datetime | None = None) -> bool:
+    """Unknown outcomes, and uploads whose relay can no longer be running, are resolved lookup-first."""
+    if submission.outcome == "unknown":
+        return True
+    if submission.outcome != "uploading":
+        return False
+    touched = submission.updated_at
+    if touched.tzinfo is None:  # SQLite hands datetimes back naive; they were written in UTC
+        touched = touched.replace(tzinfo=timezone.utc)
+    return touched < stale_upload_cutoff(settings, now)
+
+
 def reconcile_unknown(session: Session, client: ConchClient, submission: ConchSubmission, *,
                       sleep=None) -> ConchSubmission:
-    """Resolve an unknown outcome: look the key up first, retransmit the identical spool at most once, never re-key."""
-    if submission.outcome != "unknown":
+    """Resolve an unknown (or abandoned uploading) outcome: lookup first, retransmit the same spool once, never re-key."""
+    if not needs_reconcile(submission, get_settings()):
         return submission
     sleep = sleep or SLEEP
     job = None
@@ -260,8 +302,7 @@ def reconcile_unknown(session: Session, client: ConchClient, submission: ConchSu
         return submission
     if submission.spool_path and Path(submission.spool_path).is_file():
         return _transmit(session, client, submission, first=False)
-    if not (submission.error or "").startswith(REJECTED_PREFIX):
-        submission.error = UNKNOWN
+    submission.outcome, submission.error = "unknown", UNKNOWN
     submission.spool_path = None
     submission.updated_at = _now()
     session.add(submission)
