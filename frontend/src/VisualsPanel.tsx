@@ -222,6 +222,11 @@ function JudgeNote({ slot, onRetry, retrying, disabled, title }: { slot: VisualS
     lines.push({ text: `Picked by the cover judge: ${judgement.reason ?? ""}`, color: "green.700" });
   } else if (slot.picked_by === "owner" && slot.approved_candidate_id) {
     lines.push({ text: "Picked by you", color: "gray.700" });
+  } else if (slot.picked_by === "agent" && slot.approved_candidate_id) {
+    lines.push({ text: "Picked by the agent", color: "gray.700" });
+  }
+  if (judgement?.status === "pending" || judgement?.status === "running") {
+    lines.push({ text: "The cover judge is deciding…", color: "gray.600" });
   }
   const rejected = judgement?.status === "rejected";
   if (rejected) {
@@ -233,7 +238,11 @@ function JudgeNote({ slot, onRetry, retrying, disabled, title }: { slot: VisualS
     });
     if (judgement.revised_scene) lines.push({ text: `Revised scene: ${judgement.revised_scene}`, color: "gray.700" });
   }
-  if (judgement?.status === "failed") lines.push({ text: `Judge failed: ${judgement.error ?? "unknown error"}`, color: "red.600" });
+  if (judgement?.status === "failed") {
+    lines.push(judgement.kept_earlier_pick
+      ? { text: `Kept the earlier cover; judging the newer batch failed: ${judgement.error ?? "unknown error"}`, color: "orange.700" }
+      : { text: `Judge failed: ${judgement.error ?? "unknown error"}`, color: "red.600" });
+  }
   const exhausted = slot.budget != null && slot.budget.left <= 0;
   const ownerOrAgent = slot.picked_by === "owner" || slot.picked_by === "agent";
   const canRetry = rejected && slot.budget != null && !ownerOrAgent;

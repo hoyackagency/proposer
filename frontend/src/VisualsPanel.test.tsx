@@ -81,6 +81,26 @@ it("says the earlier cover was kept", async () => {
   expect(await screen.findByText("Kept the earlier cover; the newer batch was rejected: Too busy")).toBeTruthy();
 });
 
+it("says the cover judge is deciding while a judgement is open", async () => {
+  for (const status of ["pending", "running"] as const) {
+    view(slot({ status: "choose", approved_candidate_id: null, picked_by: null, judgement: judgement({ status, decision: status, reason: null }) }));
+    expect(await screen.findByText("The cover judge is deciding…")).toBeTruthy();
+    cleanup();
+  }
+});
+
+it("shows an agent pick", async () => {
+  view(slot({ picked_by: "agent", judgement: null }));
+  expect(await screen.findByText("Picked by the agent")).toBeTruthy();
+  expect(screen.queryByText(/Picked by the cover judge/)).toBeNull();
+});
+
+it("says the earlier cover was kept when judging the newer batch failed", async () => {
+  view(slot({ judgement: judgement({ status: "failed", decision: "failed", error: "gateway down", kept_earlier_pick: true }) }));
+  expect(await screen.findByText("Kept the earlier cover; judging the newer batch failed: gateway down")).toBeTruthy();
+  expect(screen.queryByText("Judge failed: gateway down")).toBeNull();
+});
+
 it("shows a judge failure", async () => {
   view(slot({ status: "choose", approved_candidate_id: null, picked_by: null, judgement: judgement({ status: "failed", decision: "failed", error: "gateway down" }) }));
   expect(await screen.findByText("Judge failed: gateway down")).toBeTruthy();
@@ -97,12 +117,13 @@ it("manual pick still works and sends the owner", async () => {
 it("every owner action from the client sends actor owner", async () => {
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
   vi.stubGlobal("fetch", fetchMock);
+  await api.generateVisuals("p");
   await api.regenerateVisual("p", "cover", "scene");
   await api.updateVisualSlot("p", "cover", { skipped: true });
   await api.pickVisual("p", "cover", "c2");
   await api.pickVisual("p", "cover", null);
   const bodies = fetchMock.mock.calls.map((call) => String(call[1].body));
-  expect(bodies).toHaveLength(4);
+  expect(bodies).toHaveLength(5);
   for (const body of bodies) expect(body).toContain('"actor":"owner"');
   vi.unstubAllGlobals();
 });
