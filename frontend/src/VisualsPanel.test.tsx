@@ -27,8 +27,8 @@ const stateOf = (s: VisualSlot): VisualState => ({
   slots: [s], counts: { choose: 0, generating: 0, failed: 0 },
 });
 
-const view = (s: VisualSlot) => {
-  vi.spyOn(api, "visuals").mockResolvedValue(stateOf(s));
+const view = (s: VisualSlot, review = false) => {
+  vi.spyOn(api, "visuals").mockResolvedValue({ ...stateOf(s), review_in_progress: review });
   return render(
     <ChakraProvider>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -58,6 +58,7 @@ it("shows a rejection with a retry button that confirms the image count", async 
     candidates: [candidate("c1", "b2"), candidate("c2", "b2"), candidate("c3", "b1")],
   }));
   expect(await screen.findByText("Judge rejected all candidates: Text in image")).toBeTruthy();
+  expect(screen.getByText("Revised scene: A cleaner skyline")).toBeTruthy();
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Retry with revised scene" }));
   const dialog = await screen.findByRole("alertdialog");
@@ -104,4 +105,29 @@ it("every owner action from the client sends actor owner", async () => {
   expect(bodies).toHaveLength(4);
   for (const body of bodies) expect(body).toContain('"actor":"owner"');
   vi.unstubAllGlobals();
+});
+
+const rejectedSlot = (over: Partial<VisualSlot> = {}) => slot({
+  status: "choose", approved_candidate_id: null, picked_by: null,
+  judgement: judgement({ status: "rejected", decision: "rejected", reason: "Bad" }), ...over,
+});
+const retryButton = () => screen.getByRole("button", { name: "Retry with revised scene" }) as HTMLButtonElement;
+
+it("disables retry while a batch is in flight", async () => {
+  view(rejectedSlot({ candidates: [candidate("c1", "b1", { status: "submitted" })] }));
+  await screen.findByText("Judge rejected all candidates: Bad");
+  expect(retryButton().disabled).toBe(true);
+});
+
+it("disables retry while the review runs", async () => {
+  view(rejectedSlot(), true);
+  await screen.findByText("Judge rejected all candidates: Bad");
+  expect(retryButton().disabled).toBe(true);
+  expect(retryButton().title).toBe("Wait for the automatic review to finish");
+});
+
+it("hides retry after an owner pick", async () => {
+  view(rejectedSlot({ picked_by: "owner", approved_candidate_id: "c1" }));
+  await screen.findByText("Picked by you");
+  expect(screen.queryByRole("button", { name: "Retry with revised scene" })).toBeNull();
 });

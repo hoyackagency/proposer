@@ -166,7 +166,8 @@ function SlotCard({ proposalId, slot, locked, onState, onError }: {
           ) : null}
         </HStack>
       </HStack>
-      {!legacy && <JudgeNote slot={slot} onRetry={() => retry.mutate()} retrying={retry.isPending} />}
+      {!legacy && <JudgeNote slot={slot} onRetry={() => retry.mutate()} retrying={retry.isPending}
+        disabled={generating || inFlight(slot) || locked} title={locked ? "Wait for the automatic review to finish" : undefined} />}
       <Text fontSize="xs" color="gray.600" mb={2}>{legacy ? LEGACY_PLACEMENT : PLACEMENT[slot.slot]}</Text>
       {!legacy && (
         <>
@@ -212,7 +213,7 @@ function batchSize(slot: VisualSlot): number {
 }
 
 // The automatic cover judge's decision for a slot, and the confirmed retry it offers when it turned a batch down.
-function JudgeNote({ slot, onRetry, retrying }: { slot: VisualSlot; onRetry: () => void; retrying: boolean }) {
+function JudgeNote({ slot, onRetry, retrying, disabled, title }: { slot: VisualSlot; onRetry: () => void; retrying: boolean; disabled: boolean; title?: string }) {
   const [confirming, setConfirming] = useState(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const judgement = slot.judgement;
@@ -230,10 +231,12 @@ function JudgeNote({ slot, onRetry, retrying }: { slot: VisualSlot; onRetry: () 
         : `Judge rejected all candidates: ${judgement.reason ?? ""}`,
       color: "orange.700",
     });
+    if (judgement.revised_scene) lines.push({ text: `Revised scene: ${judgement.revised_scene}`, color: "gray.700" });
   }
   if (judgement?.status === "failed") lines.push({ text: `Judge failed: ${judgement.error ?? "unknown error"}`, color: "red.600" });
   const exhausted = slot.budget != null && slot.budget.left <= 0;
-  const canRetry = rejected && slot.budget != null;
+  const ownerOrAgent = slot.picked_by === "owner" || slot.picked_by === "agent";
+  const canRetry = rejected && slot.budget != null && !ownerOrAgent;
   if (lines.length === 0 && !canRetry) return null;
   const count = batchSize(slot);
   return (
@@ -241,7 +244,7 @@ function JudgeNote({ slot, onRetry, retrying }: { slot: VisualSlot; onRetry: () 
       {lines.map((line) => <Text key={line.text} fontSize="sm" color={line.color}>{line.text}</Text>)}
       {canRetry && (
         <HStack>
-          <Button size="xs" colorScheme="blue" variant="outline" onClick={() => setConfirming(true)} isLoading={retrying} isDisabled={exhausted}>
+          <Button size="xs" colorScheme="blue" variant="outline" onClick={() => setConfirming(true)} isLoading={retrying} isDisabled={exhausted || disabled} title={title}>
             Retry with revised scene
           </Button>
           {exhausted && <Text fontSize="xs" color="red.600">Retry budget used — no artwork</Text>}
