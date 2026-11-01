@@ -51,7 +51,7 @@ def test_the_pinned_non_writer_profiles_match_the_yaml():
     assert llm_roles.NON_WRITER_PROFILES == llm_roles.FALLBACK_NON_WRITER_PROFILES == frozenset(
         name for name, profile in declared.profiles.items() if profile.kind in {"art", "reviewer"})
     family = llm_roles.writer_family_profiles()
-    assert family == frozenset(ROLES.values()) - {ROLES["art"]}
+    assert family == frozenset(ROLES.values()) - {ROLES["art"], ROLES["judge"]}
     assert all(declared.profiles[name].kind == "specialist" for name in family)
 
 
@@ -293,7 +293,7 @@ def test_unattested_role_profile_fails_loudly_never_falls_back(gateway, no_agent
 
     _attest(tmp_path, monkeypatch, drop=(ROLES["estimator"],))
     for role in ROLES:
-        if role in {"estimator", "art"}:
+        if role in {"estimator", "art", "judge"}:
             continue
         assert pws._resolve_llm_config(ProposalWriterRequest(), role=role, session=db_session)["hermes_profile"] == ROLES[role]
     with pytest.raises(RuntimeError) as raised:
@@ -390,3 +390,9 @@ def test_writer_health_reports_the_attestation(no_agent_config, monkeypatch, tmp
     _attest(tmp_path, monkeypatch)
     body = TestClient(app).get("/api/v1/llm/hermes/health").json()
     assert body["attested"] is True and body["ok"] is True and "errors" not in body
+
+
+def test_cover_judge_not_writer_family():
+    assert ROLES["judge"] == "cover-judge" == llm_roles.FALLBACK_ROLES["judge"]
+    assert "cover-judge" not in llm_roles.writer_family_profiles()
+    assert "cover-judge" in llm_roles.NON_WRITER_PROFILES

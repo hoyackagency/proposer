@@ -8,7 +8,7 @@ the formats below use placeholders only.
 
 | File | Holds |
 |---|---|
-| `hermes/profiles.yaml` | the pinned `hermes_version`, the root gateway settings, and 25 profiles (model, provider, base URL, reasoning effort, soul, extra key names) |
+| `hermes/profiles.yaml` | the pinned `hermes_version`, the root gateway settings, and 26 profiles (model, provider, base URL, reasoning effort, soul, extra key names) |
 | `hermes/souls/` | each profile's persona (`SOUL.md` source) |
 | `hermes/bootstrap.py` | builds or checks a Hermes root from the declaration: profiles, root config, the gateway message-cap patch, systemd units, the review manifest; then checks the gateway |
 | `hermes/harness.py` | the declaration loader and the hardened config renderer (memory off, no tools, no MCP servers, no fallbacks) |
@@ -29,6 +29,7 @@ profile the fresh manifest does not attest.
 | auditor | `commitment-auditor` | gpt-6-astra | openai-codex |
 | layout | `layout-editor` | gpt-6-astra | openai-codex |
 | art | `art-director` | gpt-5.6-sol | openai-codex |
+| judge | `cover-judge` | gpt-5.6-sol | openai-codex |
 | review panel | 16 `adversary-{ceo,cfo,coo,cto}-{sol,astra,deepseek,grok}` | per profile | openai-codex (sol, astra), ollama-cloud (deepseek), xai-oauth (grok) |
 
 The reviewers are the CEO, CFO, COO and CTO lenses, each across four models. `profiles.yaml` is the source of
@@ -123,7 +124,7 @@ truth; the table is a copy and a test keeps every profile name here.
    profile outside `--only` that cannot be attested fails it: fix that profile and re-run.
 
 5. **Verify.**
-   - The manifest `~/.hermes/proposer-manifest/review-profiles.json` (non-secret) lists all 25 profiles with a
+   - The manifest `~/.hermes/proposer-manifest/review-profiles.json` (non-secret) lists all 26 profiles with a
      fresh timestamp; `--check` reports `ok` for the manifest line. `docker-compose.yml` mounts the directory
      read-only at `/run/hermes-manifest` (never the file: each refresh replaces it atomically, and a file bind
      mount would keep the old copy until it expires).
