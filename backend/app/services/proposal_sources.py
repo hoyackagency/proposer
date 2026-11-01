@@ -8,6 +8,7 @@ text, calls the writer or starts/retries a Conch job.
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
@@ -23,6 +24,7 @@ from app.services import conch_import_service
 from app.services.conch_client import ConchClient, ConchError, validate_job_id
 from app.services.import_service import extract_import_text, strip_nul_bytes
 
+LOG = logging.getLogger(__name__)
 DOCUMENT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".log", ".docx"}
 
 
@@ -94,7 +96,10 @@ def add_document(session: Session, proposal_id: UUID, filename: str, data: bytes
 
 
 def add_note(session: Session, proposal_id: UUID, title: str, text: str,
-             supersedes_id: UUID | None = None) -> ProposalSource:
+             supersedes_id: UUID | None = None, selected: bool | None = None) -> ProposalSource:
+    """A new note starts selected (R9) unless the caller asks otherwise; a revision keeps its predecessor's choice.
+
+    selected=False is for text that needs review first, e.g. the legacy discovery input imported as a note."""
     proposal = _proposal(session, proposal_id)
     title = strip_nul_bytes(title or "").strip()
     text = strip_nul_bytes(text or "").strip()
@@ -115,6 +120,8 @@ def add_note(session: Session, proposal_id: UUID, title: str, text: str,
         source.selected, source.position = previous.selected and not previous.archived, previous.position
         previous.selected = False
         session.add(previous)
+    if selected is not None:
+        source.selected = selected
     proposal.source_backed = True
     session.add(source)
     session.add(proposal)
@@ -153,8 +160,14 @@ def import_existing_recording(session: Session, client: ConchClient, proposal_id
         status = 409 if exc.code in ("TRANSCRIPT_NOT_READY", "LEGACY_TRANSCRIPT_AMBIGUOUS") else \
             422 if exc.status == 422 else 404 if exc.status == 404 else 502
         raise RecordingImportFailed(message, status) from None
-    conch_import_service.validate_bundle(bundle, job_id=job_id, attempt=None, revision=None,
-                                         max_chars=settings.conch_max_transcript_chars)
+    try:
+        conch_import_service.validate_bundle(bundle, job_id=job_id, attempt=None, revision=None,
+                                             max_chars=settings.conch_max_transcript_chars)
+    except conch_import_service.BundleInvalid:
+        raise
+    except Exception as exc:  # an odd bundle (TypeError, OverflowError, ...) is unusable, not a server error
+        LOG.warning("conch bundle validation raised (%s)", type(exc).__name__)
+        raise RecordingImportFailed("Transcript bundle could not be validated", 422) from None
     if existing is None:
         attempt = job.get("attempt")
         submission = ConchSubmission(

@@ -383,6 +383,39 @@ def test_existing_recording_import_binds_once(env, monkeypatch) -> None:
     assert http.post(f"/api/v1/proposals/{first}/sources/recordings", json={"job_id": job["id"]}).status_code == 503
 
 
+def test_existing_recording_with_an_odd_bundle_is_422_not_500(env, monkeypatch) -> None:
+    from app.services import conch_import_service
+
+    http, engine, fake = env
+    proposal_id = make_proposal(engine)
+    job = fake.add_job(status="completed", execution_state="terminal")
+    fake.publish(make_bundle(job["id"]))
+
+    def odd(*args, **kwargs):
+        raise TypeError("unhashable type: 'list'")
+
+    monkeypatch.setattr(conch_import_service, "validate_bundle", odd)
+    response = http.post(f"/api/v1/proposals/{proposal_id}/sources/recordings", json={"job_id": job["id"]})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Transcript bundle could not be validated"
+    with Session(engine) as session:
+        assert session.exec(select(ConchSubmission)).all() == []  # no binding left behind
+
+
+def test_note_can_be_created_unselected_for_review(env) -> None:
+    http, engine, _ = env
+    proposal_id = make_proposal(engine)
+    base = f"/api/v1/proposals/{proposal_id}"
+    held = http.post(f"{base}/sources/notes", json={"title": "Previous input", "text": "## Smartform Interrogation\n\nQ",
+                                                    "selected": False})
+    assert held.status_code == 201, held.text
+    assert held.json()["selected"] is False
+    default = http.post(f"{base}/sources/notes", json={"title": "Owner", "text": "Keep it lean."}).json()
+    assert default["selected"] is True  # R9: a note without the flag starts selected
+    definition = http.get(f"{base}/definition").json()["text"]
+    assert "Smartform Interrogation" not in definition and "Keep it lean." in definition
+
+
 def test_recording_bound_by_upload_is_not_reimported_from_current(env) -> None:
     http, engine, fake = env
     proposal_id = make_proposal(engine)

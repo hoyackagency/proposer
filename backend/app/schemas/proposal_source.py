@@ -50,6 +50,8 @@ class NoteCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=1)
     supersedes_id: UUID | None = None
+    # None: the default (a new note starts selected, R9). False: text to review before it reaches the definition.
+    selected: bool | None = None
 
 
 class RecordingImport(BaseModel):

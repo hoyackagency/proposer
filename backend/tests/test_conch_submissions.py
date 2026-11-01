@@ -150,6 +150,14 @@ def test_upload_answers_404_for_a_missing_proposal(env) -> None:
     assert job_calls(fake) == []
 
 
+def test_missing_proposal_is_refused_before_preflight_or_reading_the_body(env) -> None:
+    http, _, fake, _, _ = env
+    oversized = WAV + b"\x00" * (2 * 1024 * 1024)  # past the 1 MiB cap: reading it first would answer 413
+    response = upload(http, uuid4(), data=oversized)
+    assert response.status_code == 404 and response.json()["detail"] == "Proposal not found"
+    assert fake.calls == []  # not even the capability preflight
+
+
 def test_lost_upload_response_reconciles_the_same_job(env) -> None:
     http, engine, fake, sleeps, spool = env
     proposal_id = make_proposal(engine)

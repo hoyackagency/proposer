@@ -95,6 +95,8 @@ CASES = {
     "end_before_start": (lambda: _redo(lambda b: b["utterances"][0].update(end=-0.5)), {}),
     "nan_time": (lambda: _nan(), {}),
     "unknown_speaker": (lambda: _redo(lambda b: b["utterances"][0].update(speaker_id="ghost")), {}),
+    "unhashable_speaker": (lambda: _redo(lambda b: b["utterances"][0].update(speaker_id=["spk-1"])), {}),
+    "huge_int_time": (lambda: _redo(lambda b: b["utterances"][0].update(start=10**400, end=10**401)), {}),
     "wrong_job": (lambda: make_bundle(JOB), {"job_id": str(uuid4())}),
     "wrong_attempt": (lambda: make_bundle(JOB, attempt=1), {"attempt": 2}),
     "schema_v2": (lambda: make_bundle(JOB, schema_version=2), {}),

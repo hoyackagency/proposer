@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.core.db import get_session
 
@@ -75,7 +76,9 @@ async def receive_event(request: Request, session: Session = Depends(get_session
     if event_header != str(event.event_id):
         raise HTTPException(status_code=400, detail="Event id header does not match payload")
     try:
-        conch_events.record_event(session, service_id=settings.conch_service_id, raw=raw, event=event)
+        # Synchronous database work: off the event loop (only the bounded body read above stays async).
+        await run_in_threadpool(conch_events.record_event, session, service_id=settings.conch_service_id, raw=raw,
+                                event=event)
     except CallbackRejected as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message) from None
     except SQLAlchemyError:

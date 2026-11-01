@@ -101,6 +101,9 @@ async def upload_recording(proposal_id: UUID, request: Request, response: Respon
     """Persist a submission (its key committed first) and relay a held upload. 202 when the outcome is unknown."""
     settings = get_settings()
     client = _enabled_client()
+    # Refuse before reading a single byte of the (possibly multi-GB) body: the proposal, then Conch's availability.
+    if await run_in_threadpool(session.get, Proposal, proposal_id) is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
     checked = await run_in_threadpool(conch_client.preflight, client, settings)
     if not checked.ok:
         raise HTTPException(status_code=503, detail=checked.error or "Conch is not available")

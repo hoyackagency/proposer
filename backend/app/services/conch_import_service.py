@@ -27,7 +27,10 @@ def _is_number(value) -> bool:
 
 
 def _finite_nonnegative(value) -> bool:
-    return _is_number(value) and math.isfinite(value) and value >= 0
+    try:
+        return _is_number(value) and math.isfinite(value) and value >= 0
+    except OverflowError:  # an int too large for a float is no usable time
+        return False
 
 
 def _computed_revision(bundle: dict) -> str:
@@ -98,7 +101,7 @@ def validate_bundle(bundle: dict, *, job_id: str, attempt: int | None, revision:
         if previous_start is not None and start < previous_start:
             raise BundleInvalid("Transcript utterance times are out of order")
         speaker_id = utterance.get("speaker_id")
-        if speaker_id is not None and speaker_id not in speaker_ids:
+        if speaker_id is not None and (not isinstance(speaker_id, str) or speaker_id not in speaker_ids):
             raise BundleInvalid("Transcript refers to an unknown speaker")
         if not isinstance(utterance.get("text"), str):
             raise BundleInvalid("Transcript bundle is malformed")

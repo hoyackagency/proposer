@@ -60,7 +60,8 @@ def add_document(proposal_id: UUID, session: SessionDep, file: UploadFile = File
 
 @router.post("/sources/notes", response_model=ProposalSourceRead, status_code=201)
 def add_note(proposal_id: UUID, payload: NoteCreate, session: SessionDep) -> ProposalSourceRead:
-    row = _call(session, proposal_sources.add_note, proposal_id, payload.title, payload.text, payload.supersedes_id)
+    row = _call(session, proposal_sources.add_note, proposal_id, payload.title, payload.text, payload.supersedes_id,
+                selected=payload.selected)
     return ProposalSourceRead.from_row(row)
 
 
