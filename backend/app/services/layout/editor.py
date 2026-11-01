@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from sqlmodel import Session, select
 
 from app.core.config import get_settings
-from app.models import AgentRun, Client, PricingModel, Proposal, QARecord
+from app.models import AgentRun, Client, PricingModel, Proposal
 from app.models.adversarial import ReviewAnswerPass, ReviewPanel
 from app.services import gov_writer_service, hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
@@ -34,6 +34,7 @@ from app.services.layout.kit import (
     PullLine, TightenedSection, accept_kit, draft_hash, first_error,
 )
 from app.services.layout.overrides import split_prose_template
+from app.services.proposal_definition import writer_qa_records
 from app.services.layout.report import KitState  # noqa: F401  (re-exported: editor.KitState)
 
 LOGGER = logging.getLogger(__name__)
@@ -418,7 +419,7 @@ def _run_job(engine, job_id: UUID, lease_lost: threading.Event) -> bool:
             proposal = s.get(Proposal, proposal_id)
             expected = draft_hash(raw, _offer_row_id(proposal))
             client = s.get(Client, proposal.client_id) if proposal.client_id else None
-            qa = list(s.exec(select(QARecord).where(QARecord.proposal_id == proposal_id).order_by(QARecord.id)).all())
+            qa = writer_qa_records(s, proposal_id, latest)  # a source-backed draft's snapshot, not meeting_notes
             pricing = s.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id)
                              .order_by(PricingModel.created_at.desc())).first()
             upwork_safe = bool(proposal.upwork_safe)

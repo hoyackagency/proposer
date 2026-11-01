@@ -14,7 +14,6 @@ from app.models import (
     Client,
     PricingModel,
     Proposal,
-    QARecord,
     Transcript,
 )
 from app.services.document_profiles import parse_draft
@@ -47,13 +46,17 @@ def proposal_binding(proposal: Proposal) -> dict:
     return proposal.model_dump(mode="json", exclude={"updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed"})
 
 
+def _revision_run(session: Session, revision_id: str) -> AgentRun | None:
+    try:
+        return session.get(AgentRun, UUID(str(revision_id)))
+    except (TypeError, ValueError):
+        return None
+
+
 def _draft_date(session: Session, proposal: Proposal, revision_id: str):
     """A stable date for the rendered package: the reviewed run's creation time, never the
     wall clock, so the content hash survives a review that crosses midnight."""
-    try:
-        run = session.get(AgentRun, UUID(str(revision_id)))
-    except (TypeError, ValueError):
-        run = None
+    run = _revision_run(session, revision_id)
     if run is not None and run.created_at:
         return run.created_at
     return proposal.created_at
@@ -112,14 +115,12 @@ def build_packet(session: Session, proposal: Proposal, raw: dict, revision_id: s
     from app.services import document_service as docs
     from app.services.gov_document_service import markdown as gov_markdown
 
+    from app.services.proposal_definition import writer_qa_records
+
     client = session.get(Client, proposal.client_id)
-    qa = list(
-        session.exec(
-            select(QARecord)
-            .where(QARecord.proposal_id == proposal.id)
-            .order_by(QARecord.id)
-        ).all()
-    )
+    # The reviewed run's discovery: a source-backed run's definition snapshot in place of meeting_notes.
+    run = _revision_run(session, revision_id)
+    qa = writer_qa_records(session, proposal.id, run if run is not None and run.proposal_id == proposal.id else None)
     transcripts = list(
         session.exec(
             select(Transcript)

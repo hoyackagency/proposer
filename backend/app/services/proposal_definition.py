@@ -135,16 +135,12 @@ def create_snapshot(session: Session, proposal_id: UUID, expected_hash: str) -> 
     return snapshot
 
 
-def writer_qa_records(session: Session, proposal_id: UUID, run: AgentRun | None) -> list[QARecord]:
-    """QA records the writer sees for ``run``: the run's snapshot text replaces the mutable meeting_notes row.
-
-    The replacement is a transient QARecord, never added to the session.
-    """
+def run_definition(session: Session, run: AgentRun) -> DefinitionInput | None:
+    """The definition snapshot ``run`` was written from (through its edit/regeneration/revision lineage), or None."""
     from app.services import proposal_writer_service as pws
 
-    records = _qa_records(session, proposal_id)
-    if run is None:
-        return records
+    if not isinstance(getattr(run, "input_json", None), str):  # no recorded input: nothing to read a snapshot from
+        return None
     origin = pws._origin_writer_run(session, run)
     try:
         data = json.loads(origin.input_json or "{}")
@@ -152,12 +148,22 @@ def writer_qa_records(session: Session, proposal_id: UUID, run: AgentRun | None)
         data = {}
     snapshot_id = data.get("definition_snapshot_id") if isinstance(data, dict) else None
     if not snapshot_id:
-        return records
+        return None
     snapshot = session.get(ProposalDefinitionSnapshot, UUID(str(snapshot_id)))
-    if snapshot is None or snapshot.proposal_id != proposal_id:
+    if snapshot is None or snapshot.proposal_id != run.proposal_id:
         raise LookupError("The run's definition snapshot is missing")
-    notes = QARecord(proposal_id=proposal_id, section="discovery", question_key="meeting_notes",
-                     question="Meeting notes", answer=snapshot.text, source="definition-snapshot")
+    return DefinitionInput(snapshot.id, snapshot.text)
+
+
+def with_definition(records: Iterable[QARecord], proposal_id: UUID, definition: DefinitionInput) -> list[QARecord]:
+    """``records`` with the meeting_notes row replaced by the snapshot text (appended when there is none).
+
+    The replacement is a transient QARecord, never added to the session. Its id is the snapshot id, so every
+    reader (the review packet's document ids and content hash included) sees the same record each time.
+    """
+    notes = QARecord(id=definition.snapshot_id, proposal_id=proposal_id, section="discovery",
+                     question_key="meeting_notes", question="Meeting notes", answer=definition.text,
+                     source="definition-snapshot")
     result: list[QARecord] = []
     placed = False
     for record in records:
@@ -170,3 +176,20 @@ def writer_qa_records(session: Session, proposal_id: UUID, run: AgentRun | None)
     if not placed:
         result.append(notes)
     return result
+
+
+def writer_qa_records(session: Session, proposal_id: UUID, run: AgentRun | None) -> list[QARecord]:
+    """QA records the writer sees for ``run``: the run's snapshot text replaces the mutable meeting_notes row.
+
+    The replacement is a transient QARecord, never added to the session.
+    """
+    records = _qa_records(session, proposal_id)
+    if run is None:
+        return records
+    definition = run_definition(session, run)
+    return records if definition is None else with_definition(records, proposal_id, definition)
+
+
+def definition_qa_records(session: Session, proposal_id: UUID, definition: DefinitionInput) -> list[QARecord]:
+    """The QA records a new run written from ``definition`` sees (the same substitution as writer_qa_records)."""
+    return with_definition(_qa_records(session, proposal_id), proposal_id, definition)

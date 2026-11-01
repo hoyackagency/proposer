@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from pydantic import ValidationError
 from sqlmodel import select
 
-from app.models import AgentRun, Client, PricingModel, Proposal, QARecord
+from app.models import AgentRun, Client, PricingModel, Proposal
 from app.schemas.adversarial import CommitmentAudit, MasterRevision, OwnerAnswersRevision
 from app.schemas.proposal_writer import ProposalDraft, ProposalWriterRequest
 from app.services.adversarial import clusters as clusters_module
@@ -526,13 +526,9 @@ def _writer_world(session, proposal_id, base) -> SimpleNamespace:
     request = pws._writer_request_from_run(origin)
     proposal = session.get(Proposal, proposal_id)
     client = session.get(Client, proposal.client_id) if proposal else None
-    qa = list(
-        session.exec(
-            select(QARecord)
-            .where(QARecord.proposal_id == proposal_id)
-            .order_by(QARecord.id)
-        ).all()
-    )
+    from app.services.proposal_definition import writer_qa_records
+
+    qa = writer_qa_records(session, proposal_id, base)  # the run's snapshot in place of meeting_notes, if any
     pricing = session.exec(
         select(PricingModel)
         .where(PricingModel.proposal_id == proposal_id)
