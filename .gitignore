@@ -22,6 +22,8 @@ backend/generated_documents/
 backend/client_assets/
 generated_documents/
 client_assets/
+backend/conch_spool/
+conch_spool/
 backend/logs/
 backend/pipeline-tmp-*/
 outputs/

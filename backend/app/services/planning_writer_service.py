@@ -322,7 +322,7 @@ def run_planning_writer(
         model_used = "planning-failed"
         run.output_json = "{}"
 
-    run.input_json = json.dumps(
+    run.input_json = json.dumps(pws.with_definition_snapshot(run,
         {
             "variant": "planning_fixed",
             "engagement_kind": kind,
@@ -345,7 +345,7 @@ def run_planning_writer(
             "status": status,
             "elapsed_ms": pws._elapsed_ms(started),
         }
-    )
+    ))
     run.model_used = model_used
     run.status = status
     run.error_message = error_message

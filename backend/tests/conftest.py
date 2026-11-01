@@ -96,11 +96,12 @@ def no_background_workers_and_no_comfy_key():
     variables are left alone, so tests that build Settings(_env_file=None) still see the code defaults.
     """
     settings = get_settings()
-    names = ("visuals_worker_enabled", "adversarial_worker_enabled", "comfy_cloud_api_key")
+    names = ("visuals_worker_enabled", "adversarial_worker_enabled", "comfy_cloud_api_key", "conch_inbox_worker_enabled")
     saved = {name: getattr(settings, name) for name in names}
     settings.visuals_worker_enabled = False
     settings.adversarial_worker_enabled = False
     settings.comfy_cloud_api_key = None
+    settings.conch_inbox_worker_enabled = False
     try:
         yield
     finally:
@@ -132,6 +133,7 @@ def hermes_test_gateway(monkeypatch, tmp_path):
     settings.visuals_worker_enabled = False
     settings.adversarial_worker_enabled = False
     settings.comfy_cloud_api_key = None
+    settings.conch_inbox_worker_enabled = False
     yield
     get_settings.cache_clear()
 

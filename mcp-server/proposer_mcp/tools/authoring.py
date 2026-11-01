@@ -59,7 +59,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def write_proposal_from_input(
         proposal_id: str,
-        input_text: str,
+        input_text: str | None = None,
         target_monthly_budget: float | None = None,
         start_date: str | None = None,
         target_date: str | None = None,
@@ -80,8 +80,14 @@ def register(mcp: Any, client: ProposerClient) -> None:
         planning_tier: str | None = None,
         planning_scope_override: dict | None = None,
         include_exhibits: bool = False,
+        definition_snapshot_id: str | None = None,
     ) -> dict:
         """Generate a proposal draft directly from pasted notes (the fast path).
+
+        Pass exactly one of input_text or definition_snapshot_id. definition_snapshot_id is the id of an
+        immutable definition snapshot (POST /proposals/{id}/definition/snapshots) composed from the proposal's
+        reviewed, selected sources, such as imported Conch recording transcripts; the writer then uses that
+        snapshot text instead of pasted notes.
 
         target_monthly_budget is the monthly cap or upper budget band.
         start_date is the requested ISO start date.
@@ -107,8 +113,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         get_latest_draft for the finalized draft. Do not edit the draft while the review is in progress.
         include_exhibits=true adds supporting tables (the milestone task breakdown plus tables built from facts in the input, never dollar amounts). With an MSA-2026 contract they print as Statement of Work schedules; otherwise as Appendices.
         """
+        if (input_text is None) == (definition_snapshot_id is None):
+            raise ValueError("Pass exactly one of input_text or definition_snapshot_id.")
         body = {
-            "input_text": input_text,
+            **compact(input_text=input_text, definition_snapshot_id=definition_snapshot_id),
             **compact(
                 target_monthly_budget=target_monthly_budget,
                 start_date=start_date,

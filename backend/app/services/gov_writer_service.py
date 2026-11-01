@@ -508,7 +508,8 @@ def _recorded_request(payload):
 def run_gov_writer(session, proposal, client, qa, campaigns, pricing, request, run):
     from app.services import proposal_writer_service as pws
     evidence = _evidence(proposal, client, qa, campaigns, request)
-    payload = {**_recorded_request(request.model_dump()), "template_key": "gov", "template_version": 1, "evidence": evidence}
+    payload = pws.with_definition_snapshot(
+        run, {**_recorded_request(request.model_dump()), "template_key": "gov", "template_version": 1, "evidence": evidence})
     run.input_json = json.dumps(payload)
     session.add(run)
     session.commit()
@@ -617,8 +618,6 @@ def update_gov_draft(session, proposal_id, latest, update):
 
 def regenerate_gov_section(session, proposal_id, latest, request):
     from app.services import proposal_writer_service as pws
-    from app.models import QARecord
-    from sqlmodel import select
     if request.section_key not in GOV_BY_ID:
         raise ValueError("Invalid Gov section")
     draft = parse_draft(json.loads(latest.output_json))
@@ -634,7 +633,10 @@ def regenerate_gov_section(session, proposal_id, latest, request):
         writer_request.billing_rate_override = proposal.billing_rate_override
         if not pws._is_planning_request(writer_request):
             writer_request.pricing_method = proposal.pricing_method
-        qa = list(session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all())
+        from app.services.proposal_definition import writer_qa_records
+
+        # A source-backed draft's snapshot, not meeting_notes; unordered, as the legacy read was.
+        qa = writer_qa_records(session, proposal_id, latest, ordered=False)
         client = session.get(Client, proposal.client_id)
         evidence = _evidence(proposal, client, qa, pws._proposal_campaigns(proposal), writer_request)
         if request.instruction:

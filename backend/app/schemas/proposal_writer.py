@@ -2,6 +2,7 @@ import json
 import re
 from datetime import date
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, Field, field_serializer, field_validator, model_serializer, model_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -229,7 +230,15 @@ class ProposalWriterRequest(BaseModel):
 
 
 class ProposalWriterInputRequest(ProposalWriterRequest):
-    input_text: str = Field(description="Raw discovery notes, requirements, transcript, or proposal input.")
+    input_text: str | None = Field(default=None, description="Raw discovery notes, requirements, transcript, or proposal input.")
+    definition_snapshot_id: UUID | None = Field(
+        default=None, description="An immutable definition snapshot of this proposal to write from instead of input_text.")
+
+    @model_validator(mode="after")
+    def one_input(self) -> "ProposalWriterInputRequest":
+        if (self.input_text is None) == (self.definition_snapshot_id is None):
+            raise ValueError("Provide exactly one of input_text or definition_snapshot_id")
+        return self
 
 
 def _exhibit_text(value: object) -> str:

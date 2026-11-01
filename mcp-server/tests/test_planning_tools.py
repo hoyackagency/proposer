@@ -131,3 +131,18 @@ def test_max_charts_copy_says_five() -> None:
     descriptions = {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(build_server(FakeClient()).list_tools())}
     assert "carry up to five charts" in INSTRUCTIONS and "four charts" not in INSTRUCTIONS
     assert "draw up to five charts" in descriptions["update_proposal"] and "four charts" not in descriptions["update_proposal"]
+
+
+def test_write_from_input_takes_exactly_one_of_input_text_or_snapshot() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "write_proposal_from_input", {"proposal_id": "p1", "definition_snapshot_id": "snap-1"})
+    assert fake.calls[0][3]["definition_snapshot_id"] == "snap-1" and "input_text" not in fake.calls[0][3]
+    for args in ({"proposal_id": "p1"}, {"proposal_id": "p1", "input_text": "n", "definition_snapshot_id": "s"}):
+        try:
+            call(mcp, "write_proposal_from_input", args)
+        except Exception:
+            pass
+        else:
+            raise AssertionError("expected an error")
+    assert len(fake.calls) == 1

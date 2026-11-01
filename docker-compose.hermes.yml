@@ -78,6 +78,7 @@ services:
       - ./docs:/docs:ro
       - ./backend/generated_documents:/app/generated_documents
       - ./backend/client_assets:/app/client_assets
+      - ./backend/conch_spool:/app/conch_spool
     depends_on:
       hermes:
         condition: service_healthy

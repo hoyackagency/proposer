@@ -8,12 +8,14 @@ from sqlmodel import select
 
 from app.api.deps import SessionDep
 from app.models import AgentRun, Proposal, QARecord
+from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.agent import AgentRunRead
 from app.schemas.gov import GovDraftUpdate
 from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
+from app.services.proposal_definition import DefinitionInput
 from app.services.import_service import strip_nul_bytes
 from app.services.engine_pricing import ConflictError
 from app.services.proposal_writer_service import (
@@ -94,9 +96,10 @@ def write_proposal_from_input(
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     LOGGER.info(
-        "write_from_input.received proposal_id=%s input_chars=%s constraint_chars=%s profile=%s pricing_method=%s research_mode=%s force_llm=%s engagement_kind=%s",
+        "write_from_input.received proposal_id=%s input_chars=%s definition_snapshot_id=%s constraint_chars=%s profile=%s pricing_method=%s research_mode=%s force_llm=%s engagement_kind=%s",
         proposal_id,
         len(payload.input_text or ""),
+        payload.definition_snapshot_id,
         len(payload.adversarial_constraints or ""),
         payload.hermes_profile,
         payload.pricing_method,
@@ -104,8 +107,16 @@ def write_proposal_from_input(
         payload.force_llm,
         payload.engagement_kind,
     )
-    _upsert_input_record(session, proposal_id, payload.input_text)
-    LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
+    definition = None
+    if payload.definition_snapshot_id is not None:
+        # Source-backed Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not written.
+        snapshot = session.get(ProposalDefinitionSnapshot, payload.definition_snapshot_id)
+        if snapshot is None or snapshot.proposal_id != proposal_id:
+            raise HTTPException(status_code=404, detail="Definition snapshot not found")
+        definition = DefinitionInput(snapshot.id, snapshot.text)
+    else:
+        _upsert_input_record(session, proposal_id, payload.input_text)
+        LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
     from app.services.proposal_writer_service import RC3_REQUEST_FIELDS
 
     writer_payload = ProposalWriterRequest(
@@ -124,7 +135,8 @@ def write_proposal_from_input(
         planning_scope_override=payload.planning_scope_override,
     )
     try:
-        run = run_proposal_writer(session, proposal_id, writer_payload)
+        # The legacy call is unchanged; only a source-backed Generate passes the snapshot.
+        run = run_proposal_writer(session, proposal_id, writer_payload, **({"definition": definition} if definition else {}))
         LOGGER.info("write_from_input.completed proposal_id=%s agent_run_id=%s status=%s", proposal_id, run.id, run.status)
         return run
     except ValidationError as exc:

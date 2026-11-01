@@ -44,6 +44,13 @@ CASCADE_FKS = (
     "reviewfinding_round_id_fkey", "reviewcorrection_round_id_fkey", "reviewanswerpass_round_id_fkey",
     "reviewattempt_job_id_fkey",
 )
+# 0009_conch_sources: sources and snapshots go with their proposal. Head state only: a downgrade below 0009 drops them.
+CASCADE_FKS_0009 = ("proposalsource_proposal_id_fkey", "proposaldefinitionsnapshot_proposal_id_fkey")
+# 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
+SET_NULL_FKS = (
+    "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
+    "proposaldefinitionsnapshot_agent_run_id_fkey",
+)
 RESTRICT_FK = "proposal_client_id_fkey"
 # 0006_document_artifacts: generateddocument rows as the live database holds them, (key, created_at) by name. Both
 # proposals exported 'AI Harness' 1.0 to one file, under an absolute (Docker) and a relative (host) key; b_new is the
@@ -205,8 +212,8 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 22
-    assert actions == {**{name: "c" for name in CASCADE_FKS}, RESTRICT_FK: "r"}
+    assert len(actions) == 28
+    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009}, **{name: "n" for name in SET_NULL_FKS}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:

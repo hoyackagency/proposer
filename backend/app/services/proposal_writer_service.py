@@ -47,6 +47,7 @@ from app.services import exhibits as exhibits_service
 from app.services.support_pricing import support_line
 from app.services.variants.hoyack import AGENT_KEY
 from app.services import hermes_client, llm_ledger, llm_roles, llm_tasks
+from app.services.proposal_definition import DefinitionInput, definition_qa_records
 
 
 EDITABLE_DRAFT_FIELDS = {
@@ -430,14 +431,21 @@ def run_proposal_writer(
     session: Session,
     proposal_id: UUID,
     request: ProposalWriterRequest | None = None,
+    *,
+    definition: DefinitionInput | None = None,
 ) -> AgentRun:
+    """Write a draft. With ``definition`` (an immutable snapshot of this proposal) the writer reads the snapshot
+    text in place of the mutable meeting_notes row, and the run records and links the snapshot (guide §7)."""
     started = time.perf_counter()
     request = request or ProposalWriterRequest()
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise ValueError("Proposal not found")
     client = session.get(Client, proposal.client_id)
-    qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
+    if definition is None:
+        qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
+    else:
+        qa_records = definition_qa_records(session, proposal_id, definition)
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     requested_terms = request.payment_terms  # only terms the request itself carried are ever stored (WS12)
     if _is_standard_writer_path(proposal, request):
@@ -447,11 +455,69 @@ def run_proposal_writer(
                                              **({"include_exhibits": False, "research_mode": "off", "allow_research_plan": False} if short else {})})
     else:
         request = request.model_copy(update={"short_bid": None})
-    run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request)
+    snapshot_id = definition.snapshot_id if definition is not None else None
+    run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request,
+                                     definition_snapshot_id=snapshot_id)
+    if snapshot_id is not None:
+        _link_definition_snapshot(session, snapshot_id, run)
     # Every model call below is ledgered against this proposal and run (WS14); each call site names its caller.
-    with llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
-        return _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started,
-                          requested_terms=requested_terms)
+    try:
+        with llm_ledger.scope(proposal_id=proposal.id, agent_run_id=run.id):
+            result = _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started,
+                                requested_terms=requested_terms, definition_snapshot_id=snapshot_id)
+    except BaseException:
+        if snapshot_id is not None:
+            # Drop whatever the failed writer left pending (never commit it), then keep the run's snapshot record.
+            session.rollback()
+            _record_definition_snapshot_safely(session, run, snapshot_id)
+        raise
+    if snapshot_id is not None:
+        _record_definition_snapshot_safely(session, run, snapshot_id)
+    return result
+
+
+def _record_definition_snapshot_safely(session: Session, run: AgentRun, snapshot_id: UUID) -> None:
+    """The Gov, Planning and Thunderstaff writers record their own input; the snapshot id must survive there too (a
+    failed run included), so every later reader of this run's input sees the same snapshot. Never masks the writer's
+    own outcome."""
+    try:
+        _record_definition_snapshot(session, run, snapshot_id)
+    except Exception:
+        session.rollback()
+        LOGGER.warning("writer.definition_snapshot_not_recorded run=%s snapshot=%s", run.id, snapshot_id)
+
+
+def _link_definition_snapshot(session: Session, snapshot_id: UUID, run: AgentRun) -> None:
+    """Link the snapshot to the run that first used it, committed before the writer starts (a failed run keeps it).
+
+    A snapshot already linked keeps its link: a section regeneration of a source-backed draft re-reads the
+    Generate run's snapshot and must not move it to its internal run."""
+    from app.models.proposal_source import ProposalDefinitionSnapshot
+
+    snapshot = session.get(ProposalDefinitionSnapshot, snapshot_id)
+    if snapshot is not None and snapshot.agent_run_id is None:
+        snapshot.agent_run_id = run.id
+        session.add(snapshot)
+        session.commit()
+
+
+def with_definition_snapshot(run: AgentRun, payload: dict) -> dict:
+    """The payload a writer records as run.input_json, keeping the definition_snapshot_id the run was created with.
+
+    Gov, Planning and Thunderstaff rebuild their input at completion; the completion commit is where the review outbox
+    reads it, so the snapshot id must already be there (_record_definition_snapshot_safely stays as a backstop)."""
+    snapshot_id = _loads_dict(run.input_json).get("definition_snapshot_id")
+    return {**payload, "definition_snapshot_id": snapshot_id} if snapshot_id else payload
+
+
+def _record_definition_snapshot(session: Session, run: AgentRun, snapshot_id: UUID) -> None:
+    data = _loads_dict(run.input_json)
+    if data.get("definition_snapshot_id") == str(snapshot_id):
+        return
+    run.input_json = json.dumps({**data, "definition_snapshot_id": str(snapshot_id)})
+    session.add(run)
+    session.commit()
+    session.refresh(run)
 
 
 def _record_run_tokens(run: AgentRun) -> None:
@@ -463,7 +529,7 @@ def _record_run_tokens(run: AgentRun) -> None:
 
 
 def _write_run(session, proposal_id, proposal, client, qa_records, pricing, request, run, started, *,
-               requested_terms: PaymentTerms | None = None) -> AgentRun:
+               requested_terms: PaymentTerms | None = None, definition_snapshot_id: UUID | None = None) -> AgentRun:
     today = date.today()
     llm_config: dict[str, object] | None = None
     campaigns = _proposal_campaigns(proposal)
@@ -555,6 +621,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             proposal=proposal,
             session=session,
             today=today,
+            qa_records=qa_records,
         )
         draft = _apply_short_bid_and_term(draft, request, discovery=discovery_text(proposal, qa_records))
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
@@ -597,7 +664,8 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             session.refresh(run)
             raise
         stage_started = time.perf_counter()
-        draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request, proposal=proposal, session=session, today=today)
+        draft = _finalize_client_facing_draft(_fallback_draft(qa_records, pricing, request, client), client, request, proposal=proposal, session=session, today=today,
+                                              qa_records=qa_records)
         draft = _apply_short_bid_and_term(draft, request, discovery=discovery_text(proposal, qa_records))
         draft = exhibits_service.apply_exhibits(draft, request.include_exhibits)
         draft = _apply_experience(draft, proposal)
@@ -633,7 +701,8 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         proposal.payment_terms_json = json.dumps(requested_terms.model_dump())
         session.add(proposal)
 
-    run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status))
+    run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status,
+                                                          definition_snapshot_id=definition_snapshot_id))
     run.output_json = draft.model_dump_json()
     run.model_used = model_used
     run.status = status
@@ -666,6 +735,8 @@ def _create_running_writer_run(
     qa_records: list[QARecord],
     pricing: PricingModel | None,
     request: ProposalWriterRequest,
+    *,
+    definition_snapshot_id: UUID | None = None,
 ) -> AgentRun:
     payload = {
         "status": "running",
@@ -685,6 +756,7 @@ def _create_running_writer_run(
         "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
+        **({"definition_snapshot_id": str(definition_snapshot_id)} if definition_snapshot_id else {}),
     }
     payload.update(_planning_request_fields(request))
     lock_proposal_drafts(session, proposal.id)  # created_at order must match commit order.
@@ -709,6 +781,8 @@ def _writer_run_input_payload(
     cost_model_record: PricingModel | None,
     llm_config: dict[str, object] | None,
     status: str,
+    *,
+    definition_snapshot_id: UUID | None = None,
 ) -> dict:
     payload = {
         "target_budget": request.target_budget,
@@ -723,6 +797,7 @@ def _writer_run_input_payload(
         "research_mode": request.research_mode,
         "pricing_method": request.pricing_method,
         "billing_rate_override": request.billing_rate_override,
+        **({"definition_snapshot_id": str(definition_snapshot_id)} if definition_snapshot_id else {}),
     }
     payload.update(_planning_request_fields(request))
     return payload
@@ -940,8 +1015,13 @@ def regenerate_proposal_section(
                 raise ValueError("stored planning scope is invalid; regenerate the pricing section") from exc
     from app.models.review_outbox import intermediate_draft
 
+    from app.services.proposal_definition import run_definition
+
+    # A source-backed draft regenerates from the snapshot its Generate run was written from, never from meeting_notes.
+    definition = run_definition(session, latest_run)
     with intermediate_draft(session), llm_ledger.scope(caller="writer.section"):
-        regenerated_run = run_proposal_writer(session, proposal_id, writer_request)
+        regenerated_run = run_proposal_writer(session, proposal_id, writer_request,
+                                              **({"definition": definition} if definition else {}))
     if planning and regenerated_run.status == "failed":
         raise ValueError(f"Planning regeneration failed: {regenerated_run.error_message}")
     regenerated_raw = json.loads(regenerated_run.output_json)
@@ -1112,7 +1192,9 @@ def _regenerate_pricing_section(
     if proposal is None:
         raise ValueError("Proposal not found")
     client = session.get(Client, proposal.client_id)
-    qa_records = session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all()
+    from app.services.proposal_definition import writer_qa_records
+
+    qa_records = writer_qa_records(session, proposal_id, latest_run, ordered=False)  # the legacy read was unordered
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     if _is_standard_writer_path(proposal, writer_request):
         writer_request = writer_request.model_copy(update={"payment_terms": _resolve_payment_terms(writer_request, proposal)})
@@ -1131,7 +1213,7 @@ def _regenerate_pricing_section(
     if normalized:
         normalized = normalized.model_copy(update={"engagement_term": getattr(current.pricing_model, "engagement_term", None)})
         normalized = _apply_calendar(normalized, writer_request, today=today)
-    normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session)
+    normalized, resolved, method = _terms_for_draft(normalized, writer_request, proposal, session, qa_records=qa_records)
     data = current.model_dump()
     if normalized:
         normalized = normalized.model_copy(update={"client_budget": writer_request.target_budget or None, "client_monthly_budget": writer_request.target_monthly_budget or None, "pricing_method": method})
@@ -1537,7 +1619,7 @@ def _run_writer_tasks(
             outputs = llm_tasks.run_sequence(profile, [estimate_task, pricing_task], timeout=timeout)
             cost_model, outputs["pricing"] = _validated_pricing(profile, pricing_task, outputs, timeout=timeout, checks=_pricing_checks(request, proposal, pace=_check_pace(request, proposal, session), today=today))
             cost_model = _apply_calendar(cost_model, request, today=today)
-            cost_model, _resolved, method = _terms_for_draft(cost_model, request, proposal, session)
+            cost_model, _resolved, method = _terms_for_draft(cost_model, request, proposal, session, qa_records=qa_records)
             cost_model = cost_model.model_copy(update={"pricing_method": method, "client_budget": request.target_budget or None,
                                                        "client_monthly_budget": request.target_monthly_budget or None})
             outputs["pricing"] = cost_model.model_dump_json()
@@ -1856,7 +1938,7 @@ def _proposal_context(
         f"- {record.question}: {context_excerpt(record.answer, excerpt_chars)}"
         for record in qa_records
     )
-    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_glance", "include_visuals"}
+    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed"}
     if excerpt_chars is None:
         client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction"} | CLIENT_INTERNAL_FIELDS) if client else "{}"
         proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
@@ -2152,12 +2234,14 @@ def _method_fields(cost_model: PricingCostModel | None, method: str) -> PricingC
 
 
 def _terms_for_draft(cost_model: PricingCostModel | None, request: ProposalWriterRequest, proposal: Proposal,
-                     session: Session) -> tuple[PricingCostModel | None, ResolvedTerms, str]:
+                     session: Session, *, qa_records: Sequence[QARecord] | None = None,
+                     ) -> tuple[PricingCostModel | None, ResolvedTerms, str]:
+    """qa_records: the run's discovery records (a source-backed run's include its snapshot); None reads the DB."""
     from app.services import company_profile
 
     campaigns = _proposal_campaigns(proposal)
     method = effective_pricing_method(request, proposal, campaigns)
-    qa = session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
+    qa = qa_records if qa_records is not None else session.exec(select(QARecord).where(QARecord.proposal_id == proposal.id)).all()
     resolved = resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "",
                                      company_profile.get_profile(session), cost_model=cost_model, discovery=discovery_text(proposal, qa))
     if cost_model is not None:
@@ -2168,7 +2252,8 @@ def _terms_for_draft(cost_model: PricingCostModel | None, request: ProposalWrite
 
 
 def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, request: ProposalWriterRequest | None = None, *,
-                                  proposal: Proposal | None = None, session: Session | None = None, today: date | None = None) -> ProposalDraft:
+                                  proposal: Proposal | None = None, session: Session | None = None, today: date | None = None,
+                                  qa_records: Sequence[QARecord] | None = None) -> ProposalDraft:
     today = today or date.today()
     data = _strengthen_executive_summary(draft, client).model_dump()
     method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else [])
@@ -2179,7 +2264,7 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
     if proposal is not None and session is not None:
         request = request or ProposalWriterRequest()
         if pricing_model:
-            pricing_model, resolved, method = _terms_for_draft(pricing_model, request, proposal, session)
+            pricing_model, resolved, method = _terms_for_draft(pricing_model, request, proposal, session, qa_records=qa_records)
             payment_terms = resolved.text
         else:
             from app.services import engine_pricing
