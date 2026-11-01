@@ -80,7 +80,7 @@ def _warnings(source: ProposalSource) -> list[str]:
 
 def _source_block(source: ProposalSource) -> tuple[str, str]:
     if source.kind == "notes":
-        return f"Owner Notes: {source.title}", source.text
+        return f"Owner Notes: {source.title} (source {source.id}, revision {source.revision[:12]})", source.text
     if source.kind == "conch_transcript":
         label = (f"Meeting Transcript: {source.title} (source {source.id}, revision {source.revision[:12]}, "
                  f"{_duration(source.duration_seconds)})")

@@ -120,7 +120,7 @@ def test_document_and_note_round_trip_and_mark_source_backed(env) -> None:
     assert [row["title"] for row in rows] == ["brief.docx", "notes.txt", "Owner thoughts"]
     assert [row["position"] for row in rows] == [1, 2, 3]
     for row in rows:
-        assert row["selected"] is False and row["archived"] is False and row["warnings"] == []
+        assert row["selected"] is True and row["archived"] is False and row["warnings"] == []
     assert http.get(f"/api/v1/proposals/{proposal_id}").json()["source_backed"] is True
     listed_proposals = http.get("/api/v1/proposals").json()
     assert [p["source_backed"] for p in listed_proposals if p["id"] == str(proposal_id)] == [True]
@@ -134,8 +134,8 @@ def test_note_versions_keep_old_rows_and_move_selection(env) -> None:
     base = f"/api/v1/proposals/{proposal_id}"
     add_transcript(engine, proposal_id, position=1)
     first = http.post(f"{base}/sources/notes", json={"title": "Notes", "text": "v1"}).json()
-    assert first["position"] == 2
-    assert http.patch(f"{base}/sources/{first['id']}", json={"selected": True, "position": 7}).status_code == 200
+    assert first["position"] == 2 and first["selected"] is True
+    assert http.patch(f"{base}/sources/{first['id']}", json={"position": 7}).status_code == 200
 
     second = http.post(f"{base}/sources/notes", json={"title": "Notes", "text": "v2", "supersedes_id": first["id"]})
     assert second.status_code == 201, second.text
@@ -148,6 +148,15 @@ def test_note_versions_keep_old_rows_and_move_selection(env) -> None:
     assert rows[second["id"]]["text"] == "v2"
     definition = http.get(f"{base}/definition").json()["text"]
     assert "v2" in definition and "v1" not in definition
+
+    refork = http.post(f"{base}/sources/notes", json={"title": "Notes", "text": "v2b", "supersedes_id": first["id"]})
+    assert refork.status_code == 409
+    assert refork.json()["detail"] == "This note version was already revised; edit the latest version"
+    assert len(http.get(f"{base}/sources").json()) == 3
+
+    assert http.patch(f"{base}/sources/{second['id']}", json={"selected": False}).status_code == 200
+    third = http.post(f"{base}/sources/notes", json={"title": "Notes", "text": "v3", "supersedes_id": second["id"]})
+    assert third.json()["selected"] is False and third.json()["position"] == 7
 
     foreign = http.post(f"/api/v1/proposals/{make_proposal(engine)}/sources/notes",
                         json={"title": "x", "text": "y", "supersedes_id": first["id"]})
@@ -235,7 +244,8 @@ def test_definition_orders_by_position_then_id_and_labels_provenance(env) -> Non
         f"## Supporting Document: spec.txt (source {UUID(int=10)}, revision {sha('Document body.')[:12]})\n\n"
         "Document body."
         "\n\n---\n\n"
-        "## Owner Notes: Owner thoughts\n\nKeep it lean."
+        f"## Owner Notes: Owner thoughts (source {UUID(int=11)}, revision {sha('Keep it lean.')[:12]})\n\n"
+        "Keep it lean."
     )
     assert body["text"] == expected
     assert body["chars"] == len(expected)
@@ -292,7 +302,7 @@ def test_stale_expected_hash_is_409(env) -> None:
     note = http.post(f"{base}/sources/notes", json={"title": "N", "text": "note"}).json()
     preview = http.get(f"{base}/definition").json()
 
-    assert http.patch(f"{base}/sources/{note['id']}", json={"selected": True}).status_code == 200
+    assert http.patch(f"{base}/sources/{note['id']}", json={"selected": False}).status_code == 200
     stale = http.post(f"{base}/definition/snapshots", json={"expected_hash": preview["definition_hash"]})
     assert stale.status_code == 409
     with Session(engine) as session:
@@ -308,7 +318,7 @@ def test_stale_expected_hash_is_409(env) -> None:
         assert snapshot.proposal_id == proposal_id and snapshot.text == fresh["text"]
         assert json.loads(snapshot.manifest_json) == fresh["manifest"]
         assert snapshot.agent_run_id is None
-        assert [entry.get("source_id") for entry in json.loads(snapshot.manifest_json)[1:]] == [str(source_id), note["id"]]
+        assert [entry.get("source_id") for entry in json.loads(snapshot.manifest_json)[1:]] == [str(source_id)]
 
 
 def test_401_utterance_requirement_reaches_preview_and_snapshot(env) -> None:
@@ -371,6 +381,25 @@ def test_existing_recording_import_binds_once(env, monkeypatch) -> None:
 
     monkeypatch.setattr(get_settings(), "conch_enabled", False)
     assert http.post(f"/api/v1/proposals/{first}/sources/recordings", json={"job_id": job["id"]}).status_code == 503
+
+
+def test_recording_bound_by_upload_is_not_reimported_from_current(env) -> None:
+    http, engine, fake = env
+    proposal_id = make_proposal(engine)
+    job = fake.add_job(status="completed", execution_state="terminal")
+    fake.publish(make_bundle(job["id"]))
+    with Session(engine) as session:
+        session.add(ConchSubmission(proposal_id=proposal_id, proposal_ref=proposal_id, service_id="conch",
+                                    submission_key=str(uuid4()), filename="a.wav", content_type="audio/wav",
+                                    size_bytes=1, sha256="a" * 64, outcome="submitted", job_id=job["id"], attempt=1))
+        session.commit()
+    calls_before = len(fake.calls)
+    refused = http.post(f"/api/v1/proposals/{proposal_id}/sources/recordings", json={"job_id": job["id"]})
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "This recording was uploaded here; its transcript arrives through the upload"
+    assert len(fake.calls) == calls_before
+    with Session(engine) as session:
+        assert session.exec(select(ProposalSource)).all() == []
 
 
 def test_writer_qa_records_swap_meeting_notes_for_the_runs_snapshot(env) -> None:

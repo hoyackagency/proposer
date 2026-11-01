@@ -1,6 +1,7 @@
 """Durable proposal sources: supporting documents, versioned owner notes and explicitly bound Conch recordings.
 
-Every source starts unselected; only an explicit PATCH includes it in the definition. Nothing here logs source
+Owner-supplied documents and notes start selected at the end of the list; an imported transcript starts
+unselected and needs review plus an explicit PATCH before it reaches the definition. Nothing here logs source
 text, calls the writer or starts/retries a Conch job.
 """
 
@@ -83,7 +84,7 @@ def add_document(session: Session, proposal_id: UUID, filename: str, data: bytes
     if not text:
         raise ValueError(f"{name} has no text to import")
     source = ProposalSource(proposal_id=proposal_id, kind="document", title=name, text=text, revision=_sha256(text),
-                            selected=False, position=_next_position(session, proposal_id))
+                            selected=True, position=_next_position(session, proposal_id))
     proposal.source_backed = True
     session.add(source)
     session.add(proposal)
@@ -102,11 +103,14 @@ def add_note(session: Session, proposal_id: UUID, title: str, text: str,
     if not text:
         raise ValueError("A note needs some text")
     source = ProposalSource(proposal_id=proposal_id, kind="notes", title=title, text=text, revision=_sha256(text),
-                            selected=False, position=_next_position(session, proposal_id))
+                            selected=True, position=_next_position(session, proposal_id))
     if supersedes_id is not None:
         previous = _owned_source(session, proposal_id, supersedes_id)
         if previous.kind != "notes":
             raise ValueError("Only a note can be superseded by a note")
+        successor = session.exec(select(ProposalSource.id).where(ProposalSource.supersedes_id == previous.id)).first()
+        if successor is not None:
+            raise PermissionError("This note version was already revised; edit the latest version")
         source.supersedes_id = previous.id
         source.selected, source.position = previous.selected and not previous.archived, previous.position
         previous.selected = False
@@ -133,6 +137,9 @@ def import_existing_recording(session: Session, client: ConchClient, proposal_id
         ConchSubmission.service_id == service_id, ConchSubmission.job_id == job_id)).first()
     if existing is not None and existing.proposal_id != proposal_id:
         raise BindingConflict("This recording is already linked to another proposal")
+    if existing is not None and not existing.submission_key.startswith("existing:"):
+        # An uploaded recording imports only its pinned revisions through the inbox; never the current bundle.
+        raise BindingConflict("This recording was uploaded here; its transcript arrives through the upload")
     try:
         job = client.get_job(job_id)
     except ConchError as exc:
