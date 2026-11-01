@@ -1121,7 +1121,8 @@ export const api = {
     request<AutomaticReview>(`/proposals/${proposalId}/automatic-review${runId ? `?run_id=${encodeURIComponent(runId)}` : ""}`),
   reviewPanels: (proposalId: string) => request<ReviewPanel[]>(`/proposals/${proposalId}/adversarial-reviews`),
   visuals: (proposalId: string) => request<VisualState>(`/proposals/${proposalId}/visuals`),
-  generateVisuals: (proposalId: string) => request<VisualState>(`/proposals/${proposalId}/visuals/generate`, { method: "POST" }),
+  generateVisuals: (proposalId: string) =>
+    request<VisualState>(`/proposals/${proposalId}/visuals/generate`, { method: "POST", body: JSON.stringify({ actor: "owner" }) }),
   regenerateVisual: (proposalId: string, slot: string, scene?: string) =>
     request<VisualState>(`/proposals/${proposalId}/visuals/${slot}/regenerate`, { method: "POST", body: JSON.stringify({ ...(scene ? { scene } : {}), actor: "owner" }) }),
   updateVisualSlot: (proposalId: string, slot: string, body: { scene?: string; caption?: string; skipped?: boolean }) =>

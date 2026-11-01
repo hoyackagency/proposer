@@ -293,7 +293,10 @@ def queue_candidates(session, proposal_id, key: str, scene: str, cfg: VisualConf
     return queued
 
 
-def start_generation(session, proposal) -> ProposalVisualRequest:
+def start_generation(session, proposal, actor: str = "agent") -> ProposalVisualRequest:
+    """Queue the art director for every open slot. An agent's Generate on a judge-eligible proposal is refused (409) once
+    the cover's retry budget is used, like an agent regenerate or retry; the owner's is never refused for budget and,
+    once every check passed, starts a new budget (owner_reset_at)."""
     from app.services.proposal_writer_service import _latest_writer_run, lock_proposal_drafts
 
     _require_standard(session, proposal)
@@ -307,9 +310,14 @@ def start_generation(session, proposal) -> ProposalVisualRequest:
     wanted = [key for key, status in statuses(session, proposal.id).items() if status not in ("approved", "skipped", "generating")]
     if not wanted:
         raise VisualRejected("Every slot is approved, skipped or generating")
+    if actor != "owner" and JUDGE_SLOT in wanted and judge_eligible(session, proposal):
+        _require_budget(session, proposal.id, JUDGE_SLOT)
     run = _latest_writer_run(session, proposal.id)
     request = ProposalVisualRequest(proposal_id=proposal.id, slots_json=json.dumps(wanted), draft_run_id=run.id if run else None)
     session.add(request)
+    if actor == "owner" and JUDGE_SLOT in wanted:  # only after every check passed: a refused Generate leaves the row alone
+        row = slot_row(session, proposal.id, JUDGE_SLOT)
+        row.updated_at = row.owner_reset_at = _now()
     session.commit()
     session.refresh(request)
     return request
@@ -318,25 +326,22 @@ def start_generation(session, proposal) -> ProposalVisualRequest:
 BUDGET_EXHAUSTED = "retry budget used; no artwork"
 
 
-def _batch_starts(session, proposal_id, key: str) -> dict:
-    """First created_at of each batch the slot holds."""
-    rows = session.exec(select(ProposalVisualCandidate.batch_id, func.min(ProposalVisualCandidate.created_at)).where(
-        ProposalVisualCandidate.proposal_id == proposal_id, ProposalVisualCandidate.slot == key,
-        ProposalVisualCandidate.batch_id.is_not(None)).group_by(ProposalVisualCandidate.batch_id)).all()
-    return {batch_id: _aware(created) for batch_id, created in rows}
-
-
 def budget(session, proposal_id, key: str) -> dict:
-    """The slot's batch budget: judged batches (any status but skipped) created after the owner's last own action
-    (all of them when there was none), against 1 + cover_judge_max_retries. {"used", "max", "left"}."""
+    """The slot's batch budget: the batches (distinct batch_id) the slot holds that were created after the owner's last
+    own action (all of them when there was none), except a batch whose judgement is skipped, against
+    1 + cover_judge_max_retries. A batch counts from the moment it is queued, so every Generate, regenerate and retry
+    uses budget whether or not the judge has seen it yet. {"used", "max", "left"}."""
     row = session.exec(select(ProposalVisualSlot).where(ProposalVisualSlot.proposal_id == proposal_id,
                                                         ProposalVisualSlot.slot == key)).first()
     reset = _aware(row.owner_reset_at) if row is not None and row.owner_reset_at is not None else None
-    starts = _batch_starts(session, proposal_id, key)
-    judgements = session.exec(select(ProposalVisualJudgement).where(ProposalVisualJudgement.proposal_id == proposal_id,
-                                                                    ProposalVisualJudgement.slot == key,
-                                                                    ProposalVisualJudgement.status != "skipped")).all()
-    used = sum(1 for j in judgements if reset is None or (starts.get(j.batch_id) or _aware(j.created_at)) >= reset)
+    starts = session.exec(select(ProposalVisualCandidate.batch_id, func.min(ProposalVisualCandidate.created_at)).where(
+        ProposalVisualCandidate.proposal_id == proposal_id, ProposalVisualCandidate.slot == key,
+        ProposalVisualCandidate.batch_id.is_not(None)).group_by(ProposalVisualCandidate.batch_id)).all()
+    skipped = set(session.exec(select(ProposalVisualJudgement.batch_id).where(
+        ProposalVisualJudgement.proposal_id == proposal_id, ProposalVisualJudgement.slot == key,
+        ProposalVisualJudgement.status == "skipped")).all())
+    used = sum(1 for batch_id, created in starts
+               if batch_id not in skipped and (reset is None or _aware(created) >= reset))
     try:
         retries = load_config(session).cover_judge_max_retries
     except (ValueError, RuntimeError) as exc:
@@ -354,7 +359,7 @@ def _require_budget(session, proposal_id, key: str) -> None:
 
 def regenerate(session, proposal, key: str, scene: str | None = None, actor: str = "agent") -> list[ProposalVisualCandidate]:
     """New candidates for a slot. The owner's regenerate starts a new retry budget; an agent's counts against it and is
-    refused (409) once 1 + cover_judge_max_retries judged batches are used."""
+    refused (409) once 1 + cover_judge_max_retries batches are used."""
     _require_active(key)
     _require_standard(session, proposal)
     _require_no_review(session, proposal)

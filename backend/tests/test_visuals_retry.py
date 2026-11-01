@@ -139,7 +139,8 @@ def test_owner_regenerate_resets_budget(visual_api) -> None:
     assert ok.status_code == 200
     row = service.slot_rows(visual_api.session, visual_api.proposal.id)["cover"]
     assert row.owner_reset_at is not None
-    assert service.budget(visual_api.session, visual_api.proposal.id, "cover") == {"used": 0, "max": 3, "left": 3}
+    # the owner's own new batch is the first of the new budget
+    assert service.budget(visual_api.session, visual_api.proposal.id, "cover") == {"used": 1, "max": 3, "left": 2}
 
 
 def test_every_owner_action_sets_owner_reset_at_and_agent_actions_do_not(visual_api) -> None:
@@ -201,3 +202,87 @@ def test_judge_pick_does_not_block_retry(visual_api) -> None:
     service.pick(visual_api.session, visual_api.proposal, "cover", first.id, picked_by="judge")
     assert visual_api.http.post(url(visual_api, "cover/retry"), json={}).status_code == 200
     assert len(queued(visual_api)) == VisualConfig().candidates_per_slot
+
+
+# --- the budget counts batches (final review I1) ----------------------------------------------------------------
+
+def judge_on(env) -> None:
+    """Record the judge cut-off before the proposal was made, so the proposal is judge-eligible."""
+    from app.models.visual import CoverJudgeState
+
+    env.session.add(CoverJudgeState(id=1, since_at=env.proposal.created_at - timedelta(minutes=1)))
+    env.session.commit()
+    assert service.judge_eligible(env.session, env.proposal) is True
+
+
+def settle_queued(env) -> None:
+    for candidate in queued(env):
+        candidate.status = "ready"
+        env.session.add(candidate)
+    env.session.commit()
+
+
+def requests(env) -> int:
+    from app.models.visual import ProposalVisualRequest
+
+    env.session.expire_all()
+    return len(env.session.exec(select(ProposalVisualRequest)).all())
+
+
+def test_budget_counts_batches_not_judgements(visual_api) -> None:
+    settled_batch(visual_api, judgement=None)  # not judged yet: counts
+    settled_batch(visual_api, judgement="skipped")  # skipped: does not count
+    settled_batch(visual_api, judgement="picked")
+    assert service.budget(visual_api.session, visual_api.proposal.id, "cover") == {"used": 2, "max": 3, "left": 1}
+    row = service.slot_row(visual_api.session, visual_api.proposal.id, "cover")
+    row.owner_reset_at = datetime.now(timezone.utc)
+    visual_api.session.commit()
+    settled_batch(visual_api, judgement=None, at=datetime.now(timezone.utc) + timedelta(seconds=5))
+    assert service.budget(visual_api.session, visual_api.proposal.id, "cover") == {"used": 1, "max": 3, "left": 2}
+
+
+def test_agent_generate_over_budget_is_refused(visual_api) -> None:
+    judge_on(visual_api)
+    for _ in range(3):
+        settled_batch(visual_api, judgement=None)
+    for body in (None, {"actor": "agent"}):
+        response = visual_api.http.post(url(visual_api, "generate"), json=body)
+        assert response.status_code == 409 and response.json()["detail"] == NO_ARTWORK
+    assert requests(visual_api) == 0
+    row = service.slot_rows(visual_api.session, visual_api.proposal.id).get("cover")
+    assert row is None or row.owner_reset_at is None
+
+
+def test_agent_generate_under_budget_or_not_judged_is_allowed(visual_api) -> None:
+    for _ in range(3):
+        settled_batch(visual_api, judgement=None)
+    assert service.judge_eligible(visual_api.session, visual_api.proposal) is False  # no cut-off row: never judged
+    assert visual_api.http.post(url(visual_api, "generate")).status_code == 200
+    assert requests(visual_api) == 1
+
+
+def test_owner_generate_is_never_refused_and_resets_the_budget(visual_api) -> None:
+    judge_on(visual_api)
+    for _ in range(3):
+        settled_batch(visual_api, judgement="rejected")
+    assert service.budget(visual_api.session, visual_api.proposal.id, "cover")["left"] == 0
+    response = visual_api.http.post(url(visual_api, "generate"), json={"actor": "owner"})
+    assert response.status_code == 200 and requests(visual_api) == 1
+    visual_api.session.expire_all()
+    assert service.slot_rows(visual_api.session, visual_api.proposal.id)["cover"].owner_reset_at is not None
+    assert service.budget(visual_api.session, visual_api.proposal.id, "cover") == {"used": 0, "max": 3, "left": 3}
+
+
+def test_agent_pick_then_agent_regenerates_stop_at_the_cap(visual_api) -> None:
+    judge_on(visual_api)
+    [first, _] = settled_batch(visual_api, judgement=None)
+    pick = visual_api.http.post(url(visual_api, "cover/pick"), json={"candidate_id": str(first.id)})
+    assert pick.status_code == 200  # an agent pick: the judge never judges again, so no judgement row ever appears
+    for _ in range(2):
+        ok = visual_api.http.post(url(visual_api, "cover/regenerate"), json={"scene": SCENE, "actor": "agent"})
+        assert ok.status_code == 200
+        settle_queued(visual_api)
+    assert service.budget(visual_api.session, visual_api.proposal.id, "cover") == {"used": 3, "max": 3, "left": 0}
+    refused = visual_api.http.post(url(visual_api, "cover/regenerate"), json={"scene": SCENE, "actor": "agent"})
+    assert refused.status_code == 409 and refused.json()["detail"] == NO_ARTWORK
+    assert queued(visual_api) == []

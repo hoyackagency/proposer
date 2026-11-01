@@ -285,7 +285,8 @@ def test_state_has_picked_by_judgement_budget(visual_db) -> None:
                     index=0, reason="clean", retry_number=0))
     s.commit()
     slot = service.state(s, p)["slots"][0]
-    assert slot["picked_by"] == "judge" and slot["budget"] == {"used": 1, "max": 3, "left": 2}
+    # two batches, one not judged yet: both count (the budget counts batches, final review I1)
+    assert slot["picked_by"] == "judge" and slot["budget"] == {"used": 2, "max": 3, "left": 1}
     assert slot["judgement"]["status"] == "picked" and slot["judgement"]["reason"] == "clean"
     assert slot["judgement"]["kept_earlier_pick"] is False
     assert {c["batch_id"] for c in slot["candidates"]} == {str(first.batch_id), str(second.batch_id)}

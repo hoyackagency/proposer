@@ -496,7 +496,8 @@ def _claim(session, proposal_id, batch_id, ready_ids: list, profile: str, now: d
     sent = json.dumps([str(candidate_id) for candidate_id in ready_ids])
     existing = session.exec(select(Judgement).where(Judgement.batch_id == batch_id)).first()
     if existing is None:
-        retry_number = service.budget(session, proposal_id, service.JUDGE_SLOT)["used"]  # judged batches before this one
+        # batches counted before this one (the budget already counts this batch, which is newer than any it counts)
+        retry_number = max(service.budget(session, proposal_id, service.JUDGE_SLOT)["used"] - 1, 0)
         judgement = Judgement(proposal_id=proposal_id, slot=service.JUDGE_SLOT, batch_id=batch_id, status="running",
                               retry_number=retry_number, candidate_ids_json=sent, profile=profile, lease_owner=owner, lease_expires_at=lease_until,
                               created_at=now)

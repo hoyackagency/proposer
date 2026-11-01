@@ -41,7 +41,7 @@ def test_tools_proxy_the_visuals_endpoints() -> None:
     call(mcp, "update_visual_slot", {"proposal_id": PID, "slot": "cover", "skipped": True})
     assert fake.calls == [
         ("GET", f"/proposals/{PID}/visuals", None, None),
-        ("POST", f"/proposals/{PID}/visuals/generate", None, None),
+        ("POST", f"/proposals/{PID}/visuals/generate", None, {"actor": "agent"}),
         ("POST", f"/proposals/{PID}/visuals/cover/regenerate", None, {"scene": "new scene", "actor": "agent"}),
         ("PUT", f"/proposals/{PID}/visuals/cover", None, {"scene": "new scene", "actor": "agent"}),
         ("PUT", f"/proposals/{PID}/visuals/cover", None, {"skipped": True, "actor": "agent"}),

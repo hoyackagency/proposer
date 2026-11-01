@@ -23,6 +23,10 @@ router = APIRouter(tags=["visuals"])
 Actor = Literal["owner", "agent"]
 
 
+class GenerateBody(BaseModel):
+    actor: Actor = "agent"
+
+
 class RegenerateBody(BaseModel):
     scene: str | None = None
     actor: Actor = "agent"
@@ -68,9 +72,11 @@ def get_visuals(proposal_id: UUID, session: SessionDep) -> dict:
 
 
 @router.post("/proposals/{proposal_id}/visuals/generate")
-def generate_visuals(proposal_id: UUID, session: SessionDep) -> dict:
+def generate_visuals(proposal_id: UUID, session: SessionDep, body: GenerateBody | None = None) -> dict:
+    """Queue the art director. A body-less call is an agent's: on a judge-eligible proposal it is a 409 once the cover's
+    retry budget is used. The owner's Generate (actor "owner") is never refused for budget and starts a new one."""
     proposal = _proposal(session, proposal_id)
-    _call(service.start_generation, session, proposal)
+    _call(service.start_generation, session, proposal, (body or GenerateBody()).actor)
     return service.state(session, proposal)
 
 

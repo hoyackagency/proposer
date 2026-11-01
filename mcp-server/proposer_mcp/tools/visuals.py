@@ -143,9 +143,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         (a few minutes). Standard proposals only. Returns 409 while the automatic review runs, while a generation is
         already in progress, or for ten minutes after Comfy Cloud refused a job for credits (the 409 detail then
         reads 'Comfy Cloud refused the job: subscription or credits required'): that is the credits hold, so wait about
-        ten minutes and do not retry in a loop. Poll get_visuals.
+        ten minutes and do not retry in a loop. It counts against the cover's retry budget like regenerate_visual: once
+        the budget is used it returns 409 'retry budget used; no artwork' until the owner acts in the UI. Poll get_visuals.
         """
-        return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/generate"))
+        return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/generate", json={"actor": "agent"}))
 
     @mcp.tool()
     def regenerate_visual(proposal_id: UUID, slot: SlotKey, scene: str | None = None) -> dict:
