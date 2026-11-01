@@ -7,6 +7,8 @@ from proposer_mcp.server import build_server
 
 
 class FakeClient(ProposerClient):
+    base_url = "http://test/api/v1"
+
     def __init__(self) -> None:  # no httpx client, no network
         self.calls: list[tuple[str, str, dict | None, object]] = []
         self.timeouts: list[float | None] = []  # each call's own timeout; None means the client default

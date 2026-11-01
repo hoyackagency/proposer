@@ -1,8 +1,8 @@
 # mcp-server/tests/test_path_injection.py
 """A tool argument must never choose a different API route.
 
-The owner's pick in the Proposer UI is the only guard against stray lettering or logos in the documents, so no MCP tool
-may reach POST /proposals/{id}/visuals/{slot}/pick. httpx reads a `?` or `#` in a path as the start of the query or
+The cover pick is the guard against stray lettering or logos in the documents, so only the two cover tools may reach
+POST /proposals/{id}/visuals/cover/pick and /retry, and only with UUID arguments. httpx reads a `?` or `#` in a path as the start of the query or
 fragment, so an argument that carried one could cut off the rest of the path a tool built and land on that route.
 """
 
@@ -90,6 +90,8 @@ VISUAL_CALLS = {
     "generate_visuals": {},
     "regenerate_visual": {"slot": "cover"},
     "update_visual_slot": {"slot": "cover", "skipped": True},
+    "pick_cover": {"candidate_id": CANDIDATE},
+    "retry_cover": {},
 }
 
 
@@ -101,6 +103,16 @@ def test_visual_tools_take_only_a_proposal_uuid(tool, proposal_id) -> None:
     client, sent = recording_client()
     with pytest.raises(ToolError, match="proposal_id"):
         call(build_server(client), tool, {"proposal_id": proposal_id, **VISUAL_CALLS[tool]})
+    assert sent == []
+
+
+@pytest.mark.parametrize("candidate_id", [
+    f"{CANDIDATE}/x?", f"{CANDIDATE}#", "c1", "../x", "", "cover/pick?",
+])
+def test_pick_cover_takes_only_a_candidate_uuid(candidate_id) -> None:
+    client, sent = recording_client()
+    with pytest.raises(ToolError, match="candidate_id"):
+        call(build_server(client), "pick_cover", {"proposal_id": PROPOSAL, "candidate_id": candidate_id})
     assert sent == []
 
 

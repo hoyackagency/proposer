@@ -1,7 +1,9 @@
 # mcp-server/proposer_mcp/tools/visuals.py
-"""WS5 visuals: generate, inspect, edit the scene, regenerate and skip the cover.
+"""WS5 visuals: generate, inspect, edit the scene, regenerate, skip, pick and retry the cover.
 
-Picking a candidate happens only in the Proposer UI, where the owner sees the images. There is no pick tool.
+For new proposals a vision judge picks the cover itself and may queue a bounded number of retries. The agent reads that
+verdict here; pick_cover records a pick the owner names, and retry_cover (paid image generation) runs only on the owner's
+ask. Every call from this server acts as the agent, never as the owner.
 """
 
 from __future__ import annotations
@@ -32,6 +34,27 @@ def _newer_ready(candidates: list, pick: str | None) -> int:
     return 0
 
 
+def _judge_sentence(slot: dict) -> str | None:
+    """What the judge did with the cover, in words an agent can relay. None when there is nothing to say."""
+    verdict = slot.get("judgement") or {}
+    status, reason = verdict.get("status"), verdict.get("reason")
+    budget = slot.get("budget") or {}
+    label = slot["label"]
+    retry = (f" retry_cover exists, but call it only when the owner asks: it starts paid image generation"
+             f" ({budget.get('left', 0)} of {budget.get('max', 0)} batches left).")
+    kept = " The judge's earlier pick stays in the documents." if verdict.get("kept_earlier_pick") else ""
+    if slot.get("picked_by") in ("owner", "agent") and slot.get("has_pick"):
+        return f"The {label} pick was made by the {slot['picked_by']}; the judge does not replace it."
+    if status == "picked" and slot.get("picked_by") == "judge":
+        return f"The judge picked the {label} (index {verdict.get('index')}): {reason}."
+    if status == "rejected":
+        return f"The judge rejected every {label} candidate: {reason}.{kept}{retry}"
+    if status == "failed":
+        return (f"The judge failed on the {label} ({verdict.get('error')}), so nothing was picked for it.{kept} "
+                "Name a candidate with pick_cover once the owner chooses one, or leave it to the owner in the Visuals panel.")
+    return None
+
+
 def _hint(counts: dict, request: dict, slots: list[dict]) -> str:
     """One sentence per condition that holds, in order; the no-work sentences only when none holds.
 
@@ -41,13 +64,19 @@ def _hint(counts: dict, request: dict, slots: list[dict]) -> str:
     if request.get("active") or any(slot["generating_candidates"] for slot in live):
         sentences.append("Visuals are generating (the cover takes a few minutes). "
                          "Poll get_visuals every 30-60 seconds.")
-    if counts.get("choose"):
-        sentences.append(f"{counts['choose']} slot(s) are waiting for the owner's pick in the Visuals panel of the "
-                         "Proposer UI. Picking happens only there; tell the owner.")
+    for slot in live:
+        sentence = _judge_sentence(slot)
+        if sentence:
+            sentences.append(sentence)
+    waiting = [slot for slot in live if slot["status"] == "choose" and not slot.get("judgement")]
+    if waiting:
+        sentences.append(f"{len(waiting)} slot(s) are waiting for the owner's pick: the judge has not decided yet. "
+                         "The owner picks in the Visuals panel of the Proposer UI, or tell pick_cover which candidate.")
     newer = [slot["label"] for slot in live if slot["newer_ready_candidates"]]
     if newer:
         sentences.append(f"Newer candidates are ready for {', '.join(newer)}. The owner can switch the pick in the "
-                         "Visuals panel of the Proposer UI; until then the current pick stays in the documents.")
+                         "Visuals panel of the Proposer UI, or name one for pick_cover; until then the current pick "
+                         "stays in the documents.")
     if sentences:
         return " ".join(sentences)
     if request.get("status") == "failed":
@@ -55,7 +84,7 @@ def _hint(counts: dict, request: dict, slots: list[dict]) -> str:
     return "No visual work is in progress."
 
 
-def _summary(state: Any) -> Any:
+def _summary(state: Any, base_url: str = "") -> Any:
     if not isinstance(state, dict) or "slots" not in state:
         return state
     counts = state.get("counts") or {}
@@ -73,6 +102,12 @@ def _summary(state: Any) -> Any:
             "newer_ready_candidates": _newer_ready(candidates, pick),
             "failed_candidates": sum(1 for c in candidates if c.get("status") == "failed"),
             "last_error": next((c.get("error") for c in candidates if c.get("error")), None),
+            "picked_by": slot.get("picked_by"), "judgement": slot.get("judgement"), "budget": slot.get("budget"),
+            "candidates": [{
+                "id": c.get("id"), "status": c.get("status"), "created_at": c.get("created_at"),
+                "batch_id": c.get("batch_id"), "picked": c.get("id") == pick and pick is not None,
+                "preview_url": (base_url + c["preview_url"]) if c.get("preview_url") else None,
+            } for c in candidates],
         })
     return {"proposal_id": state.get("proposal_id"), "include_visuals": state.get("include_visuals"),
             "applies": state.get("applies"), "review_in_progress": state.get("review_in_progress"),
@@ -80,6 +115,9 @@ def _summary(state: Any) -> Any:
 
 
 def register(mcp: Any, client: ProposerClient) -> None:
+    def summary(state: Any) -> Any:
+        return _summary(state, client.base_url)
+
     @mcp.tool()
     def get_visuals(proposal_id: UUID) -> dict:
         """Return the proposal's visual state (WS5): one slot, the cover picture under the navy band.
@@ -89,7 +127,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         owner's pick), failed or empty, plus its scene; hint says what to do next. Picking a candidate happens only
         in the Proposer UI, and no tool can do it.
         """
-        return _summary(client.get(f"/proposals/{str(proposal_id)}/visuals"))
+        return summary(client.get(f"/proposals/{str(proposal_id)}/visuals"))
 
     @mcp.tool()
     def generate_visuals(proposal_id: UUID) -> dict:
@@ -101,7 +139,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         reads 'Comfy Cloud refused the job: subscription or credits required'): that is the credits hold, so wait about
         ten minutes and do not retry in a loop. Poll get_visuals.
         """
-        return _summary(client.post(f"/proposals/{str(proposal_id)}/visuals/generate"))
+        return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/generate"))
 
     @mcp.tool()
     def regenerate_visual(proposal_id: UUID, slot: SlotKey, scene: str | None = None) -> dict:
@@ -115,7 +153,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         a job for credits (the 409 detail reads 'Comfy Cloud refused the job: subscription or credits required'): that is
         the credits hold, so wait about ten minutes and do not retry in a loop.
         """
-        return _summary(client.post(f"/proposals/{str(proposal_id)}/visuals/{slot}/regenerate", json=compact(scene=scene)))
+        return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/{slot}/regenerate", json=compact(scene=scene, actor="agent")))
 
     @mcp.tool()
     def update_visual_slot(proposal_id: UUID, slot: SlotKey, scene: str | None = None, caption: str | None = None,
@@ -126,5 +164,28 @@ def register(mcp: Any, client: ProposerClient) -> None:
         export warning, but a slot with a pick keeps its image even when skipped: the owner clears the pick in the
         Visuals panel of the Proposer UI first. skipped=false un-skips the slot.
         """
-        return _summary(client.put(f"/proposals/{str(proposal_id)}/visuals/{slot}",
-                                   json=compact(scene=scene, caption=caption, skipped=skipped)))
+        return summary(client.put(f"/proposals/{str(proposal_id)}/visuals/{slot}",
+                                   json=compact(scene=scene, caption=caption, skipped=skipped, actor="agent")))
+
+    @mcp.tool()
+    def pick_cover(proposal_id: UUID, candidate_id: UUID | None) -> dict:
+        """Record the pick for the cover: a ready candidate the owner named, or null to clear the pick.
+
+        For new proposals a vision judge already picks automatically, so use this only when the owner names a
+        candidate (get_visuals lists candidates with id and preview_url). It is recorded as an agent pick, which the
+        judge never replaces. Returns 404 for a candidate that belongs to another proposal or slot and 409 for one
+        that is not ready.
+        """
+        return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/cover/pick",
+                                   json={"candidate_id": str(candidate_id) if candidate_id else None, "actor": "agent"}))
+
+    @mcp.tool()
+    def retry_cover(proposal_id: UUID, scene: str | None = None) -> dict:
+        """Start another round of cover images after the judge rejected a batch. Not part of the automatic flow.
+
+        This starts paid image generation (two Comfy Cloud jobs): call it only when the owner asks for it. It uses the
+        scene the judge revised unless you pass scene (two to four sentences, only the picture: no names, brands,
+        text, digits, quotes or people). Returns 409 when there is no scene, a batch is still generating, a review is
+        running, an explicit pick exists or the retry budget (get_visuals budget.left) is used. Poll get_visuals.
+        """
+        return summary(client.post(f"/proposals/{str(proposal_id)}/visuals/cover/retry", json=compact(scene=scene)))

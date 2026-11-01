@@ -80,8 +80,10 @@ For a fixed-price planning engagement (greenfield build, brownfield takeover, or
 audit) pass engagement_kind to write_proposal_from_input; Proposer sizes the scope and prices
 it from the planning catalog. get_planning_catalog and quote_planning_scope price a scope
 without a proposal.
-Optional visuals (standard proposals, WS5): generate_visuals, then poll get_visuals; the owner picks the cover image
-in the Proposer UI (no tool picks or approves images). update_proposal(include_visuals=false) turns it off.
+Optional visuals (standard proposals, WS5): generate_visuals, then poll get_visuals. For new proposals a vision judge
+picks the cover image automatically (get_visuals shows its pick, reason and the retry budget); call pick_cover only when
+the owner names a candidate (the owner can also pick in the Proposer UI). retry_cover starts paid image generation: call
+it only on the owner's ask, never as part of the automatic flow. update_proposal(include_visuals=false) turns it off.
 Standard proposals carry up to five charts and an Engagement at a Glance page; include_charts / include_glance on
 update_proposal turn them off.
 Use list_msa_templates to choose a contract, and manage reusable settings with the

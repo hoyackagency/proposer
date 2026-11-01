@@ -31,7 +31,7 @@ def text_of(result) -> str:
 def test_review_tools_are_registered() -> None:
     names = tool_names(build_server(FakeClient()))
     assert {"get_review_status", "get_review_report", "answer_review_cluster", "apply_review_answers"} <= names
-    assert not {name for name in names if "retry" in name or "start_review" in name}
+    assert not {name for name in names if ("retry" in name and name != "retry_cover") or "start_review" in name}
 
 
 def test_get_review_status_proxies_the_automatic_review_endpoint() -> None:

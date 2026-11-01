@@ -147,6 +147,7 @@ def _candidate_payload(candidate: ProposalVisualCandidate, approved_id) -> dict:
         "error": candidate.error,
         "created_at": candidate.created_at.isoformat() if candidate.created_at else None,
         "approved": candidate.id == approved_id,
+        "batch_id": str(candidate.batch_id) if candidate.batch_id else None,
         "preview_url": _image_url(candidate.proposal_id, candidate.id, "preview") if ready else None,
         "print_url": _image_url(candidate.proposal_id, candidate.id, "print") if ready else None,
     }
@@ -160,6 +161,29 @@ def _request_payload(request: ProposalVisualRequest | None) -> dict | None:
         "active": request.status in ACTIVE,
         "created_at": request.created_at.isoformat() if request.created_at else None,
         "finished_at": request.finished_at.isoformat() if request.finished_at else None,
+    }
+
+
+def _judgement_payload(session, proposal_id, key: str, row: ProposalVisualSlot | None, grouped: list) -> dict | None:
+    """The latest verdict for the slot, or None. kept_earlier_pick is derived, not stored: the judge turned the newest
+    batch down (rejected, failed or skipped) while its own earlier pick, from another batch, stays placed."""
+    judgement = latest_judgement(session, proposal_id, key)
+    if judgement is None:
+        return None
+    picked = next((c for c in grouped if row is not None and c.id == row.approved_candidate_id), None)
+    kept = (judgement.status in ("rejected", "failed", "skipped") and row is not None and row.picked_by == "judge"
+            and picked is not None and picked.batch_id != judgement.batch_id)
+    return {
+        "status": judgement.status,
+        "decision": judgement.status,
+        "index": judgement.index,
+        "candidate_id": str(judgement.candidate_id) if judgement.candidate_id else None,
+        "reason": judgement.reason,
+        "revised_scene": judgement.revised_scene,
+        "retry_number": judgement.retry_number,
+        "error": judgement.error,
+        "batch_id": str(judgement.batch_id),
+        "kept_earlier_pick": bool(kept),
     }
 
 
@@ -186,6 +210,9 @@ def state(session, proposal) -> dict:
             "scene": row.scene if row else None, "caption": row.caption if row else None,
             "approved_candidate_id": str(approved_id) if approved_id else None,
             "skipped": bool(row.skipped) if row else False,
+            "picked_by": (row.picked_by if row else None) if approved_id else None,
+            "judgement": None if legacy else _judgement_payload(session, proposal.id, slot.key, row, grouped[slot.key]),
+            "budget": None if legacy else budget(session, proposal.id, slot.key),
             "candidates": [_candidate_payload(c, approved_id) for c in grouped[slot.key]],
         })
     return {

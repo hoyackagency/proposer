@@ -139,3 +139,14 @@ def test_delete_respects_foreign_keys() -> None:
         assert session.get(Proposal, proposal_id) is None
         assert all(not session.exec(select(model)).all() for model in children)
         assert not folder.exists()
+
+
+def test_pick_route_rejects_foreign_and_unready(visual_api) -> None:
+    """The pick route the MCP pick_cover tool calls: another proposal's candidate is 404, an unready one 409."""
+    s, p = visual_api.session, visual_api.proposal
+    other = seed_standard(s)
+    foreign = add_candidate(s, other.id, "cover")
+    unready = add_candidate(s, p.id, "cover", status="failed")
+    post = lambda cid: visual_api.http.post(base(visual_api) + "/cover/pick", json={"candidate_id": str(cid), "actor": "agent"})
+    assert post(foreign.id).status_code == 404
+    assert post(unready.id).status_code == 409

@@ -1,5 +1,5 @@
 # mcp-server/tests/test_visual_tools.py
-"""Visual tools proxy the visuals API, summarise the state, and never offer a pick."""
+"""Visual tools proxy the visuals API, summarise the state, and pick or retry the cover as the agent."""
 
 import json
 import re
@@ -25,10 +25,10 @@ class StateClient(FakeClient):
         return STATE
 
 
-def test_visual_tools_are_registered_without_a_pick() -> None:
+def test_visual_tools_include_pick_and_retry() -> None:
     names = tool_names(build_server(FakeClient()))
-    assert {"get_visuals", "generate_visuals", "regenerate_visual", "update_visual_slot"} <= names
-    assert not {name for name in names if "pick" in name or "approve" in name}
+    assert {"get_visuals", "generate_visuals", "regenerate_visual", "update_visual_slot", "pick_cover",
+            "retry_cover"} <= names
 
 
 def test_tools_proxy_the_visuals_endpoints() -> None:
@@ -42,9 +42,9 @@ def test_tools_proxy_the_visuals_endpoints() -> None:
     assert fake.calls == [
         ("GET", f"/proposals/{PID}/visuals", None, None),
         ("POST", f"/proposals/{PID}/visuals/generate", None, None),
-        ("POST", f"/proposals/{PID}/visuals/cover/regenerate", None, {"scene": "new scene"}),
-        ("PUT", f"/proposals/{PID}/visuals/cover", None, {"scene": "new scene"}),
-        ("PUT", f"/proposals/{PID}/visuals/cover", None, {"skipped": True}),
+        ("POST", f"/proposals/{PID}/visuals/cover/regenerate", None, {"scene": "new scene", "actor": "agent"}),
+        ("PUT", f"/proposals/{PID}/visuals/cover", None, {"scene": "new scene", "actor": "agent"}),
+        ("PUT", f"/proposals/{PID}/visuals/cover", None, {"skipped": True, "actor": "agent"}),
     ]
 
 
@@ -60,6 +60,8 @@ def test_update_proposal_passes_include_visuals_and_instructions_mention_visuals
     call(build_server(fake), "update_proposal", {"proposal_id": "p1", "include_visuals": False})
     assert fake.calls[-1][3] == {"include_visuals": False}
     assert "generate_visuals" in INSTRUCTIONS and "Proposer UI" in INSTRUCTIONS
+    assert "no tool picks" not in INSTRUCTIONS and "pick_cover" in INSTRUCTIONS
+    assert "retry_cover" in INSTRUCTIONS and "paid image generation" in INSTRUCTIONS and "owner's ask" in INSTRUCTIONS
 
 
 class FixedStateClient(FakeClient):
@@ -186,3 +188,85 @@ def test_visual_tools_name_the_credits_hold() -> None:
         assert "ten minutes after Comfy Cloud refused a job for credits" in text, name
         assert "Comfy Cloud refused the job: subscription or credits required" in text, name
         assert "credits hold" in text and "do not retry in a loop" in text, name
+
+
+CAND = "22222222-2222-4222-8222-222222222222"
+
+
+def test_pick_cover_proxies_with_agent_actor() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "pick_cover", {"proposal_id": PID, "candidate_id": CAND})
+    assert fake.calls == [("POST", f"/proposals/{PID}/visuals/cover/pick", None, {"candidate_id": CAND, "actor": "agent"})]
+
+
+def test_pick_cover_clear_sends_null() -> None:
+    fake = FakeClient()
+    call(build_server(fake), "pick_cover", {"proposal_id": PID, "candidate_id": None})
+    assert fake.calls == [("POST", f"/proposals/{PID}/visuals/cover/pick", None, {"candidate_id": None, "actor": "agent"})]
+
+
+def test_retry_cover_proxies() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "retry_cover", {"proposal_id": PID})
+    call(mcp, "retry_cover", {"proposal_id": PID, "scene": "A calm harbor at dawn."})
+    assert fake.calls == [("POST", f"/proposals/{PID}/visuals/cover/retry", None, {}),
+                          ("POST", f"/proposals/{PID}/visuals/cover/retry", None, {"scene": "A calm harbor at dawn."})]
+
+
+def test_retry_cover_description_says_paid_and_not_automatic() -> None:
+    text = " ".join(_descriptions()["retry_cover"].split())
+    assert "paid image generation" in text and "only when the owner asks" in text and "Not part of the automatic flow" in text
+
+
+def _judged(status, **extra) -> dict:
+    verdict = {"status": status, "decision": status, "index": 1, "candidate_id": "c2", "reason": "clean, no lettering",
+               "revised_scene": None, "retry_number": 0, "error": None, "kept_earlier_pick": False, **extra}
+    state = json.loads(json.dumps(STATE))
+    slot = state["slots"][0]
+    slot.update(judgement=verdict, budget={"used": 1, "max": 3, "left": 2}, skipped=False, legacy=False)
+    slot["candidates"] = [{"id": "c1", "status": "ready", "error": None, "created_at": "2026-11-01T10:00:00Z",
+                           "batch_id": "b1", "preview_url": f"/proposals/{PID}/visuals/candidates/c1/image?size=preview"},
+                          {"id": "c2", "status": "ready", "error": None, "created_at": "2026-11-01T10:00:01Z",
+                           "batch_id": "b1", "preview_url": None}]
+    return state
+
+
+def test_summary_lists_candidates_with_absolute_preview() -> None:
+    state = _judged("picked")
+    state["slots"][0].update(status="approved", approved_candidate_id="c1", picked_by="judge")
+    slot = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["slots"][0]
+    first, second = slot["candidates"]
+    assert first == {"id": "c1", "status": "ready", "created_at": "2026-11-01T10:00:00Z", "batch_id": "b1",
+                     "picked": True, "preview_url": f"http://test/api/v1/proposals/{PID}/visuals/candidates/c1/image?size=preview"}
+    assert second["picked"] is False and second["preview_url"] is None
+    assert slot["picked_by"] == "judge" and slot["budget"]["left"] == 2 and slot["judgement"]["status"] == "picked"
+
+
+def test_hint_judge_picked() -> None:
+    state = _judged("picked")
+    state["slots"][0].update(status="approved", approved_candidate_id="c1", picked_by="judge")
+    hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
+    assert "judge picked" in hint and "clean, no lettering" in hint
+    assert "only there" not in hint and "Picking happens only" not in hint and "No visual work" not in hint
+
+
+def test_hint_judge_rejected() -> None:
+    state = _judged("rejected", reason="stray lettering on both", kept_earlier_pick=True)
+    hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
+    assert "rejected every Cover candidate: stray lettering on both" in hint
+    assert "earlier pick stays" in hint and "retry_cover" in hint and "owner asks" in hint and "paid image generation" in hint
+    assert "2 of 3" in hint
+
+
+def test_hint_judge_failed() -> None:
+    state = _judged("failed", error="gateway timeout", reason=None)
+    hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
+    assert "judge failed" in hint and "gateway timeout" in hint and "pick_cover" in hint
+
+
+def test_hint_owner_or_agent_pick_is_not_replaced() -> None:
+    state = _judged("rejected")
+    state["slots"][0].update(status="approved", approved_candidate_id="c1", picked_by="owner")
+    hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
+    assert "made by the owner" in hint
