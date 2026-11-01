@@ -4,6 +4,14 @@ const REQUEST_TIMEOUT_MS = 600_000;
 // A write is up to three sequential Hermes calls at the writer profile's reasoning level.
 export const WRITE_TIMEOUT_MS = 1_200_000;
 
+/** A non-2xx API response; `message` stays the raw body text so errorDetail() keeps working. */
+export class HttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+    this.name = "HttpError";
+  }
+}
+
 export async function request<T>(path: string, options: RequestInit = {}, timeoutMs = REQUEST_TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
@@ -27,7 +35,7 @@ export async function request<T>(path: string, options: RequestInit = {}, timeou
         }
         if (parsed?.check_report) throw new ExportBlockedError(parsed.check_report);
       }
-      throw new Error(detail || response.statusText);
+      throw new HttpError(response.status, detail || response.statusText);
     }
     return response.json() as Promise<T>;
   } catch (error) {
@@ -108,7 +116,7 @@ async function uploadRequest<T>(path: string, body: FormData): Promise<T> {
     });
     if (!response.ok) {
       const detail = await response.text();
-      throw new Error(detail || response.statusText);
+      throw new HttpError(response.status, detail || response.statusText);
     }
     return response.json() as Promise<T>;
   } catch (error) {
@@ -169,6 +177,7 @@ export type Proposal = {
   support_annual_percent?: number | null;
   payment_terms?: PaymentTerms | null;
   experience?: ExperienceSelection;
+  source_backed?: boolean;
 };
 
 export type DateRange = { start: string; end: string; label?: "Freeze" | "Blackout" };
@@ -824,7 +833,142 @@ export type LayoutStatus = {
   error: string | null;
 };
 
+/** The writer settings shared by both write-from-input modes. */
+export type WriterSettings = {
+  target_budget?: number | null;
+  target_monthly_budget?: number | null;
+  start_date?: string | null;
+  target_date?: string | null;
+  target_milestone?: string | null;
+  blackouts?: DateRange[];
+  weekly_hours?: number | null;
+  engagement_term?: EngagementTerm | null;
+  short_bid?: boolean | null;
+  adversarial_constraints?: string;
+  force_llm?: boolean;
+  allow_research_plan?: boolean;
+  include_exhibits?: boolean;
+  hermes_profile?: string;
+  research_mode?: string;
+  pricing_method?: string;
+  billing_rate_override?: number | null;
+  engagement_kind?: string | null;
+  planning_tier?: string | null;
+  planning_scope_override?: PlanningScopeInputs | null;
+};
+
+/** Exactly one input: legacy composed text, or an immutable definition snapshot of a source-backed proposal. */
+export type WriteFromInputBody =
+  | (WriterSettings & { input_text: string; definition_snapshot_id?: never })
+  | (WriterSettings & { definition_snapshot_id: string; input_text?: never });
+
+export type ConchStatus = {
+  enabled: boolean;
+  ok: boolean;
+  error?: string | null;
+  max_upload_bytes?: number | null;
+  approval_required?: boolean | null;
+};
+
+export type Recording = {
+  id: string;
+  filename: string;
+  title?: string | null;
+  size_bytes: number;
+  outcome: "uploading" | "unknown" | "submitted" | "rejected" | string;
+  job_id?: string | null;
+  attempt: number;
+  remote_status?: string | null;
+  execution_state?: "held" | "queued" | "running" | "cancel_requested" | "interrupted" | "terminal" | string | null;
+  approved_attempt?: number | null;
+  approved_at?: string | null;
+  cancel_requested_at?: string | null;
+  error?: string | null;
+  stale: boolean;
+  transcript_source_ids: string[];
+  import_state: "none" | "pending" | "imported" | "failed";
+  import_error?: string | null;
+};
+
+export type ProposalSource = {
+  id: string;
+  proposal_id: string;
+  kind: "document" | "notes" | "conch_transcript" | string;
+  title: string;
+  text: string;
+  chars: number;
+  revision: string;
+  service_id?: string | null;
+  job_id?: string | null;
+  attempt?: number | null;
+  duration_seconds?: number | null;
+  warnings: string[];
+  selected: boolean;
+  position: number;
+  reviewed: boolean;
+  reviewed_at?: string | null;
+  archived: boolean;
+  supersedes_id?: string | null;
+  created_at: string;
+};
+
+export type DefinitionPreview = {
+  text: string;
+  manifest: Array<Record<string, unknown>>;
+  definition_hash: string;
+  chars: number;
+};
+
+export type DefinitionSnapshot = { id: string; definition_hash: string; chars: number };
+
+export type SourceUpdate = { selected?: boolean; position?: number; reviewed?: boolean; archived?: boolean };
+
 export const api = {
+  conchCapabilities: () => request<ConchStatus>("/integrations/conch/capabilities"),
+  listRecordings: (proposalId: string) => request<Recording[]>(`/proposals/${proposalId}/recordings`),
+  /** Uploads a held recording; never starts it. A 202 means the outcome is unknown and is being reconciled. */
+  uploadRecording: (
+    proposalId: string,
+    file: File,
+    hints: { title?: string; language_hint?: string; speaker_count_hint?: number | null } = {},
+  ) => {
+    const body = new FormData();
+    body.append("file", file);
+    if (hints.title?.trim()) body.append("title", hints.title.trim());
+    if (hints.language_hint?.trim()) body.append("language_hint", hints.language_hint.trim());
+    if (hints.speaker_count_hint != null) body.append("speaker_count_hint", String(hints.speaker_count_hint));
+    return uploadRequest<Recording>(`/proposals/${proposalId}/recordings`, body);
+  },
+  /** The only call that starts GPU work: explicit approval of the attempt the user saw. */
+  startRecording: (proposalId: string, id: string, attempt: number) =>
+    request<Recording>(`/proposals/${proposalId}/recordings/${id}/start`, {
+      method: "POST",
+      body: JSON.stringify({ attempt, approved: true }),
+    }),
+  cancelRecording: (proposalId: string, id: string) =>
+    request<Recording>(`/proposals/${proposalId}/recordings/${id}/cancel`, { method: "POST" }),
+  retryRecording: (proposalId: string, id: string) =>
+    request<Recording>(`/proposals/${proposalId}/recordings/${id}/retry`, { method: "POST" }),
+  reconcileRecording: (proposalId: string, id: string) =>
+    request<Recording>(`/proposals/${proposalId}/recordings/${id}/reconcile`, { method: "POST" }),
+  listSources: (proposalId: string) => request<ProposalSource[]>(`/proposals/${proposalId}/sources`),
+  addDocumentSource: (proposalId: string, file: File) => {
+    const body = new FormData();
+    body.append("file", file);
+    return uploadRequest<ProposalSource>(`/proposals/${proposalId}/sources/documents`, body);
+  },
+  addNoteSource: (proposalId: string, note: { title: string; text: string; supersedes_id?: string | null }) =>
+    request<ProposalSource>(`/proposals/${proposalId}/sources/notes`, { method: "POST", body: JSON.stringify(note) }),
+  importRecordingSource: (proposalId: string, jobId: string) =>
+    request<ProposalSource>(`/proposals/${proposalId}/sources/recordings`, { method: "POST", body: JSON.stringify({ job_id: jobId }) }),
+  updateSource: (proposalId: string, sourceId: string, patch: SourceUpdate) =>
+    request<ProposalSource>(`/proposals/${proposalId}/sources/${sourceId}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  previewDefinition: (proposalId: string) => request<DefinitionPreview>(`/proposals/${proposalId}/definition`),
+  createDefinitionSnapshot: (proposalId: string, expectedHash: string) =>
+    request<DefinitionSnapshot>(`/proposals/${proposalId}/definition/snapshots`, {
+      method: "POST",
+      body: JSON.stringify({ expected_hash: expectedHash }),
+    }),
   dashboard: () => request<DashboardSummary>("/dashboard/summary"),
   clients: () => request<Client[]>("/clients"),
   createClient: (body: Partial<Client> & { company_name: string }) =>
@@ -889,29 +1033,7 @@ export const api = {
   painChain: (id: string) => request<Record<string, unknown>>(`/proposals/${id}/agents/pain-chain`, { method: "POST" }),
   writeFromInput: (
     id: string,
-    body: {
-      input_text: string;
-      target_budget?: number | null;
-      target_monthly_budget?: number | null;
-      start_date?: string | null;
-      target_date?: string | null;
-      target_milestone?: string | null;
-      blackouts?: DateRange[];
-      weekly_hours?: number | null;
-      engagement_term?: EngagementTerm | null;
-      short_bid?: boolean | null;
-      adversarial_constraints?: string;
-      force_llm?: boolean;
-      allow_research_plan?: boolean;
-      include_exhibits?: boolean;
-      hermes_profile?: string;
-      research_mode?: string;
-      pricing_method?: string;
-      billing_rate_override?: number | null;
-      engagement_kind?: string | null;
-      planning_tier?: string | null;
-      planning_scope_override?: PlanningScopeInputs | null;
-    },
+    body: WriteFromInputBody,
   ) =>
     request<AgentRun>(
       `/proposals/${id}/agents/write-from-input`,

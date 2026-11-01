@@ -2,6 +2,8 @@ import { CommercialTerms } from "./CommercialTerms";
 import { AdversarialReview } from "./AdversarialReview";
 import { EngineRuns, ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
 import { VisualsPanel } from "./VisualsPanel";
+import { MeetingRecordings } from "./MeetingRecordings";
+import { ProposalSources } from "./ProposalSources";
 import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import {
@@ -35,7 +37,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Trash2 } from "lucide-react";
 import { BrowserRouter, Navigate, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 // errorDetail: the request helper throws Error(<response body>), which FastAPI writes as {"detail": ...}.
-import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal } from "./api/client";
+import { AgentConfig, AgentRun, api, Campaign, CheckReport, CheckSeverity, Client, DashboardBucket, errorDetail, CompanyProfile, ExportBlockedError, ExportCheckInfo, Exhibit, LlmStatus, GeneratedDocument, LayoutStatus, MSATemplate, PlanningLineItem, PlanningPricingTable, PlanningScopeInputs, Proposal, WriterSettings } from "./api/client";
 import "./styles.css";
 import { BlockedExportModal, CheckReportModal, DocumentChecks } from "./ExportCheck";
 import { GovSettings, GovEditor, GovDraft, DraftHistory } from "./GovProposal";
@@ -1752,6 +1754,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   const [hideScopeLimitations, setHideScopeLimitations] = useState(false);
 
   const [latestRun, setLatestRun] = useState<AgentRun | null>(null);
+  const [sourceGenerating, setSourceGenerating] = useState(false);
   const [latestDocument, setLatestDocument] = useState<GeneratedDocument | null>(null);
   const [previewMode, setPreviewMode] = useState<"markdown" | "pdf">("markdown");
   const [previewRevision, setPreviewRevision] = useState(Date.now().toString());
@@ -1783,6 +1786,8 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
     refetchInterval: (query) => (query.state.data?.state === "running" ? 15000 : false),
   });
   const existingInput = useMemo(() => findQaAnswer(proposal.data?.qa_records, "meeting_notes"), [proposal.data?.qa_records]);
+  // A source-backed proposal writes from an immutable definition snapshot; the legacy composed input is not used.
+  const sourceBacked = Boolean(proposal.data?.source_backed);
   const visibleRun = latestRun ?? latestWriterRun.data ?? null;
   const runInProgress = visibleRun?.status === "running";
   const outputDraft = useMemo(() => (runInProgress ? null : parseDraft(visibleRun?.output_json)), [visibleRun, runInProgress]);
@@ -1795,8 +1800,9 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
   }, [runInProgress, visibleRun?.id]);
 
   useEffect(() => {
-    setGeneralInput(existingInput);
-  }, [existingInput, proposalId]);
+    // Never feed the previously composed aggregate back as fresh input on a source-backed proposal (guide section 7).
+    setGeneralInput(sourceBacked ? "" : existingInput);
+  }, [existingInput, proposalId, sourceBacked]);
 
   useEffect(() => {
     setMsaFilename(proposal.data?.msa_template ?? "MSA-2026.md");
@@ -1936,49 +1942,54 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
       refresh();
       toast({ status: "success", title });
     });
+  const saveWorkspaceSettings = () =>
+    api.updateProposal(proposalId, {
+      campaign_ids_json: JSON.stringify(workspaceCampaignIds),
+      status: proposalStatus,
+      pricing_method: engagementKind ? "fixed_price" : pricingMethod,
+      billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+      upwork_safe: upworkSafe,
+      include_charts: includeCharts,
+      include_glance: includeGlance,
+      hide_scope_limitations: hideScopeLimitations,
+    });
+  // The writer settings both Generate paths send; only the input (input_text or definition_snapshot_id) differs.
+  const writerSettings = (): WriterSettings => ({
+    adversarial_constraints: combinedConstraints,
+    force_llm: true,
+    allow_research_plan: researchMode !== "off",
+    include_exhibits: includeExhibits,
+    ...(writerProfile.trim() ? { hermes_profile: writerProfile.trim() } : {}),
+    research_mode: researchMode,
+    pricing_method: engagementKind ? "fixed_price" : pricingMethod,
+    billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
+    engagement_kind: engagementKind || null,
+    planning_tier: planningTier || null,
+    planning_scope_override:
+      engagementKind && planningScopeMode === "manual" ? planningScopeFromForm(planningScopeForm, engagementKind, planningTier) : undefined,
+  });
+  const onRunWritten = (run: AgentRun) => {
+    setLatestRun(run);
+    setLatestDocument(null);
+    refresh();
+    if (run.status === "failed") {
+      toast({ status: "error", title: "Proposal generation failed", description: run.error_message ?? "Unknown error" });
+    } else if (run.status === "needs_review") {
+      toast({ status: "warning", title: "Proposal generated, needs review", description: run.error_message ?? "" });
+    } else {
+      toast({ status: "success", title: "Proposal generated" });
+    }
+  };
+  const onWriteError = (error: unknown) => {
+    toast({ status: "error", title: "Proposal generation failed", description: error instanceof Error ? error.message : "Unknown error" });
+  };
   const writeMutation = useMutation({
     mutationFn: async () => {
-      await api.updateProposal(proposalId, {
-        campaign_ids_json: JSON.stringify(workspaceCampaignIds),
-        status: proposalStatus,
-        pricing_method: engagementKind ? "fixed_price" : pricingMethod,
-        billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
-        upwork_safe: upworkSafe,
-        include_charts: includeCharts,
-        include_glance: includeGlance,
-        hide_scope_limitations: hideScopeLimitations,
-      });
-      return api.writeFromInput(proposalId, {
-        input_text: combinedInput,
-        adversarial_constraints: combinedConstraints,
-        force_llm: true,
-        allow_research_plan: researchMode !== "off",
-        include_exhibits: includeExhibits,
-        ...(writerProfile.trim() ? { hermes_profile: writerProfile.trim() } : {}),
-        research_mode: researchMode,
-        pricing_method: engagementKind ? "fixed_price" : pricingMethod,
-        billing_rate_override: billingRateOverride ? Number(billingRateOverride) : null,
-        engagement_kind: engagementKind || null,
-        planning_tier: planningTier || null,
-        planning_scope_override:
-          engagementKind && planningScopeMode === "manual" ? planningScopeFromForm(planningScopeForm, engagementKind, planningTier) : undefined,
-      });
+      await saveWorkspaceSettings();
+      return api.writeFromInput(proposalId, { ...writerSettings(), input_text: combinedInput });
     },
-    onSuccess: (run) => {
-      setLatestRun(run);
-      setLatestDocument(null);
-      refresh();
-      if (run.status === "failed") {
-        toast({ status: "error", title: "Proposal generation failed", description: run.error_message ?? "Unknown error" });
-      } else if (run.status === "needs_review") {
-        toast({ status: "warning", title: "Proposal generated, needs review", description: run.error_message ?? "" });
-      } else {
-        toast({ status: "success", title: "Proposal generated" });
-      }
-    },
-    onError: (error) => {
-      toast({ status: "error", title: "Proposal generation failed", description: error instanceof Error ? error.message : "Unknown error" });
-    },
+    onSuccess: onRunWritten,
+    onError: onWriteError,
   });
   const planningQuoteMutation = useMutation({
     mutationFn: () => api.planningQuote(planningScopeFromForm(planningScopeForm, engagementKind, planningTier), effectivePlanningRate),
@@ -2212,45 +2223,60 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
               </FormControl>
             </Grid>
           </CollapsibleSection>
-          <CollapsibleSection
-            title="Transcript Import"
-            isOpen={openGeneratorPanels.transcript}
-            onToggle={() => toggleGeneratorPanel("transcript")}
-            meta={transcriptInput ? `${transcriptInput.length.toLocaleString()} chars` : "empty"}
-          >
-            <Input
-              type="file"
-              accept=".txt,.md,.csv,.json,.log,.docx"
-              mb={2}
-              onChange={(event) => importFiles(event.currentTarget.files, setTranscriptInput)}
-            />
-            <Textarea
-              className="large-textarea"
-              value={transcriptInput}
-              onChange={(event) => setTranscriptInput(event.target.value)}
-              placeholder="Import or paste transcript text, call notes, or conversation exports."
-            />
-          </CollapsibleSection>
-          <CollapsibleSection
-            title="General Input"
-            isOpen={openGeneratorPanels.general}
-            onToggle={() => toggleGeneratorPanel("general")}
-            meta={generalInput ? `${generalInput.length.toLocaleString()} chars` : "empty"}
-          >
-            <Input
-              type="file"
-              accept=".txt,.md,.csv,.json,.log,.docx"
-              multiple
-              mb={2}
-              onChange={(event) => importFiles(event.currentTarget.files, setGeneralInput)}
-            />
-            <Textarea
-              className="large-textarea"
-              value={generalInput}
-              onChange={(event) => setGeneralInput(event.target.value)}
-              placeholder="Upload documents or paste meeting notes, requirements, raw notes, or material like inputs/meeting-notes.md."
-            />
-          </CollapsibleSection>
+          {!sourceBacked && (
+            <CollapsibleSection
+              title="Transcript Import"
+              isOpen={openGeneratorPanels.transcript}
+              onToggle={() => toggleGeneratorPanel("transcript")}
+              meta={transcriptInput ? `${transcriptInput.length.toLocaleString()} chars` : "empty"}
+            >
+              <Input
+                type="file"
+                accept=".txt,.md,.csv,.json,.log,.docx"
+                mb={2}
+                onChange={(event) => importFiles(event.currentTarget.files, setTranscriptInput)}
+              />
+              <Textarea
+                className="large-textarea"
+                value={transcriptInput}
+                onChange={(event) => setTranscriptInput(event.target.value)}
+                placeholder="Import or paste transcript text, call notes, or conversation exports."
+              />
+            </CollapsibleSection>
+          )}
+          {!sourceBacked && (
+            <CollapsibleSection
+              title="General Input"
+              isOpen={openGeneratorPanels.general}
+              onToggle={() => toggleGeneratorPanel("general")}
+              meta={generalInput ? `${generalInput.length.toLocaleString()} chars` : "empty"}
+            >
+              <Input
+                type="file"
+                accept=".txt,.md,.csv,.json,.log,.docx"
+                multiple
+                mb={2}
+                onChange={(event) => importFiles(event.currentTarget.files, setGeneralInput)}
+              />
+              <Textarea
+                className="large-textarea"
+                value={generalInput}
+                onChange={(event) => setGeneralInput(event.target.value)}
+                placeholder="Upload documents or paste meeting notes, requirements, raw notes, or material like inputs/meeting-notes.md."
+              />
+            </CollapsibleSection>
+          )}
+          <MeetingRecordings proposalId={proposalId} />
+          <ProposalSources
+            proposalId={proposalId}
+            writerSettings={writerSettings}
+            beforeGenerate={saveWorkspaceSettings}
+            onGenerated={onRunWritten}
+            onGenerateError={onWriteError}
+            previousInput={existingInput}
+            sourceBacked={sourceBacked}
+            onPendingChange={setSourceGenerating}
+          />
           <CollapsibleSection
             title="Explicit Constraints"
             isOpen={openGeneratorPanels.constraints}
@@ -2285,13 +2311,15 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
             />
           </CollapsibleSection>
           <Box className="input-meter">
-            <Text>{combinedInput.length.toLocaleString()} input characters</Text>
+            <Text>{sourceBacked ? "Input: the definition preview in Proposal Sources" : `${combinedInput.length.toLocaleString()} input characters`}</Text>
             <Text>{combinedConstraints.length.toLocaleString()} constraint characters</Text>
           </Box>
           <HStack flexWrap="wrap">
-            <Button colorScheme="blue" onClick={() => writeMutation.mutate()} isDisabled={!combinedInput.trim()} isLoading={writeMutation.isPending}>
-              Generate Proposal
-            </Button>
+            {!sourceBacked && (
+              <Button colorScheme="blue" onClick={() => writeMutation.mutate()} isDisabled={!combinedInput.trim()} isLoading={writeMutation.isPending}>
+                Generate Proposal
+              </Button>
+            )}
             <Button onClick={() => exportMutation.mutate({ format: "md" })} isDisabled={!outputDraft && !proposal.data?.documents?.length} isLoading={exportMutation.isPending}>
               Export .md
             </Button>
@@ -2307,7 +2335,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
           </HStack>
           <Panel title="Proposal Preview">
             <Stack spacing={3}>
-              {(writeMutation.isPending || runInProgress) && (
+              {(writeMutation.isPending || sourceGenerating || runInProgress) && (
                 <HStack className="generation-banner" spacing={3}>
                   <Spinner size="sm" color="blue.500" />
                   <Box>
