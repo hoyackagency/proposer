@@ -78,6 +78,11 @@ class FakeConch:
         self.forbid_start_retry: bool = False  # /start or /retry fails the test while set
         self.forbidden: list[tuple[str, str]] = []
         self.fail_job_get: int | None = None  # GET /jobs/{id} (status only) fails with this status while set
+        self.lookup_misses: int = 0  # the next N submission lookups answer 404 even for a committed key
+        self.on_upload = None  # called with the request when an upload arrives, before anything is stored
+        self.uploads: list[tuple[str | None, bytes]] = []  # (Idempotency-Key, file bytes) of every upload received
+        self.fingerprints: dict[str, str] = {}  # Idempotency-Key -> fingerprint of the first input under that key
+        self.drop_retry_response: bool = False  # /retry creates the new attempt, then the response is lost
         self.transport = httpx.MockTransport(self)
 
     # -- test helpers -----------------------------------------------------------------------------------------------
@@ -124,6 +129,9 @@ class FakeConch:
         if request.method == "POST" and path == "/api/v1/jobs":
             return self._upload(request)
         if request.method == "GET" and path.startswith("/api/v1/job-submissions/"):
+            if self.lookup_misses > 0:
+                self.lookup_misses -= 1
+                return _error(404, "NOT_FOUND", "Submission not found")
             job = self.submissions.get(path.rsplit("/", 1)[1])
             return httpx.Response(200, json=job) if job else _error(404, "NOT_FOUND", "Submission not found")
         match = JOB_PATH.match(path)
@@ -142,7 +150,10 @@ class FakeConch:
         if action == "/cancel" and request.method == "PATCH":
             return self._cancel(job)
         if action == "/retry" and request.method == "POST":
-            return self._retry(job)
+            response = self._retry(job)
+            if self.drop_retry_response and response.status_code == 200:
+                raise httpx.ReadTimeout("response lost", request=request)
+            return response
         if action == "/transcript-bundle" and request.method == "GET":
             return self._bundle(job, request.url.params.get("revision"))
         return _error(405, "METHOD_NOT_ALLOWED", "Method not allowed")
@@ -150,7 +161,14 @@ class FakeConch:
     def _upload(self, request: httpx.Request) -> httpx.Response:
         self.last_upload = request
         request.read()
+        if self.on_upload is not None:
+            self.on_upload(request)
         key = request.headers.get("idempotency-key")
+        data = file_bytes(request)
+        self.uploads.append((key, data))
+        fingerprint = hashlib.sha256(data + b"|" + _form_field(request, "title").encode()).hexdigest()
+        if key and self.fingerprints.setdefault(key, fingerprint) != fingerprint:
+            return _error(409, "IDEMPOTENCY_CONFLICT", "Submission key was used with different input")
         if key and key in self.submissions:
             job = self.submissions[key]
         else:
@@ -196,6 +214,30 @@ class FakeConch:
         if not current:
             return _error(409, "TRANSCRIPT_NOT_READY", "No published transcript for this attempt")
         return httpx.Response(200, json=self.bundles[(job["id"], current)])
+
+
+def _parts(request: httpx.Request) -> list[bytes]:
+    match = re.search(r"boundary=([^;]+)", request.headers.get("content-type", ""))
+    if not match:
+        return []
+    boundary = b"--" + match.group(1).strip('"').encode()
+    return request.content.split(boundary)
+
+
+def file_bytes(request: httpx.Request) -> bytes:
+    """The bytes of the multipart `file` part of an upload request."""
+    for part in _parts(request):
+        if b'name="file"' in part.split(b"\r\n\r\n", 1)[0]:
+            return part.split(b"\r\n\r\n", 1)[1][:-2]  # drop the CRLF before the next boundary
+    return b""
+
+
+def _form_field(request: httpx.Request, name: str) -> str:
+    for part in _parts(request):
+        head, _, body = part.partition(b"\r\n\r\n")
+        if f'name="{name}"'.encode() in head and b"filename=" not in head:
+            return body[:-2].decode("utf-8", errors="replace")
+    return ""
 
 
 def _error(status: int, code: str, message: str) -> httpx.Response:

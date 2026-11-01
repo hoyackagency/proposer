@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class ConchCapabilitiesResponse(BaseModel):
@@ -39,3 +39,43 @@ class ConchEvent(BaseModel):
         elif self.transcript_revision is not None:
             raise ValueError("terminal events must not carry transcript_revision")
         return self
+
+
+class RecordingRead(BaseModel):
+    """One recording submission as the recording panel shows it (guide section 8)."""
+
+    id: UUID
+    filename: str
+    title: str | None = None
+    size_bytes: int
+    outcome: str
+    job_id: str | None = None
+    attempt: int
+    remote_status: str | None = None
+    execution_state: str | None = None
+    approved_attempt: int | None = None
+    approved_at: datetime | None = None
+    cancel_requested_at: datetime | None = None
+    error: str | None = None
+    stale: bool = False
+    transcript_source_ids: list[UUID] = Field(default_factory=list)
+    import_state: Literal["none", "pending", "imported", "failed"] = "none"
+    import_error: str | None = None
+
+
+class StartRecording(BaseModel):
+    """Explicit approval of one observed attempt. `approved` must be the JSON literal true."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attempt: int = Field(ge=1, le=10_000)
+    approved: Literal[True]
+
+    @field_validator("attempt", "approved", mode="before")
+    @classmethod
+    def _strict(cls, value, info):
+        if info.field_name == "approved" and value is not True:
+            raise ValueError("approved must be true")
+        if info.field_name == "attempt" and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ValueError("attempt must be an integer")
+        return value

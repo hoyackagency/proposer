@@ -94,6 +94,7 @@ class Settings(BaseSettings):
     conch_request_timeout_seconds: float = 30
     conch_upload_timeout_seconds: float = 600
     conch_max_upload_size_mb: int = 10240
+    conch_spool_dir: str = "conch_spool"  # retained uploads while their outcome is unknown; created on demand
     conch_max_bundle_bytes: int = 50 * 1024 * 1024
     conch_max_transcript_chars: int = 2_000_000
     conch_inbox_worker_enabled: bool = False

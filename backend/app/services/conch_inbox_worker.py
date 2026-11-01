@@ -17,11 +17,9 @@ import os
 import socket
 import threading
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from uuid import UUID, uuid4
 
 from sqlalchemy import or_, update
-from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.core.config import get_settings
@@ -31,6 +29,7 @@ from app.services.conch_client import ConchClient, ConchError, get_conch_client,
 from app.services.conch_events import resolve_binding
 from app.services.conch_import_service import BundleInvalid, bundle_error_message, import_bundle, validate_bundle
 from app.services.conch_signature import CallbackRejected
+from app.services.conch_submissions import adopt_job, apply_job, discard_spool
 
 LOG = logging.getLogger(__name__)
 
@@ -147,14 +146,7 @@ def _apply_job(engine, submission_id: UUID, job: dict) -> None:
         submission = session.get(ConchSubmission, submission_id)
         if submission is None:
             return
-        status, state, attempt = job.get("status"), job.get("execution_state"), job.get("attempt")
-        if isinstance(status, str):
-            submission.remote_status = status[:32]
-        if state is None or isinstance(state, str):
-            submission.execution_state = state[:32] if state else None
-        if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt >= submission.attempt:
-            submission.attempt = attempt
-        submission.updated_at = _now()
+        apply_job(submission, job)
         session.add(submission)
         session.commit()
 
@@ -304,37 +296,12 @@ def _recover_unknown_outcomes(engine, client: ConchClient, service_id: str) -> N
             continue
         if not isinstance(job, dict):
             continue  # 404: the upload may still be in flight, or never committed
-        job_id = job.get("id")
-        try:
-            validate_job_id(job_id)
-        except ValueError:
-            continue
         with Session(engine) as session:
             submission = session.get(ConchSubmission, submission_id)
             if submission is None or submission.outcome != "unknown":
                 continue
-            submission.job_id, submission.outcome, submission.error = job_id, "submitted", None
-            spool = submission.spool_path
-            session.add(submission)
-            try:
-                session.commit()
-            except IntegrityError:  # another submission already maps this job; leave this one for the owner
-                session.rollback()
-                LOG.warning("conch submission lookup returned a job that is already mapped")
-                continue
-        _apply_job(engine, submission_id, job)
-        if spool:
-            try:
-                Path(spool).unlink(missing_ok=True)
-            except OSError as exc:
-                LOG.warning("conch spool file could not be deleted (%s)", type(exc).__name__)
-                continue
-            with Session(engine) as session:
-                submission = session.get(ConchSubmission, submission_id)
-                if submission is not None:
-                    submission.spool_path = None
-                    session.add(submission)
-                    session.commit()
+            if adopt_job(session, submission, job):
+                discard_spool(session, submission)
 
 
 def _refresh_active(engine, client: ConchClient, service_id: str) -> None:
