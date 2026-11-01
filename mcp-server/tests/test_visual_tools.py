@@ -48,7 +48,7 @@ def test_tools_proxy_the_visuals_endpoints() -> None:
     ]
 
 
-def test_summary_tells_the_agent_the_owner_must_pick() -> None:
+def test_summary_says_choose_slots_wait_for_a_pick() -> None:
     result = call(build_server(StateClient()), "get_visuals", {"proposal_id": PID})
     content = result[0] if isinstance(result, tuple) else result
     text = "".join(block.text for block in content)
@@ -270,3 +270,24 @@ def test_hint_owner_or_agent_pick_is_not_replaced() -> None:
     state["slots"][0].update(status="approved", approved_candidate_id="c1", picked_by="owner")
     hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
     assert "made by the owner" in hint
+
+
+def test_no_description_says_picking_is_ui_only() -> None:
+    for name, text in _descriptions().items():
+        flat = " ".join(text.split())
+        assert "no tool can" not in flat and "only in the Proposer UI" not in flat, name
+    assert "pick_cover" in _descriptions()["get_visuals"]
+
+
+def test_hint_judge_deciding() -> None:
+    for status in ("pending", "running"):
+        state = _judged(status, reason=None)
+        hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
+        assert "judge is deciding" in hint and "poll get_visuals" in hint, status
+
+
+def test_hint_rejected_with_no_retries_left() -> None:
+    state = _judged("rejected", reason="lettering")
+    state["slots"][0]["budget"] = {"used": 3, "max": 3, "left": 0}
+    hint = _tool_json(call(build_server(FixedStateClient(state)), "get_visuals", {"proposal_id": PID}))["hint"]
+    assert "No retries are left" in hint and "no artwork" in hint and "paid image generation" not in hint

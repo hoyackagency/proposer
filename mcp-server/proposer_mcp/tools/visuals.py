@@ -45,9 +45,14 @@ def _judge_sentence(slot: dict) -> str | None:
     kept = " The judge's earlier pick stays in the documents." if verdict.get("kept_earlier_pick") else ""
     if slot.get("picked_by") in ("owner", "agent") and slot.get("has_pick"):
         return f"The {label} pick was made by the {slot['picked_by']}; the judge does not replace it."
+    if status in ("pending", "running"):
+        return f"The judge is deciding on the {label}; poll get_visuals again shortly."
     if status == "picked" and slot.get("picked_by") == "judge":
         return f"The judge picked the {label} (index {verdict.get('index')}): {reason}."
     if status == "rejected":
+        if budget.get("left", 0) <= 0:
+            return (f"The judge rejected every {label} candidate: {reason}.{kept} No retries are left, so the {label} "
+                    "gets no artwork unless the owner picks a candidate or asks for a fresh round in the Visuals panel.")
         return f"The judge rejected every {label} candidate: {reason}.{kept}{retry}"
     if status == "failed":
         return (f"The judge failed on the {label} ({verdict.get('error')}), so nothing was picked for it.{kept} "
@@ -124,8 +129,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         Rows of retired slots that older proposals still hold are listed read-only with legacy true; they are never
         placed. Each slot has status approved, skipped, generating, choose (candidates ready and waiting for the
-        owner's pick), failed or empty, plus its scene; hint says what to do next. Picking a candidate happens only
-        in the Proposer UI, and no tool can do it.
+        owner's pick), failed or empty, plus its scene, picked_by, the judge's verdict (judgement) and the retry budget;
+        hint says what to do next. For new proposals the cover judge picks automatically; the owner can also pick in
+        the Visuals panel of the Proposer UI, and pick_cover records a pick the owner names.
         """
         return summary(client.get(f"/proposals/{str(proposal_id)}/visuals"))
 
@@ -147,7 +153,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         slot is cover, the only active slot (retired keys are refused). A scene is
         two to four sentences describing only the picture: no names, brands, text, digits, quotes or people.
-        An existing pick stays in the documents until the owner picks again in the Visuals panel of the Proposer UI.
+        An existing pick stays in the documents until the owner picks again in the Visuals panel of the Proposer UI or names a candidate for pick_cover.
         Returns 409 while the slot's earlier candidates are still being generated (each one is a paid job): wait until
         get_visuals shows them settled, then call again. It also returns 409 for ten minutes after Comfy Cloud refused
         a job for credits (the 409 detail reads 'Comfy Cloud refused the job: subscription or credits required'): that is
@@ -162,7 +168,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
         Editing does not regenerate; call regenerate_visual for new images. A skipped slot gets no image and no
         export warning, but a slot with a pick keeps its image even when skipped: the owner clears the pick in the
-        Visuals panel of the Proposer UI first. skipped=false un-skips the slot.
+        Visuals panel of the Proposer UI (or pick_cover with a null candidate_id) first. skipped=false un-skips the slot.
         """
         return summary(client.put(f"/proposals/{str(proposal_id)}/visuals/{slot}",
                                    json=compact(scene=scene, caption=caption, skipped=skipped, actor="agent")))
