@@ -82,6 +82,28 @@ names a non-default variant picks the variant.
   This needs `FIREFLIES_API_KEY`.
 - **Enrichment:** `/agents/cross-examine` and `/agents/pain-chain`.
 
+## Conch recordings
+
+Meeting recordings can be transcribed by the separate Conch service and used as proposal sources. The feature is
+off by default (`CONCH_ENABLED=false`); with it off or Conch unreachable, every other workflow is unchanged.
+
+1. **Upload held:** `POST /proposals/{id}/recordings` relays the audio to Conch as a held job. Nothing is transcribed.
+2. **Explicit start:** `POST /proposals/{id}/recordings/{submission_id}/start` with `{"attempt": N, "approved": true}`
+   is the only thing that ever runs transcription. Upload, refresh, callbacks, retries and reconciliation only read.
+3. **Signed callback:** Conch posts `transcript.ready` to `/api/v1/integrations/conch/events` (HMAC-SHA256 over
+   timestamp and body with `CONCH_CALLBACK_SECRET`); the receiver only stores the event.
+4. **Import:** the inbox worker fetches the full pinned transcript and adds it as an unselected, unreviewed source.
+5. **Review and include:** mark the source reviewed and selected (`PATCH /proposals/{id}/sources/{source_id}`),
+   alongside notes and documents.
+6. **Preview and generate:** `GET /proposals/{id}/definition` previews the composed input,
+   `POST /proposals/{id}/definition/snapshots` freezes it, and `write-from-input` with `definition_snapshot_id`
+   (instead of `input_text`) writes from that snapshot. The transcript is never truncated.
+
+Settings: `CONCH_ENABLED`, `CONCH_BASE_URL`, `CONCH_API_TOKEN`, `CONCH_CALLBACK_SECRET`, `CONCH_CALLBACK_TARGET`,
+`CONCH_SERVICE_ID`, `CONCH_INBOX_WORKER_ENABLED` (off by default; turn it on to import transcripts),
+`CONCH_MAX_UPLOAD_SIZE_MB` and `CONCH_SPOOL_DIR`. The MCP tool `write_proposal_from_input` accepts
+`definition_snapshot_id` as the alternative to `input_text`.
+
 ## Pricing
 
 - **Per-proposal calculators** (`/proposals/{id}/pricing/...`): time and materials, labor value,
