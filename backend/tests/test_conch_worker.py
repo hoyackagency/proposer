@@ -15,7 +15,7 @@ import app.main as main
 from app.core.config import get_settings
 from app.models import Client, Proposal, ProposalSource
 from app.models.conch import ConchEventInbox, ConchSubmission
-from app.services import conch_import_service
+from app.services import conch_import_service, conch_submissions
 from app.services import conch_inbox_worker as worker
 from app.services.conch_client import ConchClient
 from tests.conch_fakes import FakeConch, make_bundle
@@ -260,28 +260,53 @@ def test_crash_after_source_commit_reimport_is_idempotent(env) -> None:
 
 # --- failures -------------------------------------------------------------------------------------------------------
 
-def test_transient_errors_back_off_then_fail_visibly(env) -> None:
+def test_transient_errors_stay_pending_with_capped_backoff_then_import(env) -> None:
     engine, fake, client = env
     sub = make_submission(engine, fake)
     bundle = fake.publish(make_bundle(sub.job_id))
     event_id = add_event(engine, sub, revision=bundle["revision"])
     fake.fail_always = 503
     now, delays = NOW, []
-    for attempt in range(1, worker.MAX_ATTEMPTS + 1):
+    for attempt in range(1, 15):  # well past the old cap of 10
         assert run_once(engine, client, now) == event_id
         row = event_row(engine, event_id)
-        assert row.attempts == attempt and row.error and row.lease_owner is None
-        if attempt < worker.MAX_ATTEMPTS:
-            assert row.state == "pending"
-            due = row.next_attempt_at.replace(tzinfo=timezone.utc)
-            delays.append((due - now).total_seconds())
-            assert run_once(engine, client, due - timedelta(seconds=1)) is None  # backoff is honored
-            now = due
-    assert delays == [min(5 * 2 ** n, 3600) for n in range(1, worker.MAX_ATTEMPTS)]
+        assert row.attempts == attempt and row.lease_owner is None
+        assert row.state == "pending" and row.error == "Conch could not provide the transcript"
+        due = row.next_attempt_at.replace(tzinfo=timezone.utc)
+        delays.append((due - now).total_seconds())
+        assert run_once(engine, client, due - timedelta(seconds=1)) is None  # backoff is honored
+        now = due
+    assert delays == [min(5 * 2 ** n, 3600) for n in range(1, 15)]
+    assert max(delays) == 3600
+    with Session(engine) as session:
+        view = conch_submissions.recording_view(session, session.get(ConchSubmission, sub.id))
+    assert view.import_state == "pending" and view.import_error == "Conch could not provide the transcript"
+
+    fake.fail_always = None  # Conch is back: the next due attempt imports
+    assert run_once(engine, client, now) == event_id
     row = event_row(engine, event_id)
-    assert row.state == "failed" and row.error == "Conch could not provide the transcript"
-    assert run_once(engine, client, now + timedelta(days=1)) is None
-    assert sources(engine) == []
+    assert row.state == "processed" and row.error is None
+    assert len(sources(engine)) == 1
+
+
+def test_reconcile_route_rearms_an_event_exhausted_under_the_old_cap(env) -> None:
+    engine, fake, client = env
+    sub = make_submission(engine, fake)
+    bundle = fake.publish(make_bundle(sub.job_id))
+    event_id = add_event(engine, sub, revision=bundle["revision"])
+    permanent = add_event(engine, sub, revision="d" * 64)
+    with Session(engine) as session:
+        for eid, attempts in ((event_id, worker.MAX_ATTEMPTS), (permanent, 2)):
+            row = session.get(ConchEventInbox, eid)
+            row.state, row.attempts, row.error, row.next_attempt_at = "failed", attempts, "Conch could not be reached", None
+            session.add(row)
+        session.commit()
+    with Session(engine) as session:
+        assert worker.rearm_exhausted_readiness(session, sub.id, NOW) == 1
+    assert event_row(engine, event_id).state == "pending"
+    assert event_row(engine, permanent).state == "failed"  # a permanent failure is never re-armed
+    assert run_once(engine, client, NOW) == event_id
+    assert event_row(engine, event_id).state == "processed" and len(sources(engine)) == 1
 
 
 def test_pinned_404_never_falls_back_to_current(env) -> None:
@@ -489,14 +514,34 @@ def test_reconcile_recovers_unknown_outcome_and_deletes_spool(env, tmp_path) -> 
     sub = make_submission(engine, fake, outcome="unknown", job_id=None, spool_path=str(spool))
     job = fake.add_job(status="pending", execution_state="held", attempt=1)
     fake.submissions[sub.submission_key] = job
-    missing = make_submission(engine, fake, outcome="unknown", job_id=None, submission_key="never-arrived")
+    missing = make_submission(engine, fake, outcome="unknown", job_id=None, submission_key="never-arrived",
+                              updated_at=NOW)
     worker.reconcile(engine, client, NOW)
     recovered = submission(engine, sub.id)
     assert recovered.outcome == "submitted" and recovered.job_id == job["id"]
     assert recovered.execution_state == "held" and recovered.attempt == 1
     assert recovered.spool_path is None and not spool.exists()
     still = submission(engine, missing.id)
-    assert still.outcome == "unknown" and still.job_id is None
+    assert still.outcome == "unknown" and still.job_id is None  # recent: an upload may still be landing
+
+
+def test_reconcile_marks_a_quiet_spool_less_unknown_upload_lost(env, tmp_path) -> None:
+    engine, fake, client = env
+    kept = tmp_path / "kept.wav"
+    kept.write_bytes(b"RIFF")
+    missing = make_submission(engine, fake, outcome="unknown", job_id=None, submission_key="never-arrived",
+                              updated_at=NOW, spool_path=str(tmp_path / "gone.wav"))
+    spooled = make_submission(engine, fake, outcome="unknown", job_id=None, submission_key="also-missing",
+                              updated_at=NOW, spool_path=str(kept))
+    later = NOW + timedelta(minutes=10)
+    worker.reconcile(engine, client, later)
+    lost = submission(engine, missing.id)
+    assert lost.outcome == "lost" and lost.error == conch_submissions.LOST and lost.spool_path is None
+    assert submission(engine, spooled.id).outcome == "unknown"  # its file can still be resent by the route
+    lookups = len([c for c in fake.calls if "/job-submissions/" in c[1]])
+    worker.reconcile(engine, client, later + timedelta(minutes=10))
+    looked_up = [c[1] for c in fake.calls if "/job-submissions/" in c[1]][lookups:]
+    assert looked_up and all("never-arrived" not in path for path in looked_up)
 
 
 def test_worker_and_reconcile_never_call_start_or_retry(env, monkeypatch) -> None:

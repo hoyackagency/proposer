@@ -261,17 +261,42 @@ def test_definitive_rejection_of_a_retransmission_is_final(env) -> None:
     assert row.outcome == "rejected" and "Unsupported recording" in row.error and spooled(spool) == []
 
 
-def test_reconcile_without_spool_stays_unknown(env) -> None:
-    http, engine, fake, _, _ = env
+def test_reconcile_without_spool_marks_the_upload_lost(env) -> None:
+    http, engine, fake, sleeps, _ = env
     proposal_id = make_proposal(engine)
     fake.drop_upload_response = True
     created = upload(http, proposal_id).json()
     (row,) = rows(engine)
-    Path(row.spool_path).unlink()
+    Path(row.spool_path).unlink()  # e.g. the container restarted without the spool volume
+    fake.lookup_misses = 3
+    response = http.post(f"{base(proposal_id)}/{created['id']}/reconcile")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["outcome"] == "lost" and body["error"] == conch_submissions.LOST
+    assert sleeps == [1, 2, 4]  # only after the bounded backoff
+    assert len(fake.uploads) == 1
+    (row,) = rows(engine)
+    assert row.spool_path is None and conch_submissions.needs_reconcile(row) is False
+    lookups = len([c for c in fake.calls if "/job-submissions/" in c[1]])
+    again = http.post(f"{base(proposal_id)}/{created['id']}/reconcile").json()  # terminal: never looked up again
+    assert again["outcome"] == "lost"
+    assert len([c for c in fake.calls if "/job-submissions/" in c[1]]) == lookups
+
+
+def test_possibly_live_upload_without_spool_stays_unknown(env) -> None:
+    http, engine, fake, _, _ = env
+    proposal_id = make_proposal(engine)
+    fake.drop_upload_response = True
+    created = upload(http, proposal_id).json()
+    with Session(engine) as session:
+        row = session.get(ConchSubmission, UUID(created["id"]))
+        Path(row.spool_path).unlink()
+        row.outcome, row.updated_at = "uploading", datetime(2020, 1, 1, tzinfo=timezone.utc)  # stale relay
+        session.add(row)
+        session.commit()
     fake.lookup_misses = 3
     body = http.post(f"{base(proposal_id)}/{created['id']}/reconcile").json()
     assert body["outcome"] == "unknown" and body["error"] == "Submission outcome unknown; reconciliation pending"
-    assert len(fake.uploads) == 1
 
 
 # --- start ----------------------------------------------------------------------------------------------------------
@@ -439,6 +464,30 @@ def test_interrupted_recording_can_be_retried_and_is_not_polled(env) -> None:
     assert retried.status_code == 200, retried.text
     assert retried.json()["attempt"] == 2 and retried.json()["execution_state"] == "held"
     assert len(job_calls(fake, "/retry")) == 1 and not job_calls(fake, "/start")
+
+
+def test_reconcile_route_rearms_exhausted_readiness_events(env) -> None:
+    from app.models.conch import ConchEventInbox
+
+    http, engine, fake, _, _ = env
+    proposal_id = make_proposal(engine)
+    created = upload(http, proposal_id).json()
+    with Session(engine) as session:
+        event = ConchEventInbox(service_id="conch", event_id=str(uuid4()), event_type="transcript.ready", payload_sha256="0" * 64,
+                                job_id=created["job_id"], attempt=1, submission_id=UUID(created["id"]),
+                                payload="{}", state="failed", attempts=worker.MAX_ATTEMPTS, error="Conch could not be reached")
+        session.add(event)
+        session.commit()
+        event_id = event.id
+    failed = http.get(base(proposal_id)).json()[0]
+    assert failed["import_state"] == "failed"
+    response = http.post(f"{base(proposal_id)}/{created['id']}/reconcile")
+    assert response.status_code == 200, response.text
+    assert response.json()["import_state"] == "pending"
+    with Session(engine) as session:
+        row = session.get(ConchEventInbox, event_id)
+        assert row.state == "pending" and row.next_attempt_at is not None
+    assert not job_calls(fake, "/start") and not job_calls(fake, "/retry")
 
 
 def test_retry_adopts_a_newer_remote_attempt_without_calling_retry(env) -> None:

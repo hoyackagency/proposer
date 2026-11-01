@@ -48,6 +48,7 @@ REJECTED_PREFIX = "Conch rejected the upload: "
 ALREADY_MAPPED = "Conch returned a job that is already mapped to another recording"
 KEY_CONFLICT = "A different upload already used this key"
 CREDENTIALS = "Conch rejected Proposer's credentials"
+LOST = "The upload could not be confirmed and its file is gone; upload the recording again"
 UPLOAD_HEARTBEAT_SECONDS = 30  # a live relay refreshes updated_at this often while httpx reads the spool
 UPLOAD_HEARTBEAT_STALE_SECONDS = 120  # an "uploading" row quiet for longer has no live relay
 
@@ -345,6 +346,20 @@ def needs_reconcile(submission: ConchSubmission, now: datetime | None = None) ->
     return touched < (now or _now()) - timedelta(seconds=UPLOAD_HEARTBEAT_STALE_SECONDS)
 
 
+def spool_missing(submission: ConchSubmission) -> bool:
+    return not (submission.spool_path and Path(submission.spool_path).is_file())
+
+
+def mark_lost(session: Session, submission: ConchSubmission) -> ConchSubmission:
+    """Terminal outcome "lost": the key resolves to no job and the spooled file is gone, so nothing can recover it."""
+    submission.outcome, submission.error = "lost", LOST
+    submission.spool_path = None
+    submission.updated_at = _now()
+    session.add(submission)
+    session.commit()
+    return submission
+
+
 def reconcile_unknown(session: Session, client: ConchClient, submission: ConchSubmission, *,
                       sleep=None) -> ConchSubmission:
     """Resolve an unknown (or abandoned uploading) outcome: lookup first, retransmit the same spool once, never re-key."""
@@ -365,6 +380,8 @@ def reconcile_unknown(session: Session, client: ConchClient, submission: ConchSu
         return _adopt_found(session, submission, job)
     if submission.spool_path and Path(submission.spool_path).is_file():
         return _transmit(session, client, submission, first=False, may_be_live=may_be_live)
+    if not may_be_live:  # Conch has no job under the key and nothing is left to resend: terminal, never looked up again
+        return mark_lost(session, submission)
     submission.outcome, submission.error = "unknown", UNKNOWN
     submission.spool_path = None
     submission.updated_at = _now()
@@ -573,8 +590,9 @@ def recording_view(session: Session, submission: ConchSubmission, *, stale: bool
         .order_by(ConchEventInbox.received_at)).all()
     import_state, import_error = "none", None
     failed = [event for event in events if event.state == "failed"]
-    if any(event.state == "pending" for event in events):
-        import_state = "pending"
+    pending = [event for event in events if event.state == "pending"]
+    if pending:  # still importing; a transient failure keeps it pending and shows its latest error meanwhile
+        import_state, import_error = "pending", pending[-1].error
     elif failed and not any((source.attempt or 0) >= failed[-1].attempt for source in sources):
         import_state, import_error = "failed", failed[-1].error
     elif sources:

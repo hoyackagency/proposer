@@ -3,7 +3,8 @@
 The callback receiver only commits verified events. This worker claims one pending event at a time with an expiring
 database lease (so two threads or two processes never import the same event), fetches the pinned bundle outside any
 transaction, validates it, and commits the immutable source together with the inbox state. Transient failures back off
-and stay visible; a bundle that can never import fails once with a safe message.
+and stay pending (with the latest safe error visible) until they succeed; only a failure that can never succeed (an
+invalid bundle, a missing revision) marks the event failed.
 
 Everything here is read-only towards Conch: nothing calls start or retry. Nothing logs payloads, transcript text or
 tokens; failures are logged by exception type only. Imported sources are never selected and never deleted.
@@ -30,13 +31,17 @@ from app.services.conch_events import resolve_binding
 from app.services.conch_import_service import BundleInvalid, bundle_error_message, import_bundle, validate_bundle
 from app.services.conch_signature import CallbackRejected
 from app.services.conch_submissions import UNKNOWN as UNKNOWN_OUTCOME
-from app.services.conch_submissions import adopt_job, apply_job, discard_spool, needs_reconcile
+from app.services.conch_submissions import (SETTLED_EXECUTION_STATES, UPLOAD_HEARTBEAT_STALE_SECONDS, adopt_job, apply_job, discard_spool,
+                                            mark_lost, needs_reconcile, spool_missing)
 
 LOG = logging.getLogger(__name__)
 
 TICK_SECONDS = 5
 LEASE_SECONDS = 120
+# Events that failed after this many transient attempts (before retryable failures stayed pending) are re-armed by the
+# per-recording reconcile route; new transient failures never mark an event failed.
 MAX_ATTEMPTS = 10
+MAX_BACKOFF_SECONDS = 3600
 RECONCILE_EVERY_TICKS = 12
 CLAIM_BATCH = 5
 
@@ -58,7 +63,7 @@ def _now() -> datetime:
 
 
 def backoff_seconds(attempts: int) -> int:
-    return min(5 * 2 ** attempts, 3600)
+    return min(5 * 2 ** min(attempts, 20), MAX_BACKOFF_SECONDS)
 
 
 class _Retry(Exception):
@@ -129,12 +134,9 @@ def _retry_later(engine, event_id: UUID, message: str, now: datetime) -> None:
         if event is None or event.state != "pending":
             return
         event.attempts += 1
-        event.error = message
+        event.error = message  # stays pending: the latest safe error is what the recording list shows meanwhile
         event.lease_owner = event.lease_expires_at = None
-        if event.attempts >= MAX_ATTEMPTS:
-            event.state, event.next_attempt_at = "failed", None
-        else:
-            event.next_attempt_at = now + timedelta(seconds=backoff_seconds(event.attempts))
+        event.next_attempt_at = now + timedelta(seconds=backoff_seconds(event.attempts))
         session.add(event)
         session.commit()
 
@@ -265,6 +267,22 @@ def _process(engine, event_id: UUID, client: ConchClient, now: datetime) -> None
         LOG.info("conch status refresh after import skipped (%s)", type(exc).__name__)
 
 
+def rearm_exhausted_readiness(session: Session, submission_id: UUID, now: datetime) -> int:
+    """Put this submission's readiness events that failed only by exhausting transient retries back to pending, due now.
+
+    Those were marked failed by the old attempt cap; a permanent failure (_Fail) never reaches MAX_ATTEMPTS. Commits."""
+    events = session.exec(select(ConchEventInbox).where(
+        ConchEventInbox.submission_id == submission_id, ConchEventInbox.event_type == "transcript.ready",
+        ConchEventInbox.state == "failed", ConchEventInbox.attempts >= MAX_ATTEMPTS)).all()
+    for event in events:
+        event.state, event.next_attempt_at = "pending", now
+        event.lease_owner = event.lease_expires_at = None
+        session.add(event)
+    if events:
+        session.commit()
+    return len(events)
+
+
 # --- reconciliation -------------------------------------------------------------------------------------------------
 
 def reconcile(engine, client: ConchClient, now: datetime) -> None:
@@ -272,7 +290,7 @@ def reconcile(engine, client: ConchClient, now: datetime) -> None:
     service_id = get_settings().conch_service_id
     for step in (_recover_unknown_outcomes, _refresh_active):
         try:
-            step(engine, client, service_id)
+            step(engine, client, service_id, now)
         except Exception as exc:
             LOG.warning("conch reconcile step %s failed (%s)", step.__name__, type(exc).__name__)
     try:
@@ -285,7 +303,14 @@ def reconcile(engine, client: ConchClient, now: datetime) -> None:
         LOG.warning("conch reconcile recovery failed (%s)", type(exc).__name__)
 
 
-def _recover_unknown_outcomes(engine, client: ConchClient, service_id: str) -> None:
+def _quiet_for(submission: ConchSubmission, now: datetime, seconds: int) -> bool:
+    touched = submission.updated_at
+    if touched.tzinfo is None:  # SQLite hands datetimes back naive; they were written in UTC
+        touched = touched.replace(tzinfo=timezone.utc)
+    return touched < now - timedelta(seconds=seconds)
+
+
+def _recover_unknown_outcomes(engine, client: ConchClient, service_id: str, now: datetime) -> None:
     """Lookup-only: unknown outcomes, and "uploading" rows whose relay can no longer be running (crash or restart)."""
     with Session(engine) as session:
         rows = session.exec(select(ConchSubmission).where(
@@ -306,16 +331,19 @@ def _recover_unknown_outcomes(engine, client: ConchClient, service_id: str) -> N
                     submission.outcome, submission.error = "unknown", UNKNOWN_OUTCOME
                     session.add(submission)
                     session.commit()
+                elif spool_missing(submission) and _quiet_for(submission, now, UPLOAD_HEARTBEAT_STALE_SECONDS):
+                    mark_lost(session, submission)  # not live, nothing to resend, and long enough for any upload to land
                 continue
             if adopt_job(session, submission, job):
                 discard_spool(session, submission)
 
 
-def _refresh_active(engine, client: ConchClient, service_id: str) -> None:
+def _refresh_active(engine, client: ConchClient, service_id: str, now: datetime) -> None:
     with Session(engine) as session:
         active = session.exec(select(ConchSubmission.id, ConchSubmission.job_id).where(
             ConchSubmission.service_id == service_id, ConchSubmission.job_id.is_not(None),
-            ConchSubmission.execution_state.is_not(None), ConchSubmission.execution_state != "terminal")).all()
+            ConchSubmission.execution_state.is_not(None),
+            ConchSubmission.execution_state.not_in(sorted(SETTLED_EXECUTION_STATES)))).all()
     for submission_id, job_id in active:
         try:
             _refresh(engine, client, submission_id, job_id)

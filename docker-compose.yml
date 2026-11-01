@@ -25,6 +25,8 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-proposer}:${POSTGRES_PASSWORD:-proposer_dev_password}@db:5432/${POSTGRES_DB:-proposer}
       GENERATED_DOCUMENTS_DIR: /app/generated_documents
       CLIENT_ASSETS_DIR: /app/client_assets
+      # Retained Conch uploads whose outcome is unknown; a host mount so a container restart never loses them.
+      CONCH_SPOOL_DIR: /app/conch_spool
       CORS_ORIGIN_REGEX: http://.*:(5173|5174|5175)
       # Hermes gateway: the only LLM path (docs/superpowers/specs/2026-10-17-ws8-hermes-only-llm-design.md). On Docker
       # Desktop host.docker.internal reaches the host's loopback-only gateway directly;
@@ -61,6 +63,7 @@ services:
       - ./docs:/docs:ro
       - ./backend/generated_documents:/app/generated_documents
       - ./backend/client_assets:/app/client_assets
+      - ./backend/conch_spool:/app/conch_spool
     depends_on:
       db:
         condition: service_healthy

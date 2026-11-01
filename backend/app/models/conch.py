@@ -29,7 +29,7 @@ class ConchSubmission(SQLModel, table=True):
     language_hint: str | None = None
     speaker_count_hint: int | None = None
     spool_path: str | None = None  # the retained upload while the outcome is unknown
-    outcome: str  # uploading | unknown | submitted
+    outcome: str  # uploading | unknown | submitted | rejected | lost
     job_id: str | None = None
     attempt: int = 0
     remote_status: str | None = None

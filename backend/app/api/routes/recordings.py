@@ -5,6 +5,7 @@ Conch retry. A disabled or unreachable Conch answers 503 here and leaves every o
 """
 
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TypeVar
 from uuid import UUID
@@ -18,7 +19,7 @@ from app.core.config import get_settings
 from app.models import Proposal
 from app.models.conch import ConchSubmission
 from app.schemas.conch import RecordingRead, StartRecording
-from app.services import conch_client, conch_submissions
+from app.services import conch_client, conch_inbox_worker, conch_submissions
 from app.services.conch_client import ConchClient
 from app.services.conch_submissions import RecordingError
 
@@ -160,6 +161,8 @@ def retry_recording(proposal_id: UUID, submission_id: UUID, session: SessionDep)
 def reconcile_recording(proposal_id: UUID, submission_id: UUID, response: Response, session: SessionDep) -> RecordingRead:
     client = _enabled_client()
     row = _submission(session, proposal_id, submission_id)
+    # Readiness events that gave up under the old transient-retry cap are retried now (read-only towards Conch).
+    conch_inbox_worker.rearm_exhausted_readiness(session, row.id, datetime.now(timezone.utc))
     row = _call(session, conch_submissions.reconcile_unknown, client, row)
     if row.outcome == "unknown":
         response.status_code = 202
