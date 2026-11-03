@@ -159,7 +159,7 @@ def consolidate(reviews, expected_jobs, packet, citations=None):
         score = min(score, 40)
     checks, totals = citation_checks(citations)
     material_claims = sum(c["material"] for c in claims)
-    if not complete or any(c["material"] and c["severity"] == "critical" for c in claims):
+    if not reviews or any(c["material"] and c["severity"] == "critical" for c in claims):
         verdict = "BLOCKED"
     elif material_claims:
         verdict = "CONCERNS"
@@ -187,5 +187,5 @@ def consolidate(reviews, expected_jobs, packet, citations=None):
         **totals,
         "citation_checks": checks,
         "summary": f"{len(reviews)}/{expected_jobs} valid reviews; {len(items)} findings in {len(claims)} claims: {material_claims} material, {len(claims) - material_claims} minor. Findings dropped as unverified: {totals['dropped_findings']}.",
-        "score_explanation": "Rubric 2.0. Starts at 100 across five dimensions. Findings are grouped into claims; each material claim (critical or high, or raised by two or more reviewers) deducts 25/12/6/1 for critical/high/medium/low once within its dimension, and each minor claim deducts 1. Incomplete coverage or a critical claim is BLOCKED and incomplete coverage is capped at 40; any other material claim is CONCERNS; otherwise PASS. Individual reviewer verdicts do not gate the result. The verdict and score describe this one review and are informational; the writer's master revision then applies the findings that fit the offer.",
+        "score_explanation": "Rubric 2.0. Starts at 100 across five dimensions. Findings are grouped into claims; each material claim (critical or high, or raised by two or more reviewers) deducts 25/12/6/1 for critical/high/medium/low once within its dimension, and each minor claim deducts 1. No valid reviews or a critical claim is BLOCKED and incomplete coverage is capped at 40; any other material claim is CONCERNS; otherwise PASS. Individual reviewer verdicts do not gate the result. The verdict and score describe this one review and are informational; the writer's master revision then applies the findings that fit the offer.",
     }

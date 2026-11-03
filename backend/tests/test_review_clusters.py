@@ -263,9 +263,14 @@ def test_critical_cluster_blocks():
     assert r["verdict"] == "BLOCKED" and r["score"] == 75
 
 
-def test_incomplete_coverage_blocks_and_caps_at_40():
+def test_incomplete_coverage_passes_with_capped_score():
     r = report_mod.consolidate([("j0", _review("PASS", None))], 16, _packet())
-    assert r["verdict"] == "BLOCKED" and r["score"] == 40 and not r["coverage_complete"]
+    assert r["verdict"] == "PASS" and r["score"] == 40 and not r["coverage_complete"]
+
+
+def test_no_valid_reviews_blocks():
+    r = report_mod.consolidate([], 16, _packet())
+    assert r["verdict"] == "BLOCKED" and r["valid_reviews"] == 0
 
 
 def test_single_medium_from_one_reviewer_is_minor_and_passes():

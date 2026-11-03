@@ -40,3 +40,5 @@ backend/hoyack_proposer_backend.egg-info/
 *.egg-info/
 
 temp/
+.playwright-mcp/
+.superpowers/
