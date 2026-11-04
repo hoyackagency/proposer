@@ -32,7 +32,9 @@ def _constant_registry(session: Session, run: EngineRun):
 
         try:
             return registry_from_artifacts(session, json.loads(run.artifacts_json)), ""
-        except (LookupError, TypeError, ValueError):
+        except LookupError:
+            return registry(), " (read from the live constants registry: this run's archived constants are missing)"
+        except (TypeError, ValueError):
             pass
     return registry(), " (read from the live constants registry: this run's constants were not archived)"
 
@@ -59,7 +61,7 @@ def evidence_findings(session: Session, run: EngineRun) -> list[Finding]:
                     continue
                 try:
                     constant = reg.constant(constant_id)
-                except Exception:  # an id the registry does not know is itself not verified
+                except (LookupError, KeyError, ValueError):  # an id the registry does not know is itself not verified
                     weak.add(constant_id)
                     continue
                 if constant.verification == "unverified" or constant.open_item:

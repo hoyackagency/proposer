@@ -113,7 +113,14 @@ def test_findings_for_unbound_legacy_run(db) -> None:
     found = {f.code: f for f in evidence_findings(session, legacy)}
     assert {"no_baseline", "legacy_not_assessed"} <= set(found)
     assert found["legacy_not_assessed"].severity == "info"
-    assert "live" in found["unverified_constants"].message if "unverified_constants" in found else True
+    assert set(found) == {"no_baseline", "legacy_not_assessed"}  # no trace on a legacy run: nothing more to say
+    from app.models.estimation_evidence import EngineRunTrace
+
+    trace = session.get(EngineRunTrace, run.id)
+    session.add(EngineRunTrace(run_id=legacy.id, nodes_json=trace.nodes_json, sha256=trace.sha256, node_count=trace.node_count))
+    session.commit()
+    again = {f.code: f for f in evidence_findings(session, legacy)}
+    assert "live constants registry" in again["unverified_constants"].message
 
 
 def test_adopted_single_run_and_unverified_constants(db) -> None:
@@ -164,3 +171,37 @@ def test_offer_status_route_lists_findings_and_exception(db) -> None:
         assert set(status["findings"][0]) == {"code", "severity", "message", "ids"}
     finally:
         app.dependency_overrides.clear()
+
+
+def test_corrupt_trace_blocks_offer_even_with_reason(db) -> None:
+    session, proposal = db
+    run = _adopted(session, proposal, resources_max=6)
+    session.connection().exec_driver_sql(
+        "UPDATE engine_run_trace SET nodes_json = replace(nodes_json, 'effort.base_total', 'effort.base_totalX')")
+    session.expire_all()
+    assert any(f.code == "trace_reconciliation" for f in evidence_findings(session, run))
+    with pytest.raises(ConflictError, match="trace_reconciliation"):
+        service.set_offer(session, proposal.id, run.id, _unselectable(run), exception_reason="because")
+    with pytest.raises(ConflictError, match="trace_reconciliation"):
+        service.set_offer(session, proposal.id, run.id, "R1@30")
+
+
+def test_offer_status_goes_stale_when_run_altered_later(db) -> None:
+    session, proposal = db
+    run = _adopted(session, proposal)
+    service.set_offer(session, proposal.id, run.id, "R1@30")
+    session.refresh(proposal)
+    assert offer_status(session, proposal)[0] is not None
+    session.connection().exec_driver_sql("UPDATE engine_run SET outputs_sha256 = 'x' WHERE id = ?", (run.id.hex,))
+    session.expire_all()
+    assert offer_status(session, proposal) == (None, "the offered engine run's payload was altered; re-run the engines")
+
+
+def test_adopt_records_the_cleared_offer(db) -> None:
+    session, proposal = db
+    run = _adopted(session, proposal)
+    service.set_offer(session, proposal.id, run.id, "R1@30")
+    other = service.create_run(session, proposal.id, synthetic_input())
+    service.adopt(session, proposal.id, other.id)
+    events = [e for e in session.exec(select(EstimateAuditEvent)).all() if e.entity == "run" and e.entity_id == str(other.id)]
+    assert json.loads(events[0].detail_json)["cleared_offer"] == {"run_id": str(run.id), "row_id": "R1@30"}

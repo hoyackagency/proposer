@@ -138,13 +138,15 @@ def adopt(session: Session, proposal_id: UUID, run_id: UUID, channel: str = "ui"
         session.add(other)
     run.adopted = True
     offer = proposal.engine_offer
+    cleared = None
     if offer and offer.get("run_id") != str(run.id):
+        cleared = offer
         proposal.engine_offer_json = None
         session.add(proposal)
     session.add(run)
     from app.services.estimation_evidence.audit import record_event
 
-    record_event(session, proposal_id, "run", run.id, "adopt", channel, {"run_id": str(run.id)})
+    record_event(session, proposal_id, "run", run.id, "adopt", channel, {"run_id": str(run.id), "cleared_offer": cleared})
     session.commit()
     session.refresh(run)
     return run
@@ -178,6 +180,9 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str, ex
         offer["exception"] = {"reason": reason, "channel": channel,
                               "recorded_at": datetime.now(timezone.utc).isoformat()}
     findings = evidence_findings(session, run)
+    blocking = [f.code for f in findings if f.severity == "block"]
+    if blocking:
+        raise ConflictError("the run has blocking evidence findings and cannot be offered: " + ", ".join(blocking))
     proposal.engine_offer_json = json.dumps(offer)
     session.add(proposal)
     record_event(session, proposal_id, "offer", run.id, "set", channel,

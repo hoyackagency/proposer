@@ -54,6 +54,10 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
         return None, "the offered engine run no longer exists"
     if not run.adopted:
         return None, "the offered engine run is no longer the adopted run"
+    from app.services.estimation_evidence.replay import verify_run
+
+    if verify_run(run).status == "altered":
+        return None, "the offered engine run's payload was altered; re-run the engines"
     client = run.outputs.get("client") or {}
     row = next((r for r in client.get("menu", []) if r.get("row_id") == offer.get("row_id")), None)
     if row is None or not row.get("priced"):
