@@ -288,11 +288,11 @@ def reconcile(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) 
             return None
         return Decimal(node.output.value)
 
-    def check_sum(label: str, node_id: str, parts: list[Decimal], total: Decimal | None) -> None:
+    def check_sum(label: str, node_id: str, parts: list[Decimal], total: Decimal | None, terms: int | None = None) -> None:
         if total is None:
             return
         got = sum(parts, Decimal(0))
-        if not _close(got, total, len(parts)):
+        if not _close(got, total, terms if terms is not None else len(parts)):
             problems.append(f"{node_id}: {label} = {got} but {node_id} = {total}")
 
     estimate = outputs.get("estimate", {})
@@ -319,5 +319,6 @@ def reconcile(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) 
     roles = [Decimal(n.output.value) for nid, n in found.items() if nid.startswith("roles.")]
     if not roles:
         problems.append("roles.*: no role nodes")
-    check_sum("sum of roles.*", "effort.base_total", roles, base_total)
+    # each role is itself a sum over every item, so its rounding is bounded by items + roles terms, not roles alone
+    check_sum("sum of roles.*", "effort.base_total", roles, base_total, terms=len(roles) + len(items))
     return problems

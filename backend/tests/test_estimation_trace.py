@@ -256,3 +256,12 @@ def test_trace_error_is_a_warning_not_a_failure(db, monkeypatch):
     assert run.outputs_sha256 == golden.outputs_sha256
     assert "trace exploded" in json.loads(run.artifacts_json)["trace_error"]
     assert session.exec(select(EngineRunTrace).where(EngineRunTrace.run_id == run.id)).first() is None
+
+
+def test_reconcile_tolerates_role_sum_rounding_on_a_larger_scope():
+    """Each role is a sum over every item, so the roles-vs-base-total gap can exceed the role count in ulps (synthetic pilot)."""
+    from tests.fixtures.estimation.pilots import feature_implementation
+
+    result = run_engines(feature_implementation())
+    assert result.status == "complete"
+    assert reconcile(result.trace, result.outputs) == []
