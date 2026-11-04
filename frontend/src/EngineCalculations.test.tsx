@@ -23,6 +23,14 @@ const run = (over: Partial<EngineRun> = {}) => ({
   id: "r", baseline_id: "b1", legacy_evidence_status: "traced", ...over,
 }) as EngineRun;
 
+const tree = (runId: string) => (
+  <ChakraProvider>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <EngineCalculations key={runId} proposalId="p" runId={runId} />
+    </QueryClientProvider>
+  </ChakraProvider>
+);
+
 function setup(opts: { runOver?: Partial<EngineRun>; trace?: "recorded" | "not_recorded"; offer?: boolean } = {}) {
   vi.spyOn(api, "engineRun").mockResolvedValue(run(opts.runOver));
   vi.spyOn(api, "estimateBaseline").mockResolvedValue({ id: "b1", purpose: "bid", revision: 2, status: "frozen" });
@@ -90,4 +98,17 @@ it("shows verify and replay status text", async () => {
   expect(await screen.findByText("intact")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Replay" }));
   expect(await screen.findByText("differs")).toBeTruthy();
+});
+
+it("resets drill path and verify/replay text when the run changes", async () => {
+  const { rerender } = setup();
+  vi.spyOn(api, "verifyEngineRun").mockResolvedValue({ status: "intact", mismatches: [] });
+  await userEvent.click(await screen.findByRole("button", { name: "Why this number?" }));
+  await userEvent.click(await screen.findByRole("button", { name: "effort.base_total" }));
+  await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+  expect(await screen.findByText("intact")).toBeTruthy();
+  rerender(tree("r2"));
+  expect(await screen.findByRole("button", { name: "Why this number?" })).toBeTruthy();
+  expect(screen.queryByText("intact")).toBeNull();
+  expect(screen.queryByText("rate")).toBeNull();
 });

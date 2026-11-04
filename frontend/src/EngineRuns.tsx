@@ -139,8 +139,13 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
       {adopted && (
         <Box mb={4}>
           <Button size="xs" variant="outline" onClick={() => setShowCalc(!showCalc)}>{showCalc ? "Hide calculations" : "Calculations"}</Button>
-          {showCalc && <EngineCalculations proposalId={proposalId} runId={adopted.id} />}
+          {showCalc && <EngineCalculations key={adopted.id} proposalId={proposalId} runId={adopted.id} />}
         </Box>
+      )}
+      {status.data?.offer && status.data.exception && (
+        <Text fontSize="sm" color="orange.800" mb={3}>
+          Offered with exception: {typeof status.data.exception === "string" ? status.data.exception : String(status.data.exception.reason ?? "")}
+        </Text>
       )}
       {client && (
         <Stack spacing={3}>

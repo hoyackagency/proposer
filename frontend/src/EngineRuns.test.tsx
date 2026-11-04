@@ -9,16 +9,17 @@ import { api, type EngineRun } from "./api/client";
 
 const row = (id: string, over = {}) => ({ row_id: id, resources: 1, pace: "std", priced: true, selectable: true, advice: null, recommended: false, ...over });
 
-function setup() {
+function setup(over: { offer?: unknown; exception?: unknown; reject?: boolean } = {}) {
   const adopted = { id: "r", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true };
   vi.spyOn(api, "engineRuns").mockResolvedValue([adopted]);
   vi.spyOn(api, "engineRun").mockResolvedValue({
     ...adopted, proposal_id: "p",
     outputs: { client: { hours: { P70: "100" }, menu: [row("ok"), row("risky", { selectable: false })], recommended: null, target_date: null } },
   } as EngineRun);
-  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: (over.offer ?? null) as never, exception: over.exception as never, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
   vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
-  const set = vi.spyOn(api, "setEngineOffer").mockResolvedValue({ run_id: "r", row_id: "x" });
+  const set = vi.spyOn(api, "setEngineOffer");
+  if (over.reject) set.mockRejectedValue(new Error("row risky needs owner review")); else set.mockResolvedValue({ run_id: "r", row_id: "x" });
   render(
     <ChakraProvider>
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -56,4 +57,18 @@ it("cancel closes the reason input without offering", async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
   expect(screen.queryByRole("button", { name: "Offer with exception" })).toBeNull();
   expect(set).not.toHaveBeenCalled();
+});
+
+it("keeps the reason box open when the server rejects the exception", async () => {
+  const set = setup({ reject: true });
+  await userEvent.click((await screen.findAllByRole("radio"))[1]);
+  await userEvent.type(await screen.findByRole("textbox", { name: "Exception reason" }), "because");
+  await userEvent.click(screen.getByRole("button", { name: "Offer with exception" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("p", "r", "risky", "because"));
+  expect(screen.getByRole("textbox", { name: "Exception reason" })).toBeTruthy();
+});
+
+it("shows the stored offer exception", async () => {
+  setup({ offer: { run_id: "r", row_id: "risky" }, exception: { reason: "Owner signed off", channel: "ui" } });
+  expect(await screen.findByText("Offered with exception: Owner signed off")).toBeTruthy();
 });
