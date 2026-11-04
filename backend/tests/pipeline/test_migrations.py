@@ -48,6 +48,11 @@ CASCADE_FKS = (
 CASCADE_FKS_0009 = ("proposalsource_proposal_id_fkey", "proposaldefinitionsnapshot_proposal_id_fkey")
 # 0010_cover_judge: a judgement goes with its proposal.
 CASCADE_FKS_0010 = ("proposal_visual_judgement_proposal_id_fkey",)
+# 0011_estimation_evidence: baselines, traces and audit events go with their proposal or run.
+CASCADE_FKS_0011 = ("estimate_baseline_proposal_id_fkey", "engine_run_trace_run_id_fkey",
+                    "estimate_audit_event_proposal_id_fkey")
+SET_NULL_FKS_0011 = ("estimate_baseline_definition_snapshot_id_fkey", "estimate_baseline_supersedes_id_fkey",
+                     "fk_engine_run_baseline_id")
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -214,8 +219,8 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 29
-    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010}, **{name: "n" for name in SET_NULL_FKS}, RESTRICT_FK: "r"}
+    assert len(actions) == 35
+    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011}, **{name: "n" for name in SET_NULL_FKS + SET_NULL_FKS_0011}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:
@@ -270,6 +275,36 @@ def test_0010_cover_judge_marks_existing_picks_and_records_the_cut_off(postgres)
     with postgres.connect() as connection:
         assert connection.execute(text("SELECT approved_candidate_id FROM proposal_visual_slot WHERE id = :id"),
                                   {"id": picked}).scalar() == ids["candidate"]
+
+
+def test_0011_estimation_evidence_marks_existing_runs_legacy(postgres) -> None:
+    """0011: existing engine runs become schema_version 1 / not_assessed with no baseline; the new FK nulls on delete;
+    downgrade drops the tables and the six columns."""
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        ids = live_shaped_rows(connection)
+    _alembic(postgres, "upgrade", "0010")
+    run_id = uuid4()
+    with postgres.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO engine_run (id, proposal_id, created_at, created_by, status, inputs_json, outputs_json, "
+            "versions_json, adopted) VALUES (:id, :proposal, now(), 'mcp', 'ok', '{}', '{}', '{}', false)"),
+            {"id": run_id, "proposal": ids["proposal_a"]})
+    _alembic(postgres, "upgrade", "0011")
+
+    with postgres.connect() as connection:
+        row = connection.execute(text(
+            "SELECT legacy_evidence_status, schema_version, baseline_id, inputs_sha256, outputs_sha256, artifacts_json "
+            "FROM engine_run WHERE id = :id"), {"id": run_id}).one()
+    assert tuple(row) == ("not_assessed", 1, None, None, None, None)
+    assert _delete_actions(postgres)["fk_engine_run_baseline_id"] == "n"
+
+    _alembic(postgres, "downgrade", "0010")
+    inspector = inspect(postgres)
+    assert not {"estimate_baseline", "estimation_artifact", "engine_run_trace", "estimate_audit_event"} & set(
+        inspector.get_table_names())
+    assert not {"baseline_id", "schema_version", "inputs_sha256", "outputs_sha256", "artifacts_json",
+                "legacy_evidence_status"} & {c["name"] for c in inspector.get_columns("engine_run")}
 
 
 def test_cascade_delete_on_postgres(postgres) -> None:
