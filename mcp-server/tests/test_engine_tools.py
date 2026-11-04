@@ -84,3 +84,13 @@ def test_run_engines_keeps_the_next_steps_with_the_status_sentence() -> None:
 def test_offer_status_documents_the_plan_label_and_note() -> None:
     text = _descriptions()["get_engine_offer_status"]
     assert "milestones (id, titles" in text and "label and note" in text and "milestone plan" in text
+
+
+def test_mcp_set_offer_passes_exception_reason() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "set_engine_offer", {"proposal_id": "p1", "run_id": "r1", "row_id": "R5@30", "exception_reason": "approved"})
+    assert fake.calls[-1] == ("PUT", "/proposals/p1/engine-offer", None,
+                              {"run_id": "r1", "row_id": "R5@30", "exception_reason": "approved"})
+    call(mcp, "set_engine_offer", {"proposal_id": "p1", "run_id": "r1", "row_id": "R2@30"})
+    assert fake.calls[-1][3] == {"run_id": "r1", "row_id": "R2@30"}

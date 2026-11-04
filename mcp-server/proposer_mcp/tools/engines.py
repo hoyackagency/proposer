@@ -68,10 +68,15 @@ def register(mcp: Any, client: ProposerClient) -> None:
         return client.get(f"/proposals/{proposal_id}/engine-runs/{run_id}/client-view")
 
     @mcp.tool()
-    def set_engine_offer(proposal_id: str, run_id: str, row_id: str) -> dict:
+    def set_engine_offer(proposal_id: str, run_id: str, row_id: str, exception_reason: str | None = None) -> dict:
         """Pick the capacity row (for example "R3@30") of the adopted run that the proposal offers.
+        A row marked as needing owner review is refused (409) unless you send exception_reason (a written reason,
+        recorded with the offer). A run whose stored payload was altered can never be offered.
         Returns 409 while an automatic review or draft is in progress."""
-        return client.put(f"/proposals/{proposal_id}/engine-offer", json={"run_id": run_id, "row_id": row_id})
+        body = {"run_id": run_id, "row_id": row_id}
+        if exception_reason is not None:
+            body["exception_reason"] = exception_reason
+        return client.put(f"/proposals/{proposal_id}/engine-offer", json=body)
 
     @mcp.tool()
     def clear_engine_offer(proposal_id: str) -> dict:
