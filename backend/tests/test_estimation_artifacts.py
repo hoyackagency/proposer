@@ -78,3 +78,10 @@ def test_run_hashes_match_payloads(db):
     assert run.inputs_sha256 == sha256_of(json.loads(run.inputs_json))
     assert run.outputs_sha256 == sha256_of(json.loads(run.outputs_json))
     assert set(json.loads(run.versions_json)) == {"engine", "plan", "constants_sha256"}
+
+
+def test_archived_file_read_text_matches_path_read_text(tmp_path):
+    raw = "constants:\r\n  - id: a\r\n\rtail\n".encode()
+    path = tmp_path / "x.yaml"
+    path.write_bytes(raw)
+    assert artifacts._ArchivedFile("x.yaml", raw).read_text("utf-8") == path.read_text(encoding="utf-8")

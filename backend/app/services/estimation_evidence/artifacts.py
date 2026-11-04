@@ -1,6 +1,7 @@
 """Archive the constants and plan files a run used, content-addressed, so a run can be replayed later (BOE-04)."""
 
 import hashlib
+import io
 import os
 import platform
 from pathlib import Path
@@ -61,7 +62,8 @@ class _ArchivedFile:
         self._content = content
 
     def read_text(self, encoding: str = "utf-8") -> str:
-        return self._content.decode(encoding)
+        # Path.read_text translates \r\n and \r to \n (universal newlines); match it exactly.
+        return io.TextIOWrapper(io.BytesIO(self._content), encoding=encoding).read()
 
     def __str__(self) -> str:
         return self.name
