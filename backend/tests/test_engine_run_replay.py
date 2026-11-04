@@ -152,3 +152,59 @@ def test_differences_name_json_paths(db, monkeypatch):
     monkeypatch.setattr(replay_module, "run_engines", tampered)
     result = replay_run(session, proposal.id, run.id)
     assert result.status == "differs" and "estimate.hours.P70" in result.differences
+
+
+def _bound(db):
+    session, proposal = db
+    data = synthetic_input()
+    b, snap = _baseline(session, proposal, data, snapshot_for(data))
+    run = service.create_run(session, proposal.id, data.model_copy(update={"baseline_id": b.id}))
+    return session, proposal, run, b, snap
+
+
+def _raw(session, sql, **params):
+    session.connection().execute(text(sql), params)
+    session.commit()
+    session.expire_all()
+
+
+def test_deleted_baseline_is_not_replayable(db):
+    session, proposal, run, b, _ = _bound(db)
+    _raw(session, "PRAGMA foreign_keys = ON")
+    _raw(session, "UPDATE engine_run SET baseline_id = NULL WHERE id = :i", i=run.id.hex)
+    result = replay_run(session, proposal.id, run.id)
+    assert result.status == "not_replayable" and f"baseline {b.id} is missing" in result.reason
+
+
+def test_unfindable_baseline_is_not_replayable(db):
+    session, proposal, run, b, _ = _bound(db)
+    session.delete(session.get(type(b), b.id))
+    session.commit()
+    result = replay_run(session, proposal.id, run.id)
+    assert result.status == "not_replayable" and "is missing" in result.reason
+
+
+def test_missing_snapshot_is_not_replayable(db):
+    session, proposal, run, b, snap = _bound(db)
+    session.delete(session.get(type(snap), snap.id))
+    session.commit()
+    result = replay_run(session, proposal.id, run.id)
+    assert result.status == "not_replayable" and "source snapshot is missing" in result.reason
+
+
+def test_missing_archived_artifact_is_not_replayable(db):
+    session, proposal = db
+    run = service.create_run(session, proposal.id, synthetic_input())
+    sha = json.loads(run.artifacts_json)["files"][0]["sha256"]
+    _raw(session, "DELETE FROM estimation_artifact WHERE sha256 = :s", s=sha)
+    result = replay_run(session, proposal.id, run.id)
+    assert result.status == "not_replayable" and "is missing" in result.reason
+
+
+@pytest.mark.parametrize("bad", [None, "{}", "[]"])
+def test_malformed_manifest_is_not_replayable(db, bad):
+    session, proposal = db
+    run = service.create_run(session, proposal.id, synthetic_input())
+    _raw(session, "UPDATE engine_run SET artifacts_json = :a WHERE id = :i", a=bad, i=run.id.hex)
+    result = replay_run(session, proposal.id, run.id)
+    assert result.status == "not_replayable" and "manifest" in result.reason

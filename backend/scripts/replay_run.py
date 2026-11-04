@@ -27,7 +27,11 @@ def main(argv=None) -> int:
         if run is None:
             print(canonical_json({"status": "not_found", "reason": "engine run not found"}))
             return 1
-        result = replay_run(session, run.proposal_id, run.id)
+        try:
+            result = replay_run(session, run.proposal_id, run.id)
+        except Exception as exc:  # report, never a traceback
+            print(canonical_json({"status": "not_replayable", "reason": f"{type(exc).__name__}: {exc}"}))
+            return 1
     print(canonical_json(dataclasses.asdict(result)))
     return 0 if result.status == "reproduced" else 1
 

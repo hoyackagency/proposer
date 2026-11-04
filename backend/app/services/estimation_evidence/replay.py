@@ -88,6 +88,8 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
 
         try:
             reg, basis = registry_from_artifacts(session, manifest), "archived_artifacts"
+        except (KeyError, TypeError):  # KeyError is a LookupError: catch it first
+            return _not_replayable("the run's archived artifact manifest is missing or malformed")
         except LookupError as exc:
             return _not_replayable(str(exc))
     elif versions.get("constants_sha256") == constants_hash():
@@ -96,10 +98,16 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
         return _not_replayable("legacy run: constants were not archived and have changed since")
     inputs = EngineRunInput.model_validate_json(run.inputs_json)
     snapshot_text = snapshot_id = None
-    if run.baseline_id is not None:
+    # The hashed inputs are authoritative: run.baseline_id is SET NULL when a baseline is deleted.
+    if inputs.baseline_id is not None or run.baseline_id is not None:
         from app.services.estimation_evidence.baselines import get_baseline
 
-        baseline = get_baseline(session, proposal_id, run.baseline_id)
+        if run.baseline_id != inputs.baseline_id:
+            return _not_replayable(f"the run's baseline {inputs.baseline_id} is missing")
+        try:
+            baseline = get_baseline(session, proposal_id, inputs.baseline_id)
+        except LookupError:
+            return _not_replayable(f"the run's baseline {inputs.baseline_id} is missing")
         snap = (session.get(ProposalDefinitionSnapshot, baseline.definition_snapshot_id)
                 if baseline.definition_snapshot_id else None)
         if snap is None:
