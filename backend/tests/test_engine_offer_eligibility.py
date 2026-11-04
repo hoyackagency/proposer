@@ -205,3 +205,17 @@ def test_adopt_records_the_cleared_offer(db) -> None:
     service.adopt(session, proposal.id, other.id)
     events = [e for e in session.exec(select(EstimateAuditEvent)).all() if e.entity == "run" and e.entity_id == str(other.id)]
     assert json.loads(events[0].detail_json)["cleared_offer"] == {"run_id": str(run.id), "row_id": "R1@30"}
+
+
+def test_untouched_legacy_schema1_offer_still_renders(db) -> None:
+    session, proposal = db
+    base = service.create_run(session, proposal.id, synthetic_input())
+    legacy = EngineRun(proposal_id=proposal.id, schema_version=1, status=base.status, inputs_json=base.inputs_json,
+                       outputs_json=base.outputs_json, versions_json=base.versions_json, adopted=True)
+    assert legacy.inputs_sha256 is None and legacy.outputs_sha256 is None
+    session.add(legacy)
+    proposal.engine_offer_json = json.dumps({"run_id": str(legacy.id), "row_id": "R1@30"})
+    session.add(proposal)
+    session.commit()
+    view, reason = offer_status(session, proposal)
+    assert view is not None and reason is None and view.row["row_id"] == "R1@30"
