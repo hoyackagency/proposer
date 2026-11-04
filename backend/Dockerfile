@@ -7,6 +7,8 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM python:3.12-slim AS runtime
+ARG GIT_COMMIT=unknown
+ENV PROPOSER_GIT_COMMIT=$GIT_COMMIT
 WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends chromium fonts-liberation \

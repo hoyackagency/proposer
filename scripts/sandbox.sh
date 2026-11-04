@@ -23,7 +23,8 @@ dc() { docker compose -p "$PROJECT" -f docker-compose.yml -f docker-compose.sand
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
-  up)     dc up -d --build backend frontend db "$@" ;;
+  up)     dc build --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" backend frontend || exit $?
+          dc up -d --build backend frontend db "$@" ;;
   down)
     if [ "${1:-}" = "--wipe" ]; then shift; dc down -v "$@"; else dc down "$@"; fi ;;
   status) dc ps "$@" ;;

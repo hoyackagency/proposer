@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel
@@ -64,12 +66,11 @@ def test_bound_run_completes_and_records_locators(db):
     b, snap = _baseline(session, proposal, data, text)
     run = service.create_run(session, proposal.id, data.model_copy(update={"baseline_id": b.id}))
     assert run.status == "complete" and run.baseline_id == b.id
-    from app.services.engine_runs.pipeline import run_engines
-    result = run_engines(data, snapshot=text, snapshot_id=str(snap.id))
+    locators = json.loads(run.artifacts_json)["quote_locators"]
     norm = _normalise_ws(text)
     items = {i.item_id: i for i in data.runs[0].items()}
-    assert set(result.quote_locators) == set(items)
-    for item_id, loc in result.quote_locators.items():
+    assert set(locators) == set(items)
+    for item_id, loc in locators.items():
         assert loc["snapshot_id"] == str(snap.id)
         assert norm[loc["offset"]:loc["offset"] + loc["length"]] == _normalise_ws(items[item_id].quote)
 

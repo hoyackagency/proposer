@@ -92,16 +92,26 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
         if snapshot is None:
             raise ValueError("the baseline's source snapshot is missing")
         snapshot_text, snapshot_id = snapshot.text, str(snapshot.id)
+    from app.services.estimation_evidence.artifacts import artifact_manifest  # it reads ENGINE_VERSION from here
+
     reg = registry()
     result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id)
+    # Payload columns are write-once (ImmutablePayloadError): compute every one before the first INSERT.
+    inputs_json = stamped.model_dump_json()
+    manifest = {**artifact_manifest(session), "quote_locators": result.quote_locators}
     run = EngineRun(
         proposal_id=proposal_id,
+        schema_version=2,
+        legacy_evidence_status="assessed",
         baseline_id=inputs.baseline_id,
         created_by=created_by,
         status=result.status,
         reason=result.reason,
-        inputs_json=stamped.model_dump_json(),
+        inputs_json=inputs_json,
         outputs_json=json.dumps(result.outputs),
+        inputs_sha256=sha256_of(json.loads(inputs_json)),
+        outputs_sha256=sha256_of(result.outputs),
+        artifacts_json=json.dumps(manifest),
         versions_json=json.dumps({"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}),
     )
     session.add(run)
