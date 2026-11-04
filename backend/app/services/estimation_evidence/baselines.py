@@ -6,11 +6,14 @@ to freeze, so a baseline cannot be frozen on content the caller has not seen.
 
 import json
 import re
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.estimation.canonical import canonical_json, sha256_of
@@ -18,15 +21,18 @@ from app.models.estimation_evidence import EstimateBaseline
 from app.models.proposal import Proposal
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.services.engine_pricing import ConflictError
-from app.services.engine_runs.schemas import RequirementInput
+from app.services.engine_runs.schemas import Maturity, RequirementInput
 from app.services.estimation_evidence.audit import record_event
+
+
+MaturityState = Maturity.model_fields["state"].annotation  # one list of maturity states, owned by the engine input
 
 
 class BaselineInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     purpose: Literal["indicative", "budget", "commitment"]
-    maturity: str = Field(min_length=1)
+    maturity: MaturityState
     validity_conditions: str = Field(min_length=1)
     owner: str = Field(min_length=1)
     boundary: str = Field(min_length=1)
@@ -104,13 +110,46 @@ def _next_revision(session: Session, proposal_id: UUID) -> int:
     return max(revisions, default=0) + 1
 
 
+@contextmanager
+def _atomic(session: Session):
+    """One transaction for a state change and its audit event: both commit, or neither does."""
+    try:
+        yield
+        session.commit()
+    except IntegrityError as exc:  # a concurrent writer took the same revision number
+        session.rollback()
+        raise ConflictError("The baselines of this proposal changed; reload and retry") from exc
+    except BaseException:
+        session.rollback()
+        raise
+
+
+def _transition(session: Session, baseline: EstimateBaseline, expected_version: int, from_states: tuple[str, ...],
+                **values) -> None:
+    """Compare-and-set: the UPDATE only matches the version and state the caller saw (version is bumped here).
+
+    Zero rows means another writer got there first; the error carries the current version.
+    """
+    result = session.execute(
+        update(EstimateBaseline).where(EstimateBaseline.id == baseline.id,
+                                       EstimateBaseline.version == expected_version,
+                                       EstimateBaseline.status.in_(from_states))
+        .values(version=expected_version + 1, **values).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        session.rollback()
+        current = session.get(EstimateBaseline, baseline.id)
+        session.refresh(current)
+        raise ConflictError(f"The baseline changed; current_version is {current.version}, status is {current.status}")
+    session.refresh(baseline)
+
+
 def create_baseline(session: Session, proposal_id: UUID, data: BaselineInput, channel: str) -> EstimateBaseline:
     baseline = _build(session, proposal_id, data, _next_revision(session, proposal_id))
-    session.add(baseline)
-    session.commit()
+    with _atomic(session):
+        session.add(baseline)
+        record_event(session, proposal_id, "baseline", baseline.id, "create", channel,
+                     {"revision": baseline.revision, "purpose": baseline.purpose})
     session.refresh(baseline)
-    record_event(session, proposal_id, "baseline", baseline.id, "create", channel,
-                 {"revision": baseline.revision, "purpose": baseline.purpose})
     return baseline
 
 
@@ -121,12 +160,9 @@ def review_baseline(session: Session, proposal_id: UUID, baseline_id: UUID, expe
         raise ConflictError(f"The baseline changed; current_version is {baseline.version}")
     if baseline.status != "working":
         raise ConflictError(f"Only a working baseline can be reviewed; this one is {baseline.status}")
-    baseline.status = "reviewed"
-    baseline.version += 1
-    session.add(baseline)
-    session.commit()
-    session.refresh(baseline)
-    record_event(session, proposal_id, "baseline", baseline.id, "review", channel, {"version": baseline.version})
+    with _atomic(session):
+        _transition(session, baseline, expected_version, ("working",), status="reviewed")
+        record_event(session, proposal_id, "baseline", baseline.id, "review", channel, {"version": baseline.version})
     return baseline
 
 
@@ -138,15 +174,11 @@ def freeze_baseline(session: Session, proposal_id: UUID, baseline_id: UUID, expe
     current = preview_hash(baseline)
     if expected_sha256 != current:
         raise ConflictError(f"The baseline changed; current_sha256 is {current}")
-    baseline.status = "frozen"
-    baseline.canonical_sha256 = current
-    baseline.frozen_at = _now()
-    baseline.version += 1
-    session.add(baseline)
-    session.commit()
-    session.refresh(baseline)
-    record_event(session, proposal_id, "baseline", baseline.id, "freeze", channel,
-                 {"canonical_sha256": current, "revision": baseline.revision})
+    with _atomic(session):
+        _transition(session, baseline, baseline.version, ("working", "reviewed"), status="frozen",
+                    canonical_sha256=current, frozen_at=_now())
+        record_event(session, proposal_id, "baseline", baseline.id, "freeze", channel,
+                     {"canonical_sha256": current, "revision": baseline.revision})
     return baseline
 
 
@@ -156,13 +188,11 @@ def supersede_baseline(session: Session, proposal_id: UUID, baseline_id: UUID, d
     if old.status != "frozen":
         raise ConflictError(f"Only a frozen baseline can be superseded; this one is {old.status}")
     new = _build(session, proposal_id, data, _next_revision(session, proposal_id), supersedes_id=old.id)
-    old.status = "superseded"
-    old.version += 1
-    session.add(old)
-    session.add(new)
-    session.commit()
+    with _atomic(session):
+        _transition(session, old, old.version, ("frozen",), status="superseded")
+        session.add(new)
+        record_event(session, proposal_id, "baseline", old.id, "supersede", channel, {"superseded_by": str(new.id)})
+        record_event(session, proposal_id, "baseline", new.id, "create", channel,
+                     {"revision": new.revision, "purpose": new.purpose, "supersedes": str(old.id)})
     session.refresh(new)
-    record_event(session, proposal_id, "baseline", old.id, "supersede", channel, {"superseded_by": str(new.id)})
-    record_event(session, proposal_id, "baseline", new.id, "create", channel,
-                 {"revision": new.revision, "purpose": new.purpose, "supersedes": str(old.id)})
     return new

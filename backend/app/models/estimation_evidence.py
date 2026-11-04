@@ -6,7 +6,7 @@ Immutability is enforced here, in a ``before_update`` listener per model, so no 
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import LargeBinary, Text, event, inspect, select
+from sqlalchemy import LargeBinary, Text, UniqueConstraint, event, inspect, select
 from sqlmodel import Column, Field, SQLModel
 
 
@@ -29,6 +29,7 @@ class EstimateBaseline(SQLModel, table=True):
     """One reviewed, versioned statement of what is being estimated. Frozen baselines are immutable (see listener)."""
 
     __tablename__ = "estimate_baseline"
+    __table_args__ = (UniqueConstraint("proposal_id", "revision", name="uq_estimate_baseline_revision"),)
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     proposal_id: UUID = Field(foreign_key="proposal.id", ondelete="CASCADE", index=True)

@@ -2,6 +2,7 @@ import json
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from app.models.client import Client
@@ -11,6 +12,7 @@ from app.models.proposal_source import ProposalSource
 from app.services.engine_pricing import ConflictError
 from app.services.engine_runs.schemas import RequirementInput
 from app.estimation.engine.schemas import Requirement
+from app.services.estimation_evidence import baselines as baselines_mod
 from app.services.estimation_evidence.baselines import (BaselineInput, create_baseline, freeze_baseline, get_baseline,
                                                         list_baselines, preview_hash, review_baseline,
                                                         supersede_baseline)
@@ -121,3 +123,87 @@ def test_input_validation():
         BaselineInput(**base, requirements=[req], currency="usd")
     with pytest.raises(ValueError):
         BaselineInput(**base, requirements=[])
+
+
+def _events(s, p):
+    return s.exec(select(EstimateAuditEvent).where(EstimateAuditEvent.proposal_id == p.id)).all()
+
+
+def _failing_record_event(monkeypatch):
+    real = baselines_mod.record_event
+
+    def boom(*args, **kwargs):
+        real(*args, **kwargs)  # the event row is added and flushed, then the transaction fails
+        raise RuntimeError("audit insert failed")
+
+    monkeypatch.setattr(baselines_mod, "record_event", boom)
+
+
+def test_failed_audit_rolls_back_create(s, monkeypatch):
+    p = _proposal(s)
+    data = _data(s, p)
+    _failing_record_event(monkeypatch)
+    with pytest.raises(RuntimeError):
+        create_baseline(s, p.id, data, "mcp")
+    assert list_baselines(s, p.id) == [] and _events(s, p) == []
+
+
+def test_failed_audit_rolls_back_review_freeze_and_supersede(s, monkeypatch):
+    p = _proposal(s)
+    b = create_baseline(s, p.id, _data(s, p), "mcp")
+    data = _data(s, p)
+    h = preview_hash(b)
+    _failing_record_event(monkeypatch)
+    with pytest.raises(RuntimeError):
+        review_baseline(s, p.id, b.id, 1, "mcp")
+    with pytest.raises(RuntimeError):
+        freeze_baseline(s, p.id, b.id, h, "mcp")
+    cur = get_baseline(s, p.id, b.id)
+    assert (cur.status, cur.version, cur.canonical_sha256, cur.frozen_at) == ("working", 1, None, None)
+    monkeypatch.undo()
+    freeze_baseline(s, p.id, b.id, h, "mcp")
+    events_before = len(_events(s, p))
+    _failing_record_event(monkeypatch)
+    with pytest.raises(RuntimeError):
+        supersede_baseline(s, p.id, b.id, data, "mcp")
+    assert get_baseline(s, p.id, b.id).status == "frozen"
+    assert [x.revision for x in list_baselines(s, p.id)] == [1] and len(_events(s, p)) == events_before
+
+
+def test_conflicting_mutations_write_no_audit_event(s):
+    p = _proposal(s)
+    b = create_baseline(s, p.id, _data(s, p), "mcp")
+    assert len(_events(s, p)) == 1
+    with pytest.raises(ConflictError):
+        review_baseline(s, p.id, b.id, 9, "mcp")
+    with pytest.raises(ConflictError):
+        freeze_baseline(s, p.id, b.id, "0" * 64, "mcp")
+    with pytest.raises(ConflictError):
+        supersede_baseline(s, p.id, b.id, _data(s, p), "mcp")
+    assert len(_events(s, p)) == 1
+
+
+def test_transition_is_compare_and_set(s):
+    p = _proposal(s)
+    b = create_baseline(s, p.id, _data(s, p), "mcp")
+    with pytest.raises(ConflictError, match="current_version is 1"):
+        baselines_mod._transition(s, b, 5, ("working",), status="reviewed")
+    assert get_baseline(s, p.id, b.id).status == "working"
+    with pytest.raises(ConflictError):  # right version, wrong state
+        baselines_mod._transition(s, b, 1, ("frozen",), status="superseded")
+
+
+def test_revision_is_unique_per_proposal(s):
+    p = _proposal(s)
+    b = create_baseline(s, p.id, _data(s, p), "mcp")
+    s.add(baselines_mod.EstimateBaseline(proposal_id=p.id, revision=b.revision, maturity="apd"))
+    with pytest.raises(IntegrityError):
+        s.commit()
+    s.rollback()
+
+
+def test_maturity_must_be_an_engine_state():
+    req = RequirementInput(requirement=Requirement(r_id="R-001", provenance="client_stated"), title="t")
+    with pytest.raises(ValueError):
+        BaselineInput(purpose="budget", maturity="nonsense", validity_conditions="x", owner="o", boundary="b",
+                      definition_snapshot_id=uuid4(), requirements=[req])

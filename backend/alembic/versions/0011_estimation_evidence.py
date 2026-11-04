@@ -53,6 +53,7 @@ def upgrade() -> None:
         sa.Column("version", sa.Integer(), nullable=False),
         _ts("created_at", nullable=False),
         _ts("frozen_at"),
+        sa.UniqueConstraint("proposal_id", "revision", name="uq_estimate_baseline_revision"),
     )
     op.create_index("ix_estimate_baseline_proposal_id", "estimate_baseline", ["proposal_id"])
 
