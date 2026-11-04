@@ -24,7 +24,9 @@ class ProposerClient:
 
     def __init__(self, base_url: str | None = None, timeout: float | None = None) -> None:
         self.base_url = (base_url or get_base_url()).rstrip("/")
-        self._client = httpx.Client(base_url=self.base_url, timeout=timeout or get_timeout())
+        # Every request says it came through MCP, so the audit trail records the channel truthfully.
+        self._client = httpx.Client(base_url=self.base_url, timeout=timeout or get_timeout(),
+                                    headers={"X-Proposer-Channel": "mcp"})
 
     def request(
         self,

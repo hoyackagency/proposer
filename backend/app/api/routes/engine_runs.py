@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from sqlmodel import select
 
+from app.api.channel import ChannelDep
 from app.api.deps import SessionDep
 from app.models.engine_run import EngineRun
 from app.models.proposal import Proposal
@@ -25,7 +26,10 @@ class OfferChoice(BaseModel):
 
 def _full(run: EngineRun) -> dict:
     return {**service.summary(run), "proposal_id": str(run.proposal_id), "versions": json.loads(run.versions_json),
-            "inputs": run.inputs, "outputs": run.outputs}
+            "inputs": run.inputs, "outputs": run.outputs,
+            "baseline_id": str(run.baseline_id) if run.baseline_id else None, "schema_version": run.schema_version,
+            "legacy_evidence_status": run.legacy_evidence_status, "inputs_sha256": run.inputs_sha256,
+            "outputs_sha256": run.outputs_sha256}
 
 
 def _call(fn, *args):
@@ -38,8 +42,8 @@ def _call(fn, *args):
 
 
 @router.post("/proposals/{proposal_id}/engine-runs", status_code=201)
-def create_engine_run(proposal_id: UUID, payload: EngineRunInput, session: SessionDep) -> dict:
-    return _full(_call(service.create_run, session, proposal_id, payload, "mcp"))
+def create_engine_run(proposal_id: UUID, payload: EngineRunInput, session: SessionDep, channel: ChannelDep) -> dict:
+    return _full(_call(service.create_run, session, proposal_id, payload, channel))
 
 
 @router.get("/proposals/{proposal_id}/engine-runs")

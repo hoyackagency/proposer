@@ -18,6 +18,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
                             "withdrawn": false, "flags": {"derived","undocumented_external","no_acceptance_criterion",
                             "new_technology"}, "premium": false}, "title": "...", "depends_on": ["R-000"]}],
           "runs": [FunctionList, FunctionList, FunctionList],            # exactly three independent identification runs
+          "baseline_id": null | "<id of a frozen estimate baseline>",   # optional; binds the run to the baseline: its
+                                                                        # requirements must match, quotes get locators
           "classifications": [[ItemClassification...], [...], [...]],   # one list per run, every item_id classified
           "adopt": "majority" | {"run": 1|2|3, "reason": "why the majority list is not used"},
           "maturity": {"state": "ic"|"apd"|"rc"|"rc_on_signature"|"uid", "evidence": "...", "sources": ["..."]},
