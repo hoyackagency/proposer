@@ -114,10 +114,18 @@ Settings: `CONCH_ENABLED`, `CONCH_BASE_URL`, `CONCH_API_TOKEN`, `CONCH_CALLBACK_
 - **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
   price a scope without a proposal. The `PLANNING_*` settings tune the catalog.
 - **Thunderstaff:** subscription and ROI calculators (`services/pricing/thunderstaff.py`, `roi.py`).
-- **Not wired yet:** the phase-1 estimation engine (`backend/app/estimation/`: constants registry, SFP
-  sizing, PDR, uncertainty cone, milestones, repeatability, AI activities) and the sliding capacity-rate
-  pricing engine (`backend/app/services/pricing/sliding_rate.py` with `plan/v1_4.yaml`: budget, retainer
-  and menu quotes, invoices). They have tests, but no route or writer imports them.
+- **Estimation and sliding-rate engines (wired):** the phase-1 estimation engine (`backend/app/estimation/`:
+  constants registry, SFP sizing, PDR, uncertainty cone, milestones, repeatability, AI activities) and the
+  sliding capacity-rate pricing engine (`backend/app/services/pricing/sliding_rate.py` with `plan/v1_4.yaml`:
+  budget, retainer and menu quotes, invoices) run through the engine-run routes, the Engine runs page
+  (`frontend/src/EngineRuns.tsx`), the service layer and the MCP tools in
+  `mcp-server/proposer_mcp/tools/engines.py` (`run_engines`, `get_engine_run`, `adopt_engine_run`, the offer
+  status tools).
+- **Sandbox stack:** `scripts/sandbox.sh up|down|status|logs` runs a second compose project, `proposer-est`,
+  from the current checkout (or worktree) so estimation work never touches the live stack: backend
+  `localhost:8100`, frontend `localhost:5275`, Postgres `localhost:5433`, own volume
+  `proposer-est_postgres_data`. It uses `docker-compose.sandbox.yml` over `docker-compose.yml`, points Hermes at an
+  unreachable host, and mounts no `.env`. `down` keeps the data; `down --wipe` drops it.
 
 ## LLM providers
 
