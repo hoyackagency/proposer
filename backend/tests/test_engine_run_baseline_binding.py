@@ -10,6 +10,7 @@ from app.estimation.engine.schemas import ElementaryProcess, Requirement
 from app.estimation.engine.sizing import _normalise_ws
 from app.models import Client, Proposal
 from app.models.proposal_source import ProposalDefinitionSnapshot
+from app.services.proposal_definition import definition_digest
 from app.services.engine_runs import service
 from app.services.engine_runs.schemas import RequirementInput
 from app.services.estimation_evidence.baselines import BaselineInput, create_baseline, freeze_baseline, preview_hash
@@ -42,7 +43,8 @@ def db():
 
 
 def _snapshot(session, proposal, text):
-    snap = ProposalDefinitionSnapshot(proposal_id=proposal.id, text=text, manifest_json="[]", definition_hash="h" * 64)
+    snap = ProposalDefinitionSnapshot(proposal_id=proposal.id, text=text, manifest_json="[]",
+                                      definition_hash=definition_digest(text, []))
     session.add(snap)
     session.commit()
     session.refresh(snap)

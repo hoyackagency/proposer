@@ -194,17 +194,35 @@ def test_evidence_status_propagates_weakest():
     reg = registry()
     estimate, classes = _estimate(reg)
     nodes = {n.node_id: n for n in build_trace(estimate, reg, classes, "apd")}
-    assert nodes["uncertainty.multiplier.P70"].evidence_status == "inferred"  # z constants are DERIVED
-    # reclassify one cone bound as POLICY: its node and everything derived from it become judgment
+    assert nodes["effort.base_total"].evidence_status == "inferred"  # sizes rest on the identification
+    assert nodes["pdr.selected"].evidence_status == "published"
+    # reclassify the PDR row's median as POLICY: the PDR node and everything derived from it become judgment
+    selected = [i.constant_id for i in nodes["pdr.selected"].inputs if i.constant_id]
     constants = {cid: reg.constant(cid) for cid in reg.ids()}
-    constants["cone.apd.high"] = replace(constants["cone.apd.high"], provenance_class="POLICY")
+    constants[selected[1]] = replace(constants[selected[1]], provenance_class="POLICY")
     policy_reg = Registry(constants)
     nodes = {n.node_id: n for n in build_trace(estimate, policy_reg, classes, "apd")}
-    assert nodes["uncertainty.multiplier.P70"].evidence_status == "judgment"
+    assert nodes["pdr.selected"].evidence_status == "judgment"
+    assert nodes["effort.base_total"].evidence_status == "judgment"
+    assert nodes["effort.requirement.R-001.base"].evidence_status == "judgment"
+    assert nodes["size.total"].evidence_status == "inferred"  # upstream of the PDR: unaffected
+
+
+def test_percentile_mapping_is_policy_judgment():
+    """The cone-to-percentile mapping is Hoyack policy (spec 6.4): every multiplier and total P<p> is judgment."""
+    reg = registry()
+    estimate, classes = _estimate(reg)
+    nodes = {n.node_id: n for n in build_trace(estimate, reg, classes, "apd")}
+    for p in estimate.multipliers:
+        multiplier = nodes[f"uncertainty.multiplier.P{p}"]
+        mapping = next(i for i in multiplier.inputs if i.name == "percentile_mapping")
+        assert mapping.value == "split_lognormal_cone.v1" and mapping.unit == "policy"
+        assert mapping.constant_id is None and mapping.assertion_id == "policy.cone_percentile_mapping"
+        assert multiplier.evidence_status == "judgment"
+        assert nodes[f"effort.total.P{p}"].evidence_status == "judgment"
     assert nodes["effort.total.P70"].evidence_status == "judgment"
     assert nodes["effort.requirement.R-001.P70"].evidence_status == "judgment"
-    assert nodes["effort.base_total"].evidence_status == "inferred"  # upstream of the cone: unaffected
-    assert nodes["pdr.selected"].evidence_status == "published"
+    assert "policy.cone_percentile_mapping" not in reg.ids()  # not a registry constant: constants_sha256 unchanged
 
 
 def test_node_contract_is_strict():
@@ -265,3 +283,20 @@ def test_reconcile_tolerates_role_sum_rounding_on_a_larger_scope():
     result = run_engines(feature_implementation())
     assert result.status == "complete"
     assert reconcile(result.trace, result.outputs) == []
+
+
+def test_vintage_guard_node_reads_the_policy_cutoff():
+    """r = 0 under the vintage guard rests on the POLICY cutoff year: it is an input, and the node is judgment."""
+    reg = registry()
+    constants = {cid: reg.constant(cid) for cid in reg.ids()}
+    constants["ai.vintage_cutoff_year"] = replace(constants["ai.vintage_cutoff_year"], value=Decimal("1990"))
+    guard_reg = Registry(constants)
+    estimate, classes = _estimate(guard_reg)
+    guarded = [i for i in estimate.items if i.ai_reason == "vintage_guard"]
+    assert guarded, "the lowered cutoff should put every item under the vintage guard"
+    nodes = {n.node_id: n for n in build_trace(estimate, guard_reg, classes, "apd")}
+    for a in AI_ACTIVITIES:
+        node = nodes[f"ai.item.{guarded[0].item_id}.{a}"]
+        cutoff = next(i for i in node.inputs if i.constant_id == "ai.vintage_cutoff_year")
+        assert cutoff.value == "1990" and cutoff.unit == "year"
+        assert node.note == "vintage_guard" and node.evidence_status == "judgment"

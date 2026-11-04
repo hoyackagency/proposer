@@ -1,4 +1,8 @@
-"""Canonical JSON and SHA-256 for estimation payloads (stable across key order, whitespace and Decimal scale)."""
+"""Canonical JSON and SHA-256 for estimation payloads (stable across key order and whitespace).
+
+Decimal scale IS significant: a Decimal is written as ``str(value)``, so Decimal("1.5") and Decimal("1.50") hash
+differently. Normalise values before hashing when two scales must compare equal.
+"""
 
 import hashlib
 import json

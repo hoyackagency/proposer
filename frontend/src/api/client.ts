@@ -439,7 +439,7 @@ export type CalculationNode = {
 };
 export type EngineCalculationsPage = {
   total: number; offset: number; nodes: CalculationNode[]; reconciliation: string[];
-  trace_status: "recorded" | "not_recorded"; node?: CalculationNode & { children: string[] };
+  trace_status: "recorded" | "not_recorded" | "altered"; reason?: string; node?: CalculationNode & { children: string[] };
 };
 export type EngineVerify = { status: "intact" | "altered" | "legacy_unhashed"; mismatches: unknown[] };
 export type EngineReplay = {

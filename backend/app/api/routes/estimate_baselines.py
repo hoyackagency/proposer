@@ -19,6 +19,7 @@ from app.models.estimation_evidence import EngineRunTrace, EstimateAuditEvent, E
 from app.models.proposal import Proposal
 from app.services.engine_runs import service
 from app.services.estimation_evidence import baselines as bl
+from app.services.estimation_evidence.findings import load_trace
 from app.services.estimation_evidence.replay import replay_run, verify_run
 
 router = APIRouter(tags=["estimation"])
@@ -99,7 +100,11 @@ def engine_run_calculations(proposal_id: UUID, run_id: UUID, session: SessionDep
                             format: str = Query("json", pattern="^(json|csv)$")):
     run = _call(service.get_run, session, proposal_id, run_id)
     trace = session.get(EngineRunTrace, run.id)
-    nodes = json.loads(trace.nodes_json) if trace is not None else []
+    nodes: list[dict] = []
+    problem = None
+    if trace is not None:
+        loaded, problem = load_trace(trace)  # parse, validate and check the recorded sha256 (an edited trace is not shown)
+        nodes = loaded or []
     if format == "csv":
         buffer = io.StringIO()
         writer = csv.writer(buffer)
@@ -110,9 +115,11 @@ def engine_run_calculations(proposal_id: UUID, run_id: UUID, session: SessionDep
                              display["value"] if display else "", n["evidence_status"], n["use_status"],
                              n["calibration_status"], canonical_json(n["inputs"])])
         return Response(buffer.getvalue(), media_type="text/csv")
-    result: dict = {"trace_status": "recorded" if trace is not None else "not_recorded", "total": len(nodes),
-                    "offset": offset, "limit": limit}
-    if trace is None:
+    status = "not_recorded" if trace is None else ("altered" if problem else "recorded")
+    result: dict = {"trace_status": status, "total": len(nodes), "offset": offset, "limit": limit}
+    if problem:
+        result["reason"] = problem
+    if status != "recorded":
         return {**result, "nodes": [], "reconciliation": []}
     result["reconciliation"] = reconcile(nodes, run.outputs)
     if node_id is not None:

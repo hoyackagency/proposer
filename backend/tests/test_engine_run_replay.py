@@ -201,10 +201,25 @@ def test_missing_archived_artifact_is_not_replayable(db):
     assert result.status == "not_replayable" and "is missing" in result.reason
 
 
-@pytest.mark.parametrize("bad", [None, "{}", "[]"])
+@pytest.mark.parametrize("bad", [None, "{}", "[]", "{not json"])
 def test_malformed_manifest_is_not_replayable(db, bad):
+    """A run recorded before artifacts_sha256 (NULL) still reaches the manifest checks."""
     session, proposal = db
     run = service.create_run(session, proposal.id, synthetic_input())
-    _raw(session, "UPDATE engine_run SET artifacts_json = :a WHERE id = :i", a=bad, i=run.id.hex)
+    _raw(session, "UPDATE engine_run SET artifacts_json = :a, artifacts_sha256 = NULL WHERE id = :i", a=bad, i=run.id.hex)
     result = replay_run(session, proposal.id, run.id)
-    assert result.status == "not_replayable" and "manifest" in result.reason
+    assert result.status == "not_replayable" and ("manifest" in result.reason or "not valid JSON" in result.reason)
+
+
+@pytest.mark.parametrize("column, value", [("artifacts_json", "{}"), ("versions_json", '{"engine": "ws3a-1"}')])
+def test_edited_versions_or_artifacts_are_altered(db, column, value):
+    """R10: versions_json and artifacts_json are inside artifacts_sha256; an edit is altered, not replayable."""
+    session, proposal = db
+    run = service.create_run(session, proposal.id, synthetic_input())
+    assert run.artifacts_sha256 and verify_run(run).status == "intact"
+    _raw(session, f"UPDATE engine_run SET {column} = :v WHERE id = :i", v=value, i=run.id.hex)
+    session.expire_all()
+    run = session.get(EngineRun, run.id)
+    assert verify_run(run).status == "altered" and verify_run(run).mismatches == ["artifacts"]
+    result = replay_run(session, proposal.id, run.id)
+    assert result.status == "not_replayable" and result.reason == "payload altered"

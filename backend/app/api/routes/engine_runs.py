@@ -30,7 +30,7 @@ def _full(run: EngineRun) -> dict:
             "inputs": run.inputs, "outputs": run.outputs,
             "baseline_id": str(run.baseline_id) if run.baseline_id else None, "schema_version": run.schema_version,
             "legacy_evidence_status": run.legacy_evidence_status, "inputs_sha256": run.inputs_sha256,
-            "outputs_sha256": run.outputs_sha256}
+            "outputs_sha256": run.outputs_sha256, "artifacts_sha256": run.artifacts_sha256}
 
 
 def _call(fn, *args):

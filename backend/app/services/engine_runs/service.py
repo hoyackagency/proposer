@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import logging
 from decimal import Decimal
 from uuid import UUID
 
@@ -13,11 +14,12 @@ from app.estimation.registry import default_paths, registry
 from app.models import Proposal
 from app.models.engine_run import EngineRun
 from app.models.estimation_evidence import EngineRunTrace
-from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.services.company_profile import get_profile
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import Commercial, EngineRunInput
 from app.services.pricing.sliding_rate import load_plan
+
+logger = logging.getLogger(__name__)
 
 ENGINE_VERSION = "ws3a-1"
 PLAN_VERSION = "v1.4"
@@ -30,6 +32,11 @@ def constants_hash() -> str:
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def artifacts_hash(versions: dict, artifacts: dict) -> str:
+    """The hash over a run's versions and artifact manifest (R10): the stored JSON is re-read before hashing."""
+    return sha256_of({"versions": versions, "artifacts": artifacts})
 
 
 def _plain(value) -> Decimal:
@@ -81,17 +88,14 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal)})
     snapshot_text = snapshot_id = None
     if inputs.baseline_id is not None:
-        from app.services.estimation_evidence.baselines import get_baseline  # engine_pricing imports this module
+        from app.services.estimation_evidence.baselines import bound_snapshot, get_baseline  # engine_pricing imports this module
 
         baseline = get_baseline(session, proposal_id, inputs.baseline_id)
         if baseline.status != "frozen":
             raise ValueError("bind a frozen baseline")
         if sha256_of([r.model_dump(mode="json") for r in inputs.requirements]) != baseline.requirements_sha256:
             raise ValueError(f"the run's requirements differ from baseline revision {baseline.revision}")
-        snapshot = (session.get(ProposalDefinitionSnapshot, baseline.definition_snapshot_id)
-                    if baseline.definition_snapshot_id else None)
-        if snapshot is None:
-            raise ValueError("the baseline's source snapshot is missing")
+        snapshot = bound_snapshot(session, baseline)  # re-hashes the stored baseline and snapshot (ValueError -> 409)
         snapshot_text, snapshot_id = snapshot.text, str(snapshot.id)
     from app.services.estimation_evidence.artifacts import artifact_manifest  # it reads ENGINE_VERSION from here
 
@@ -102,6 +106,7 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     manifest = {**artifact_manifest(session), "quote_locators": result.quote_locators}
     if result.trace_error is not None:
         manifest["trace_error"] = result.trace_error
+    versions = {"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}
     run = EngineRun(
         proposal_id=proposal_id,
         schema_version=2,
@@ -115,7 +120,8 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
         inputs_sha256=sha256_of(json.loads(inputs_json)),
         outputs_sha256=sha256_of(result.outputs),
         artifacts_json=json.dumps(manifest),
-        versions_json=json.dumps({"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}),
+        versions_json=json.dumps(versions),
+        artifacts_sha256=artifacts_hash(versions, manifest),
     )
     session.add(run)
     if result.trace is not None:
@@ -170,6 +176,7 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str, ex
     if row_id not in rows or not rows[row_id].get("priced"):
         raise ValueError(f"row {row_id} is not a priced row of this run")
     if verify_run(run).status == "altered":
+        logger.info("engine offer refused: proposal %s run %s codes payload_altered", proposal_id, run.id)
         raise ConflictError("the run payload was altered; it cannot be offered")  # no waiver
     reason = (exception_reason or "").strip()
     selectable = rows[row_id].get("selectable") is not False
@@ -179,9 +186,10 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str, ex
     if not selectable:
         offer["exception"] = {"reason": reason, "channel": channel,
                               "recorded_at": datetime.now(timezone.utc).isoformat()}
-    findings = evidence_findings(session, run)
+    findings = evidence_findings(session, run, offer)
     blocking = [f.code for f in findings if f.severity == "block"]
     if blocking:
+        logger.info("engine offer refused: proposal %s run %s codes %s", proposal_id, run.id, ",".join(blocking))
         raise ConflictError("the run has blocking evidence findings and cannot be offered: " + ", ".join(blocking))
     proposal.engine_offer_json = json.dumps(offer)
     session.add(proposal)

@@ -22,13 +22,17 @@ from app.estimation.engine.schemas import ItemClassification
 from app.estimation.engine.uncertainty import _state as state_key
 from app.estimation.registry import Registry
 
-Unit = Literal["sfp", "person_hour", "person_hour_per_sfp", "ratio", "fraction"]
+Unit = Literal["sfp", "person_hour", "person_hour_per_sfp", "ratio", "fraction", "year", "policy"]
 EvidenceStatus = Literal["measured", "published", "inferred", "judgment"]
 
 EVIDENCE_ORDER: tuple[str, ...] = ("measured", "published", "inferred", "judgment")  # strongest first
 PROVENANCE_EVIDENCE = {"STANDARD": "published", "RESEARCH": "published", "MEASURED": "measured",
                        "DERIVED": "inferred", "POLICY": "judgment"}
 CONE_NOTE = "Hoyack model policy mapping of cone bounds to percentiles; not a calibrated forecast"
+# The cone-to-percentile mapping is Hoyack policy (spec 6.4), not a registry constant: a synthetic input rated judgment
+# keeps every multiplier and total P<p> honest without changing constants_sha256 (which would orphan legacy replays).
+PERCENTILE_MAPPING = "split_lognormal_cone.v1"
+PERCENTILE_MAPPING_ASSERTION = "policy.cone_percentile_mapping"
 # AI reasons that come from the item's classification (the agent's identification), not from the PDR vintage guard.
 CLASSIFICATION_REASONS = frozenset({"no_majority", "ai_component", "override", "complexity_high", "class_ineligible"})
 
@@ -187,13 +191,16 @@ def build_trace(
                 r_input = b.const("r", "ai.r.anchor", "fraction", identified=True)
             elif item.ai_reason == "vintage_guard":  # the PDR row is AI-inclusive (or too recent): r = 0 rests on it
                 r_input = b.literal("r", Decimal(0), "fraction", status=b.status["pdr.selected"])
+                cutoff = b.const("vintage_cutoff_year", "ai.vintage_cutoff_year", "year")  # the POLICY behind r = 0
             else:
                 r_input = b.literal("r", Decimal(0), "fraction",
                                     assertion=b.identification if item.ai_reason in CLASSIFICATION_REASONS else None,
                                     status="inferred" if item.ai_reason in CLASSIFICATION_REASONS else None)
             baseline = item.activity_hours[a] if a in estimate.activities else Decimal(0)
-            b.add(f"ai.item.{item.item_id}.{a}", "ai.reduce_by_r.v1",
-                  [b.node("baseline_hours", f"{prefix}.{a}", "person_hour"), r_input],
+            ai_inputs = [b.node("baseline_hours", f"{prefix}.{a}", "person_hour"), r_input]
+            if item.ai_reason == "vintage_guard":
+                ai_inputs.append(cutoff)
+            b.add(f"ai.item.{item.item_id}.{a}", "ai.reduce_by_r.v1", ai_inputs,
                   baseline * item.ai_r, "person_hour", note=None if item.ai_reason == "eligible" else item.ai_reason)
         base_inputs = []
         for a in ACTIVITIES:
@@ -216,7 +223,9 @@ def build_trace(
     key = state_key(maturity_state)
     for p in sorted(estimate.multipliers):
         inputs = [b.const("cone_high", f"cone.{key}.high", "ratio"), b.const("cone_low", f"cone.{key}.low", "ratio"),
-                  b.const("z90", "z.p90", "ratio"), _z_input(b, p)]
+                  b.const("z90", "z.p90", "ratio"), _z_input(b, p),
+                  (NodeInput(name="percentile_mapping", value=PERCENTILE_MAPPING, unit="policy",
+                             assertion_id=PERCENTILE_MAPPING_ASSERTION), "judgment")]
         note = CONE_NOTE + (". P50: z = 0 (the median), so the multiplier is 1" if p == 50 else "")
         b.add(f"uncertainty.multiplier.P{p}", "split_lognormal_cone.v1", inputs, estimate.multipliers[p], "ratio", note=note)
         b.add(f"effort.total.P{p}", "effort.total.base_times_multiplier.v1",

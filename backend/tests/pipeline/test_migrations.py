@@ -279,7 +279,7 @@ def test_0010_cover_judge_marks_existing_picks_and_records_the_cut_off(postgres)
 
 def test_0011_estimation_evidence_marks_existing_runs_legacy(postgres) -> None:
     """0011: existing engine runs become schema_version 1 / not_assessed with no baseline; the new FK nulls on delete;
-    downgrade drops the tables and the six columns."""
+    downgrade drops the tables and the seven columns."""
     _alembic(postgres, "upgrade", "0001")
     with postgres.begin() as connection:
         ids = live_shaped_rows(connection)
@@ -294,9 +294,9 @@ def test_0011_estimation_evidence_marks_existing_runs_legacy(postgres) -> None:
 
     with postgres.connect() as connection:
         row = connection.execute(text(
-            "SELECT legacy_evidence_status, schema_version, baseline_id, inputs_sha256, outputs_sha256, artifacts_json "
-            "FROM engine_run WHERE id = :id"), {"id": run_id}).one()
-    assert tuple(row) == ("not_assessed", 1, None, None, None, None)
+            "SELECT legacy_evidence_status, schema_version, baseline_id, inputs_sha256, outputs_sha256, artifacts_json, "
+            "artifacts_sha256 FROM engine_run WHERE id = :id"), {"id": run_id}).one()
+    assert tuple(row) == ("not_assessed", 1, None, None, None, None, None)
     assert _delete_actions(postgres)["fk_engine_run_baseline_id"] == "n"
 
     _alembic(postgres, "downgrade", "0010")
@@ -304,7 +304,7 @@ def test_0011_estimation_evidence_marks_existing_runs_legacy(postgres) -> None:
     assert not {"estimate_baseline", "estimation_artifact", "engine_run_trace", "estimate_audit_event"} & set(
         inspector.get_table_names())
     assert not {"baseline_id", "schema_version", "inputs_sha256", "outputs_sha256", "artifacts_json",
-                "legacy_evidence_status"} & {c["name"] for c in inspector.get_columns("engine_run")}
+                "artifacts_sha256", "legacy_evidence_status"} & {c["name"] for c in inspector.get_columns("engine_run")}
 
 
 def test_cascade_delete_on_postgres(postgres) -> None:

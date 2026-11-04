@@ -31,7 +31,7 @@ const tree = (runId: string) => (
   </ChakraProvider>
 );
 
-function setup(opts: { runOver?: Partial<EngineRun>; trace?: "recorded" | "not_recorded"; offer?: boolean } = {}) {
+function setup(opts: { runOver?: Partial<EngineRun>; trace?: "recorded" | "not_recorded" | "altered"; offer?: boolean } = {}) {
   vi.spyOn(api, "engineRun").mockResolvedValue(run(opts.runOver));
   vi.spyOn(api, "estimateBaseline").mockResolvedValue({ id: "b1", purpose: "bid", revision: 2, status: "frozen" });
   vi.spyOn(api, "engineOfferStatus").mockResolvedValue({
@@ -44,6 +44,10 @@ function setup(opts: { runOver?: Partial<EngineRun>; trace?: "recorded" | "not_r
   });
   vi.spyOn(api, "engineRunCalculations").mockImplementation(async (_p, _r, nodeId) => {
     if (opts.trace === "not_recorded") return { total: 0, offset: 0, nodes: [], reconciliation: [], trace_status: "not_recorded" };
+    if (opts.trace === "altered") {
+      return { total: 0, offset: 0, nodes: [], reconciliation: [], trace_status: "altered",
+               reason: "the stored trace no longer matches its recorded sha256" };
+    }
     const n = nodeId === "effort.base_total" ? base : total;
     return { total: 2, offset: 0, nodes: [n], reconciliation: [], trace_status: "recorded", node: { ...n, children: [] } };
   });
@@ -88,6 +92,12 @@ it("says so when the run is not bound and the findings are not available", async
 it("explains a legacy run without a trace", async () => {
   setup({ trace: "not_recorded" });
   expect(await screen.findByText("This run predates calculation traces.")).toBeTruthy();
+});
+
+it("says when the stored trace cannot be trusted", async () => {
+  setup({ trace: "altered" });
+  expect(await screen.findByText(/no longer matches its recorded sha256/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Why this number?" })).toBeNull();
 });
 
 it("shows verify and replay status text", async () => {

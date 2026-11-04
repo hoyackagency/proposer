@@ -33,6 +33,7 @@ class EngineRun(SQLModel, table=True):
     inputs_sha256: str | None = None
     outputs_sha256: str | None = None
     artifacts_json: str | None = None
+    artifacts_sha256: str | None = None  # sha256 over versions_json + artifacts_json (schema 2 runs since R10)
     legacy_evidence_status: str = "not_assessed"  # new runs write "assessed"
 
     proposal: Optional["Proposal"] = Relationship(back_populates="engine_runs")
@@ -46,7 +47,8 @@ class EngineRun(SQLModel, table=True):
         return json.loads(self.outputs_json)
 
 
-_IMMUTABLE = ("inputs_json", "outputs_json", "versions_json", "inputs_sha256", "outputs_sha256", "artifacts_json")
+_IMMUTABLE = ("inputs_json", "outputs_json", "versions_json", "inputs_sha256", "outputs_sha256", "artifacts_json",
+              "artifacts_sha256")
 
 
 @event.listens_for(EngineRun, "before_update")

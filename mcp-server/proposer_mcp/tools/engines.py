@@ -70,8 +70,11 @@ def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def set_engine_offer(proposal_id: str, run_id: str, row_id: str, exception_reason: str | None = None) -> dict:
         """Pick the capacity row (for example "R3@30") of the adopted run that the proposal offers.
-        A row marked as needing owner review is refused (409) unless you send exception_reason (a written reason,
-        recorded with the offer). A run whose stored payload was altered can never be offered.
+        A row marked as needing owner review is refused (409) unless exception_reason is sent. Send exception_reason
+        ONLY when the owner explicitly instructed you to offer that row, and quote the owner's reason word for word;
+        never write one yourself. An exception sent over MCP is recorded as agent-entered and shows the warning
+        finding exception_by_agent until the owner confirms it. A run whose stored payload or calculation trace was
+        altered can never be offered.
         Returns 409 while an automatic review or draft is in progress."""
         body = {"run_id": run_id, "row_id": row_id}
         if exception_reason is not None:

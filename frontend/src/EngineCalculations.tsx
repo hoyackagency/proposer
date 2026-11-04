@@ -96,6 +96,9 @@ export function EngineCalculations({ proposalId, runId }: { proposalId: string; 
       {calc.isLoading && <Text fontSize="sm">Loading calculations…</Text>}
       {calc.error && <Text fontSize="sm" color="red.600">{errorDetail(calc.error)}</Text>}
       {calc.data?.trace_status === "not_recorded" && <Text fontSize="sm">This run predates calculation traces.</Text>}
+      {calc.data?.trace_status === "altered" && (
+        <Text fontSize="sm" color="red.600">The calculation trace cannot be trusted: {calc.data.reason}.</Text>
+      )}
       {calc.data?.trace_status === "recorded" && (
         <Stack spacing={2}>
           {crumbs.length > 0 && (

@@ -179,10 +179,10 @@ def test_corrupt_trace_blocks_offer_even_with_reason(db) -> None:
     session.connection().exec_driver_sql(
         "UPDATE engine_run_trace SET nodes_json = replace(nodes_json, 'effort.base_total', 'effort.base_totalX')")
     session.expire_all()
-    assert any(f.code == "trace_reconciliation" for f in evidence_findings(session, run))
-    with pytest.raises(ConflictError, match="trace_reconciliation"):
+    assert any(f.code == "trace_altered" for f in evidence_findings(session, run))  # no longer matches its sha256
+    with pytest.raises(ConflictError, match="trace_altered"):
         service.set_offer(session, proposal.id, run.id, _unselectable(run), exception_reason="because")
-    with pytest.raises(ConflictError, match="trace_reconciliation"):
+    with pytest.raises(ConflictError, match="trace_altered"):
         service.set_offer(session, proposal.id, run.id, "R1@30")
 
 

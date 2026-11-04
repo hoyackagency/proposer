@@ -89,6 +89,42 @@ def preview_hash(baseline: EstimateBaseline) -> str:
     })
 
 
+def bound_snapshot(session: Session, baseline: EstimateBaseline) -> ProposalDefinitionSnapshot:
+    """The baseline's source snapshot, after re-hashing what the baseline and snapshot store (BOE-02/03).
+
+    Raises ValueError when the stored requirements, the frozen canonical hash or the snapshot's definition hash no
+    longer match their content (an out-of-band edit), or when the snapshot is gone."""
+    from app.services.proposal_definition import definition_digest  # one definition-hash formula
+
+    try:
+        requirements_ok = sha256_of(json.loads(baseline.requirements_json)) == baseline.requirements_sha256
+    except (TypeError, ValueError):
+        requirements_ok = False
+    if not requirements_ok:
+        raise ValueError(f"baseline revision {baseline.revision}: its stored requirements no longer match "
+                         "requirements_sha256")
+    # Checked before the canonical hash: deleting the snapshot SET NULLs definition_snapshot_id, which is the cause.
+    snapshot = (session.get(ProposalDefinitionSnapshot, baseline.definition_snapshot_id)
+                if baseline.definition_snapshot_id else None)
+    if snapshot is None:
+        raise ValueError("the baseline's source snapshot is missing")
+    try:
+        canonical_ok = preview_hash(baseline) == baseline.canonical_sha256
+    except (TypeError, ValueError):
+        canonical_ok = False
+    if not canonical_ok:
+        raise ValueError(f"baseline revision {baseline.revision}: its content no longer matches its frozen "
+                         "canonical_sha256")
+    try:
+        definition_ok = definition_digest(snapshot.text, json.loads(snapshot.manifest_json)) == baseline.definition_hash
+    except (TypeError, ValueError):
+        definition_ok = False
+    if not definition_ok:
+        raise ValueError(f"baseline revision {baseline.revision}: its source snapshot no longer matches the "
+                         "baseline's definition_hash")
+    return snapshot
+
+
 def _build(session: Session, proposal_id: UUID, data: BaselineInput, revision: int,
            supersedes_id: UUID | None = None) -> EstimateBaseline:
     if session.get(Proposal, proposal_id) is None:

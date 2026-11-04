@@ -7,7 +7,7 @@ Create Date: 2026-11-03
 estimate_baseline is the reviewed, versioned statement of what is estimated (frozen baselines are immutable).
 estimation_artifact is content-addressed bytes keyed by sha256. engine_run_trace holds one run's node trace and goes
 with its run. estimate_audit_event is the append-only action log. engine_run gains baseline_id, schema_version,
-inputs_sha256, outputs_sha256, artifacts_json and legacy_evidence_status; server defaults fill every existing run as
+inputs_sha256, outputs_sha256, artifacts_json, artifacts_sha256 and legacy_evidence_status; server defaults fill every existing run as
 schema_version 1 / legacy_evidence_status 'not_assessed', so older runs stay readable and are never claimed as
 replayable. downgrade drops the columns, then the tables.
 """
@@ -93,6 +93,7 @@ def upgrade() -> None:
         batch.add_column(sa.Column("inputs_sha256", sa.String(), nullable=True))
         batch.add_column(sa.Column("outputs_sha256", sa.String(), nullable=True))
         batch.add_column(sa.Column("artifacts_json", sa.String(), nullable=True))
+        batch.add_column(sa.Column("artifacts_sha256", sa.String(), nullable=True))
         batch.add_column(sa.Column("legacy_evidence_status", sa.String(), nullable=False,
                                    server_default="not_assessed"))
         batch.create_foreign_key("fk_engine_run_baseline_id", "estimate_baseline", ["baseline_id"], ["id"],
@@ -102,7 +103,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     with op.batch_alter_table("engine_run") as batch:
         batch.drop_constraint("fk_engine_run_baseline_id", type_="foreignkey")
-        for column in ("legacy_evidence_status", "artifacts_json", "outputs_sha256", "inputs_sha256",
+        for column in ("legacy_evidence_status", "artifacts_sha256", "artifacts_json", "outputs_sha256", "inputs_sha256",
                        "schema_version", "baseline_id"):
             batch.drop_column(column)
     op.drop_index("ix_estimate_audit_event_proposal_id", table_name="estimate_audit_event")

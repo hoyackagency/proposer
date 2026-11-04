@@ -104,6 +104,11 @@ def selected_sources(session: Session, proposal_id: UUID) -> list[ProposalSource
     return [row for row in rows if row.kind != "conch_transcript" or row.reviewed_at is not None]
 
 
+def definition_digest(text: str, manifest: list[dict]) -> str:
+    """The definition hash: sha256 over the text and its source manifest (a snapshot stores both, so it can be re-hashed)."""
+    return hashlib.sha256((text + "\0" + json.dumps(manifest, sort_keys=True)).encode("utf-8")).hexdigest()
+
+
 def compose_definition(session: Session, proposal_id: UUID) -> Definition:
     if session.get(Proposal, proposal_id) is None:
         raise LookupError("Proposal not found")
@@ -117,8 +122,7 @@ def compose_definition(session: Session, proposal_id: UUID) -> Definition:
     manifest: list[dict] = [{"smartform_sha256": hashlib.sha256(smartform.encode("utf-8")).hexdigest()}]
     manifest.extend({"source_id": str(s.id), "kind": s.kind, "title": s.title, "revision": s.revision,
                      "position": s.position} for s in sources)
-    digest = hashlib.sha256((text + "\0" + json.dumps(manifest, sort_keys=True)).encode("utf-8")).hexdigest()
-    return Definition(text=text, manifest=manifest, definition_hash=digest)
+    return Definition(text=text, manifest=manifest, definition_hash=definition_digest(text, manifest))
 
 
 def create_snapshot(session: Session, proposal_id: UUID, expected_hash: str) -> ProposalDefinitionSnapshot:

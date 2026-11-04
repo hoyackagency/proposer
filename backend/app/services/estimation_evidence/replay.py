@@ -8,12 +8,12 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
 
+import yaml
 from sqlmodel import Session
 
 from app.estimation.canonical import canonical_json, sha256_of
 from app.estimation.registry import registry
 from app.models.engine_run import EngineRun
-from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import EngineRunInput
 from app.services.pricing.sliding_rate import load_plan
@@ -37,14 +37,30 @@ class ReplayResult:
     differences: list[str] = field(default_factory=list)
 
 
+def _matches(recorded: str, *payloads: str | None) -> bool:
+    """True when the JSON payload(s) parse and hash to ``recorded``; a payload that no longer parses does not match."""
+    try:
+        values = [json.loads(p) if p is not None else None for p in payloads]
+        if len(values) == 2:  # versions + artifacts (R10)
+            from app.services.engine_runs.service import artifacts_hash
+
+            return artifacts_hash(*values) == recorded
+        return sha256_of(values[0]) == recorded
+    except (TypeError, ValueError):  # JSONDecodeError and canonicalisation errors are ValueError / TypeError
+        return False
+
+
 def verify_run(run: EngineRun) -> VerifyResult:
     if run.inputs_sha256 is None or run.outputs_sha256 is None:
         return VerifyResult("legacy_unhashed")
     mismatches = []
-    if sha256_of(json.loads(run.inputs_json)) != run.inputs_sha256:
+    if not _matches(run.inputs_sha256, run.inputs_json):
         mismatches.append("inputs")
-    if sha256_of(json.loads(run.outputs_json)) != run.outputs_sha256:
+    if not _matches(run.outputs_sha256, run.outputs_json):
         mismatches.append("outputs")
+    # Runs recorded before artifacts_sha256 existed keep the inputs/outputs check only.
+    if run.artifacts_sha256 is not None and not _matches(run.artifacts_sha256, run.versions_json, run.artifacts_json):
+        mismatches.append("artifacts")
     return VerifyResult("altered" if mismatches else "intact", mismatches)
 
 
@@ -77,8 +93,14 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
     run = get_run(session, proposal_id, run_id)
     if verify_run(run).status == "altered":
         return _not_replayable("payload altered")
-    versions = json.loads(run.versions_json)
-    manifest = json.loads(run.artifacts_json) if run.artifacts_json else {}
+    try:
+        versions = json.loads(run.versions_json)
+        manifest = json.loads(run.artifacts_json) if run.artifacts_json else {}
+        recorded = json.loads(run.outputs_json)
+    except ValueError:
+        return _not_replayable("the run's stored versions, artifact manifest or outputs are not valid JSON")
+    if not isinstance(versions, dict) or not isinstance(manifest, dict):
+        return _not_replayable("the run's archived artifact manifest is missing or malformed")
     if versions.get("engine") != ENGINE_VERSION:
         commit = manifest.get("git_commit", "unknown")
         return _not_replayable(f"run used engine {versions.get('engine')}, current is {ENGINE_VERSION}; "
@@ -86,21 +108,28 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
     if run.schema_version >= 2:
         from app.services.estimation_evidence.artifacts import registry_from_artifacts
 
+        from app.estimation.registry import RegistryError
+
         try:
             reg, basis = registry_from_artifacts(session, manifest), "archived_artifacts"
         except (KeyError, TypeError):  # KeyError is a LookupError: catch it first
             return _not_replayable("the run's archived artifact manifest is missing or malformed")
         except LookupError as exc:
             return _not_replayable(str(exc))
+        except (RegistryError, yaml.YAMLError, ValueError) as exc:
+            return _not_replayable(f"the run's archived constants do not load: {type(exc).__name__}")
     elif versions.get("constants_sha256") == constants_hash():
         reg, basis = registry(), "legacy_constants_hash_match"
     else:
         return _not_replayable("legacy run: constants were not archived and have changed since")
-    inputs = EngineRunInput.model_validate_json(run.inputs_json)
+    try:
+        inputs = EngineRunInput.model_validate_json(run.inputs_json)
+    except ValueError:
+        return _not_replayable("the run's stored inputs no longer validate")
     snapshot_text = snapshot_id = None
     # The hashed inputs are authoritative: run.baseline_id is SET NULL when a baseline is deleted.
     if inputs.baseline_id is not None or run.baseline_id is not None:
-        from app.services.estimation_evidence.baselines import get_baseline
+        from app.services.estimation_evidence.baselines import bound_snapshot, get_baseline
 
         if run.baseline_id != inputs.baseline_id:
             return _not_replayable(f"the run's baseline {inputs.baseline_id} is missing")
@@ -108,13 +137,12 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             baseline = get_baseline(session, proposal_id, inputs.baseline_id)
         except LookupError:
             return _not_replayable(f"the run's baseline {inputs.baseline_id} is missing")
-        snap = (session.get(ProposalDefinitionSnapshot, baseline.definition_snapshot_id)
-                if baseline.definition_snapshot_id else None)
-        if snap is None:
-            return _not_replayable("the baseline's source snapshot is missing")
+        try:
+            snap = bound_snapshot(session, baseline)  # the same re-hash checks as bind time
+        except ValueError as exc:
+            return _not_replayable(str(exc))
         snapshot_text, snapshot_id = snap.text, str(snap.id)
     result = run_engines(inputs, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id)
-    recorded = json.loads(run.outputs_json)
     recorded_sha, replayed_sha = sha256_of(recorded), sha256_of(result.outputs)
     if canonical_json(recorded) == canonical_json(result.outputs):
         return ReplayResult("reproduced", basis=basis, recorded_sha256=recorded_sha, replayed_sha256=replayed_sha)

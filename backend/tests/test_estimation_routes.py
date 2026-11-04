@@ -13,6 +13,7 @@ from app.core.db import get_session
 from app.main import app
 from app.models import Client, Proposal
 from app.models.proposal_source import ProposalDefinitionSnapshot
+from app.services.proposal_definition import definition_digest
 from tests.engine_run_fixtures import synthetic_input
 from tests.test_engine_run_baseline_binding import snapshot_for
 
@@ -40,8 +41,9 @@ def api():
 
 
 def baseline_body(session, proposal, data) -> dict:
-    snap = ProposalDefinitionSnapshot(proposal_id=proposal.id, text=snapshot_for(data), manifest_json="[]",
-                                      definition_hash="h" * 64)
+    text = snapshot_for(data)
+    snap = ProposalDefinitionSnapshot(proposal_id=proposal.id, text=text, manifest_json="[]",
+                                      definition_hash=definition_digest(text, []))
     session.add(snap)
     session.commit()
     session.refresh(snap)
