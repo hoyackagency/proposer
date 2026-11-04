@@ -6,6 +6,7 @@ import re
 from datetime import date
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -170,6 +171,7 @@ class EngineRunInput(_Strict):
     estimate: EstimateSettings = EstimateSettings()
     capacity: CapacitySettings
     commercial: Commercial = Commercial()
+    baseline_id: UUID | None = None
 
     @model_validator(mode="after")
     def unique_requirements(self) -> "EngineRunInput":

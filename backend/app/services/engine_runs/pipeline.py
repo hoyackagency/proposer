@@ -15,7 +15,7 @@ from app.estimation.engine.estimate import EstimateOptions, build_estimate
 from app.estimation.engine.milestones import PlanLineSpec, PlanMilestoneSpec, PlanRuleSpec
 from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
-from app.estimation.engine.sizing import sfp, validate_function_list
+from app.estimation.engine.sizing import _normalise_ws, sfp, validate_function_list
 from app.estimation.registry import Registry, registry
 from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.engine_runs.critical_path import DependencyError, longest_chain
@@ -33,6 +33,8 @@ class RunResult:
     status: str
     reason: str | None
     outputs: dict = field(default_factory=dict)
+    trace: list[dict] | None = None  # filled in Task 9
+    quote_locators: dict[str, dict] = field(default_factory=dict)
 
 
 class _Stop(Exception):
@@ -58,10 +60,10 @@ def jsonable(value):
     return value
 
 
-def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict) -> None:
+def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict, snapshot: str | None = None) -> None:
     block = []
     for index, run in enumerate(inputs.runs, start=1):
-        issues = validate_function_list(run, requirements, reg)
+        issues = validate_function_list(run, requirements, reg, snapshot=snapshot)
         block.append({
             "run": index,
             "sfp": str(sfp(run, reg)),
@@ -325,14 +327,30 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
     out["internal"] = {"m_role": est["m_role"], "pdr": est["pdr"], "gate": out["gate"], "rows": internal_rows}
 
 
-def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None) -> RunResult:
+def _locators(adopted: FunctionList, snapshot: str, snapshot_id: str | None) -> dict[str, dict]:
+    """Where each adopted item's quote sits in the whitespace-normalised snapshot (first match)."""
+    normalised = _normalise_ws(snapshot)
+    found: dict[str, dict] = {}
+    for item in adopted.items():
+        quote = _normalise_ws(item.quote)
+        offset = normalised.find(quote) if quote else -1
+        if offset >= 0:
+            found[item.item_id] = {"snapshot_id": snapshot_id, "offset": offset, "length": len(quote)}
+    return found
+
+
+def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None,
+                snapshot: str | None = None, snapshot_id: str | None = None) -> RunResult:
     reg = reg or registry()
     plan = plan or load_plan(reg)
     out: dict = {}
+    locators: dict[str, dict] = {}
     try:
         requirements = [item.requirement for item in inputs.requirements]
-        _validate(inputs, requirements, reg, out)
+        _validate(inputs, requirements, reg, out, snapshot)
         adopted, classes = _gate_and_classify(inputs, reg, out)
+        if snapshot is not None:
+            locators = _locators(adopted, snapshot, snapshot_id)
         estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
         cp_hours = _critical_path(inputs, estimate, out)
         client_rows, internal_rows = _menu(inputs, estimate, role_mix, cp_hours, plan, out)
@@ -340,7 +358,7 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         out["menu"] = {"rows": len(client_rows)}
         _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
     except _Stop as stop:
-        return RunResult(stop.status, stop.reason, out)
+        return RunResult(stop.status, stop.reason, out, quote_locators=locators)
     except (EstimationError, SlidingRateError, ValueError) as exc:
-        return RunResult("needs_review", str(exc), out)
-    return RunResult("complete", None, out)
+        return RunResult("needs_review", str(exc), out, quote_locators=locators)
+    return RunResult("complete", None, out, quote_locators=locators)

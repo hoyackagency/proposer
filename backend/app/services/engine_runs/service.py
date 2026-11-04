@@ -8,9 +8,11 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.estimation.canonical import sha256_of
 from app.estimation.registry import default_paths, registry
 from app.models import Proposal
 from app.models.engine_run import EngineRun
+from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.services.company_profile import get_profile
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import Commercial, EngineRunInput
@@ -76,10 +78,25 @@ def current_commercial(session: Session, proposal: Proposal) -> Commercial:
 def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp") -> EngineRun:
     proposal = _proposal(session, proposal_id)
     stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal)})
+    snapshot_text = snapshot_id = None
+    if inputs.baseline_id is not None:
+        from app.services.estimation_evidence.baselines import get_baseline  # engine_pricing imports this module
+
+        baseline = get_baseline(session, proposal_id, inputs.baseline_id)
+        if baseline.status != "frozen":
+            raise ValueError("bind a frozen baseline")
+        if sha256_of([r.model_dump(mode="json") for r in inputs.requirements]) != baseline.requirements_sha256:
+            raise ValueError(f"the run's requirements differ from baseline revision {baseline.revision}")
+        snapshot = (session.get(ProposalDefinitionSnapshot, baseline.definition_snapshot_id)
+                    if baseline.definition_snapshot_id else None)
+        if snapshot is None:
+            raise ValueError("the baseline's source snapshot is missing")
+        snapshot_text, snapshot_id = snapshot.text, str(snapshot.id)
     reg = registry()
-    result = run_engines(stamped, reg, load_plan(reg))
+    result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id)
     run = EngineRun(
         proposal_id=proposal_id,
+        baseline_id=inputs.baseline_id,
         created_by=created_by,
         status=result.status,
         reason=result.reason,
