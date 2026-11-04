@@ -133,6 +133,8 @@ def test_migration_0009_upgrades_and_downgrades_on_sqlite():
 
     def migrate(step):
         with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+            # tables created by later migrations (0011) reference 0009 tables that do not exist in this old shape
+            conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
             step()
 
     def shape():
