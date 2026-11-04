@@ -1,0 +1,59 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ChakraProvider } from "@chakra-ui/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EngineRuns } from "./EngineRuns";
+import { api, type EngineRun } from "./api/client";
+
+const row = (id: string, over = {}) => ({ row_id: id, resources: 1, pace: "std", priced: true, selectable: true, advice: null, recommended: false, ...over });
+
+function setup() {
+  const adopted = { id: "r", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true };
+  vi.spyOn(api, "engineRuns").mockResolvedValue([adopted]);
+  vi.spyOn(api, "engineRun").mockResolvedValue({
+    ...adopted, proposal_id: "p",
+    outputs: { client: { hours: { P70: "100" }, menu: [row("ok"), row("risky", { selectable: false })], recommended: null, target_date: null } },
+  } as EngineRun);
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  const set = vi.spyOn(api, "setEngineOffer").mockResolvedValue({ run_id: "r", row_id: "x" });
+  render(
+    <ChakraProvider>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <EngineRuns proposalId="p" />
+      </QueryClientProvider>
+    </ChakraProvider>,
+  );
+  return set;
+}
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it("offers a selectable row immediately, without a reason", async () => {
+  const set = setup();
+  const radios = await screen.findAllByRole("radio");
+  await userEvent.click(radios[0]);
+  await waitFor(() => expect(set).toHaveBeenCalledWith("p", "r", "ok"));
+});
+
+it("asks for a reason before offering an unselectable row", async () => {
+  const set = setup();
+  const radios = await screen.findAllByRole("radio");
+  await userEvent.click(radios[1]);
+  expect(set).not.toHaveBeenCalled();
+  const submit = await screen.findByRole("button", { name: "Offer with exception" });
+  await userEvent.click(submit);
+  expect(set).not.toHaveBeenCalled();
+  await userEvent.type(screen.getByRole("textbox", { name: "Exception reason" }), "  Owner approved  ");
+  await userEvent.click(screen.getByRole("button", { name: "Offer with exception" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("p", "r", "risky", "Owner approved"));
+});
+
+it("cancel closes the reason input without offering", async () => {
+  const set = setup();
+  await userEvent.click((await screen.findAllByRole("radio"))[1]);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("button", { name: "Offer with exception" })).toBeNull();
+  expect(set).not.toHaveBeenCalled();
+});
