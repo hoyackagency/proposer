@@ -13,11 +13,16 @@ AI_ACTIVITIES = ("specify", "design", "build")
 EXCLUDABLE = frozenset({"implement"})
 
 
-def phase_ratios(development_type: str, reg: Registry) -> dict[str, Decimal]:
+def ratio_constant_ids(development_type: str) -> dict[str, str]:
+    """activity -> the registry id of its phase ratio (activity.<prefix>.<activity>)."""
     prefix = {"new_development": "new", "enhancement": "enh"}.get(development_type)
     if prefix is None:
         raise EstimationError(f"unknown development type {development_type!r}")
-    return {a: reg[f"activity.{prefix}.{a}"] for a in ACTIVITIES}
+    return {a: f"activity.{prefix}.{a}" for a in ACTIVITIES}
+
+
+def phase_ratios(development_type: str, reg: Registry) -> dict[str, Decimal]:
+    return {a: reg[cid] for a, cid in ratio_constant_ids(development_type).items()}
 
 
 def activities_in_scope(excluded: Iterable[str]) -> tuple[str, ...]:

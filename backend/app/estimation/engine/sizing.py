@@ -20,8 +20,13 @@ class ValidationIssue:
     blocking: bool = True
 
 
+def item_weight_id(item: Item) -> str:
+    """The registry id of the item's SFP weight."""
+    return "sfp.weight.ep" if isinstance(item, ElementaryProcess) else "sfp.weight.lf"
+
+
 def item_sfp(item: Item, reg: Registry) -> Decimal:
-    return reg["sfp.weight.ep"] if isinstance(item, ElementaryProcess) else reg["sfp.weight.lf"]
+    return reg[item_weight_id(item)]
 
 
 def sfp(function_list: FunctionList, reg: Registry) -> Decimal:

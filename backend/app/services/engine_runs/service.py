@@ -8,10 +8,11 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
-from app.estimation.canonical import sha256_of
+from app.estimation.canonical import canonical_json, sha256_of
 from app.estimation.registry import default_paths, registry
 from app.models import Proposal
 from app.models.engine_run import EngineRun
+from app.models.estimation_evidence import EngineRunTrace
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.services.company_profile import get_profile
 from app.services.engine_runs.pipeline import run_engines
@@ -99,6 +100,8 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     # Payload columns are write-once (ImmutablePayloadError): compute every one before the first INSERT.
     inputs_json = stamped.model_dump_json()
     manifest = {**artifact_manifest(session), "quote_locators": result.quote_locators}
+    if result.trace_error is not None:
+        manifest["trace_error"] = result.trace_error
     run = EngineRun(
         proposal_id=proposal_id,
         schema_version=2,
@@ -115,6 +118,10 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
         versions_json=json.dumps({"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}),
     )
     session.add(run)
+    if result.trace is not None:
+        session.flush()  # the run row first: the trace's run_id references it; one transaction, one commit
+        session.add(EngineRunTrace(run_id=run.id, nodes_json=canonical_json(result.trace), sha256=sha256_of(result.trace),
+                                   node_count=len(result.trace)))
     session.commit()
     session.refresh(run)
     return run

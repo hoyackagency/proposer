@@ -4,6 +4,7 @@
 Pure: no I/O, no database, no LLM. Each stage writes its own block to ``outputs`` so a stopped run shows how
 far it got. Engine errors become needs_review with their message; they never escape as exceptions."""
 
+import logging
 from dataclasses import dataclass, field, is_dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -17,6 +18,7 @@ from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.engine.sizing import _normalise_ws, sfp, validate_function_list
 from app.estimation.registry import Registry, registry
+from app.estimation.trace import build_trace
 from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.engine_runs.critical_path import DependencyError, longest_chain
 from app.services.engine_runs.schemas import AdoptRun, EngineRunInput, PlanRuleInput
@@ -27,14 +29,17 @@ from app.services.pricing.sliding_rate import (
 PERCENTILES = (50, 70, 80)
 PRICED = 70
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class RunResult:
     status: str
     reason: str | None
     outputs: dict = field(default_factory=dict)
-    trace: list[dict] | None = None  # filled in Task 9
+    trace: list[dict] | None = None  # calculation nodes (BOE-05), once the run reached the estimate stage
     quote_locators: dict[str, dict] = field(default_factory=dict)
+    trace_error: str | None = None  # the trace failed to build: a warning that never changes status or outputs
 
 
 class _Stop(Exception):
@@ -327,6 +332,17 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
     out["internal"] = {"m_role": est["m_role"], "pdr": est["pdr"], "gate": out["gate"], "rows": internal_rows}
 
 
+def _trace(estimate, reg: Registry, classes: list[ItemClassification], state: str, adopted: str) -> tuple[list[dict] | None, str | None]:
+    """The calculation trace as JSON-ready nodes, or why it could not be built. Never raises: the trace explains a run,
+    it must not change one."""
+    try:
+        nodes = build_trace(estimate, reg, {c.item_id: c for c in classes}, state, adopted=adopted.replace(" ", "-"))
+        return [node.model_dump(mode="json") for node in nodes], None
+    except Exception as exc:  # noqa: BLE001 - any failure is recorded as a run warning
+        logger.exception("calculation trace failed")
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def _locators(adopted: FunctionList, snapshot: str, snapshot_id: str | None) -> dict[str, dict]:
     """Where each adopted item's quote sits in the whitespace-normalised snapshot (first match)."""
     normalised = _normalise_ws(snapshot)
@@ -345,6 +361,7 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
     plan = plan or load_plan(reg)
     out: dict = {}
     locators: dict[str, dict] = {}
+    trace = trace_error = None
     try:
         requirements = [item.requirement for item in inputs.requirements]
         _validate(inputs, requirements, reg, out, snapshot)
@@ -352,13 +369,14 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         if snapshot is not None:
             locators = _locators(adopted, snapshot, snapshot_id)
         estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
+        trace, trace_error = _trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
         cp_hours = _critical_path(inputs, estimate, out)
         client_rows, internal_rows = _menu(inputs, estimate, role_mix, cp_hours, plan, out)
         target = _target(inputs, cp_hours, client_rows)
         out["menu"] = {"rows": len(client_rows)}
         _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
     except _Stop as stop:
-        return RunResult(stop.status, stop.reason, out, quote_locators=locators)
+        return RunResult(stop.status, stop.reason, out, trace, locators, trace_error)
     except (EstimationError, SlidingRateError, ValueError) as exc:
-        return RunResult("needs_review", str(exc), out, quote_locators=locators)
-    return RunResult("complete", None, out, quote_locators=locators)
+        return RunResult("needs_review", str(exc), out, trace, locators, trace_error)
+    return RunResult("complete", None, out, trace, locators, trace_error)
