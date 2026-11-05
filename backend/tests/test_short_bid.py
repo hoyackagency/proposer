@@ -236,9 +236,145 @@ def test_pricing_regeneration_keeps_the_term_and_recorded_short_choice(session, 
         assert recovered.engagement_term == term
 
 
-def test_planning_context_keeps_its_full_targets_even_with_short_request(session):
+def test_planning_context_uses_short_targets_with_short_request(session):
     proposal = seed(session)
     context = pws._proposal_context(proposal, session.get(Client, proposal.client_id), [], None,
                                     ProposalWriterRequest(engagement_kind="greenfield", short_bid=True), session=session)
-    assert "Page-fill targets" in context and "Short-bid targets" not in context
+    assert "Short-bid targets" in context and "Page-fill targets" not in context
+    assert "Start with a grateful thank-you" not in context
     assert "Ongoing support: offered" not in context
+
+
+def _capture_writer_prompt(session, monkeypatch, proposal, request):
+    from app.services import llm_tasks
+    from tests.test_exhibits_writer import cost_model
+
+    sent = []
+    monkeypatch.setattr(llm_tasks, "run_sequence", lambda profile, tasks, *, timeout, prior=None: sent.extend(tasks) or {
+        t.name: (cost_model() if t.name == "pricing" else writer_draft()).model_dump_json() for t in tasks})
+    pws._run_writer_tasks(proposal, session.get(Client, proposal.client_id), [], None, request, session=session)
+    return {task.name: task.description for task in sent}["writer"]
+
+
+def test_short_voice_uses_notes_then_id_with_separate_sha256_bytes(session):
+    from hashlib import sha256
+
+    proposal = seed(session)
+    proposal.notes = "job-notes-alpha"
+    voice = pws._short_bid_voice(proposal)
+    digest = sha256(proposal.notes.encode("utf-8")).digest()
+    assert voice.structure == pws.SHORT_BID_VOICE_STRUCTURES[digest[0] % len(pws.SHORT_BID_VOICE_STRUCTURES)]
+    assert voice.cta == pws.SHORT_BID_CTAS[digest[1] % len(pws.SHORT_BID_CTAS)]
+    assert voice == pws._short_bid_voice(proposal)
+
+    proposal.notes = None
+    by_id = pws._short_bid_voice(proposal)
+    digest = sha256(str(proposal.id).encode("utf-8")).digest()
+    assert by_id.structure == pws.SHORT_BID_VOICE_STRUCTURES[digest[0] % len(pws.SHORT_BID_VOICE_STRUCTURES)]
+    assert by_id.cta == pws.SHORT_BID_CTAS[digest[1] % len(pws.SHORT_BID_CTAS)]
+
+
+def test_short_prompt_rotates_structure_and_cta_across_identities_and_retries(session, monkeypatch):
+    identities = ["intake-alpha", "reporting-beta", "sage-gamma", "quickbooks-delta", "workflow-epsilon", "api-zeta"]
+    prompts = {}
+    for identity in identities:
+        proposal = seed(session)
+        proposal.notes = identity
+        session.add(proposal)
+        session.commit()
+        prompt = _capture_writer_prompt(session, monkeypatch, proposal, ProposalWriterRequest(short_bid=True))
+        voice = pws._short_bid_voice(proposal)
+        assert voice.structure in prompt and voice.cta in prompt
+        assert prompt == _capture_writer_prompt(session, monkeypatch, proposal, ProposalWriterRequest(short_bid=True))
+        assert "2-4 sentences" in prompt and "roughly 60-100 words" in prompt
+        assert "one or two short paragraphs" in prompt
+        assert "evidence-backed confidence" in prompt and "one real pitfall" in prompt
+        assert "exact supplied price or rate" in prompt and "at most two restrained component hints" in prompt
+        assert "detailed proposal document" in prompt
+        assert "The executive_summary is the hype section" not in prompt
+        assert "Start with a grateful thank-you" not in prompt
+        assert "full proposal pages" not in prompt
+        prompts[identity] = prompt
+
+    assert len({pws._short_bid_voice(Proposal(client_id=Client().id, title="P", notes=identity)).structure
+                for identity in identities}) > 1
+    assert len({pws._short_bid_voice(Proposal(client_id=Client().id, title="P", notes=identity)).cta
+                for identity in identities}) > 1
+    normal = _capture_writer_prompt(session, monkeypatch, proposal, ProposalWriterRequest(short_bid=False))
+    assert "The executive_summary is the hype section" in normal
+    assert "full proposal pages" in normal
+
+
+def _concise_summary(price="$150/hour"):
+    return (
+        "I’m confident we can turn the manual intake evidence into a reliable first workflow while keeping the review points you described. "
+        "The main pitfall is automating before the exception paths are clear, so the first phase maps those boundaries before build. "
+        f"The exact rate is {price}, with restrained scope around intake mapping and acceptance checks. "
+        "Would you like me to send the detailed proposal document I’ve already prepared?"
+    )
+
+
+def test_short_upwork_finalization_preserves_facts_price_and_cta_without_padding(session):
+    proposal = seed(session)
+    proposal.upwork_safe = True
+    summary = _concise_summary()
+    draft = writer_draft().model_copy(update={"executive_summary": summary})
+    finalized = pws._strengthen_executive_summary(
+        draft, session.get(Client, proposal.client_id), request=ProposalWriterRequest(short_bid=True), proposal=proposal,
+    )
+    assert finalized.executive_summary == summary
+    assert "$150/hour" in finalized.executive_summary
+    assert finalized.executive_summary.endswith("detailed proposal document I’ve already prepared?")
+    for padding in ("thank", "right partner", "approve", "calendly", "repository", "video"):
+        assert padding not in finalized.executive_summary.lower()
+
+
+def test_short_upwork_finalization_does_not_invent_missing_price_or_cta(session):
+    proposal = seed(session)
+    proposal.upwork_safe = True
+    summary = "The supplied intake evidence supports a careful first workflow with human review."
+    draft = writer_draft().model_copy(update={"executive_summary": summary})
+    finalized = pws._strengthen_executive_summary(
+        draft, session.get(Client, proposal.client_id), request=ProposalWriterRequest(short_bid=True), proposal=proposal,
+    )
+    assert finalized.executive_summary == summary
+    assert "$" not in finalized.executive_summary and "Would you like" not in finalized.executive_summary
+
+
+def test_short_non_upwork_summary_keeps_the_required_signature(session):
+    proposal = seed(session)
+    summary = _concise_summary()
+    draft = writer_draft().model_copy(update={"executive_summary": summary})
+    finalized = pws._strengthen_executive_summary(
+        draft, session.get(Client, proposal.client_id), request=ProposalWriterRequest(short_bid=True), proposal=proposal,
+    )
+    assert finalized.executive_summary == f"{summary}\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}"
+
+
+def test_short_request_recovery_and_summary_regeneration_keep_voice_without_padding(session, monkeypatch):
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+
+    proposal = seed(session)
+    proposal.upwork_safe = True
+    proposal.notes = "stable-regeneration-job"
+    session.add(proposal)
+    session.commit()
+    seen = []
+    summary = _concise_summary()
+
+    def fake_writer(proposal, client, qa, pricing, request, run_id=None, *, session, **kwargs):
+        seen.append(request)
+        return writer_draft().model_copy(update={"executive_summary": summary})
+
+    monkeypatch.setattr(pws, "_run_writer_tasks", fake_writer)
+    original = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(force_llm=True, short_bid=True))
+    assert json.loads(original.output_json)["executive_summary"] == summary
+    assert pws._writer_request_from_run(original).short_bid is True
+
+    regenerated = pws.regenerate_proposal_section(
+        session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"),
+    )
+    assert json.loads(regenerated.output_json)["executive_summary"] == summary
+    assert json.loads(regenerated.input_json)["short_bid"] is True
+    assert pws._writer_request_from_run(regenerated).short_bid is True
+    assert all(request.short_bid is True for request in seen)

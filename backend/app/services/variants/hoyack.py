@@ -73,6 +73,13 @@ Page-fill targets for 12 point proposal formatting:
 - If you cannot support a longer section from the provided facts, expand by explaining implications, tradeoffs, assumptions, and review controls rather than inventing facts."""
 
     if short:
+        executive_start = rules.index("- Executive Summary requirements:")
+        pricing_start = rules.index("- Pricing section requirements:")
+        rules = (
+            rules[:executive_start]
+            + "- Executive Summary requirements:\n  - Follow the short-bid executive_summary instruction supplied with the writer task; the normal gratitude, partner, approval and signature requirements do not apply.\n"
+            + rules[pricing_start:]
+        )
         rules = rules.split("Page-fill targets", 1)[0] + """Short-bid targets (the client asked for a short proposal):
 - Overview & Objectives: at most 700 characters.
 - Issues You Face: at most 700 characters.

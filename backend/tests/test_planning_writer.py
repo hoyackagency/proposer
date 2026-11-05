@@ -517,3 +517,92 @@ def test_client_deal_source_stays_out_of_both_writer_context_paths(session) -> N
     for excerpt_chars in (None, 500):
         context = pws._proposal_context(proposal, client, [], None, ProposalWriterRequest(), excerpt_chars=excerpt_chars, session=session)
         assert "~021234567890" not in context and '"source"' not in context
+
+
+def short_planning_summary() -> str:
+    return (
+        "The eight named feature areas give us enough evidence to plan a useful orchestrator without pretending implementation is priced. "
+        "The real pitfall is building before requirements and exception paths are settled, so this engagement fronts the specifications and review loops. "
+        "The fixed planning fee is exactly $15,000, covering the requirements and code-planning components. "
+        "Would you like the detailed proposal document that’s already prepared?"
+    )
+
+
+def test_short_planning_preserves_request_fee_voice_and_regeneration(session, fake_llm) -> None:
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+
+    proposal = seed(session, upwork_safe=True, notes="short-planning-job")
+    contexts = []
+
+    def fake_narrative(context, request, **_):
+        contexts.append(context)
+        assert request.short_bid is True
+        return narrative(executive_summary=short_planning_summary())
+
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", fake_narrative)
+    request = ProposalWriterRequest(engagement_kind="greenfield", short_bid=True, force_llm=True)
+    run = pws.run_proposal_writer(session, proposal.id, request)
+    output = json.loads(run.output_json)
+    stored_input = json.loads(run.input_json)
+    assert run.status == "completed"
+    assert output["short_bid"] is True and stored_input["short_bid"] is True
+    assert output["executive_summary"] == short_planning_summary()
+    assert output["planning_table"]["fixed_fee"] == 15000
+    assert "$15,000" in output["pricing"] and "| Deliverable group |" in output["pricing"]
+    assert pws.short_bid_summary_instruction(proposal) in contexts[-1]
+    assert "only the exact fixed planning fee of $15,000" in contexts[-1]
+    assert pws._writer_request_from_run(run).short_bid is True
+
+    regenerated = pws.regenerate_proposal_section(
+        session, proposal.id, ProposalSectionRegenerateRequest(section_key="executive_summary"),
+    )
+    regenerated_output = json.loads(regenerated.output_json)
+    assert regenerated_output["short_bid"] is True
+    assert regenerated_output["executive_summary"] == short_planning_summary()
+    assert regenerated_output["planning_table"]["fixed_fee"] == 15000
+    assert json.loads(regenerated.input_json)["short_bid"] is True
+    assert pws._writer_request_from_run(regenerated).short_bid is True
+    assert pws.short_bid_summary_instruction(proposal) in contexts[-1]
+
+
+@pytest.mark.parametrize("amount", ["$48,000", "$3,000"])
+def test_short_planning_summary_rejects_implementation_or_non_fee_amounts(session, fake_llm, amount) -> None:
+    proposal = seed(session, upwork_safe=True)
+    fake_llm.setattr(
+        planning_writer,
+        "_write_narrative_with_llm",
+        lambda context, request, **_: narrative(
+            executive_summary=f"The later implementation figure is {amount}. Would you like the detailed proposal document already prepared?",
+        ),
+    )
+    run = pws.run_proposal_writer(
+        session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", short_bid=True, force_llm=True),
+    )
+    assert run.status == "needs_review"
+    assert f"executive_summary: {amount}" in run.error_message
+    assert json.loads(run.output_json)["planning_table"]["fixed_fee"] == 15000
+    assert json.loads(run.input_json)["short_bid"] is True
+
+
+def test_short_planning_writer_prompt_allows_only_the_fee_in_summary(session, monkeypatch) -> None:
+    from app.services import llm_tasks
+
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
+    proposal = seed(session, upwork_safe=True, notes="short-planning-prompt")
+    sent = []
+    monkeypatch.setattr(
+        llm_tasks,
+        "run_sequence",
+        lambda profile, tasks, *, timeout, prior=None: sent.extend(tasks) or {
+            "memo": "Bounded planning scope.", "write": narrative().model_dump_json(),
+        },
+    )
+    context = pws.short_bid_summary_instruction(proposal) + "\nThe fixed planning fee is exactly $15,000."
+    planning_writer._write_narrative_with_llm(
+        context, ProposalWriterRequest(engagement_kind="greenfield", short_bid=True), session=session,
+    )
+    prompt = {task.name: task.description for task in sent}["write"]
+    assert "executive_summary may state only the exact fixed planning fee" in prompt
+    assert "Never write a dollar amount, an hour total, a phase duration or an implementation price anywhere" not in prompt
+    assert "The executive_summary must thank the client" not in prompt
+    assert context in prompt

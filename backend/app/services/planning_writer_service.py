@@ -117,11 +117,21 @@ def pricing_allowed_amounts(table: PlanningPricingTable) -> set[float]:
     return allowed_amounts(table) | {money(table.billing_rate)}
 
 
-def unexpected_amounts(draft: ProposalDraft, allowed: set[float], pricing_allowed: set[float] | None = None) -> list[str]:
+def unexpected_amounts(
+    draft: ProposalDraft,
+    allowed: set[float],
+    pricing_allowed: set[float] | None = None,
+    *,
+    summary_allowed: set[float] | None = None,
+) -> list[str]:
     """Every dollar figure in a client-facing field that is not permitted in that field."""
     problems: list[str] = []
     for field in CLIENT_FACING_FIELDS:
-        permitted = pricing_allowed if (field == "pricing" and pricing_allowed is not None) else allowed
+        permitted = allowed
+        if field == "pricing" and pricing_allowed is not None:
+            permitted = pricing_allowed
+        elif field == "executive_summary" and summary_allowed is not None:
+            permitted = summary_allowed
         value = getattr(draft, field)
         text = "\n".join(value) if isinstance(value, list) else str(value)
         for match in DOLLAR_RE.finditer(text):
@@ -231,11 +241,17 @@ def _write_narrative_with_llm(context: str, request: ProposalWriterRequest, *, s
             "overview_objectives, issues_you_face, solutions_that_define_success, and executive_summary must be polished "
             "client-facing prose. solutions_that_define_success must walk through the planning deliverables in sequence "
             "exactly as listed in the controlling planning pricing facts and end by stating that implementation is scoped "
-            "and priced from the planning output. Never write a dollar amount, an hour total, a phase duration or an "
-            "implementation price anywhere; the only price the client sees is the fixed planning fee in the rendered table. "
-            "The executive_summary must thank the client contact by name when available, reassure them Hoyack is the right "
-            "choice, make the planning outcome feel concrete, and close with a direct call to action, ending with this exact "
-            f"signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}\n\n"
+            "and priced from the planning output. "
+            + ("For a short bid, executive_summary may state only the exact fixed planning fee shown in the controlling facts. "
+               "Every other client-facing field must retain the no-new-price rule: never write a dollar amount, an hour total, "
+               "a phase duration or an implementation price. Follow the shared short-bid instruction in the context."
+               if request.short_bid else
+               "Never write a dollar amount, an hour total, a phase duration or an implementation price anywhere; the only "
+               "price the client sees is the fixed planning fee in the rendered table. The executive_summary must thank the "
+               "client contact by name when available, reassure them Hoyack is the right choice, make the planning outcome feel "
+               "concrete, and close with a direct call to action, ending with this exact "
+               f"signature block:\n{pws.EXECUTIVE_SIGNATURE_BLOCK}")
+            + "\n\n"
             f"{context}"
         ),
         expected_output="Valid JSON matching the requested keys.",
@@ -296,8 +312,16 @@ def run_planning_writer(
             proposal, client, qa_records, pricing, request,
             planning_block=planning_pricing_block(table, pricing_markdown), session=session,
         )
+        if request.short_bid:
+            narrative_context += (
+                f"\n\n{pws.short_bid_summary_instruction(proposal)}\n"
+                f"For this planning short bid, the executive_summary may publish only the exact fixed planning fee of {_usd(table.fixed_fee)}; "
+                "implementation and all other narrative fields keep the no-new-price rules."
+            )
         narrative = _write_narrative_with_llm(narrative_context, request, session=session)
-        narrative = pws._strengthen_executive_summary(pws._sanitize_client_facing_draft(narrative), client)
+        narrative = pws._strengthen_executive_summary(
+            pws._sanitize_client_facing_draft(narrative), client, request=request, proposal=proposal,
+        ).model_copy(update={"short_bid": bool(request.short_bid)})
         draft = PlanningDraft(
             **narrative.model_dump(exclude={"pricing", "pricing_model", "relevant_experience", "relevant_experience_ids"}),
             pricing=pricing_markdown,
@@ -305,7 +329,12 @@ def run_planning_writer(
             planning_table=table,
             planning_scope=scope,
         )
-        review_reasons = unexpected_amounts(draft, allowed_amounts(table), pricing_allowed_amounts(table))
+        review_reasons = unexpected_amounts(
+            draft,
+            allowed_amounts(table),
+            pricing_allowed_amounts(table),
+            summary_allowed={money(table.fixed_fee)} if request.short_bid else None,
+        )
         if review_reasons:
             status = "needs_review"
             error_message = f"{UNEXPECTED_PRICE_REASON}: " + "; ".join(review_reasons)
@@ -330,6 +359,7 @@ def run_planning_writer(
             "planning_scope_override": request.planning_scope_override.model_dump() if request.planning_scope_override else None,
             "planning_scope": scope.model_dump() if scope else None,
             "target_budget": request.target_budget,
+            **({"short_bid": request.short_bid} if request.short_bid is not None else {}),
             "adversarial_constraints": request.adversarial_constraints,
             "allow_research_plan": request.allow_research_plan,
             "proposal_title": proposal.title,
