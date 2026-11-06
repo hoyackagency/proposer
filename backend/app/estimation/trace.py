@@ -329,7 +329,22 @@ def reconcile(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) 
         from app.estimation.methods.trace_mixed import reconcile_mixed  # the mixed module builds on this one
 
         return reconcile_mixed(nodes, outputs)
-    found = {n.node_id: n for n in (x if isinstance(x, CalculationNode) else CalculationNode.model_validate(x) for x in nodes)}
+    found = trace_nodes(nodes)
+    return reconcile_core(found, outputs, base_prefix="effort.item.", alloc_prefix="effort.requirement.",
+                          noun="requirement", role_terms=lambda roles, base_parts: roles + base_parts)
+
+
+def trace_nodes(nodes: Iterable[CalculationNode | dict[str, Any]]) -> dict[str, CalculationNode]:
+    """Stored or built nodes by id, validated against the node contract."""
+    return {n.node_id: n for n in (x if isinstance(x, CalculationNode) else CalculationNode.model_validate(x) for x in nodes)}
+
+
+def reconcile_core(found: dict[str, CalculationNode], outputs: dict, *, base_prefix: str, alloc_prefix: str, noun: str,
+                   role_terms: Callable[[int, int], int], empty_base: str | None = None) -> list[str]:
+    """The checks shared by legacy and mixed runs: the base total is the sum of the ``<base_prefix>*.base`` nodes and
+    equals ``outputs.estimate.base_hours``; per percentile the ``<alloc_prefix>*.P<p>`` nodes sum to ``effort.total.P<p>``
+    and their displays to ``outputs.estimate.hours``; the ``roles.*`` nodes sum to the base total within
+    ``role_terms(roles, base parts)`` ulps. ``empty_base`` is reported when no base part exists."""
     problems: list[str] = []
 
     def value(node_id: str) -> Decimal | None:
@@ -348,22 +363,24 @@ def reconcile(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) 
 
     estimate = outputs.get("estimate", {})
     base_total = value("effort.base_total")
-    items = [Decimal(n.output.value) for nid, n in found.items() if nid.startswith("effort.item.") and nid.endswith(".base")]
-    check_sum("sum of effort.item.*.base", "effort.base_total", items, base_total)
+    parts = [Decimal(n.output.value) for nid, n in found.items() if nid.startswith(base_prefix) and nid.endswith(".base")]
+    if not parts and empty_base is not None:
+        problems.append(empty_base)
+    check_sum(f"sum of {base_prefix}*.base", "effort.base_total", parts, base_total)
     if base_total is not None and "base_hours" in estimate and base_total != Decimal(estimate["base_hours"]):
         problems.append(f"effort.base_total: {base_total} but outputs estimate.base_hours = {estimate['base_hours']}")
     for label, shown in estimate.get("hours", {}).items():
         total_id = f"effort.total.{label}"
         total = value(total_id)
-        reqs = [n for nid, n in found.items() if nid.startswith("effort.requirement.") and nid.endswith(f".{label}")]
-        check_sum(f"sum of effort.requirement.*.{label}", total_id, [Decimal(n.output.value) for n in reqs], total)
-        displays = [Decimal(n.display.value) if n.display else None for n in reqs]
+        allocated = [n for nid, n in found.items() if nid.startswith(alloc_prefix) and nid.endswith(f".{label}")]
+        check_sum(f"sum of {alloc_prefix}*.{label}", total_id, [Decimal(n.output.value) for n in allocated], total)
+        displays = [Decimal(n.display.value) if n.display else None for n in allocated]
         if None in displays:
-            problems.append(f"{total_id}: a requirement {label} node has no display value")
+            problems.append(f"{total_id}: a {noun} {label} node has no display value")
             continue
         shown_sum = sum(displays, Decimal(0))
         if shown_sum != Decimal(shown):
-            problems.append(f"{total_id}: sum of requirement {label} display = {shown_sum} but outputs estimate.hours.{label} = {shown}")
+            problems.append(f"{total_id}: sum of {noun} {label} display = {shown_sum} but outputs estimate.hours.{label} = {shown}")
         node = found.get(total_id)
         if node is not None and (node.display is None or Decimal(node.display.value) != Decimal(shown)):
             problems.append(f"{total_id}: display = {node.display.value if node.display else None} but outputs estimate.hours.{label} = {shown}")
@@ -371,5 +388,5 @@ def reconcile(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) 
     if not roles:
         problems.append("roles.*: no role nodes")
     # each role is itself a sum over every item, so its rounding is bounded by items + roles terms, not roles alone
-    check_sum("sum of roles.*", "effort.base_total", roles, base_total, terms=len(roles) + len(items))
+    check_sum("sum of roles.*", "effort.base_total", roles, base_total, terms=role_terms(len(roles), len(parts)))
     return problems

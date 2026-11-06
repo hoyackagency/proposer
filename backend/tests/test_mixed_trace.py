@@ -69,6 +69,32 @@ def test_tampered_line_detected():
     assert any(p.startswith("effort.total.P70: sum of effort.line.*.P70") for p in problems), problems
 
 
+
+def _tamper(trace, node_id):
+    broken = [dict(n) for n in trace]
+    hit = [n for n in broken if n["node_id"] == node_id]
+    assert len(hit) == 1, node_id
+    hit[0]["output"] = {**hit[0]["output"], "value": str(D(hit[0]["output"]["value"]) + 1)}
+    return broken
+
+
+def test_tampered_total_detected():
+    result = run_engines(mixed_input())
+    problems = reconcile(_tamper(result.trace, "effort.total.P70"), result.outputs)
+    assert any(p.startswith("effort.total.P70: sum of effort.line.*.P70") for p in problems), problems
+
+
+def test_tampered_line_base_detected():
+    result = run_engines(mixed_input())
+    problems = reconcile(_tamper(result.trace, "effort.line.WP-003.base"), result.outputs)
+    assert any(p.startswith("effort.base_total: sum of effort.line.*.base") for p in problems), problems
+
+
+def test_tampered_role_detected():
+    result = run_engines(mixed_input())
+    problems = reconcile(_tamper(result.trace, "roles.devops"), result.outputs)
+    assert any(p.startswith("effort.base_total: sum of roles.*") for p in problems), problems
+
 def test_tampered_display_detected():
     result = run_engines(mixed_input())
     broken = [dict(n) for n in result.trace]

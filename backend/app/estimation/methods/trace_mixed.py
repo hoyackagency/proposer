@@ -19,7 +19,8 @@ from app.estimation.methods.aggregate import SFP_METHOD, MixedEstimate
 from app.estimation.methods.calculators import PackageEstimate
 from app.estimation.registry import Registry
 from app.estimation.trace import (
-    ALLOCATION_NOTE, P50_NOTE, CalculationNode, NodeInput, _Builder, _close, multiplier_node, trace_estimate, weakest,
+    ALLOCATION_NOTE, P50_NOTE, CalculationNode, NodeInput, _Builder, multiplier_node, reconcile_core, trace_estimate,
+    trace_nodes, weakest,
 )
 
 RATE_NODE = "benchmark.rate_per_sfp"
@@ -178,50 +179,8 @@ def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, It
 
 def reconcile_mixed(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) -> list[str]:
     """Differences between a mixed trace and the run outputs; empty when they agree (rules as in reconcile)."""
-    found = {n.node_id: n for n in (x if isinstance(x, CalculationNode) else CalculationNode.model_validate(x) for x in nodes)}
-    problems: list[str] = []
-
-    def value(node_id: str) -> Decimal | None:
-        node = found.get(node_id)
-        if node is None:
-            problems.append(f"{node_id}: node missing")
-            return None
-        return Decimal(node.output.value)
-
-    def check_sum(label: str, node_id: str, parts: list[Decimal], total: Decimal | None, terms: int | None = None) -> None:
-        if total is None:
-            return
-        got = sum(parts, Decimal(0))
-        if not _close(got, total, terms if terms is not None else len(parts)):
-            problems.append(f"{node_id}: {label} = {got} but {node_id} = {total}")
-
-    estimate = outputs.get("estimate", {})
-    base_total = value("effort.base_total")
-    lines = [Decimal(n.output.value) for nid, n in found.items() if nid.startswith("effort.line.") and nid.endswith(".base")]
-    if not lines:
-        problems.append("effort.line.*: no line nodes")
-    check_sum("sum of effort.line.*.base", "effort.base_total", lines, base_total)
-    if base_total is not None and "base_hours" in estimate and base_total != Decimal(estimate["base_hours"]):
-        problems.append(f"effort.base_total: {base_total} but outputs estimate.base_hours = {estimate['base_hours']}")
-    for label, shown in estimate.get("hours", {}).items():
-        total_id = f"effort.total.{label}"
-        total = value(total_id)
-        parts = [n for nid, n in found.items() if nid.startswith("effort.line.") and nid.endswith(f".{label}")]
-        check_sum(f"sum of effort.line.*.{label}", total_id, [Decimal(n.output.value) for n in parts], total)
-        displays = [Decimal(n.display.value) if n.display else None for n in parts]
-        if None in displays:
-            problems.append(f"{total_id}: a line {label} node has no display value")
-            continue
-        shown_sum = sum(displays, Decimal(0))
-        if shown_sum != Decimal(shown):
-            problems.append(f"{total_id}: sum of line {label} display = {shown_sum} but outputs estimate.hours.{label} = {shown}")
-        node = found.get(total_id)
-        if node is not None and (node.display is None or Decimal(node.display.value) != Decimal(shown)):
-            problems.append(f"{total_id}: display = {node.display.value if node.display else None} but outputs estimate.hours.{label} = {shown}")
-    roles = [Decimal(n.output.value) for nid, n in found.items() if nid.startswith("roles.")]
-    if not roles:
-        problems.append("roles.*: no role nodes")
+    found = trace_nodes(nodes)
     # each role sums package role nodes, which sum item activity hours or lines: bound the rounding by all those terms
     leaves = sum(1 for nid in found if (nid.startswith("pkg.") and nid.endswith(".base")) or ".roles." in nid)
-    check_sum("sum of roles.*", "effort.base_total", roles, base_total, terms=len(roles) + len(lines) + leaves)
-    return problems
+    return reconcile_core(found, outputs, base_prefix="effort.line.", alloc_prefix="effort.line.", noun="line",
+                          role_terms=lambda roles, lines: roles + lines + leaves, empty_base="effort.line.*: no line nodes")
