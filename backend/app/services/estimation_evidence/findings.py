@@ -100,10 +100,11 @@ def _method_findings(session: Session, run: EngineRun) -> list[Finding]:
             name = "coverage_" + code if code != "incremental_overlap" else code
             found.append(_issue_finding(name, severity, matching, what))
     packages = [p for p in outputs.get("packages", []) if isinstance(p, dict)]
-    judged = [p["package_id"] for p in packages if p.get("evidence_status") == "judgment"]
+    judged = [p["package_id"] for p in packages
+              if p.get("evidence_status") == "judgment" and p.get("method") != "sfp_parametric"]
     if judged:
         found.append(Finding("judgment_packages", "warn",
-                             f"{len(judged)} work package(s) rest on judgment alone, not on measured or published evidence.",
+                             f"{len(judged)} work package(s) rest on judgment, not on measured or published evidence.",
                              judged))
     unreviewed = [(p.get("package_id"), w) for p in packages for w in p.get("warnings", []) if "not reviewed" in w]
     if unreviewed:
@@ -119,6 +120,16 @@ def _method_findings(session: Session, run: EngineRun) -> list[Finding]:
             found.append(Finding("check_divergent_unreconciled", "warn",
                                  "commitment is held until the divergence is reconciled (spec 9.3); Phase 4 enforces this",
                                  divergent))
+        by_agent = [c["id"] for c in checks if c.get("channel") == "mcp"]
+        if by_agent:
+            found.append(Finding("check_recorded_by_agent", "warn",
+                                 "An independent check was recorded by an agent over MCP; its independence is "
+                                 "self-attested, not confirmed by the owner.", by_agent))
+        reconciled_by_agent = [c["id"] for c in checks if (c.get("latest_reconciliation") or {}).get("channel") == "mcp"]
+        if reconciled_by_agent:
+            found.append(Finding("check_reconciled_by_agent", "warn",
+                                 "A check divergence was reconciled by an agent over MCP, not confirmed by the owner.",
+                                 reconciled_by_agent))
         rows = ((outputs.get("internal") or {}).get("economics")) or []
         uncalculated = [r for r in rows if isinstance(r, dict) and r.get("status") == "not_calculated"]
         if uncalculated:

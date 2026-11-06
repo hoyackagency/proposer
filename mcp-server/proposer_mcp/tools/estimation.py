@@ -96,7 +96,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         "classifications"|"primary_estimate"|"benchmark"], "package": <a work package of the same method, as in
         run_engines>}. The check is independent only when authored independently and nothing but the requirements
         baseline was shared; otherwise it is recorded as dependent. Returns the check with its divergence from the
-        primary P50 and its state (within_threshold or divergent_unreconciled)."""
+        primary P50 and its state (within_threshold or divergent_unreconciled). A check recorded over MCP is flagged
+        (check_recorded_by_agent): its independence is self-attested. Record one only on an explicit owner instruction."""
         return client.post(f"/proposals/{proposal_id}/engine-runs/{run_id}/checks", json=check)
 
     @mcp.tool()
@@ -109,6 +110,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
     def reconcile_independent_check(proposal_id: str, check_id: str, explanation: str, action: str) -> dict:
         """Record the reconciliation of a divergent check. action is accept_primary, revise_primary or
         accept_check_conditional. explanation is plain words (up to 1000 characters, no money, percentages or hours).
-        A check within its threshold has nothing to reconcile (409)."""
+        A check within its threshold has nothing to reconcile (409). A reconciliation made over MCP is flagged
+        (check_reconciled_by_agent) as not confirmed by the owner: send it only on an explicit owner instruction."""
         return client.post(f"/proposals/{proposal_id}/estimate-checks/{check_id}/reconcile",
                            json={"explanation": explanation, "action": action})

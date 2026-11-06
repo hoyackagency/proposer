@@ -79,7 +79,14 @@ def test_coverage_excluded_finding(db):  # noqa: F811
 def test_judgment_packages_finding(db):  # noqa: F811
     session, proposal = db
     judged = codes(session, make(session, proposal))["judgment_packages"]
-    assert judged.severity == "warn" and judged.ids == ["WP-001", "WP-002", "WP-003"]
+    assert judged.severity == "warn" and judged.ids == ["WP-002", "WP-003"]  # the SFP package is not listed
+    assert "judgment alone" not in judged.message
+
+
+def test_plain_sfp_package_is_not_judgment_package(db):  # noqa: F811
+    session, proposal = db
+    run = make(session, proposal, [sfp_package(), analogy_package("reviewed")])
+    assert "judgment_packages" not in codes(session, run)
 
 
 def test_unreviewed_comparable_finding(db):  # noqa: F811
@@ -107,6 +114,28 @@ def test_no_independent_check_then_divergent_then_reconciled(db):  # noqa: F811
     assert "check_divergent_unreconciled" not in codes(session, run)
 
 
+def test_agent_recorded_and_reconciled_checks_are_flagged(db):  # noqa: F811
+    from app.services.estimation_evidence.checks import reconcile_check
+
+    session, proposal = db
+    run = make(session, proposal)
+    ui = record_check(session, proposal.id, run.id, check_data(ratio(run, "1.5")), "ui")
+    found = codes(session, run)
+    assert "check_recorded_by_agent" not in found and "check_reconciled_by_agent" not in found
+    reconcile_check(session, proposal.id, ui.id, "Owner view.", "accept_primary", "ui")
+    assert "check_reconciled_by_agent" not in codes(session, run)
+    agent = record_check(session, proposal.id, run.id, check_data(ratio(run, "1.5")), "mcp")
+    found = codes(session, run)
+    assert found["check_recorded_by_agent"].severity == "warn" and found["check_recorded_by_agent"].ids == [str(agent.id)]
+    assert found["check_recorded_by_agent"].message == (
+        "An independent check was recorded by an agent over MCP; its independence is self-attested, "
+        "not confirmed by the owner.")
+    reconcile_check(session, proposal.id, agent.id, "Agent view.", "accept_primary", "mcp")
+    flagged = codes(session, run)["check_reconciled_by_agent"]
+    assert flagged.severity == "warn" and flagged.ids == [str(agent.id)]
+    assert flagged.message == "A check divergence was reconciled by an agent over MCP, not confirmed by the owner."
+
+
 def test_labor_cost_not_calculated_without_rates(db):  # noqa: F811
     session, proposal = db
     found = codes(session, make(session, proposal))
@@ -132,7 +161,7 @@ def test_findings_route_for_unoffered_run(api):  # noqa: F811
     run_id = created.json()["id"]
     body = http.get(f"{base}/engine-runs/{run_id}/findings").json()
     assert body["run_id"] == run_id and body["offered"] is False
-    assert {"judgment_packages", "no_independent_check"} <= {f["code"] for f in body["findings"]}
+    assert {"no_independent_check"} <= {f["code"] for f in body["findings"]}
     assert set(body["findings"][0]) == {"code", "severity", "message", "ids"}
     assert http.get(f"{base}/engine-runs/{uuid4()}/findings").status_code == 404
     assert http.get(f"/api/v1/proposals/{uuid4()}/engine-runs/{run_id}/findings").status_code == 404
@@ -142,7 +171,7 @@ def test_set_offer_not_blocked_by_warn_findings(db):  # noqa: F811
     session, proposal = db
     run = make(session, proposal, [sfp_package(), security_package()])
     found = codes(session, run)
-    assert found["coverage_gap"].severity == "warn" and found["judgment_packages"].severity == "warn"
+    assert found["coverage_gap"].severity == "warn" and found["judgment_packages"].ids == ["WP-003"]
     assert not [f for f in found.values() if f.severity == "block"]
     service.adopt(session, proposal.id, run.id)
     row = next(r["row_id"] for r in run.outputs["client"]["menu"] if r["priced"] and r["selectable"])
