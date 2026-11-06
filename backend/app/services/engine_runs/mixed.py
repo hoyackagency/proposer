@@ -5,6 +5,7 @@ Writes ``outputs.coverage`` and ``outputs.benchmarks`` as soon as they are known
 benchmark stops still shows them; then ``outputs.estimate`` (the legacy keys plus ``method: mixed``) and
 ``outputs.packages``. The rest of the pipeline (critical path, menu, target, client block) is shared with legacy."""
 
+import logging
 from decimal import Decimal
 
 from app.estimation.engine.estimate import EstimateOptions
@@ -12,12 +13,15 @@ from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.methods.aggregate import SFP_METHOD, MixedEstimate, assess_mixed_scope, estimate_mixed_scope
 from app.estimation.methods.benchmarks import BenchmarkDecision
 from app.estimation.methods.catalog_loader import MethodCatalog
+from app.estimation.methods.trace_mixed import build_mixed_trace
 from app.estimation.registry import Registry
 from app.services.engine_runs.pipeline import PERCENTILES, jsonable
 from app.services.engine_runs.schemas import EngineRunInput
 from app.services.pricing.sliding_rate import Plan, m_role
 
-MIXED_TRACE_PENDING = "mixed trace not built"
+logger = logging.getLogger(__name__)
+
+MIXED_TRACE_STOPPED = "the run stopped before the estimate"
 
 
 def counting_edition(catalog: MethodCatalog) -> str:
@@ -57,6 +61,18 @@ def _packages(inputs: EngineRunInput, mixed: MixedEstimate, catalog: MethodCatal
 
 def _milestones(mixed: MixedEstimate) -> list[dict]:
     return [{"id": mid, "r_ids": list(group)} for mid, group in zip(mixed.milestone_ids, mixed.milestone_groups)]
+
+
+def mixed_trace(mixed: MixedEstimate, reg: Registry, classes: list[ItemClassification], state: str,
+                adopted: str) -> tuple[list[dict] | None, str | None]:
+    """The mixed calculation trace as JSON-ready nodes, or why it could not be built. Never raises: the trace explains
+    a run, it must not change one."""
+    try:
+        nodes = build_mixed_trace(mixed, reg, {c.item_id: c for c in classes}, state, adopted.replace(" ", "-"))
+        return [node.model_dump(mode="json") for node in nodes], None
+    except Exception as exc:  # noqa: BLE001 - any failure is recorded as a run warning
+        logger.exception("mixed calculation trace failed")
+        return None, f"{type(exc).__name__}: {exc}"
 
 
 def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: FunctionList, classes: list[ItemClassification],

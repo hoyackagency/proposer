@@ -72,7 +72,7 @@ def test_mixed_run_completes_and_prices():
     assert out["benchmarks"]["decision"]["selected"] == "isbsg_sar2010_t7_team_1_4"
     assert [p["package_id"] for p in out["packages"]] == ["WP-001", "WP-002", "WP-003"]
     assert out["packages"][1]["base_hours"] == "40" and out["packages"][2]["judgment_range"] == ["16", "24", "40"]
-    assert result.trace is None and result.trace_error == "mixed trace not built"
+    assert result.trace and result.trace_error is None
     for key in ("cost", "margin", "markup", "labor"):
         assert key not in json.dumps(client)
 
@@ -113,7 +113,7 @@ def test_stopped_run_shows_its_ledger():
     assert result.status == "needs_review" and result.reason.startswith("coverage ledger: ")
     assert any(i["code"] == "duplicate_owner" for i in result.outputs["coverage"]["issues"])
     assert result.outputs["benchmarks"]["assessments"]
-    assert "estimate" not in result.outputs and result.trace_error is None
+    assert "estimate" not in result.outputs and result.trace_error == "the run stopped before the estimate"
 
 
 def test_dependency_cycle_stops_the_run():

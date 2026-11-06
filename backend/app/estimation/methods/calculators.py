@@ -25,6 +25,12 @@ class LineResult:
 
 
 @dataclass(frozen=True)
+class AdjustmentResult:
+    delta_hours: Decimal
+    evidence_status: str
+
+
+@dataclass(frozen=True)
 class ComparableResult:
     project_ref: str
     version: str
@@ -32,6 +38,7 @@ class ComparableResult:
     adjusted_hours: Decimal
     actuals_status: str
     evidence_status: str
+    adjustments: tuple[AdjustmentResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -47,6 +54,7 @@ class PackageEstimate:
     comparables: tuple[ComparableResult, ...] = ()
     judgment_range: tuple[Decimal, Decimal, Decimal] | None = None
     warnings: tuple[str, ...] = ()
+    role_split: dict[str, Decimal] | None = None   # analogy and expert judgment: the shares role_hours came from
 
 
 def _split(base: Decimal, role_split: dict[str, Decimal]) -> dict[str, Decimal]:
@@ -80,18 +88,19 @@ def _analogy(pkg: WorkPackageInput) -> PackageEstimate:
             warnings.append(f"{who}: actuals for {label} are not reviewed")
         evidence = weakest(["measured" if reviewed else "inferred", *(a.basis.status for a in comp.adjustments)])
         results.append(ComparableResult(comp.project_ref, comp.version, comp.actual_hours, adjusted,
-                                        comp.actuals_status, evidence))
+                                        comp.actuals_status, evidence,
+                                        tuple(AdjustmentResult(a.delta_hours, a.basis.status) for a in comp.adjustments)))
     base = sum((c.adjusted_hours for c in results), Decimal(0)) / len(results)
     return PackageEstimate(who, pkg.method, pkg.package_class, base, _split(base, pkg.role_split), tuple(pkg.covers),
                            weakest(c.evidence_status for c in results), comparables=tuple(results),
-                           warnings=tuple(warnings))
+                           warnings=tuple(warnings), role_split=dict(pkg.role_split))
 
 
 def _judgment(pkg: WorkPackageInput) -> PackageEstimate:
     j = pkg.judgment
     return PackageEstimate(pkg.package_id, pkg.method, pkg.package_class, j.likely_hours,
                            _split(j.likely_hours, pkg.role_split), tuple(pkg.covers), "judgment",
-                           judgment_range=(j.low_hours, j.likely_hours, j.high_hours))
+                           judgment_range=(j.low_hours, j.likely_hours, j.high_hours), role_split=dict(pkg.role_split))
 
 
 def package_estimate(pkg: WorkPackageInput) -> PackageEstimate:

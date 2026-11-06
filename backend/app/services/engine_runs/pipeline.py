@@ -382,11 +382,12 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         if snapshot is not None:
             locators = _locators(adopted, snapshot, snapshot_id)
         if inputs.packages:
-            from app.services.engine_runs.mixed import MIXED_TRACE_PENDING, mixed_estimate_stage  # mixed imports this module
+            from app.services.engine_runs.mixed import MIXED_TRACE_STOPPED, mixed_estimate_stage, mixed_trace  # mixed imports this module
 
+            trace_error = MIXED_TRACE_STOPPED  # until the estimate exists
             estimate, role_mix = mixed_estimate_stage(inputs, requirements, adopted, classes, reg, plan,
                                                       catalog or load_catalog(), out)
-            trace_error = MIXED_TRACE_PENDING
+            trace, trace_error = mixed_trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
             cp_hours = _critical_path(inputs, estimate, out, {k: sorted(v) for k, v in estimate.dependencies.items()},
                                       set(estimate.line_order))
         else:

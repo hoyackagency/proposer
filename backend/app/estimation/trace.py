@@ -11,7 +11,7 @@ Pure: no I/O, no database, no network, no LLM.
 from __future__ import annotations
 
 from decimal import Decimal, getcontext
-from typing import Any, Iterable, Literal
+from typing import Any, Callable, Iterable, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -22,7 +22,8 @@ from app.estimation.engine.schemas import ItemClassification
 from app.estimation.engine.uncertainty import _state as state_key
 from app.estimation.registry import Registry
 
-Unit = Literal["sfp", "person_hour", "person_hour_per_sfp", "ratio", "fraction", "year", "policy"]
+Unit = Literal["sfp", "person_hour", "person_hour_per_sfp", "ratio", "fraction", "year", "policy",
+               "ufp", "person_hour_per_ufp", "count", "person_hour_per_unit"]  # the last four: mixed runs (Phase 2)
 EvidenceStatus = Literal["measured", "published", "inferred", "judgment"]
 
 EVIDENCE_ORDER: tuple[str, ...] = ("measured", "published", "inferred", "judgment")  # strongest first
@@ -35,6 +36,8 @@ PERCENTILE_MAPPING = "split_lognormal_cone.v1"
 PERCENTILE_MAPPING_ASSERTION = "policy.cone_percentile_mapping"
 # AI reasons that come from the item's classification (the agent's identification), not from the PDR vintage guard.
 CLASSIFICATION_REASONS = frozenset({"no_majority", "ai_component", "override", "complexity_high", "class_ineligible"})
+P50_NOTE = "P50 carries no allowance"
+ALLOCATION_NOTE = "base + (total - base_total) x cv x base / sum(cv x base); display by hierarchical largest remainder"
 
 
 class _Frozen(BaseModel):
@@ -114,7 +117,7 @@ class _Builder:
         self.output[node_id] = node.output.value
 
 
-def _pdr_node(b: _Builder, estimate: Estimate) -> None:
+def _pdr_node(b: _Builder, estimate: Estimate, node_id: str = "pdr.selected") -> str:
     """Inputs are the selected row's constants (spec: the selection's constant_ids); the size that picked the row is in
     size.total and the rule that matched is in the note."""
     selection = estimate.pdr
@@ -128,7 +131,8 @@ def _pdr_node(b: _Builder, estimate: Estimate) -> None:
         inputs.append(b.literal("p50", selection.p50, "person_hour_per_sfp", assertion=f"pdr.{selection.source or 'override'}",
                                 status="judgment"))
     note = "; ".join(selection.selection_log) or None
-    b.add("pdr.selected", "pdr.select.v1", inputs, selection.p50, "person_hour_per_sfp", note=note)
+    b.add(node_id, "pdr.select.v1", inputs, selection.p50, "person_hour_per_sfp", note=note)
+    return node_id
 
 
 def _z_input(b: _Builder, percentile: int):
@@ -143,6 +147,19 @@ def _z_input(b: _Builder, percentile: int):
     raise ValueError(f"no z value for P{percentile}")
 
 
+def multiplier_node(b: _Builder, state: str, percentile: int, value: Decimal) -> str:
+    """``uncertainty.multiplier.P<p>``: the cone of the priced maturity state, mapped to a percentile by policy."""
+    key = state_key(state)
+    inputs = [b.const("cone_high", f"cone.{key}.high", "ratio"), b.const("cone_low", f"cone.{key}.low", "ratio"),
+              b.const("z90", "z.p90", "ratio"), _z_input(b, percentile),
+              (NodeInput(name="percentile_mapping", value=PERCENTILE_MAPPING, unit="policy",
+                         assertion_id=PERCENTILE_MAPPING_ASSERTION), "judgment")]
+    note = CONE_NOTE + (". P50: z = 0 (the median), so the multiplier is 1" if percentile == 50 else "")
+    node_id = f"uncertainty.multiplier.P{percentile}"
+    b.add(node_id, "split_lognormal_cone.v1", inputs, value, "ratio", note=note)
+    return node_id
+
+
 def build_trace(
     estimate: Estimate,
     reg: Registry,
@@ -150,86 +167,33 @@ def build_trace(
     maturity_state: str,
     *,
     adopted: str = "majority",
+    prefix: str = "",
+    totals: bool = True,
 ) -> list[CalculationNode]:
     """The calculation nodes of one estimate, upstream first.
 
     ``adopted`` (keyword-only) labels the identification the function list and classifications came from:
     ``"majority"`` or ``"run-N"`` (the run outputs' ``gate.adopted`` with the space hyphenated). Inputs that came
     from that identification (item sizes, the classification behind AI reasons and role routing) carry
-    ``assertion_id = "identification.<adopted>"`` and are rated ``inferred``."""
-    if state_key(maturity_state) != state_key(estimate.state):
-        raise ValueError(f"maturity state {maturity_state!r} is not the estimate's {estimate.state!r}")
+    ``assertion_id = "identification.<adopted>"`` and are rated ``inferred``.
+
+    ``prefix`` is put in front of every node id (a package sub-trace, ``pkg.<WP>.``); ``totals=False`` leaves out
+    the base total, the multipliers, the totals and the per-requirement percentiles (the caller traces them for the
+    whole run). The defaults give the legacy trace."""
     b = _Builder(reg, f"identification.{adopted}")
-    ratio_ids = ratio_constant_ids(estimate.development_type)
+    trace_estimate(b, estimate, classifications, maturity_state, prefix=prefix, totals=totals)
+    return b.nodes
 
-    # size and PDR
-    for item in estimate.items:
-        if not item.weight_id:
-            raise ValueError(f"item {item.item_id} has no SFP weight id")
-        b.add(f"size.item.{item.item_id}", "sfp.item_weight.v1", [b.const("weight", item.weight_id, "sfp", identified=True)],
-              item.sfp, "sfp")
-    b.add("size.total", "sfp.sum.v1", [b.node(i.item_id, f"size.item.{i.item_id}", "sfp") for i in estimate.items], estimate.size, "sfp")
-    _pdr_node(b, estimate)
 
-    # per item: Level 1, activity split, AI reduction, item base
-    ratio_sum = sum((reg[cid] for cid in ratio_ids.values()), Decimal(0))
-    ratio_sum_status = weakest(PROVENANCE_EVIDENCE[reg.constant(cid).provenance_class] for cid in ratio_ids.values())
-    for item in estimate.items:
-        prefix = f"effort.item.{item.item_id}"
-        b.add(f"{prefix}.level1", "effort.level1.size_times_pdr.v1",
-              [b.node("size", f"size.item.{item.item_id}", "sfp"), b.node("pdr_p50", "pdr.selected", "person_hour_per_sfp")],
-              item.level1, "person_hour")
-        for a in ACTIVITIES:
-            inputs = [b.node("level1", f"{prefix}.level1", "person_hour"), b.const("ratio", ratio_ids[a], "ratio"),
-                      b.literal("ratio_sum", ratio_sum, "ratio", status=ratio_sum_status)]
-            if a in estimate.activities:
-                b.add(f"{prefix}.{a}", "activity_split.ratio.v1", inputs, item.activity_hours[a], "person_hour")
-            else:
-                b.add(f"{prefix}.{a}", "activity_split.ratio.v1", inputs, Decimal(0), "person_hour", note="excluded")
-        for a in AI_ACTIVITIES:
-            if item.ai_reason == "eligible":
-                r_input = b.const("r", "ai.r.anchor", "fraction", identified=True)
-            elif item.ai_reason == "vintage_guard":  # the PDR row is AI-inclusive (or too recent): r = 0 rests on it
-                r_input = b.literal("r", Decimal(0), "fraction", status=b.status["pdr.selected"])
-                cutoff = b.const("vintage_cutoff_year", "ai.vintage_cutoff_year", "year")  # the POLICY behind r = 0
-            else:
-                r_input = b.literal("r", Decimal(0), "fraction",
-                                    assertion=b.identification if item.ai_reason in CLASSIFICATION_REASONS else None,
-                                    status="inferred" if item.ai_reason in CLASSIFICATION_REASONS else None)
-            baseline = item.activity_hours[a] if a in estimate.activities else Decimal(0)
-            ai_inputs = [b.node("baseline_hours", f"{prefix}.{a}", "person_hour"), r_input]
-            if item.ai_reason == "vintage_guard":
-                ai_inputs.append(cutoff)
-            b.add(f"ai.item.{item.item_id}.{a}", "ai.reduce_by_r.v1", ai_inputs,
-                  baseline * item.ai_r, "person_hour", note=None if item.ai_reason == "eligible" else item.ai_reason)
-        base_inputs = []
-        for a in ACTIVITIES:
-            base_inputs.append(b.node(a, f"{prefix}.{a}", "person_hour"))
-            if a in AI_ACTIVITIES:
-                base_inputs.append(b.node(f"{a}.ai_reduction", f"ai.item.{item.item_id}.{a}", "person_hour"))
-        b.add(f"{prefix}.base", "effort.item_base.sum_minus_ai.v1", base_inputs, item.base, "person_hour",
-              note="sum of the activity hours less each AI reduction")
-
-    # requirement bases and the base total
-    for r_id, base in estimate.base_by_requirement.items():
-        b.add(f"effort.requirement.{r_id}.base", "sum.v1",
-              [b.node(i.item_id, f"effort.item.{i.item_id}.base", "person_hour") for i in estimate.items if i.primary_r_id == r_id],
-              base, "person_hour")
+def _totals(b: _Builder, estimate: Estimate) -> None:
+    """The base total, the uncertainty multipliers, the totals and the allocation to requirements (legacy runs)."""
     b.add("effort.base_total", "sum.v1",
           [b.node(r_id, f"effort.requirement.{r_id}.base", "person_hour") for r_id in estimate.base_by_requirement],
           estimate.base, "person_hour")
-
-    # uncertainty, totals and the allocation to requirements
-    key = state_key(maturity_state)
     for p in sorted(estimate.multipliers):
-        inputs = [b.const("cone_high", f"cone.{key}.high", "ratio"), b.const("cone_low", f"cone.{key}.low", "ratio"),
-                  b.const("z90", "z.p90", "ratio"), _z_input(b, p),
-                  (NodeInput(name="percentile_mapping", value=PERCENTILE_MAPPING, unit="policy",
-                             assertion_id=PERCENTILE_MAPPING_ASSERTION), "judgment")]
-        note = CONE_NOTE + (". P50: z = 0 (the median), so the multiplier is 1" if p == 50 else "")
-        b.add(f"uncertainty.multiplier.P{p}", "split_lognormal_cone.v1", inputs, estimate.multipliers[p], "ratio", note=note)
+        multiplier_id = multiplier_node(b, estimate.state, p, estimate.multipliers[p])
         b.add(f"effort.total.P{p}", "effort.total.base_times_multiplier.v1",
-              [b.node("base_total", "effort.base_total", "person_hour"), b.node("multiplier", f"uncertainty.multiplier.P{p}", "ratio")],
+              [b.node("base_total", "effort.base_total", "person_hour"), b.node("multiplier", multiplier_id, "ratio")],
               estimate.totals[p], "person_hour", display=estimate.displayed[p].total)
         for r_id in estimate.base_by_requirement:
             cv_class = estimate.cv_class_by_requirement[r_id]
@@ -239,16 +203,91 @@ def build_trace(
                    b.node("base_total", "effort.base_total", "person_hour"),
                    b.const("cv", f"cv.{cv_class}", "ratio")],
                   estimate.requirement_hours[p][r_id], "person_hour", display=estimate.displayed[p].requirements[r_id],
-                  note="P50 carries no allowance" if p == 50 else
-                  "base + (total - base_total) x cv x base / sum(cv x base); display by hierarchical largest remainder")
+                  note=P50_NOTE if p == 50 else ALLOCATION_NOTE)
+
+
+def trace_estimate(
+    b: _Builder,
+    estimate: Estimate,
+    classifications: dict[str, ItemClassification],
+    maturity_state: str,
+    *,
+    prefix: str = "",
+    totals: bool = True,
+    rate: Callable[[_Builder, Estimate], str] | None = None,
+) -> None:
+    """Add one estimate's nodes to ``b`` (see build_trace). ``rate`` adds the node the Level 1 effort reads its hours
+    per SFP from and returns its id; by default the PDR selection, ``<prefix>pdr.selected``. A mixed run passes the
+    normalized benchmark rate (``benchmark.rate_per_sfp``) instead."""
+    if state_key(maturity_state) != state_key(estimate.state):
+        raise ValueError(f"maturity state {maturity_state!r} is not the estimate's {estimate.state!r}")
+    reg = b.reg
+    ratio_ids = ratio_constant_ids(estimate.development_type)
+    P = prefix
+
+    # size and PDR
+    for item in estimate.items:
+        if not item.weight_id:
+            raise ValueError(f"item {item.item_id} has no SFP weight id")
+        b.add(f"{P}size.item.{item.item_id}", "sfp.item_weight.v1", [b.const("weight", item.weight_id, "sfp", identified=True)],
+              item.sfp, "sfp")
+    b.add(f"{P}size.total", "sfp.sum.v1", [b.node(i.item_id, f"{P}size.item.{i.item_id}", "sfp") for i in estimate.items], estimate.size, "sfp")
+    rate_id = rate(b, estimate) if rate is not None else _pdr_node(b, estimate, f"{P}pdr.selected")
+
+    # per item: Level 1, activity split, AI reduction, item base
+    ratio_sum = sum((reg[cid] for cid in ratio_ids.values()), Decimal(0))
+    ratio_sum_status = weakest(PROVENANCE_EVIDENCE[reg.constant(cid).provenance_class] for cid in ratio_ids.values())
+    for item in estimate.items:
+        item_prefix = f"{P}effort.item.{item.item_id}"
+        b.add(f"{item_prefix}.level1", "effort.level1.size_times_pdr.v1",
+              [b.node("size", f"{P}size.item.{item.item_id}", "sfp"), b.node("pdr_p50", rate_id, "person_hour_per_sfp")],
+              item.level1, "person_hour")
+        for a in ACTIVITIES:
+            inputs = [b.node("level1", f"{item_prefix}.level1", "person_hour"), b.const("ratio", ratio_ids[a], "ratio"),
+                      b.literal("ratio_sum", ratio_sum, "ratio", status=ratio_sum_status)]
+            if a in estimate.activities:
+                b.add(f"{item_prefix}.{a}", "activity_split.ratio.v1", inputs, item.activity_hours[a], "person_hour")
+            else:
+                b.add(f"{item_prefix}.{a}", "activity_split.ratio.v1", inputs, Decimal(0), "person_hour", note="excluded")
+        for a in AI_ACTIVITIES:
+            if item.ai_reason == "eligible":
+                r_input = b.const("r", "ai.r.anchor", "fraction", identified=True)
+            elif item.ai_reason == "vintage_guard":  # the PDR row is AI-inclusive (or too recent): r = 0 rests on it
+                r_input = b.literal("r", Decimal(0), "fraction", status=b.status[rate_id])
+                cutoff = b.const("vintage_cutoff_year", "ai.vintage_cutoff_year", "year")  # the POLICY behind r = 0
+            else:
+                r_input = b.literal("r", Decimal(0), "fraction",
+                                    assertion=b.identification if item.ai_reason in CLASSIFICATION_REASONS else None,
+                                    status="inferred" if item.ai_reason in CLASSIFICATION_REASONS else None)
+            baseline = item.activity_hours[a] if a in estimate.activities else Decimal(0)
+            ai_inputs = [b.node("baseline_hours", f"{item_prefix}.{a}", "person_hour"), r_input]
+            if item.ai_reason == "vintage_guard":
+                ai_inputs.append(cutoff)
+            b.add(f"{P}ai.item.{item.item_id}.{a}", "ai.reduce_by_r.v1", ai_inputs,
+                  baseline * item.ai_r, "person_hour", note=None if item.ai_reason == "eligible" else item.ai_reason)
+        base_inputs = []
+        for a in ACTIVITIES:
+            base_inputs.append(b.node(a, f"{item_prefix}.{a}", "person_hour"))
+            if a in AI_ACTIVITIES:
+                base_inputs.append(b.node(f"{a}.ai_reduction", f"{P}ai.item.{item.item_id}.{a}", "person_hour"))
+        b.add(f"{item_prefix}.base", "effort.item_base.sum_minus_ai.v1", base_inputs, item.base, "person_hour",
+              note="sum of the activity hours less each AI reduction")
+
+    # requirement bases and the base total
+    for r_id, base in estimate.base_by_requirement.items():
+        b.add(f"{P}effort.requirement.{r_id}.base", "sum.v1",
+              [b.node(i.item_id, f"{P}effort.item.{i.item_id}.base", "person_hour") for i in estimate.items if i.primary_r_id == r_id],
+              base, "person_hour")
+    if totals:
+        _totals(b, estimate)
 
     # roles (K-ROLE-MAP over adjusted P50 activity hours)
     role_inputs: dict[str, list] = {role: [] for role in ROLES}
 
     def adjusted(role: str, item_id: str, activity: str, identified: bool = False) -> None:
-        role_inputs[role].append(b.node(f"{item_id}.{activity}", f"effort.item.{item_id}.{activity}", "person_hour", identified=identified))
+        role_inputs[role].append(b.node(f"{item_id}.{activity}", f"{P}effort.item.{item_id}.{activity}", "person_hour", identified=identified))
         if activity in AI_ACTIVITIES:
-            role_inputs[role].append(b.node(f"{item_id}.{activity}.ai_reduction", f"ai.item.{item_id}.{activity}", "person_hour",
+            role_inputs[role].append(b.node(f"{item_id}.{activity}.ai_reduction", f"{P}ai.item.{item_id}.{activity}", "person_hour",
                                             identified=identified))
 
     for item in estimate.items:
@@ -266,10 +305,9 @@ def build_trace(
         adjusted("engineer_qa", item.item_id, "test")
         adjusted("devops", item.item_id, "implement")
     for role in ROLES:
-        b.add(f"roles.{role}", "roles.k_role_map.v1", role_inputs[role], estimate.role_hours[role], "person_hour",
+        b.add(f"{P}roles.{role}", "roles.k_role_map.v1", role_inputs[role], estimate.role_hours[role], "person_hour",
               note="K-ROLE-MAP: plan -> PM; specify, design -> senior; build -> engineer (senior at CPLX High+, DevOps for "
                    "cloud/infra/CI-CD); test -> engineer/QA; implement -> DevOps; AI reductions subtracted")
-    return b.nodes
 
 
 # --- reconciliation ---------------------------------------------------------------------------------------------
@@ -287,6 +325,10 @@ def reconcile(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) 
     Full-precision sums are compared within the summation's own rounding (n ulps at the Decimal context precision):
     the engine sums the same Decimals in requirement order, so an exact match is not guaranteed in the last digit.
     Displayed (rounded) values must match exactly."""
+    if (outputs.get("estimate") or {}).get("method") == "mixed":
+        from app.estimation.methods.trace_mixed import reconcile_mixed  # the mixed module builds on this one
+
+        return reconcile_mixed(nodes, outputs)
     found = {n.node_id: n for n in (x if isinstance(x, CalculationNode) else CalculationNode.model_validate(x) for x in nodes)}
     problems: list[str] = []
 
