@@ -40,6 +40,15 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
     queryFn: () => api.engineRun(proposalId, adopted!.id),
     enabled: Boolean(adopted),
   });
+  // The run whose panels are shown: the one picked with View, else the adopted run, else the newest.
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const newest = runs.data?.reduce((a, b) => (b.created_at > a.created_at ? b : a));
+  const viewed = runs.data?.find((run) => run.id === pickedId) ?? adopted ?? newest;
+  const viewedDetail = useQuery({
+    queryKey: ["engine-run", proposalId, viewed?.id],
+    queryFn: () => api.engineRun(proposalId, viewed!.id),
+    enabled: Boolean(viewed),
+  });
   const status = useQuery({ queryKey: ["engine-offer", proposalId], queryFn: () => api.engineOfferStatus(proposalId) });
   // An edit or an offer change during the automatic review cancels its master revision (the packet hash
   // includes the bound pricing), so saving, adopting and choosing or clearing the offer wait for it.
@@ -105,6 +114,9 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
               <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending} isDisabled={reviewRunning}
                 title={reviewTitle}>Adopt</Button>
             )}
+            {viewed?.id === run.id
+              ? <Badge variant="outline">viewing</Badge>
+              : <Button size="xs" variant="outline" onClick={() => setPickedId(run.id)}>View</Button>}
             {run.reason && <Text fontSize="sm" color="gray.600">{run.reason}</Text>}
           </HStack>
         ))}
@@ -138,14 +150,15 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
             title={reviewTitle}>Save descriptions</Button></Box>
         </Stack>
       )}
-      {adopted && (
+      {viewed && (
         <Box mb={4}>
+          <Text fontSize="sm" mb={1}>Viewing the run from {new Date(viewed.created_at).toLocaleString()} ({viewed.status})</Text>
           <Button size="xs" variant="outline" onClick={() => setShowCalc(!showCalc)}>{showCalc ? "Hide calculations" : "Calculations"}</Button>
-          {showCalc && <EngineCalculations key={adopted.id} proposalId={proposalId} runId={adopted.id} />}
-          {detail.data && detail.data.id === adopted.id && (
+          {showCalc && <EngineCalculations key={viewed.id} proposalId={proposalId} runId={viewed.id} />}
+          {viewedDetail.data && viewedDetail.data.id === viewed.id && (
             <>
-              <EngineCoverage key={`coverage-${adopted.id}`} run={detail.data} />
-              <EngineChecks key={`checks-${adopted.id}`} proposalId={proposalId} run={detail.data} />
+              <EngineCoverage key={`coverage-${viewed.id}`} run={viewedDetail.data} />
+              <EngineChecks key={`checks-${viewed.id}`} proposalId={proposalId} run={viewedDetail.data} />
             </>
           )}
         </Box>

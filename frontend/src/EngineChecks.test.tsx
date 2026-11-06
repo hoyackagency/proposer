@@ -19,7 +19,7 @@ function setup(opts: { checks?: EngineCheck[]; r?: EngineRun; offered?: boolean 
   vi.spyOn(api, "listEngineChecks").mockResolvedValue(opts.checks ?? []);
   vi.spyOn(api, "getEngineRunFindings").mockResolvedValue({
     run_id: "r", offered: opts.offered ?? false,
-    findings: [{ code: "W", severity: "warn", message: "Warning thing", ids: [] }, { code: "I", severity: "info", message: "Info thing", ids: [] }],
+    findings: [{ code: "B", severity: "block", message: "Blocking thing", ids: [] }, { code: "W", severity: "warn", message: "Warning thing", ids: [] }, { code: "I", severity: "info", message: "Info thing", ids: [] }],
   });
   return render(
     <ChakraProvider>
@@ -40,7 +40,7 @@ it("reconcile posts explanation and action and refetches", async () => {
   const post = vi.spyOn(api, "reconcileEngineCheck").mockResolvedValue({} as never);
   setup({ checks: [check()] });
   const list = vi.mocked(api.listEngineChecks);
-  expect(await screen.findByText("independent")).toBeTruthy();
+  expect(await screen.findByText("Independent")).toBeTruthy();
   const before = list.mock.calls.length;
   await userEvent.type(screen.getByRole("textbox", { name: "Reconciliation explanation" }), "  vendor quote differs  ");
   await userEvent.selectOptions(screen.getByRole("combobox", { name: "Reconciliation action" }), "revise_primary");
@@ -58,6 +58,7 @@ it("offers no reconcile form on a within-threshold check", async () => {
 it("shows findings for a non-offered run", async () => {
   setup({ offered: false });
   expect(await screen.findByText("Warning thing")).toBeTruthy();
+  expect(screen.getByTestId("finding-block").textContent).toContain("Blocking thing");
   expect(screen.getByTestId("finding-warn").textContent).toContain("Warning thing");
   expect(screen.getByTestId("finding-info").textContent).toContain("Info thing");
   expect(screen.queryByText(/offered run only/)).toBeNull();
