@@ -3,19 +3,24 @@
 A pure library: it reads the repo's declaration and renders a profile's config.yaml as a dict. It never touches a
 Hermes root; hermes/bootstrap.py does that. Rendering merges over the profile's existing config, so keys the
 declaration does not model are kept, and applies the same hardening to every profile.
+
+hermes/profile-overrides.yaml, when present beside the declaration, replaces model, provider, base_url and
+reasoning_effort on the named profiles only. A missing file leaves the declaration as it is.
 """
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT = ROOT / "profiles.yaml"
+OVERRIDES_NAME = "profile-overrides.yaml"
 UPSTREAM_MESSAGE_CAP = 65_536  # Hermes's MAX_NORMALIZED_TEXT_LENGTH; the declared cap must exceed it
 KINDS = ("specialist", "reviewer", "art")
 FIELDS = ("kind", "roles", "model", "provider", "base_url", "reasoning_effort", "max_turns", "soul", "extra_env")
+OVERRIDE_FIELDS = ("model", "provider", "base_url", "reasoning_effort")
 
 
 @dataclass(frozen=True)
@@ -50,8 +55,19 @@ class HarnessSpec:
     profiles: dict[str, ProfileSpec]
 
 
-def load(path: Path = DEFAULT) -> HarnessSpec:
+def load(path: Path = DEFAULT, *, apply_overrides: bool = True) -> HarnessSpec:
+    """The declaration at `path`. With `apply_overrides`, merge a sibling profile-overrides.yaml when that file exists."""
     path = Path(path)
+    spec = _load_declaration(path)
+    if not apply_overrides:
+        return spec
+    overrides = path.parent / OVERRIDES_NAME
+    if not overrides.is_file():
+        return spec
+    return _apply_overrides(spec, overrides)
+
+
+def _load_declaration(path: Path) -> HarnessSpec:
     data = yaml.safe_load(path.read_text()) or {}
     profiles: dict[str, ProfileSpec] = {}
     claimed: dict[str, str] = {}
@@ -102,6 +118,36 @@ def load(path: Path = DEFAULT) -> HarnessSpec:
         ),
         profiles=profiles,
     )
+
+
+def _apply_overrides(spec: HarnessSpec, path: Path) -> HarnessSpec:
+    """Copy `spec` with model, provider, base_url and reasoning_effort replaced for profiles named in `path`."""
+    data = yaml.safe_load(path.read_text()) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} must be a mapping of profile names, not {type(data).__name__}")
+    profiles = dict(spec.profiles)
+    for name, entry in data.items():
+        if not isinstance(name, str) or name not in profiles:
+            raise ValueError(f"{path.name} names unknown profile {name!r}")
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path.name} profile {name} must be a mapping")
+        unknown = [key for key in entry if key not in OVERRIDE_FIELDS]
+        if unknown:
+            raise ValueError(
+                f"{path.name} profile {name} has unknown fields: {', '.join(sorted(unknown))}. "
+                f"Allowed: {', '.join(OVERRIDE_FIELDS)}"
+            )
+        updates = {}
+        for field in OVERRIDE_FIELDS:
+            if field not in entry:
+                continue
+            value = entry[field]
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{path.name} profile {name} {field} must be a non-empty string")
+            updates[field] = value.strip()
+        if updates:
+            profiles[name] = replace(profiles[name], **updates)
+    return HarnessSpec(hermes_version=spec.hermes_version, root=spec.root, profiles=profiles)
 
 
 def _strip_fallbacks(section: dict) -> None:

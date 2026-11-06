@@ -516,6 +516,8 @@ UNITS = {
     "hermes-gateway.service": "hermes-gateway.service.in",
     "proposer-review-manifest.service": "proposer-review-manifest.service.in",
     "proposer-review-manifest.timer": "proposer-review-manifest.timer",
+    "proposer-model-rotation.service": "proposer-model-rotation.service.in",
+    "proposer-model-rotation.path": "proposer-model-rotation.path.in",
 }
 _UNIT_PATH = re.compile(r'^Environment="PATH=([^"]*)"$', re.MULTILINE)
 _UNIT_ENV = re.compile(r'^(Environment="?[A-Za-z_][A-Za-z0-9_]*=)[^\n]*$', re.MULTILINE)
@@ -554,7 +556,7 @@ def render_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) -> 
 
 
 def install_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) -> Change:
-    """The gateway unit and the manifest service and timer, rendered for this machine (planned; apply_units writes)."""
+    """The gateway, the manifest timer, and the model-rotation watcher (planned; apply_units writes)."""
     unit_dir = Path(unit_dir)
     files, diff, created = {}, "", 0
     for name, text in render_units(root, unit_dir, python, repo).items():
@@ -576,6 +578,8 @@ def apply_units(changes: list[Change]) -> None:
         _systemctl("enable", "hermes-gateway.service")
         # Enabled, not started: main starts it after writing the manifest, so a first timer run cannot race that write.
         _systemctl("enable", "proposer-review-manifest.timer")
+        # Starts the watcher only. It does not restart the gateway until a rotation request arrives.
+        _systemctl("enable", "--now", "proposer-model-rotation.path")
 
 
 def restart_gateway() -> None:

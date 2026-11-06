@@ -7,6 +7,29 @@ from app.models.adversarial import ReviewLease
 from app.schemas.adversarial import PanelConfig
 
 
+def refresh_expected_models(cfg: PanelConfig) -> PanelConfig:
+    """Return `cfg` with each seat's expected_model set from the fresh manifest when that profile is attested.
+
+    The stored row is left as it is. A profile the manifest does not attest keeps the model already on the seat
+    (the merged harness, for a config built from default_reviewers). Preflight still fails that seat.
+    """
+    from app.services import hermes_client
+
+    reviewers = []
+    changed = False
+    for reviewer in cfg.reviewers:
+        record = hermes_client.manifest_profile(reviewer.profile)
+        model = record.get("model") if isinstance(record, dict) else None
+        if isinstance(model, str) and model.strip() and model.strip() != reviewer.expected_model:
+            reviewers.append(reviewer.model_copy(update={"expected_model": model.strip()}))
+            changed = True
+        else:
+            reviewers.append(reviewer)
+    if not changed:
+        return cfg
+    return cfg.model_copy(update={"reviewers": reviewers})
+
+
 def config(session):
     record = session.exec(
         select(AgentConfig)
@@ -27,8 +50,8 @@ def config(session):
         # explicit enabling of the new routes; never silently drop new reviewers.
         values = cfg.model_dump(exclude={"reviewers", "schema_version", "enabled"})
         values["token_budget"] = max(values["token_budget"], 1500000)
-        return PanelConfig(**values, enabled=False)
-    return cfg
+        cfg = PanelConfig(**values, enabled=False)
+    return refresh_expected_models(cfg)
 
 
 def acquire(engine, key, owner, seconds):

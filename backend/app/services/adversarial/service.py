@@ -237,19 +237,30 @@ def create_round(session, panel, raw, packet, number, cfg):
     offset = ((number - 1) * len({r.role for r in cfg.reviewers})) % len(cfg.reviewers)
     reviewers = cfg.reviewers[offset:] + cfg.reviewers[:offset]
     for position, reviewer in enumerate(reviewers):
+        # Record the model the fresh manifest attests. A later attempt must come back as that model.
+        expected_model = _attested_model(reviewer)
         for shot in range(1, cfg.shots_per_role_model + 1):
             session.add(
                 ReviewJob(
                     round_id=round.id,
                     role=reviewer.role,
                     profile=reviewer.profile,
-                    expected_model=reviewer.expected_model,
+                    expected_model=expected_model,
                     shot=shot,
                     dispatch_order=position * cfg.shots_per_role_model + shot,
                 )
             )
     session.flush()
     return round
+
+
+def _attested_model(reviewer) -> str:
+    """The fresh manifest model for this seat, or the model already recorded on the reviewer."""
+    record = hermes_client.manifest_profile(reviewer.profile)
+    model = record.get("model") if isinstance(record, dict) else None
+    if isinstance(model, str) and model.strip():
+        return model.strip()
+    return reviewer.expected_model
 
 
 def get_panel(session, proposal_id, panel_id):

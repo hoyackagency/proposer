@@ -29,6 +29,11 @@ backend/pipeline-tmp-*/
 outputs/
 logs/
 
+# Machine model choices. Shipped defaults stay in hermes/profiles.yaml.
+hermes/profile-overrides.yaml
+hermes/rotation-inbox/request.json
+hermes/rotation-inbox/result.json
+
 # Local agent/runtime state
 .codex/
 .claude/worktrees/

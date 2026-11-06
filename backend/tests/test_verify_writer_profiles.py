@@ -20,16 +20,7 @@ vap = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(vap)
 
 SPEC = vap.harness.load()
-REVIEWERS = {
-    f"adversary-{role}-{family}": model
-    for family, model in (
-        ("sol", "gpt-5.6-sol"),
-        ("astra", "gpt-6-astra"),
-        ("deepseek", "deepseek-v4.1-flash"),
-        ("grok", "grok-4.6"),
-    )
-    for role in ("ceo", "cfo", "coo", "cto")
-}
+REVIEWERS = {name: profile.model for name, profile in SPEC.profiles.items() if profile.kind == "reviewer"}
 # Every declared profile that is not a reviewer: the specialists and the art-director.
 WRITERS = {name: p.model for name, p in SPEC.profiles.items() if p.kind != "reviewer"}
 UNKNOWN_GATEWAY = {"api_server_max_normalized_text_length": None, "api_server_source": None}
@@ -93,7 +84,13 @@ def warning_for(err: str, name: str) -> str:
 
 
 def test_the_declaration_is_the_reviewer_set_plus_the_writers():
-    assert {n: p.model for n, p in SPEC.profiles.items() if p.kind == "reviewer"} == REVIEWERS
+    seats = {
+        f"adversary-{role}-{family}"
+        for family in ("sol", "astra", "deepseek", "grok")
+        for role in ("ceo", "cfo", "coo", "cto")
+    }
+    assert set(REVIEWERS) == seats
+    assert all(REVIEWERS.values())
     assert {"proposal-writer", "art-director", "proposal-estimator", "commitment-auditor"} <= set(WRITERS)
 
 
@@ -105,7 +102,9 @@ def test_every_declared_profile_is_attested_with_the_reviewer_record_shape(herme
     assert set(manifest["profiles"]) == set(REVIEWERS) | set(WRITERS) == set(SPEC.profiles)
     writer = manifest["profiles"]["proposal-writer"]
     assert set(writer) == set(manifest["profiles"]["adversary-ceo-sol"])
-    assert writer["model"] == "gpt-6-astra" and writer["context_tokens"] == 32768
+    assert writer["model"] == SPEC.profiles["proposal-writer"].model
+    # Context is recorded only for a model the reviewer seats also use.
+    assert writer["context_tokens"] == (32768 if writer["model"] in set(REVIEWERS.values()) else None)
     assert writer["tools_enabled"] is False and writer["memory_enabled"] is False and writer["fallback_enabled"] is False
     assert writer["reasoning_effort"] == "high" and writer["max_turns"] == 4
     assert len(writer["config_sha256"]) == 64 and len(writer["persona_sha256"]) == 64

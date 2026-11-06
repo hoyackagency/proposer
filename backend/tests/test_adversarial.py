@@ -4734,16 +4734,17 @@ def test_gov_packet_includes_every_section_and_contract(env):
     assert all(d.title in text for d in GOV_SECTIONS)
 
 
-def test_four_by_four_registry_rejects_holes_and_duplicate_profiles():
+def test_panel_registry_follows_the_harness_and_allows_a_shared_model():
     from app.schemas.adversarial import default_reviewers
+    from app.services.llm_roles import reviewer_model_map
 
     cfg = PanelConfig()
     assert cfg.schema_version == "2.0"
-    assert {(r.role, r.expected_model) for r in cfg.reviewers} == {
-        (role, model)
-        for role in ("ceo", "cfo", "coo", "cto")
-        for model in ("gpt-5.6-sol", "gpt-6-astra", "deepseek-v4.1-flash", "grok-4.6")
-    }
+    assert {r.profile: r.expected_model for r in cfg.reviewers} == reviewer_model_map()
+    reviewers = default_reviewers()
+    reviewers[-1] = reviewers[-1].model_copy(update={"expected_model": reviewers[0].expected_model})
+    shared = PanelConfig(reviewers=reviewers)
+    assert shared.reviewers[-1].expected_model == shared.reviewers[0].expected_model
     for mutation in ("missing", "duplicate_profile", "duplicate_pair"):
         reviewers = default_reviewers()
         if mutation == "missing":

@@ -798,6 +798,46 @@ export type LlmProfileStatus = { name: string; attested: boolean; model: string 
 
 export type LlmRoleStatus = { role: string; profile: string | null; attested: boolean; model: string | null; verified_at: string | null };
 
+export type ModelFields = {
+  model: string;
+  provider: string;
+  base_url: string;
+  reasoning_effort: string;
+};
+
+export type ModelBindingRow = {
+  name: string;
+  section: "writing" | "panel";
+  job: string;
+  role: string | null;
+  lens: string | null;
+  family: string | null;
+  declared: ModelFields;
+  override: Partial<ModelFields> | null;
+  effective: ModelFields;
+  manifest_model: string | null;
+  manifest_reasoning_effort: string | null;
+};
+
+export type ModelBindings = {
+  profiles: ModelBindingRow[];
+  override_names: string[];
+  apply_command: string;
+  saved_command?: string;
+};
+
+export type SaveModelBindings = {
+  profiles: string[];
+  model: string;
+  provider: string;
+  base_url: string;
+  reasoning_effort: string;
+};
+
+export type ModelRotation = ModelBindings & {
+  rotation?: { applied: boolean; message: string };
+};
+
 export type LlmStatus = {
   gateway: { ok: boolean; health_status: number | string | null };
   manifest: { present: boolean; age_seconds: number | null; fresh: boolean; verified_at: string | null };
@@ -1114,6 +1154,11 @@ export const api = {
     return request<LlmCall[]>(`/llm/usage/calls${query ? `?${query}` : ""}`);
   },
   llmStatus: () => request<LlmStatus>("/llm/status"),
+  modelBindings: () => request<ModelBindings>("/llm/model-bindings"),
+  saveModelBindings: (body: SaveModelBindings) =>
+    request<ModelBindings>("/llm/model-bindings", { method: "PUT", body: JSON.stringify(body) }),
+  rotateModels: (body: SaveModelBindings) =>
+    request<ModelRotation>("/llm/model-rotation", { method: "POST", body: JSON.stringify(body) }),
   prepareLayout: (proposalId: string) =>
     request<{ run_id: string; state: string }>(`/proposals/${proposalId}/layout/prepare`, { method: "POST" }),
   layoutStatus: (proposalId: string) => request<LayoutStatus>(`/proposals/${proposalId}/layout`),

@@ -1,4 +1,5 @@
 import { CommercialTerms } from "./CommercialTerms";
+import { ModelsReview } from "./ModelsReview";
 import { AdversarialReview } from "./AdversarialReview";
 import { EngineRuns, ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
 import { VisualsPanel } from "./VisualsPanel";
@@ -359,7 +360,12 @@ function CampaignsView() {
 }
 
 function AgentsView() {
-  return <AgentConfigManager />;
+  return (
+    <Stack spacing={10}>
+      <ModelsReview />
+      <AgentConfigManager />
+    </Stack>
+  );
 }
 
 function ProposalsView() {

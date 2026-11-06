@@ -502,7 +502,10 @@ def test_a_config_that_does_not_parse_blocks_without_quoting_it(env, capsys, whe
 
 def test_units_render_with_this_machines_python_and_paths(env):
     units = bootstrap.render_units(env["root"], env["units"], "/opt/py/bin/python", repo=Path("/srv/proposer"))
-    assert set(units) == {"hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer"}
+    assert set(units) == {
+        "hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer",
+        "proposer-model-rotation.service", "proposer-model-rotation.path",
+    }
     assert not any("@" in text.replace("$MAINPID", "") for text in units.values())
     root = env["root"]
     gateway = units["hermes-gateway.service"]
@@ -516,6 +519,12 @@ def test_units_render_with_this_machines_python_and_paths(env):
     timer = units["proposer-review-manifest.timer"]
     assert "OnBootSec=2min\n" in timer and "OnUnitActiveSec=6h\n" in timer and "Persistent=true\n" in timer
     assert "WantedBy=timers.target" in timer
+    rotation = units["proposer-model-rotation.service"]
+    assert "ExecStart=/opt/py/bin/python /srv/proposer/hermes/rotate_request.py --hermes-root " in rotation
+    assert f"--hermes-root {root} --repo /srv/proposer\n" in rotation
+    watcher = units["proposer-model-rotation.path"]
+    assert "PathModified=/srv/proposer/hermes/rotation-inbox/request.json\n" in watcher
+    assert "Unit=proposer-model-rotation.service\n" in watcher
 
 
 def test_an_installed_gateway_unit_keeps_its_path(env):
@@ -531,6 +540,7 @@ def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
     # The timer is enabled with the units but started only after the manifest is written, so they cannot race.
     assert runner.systemctl() == [["daemon-reload"], ["enable", "hermes-gateway.service"],
                                   ["enable", "proposer-review-manifest.timer"],
+                                  ["enable", "--now", "proposer-model-rotation.path"],
                                   ["restart", "hermes-gateway.service"], ["start", "proposer-review-manifest.timer"]]
     verify_at = next(i for i, call in enumerate(runner.calls) if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)])
     start_at = runner.calls.index(["systemctl", "--user", "start", "proposer-review-manifest.timer"])

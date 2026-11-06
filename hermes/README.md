@@ -204,7 +204,28 @@ updated only after the backend that routes those steps elsewhere is running.
 
 ## 6. Change a profile's model
 
-Edit the profile's `model`, `provider`, `base_url` or `reasoning_effort` in `hermes/profiles.yaml`, then:
+To change some profiles and leave the rest, write only those names in `hermes/profile-overrides.yaml`
+(`model`, `provider`, `base_url`, `reasoning_effort`). The Models & review screen on Agents does this for the
+writing jobs and the 16 adversarial review seats. The shipped defaults stay in `profiles.yaml`. A missing override
+file means the declaration. Then apply only the profiles you changed:
+
+```bash
+python hermes/bootstrap.py --check --only proposal-writer adversary-ceo-grok
+python hermes/bootstrap.py --apply --only proposal-writer adversary-ceo-grok
+```
+
+Or send the same payload to the API. It rotates those profiles when the provider's credentials are already saved
+(an OAuth token in `auth.json`, or `OLLAMA_API_KEY` in the secrets file or that profile's `.env`). A provider that
+is not signed in is refused, and the override file is left unchanged. A review that is queued or running is refused
+too. The host watcher `proposer-model-rotation.path` performs the apply, including the gateway restart:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/v1/llm/model-rotation \
+  -H 'Content-Type: application/json' \
+  -d '{"profiles":["proposal-writer"],"model":"grok-4.6","provider":"xai-oauth","base_url":"https://api.x.ai/v1","reasoning_effort":"high"}'
+```
+
+Or edit the profile's `model`, `provider`, `base_url` or `reasoning_effort` in `hermes/profiles.yaml`, then:
 
 ```bash
 python hermes/bootstrap.py --check --only <profile>

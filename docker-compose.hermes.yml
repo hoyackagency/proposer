@@ -74,6 +74,7 @@ services:
     volumes: !override
       - ./.env:/app/.env:ro
       - hermes_manifest:/run/hermes-manifest:ro
+      - ./hermes:/app/hermes
       - ./assets:/assets:ro
       - ./docs:/docs:ro
       - ./backend/generated_documents:/app/generated_documents

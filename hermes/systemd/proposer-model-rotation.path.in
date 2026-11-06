@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for a Proposer model rotation request
+
+[Path]
+PathModified=@REPO@/hermes/rotation-inbox/request.json
+Unit=proposer-model-rotation.service
+
+[Install]
+WantedBy=default.target

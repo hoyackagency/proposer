@@ -49,7 +49,8 @@ LIVE_REVIEWER = {
 
 @pytest.fixture(scope="module")
 def spec():
-    return harness.load()
+    # The shipped declaration. A developer profile-overrides.yaml must not change these assertions.
+    return harness.load(apply_overrides=False)
 
 
 def test_root_is_the_repo_hermes_dir():
@@ -153,6 +154,55 @@ def test_souls_exist_for_every_profile(spec):
         assert profile.soul.parent == harness.ROOT / "souls"
         assert harness.soul_text(profile) == profile.soul.read_text()
         assert harness.soul_text(profile).strip(), profile.name
+
+
+def test_overrides_replace_only_the_named_profiles(tmp_path):
+    target = tmp_path / "profiles.yaml"
+    target.write_text((REPO / "hermes" / "profiles.yaml").read_text())
+    (tmp_path / "profile-overrides.yaml").write_text(
+        "proposal-writer:\n"
+        "  model: grok-4.6\n"
+        "  provider: xai-oauth\n"
+        "  base_url: https://api.x.ai/v1\n"
+        "  reasoning_effort: high\n"
+        "adversary-ceo-grok:\n"
+        "  model: grok-4.5\n"
+    )
+    merged = harness.load(target)
+    writer = merged.profiles["proposal-writer"]
+    assert (writer.model, writer.provider, writer.base_url, writer.reasoning_effort) == (
+        "grok-4.6", "xai-oauth", "https://api.x.ai/v1", "high",
+    )
+    seat = merged.profiles["adversary-ceo-grok"]
+    assert seat.model == "grok-4.5"
+    assert seat.provider == "xai-oauth" and seat.reasoning_effort == "high"
+    assert merged.profiles["proposal-estimator"].model == "gpt-6-astra"
+    assert merged.profiles["adversary-cfo-grok"].model == "grok-4.6"
+    bare = harness.load(target, apply_overrides=False)
+    assert bare.profiles["proposal-writer"].model == "gpt-6-astra"
+
+
+def test_a_missing_override_file_leaves_the_declaration(tmp_path):
+    target = tmp_path / "profiles.yaml"
+    target.write_text((REPO / "hermes" / "profiles.yaml").read_text())
+    assert harness.load(target).profiles["proposal-writer"].model == "gpt-6-astra"
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("not-a-profile:\n  model: x\n", "unknown profile"),
+        ("proposal-writer:\n  soul: souls/other.md\n", "unknown fields"),
+        ("proposal-writer:\n  model: '  '\n", "non-empty string"),
+        ("proposal-writer: []\n", "must be a mapping"),
+    ],
+)
+def test_overrides_reject_a_bad_file(tmp_path, text, match):
+    target = tmp_path / "profiles.yaml"
+    target.write_text((REPO / "hermes" / "profiles.yaml").read_text())
+    (tmp_path / "profile-overrides.yaml").write_text(text)
+    with pytest.raises(ValueError, match=match):
+        harness.load(target)
 
 
 def test_load_refuses_a_role_claimed_twice(tmp_path):
