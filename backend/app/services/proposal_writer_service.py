@@ -79,16 +79,16 @@ class ShortBidVoice:
 
 
 SHORT_BID_VOICE_STRUCTURES = (
-    "Open with the outcome the evidence supports, then name the pitfall and its control; put the price and component hints in a second short paragraph when that improves readability.",
-    "Lead with a measured assessment of what can be delivered, move from the delivery pitfall to the bounded scope, and keep the price beside the component hints.",
-    "Start with the client's operational evidence, distinguish today's useful scope from later expansion, and connect the pitfall, price and component hints in that order.",
-    "Use a direct confidence statement grounded in the discovery record, follow with the main delivery risk and its response, then make the commercial detail easy to scan.",
+    "Open with the outcome the evidence supports, then name the pitfall and its control; use one small everyday analogy in a second short paragraph only if it makes the point clearer.",
+    "Lead with a measured assessment of what can be delivered, move from the delivery pitfall to the bounded scope, and make the technical point with a concrete observation rather than consulting language.",
+    "Start with the client's operational evidence, distinguish today's useful scope from later expansion, and connect the pitfall and component hints with one practical, unexpected comparison when it fits.",
+    "Use a direct confidence statement grounded in the discovery record, follow with the main delivery risk and its response, and let a dry observation carry the point when the facts support it.",
 )
 SHORT_BID_CTAS = (
-    "Would you like me to send the detailed proposal document I've already prepared?",
-    "Should I send over the detailed proposal document that's already prepared?",
-    "Would you like the detailed proposal document I've prepared for this?",
-    "Do you want me to send the detailed proposal document that's already prepared?",
+    "Want to set up a quick video intro, or would you rather I send the detailed proposal?",
+    "Would a quick video intro help, or should I send over the detailed proposal?",
+    "Do you want to hop on a quick video intro, or would you prefer the detailed proposal?",
+    "Would you rather do a quick video intro or have me send the detailed proposal?",
 )
 
 
@@ -108,14 +108,34 @@ def short_bid_summary_instruction(proposal: Proposal) -> str:
     )
     return (
         "Short-bid executive_summary requirements (these replace the normal executive-summary requirements):\n"
-        "- Write 2-4 sentences in one or two short paragraphs, roughly 60-100 words. Use a casual, natural voice, becoming measured and serious when the facts warrant it; do not adopt a persona.\n"
-        "- Use evidence-backed confidence about the specific outcome, grounded only in the supplied discovery, scope and pricing facts. Do not invent or embellish facts.\n"
-        "- Name one real pitfall and the practical control for it. State the exact supplied price or rate once without rounding or changing it; if none is supplied, do not invent one.\n"
-        "- Give at most two restrained component hints from the supplied scope, not a full scope recap. You may call the numbers realistic or defensible for today's scope only when the evidence supports it, without repeating stock wording.\n"
+        "- Write 2-4 sentences in one or two short paragraphs, roughly 50-90 words. Sound like a sharp, observant friend who is casual but knows when to be serious; use natural contractions and vary sentence lengths without adopting a persona.\n"
+        "- Use evidence-backed confidence about the specific outcome, grounded only in the supplied discovery and scope. Do not invent or embellish facts.\n"
+        "- Name one real pitfall and the practical control for it. When it helps, use one clever, unexpected everyday analogy or a dry, deadpan observation that makes the technical point concrete; never force a joke or a metaphor.\n"
+        "- Give at most two restrained component hints from the supplied scope, not a full scope recap or a consulting-style list.\n"
         f"- Use this deterministic voice structure: {voice.structure}\n"
-        "- Do not add generic thanks, hype, right-partner or best-fit claims, an approval request, a repository or access demand, or a video-call CTA.\n"
+        "- Never mention price, fee, rate, budget, hours, availability, immediate start, capacity or schedule; the Upwork bid already carries those details. Do not suggest the work may be unsupported because of availability.\n"
+        "- Do not add generic thanks, corporate filler, hype, right-partner or best-fit claims, an approval request, a repository or access demand, canned AI disclaimers, or any CTA other than the exact video-or-document choice below.\n"
         f"- End with this exact final CTA: {voice.cta}{signature}"
     )
+
+
+UPWORK_SUMMARY_FORBIDDEN_RE = re.compile(
+    r"\b(?:fee|fees|price|pricing|rate|rates|budget|cost|costs|charge|charges|availability|available|immediate|hours?|weekly|capacity|calendar|schedule)\b",
+    re.IGNORECASE,
+)
+
+
+def _upwork_summary_review(draft: ProposalDraft, request: ProposalWriterRequest) -> str | None:
+    if not request.short_upwork_summary:
+        return None
+    from app.services.adversarial import revision
+
+    amounts = [matched for kind, _value, matched in revision.figures(draft.executive_summary) if kind == "money"]
+    forbidden = UPWORK_SUMMARY_FORBIDDEN_RE.search(draft.executive_summary)
+    if not amounts and forbidden is None:
+        return None
+    evidence = amounts[0] if amounts else forbidden.group(0)
+    return f"Upwork summary must not mention price, fee, rate, budget, hours or availability: {evidence}"
 
 
 PRICING_PAYMENT_TERMS = (
@@ -438,7 +458,7 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None) -> tuple[s
         draft,
         planning_writer_service.allowed_amounts(table),
         planning_writer_service.pricing_allowed_amounts(table),
-        summary_allowed={table.fixed_fee} if draft.short_bid or draft.short_upwork_summary else None,
+        summary_allowed=set() if draft.short_upwork_summary else {table.fixed_fee} if draft.short_bid else None,
     )
     if reasons:
         return "needs_review", f"{planning_writer_service.UNEXPECTED_PRICE_REASON}: " + "; ".join(reasons), {"review_reasons": reasons}
@@ -688,6 +708,7 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         draft = _apply_experience(draft, proposal)
         if view:
             draft = draft.model_copy(update={"milestone_scope": engine_pricing.describe_milestones(view, request, session=session)})
+        review_error = _upwork_summary_review(draft, request)
         _log_generation_event(
             "proposal_writer.draft_finalized",
             run=run,
@@ -697,8 +718,8 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
             elapsed_ms=_elapsed_ms(stage_started),
             output_chars=len(draft.model_dump_json()),
         )
-        status = "completed"
-        error_message = None
+        status = review_error or "completed"
+        error_message = review_error
         model_used = _llm_model_used(llm_config)
     except Exception as exc:
         _log_generation_event(

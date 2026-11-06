@@ -338,9 +338,13 @@ def run_planning_writer(
             draft,
             allowed_amounts(table),
             pricing_allowed_amounts(table),
-            summary_allowed={money(table.fixed_fee)} if request.short_bid or request.short_upwork_summary else None,
+            summary_allowed=set() if request.short_upwork_summary else {money(table.fixed_fee)} if request.short_bid else None,
         )
-        if review_reasons:
+        summary_error = pws._upwork_summary_review(draft, request)
+        if summary_error is not None:
+            status = "needs_review"
+            error_message = summary_error
+        elif review_reasons:
             status = "needs_review"
             error_message = f"{UNEXPECTED_PRICE_REASON}: " + "; ".join(review_reasons)
         record = save_planning_pricing(session, proposal.id, table)

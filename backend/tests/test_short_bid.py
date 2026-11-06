@@ -286,11 +286,13 @@ def test_short_prompt_rotates_structure_and_cta_across_identities_and_retries(se
         voice = pws._short_bid_voice(proposal)
         assert voice.structure in prompt and voice.cta in prompt
         assert prompt == _capture_writer_prompt(session, monkeypatch, proposal, ProposalWriterRequest(short_bid=True))
-        assert "2-4 sentences" in prompt and "roughly 60-100 words" in prompt
+        assert "2-4 sentences" in prompt and "roughly 50-90 words" in prompt
         assert "one or two short paragraphs" in prompt
         assert "evidence-backed confidence" in prompt and "one real pitfall" in prompt
-        assert "exact supplied price or rate" in prompt and "at most two restrained component hints" in prompt
-        assert "detailed proposal document" in prompt
+        assert "sharp, observant friend" in prompt and "everyday analogy" in prompt
+        assert "Never mention price, fee, rate, budget, hours, availability" in prompt
+        assert "at most two restrained component hints" in prompt
+        assert "detailed proposal" in prompt
         assert "The executive_summary is the hype section" not in prompt
         assert "Start with a grateful thank-you" not in prompt
         assert "full proposal pages" not in prompt
@@ -305,16 +307,15 @@ def test_short_prompt_rotates_structure_and_cta_across_identities_and_retries(se
     assert "full proposal pages" in normal
 
 
-def _concise_summary(price="$150/hour"):
+def _concise_summary():
     return (
-        "I’m confident we can turn the manual intake evidence into a reliable first workflow while keeping the review points you described. "
-        "The main pitfall is automating before the exception paths are clear, so the first phase maps those boundaries before build. "
-        f"The exact rate is {price}, with restrained scope around intake mapping and acceptance checks. "
-        "Would you like me to send the detailed proposal document I’ve already prepared?"
+        "The intake flow has a solid first workflow, and the exception paths are where these projects usually wander off into the weeds. "
+        "We’ll map those boundaries before building, with acceptance checks that prove the happy path and the oddball cases behave. "
+        "Want to set up a quick video intro, or would you rather I send the detailed proposal?"
     )
 
 
-def test_short_upwork_finalization_preserves_facts_price_and_cta_without_padding(session):
+def test_short_upwork_finalization_preserves_natural_voice_and_cta_without_commercial_padding(session):
     proposal = seed(session)
     proposal.upwork_safe = True
     summary = _concise_summary()
@@ -323,10 +324,9 @@ def test_short_upwork_finalization_preserves_facts_price_and_cta_without_padding
         draft, session.get(Client, proposal.client_id), request=ProposalWriterRequest(short_bid=True), proposal=proposal,
     )
     assert finalized.executive_summary == summary
-    assert "$150/hour" in finalized.executive_summary
-    assert finalized.executive_summary.endswith("detailed proposal document I’ve already prepared?")
-    for padding in ("thank", "right partner", "approve", "calendly", "repository", "video"):
-        assert padding not in finalized.executive_summary.lower()
+    for forbidden in ("$", "rate", "hour", "availability", "thank", "right partner", "approve", "calendly", "repository"):
+        assert forbidden not in finalized.executive_summary.lower()
+    assert finalized.executive_summary.endswith("Want to set up a quick video intro, or would you rather I send the detailed proposal?")
 
 
 def test_short_upwork_finalization_does_not_invent_missing_price_or_cta(session):
@@ -387,7 +387,7 @@ def test_master_revision_restores_the_exact_upwork_summary_cta(signed):
 
     cta = pws.SHORT_BID_CTAS[0]
     signature = f"\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}" if signed else ""
-    original = f"Evidence supports the plan. The planning fee is $7,000. {cta}{signature}"
+    original = f"Evidence supports the plan and the exception paths have acceptance checks. {cta}{signature}"
     raw = writer_draft().model_copy(
         update={"executive_summary": original, "short_upwork_summary": True}
     ).model_dump(mode="json")
@@ -472,3 +472,21 @@ def test_upwork_summary_keeps_full_tasks_research_and_exhibits(session, monkeypa
     assert output["research_plan"] == ["Validate the API."]
     assert request.include_exhibits is True
     assert request.research_mode != "off"
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "The exact rate is $150/hour. Would you like the detailed proposal?",
+        "Immediate availability is not confirmed. Would you like the detailed proposal?",
+        "We can start with 15 hours per week. Would you like the detailed proposal?",
+    ],
+)
+def test_upwork_summary_guard_rejects_price_and_availability(session, summary):
+    proposal = seed(session)
+    proposal.upwork_safe = True
+    draft = writer_draft().model_copy(update={"executive_summary": summary})
+    error = pws._upwork_summary_review(
+        draft, ProposalWriterRequest(short_upwork_summary=True)
+    )
+    assert error is not None and "must not mention" in error

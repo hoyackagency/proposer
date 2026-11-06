@@ -2147,7 +2147,7 @@ def normalise_decisions(prepared: RevisionInput, revision: MasterRevision, dropp
     return decisions, counts
 
 
-def resting_status(candidate: dict):
+def resting_status(candidate: dict, prepared: RevisionInput | None = None):
     """The writer's normal resting status for this template: (status, error_message, input fields)."""
     from app.services import proposal_writer_service as pws
 
@@ -2157,6 +2157,14 @@ def resting_status(candidate: dict):
     status, error, fields = pws._planning_review(
         ProposalDraft.model_validate(candidate), pws._planning_extra_fields(candidate)
     )
+    request = prepared.request if prepared is not None else SimpleNamespace(
+        short_upwork_summary=bool(candidate.get("short_upwork_summary"))
+    )
+    upwork_error = pws._upwork_summary_review(
+        ProposalDraft.model_validate(candidate), request
+    )
+    if upwork_error is not None:
+        return "needs_review", upwork_error, fields
     return status or "completed", error, fields
 
 
@@ -2778,7 +2786,7 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
     _restore_short_bid_cta(prepared, candidate)
     changed = canonical(candidate) != canonical(raw)
     decisions, counts = normalise_decisions(prepared, revision, dropped, applied)
-    status, error, fields = resting_status(candidate)
+    status, error, fields = resting_status(candidate, prepared)
     output_bytes = len(revision.model_dump_json().encode())
     schema_bytes = len(canonical(prepared.output_schema.model_json_schema()).encode())
     audit_bytes = request.prompt_bytes if request is not None else 0
