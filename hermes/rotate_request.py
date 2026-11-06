@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import sys
 import time
 from pathlib import Path
 
@@ -42,15 +43,21 @@ def main(argv: list[str] | None = None, *, apply=None, in_flight=None, sleep=tim
     parser.add_argument("--repo", type=Path, default=REPO)
     args = parser.parse_args(argv)
     state = args.repo / "hermes" / "state"
-    result = rotation.process_next(
-        state, args.hermes_root, args.repo,
-        apply=apply or rotation.bootstrap_apply,
-        in_flight=in_flight or nothing_in_flight,
-    )
+    try:
+        result = rotation.process_next(
+            state, args.hermes_root, args.repo,
+            apply=apply or rotation.bootstrap_apply,
+            in_flight=in_flight or nothing_in_flight,
+        )
+    except rotation.UnsafeState as error:
+        # Nothing was read or written in a suspect folder, so no result is left for the UI either.
+        print(f"rotation refused: {error}", file=sys.stderr)
+        sleep(IDLE_WAIT_SECONDS)
+        return 1
     if result is None:
-        if rotation.pending(state):
-            # Another process is applying the queued request. Pause so the path unit does not restart this at once.
-            sleep(IDLE_WAIT_SECONDS)
+        # Nothing done (another process holds the request, or only leftovers were cleared). Pause so the path unit
+        # does not start this again at once.
+        sleep(IDLE_WAIT_SECONDS)
         return 0
     outcome = "applied" if result["ok"] else "refused"
     print(f"rotation {outcome} ({result['status']}): {result['message']}")

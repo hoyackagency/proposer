@@ -529,13 +529,27 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert "Unit=proposer-model-rotation.service\n" in watcher
 
 
-def test_apply_creates_the_rotation_queue_folders_open_to_the_container(env):
-    # The container runs as root and writes requests; the host user's watcher must be able to delete them.
+def test_apply_creates_the_rotation_state_folders_private_to_the_host_user(env):
+    # Root in the container ignores the mode; nobody else on the host may write the queue.
     assert run(env, "--apply", systemd=True) == 0
-    for name in ("requests", "results"):
-        folder = env["decl"] / "state" / name
-        assert folder.is_dir() and folder.stat().st_mode & 0o777 == 0o777
-        assert folder.stat().st_uid == os.getuid()
+    for folder in (env["decl"] / "state", env["decl"] / "state" / "requests", env["decl"] / "state" / "results"):
+        info = folder.lstat()
+        assert folder.is_dir() and not folder.is_symlink()
+        assert info.st_mode & 0o777 == 0o700 and info.st_uid == os.getuid()
+
+
+def test_apply_tightens_an_open_state_folder_and_refuses_a_symlinked_one(env, tmp_path, capsys):
+    (env["decl"] / "state" / "requests").mkdir(parents=True)
+    (env["decl"] / "state" / "requests").chmod(0o777)
+    assert run(env, "--apply", systemd=True) == 0
+    assert (env["decl"] / "state" / "requests").stat().st_mode & 0o777 == 0o700
+    (env["decl"] / "state" / "results").rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (env["decl"] / "state" / "results").symlink_to(elsewhere, target_is_directory=True)
+    capsys.readouterr()
+    assert run(env, "--apply", systemd=True) == 2
+    assert "is a symlink" in capsys.readouterr().out
 
 
 def test_a_container_bootstrap_creates_no_rotation_queue(env):
@@ -1555,3 +1569,10 @@ def test_a_blocked_gateway_check_skips_the_budget_check_with_one_note(env, capsy
     out = capsys.readouterr().out
     assert "blocked  gateway  (gateway not reachable at" in out
     assert out.count("stale budget") == 1 and "stale budget  check skipped: the gateway check is blocked" in out
+
+
+def test_the_backend_sees_hermes_state_read_only_except_the_request_queue():
+    for compose in (REPO / "docker-compose.yml", REPO / "docker-compose.hermes.yml"):
+        volumes = yaml.safe_load(compose.read_text().replace("!override", ""))["services"]["backend"]["volumes"]
+        hermes = [v for v in volumes if ":/app/hermes" in v]
+        assert hermes == ["./hermes/state:/app/hermes/state:ro", "./hermes/state/requests:/app/hermes/state/requests"], compose

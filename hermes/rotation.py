@@ -1,24 +1,30 @@
 """Model rotation: the request queue under hermes/state/ and the one code path that applies a request.
 
 Standard library and yaml only, so the host watcher (rotate_request.py) runs it with whatever Python ran the
-bootstrap. The backend loads this file by path (llm_roles.open_hermes_module) and uses the same functions.
+bootstrap. The backend loads this file by path (llm_roles.open_harness's lookup) and uses the same functions.
 
-    state/requests/<id>.json   written by the backend (the container runs as root), one at a time
-    state/results/<id>.json    written by the host: {"state": "running"}, then the final result
+    state/requests/<uuid>.json     written by the backend (the container runs as root), one at a time
+    state/results/<uuid>.json      written by the host: {"state": "running"}, then the final result
     state/profile-overrides.yaml   written by the host only, after its checks
 
-Every file is written to a temporary name in the same folder and renamed, so a reader never sees half a file. A
-request is deleted once it has a final result, whatever the outcome, so the path unit's DirectoryNotEmpty= trigger
-clears. Result messages never carry a secret value: credential checks name keys, and bootstrap output is filtered.
+The bootstrap creates state/, requests/ and results/ on the host, owned by the host user, mode 0700; root in the
+container ignores the mode. The container mounts state/ read-only and only requests/ writable. Everything the host
+reads there is treated as hostile: each folder must be a real directory owned by this user (never a symlink),
+requests are opened with O_NOFOLLOW and only as regular files with a uuid name, nothing is ever followed or recursed
+into, and result messages carry no request value beyond validated names. Every file is written to a temporary name in
+its own folder and renamed, so a reader never sees half a file. A request is deleted once it has a final result,
+whatever the outcome, so the path unit's DirectoryNotEmpty= trigger clears.
 """
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -33,26 +39,41 @@ RESULTS = "results"
 OVERRIDES_NAME = "profile-overrides.yaml"
 FIELDS = ("model", "provider", "base_url", "reasoning_effort")
 LIMITS = {"model": 200, "provider": 200, "base_url": 500, "reasoning_effort": 50}
+# Values a result message may name: a profile and a provider. Anything else in a request is never echoed.
+_SAFE_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 MAX_PROFILES = 26
+MAX_REQUEST_BYTES = 64 * 1024
 # Below the watcher unit's TimeoutStartSec=900, so systemd never kills a run before it writes the final result.
 APPLY_TIMEOUT_SECONDS = 600
 # A "running" result older than this, with its request still queued, belongs to a run that was killed.
 STALE_RUNNING_SECONDS = 1200
 # A temporary file older than this was left by a writer that died before its rename.
 STALE_TEMP_SECONDS = 300
+# Final results are kept this long for the UI to read, then pruned.
+RESULT_KEEP_SECONDS = 7 * 24 * 3600
 BUSY_MESSAGE = "a rotation is already pending"
+STATE_MISSING_MESSAGE = "The Hermes state folder is missing; run python hermes/bootstrap.py --apply on the host"
 HEADER = (
     "# Model bindings for selected Hermes profiles, written by a model rotation on the Hermes host.\n"
     "# Shipped defaults stay in hermes/profiles.yaml. Rotate from Models & review, or edit this file and run\n"
     "#   python hermes/bootstrap.py --apply --only <profile>...\n"
 )
 _ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_REQUEST_NAME = re.compile(r"^[0-9a-f-]{36}\.json$")
 _SECRET_WORDS = ("api_key", "token", "bearer", "secret", "password")
 _SIBLINGS: dict[str, object] = {}
 
 
 class RotationBusy(Exception):
     """A request is already queued or running."""
+
+
+class StateMissing(Exception):
+    """state/requests does not exist: the host bootstrap has not created it."""
+
+
+class UnsafeState(Exception):
+    """A state folder is a symlink, not a directory, or not owned by this user. Nothing is read or written there."""
 
 
 class UnknownRequest(LookupError):
@@ -95,22 +116,27 @@ def load_spec(repo: Path, *, apply_overrides: bool = True):
     return harness().load(declaration_path(repo), apply_overrides=apply_overrides)
 
 
-# --- the queue ------------------------------------------------------------------------------------------------------
+# --- the queue (the backend side) -----------------------------------------------------------------------------------
 
 def is_request_name(name: str) -> bool:
-    """A queued request's file name. Temporary files start with a dot and end in .tmp."""
-    return name.endswith(".json") and not name.startswith(".")
+    """A queued request's file name: <uuid>.json. Temporary files start with a dot and end in .tmp."""
+    return bool(_REQUEST_NAME.match(name))
 
 
 def submit(state: Path, payload: dict) -> str:
-    """Queue one rotation as requests/<uuid>.json, written atomically. RotationBusy when one is already queued.
+    """Queue one rotation as requests/<uuid>.json, written atomically. RotationBusy when one is already queued;
+    StateMissing when requests/ does not exist. It never creates a folder or changes a mode: the host bootstrap owns
+    them. The check and the write hold an exclusive lock on the requests folder, so two submits admit exactly one.
 
-    The check and the write hold an exclusive lock on the requests folder, so two submits at once admit exactly one.
+    The temporary file is dot-named inside requests/ itself: state/ is read-only in the container, and a rename
+    across the two bind mounts would fail. The host watcher sweeps one a killed submit leaves behind.
     """
     requests = Path(state) / REQUESTS
-    _ensure_shared_dir(requests)
+    try:
+        handle = os.open(requests, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError as exc:
+        raise StateMissing(STATE_MISSING_MESSAGE) from exc
     request_id = str(uuid.uuid4())
-    handle = os.open(requests, os.O_RDONLY)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
         if pending(state):
@@ -123,9 +149,11 @@ def submit(state: Path, payload: dict) -> str:
 
 def pending(state: Path) -> bool:
     requests = Path(state) / REQUESTS
-    if not requests.is_dir():
+    try:
+        names = os.listdir(requests)
+    except (FileNotFoundError, NotADirectoryError):
         return False
-    return any(is_request_name(entry.name) for entry in requests.iterdir())
+    return any(is_request_name(name) for name in names)
 
 
 def status(state: Path, request_id: str) -> dict:
@@ -137,38 +165,62 @@ def status(state: Path, request_id: str) -> dict:
         return {key: found.get(key) for key in ("state", "ok", "status", "message")}
     if isinstance(found, dict) and found.get("state") == "running":
         return {"state": "running"}
-    if (Path(state) / REQUESTS / f"{request_id}.json").is_file():
+    if _is_regular(Path(state) / REQUESTS / f"{request_id}.json"):
         return {"state": "queued"}
     raise UnknownRequest(request_id)
 
 
+# --- the host side --------------------------------------------------------------------------------------------------
+
+def check_state(state: Path) -> None:
+    """UnsafeState unless state/, requests/ and results/ are each a real directory (lstat: not a symlink) owned by
+    this process's user. Run before any work, so nothing is read, deleted or written through a planted link."""
+    me = os.getuid()
+    for folder in (Path(state), Path(state) / REQUESTS, Path(state) / RESULTS):
+        try:
+            info = os.lstat(folder)
+        except FileNotFoundError as exc:
+            raise UnsafeState(f"{folder} is missing; run python hermes/bootstrap.py --apply on the host") from exc
+        if not stat.S_ISDIR(info.st_mode):
+            raise UnsafeState(f"{folder} is not a directory (a symlink or a file); nothing was read or written")
+        if info.st_uid != me:
+            raise UnsafeState(f"{folder} is owned by uid {info.st_uid}, not {me}; nothing was read or written")
+
+
 def process_next(state: Path, hermes_root: Path, repo: Path, *, apply, in_flight) -> dict | None:
     """Apply the oldest queued request and return its final result. None when nothing can be processed now.
+    UnsafeState (before any work) when a state folder is suspect.
 
     `apply(names, hermes_root, repo) -> str` applies the written overrides (bootstrap_apply restarts the gateway) and
     raises on failure. `in_flight() -> list[str]` names LLM work a gateway restart would cut; any entry refuses.
     """
     state = Path(state)
+    check_state(state)
     requests, results = state / REQUESTS, state / RESULTS
-    if not requests.is_dir():
-        return None
-    _sweep_temporaries(requests)
+    _prune_results(results)
     path = _oldest(requests)
     if path is None:
         return None
-    request_id = path.stem
-    result_path = results / f"{request_id}.json"
-    results.mkdir(parents=True, exist_ok=True)
-    if not _claim(result_path):
+    result_path = results / path.name
+    try:
+        claimed = _claim(result_path)
+    except OSError as exc:
+        _log(f"rotation: could not write {result_path.name}: {exc}")
+        final = _result(False, 500, "The rotation could not record its progress on the Hermes host.")
+        _finish(result_path, final)
+        _unlink_entry(path)
+        return final
+    if not claimed:
         return _already_claimed(path, result_path)
+    final = None
     try:
         try:
             final = _process(path, state, Path(hermes_root), Path(repo), apply, in_flight)
         except Exception as exc:  # the watcher must record every failure instead of leaving the UI polling
             final = _result(False, 502, f"The rotation failed: {_safe(str(exc)) or type(exc).__name__}")
-        _write_json(result_path, final)
+        _finish(result_path, final)
     finally:
-        _unlink(path)
+        _unlink_entry(path)
     return final
 
 
@@ -176,13 +228,17 @@ def process_next(state: Path, hermes_root: Path, repo: Path, *, apply, in_flight
 
 def _process(path: Path, state: Path, hermes_root: Path, repo: Path, apply, in_flight) -> dict:
     try:
-        raw = json.loads(path.read_text())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raw = json.loads(_read_regular(path, MAX_REQUEST_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
         return _result(False, 400, "The rotation request could not be read (empty, half-written or not JSON).")
     try:
         request = parse_request(raw)
     except RotationError as exc:
         return _result(False, exc.status, str(exc))
+    overrides = overrides_file(state)
+    if not _absent_or_own_regular(overrides):
+        return _result(False, 500, f"state/{OVERRIDES_NAME} is not a regular file owned by the Hermes host user; "
+                                   "remove it, then rotate again.")
     try:
         declaration = load_spec(repo, apply_overrides=False)
         load_spec(repo)  # an unreadable override file, or one in the legacy place, refuses before anything changes
@@ -210,18 +266,22 @@ def _process(path: Path, state: Path, hermes_root: Path, repo: Path, apply, in_f
 
 
 def parse_request(raw) -> dict:
-    """The request's profiles and four binding fields, cleaned as the API schema cleans them. RotationError 400."""
+    """The request's profiles and four binding fields, cleaned as the API schema cleans them. RotationError 400.
+
+    Messages name the schema's own fields, never a key or a value from the request. Profile names and the provider
+    must be plain names, since a refusal names them."""
     if not isinstance(raw, dict):
         raise RotationError("The rotation request must be a JSON object.", 400)
-    unknown = sorted(str(key) for key in raw if key not in ("id", "profiles", *FIELDS))
-    if unknown:
-        raise RotationError(f"The rotation request has unknown fields: {', '.join(unknown)}", 400)
+    if any(key not in ("id", "profiles", *FIELDS) for key in raw):
+        raise RotationError("The rotation request has fields that are not allowed.", 400)
     profiles = raw.get("profiles")
     if not isinstance(profiles, list) or not all(isinstance(name, str) for name in profiles):
         raise RotationError("The rotation request's profiles must be a list of profile names.", 400)
     cleaned = list(dict.fromkeys(name.strip() for name in profiles if name.strip()))
     if not cleaned or len(cleaned) > MAX_PROFILES:
         raise RotationError(f"The rotation request's profiles must name 1 to {MAX_PROFILES} profiles.", 400)
+    if not all(_SAFE_NAME.match(name) for name in cleaned):
+        raise RotationError("The rotation request's profiles must be profile names (a-z, 0-9, '.', '_', '-').", 400)
     request = {"profiles": cleaned}
     for field in FIELDS:
         value = raw.get(field)
@@ -229,6 +289,8 @@ def parse_request(raw) -> dict:
             raise RotationError(f"The rotation request's {field} must be a non-empty string "
                                 f"of at most {LIMITS[field]} characters.", 400)
         request[field] = value.strip()
+    if not _SAFE_NAME.match(request["provider"]):
+        raise RotationError("The rotation request's provider must be a provider name (a-z, 0-9, '.', '_', '-').", 400)
     return request
 
 
@@ -240,9 +302,9 @@ def overrides_file(state: Path) -> Path:
 
 def read_overrides(state: Path) -> dict:
     path = overrides_file(state)
-    if not path.is_file():
+    if not _is_regular(path):
         return {}
-    data = yaml.safe_load(path.read_text()) or {}
+    data = yaml.safe_load(_read_regular(path)) or {}
     if not isinstance(data, dict):
         raise ValueError(f"{OVERRIDES_NAME} must be a mapping of profile names")
     return data
@@ -261,21 +323,21 @@ def write_overrides(state: Path, declaration, request: dict) -> None:
             current[name] = dict(binding)
     path = overrides_file(state)
     if not current:
-        _unlink(path)
+        _unlink_entry(path)
         return
     _write_bytes(path, (HEADER + yaml.safe_dump(current, sort_keys=True)).encode())
 
 
 def snapshot_overrides(state: Path) -> bytes | None:
-    """The override file's exact bytes, or None when it is absent."""
+    """The override file's exact bytes, or None when it is absent. Never through a symlink."""
     path = overrides_file(state)
-    return path.read_bytes() if path.is_file() else None
+    return _read_regular(path) if _is_regular(path) else None
 
 
 def restore_overrides(state: Path, snapshot: bytes | None) -> None:
     path = overrides_file(state)
     if snapshot is None:
-        _unlink(path)
+        _unlink_entry(path)
     else:
         _write_bytes(path, snapshot)
 
@@ -303,40 +365,56 @@ def _result(ok: bool, code: int, message: str) -> dict:
 
 
 def _oldest(requests: Path) -> Path | None:
+    """The oldest regular <uuid>.json in requests/. Everything else is left unread: a young temporary file is a
+    submit in progress; any other regular file or symlink entry is unlinked (never followed); a directory is left
+    alone and never recursed into."""
     found = []
-    for entry in requests.iterdir():
-        if entry.name.startswith(".") or not entry.is_file():
-            continue
-        try:
-            found.append((entry.stat().st_mtime_ns, entry.name, entry))
-        except FileNotFoundError:
-            continue
-    return min(found)[2] if found else None
+    now = time.time()
+    with os.scandir(requests) as entries:
+        for entry in entries:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode) and _REQUEST_NAME.match(entry.name):
+                found.append((info.st_mtime_ns, entry.name))
+                continue
+            temporary = entry.name.startswith(".") and entry.name.endswith(".tmp")
+            if temporary and stat.S_ISREG(info.st_mode) and now - info.st_mtime <= STALE_TEMP_SECONDS:
+                continue
+            if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                _log(f"rotation: removed {entry.name!r} from requests/ (not a request)")
+                _unlink_entry(requests / entry.name)
+    return requests / min(found)[1] if found else None
 
 
 def _claim(result_path: Path) -> bool:
     """Write {"state": "running"} only if no result exists yet: a hard link fails on an existing name, so two
     processors (the host watcher and a backend that owns the gateway) never both apply one request."""
     temporary = _temporary(result_path)
-    temporary.write_text(json.dumps({"state": "running"}))
+    _create(temporary, json.dumps({"state": "running"}).encode())
     try:
-        os.link(temporary, result_path)
+        os.link(temporary, result_path, follow_symlinks=False)
         return True
     except FileExistsError:
         return False
     finally:
-        _unlink(temporary)
+        _unlink_entry(temporary)
 
 
 def _already_claimed(path: Path, result_path: Path) -> dict | None:
     """A result exists for this request. A final one: drop the leftover request. A running one: another process has
-    it, unless it is so old that its run was killed, in which case finalise it so the queue drains."""
+    it, unless it is so old that its run was killed, in which case finalise it so the queue drains. A result entry
+    that is not a regular file was not written here: it is unlinked, and the request is retried on the next run."""
+    if not _is_regular(result_path):
+        _unlink_entry(result_path)
+        return None
     found = _read_json(result_path)
     if isinstance(found, dict) and found.get("state") == "done":
-        _unlink(path)
+        _unlink_entry(path)
         return None
     try:
-        age = time.time() - result_path.stat().st_mtime
+        age = time.time() - os.lstat(result_path).st_mtime
     except FileNotFoundError:
         return None
     if age < STALE_RUNNING_SECONDS:
@@ -344,47 +422,89 @@ def _already_claimed(path: Path, result_path: Path) -> dict | None:
     final = _result(False, 500, "The rotation was interrupted before it finished. Check "
                                 "systemctl --user status hermes-gateway, then rotate again.")
     try:
-        _write_json(result_path, final)
+        _finish(result_path, final)
     finally:
-        _unlink(path)
+        _unlink_entry(path)
     return final
 
 
-def _sweep_temporaries(requests: Path) -> None:
+def _finish(result_path: Path, final: dict) -> None:
+    """Write the final result; if that fails, try a short terminal one; if that fails too, log it."""
+    try:
+        _write_json(result_path, final)
+        return
+    except OSError as exc:
+        _log(f"rotation: could not write the result {result_path.name}: {exc}")
+    try:
+        _write_json(result_path, _result(False, 500, "The rotation result could not be written on the Hermes host."))
+    except OSError as exc:
+        _log(f"rotation: could not write a fallback result {result_path.name}: {exc}")
+
+
+def _prune_results(results: Path) -> None:
     now = time.time()
-    for entry in requests.iterdir():
-        if entry.name.startswith(".") and entry.name.endswith(".tmp"):
+    with os.scandir(results) as entries:
+        for entry in entries:
+            if not _REQUEST_NAME.match(entry.name):
+                continue
             try:
-                if now - entry.stat().st_mtime > STALE_TEMP_SECONDS:
-                    entry.unlink()
+                info = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
+            if stat.S_ISREG(info.st_mode) and now - info.st_mtime > RESULT_KEEP_SECONDS:
+                _unlink_entry(results / entry.name)
 
 
-def _ensure_shared_dir(path: Path) -> None:
-    """The folder exists and anyone may create and delete files in it: the root container writes requests, and the
-    host user's watcher deletes them. The bootstrap creates it on the host first, owned by that user."""
-    if not path.is_dir():
-        path.mkdir(parents=True, exist_ok=True)
-    if path.stat().st_mode & 0o777 != 0o777:
-        try:
-            path.chmod(0o777)
-        except PermissionError:
-            pass  # owned by someone else, who set its mode; the write below says whether it is usable
+def _is_regular(path: Path) -> bool:
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _absent_or_own_regular(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+
+
+def _read_regular(path: Path, limit: int | None = None) -> bytes:
+    """The bytes of a regular file, opened without following a symlink (ELOOP raises OSError)."""
+    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(handle).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        with os.fdopen(handle, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1) if limit else stream.read()
+    finally:
+        os.close(handle)
+    if limit and len(data) > limit:
+        raise ValueError("too large")
+    return data
 
 
 def _temporary(path: Path) -> Path:
     return path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
 
 
+def _create(path: Path, data: bytes) -> None:
+    """A new file, never through an existing name or a symlink."""
+    handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(handle, "wb") as stream:
+        stream.write(data)
+
+
 def _write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Atomic: a fresh temporary file beside `path`, renamed over it (a rename replaces a symlink entry, never its
+    target)."""
     temporary = _temporary(path)
     try:
-        temporary.write_bytes(data)
+        _create(temporary, data)
         os.replace(temporary, path)
     finally:
-        _unlink(temporary)
+        _unlink_entry(temporary)
 
 
 def _write_json(path: Path, body: dict) -> None:
@@ -393,16 +513,21 @@ def _write_json(path: Path, body: dict) -> None:
 
 def _read_json(path: Path):
     try:
-        return json.loads(path.read_text())
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return json.loads(_read_regular(path, MAX_REQUEST_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
         return None
 
 
-def _unlink(path: Path) -> None:
+def _unlink_entry(path: Path) -> None:
+    """Remove the directory entry itself (a symlink is removed, its target untouched)."""
     try:
-        path.unlink()
-    except FileNotFoundError:
+        os.unlink(path)
+    except (FileNotFoundError, IsADirectoryError, PermissionError):
         pass
+
+
+def _log(message: str) -> None:
+    print(message, file=sys.stderr)
 
 
 def _safe(text: str) -> str:

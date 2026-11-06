@@ -49,9 +49,11 @@ def submit_rotation(payload: SaveBindings, *, directory: Path | None = None) -> 
         return rotation.submit(directory / "state", payload.model_dump())
     except rotation.RotationBusy as exc:
         raise BindingsError(str(exc), 409) from exc
+    except rotation.StateMissing as exc:
+        raise BindingsError(str(exc), 503) from exc
     except OSError as exc:
         raise BindingsError(
-            "Cannot write hermes/state/requests. The backend needs ./hermes/state mounted writable.", 503,
+            "Cannot write hermes/state/requests. The backend needs ./hermes/state/requests mounted writable.", 503,
         ) from exc
 
 

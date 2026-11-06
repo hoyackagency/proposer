@@ -29,6 +29,9 @@ def declaration(tmp_path):
     hermes = tmp_path / "repo" / "hermes"
     hermes.mkdir(parents=True)
     shutil.copy(REPO / "hermes" / "profiles.yaml", hermes / "profiles.yaml")
+    # The state folders as the host bootstrap creates them.
+    for folder in (hermes / "state", hermes / "state" / "requests", hermes / "state" / "results"):
+        folder.mkdir(mode=0o700)
     return hermes
 
 
@@ -120,6 +123,15 @@ def test_a_second_submit_is_409_while_one_is_pending(declaration):
     assert raised.value.status == 409
 
 
+def test_a_missing_state_folder_is_503_and_nothing_is_created(declaration):
+    shutil.rmtree(declaration / "state")
+    with pytest.raises(BindingsError) as raised:
+        submit_rotation(_payload("proposal-writer"), directory=declaration)
+    assert raised.value.status == 503
+    assert str(raised.value) == "The Hermes state folder is missing; run python hermes/bootstrap.py --apply on the host"
+    assert not (declaration / "state").exists()
+
+
 def test_an_unknown_id_is_404(declaration):
     with pytest.raises(BindingsError) as raised:
         rotation_status("00000000-0000-4000-8000-000000000000", directory=declaration)
@@ -189,7 +201,6 @@ def test_saving_bindings_without_applying_is_gone(client, declaration):
 
 
 def test_the_bindings_list_reads_overrides_from_the_state_folder(client, declaration):
-    (declaration / "state").mkdir()
     (declaration / "state" / "profile-overrides.yaml").write_text(yaml.safe_dump({"layout-editor": dict(
         model="grok-4.6", provider="xai-oauth", base_url="https://api.x.ai/v1", reasoning_effort="high")}))
     body = client.get("/api/v1/llm/model-bindings").json()

@@ -210,8 +210,9 @@ the named profiles into `hermes/state/profile-overrides.yaml` (`model`, `provide
 A missing override file means the declaration. A `hermes/profile-overrides.yaml` left beside `profiles.yaml` (the old
 place) is refused by the harness and the bootstrap with `move hermes/profile-overrides.yaml to hermes/state/`.
 
-`hermes/state/` is the only part of `hermes/` the backend container sees writable (`./hermes/state:/app/hermes/state`);
-the code, the declaration, the SOULs and the unit templates are the image's baked copy. The flow:
+The backend container mounts `./hermes/state` read-only and only `./hermes/state/requests` writable. The code, the
+declaration, the SOULs and the unit templates are the image's baked copy, and the container can write neither the
+results nor the override file. The flow:
 
 1. `POST /api/v1/llm/model-rotation` checks the profile names and answers `202 {"id": ...}`. It writes
    `hermes/state/requests/<id>.json` atomically (a temporary file renamed into place). While a request is queued or
@@ -222,7 +223,11 @@ the code, the declaration, the SOULs and the unit templates are the image's bake
    `hermes/state/results/<id>.json` as `{"state": "running"}`, checks the request again (its fields, the profile
    names, the saved credentials: an OAuth token in `auth.json`, or `OLLAMA_API_KEY` in the secrets file or that
    profile's `.env`), writes the override file, and runs `bootstrap.py --apply --only <profiles>`, which restarts the
-   gateway. A failed apply puts the override file back as it was. The final result is
+   gateway. A failed apply puts the override file back as it was. The watcher first checks that `state/`,
+   `requests/` and `results/` are real directories owned by you (not symlinks); if not, it logs to the journal,
+   writes nothing and exits non-zero. It reads only regular `<uuid>.json` files, opened without following links,
+   removes any other file or link entry it finds in `requests/` (never following it), refuses an override file
+   that is a link, and prunes final results after 7 days. The final result is
    `{"state": "done", "ok", "status", "message"}`, and the request file is deleted whatever the outcome. A malformed
    or half-written request gets `ok: false`, status 400. The unit allows 900 s; the apply itself is capped at 600 s,
    so a result is always written.
@@ -230,9 +235,12 @@ the code, the declaration, the SOULs and the unit templates are the image's bake
    screen polls it every 2 s. After 20 minutes without an answer it says to check
    `systemctl --user status proposer-model-rotation.path`.
 
-There is no way to save an override without applying it. The bootstrap creates `hermes/state/requests` and
-`hermes/state/results` (mode 0777, owned by you) so the root container can write requests and your watcher can delete
-them. `requests/` has no `.gitkeep`: the watcher's trigger needs it empty when idle.
+There is no way to save an override without applying it. `python hermes/bootstrap.py --apply` creates
+`hermes/state`, `hermes/state/requests` and `hermes/state/results`, owned by you with mode 0700 (root in the
+container ignores the mode). Run it before `docker compose up`: a missing bind-mount source is created by Docker as
+root, and the watcher refuses it. The backend never creates them; with `requests/` missing, the POST answers
+`503 The Hermes state folder is missing; run python hermes/bootstrap.py --apply on the host`. `requests/` has no
+`.gitkeep`: the watcher's trigger needs it empty when idle.
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/api/v1/llm/model-rotation \

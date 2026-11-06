@@ -36,7 +36,12 @@ def repo(tmp_path):
 
 @pytest.fixture
 def state(repo):
-    return repo / "hermes" / "state"
+    """The state folder as the host bootstrap leaves it: state/, requests/, results/, owned by this user, 0700."""
+    state = repo / "hermes" / "state"
+    for folder in (state, state / "requests", state / "results"):
+        folder.mkdir(mode=0o700)
+        folder.chmod(0o700)
+    return state
 
 
 @pytest.fixture
@@ -133,9 +138,13 @@ def test_concurrent_submits_admit_exactly_one(state):
     assert _requests(state) == [f"{admitted[0]}.json"]
 
 
-def test_the_request_folder_is_writable_by_the_host_user(state):
+def test_submit_never_creates_or_opens_up_a_folder(tmp_path, state):
+    with pytest.raises(rotation.StateMissing, match="The Hermes state folder is missing; run python "
+                                                    "hermes/bootstrap.py --apply on the host"):
+        rotation.submit(tmp_path / "no-state", _payload("proposal-writer"))
+    assert not (tmp_path / "no-state").exists()
     rotation.submit(state, _payload("proposal-writer"))
-    assert (state / "requests").stat().st_mode & 0o777 == 0o777
+    assert (state / "requests").stat().st_mode & 0o777 == 0o700
 
 
 # --- status ---------------------------------------------------------------------------------------------------------
@@ -198,7 +207,6 @@ def test_the_running_result_is_written_before_apply(state, root, repo):
 
 @pytest.mark.parametrize("text", ['{"profiles": ["proposal-wri', "not json", "[]", '"a string"', ""])
 def test_a_half_written_or_invalid_request_is_a_400_result(state, root, repo, text):
-    (state / "requests").mkdir(parents=True)
     request_id = "11111111-2222-4333-8444-555555555555"
     (state / "requests" / f"{request_id}.json").write_text(text)
     apply = Recorder()
@@ -220,17 +228,20 @@ def test_a_half_written_or_invalid_request_is_a_400_result(state, root, repo, te
         ({"model": ""}, "model"),
         ({"base_url": 7}, "base_url"),
         ({"reasoning_effort": "x" * 51}, "reasoning_effort"),
-        ({"soul": "souls/other.md"}, "unknown fields"),
+        ({"soul": "souls/other.md"}, "fields that are not allowed"),
+        ({"profiles": ["../../etc"]}, "profile names"),
+        ({"provider": "evil provider <x>"}, "provider name"),
     ],
 )
 def test_a_request_with_bad_fields_is_a_400_result(state, root, repo, change, match):
-    (state / "requests").mkdir(parents=True)
     (state / "requests" / "11111111-2222-4333-8444-555555555555.json").write_text(
         json.dumps({**_payload("proposal-writer"), **change}))
     apply = Recorder()
     result = _process(state, root, repo, apply=apply)
     assert (result["ok"], result["status"]) == (False, 400)
     assert match in result["message"]
+    for value in ("souls/other.md", "../../etc", "evil provider"):
+        assert value not in result["message"]
     assert apply.calls == [] and _requests(state) == []
 
 
@@ -264,7 +275,6 @@ def test_work_in_flight_is_refused_with_the_job_named(state, root, repo):
 
 
 def test_a_failed_apply_restores_the_override_file_and_reports_502(state, root, repo):
-    state.mkdir(parents=True)
     before = b"# the owner's file\nlayout-editor:\n  model: grok-4.6\n"
     (state / "profile-overrides.yaml").write_bytes(before)
     rotation.submit(state, _payload("proposal-writer"))
@@ -287,7 +297,6 @@ def test_an_unexpected_error_still_writes_a_result_and_deletes_the_request(state
 
 def test_the_oldest_request_is_processed_first(state, root, repo):
     requests = state / "requests"
-    requests.mkdir(parents=True)
     older, newer = "aaaaaaaa-0000-4000-8000-000000000002", "aaaaaaaa-0000-4000-8000-000000000001"
     (requests / f"{older}.json").write_text(json.dumps(_payload("layout-editor")))
     (requests / f"{newer}.json").write_text(json.dumps(_payload("proposal-writer")))
@@ -303,7 +312,6 @@ def test_the_oldest_request_is_processed_first(state, root, repo):
 
 def test_a_request_another_process_is_running_is_left_alone(state, root, repo):
     request_id = rotation.submit(state, _payload("proposal-writer"))
-    (state / "results").mkdir(parents=True)
     (state / "results" / f"{request_id}.json").write_text(json.dumps({"state": "running"}))
     apply = Recorder()
     assert _process(state, root, repo, apply=apply) is None
@@ -312,7 +320,6 @@ def test_a_request_another_process_is_running_is_left_alone(state, root, repo):
 
 def test_an_interrupted_rotation_is_finalised_so_the_queue_drains(state, root, repo):
     request_id = rotation.submit(state, _payload("proposal-writer"))
-    (state / "results").mkdir(parents=True)
     stale = state / "results" / f"{request_id}.json"
     stale.write_text(json.dumps({"state": "running"}))
     old = time.time() - rotation.STALE_RUNNING_SECONDS - 5
@@ -326,7 +333,6 @@ def test_an_interrupted_rotation_is_finalised_so_the_queue_drains(state, root, r
 
 def test_a_stale_temporary_file_is_swept(state, root, repo):
     requests = state / "requests"
-    requests.mkdir(parents=True)
     leftover = requests / ".abandoned.json.tmp"
     leftover.write_text("{")
     old = time.time() - 600
@@ -340,7 +346,7 @@ def test_a_stale_temporary_file_is_swept(state, root, repo):
 def test_the_watcher_processes_the_oldest_request(state, root, repo, capsys):
     request_id = rotation.submit(state, _payload("proposal-writer"))
     apply = Recorder("Rotated proposal-writer.")
-    code = rotate_request.main(["--repo", str(repo), "--hermes-root", str(root)], apply=apply)
+    code = rotate_request.main(["--repo", str(repo), "--hermes-root", str(root)], apply=apply, sleep=lambda s: None)
     assert code == 0
     assert apply.calls == [(["proposal-writer"], root, repo)]
     result = json.loads((state / "results" / f"{request_id}.json").read_text())
@@ -375,8 +381,8 @@ def test_the_watcher_imports_with_only_the_standard_library_and_yaml(tmp_path):
 
 
 def test_the_watcher_source_imports_only_the_standard_library_yaml_and_its_siblings():
-    allowed = set(sys.stdlib_module_names) | {"yaml", "rotation", "__future__"}
-    for name in ("rotate_request.py", "rotation.py", "credentials.py"):
+    allowed = set(sys.stdlib_module_names) | {"yaml", "__future__"}
+    for name in ("rotate_request.py", "rotation.py", "credentials.py", "harness.py"):
         tree = ast.parse((REPO / "hermes" / name).read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -386,3 +392,167 @@ def test_the_watcher_source_imports_only_the_standard_library_yaml_and_its_sibli
             else:
                 continue
             assert set(found) <= allowed, (name, found)
+
+
+# --- a hostile state folder: the container may plant anything in requests/ -----------------------------------------
+
+REQUEST_ID = "22222222-3333-4444-8555-666666666666"
+
+
+@pytest.fixture
+def outside(tmp_path):
+    """A folder outside state/ standing in for ~/.hermes: a fake auth.json and a valid-looking request."""
+    folder = tmp_path / "outside"
+    folder.mkdir()
+    (folder / "auth.json").write_text('{"providers": {"xai-oauth": {"access_token": "fake-outside"}}}')
+    (folder / f"{REQUEST_ID}.json").write_text(json.dumps(_payload("proposal-writer")))
+    return folder
+
+
+def _snapshot(folder):
+    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(folder.iterdir())}
+
+
+def test_a_symlinked_requests_folder_is_refused_before_any_work(state, root, repo, outside):
+    (state / "requests").rmdir()
+    (state / "requests").symlink_to(outside, target_is_directory=True)
+    before = _snapshot(outside)
+    apply = Recorder()
+    with pytest.raises(rotation.UnsafeState, match="not a directory"):
+        _process(state, root, repo, apply=apply)
+    assert _snapshot(outside) == before and apply.calls == []
+    assert list((state / "results").iterdir()) == []
+
+
+def test_a_symlinked_results_folder_is_refused_before_any_work(state, root, repo, outside):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    (state / "results").rmdir()
+    (state / "results").symlink_to(outside, target_is_directory=True)
+    before = _snapshot(outside)
+    apply = Recorder()
+    with pytest.raises(rotation.UnsafeState):
+        _process(state, root, repo, apply=apply)
+    assert _snapshot(outside) == before and apply.calls == []
+    assert _requests(state) == [f"{request_id}.json"]
+
+
+def test_a_symlinked_state_folder_is_refused(tmp_path, root, repo, outside):
+    (repo / "hermes" / "state").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(rotation.UnsafeState):
+        _process(repo / "hermes" / "state", root, repo)
+
+
+def test_a_state_folder_owned_by_someone_else_is_refused(state, root, repo, monkeypatch):
+    rotation.submit(state, _payload("proposal-writer"))
+    monkeypatch.setattr(rotation.os, "getuid", lambda: os.stat(state).st_uid + 1)
+    with pytest.raises(rotation.UnsafeState, match="owned by uid"):
+        _process(state, root, repo)
+    assert len(_requests(state)) == 1
+
+
+def test_a_symlinked_request_file_is_unlinked_never_read(state, root, repo, outside):
+    link = state / "requests" / f"{REQUEST_ID}.json"
+    link.symlink_to(outside / f"{REQUEST_ID}.json")
+    before = _snapshot(outside)
+    apply = Recorder()
+    assert _process(state, root, repo, apply=apply) is None
+    assert apply.calls == [] and not os.path.lexists(link)
+    assert _snapshot(outside) == before
+    assert list((state / "results").iterdir()) == []
+
+
+def test_a_symlinked_override_file_is_refused_and_its_target_untouched(state, root, repo, outside):
+    (state / "profile-overrides.yaml").symlink_to(outside / "auth.json")
+    before = _snapshot(outside)
+    rotation.submit(state, _payload("proposal-writer"))
+    apply = Recorder()
+    result = _process(state, root, repo, apply=apply)
+    assert (result["ok"], result["status"]) == (False, 500)
+    assert "profile-overrides.yaml is not a regular file" in result["message"]
+    assert "fake-outside" not in result["message"]
+    assert apply.calls == [] and _snapshot(outside) == before
+    assert (state / "profile-overrides.yaml").is_symlink()
+
+
+def test_a_symlinked_result_entry_is_dropped_not_followed(state, root, repo, outside):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    (state / "results" / f"{request_id}.json").symlink_to(outside / "auth.json")
+    before = _snapshot(outside)
+    apply = Recorder()
+    assert _process(state, root, repo, apply=apply) is None
+    assert apply.calls == [] and _snapshot(outside) == before
+    assert not os.path.lexists(state / "results" / f"{request_id}.json")
+    assert _process(state, root, repo, apply=apply)["ok"] is True  # the next run claims it normally
+    assert _snapshot(outside) == before
+
+
+def test_other_entries_in_requests_are_removed_without_following_and_folders_left(state, root, repo, outside):
+    requests = state / "requests"
+    (requests / "notes.txt").write_text("junk")
+    (requests / "link-to-outside").symlink_to(outside, target_is_directory=True)
+    (requests / "a-folder").mkdir()
+    (requests / "a-folder" / "inner.json").write_text("{}")
+    fresh = requests / ".in-progress.json.tmp"
+    fresh.write_text("{")
+    before = _snapshot(outside)
+    assert _process(state, root, repo) is None
+    assert sorted(p.name for p in requests.iterdir()) == [".in-progress.json.tmp", "a-folder"]
+    assert (requests / "a-folder" / "inner.json").exists()
+    assert _snapshot(outside) == before
+
+
+def test_final_results_older_than_seven_days_are_pruned(state, root, repo):
+    old_id, new_id = "33333333-0000-4000-8000-000000000001", "33333333-0000-4000-8000-000000000002"
+    for name in (old_id, new_id):
+        (state / "results" / f"{name}.json").write_text(json.dumps({"state": "done", "ok": True, "status": 200,
+                                                                    "message": "Rotated."}))
+    stale = time.time() - rotation.RESULT_KEEP_SECONDS - 60
+    os.utime(state / "results" / f"{old_id}.json", (stale, stale))
+    _process(state, root, repo)
+    assert sorted(p.name for p in (state / "results").iterdir()) == [f"{new_id}.json"]
+
+
+def test_a_claim_that_cannot_be_written_still_deletes_the_request(state, root, repo, monkeypatch, capsys):
+    rotation.submit(state, _payload("proposal-writer"))
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rotation, "_claim", broken)
+    apply = Recorder()
+    result = _process(state, root, repo, apply=apply)
+    assert (result["ok"], result["status"]) == (False, 500)
+    assert apply.calls == [] and _requests(state) == []
+    assert "disk full" in capsys.readouterr().err
+
+
+def test_a_final_result_that_cannot_be_written_falls_back_and_logs(state, root, repo, monkeypatch, capsys):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    real = rotation._write_json
+    calls = []
+
+    def first_fails(path, body):
+        calls.append(body)
+        if len(calls) == 1:
+            raise OSError("quota")
+        return real(path, body)
+
+    monkeypatch.setattr(rotation, "_write_json", first_fails)
+    _process(state, root, repo, apply=Recorder())
+    assert rotation.status(state, request_id)["message"] == "The rotation result could not be written on the Hermes host."
+    assert _requests(state) == [] and "quota" in capsys.readouterr().err
+
+
+def test_the_watcher_refuses_a_suspect_folder_with_a_nonzero_exit(state, root, repo, outside, capsys):
+    (state / "results").rmdir()
+    (state / "results").symlink_to(outside, target_is_directory=True)
+    naps = []
+    code = rotate_request.main(["--repo", str(repo), "--hermes-root", str(root)], apply=Recorder(), sleep=naps.append)
+    assert code != 0 and naps == [rotate_request.IDLE_WAIT_SECONDS]
+    assert "rotation refused" in capsys.readouterr().err
+
+
+def test_the_watcher_pauses_on_a_run_that_does_nothing(state, root, repo):
+    naps = []
+    assert rotate_request.main(["--repo", str(repo), "--hermes-root", str(root)], sleep=naps.append) == 0
+    assert naps == [rotate_request.IDLE_WAIT_SECONDS]

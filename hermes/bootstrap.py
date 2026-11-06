@@ -583,21 +583,22 @@ def apply_units(changes: list[Change]) -> None:
 
 
 STATE_QUEUE_DIRS = ("requests", "results")
+STATE_MODE = 0o700
 
 
 def ensure_state_dirs(state: Path) -> None:
-    """hermes/state/requests and results, owned by this (the host) user and open to all (0777): the backend container
-    runs as root and writes requests there, and the model-rotation watcher, running as this user, deletes them. A
-    folder that already has that mode is left alone, whoever owns it."""
-    for name in STATE_QUEUE_DIRS:
-        folder = Path(state) / name
-        folder.mkdir(parents=True, exist_ok=True)
-        if folder.stat().st_mode & 0o777 != 0o777:
-            try:
-                folder.chmod(0o777)
-            except PermissionError as error:
-                raise OSError(f"{folder} is not yours to open to the backend container; "
-                              f"chown it to this user, then run the bootstrap again") from error
+    """hermes/state, state/requests and state/results: real directories owned by this (the host) user, mode 0700.
+    Root in the backend container ignores the mode, so it can still write requests; nobody else on the host can. The
+    model-rotation watcher refuses any of them that is a symlink or owned by someone else."""
+    for folder in (Path(state), *(Path(state) / name for name in STATE_QUEUE_DIRS)):
+        if folder.is_symlink():
+            raise OSError(f"{folder} is a symlink; remove it, then run the bootstrap again")
+        folder.mkdir(mode=STATE_MODE, exist_ok=True)
+        info = folder.lstat()
+        if info.st_uid != os.getuid():
+            raise OSError(f"{folder} is owned by uid {info.st_uid}; chown it to this user, then run the bootstrap again")
+        if info.st_mode & 0o777 != STATE_MODE:
+            folder.chmod(STATE_MODE)
 
 
 def restart_gateway() -> None:
