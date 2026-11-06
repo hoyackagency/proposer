@@ -378,3 +378,97 @@ def test_short_request_recovery_and_summary_regeneration_keep_voice_without_padd
     assert json.loads(regenerated.input_json)["short_bid"] is True
     assert pws._writer_request_from_run(regenerated).short_bid is True
     assert all(request.short_bid is True for request in seen)
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_master_revision_restores_the_exact_upwork_summary_cta(signed):
+    from app.schemas.adversarial import MasterRevision
+    from app.services.adversarial import revision as revision_module
+
+    cta = pws.SHORT_BID_CTAS[0]
+    signature = f"\n\n{pws.EXECUTIVE_SIGNATURE_BLOCK}" if signed else ""
+    original = f"Evidence supports the plan. The planning fee is $7,000. {cta}{signature}"
+    raw = writer_draft().model_copy(
+        update={"executive_summary": original, "short_upwork_summary": True}
+    ).model_dump(mode="json")
+    prepared = revision_module.RevisionInput(
+        panel_id="p",
+        base_run_id="b",
+        origin_run_id="b",
+        template="planning",
+        raw=raw,
+        request=ProposalWriterRequest(short_upwork_summary=True),
+        model_used="test-writer",
+        prompt="prompt",
+        findings=[],
+        allowed=sorted(revision_module.DEFAULT_FIELDS),
+    )
+    candidate = {**raw, "executive_summary": f"Revised planning summary.{signature}"}
+    screened = revision_module.Screened(
+        revision=MasterRevision(summary="Removed the CTA"),
+        candidate=candidate,
+        applied=[{"section": "executive_summary", "cluster_keys": []}],
+        dropped=[],
+    )
+    result = revision_module.conclude(prepared, screened, None, None)
+    assert result.candidate["executive_summary"].endswith(f"{cta}{signature}")
+
+
+def test_upwork_summary_keeps_the_full_document_context(session):
+    proposal = seed(session)
+    context = pws._proposal_context(
+        proposal,
+        session.get(Client, proposal.client_id),
+        [],
+        None,
+        ProposalWriterRequest(short_upwork_summary=True),
+        session=session,
+    )
+    assert "Page-fill targets" in context
+    assert "at most 1,200 characters" not in context
+
+
+def test_upwork_summary_keeps_full_tasks_research_and_exhibits(session, monkeypatch):
+    from app.services import llm_tasks
+    from tests.test_exhibits_writer import cost_model
+
+    sent = []
+    monkeypatch.setattr(
+        llm_tasks,
+        "run_sequence",
+        lambda profile, tasks, *, timeout, prior=None: sent.extend(tasks) or {
+            task.name: (cost_model() if task.name == "pricing" else writer_draft()).model_dump_json()
+            for task in tasks
+        },
+    )
+    proposal = seed(session)
+    pws._run_writer_tasks(
+        proposal,
+        session.get(Client, proposal.client_id),
+        [],
+        None,
+        ProposalWriterRequest(short_upwork_summary=True),
+        session=session,
+    )
+    prompts = {task.name: task.description for task in sent}
+    assert "full proposal pages" in prompts["writer"]
+    assert "an array of 2-5 objects" in prompts["pricing"]
+    assert "Short-bid executive_summary requirements" in prompts["writer"]
+
+    inputs, output, request = _write(
+        session,
+        monkeypatch,
+        ProposalWriterRequest(
+            force_llm=True,
+            target_budget=7000,
+            include_exhibits=True,
+            short_upwork_summary=True,
+        ),
+    )
+    assert inputs["short_upwork_summary"] is True
+    assert inputs["short_bid"] is False
+    assert output["short_upwork_summary"] is True
+    assert output.get("short_bid", False) is False
+    assert output["research_plan"] == ["Validate the API."]
+    assert request.include_exhibits is True
+    assert request.research_mode != "off"

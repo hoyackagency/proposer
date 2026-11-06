@@ -155,7 +155,10 @@ def short_bid_mode(request: ProposalWriterRequest, *, discovery: str, constraint
 
 
 def _apply_short_bid_and_term(draft: ProposalDraft, request: ProposalWriterRequest, *, discovery: str) -> ProposalDraft:
-    update = {"short_bid": bool(request.short_bid)}
+    update = {
+        "short_bid": bool(request.short_bid),
+        "short_upwork_summary": bool(request.short_upwork_summary),
+    }
     if request.short_bid:
         update["research_plan"] = []
     if draft.pricing_model is not None:
@@ -186,7 +189,7 @@ BUDGET_WITHIN = "This price is within your stated budget of {budget}."
 MONTHLY_WITHIN = "This monthly {noun} ({amount}) is within your stated monthly budget of {budget}."
 MONTHLY_BAND = "Your stated monthly budget is up to {budget}/month."
 RC3_REQUEST_FIELDS = ("target_monthly_budget", "start_date", "target_date", "target_milestone", "blackouts",
-                      "weekly_hours", "engagement_term", "short_bid")
+                      "weekly_hours", "engagement_term", "short_bid", "short_upwork_summary")
 
 
 def _rc3_request_fields(request: ProposalWriterRequest) -> dict:
@@ -435,7 +438,7 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None) -> tuple[s
         draft,
         planning_writer_service.allowed_amounts(table),
         planning_writer_service.pricing_allowed_amounts(table),
-        summary_allowed={table.fixed_fee} if draft.short_bid else None,
+        summary_allowed={table.fixed_fee} if draft.short_bid or draft.short_upwork_summary else None,
     )
     if reasons:
         return "needs_review", f"{planning_writer_service.UNEXPECTED_PRICE_REASON}: " + "; ".join(reasons), {"review_reasons": reasons}
@@ -498,8 +501,16 @@ def run_proposal_writer(
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     requested_terms = request.payment_terms  # only terms the request itself carried are ever stored (WS12)
     if _is_standard_writer_path(proposal, request):
-        short = short_bid_mode(request, discovery=discovery_text(proposal, qa_records),
-                               constraints=request.adversarial_constraints or "", session=session)
+        short = (
+            False
+            if request.short_upwork_summary and request.short_bid is None
+            else short_bid_mode(
+                request,
+                discovery=discovery_text(proposal, qa_records),
+                constraints=request.adversarial_constraints or "",
+                session=session,
+            )
+        )
         request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal), "short_bid": short,
                                              **({"include_exhibits": False, "research_mode": "off", "allow_research_plan": False} if short else {})})
     elif not _is_planning_request(request):
@@ -1628,7 +1639,7 @@ def _run_writer_tasks(
             "Do not mention discarded, overridden, internal, prior, default, legacy, or conflicting estimates in client-facing fields. "
             "Do not say phrases like 'current pricing record', 'existing estimate', 'should not be sent', 'conflicts with', or 'original estimate'. "
             "Do not add constraints that are not in the provided context. "
-            + (short_bid_summary_instruction(proposal) if request.short_bid else (
+            + (short_bid_summary_instruction(proposal) if request.short_bid or request.short_upwork_summary else (
                 "The executive_summary is the hype section, not another dry scope recap. It must: "
                 "open by gratefully thanking the client contact by name when available; "
                 "reassure the client that Hoyack is the right choice for this project; "
@@ -1639,6 +1650,12 @@ def _run_writer_tasks(
                 f"{EXECUTIVE_SIGNATURE_BLOCK}\n"
                 "Keep the excitement credible and grounded in the provided facts. "
                 "Write the client-facing sections as full proposal pages, not short section summaries."))
+            + (
+                " Outside the executive_summary, write the client-facing sections as full proposal pages, "
+                "not short section summaries."
+                if request.short_upwork_summary and not request.short_bid
+                else ""
+            )
             + "\n\n" + context
         ),
         expected_output="Valid JSON matching the requested keys.",
@@ -2164,10 +2181,10 @@ def _strengthen_executive_summary(
     request: ProposalWriterRequest | None = None,
     proposal: Proposal | None = None,
 ) -> ProposalDraft:
-    """Preserve concise short-bid copy; strengthen and sign normal-bid copy."""
+    """Preserve concise short-summary copy; strengthen and sign normal-bid copy."""
     data = draft.model_dump()
     summary = str(data["executive_summary"]).strip()
-    if request is not None and request.short_bid:
+    if request is not None and (request.short_bid or request.short_upwork_summary):
         data["executive_summary"] = (
             summary if proposal is not None and proposal.upwork_safe else _ensure_executive_signature(summary)
         )

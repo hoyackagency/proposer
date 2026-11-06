@@ -565,6 +565,35 @@ def test_short_planning_preserves_request_fee_voice_and_regeneration(session, fa
     assert pws.short_bid_summary_instruction(proposal) in contexts[-1]
 
 
+def test_upwork_summary_planning_keeps_full_document_mode(session, fake_llm) -> None:
+    proposal = seed(session, upwork_safe=True, notes="upwork-summary-planning-job")
+    contexts = []
+
+    def fake_narrative(context, request, **_):
+        contexts.append(context)
+        assert request.short_upwork_summary is True
+        assert request.short_bid is None
+        return narrative(executive_summary=short_planning_summary())
+
+    fake_llm.setattr(planning_writer, "_write_narrative_with_llm", fake_narrative)
+    request = ProposalWriterRequest(
+        engagement_kind="greenfield", short_upwork_summary=True, force_llm=True
+    )
+    run = pws.run_proposal_writer(session, proposal.id, request)
+    output = json.loads(run.output_json)
+    stored_input = json.loads(run.input_json)
+    assert run.status == "completed"
+    assert output["short_upwork_summary"] is True
+    assert output.get("short_bid", False) is False
+    assert stored_input["short_upwork_summary"] is True
+    assert "short_bid" not in stored_input
+    assert output["executive_summary"] == short_planning_summary()
+    assert output["planning_table"]["fixed_fee"] == 15000
+    assert "$15,000" in output["pricing"] and "| Deliverable group |" in output["pricing"]
+    assert pws.short_bid_summary_instruction(proposal) in contexts[-1]
+    assert pws._writer_request_from_run(run).short_upwork_summary is True
+
+
 @pytest.mark.parametrize("amount", ["$48,000", "$3,000"])
 def test_short_planning_summary_rejects_implementation_or_non_fee_amounts(session, fake_llm, amount) -> None:
     proposal = seed(session, upwork_safe=True)

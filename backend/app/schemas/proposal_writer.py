@@ -183,6 +183,10 @@ class ProposalWriterRequest(BaseModel):
     weekly_hours: float | None = Field(default=None, gt=0, description="An explicit pace from the owner.")
     engagement_term: EngagementTerm | None = Field(default=None, description="Initial engagement term and renewal behaviour.")
     short_bid: bool | None = Field(default=None, description="None = auto.")
+    short_upwork_summary: bool | None = Field(
+        default=None,
+        description="Shorten only the Upwork executive summary; keep the full proposal unchanged.",
+    )
 
     @field_serializer("start_date", "target_date")
     def serialize_date(self, value: date | None) -> str | None:
@@ -335,6 +339,9 @@ class ProposalDraft(BaseModel):
     # WS12, render-time only (engagement_binding.bind): {"schedule": EngagementSchedule}; never stored.
     engagement: SkipJsonSchema[dict | None] = Field(default=None, exclude=True)
     short_bid: SkipJsonSchema[bool] = False
+    short_upwork_summary: SkipJsonSchema[bool] = Field(
+        default=False, exclude_if=lambda value: value is False
+    )
 
     @field_validator("relevant_experience_ids", mode="before")
     @classmethod

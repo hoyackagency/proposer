@@ -312,7 +312,7 @@ def run_planning_writer(
             proposal, client, qa_records, pricing, request,
             planning_block=planning_pricing_block(table, pricing_markdown), session=session,
         )
-        if request.short_bid:
+        if request.short_bid or request.short_upwork_summary:
             narrative_context += (
                 f"\n\n{pws.short_bid_summary_instruction(proposal)}\n"
                 f"For this planning short bid, the executive_summary may publish only the exact fixed planning fee of {_usd(table.fixed_fee)}; "
@@ -321,7 +321,12 @@ def run_planning_writer(
         narrative = _write_narrative_with_llm(narrative_context, request, session=session)
         narrative = pws._strengthen_executive_summary(
             pws._sanitize_client_facing_draft(narrative), client, request=request, proposal=proposal,
-        ).model_copy(update={"short_bid": bool(request.short_bid)})
+        ).model_copy(
+            update={
+                "short_bid": bool(request.short_bid),
+                "short_upwork_summary": bool(request.short_upwork_summary),
+            }
+        )
         draft = PlanningDraft(
             **narrative.model_dump(exclude={"pricing", "pricing_model", "relevant_experience", "relevant_experience_ids"}),
             pricing=pricing_markdown,
@@ -333,7 +338,7 @@ def run_planning_writer(
             draft,
             allowed_amounts(table),
             pricing_allowed_amounts(table),
-            summary_allowed={money(table.fixed_fee)} if request.short_bid else None,
+            summary_allowed={money(table.fixed_fee)} if request.short_bid or request.short_upwork_summary else None,
         )
         if review_reasons:
             status = "needs_review"
@@ -360,6 +365,7 @@ def run_planning_writer(
             "planning_scope": scope.model_dump() if scope else None,
             "target_budget": request.target_budget,
             **({"short_bid": request.short_bid} if request.short_bid is not None else {}),
+            **({"short_upwork_summary": request.short_upwork_summary} if request.short_upwork_summary is not None else {}),
             "adversarial_constraints": request.adversarial_constraints,
             "allow_research_plan": request.allow_research_plan,
             "proposal_title": proposal.title,
