@@ -83,7 +83,28 @@ def test_sfp_package_records_counting_and_boundary():
                                  "edition": "IFPUG Simple Function Points as implemented (ifpug-sfp-pm-2.1)",
                                  "boundary": "The web application and its database."}
     assert entry["size_sfp"] == "127.0" and entry["cohort_id"] == "isbsg_sar2010_t7_team_1_4"
-    assert entry["coverage"][0] == "functional.plan" and entry["evidence_status"] == "inferred"
+    assert entry["coverage"][0] == "functional.plan" and entry["evidence_status"] == "judgment"
+
+
+def test_sfp_evidence_is_judgment_because_of_the_normalization():
+    out = run_engines(mixed_input()).outputs
+    assert out["benchmarks"]["decision"]["normalization"]["evidence_status"] == "judgment"
+    assert out["benchmarks"]["decision"]["normalization"]["factor_constant"] == "sfp.ufp_factor"
+    assert out["packages"][0]["evidence_status"] == "judgment"  # weakest of inferred, published, judgment
+
+
+def test_counting_edition_comes_from_the_archived_catalog(db, monkeypatch):
+    session, proposal = db
+    run = service.create_run(session, proposal.id, mixed_input())
+    from app.estimation.policy import loader as policy_loader
+
+    real = policy_loader.load_policy
+    monkeypatch.setattr(policy_loader, "load_policy", lambda *a, **k: (_ for _ in ()).throw(AssertionError("phase1 read")))
+    monkeypatch.setattr(pipeline, "load_catalog", lambda *a, **k: (_ for _ in ()).throw(AssertionError("live catalog")))
+    result = replay_run(session, proposal.id, run.id)
+    assert result.status == "reproduced"
+    assert json.loads(run.outputs_json)["packages"][0]["counting"]["edition"] == next(
+        d.value for d in real().decisions if d.id == "counting_edition")
 
 
 def test_stopped_run_shows_its_ledger():

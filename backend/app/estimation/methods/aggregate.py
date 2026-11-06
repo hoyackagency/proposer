@@ -26,11 +26,12 @@ from app.estimation.methods.catalog_loader import MethodCatalog
 from app.estimation.methods.coverage import CoverageLedger, build_ledger
 from app.estimation.methods.packages import Exclusion, WorkPackageInput
 from app.estimation.registry import Registry
+from app.estimation.trace import weakest
 
 SFP_METHOD = "sfp_parametric"
-# SFP item counts are identified from the source text (inferred) and the rate is a published benchmark: the weakest
-# of the two. The calculation trace (Task 7) rates every node on its own inputs.
-SFP_EVIDENCE = "inferred"
+# SFP item counts are identified from the source text (inferred), the rate is a published benchmark, and the
+# benchmark's size unit is reached through a rated conversion: the weakest of the three (BOE-03).
+SFP_BASE_EVIDENCE = ("inferred", "published")
 
 
 @dataclass(frozen=True)
@@ -188,7 +189,8 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
                                       sub_options, pdr_override=scope.benchmark.selection)
         coverage = tuple(f"functional.{a}" for a in scope.sfp_activities)
         estimates.append(PackageEstimate(pkg.package_id, SFP_METHOD, pkg.package_class, sfp_estimate.base,
-                                         dict(sfp_estimate.role_hours), coverage, SFP_EVIDENCE))
+                                         dict(sfp_estimate.role_hours), coverage,
+                                         weakest([*SFP_BASE_EVIDENCE, scope.benchmark.normalization.evidence_status])))
     sfp_lines = list(sfp_estimate.base_by_requirement) if sfp_estimate is not None else []
     line_order = [*sfp_lines, *(e.package_id for e in estimates if e.method != SFP_METHOD)]
     line_package = {r: scope.sfp_package.package_id for r in sfp_lines}

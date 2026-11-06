@@ -21,3 +21,8 @@ decisions:
     value: unsupported
     status: provisional
     rationale: "P7: estimate.milestone_plan with work packages is rejected."
+  - id: counting_edition
+    value: "IFPUG Simple Function Points as implemented (ifpug-sfp-pm-2.1)"
+    status: provisional
+    rationale: "Copied from the Phase 1 policy so a mixed run archives the edition it recorded: keep the existing SFP engine; the manual itself was not read, so the edition is what the code implements, not a conformity claim."
+    open_item: "Spec 17.4: a measurement practitioner has not yet reviewed method/version, boundary rules or SFP-to-UFP benchmark compatibility."

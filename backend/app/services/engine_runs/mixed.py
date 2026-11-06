@@ -12,7 +12,6 @@ from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.methods.aggregate import SFP_METHOD, MixedEstimate, assess_mixed_scope, estimate_mixed_scope
 from app.estimation.methods.benchmarks import BenchmarkDecision
 from app.estimation.methods.catalog_loader import MethodCatalog
-from app.estimation.policy.loader import load_policy
 from app.estimation.registry import Registry
 from app.services.engine_runs.pipeline import PERCENTILES, jsonable
 from app.services.engine_runs.schemas import EngineRunInput
@@ -21,9 +20,9 @@ from app.services.pricing.sliding_rate import Plan, m_role
 MIXED_TRACE_PENDING = "mixed trace not built"
 
 
-def counting_edition() -> str:
-    """The counting method edition the SFP engine implements (Phase 1 policy decision counting_edition)."""
-    return next(d.value for d in load_policy().decisions if d.id == "counting_edition")
+def counting_edition(catalog: MethodCatalog) -> str:
+    """The counting method edition the SFP engine implements, from the run's (archived) method catalog."""
+    return catalog.policy.decisions["counting_edition"].value
 
 
 def _benchmarks(decision: BenchmarkDecision | None) -> dict:
@@ -36,7 +35,7 @@ def _benchmarks(decision: BenchmarkDecision | None) -> dict:
     }
 
 
-def _packages(inputs: EngineRunInput, mixed: MixedEstimate) -> list[dict]:
+def _packages(inputs: EngineRunInput, mixed: MixedEstimate, catalog: MethodCatalog) -> list[dict]:
     entries = []
     for pkg, est in zip(inputs.packages, mixed.packages):
         entry = {
@@ -51,7 +50,7 @@ def _packages(inputs: EngineRunInput, mixed: MixedEstimate) -> list[dict]:
         if pkg.method == SFP_METHOD:
             entry["size_sfp"] = str(mixed.sfp.size)
             entry["cohort_id"] = mixed.benchmark.selected
-            entry["counting"] = {"method": "ifpug_sfp", "edition": counting_edition(), "boundary": pkg.boundary}
+            entry["counting"] = {"method": "ifpug_sfp", "edition": counting_edition(catalog), "boundary": pkg.boundary}
         entries.append(entry)
     return entries
 
@@ -89,5 +88,5 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
         "milestones": _milestones(mixed),
         "flags": list(mixed.flags),
     }
-    out["packages"] = _packages(inputs, mixed)
+    out["packages"] = _packages(inputs, mixed, catalog)
     return mixed, role_mix

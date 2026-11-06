@@ -160,6 +160,7 @@ def _milestone_dates(start: date, weeks: Decimal, milestones: list[dict], holida
 def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
     inputs = run.inputs
     premium = {item["requirement"]["r_id"] for item in inputs.get("requirements", []) if item["requirement"].get("premium")}
+    premium |= {p["package_id"] for p in inputs.get("packages") or [] if p.get("premium")}  # premium package lines (P3)
     milestones = client["milestones"]
     holidays = frozenset(date.fromisoformat(d) for d in inputs.get("capacity", {}).get("holidays", []))
     return OfferView(
