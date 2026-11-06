@@ -85,3 +85,30 @@ def test_subheading_renders_as_heading_in_docx_without_a_toc_entry(tmp_path) -> 
     html = _markdown_text_to_print_html("# Table of Contents\n\n- [Pricing](#pricing)\n\n# Pricing\n\n### Schedule and key dates\n\nBody.", tmp_path, "x")
     assert "<h3>Schedule and key dates</h3>" in html
     assert html.count("Schedule and key dates") == 1
+
+
+def test_mixed_run_with_economics_discloses_no_cost_figures() -> None:
+    """A mixed run carries labor cost, delivery cost, margin and markup under outputs.internal; neither the offer
+    view nor any rendered pricing text may carry them (NFR-01, ECO-01)."""
+    import json
+    from decimal import Decimal as D
+
+    from app.estimation.methods.packages import CostInputs, LaborCostBasis
+    from app.services.engine_runs.pipeline import run_engines
+    from tests.engine_run_fixtures import view_from
+    from tests.test_mixed_pipeline import mixed_input
+
+    costs = CostInputs.model_validate({"external": [{"label": "Hosting", "amount": "1200",
+                                                     "basis": {"status": "published", "note": "plan price"}}]})
+    rates = {"project_management": D(60), "senior": D(80), "engineer_qa": D(50), "devops": D(70)}
+    inputs = mixed_input().model_copy(update={"labor_cost": LaborCostBasis(rates=rates), "costs": costs})
+    internal = run_engines(inputs).outputs["internal"]
+    assert internal["economics"] and all(e["status"] == "calculated" for e in internal["economics"])
+    for row_id in ("R1@30", "R2@30"):
+        view = view_from(inputs, row_id)
+        text = "\n".join([view.model_dump_json(), render.standard_pricing(view, {}, "Terms."),
+                          render.gov_content(view, "Terms."), render.facts_block(view, "Terms."),
+                          render.contract_fees(view, {}, "Terms."), render.contract_schedule(view)]).lower()
+        found = [w for w in ("cost", "margin", "markup", "labor", "delivery_cost", "economics", *UNSAFE) if w in text]
+        assert not found, f"{row_id}: {found}"
+        assert json.dumps(internal["economics"][0]["delivery_cost"]) not in view.model_dump_json()

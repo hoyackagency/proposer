@@ -96,3 +96,24 @@ def test_dependency_cycle_through_a_package_needs_review():
     packages = [sfp_package(), delivery_package(depends_on=["WP-003"]), security_package(depends_on=["WP-002"])]
     result = run_engines(mixed_input(packages))
     assert result.status == "needs_review" and "cycle" in result.reason
+
+
+def test_waited_row_documents_state_elapsed_weeks_and_its_end_date():
+    from app.services import engine_pricing_render as render
+    from app.services.charts import data as chart_data
+    from app.services.engine_runs.calendar import end_date
+    from tests.engine_run_fixtures import view_from
+
+    inputs = mixed_input(chained(3))
+    out = run_engines(inputs).outputs
+    row = next(r for r in priced(out) if r["waits_extend"] and r["selectable"])
+    elapsed = D(row["elapsed_weeks"])
+    assert elapsed > D(row["weeks"])
+    assert row["end_date"] == end_date(inputs.capacity.start_date, elapsed, frozenset(inputs.capacity.holidays)).isoformat()
+    view = view_from(inputs, row["row_id"])
+    facts = render.facts_block(view, "")
+    assert f"for {row['elapsed_weeks']} weeks; estimated completion {render.day(row['end_date'])}" in facts
+    assert f"for {row['weeks']} weeks" not in facts
+    days = [d["end_date"] for d in view.milestone_dates]
+    assert days == sorted(days) and days[-1] == row["end_date"]
+    assert chart_data._rate(row, D(100)) == D(100) / elapsed

@@ -95,8 +95,8 @@ def test_judgment_uses_likely():
 
 
 def test_coverage_is_covers():
-    pkg = _pkg("bottom_up", covers=["a.b", "c.d"], lines=[_line("devops", 1, 1, "published")])
-    assert package_estimate(pkg).coverage == ("a.b", "c.d")
+    pkg = _pkg("bottom_up", covers=["a.b", "delivery.setup"], lines=[_line("devops", 1, 1, "published")])
+    assert package_estimate(pkg).coverage == ("a.b", "delivery.setup")
 
 
 def test_sfp_parametric_not_handled_here():

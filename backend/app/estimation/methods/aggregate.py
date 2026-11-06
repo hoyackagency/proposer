@@ -93,6 +93,19 @@ def _sfp_list(function_list: FunctionList, r_ids: set[str]) -> FunctionList:
     )
 
 
+def _out_of_scope_reasons(requirements: list[Requirement], options: EstimateOptions) -> dict[str, str]:
+    """Why each R-id outside the priced scope is out of it, in the words the ledger uses."""
+    reasons = {}
+    for r in requirements:
+        if r.r_id in options.strike:
+            reasons[r.r_id] = "struck"
+        elif r.withdrawn:
+            reasons[r.r_id] = "withdrawn"
+        elif r.provenance == "optional" and r.r_id not in options.include_optional:
+            reasons[r.r_id] = "optional and not included"
+    return reasons
+
+
 def assess_mixed_scope(requirements: list[Requirement], function_list: FunctionList, packages: list[WorkPackageInput],
                        exclusions: list[Exclusion], lane: str, reg: Registry, catalog: MethodCatalog,
                        options: EstimateOptions) -> MixedScope:
@@ -106,17 +119,22 @@ def assess_mixed_scope(requirements: list[Requirement], function_list: FunctionL
     sfp_function_list = sfp_size = decision = None
     sfp_activities: tuple[str, ...] = ()
     includes: tuple[str, ...] = ()
+    unsized: dict[str, str] = {}
     if sfp_package is not None:
         ids = set(sfp_package.r_ids)
         sfp_requirements = tuple(r for r in scoped if r.r_id in ids)
         sfp_function_list = _sfp_list(function_list, ids)
-        sfp_size = sfp(base_function_list(sfp_function_list, list(sfp_requirements)), reg)
+        sfp_base = base_function_list(sfp_function_list, list(sfp_requirements))
+        sized = {item.primary_r_id for item in sfp_base.items()}
+        unsized = {r: sfp_package.package_id for r in dict.fromkeys(sfp_package.r_ids) if r in in_scope and r not in sized}
+        sfp_size = sfp(sfp_base, reg)
         decision = assess_benchmarks(sfp_size, options.development_type, options.resources, catalog, reg,
                                      requested=sfp_package.cohort_id)
         sfp_activities = activities_in_scope(options.activities_excluded)
         if decision.selected is not None:
             includes = next(c.includes for c in catalog.cohorts if c.cohort_id == decision.selected)
-    ledger = build_ledger(list(packages), list(in_scope), sfp_activities, includes, list(exclusions), lane, catalog)
+    ledger = build_ledger(list(packages), list(in_scope), sfp_activities, includes, list(exclusions), lane, catalog,
+                          out_of_scope_reasons=_out_of_scope_reasons(requirements, options), unsized=unsized)
     return MixedScope(tuple(scoped), in_scope, sfp_package, sfp_requirements, sfp_function_list, sfp_size,
                       sfp_activities, size, decision, ledger, tuple(packages))
 

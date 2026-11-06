@@ -1,7 +1,8 @@
 # backend/app/estimation/methods/coverage.py
 """Coverage ledger (Phase 2): who owns each coverage key at each scope, where owners collide, and what is
-missing. Pure: no I/O. Duplicate ownership, an unowned or doubly owned requirement, an unknown key and an
-exclusion that contradicts an owner block the run; gaps warn (commitment enforcement comes in Phase 4)."""
+missing. Pure: no I/O. Duplicate ownership, an unowned or doubly owned requirement, a package requirement that is
+out of scope, an SFP requirement with no identified functions, an unknown key and an exclusion that contradicts an
+owner block the run; gaps warn (commitment enforcement comes in Phase 4)."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ GAP_NOTE = "a committed quote needs a package, an exclusion with a responsible p
 _SEVERITY_ORDER = {"block": 0, "warn": 1, "info": 2}
 
 IssueCode = Literal["unknown_key", "duplicate_owner", "benchmark_overlap", "incremental_overlap",
-                    "requirement_unowned", "requirement_double_owned", "excluded_and_owned", "gap", "excluded"]
+                    "requirement_unowned", "requirement_double_owned", "requirement_out_of_scope",
+                    "requirement_unsized", "excluded_and_owned", "gap", "excluded"]
 
 
 @dataclass(frozen=True)
@@ -85,7 +87,10 @@ def _cells(packages: list[WorkPackageInput], sfp_activities, benchmark_includes)
 
 def build_ledger(packages: list[WorkPackageInput], in_scope_r_ids: list[str], sfp_activities: tuple[str, ...],
                  benchmark_includes: tuple[str, ...], exclusions: list[Exclusion], lane: str,
-                 catalog: MethodCatalog) -> CoverageLedger:
+                 catalog: MethodCatalog, *, out_of_scope_reasons: dict[str, str] | None = None,
+                 unsized: dict[str, str] | None = None) -> CoverageLedger:
+    """``out_of_scope_reasons`` says why an R-id is out of scope (struck, withdrawn, optional and not included);
+    ``unsized`` maps an in-scope R-id of the SFP package that has no identified functions to that package."""
     if lane not in catalog.lanes:
         raise ValueError(f"unknown lane {lane!r}; known lanes: {', '.join(sorted(catalog.lanes))}")
     by_id = {p.package_id: p for p in packages}
@@ -147,6 +152,17 @@ def build_ledger(packages: list[WorkPackageInput], in_scope_r_ids: list[str], sf
         elif len(ids) > 1:
             add("requirement_double_owned", "block", None, r, sorted(ids),
                 f"requirement {r} is owned by {' and '.join(sorted(ids))}")
+    # a package names a requirement outside the priced scope (a non-SFP package would still price it): one per pair
+    in_scope_set = set(in_scope)
+    why = out_of_scope_reasons or {}
+    for pkg in packages:
+        for r in dict.fromkeys(pkg.r_ids):
+            if r not in in_scope_set:
+                add("requirement_out_of_scope", "block", None, r, (pkg.package_id,),
+                    f"requirement {r} in {pkg.package_id} is {why.get(r, 'not in scope')}")
+    for r, pkg_id in (unsized or {}).items():
+        add("requirement_unsized", "block", None, r, (pkg_id,),
+            f"{r} is in the SFP package {pkg_id} but has no identified functions; size it or move it to another package")
 
     # exclusions
     excluded: set[tuple[str, str]] = set()
@@ -164,11 +180,15 @@ def build_ledger(packages: list[WorkPackageInput], in_scope_r_ids: list[str], sf
     def is_excluded(key: str, scope: str) -> bool:
         return (key, scope) in excluded or (key, "*") in excluded
 
-    # gaps
-    owned_keys = {c.coverage_key for c in cells}
-    excluded_keys = {k for k, _ in excluded}
+    # gaps: a lane-required key is closed only by an owner or an exclusion over the whole scope ("*")
     for key in catalog.lanes[lane].required:
-        if key not in owned_keys and key not in excluded_keys:
+        if any(c.coverage_key == key and c.scope == "*" for c in cells) or (key, "*") in excluded:
+            continue
+        partial = sorted({c.scope for c in cells if c.coverage_key == key} | {s for k, s in excluded if k == key})
+        if partial:
+            add("gap", "warn", key, "*", (), f"lane {lane} requires {key} for the whole scope, but it is covered only "
+                                            f"for {', '.join(partial)}: {GAP_NOTE}")
+        else:
             add("gap", "warn", key, "*", (), f"lane {lane} requires {key}: {GAP_NOTE}")
     for r in in_scope:
         for key in FUNCTIONAL_KEYS:

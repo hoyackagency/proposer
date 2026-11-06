@@ -9,7 +9,8 @@ from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import ROLES, EstimateOptions, build_estimate
 from app.estimation.engine.schemas import UncertaintyFlags
 from app.estimation.engine.uncertainty import multiplier
-from app.estimation.methods.aggregate import build_mixed_estimate
+from app.estimation.engine.schemas import FunctionList
+from app.estimation.methods.aggregate import assess_mixed_scope, build_mixed_estimate
 from app.estimation.methods.catalog_loader import load_catalog
 from app.estimation.methods.packages import WorkPackageInput
 from app.estimation.registry import Registry, registry
@@ -208,3 +209,56 @@ def test_small_job_bottom_up_fallback_completes():
     assert mixed.role_hours["engineer_qa"] == D(40)
     assert mixed.displayed[70].requirements == {"WP-001": mixed.displayed[70].total}
     assert [i.code for i in mixed.ledger.blocking()] == []
+
+
+def scoped_case(edit: dict, packages, function_list=None, **options):
+    """feature_implementation with R-003 edited (withdrawn, derived or optional) and the given packages."""
+    data = feature_implementation()
+    requirements = [i.requirement.model_copy(update=edit) if i.requirement.r_id == "R-003" else i.requirement
+                    for i in data.requirements]
+    args = (requirements, function_list or data.runs[0])
+    rest = (packages, [], "software_implementation", registry(), load_catalog(), EstimateOptions(priced_state="apd", **options))
+    return args, data, rest
+
+
+@pytest.mark.parametrize("edit, options, why", [
+    ({"withdrawn": True}, {}, "withdrawn"),
+    ({"provenance": "derived"}, {"strike": ("R-003",)}, "struck"),
+    ({"provenance": "optional"}, {}, "optional and not included"),
+])
+def test_out_of_scope_requirement_in_a_non_sfp_package_stops(edit, options, why):
+    """The probe: R-003 out of scope but owned by a functional bottom-up package used to price 40 hours silently."""
+    packages = [sfp_package(r_ids=("R-001", "R-002")), functional_bottom_up(("R-003",)).model_copy(update={"package_id": "WP-004"}),
+                delivery_package(), security_package()]
+    (requirements, function_list), data, rest = scoped_case(edit, packages, **options)
+    scope = assess_mixed_scope(requirements, function_list, *rest)
+    (issue,) = [i for i in scope.ledger.blocking() if i.code == "requirement_out_of_scope"]
+    assert issue.message == f"requirement R-003 in WP-004 is {why}"
+    with pytest.raises(EstimationError) as caught:
+        build_mixed_estimate(requirements, function_list, data.classifications[0], *rest)
+    assert caught.value.status == "needs_review"
+    assert str(caught.value) == f"coverage ledger: requirement R-003 in WP-004 is {why}"
+
+
+def test_included_option_in_a_package_is_in_scope():
+    packages = [sfp_package(r_ids=("R-001", "R-002")), functional_bottom_up(("R-003",)).model_copy(update={"package_id": "WP-004"}),
+                delivery_package(), security_package()]
+    (requirements, function_list), data, rest = scoped_case({"provenance": "optional"}, packages, include_optional=("R-003",))
+    mixed = build_mixed_estimate(requirements, function_list, data.classifications[0], *rest)
+    assert mixed.base_by_line["WP-004"] == D(40) and not mixed.ledger.blocking()
+
+
+def test_sfp_requirement_without_functions_stops():
+    data = feature_implementation()
+    full = data.runs[0]
+    bare = FunctionList(logical_files=[lf for lf in full.logical_files if lf.primary_r_id != "R-003"],
+                        elementary_processes=[ep for ep in full.elementary_processes if ep.primary_r_id != "R-003"])
+    (requirements, function_list), data, rest = scoped_case({}, [sfp_package(), delivery_package(), security_package()], bare)
+    scope = assess_mixed_scope(requirements, function_list, *rest)
+    (issue,) = scope.ledger.blocking()
+    assert issue.code == "requirement_unsized" and issue.scope == "R-003" and issue.package_ids == ("WP-001",)
+    with pytest.raises(EstimationError) as caught:
+        build_mixed_estimate(requirements, function_list, data.classifications[0], *rest)
+    assert caught.value.status == "needs_review"
+    assert str(caught.value) == ("coverage ledger: R-003 is in the SFP package WP-001 but has no identified functions; "
+                                 "size it or move it to another package")

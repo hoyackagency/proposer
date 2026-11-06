@@ -168,7 +168,7 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         start_date=client["start_date"], target_date=client.get("target_date"),
         uses_premium=any(r in premium for m in milestones for r in m["r_ids"]),
         alternatives=_alternatives(client["menu"], row),
-        milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row["weeks"]), milestones,
+        milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row.get("elapsed_weeks", row["weeks"])), milestones,
                                          holidays, date.fromisoformat(row["end_date"])),
         target=client.get("target"),
     )

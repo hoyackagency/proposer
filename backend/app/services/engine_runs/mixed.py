@@ -140,7 +140,7 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
         client["waits_extend"] = chain_weeks.quantize(Decimal("0.01")) > weeks
         client["elapsed_weeks"] = str(max(weeks, chain_weeks.quantize(Decimal("0.01"))))
         if client["waits_extend"]:
-            client["end_date"] = end_date(cap.start_date, chain_weeks, holidays).isoformat()
+            client["end_date"] = end_date(cap.start_date, Decimal(client["elapsed_weeks"]), holidays).isoformat()
             client["meets_target"] = cap.target_date is not None and date.fromisoformat(client["end_date"]) <= cap.target_date
         if cap.role_availability and total_role_hours > 0:
             demand = {role: client["resources"] * pace * hours_ / total_role_hours for role, hours_ in mixed.role_hours.items()}

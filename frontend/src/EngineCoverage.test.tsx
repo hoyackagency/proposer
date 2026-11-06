@@ -45,7 +45,7 @@ const show = (r: EngineRun) => render(<ChakraProvider><EngineCoverage run={r} />
 afterEach(cleanup);
 
 it("renders legacy note without packages", () => {
-  show(run({ packages: undefined }));
+  show(run({ packages: undefined, coverage: undefined, benchmarks: undefined }));  // a legacy run has no ledger
   expect(screen.getByText("No work packages: legacy estimate")).toBeTruthy();
 });
 
@@ -83,4 +83,32 @@ it("economics hidden until disclosure opened", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Internal economics" }));
   expect(screen.getByText("151.00")).toBeTruthy();
   expect(screen.getByText("9000.00")).toBeTruthy();
+});
+
+it("lists requirement issues without a coverage key under the ledger", () => {
+  const issues = [
+    ...outputs.coverage.issues,
+    { code: "requirement_out_of_scope", severity: "block", coverage_key: null, scope: "R3", package_ids: ["WP-004"], message: "requirement R3 in WP-004 is withdrawn" },
+    { code: "requirement_unsized", severity: "block", coverage_key: null, scope: "R4", package_ids: ["WP-001"], message: "R4 is in the SFP package WP-001 but has no identified functions; size it or move it to another package" },
+    { code: "requirement_unowned", severity: "block", coverage_key: null, scope: "R5", package_ids: [], message: "in-scope requirement R5 is owned by no functional package" },
+  ];
+  show(run({ coverage: { ...outputs.coverage, issues } }));
+  const list = screen.getByTestId("coverage-issues");
+  expect(within(list).getByText("requirement R3 in WP-004 is withdrawn")).toBeTruthy();
+  expect(within(list).getByText(/R4 is in the SFP package WP-001/)).toBeTruthy();
+  expect(within(list).getByText(/R5 is owned by no functional package/)).toBeTruthy();
+  expect(within(list).getAllByText("block")).toHaveLength(3);
+  expect(within(list).queryByText("test is not covered")).toBeNull();
+});
+
+it("shows the ledger and its issues for a run the ledger stopped", () => {
+  const issues = [{ code: "requirement_double_owned", severity: "block", coverage_key: null, scope: "R2", package_ids: ["WP-001", "WP-002"], message: "requirement R2 is owned by WP-001 and WP-002" }];
+  show(run({ packages: undefined, coverage: { ...outputs.coverage, issues } }));
+  expect(screen.queryByText("No work packages: legacy estimate")).toBeNull();
+  expect(within(screen.getByTestId("coverage-issues")).getByText("requirement R2 is owned by WP-001 and WP-002")).toBeTruthy();
+});
+
+it("shows no issues list when every issue has a coverage key", () => {
+  show(run());
+  expect(screen.queryByTestId("coverage-issues")).toBeNull();
 });

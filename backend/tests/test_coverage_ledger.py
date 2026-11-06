@@ -25,8 +25,8 @@ def other(pid, klass, covers, r_ids=(), incremental=(), method="expert_judgment"
 
 
 def ledger(packages, r_ids=("R-001", "R-002"), activities=ALL, includes=("delivery.project_management",),
-           exclusions=(), lane="software_implementation"):
-    return build_ledger(packages, list(r_ids), tuple(activities), tuple(includes), list(exclusions), lane, catalog)
+           exclusions=(), lane="software_implementation", **kw):
+    return build_ledger(packages, list(r_ids), tuple(activities), tuple(includes), list(exclusions), lane, catalog, **kw)
 
 
 def codes(led, code):
@@ -79,9 +79,49 @@ def test_double_owned_requirement_blocks():
     assert issue.package_ids == ("WP-001", "WP-002") and issue.scope == "R-002"
 
 
-def test_requirement_outside_scope_is_ignored():
+def test_requirement_outside_scope_is_not_unowned_but_blocks_its_package():
     led = ledger([sfp(r_ids=("R-001", "R-002", "R-009"))])
     assert not codes(led, "requirement_unowned") and not codes(led, "requirement_double_owned")
+    (issue,) = codes(led, "requirement_out_of_scope")
+    assert issue.severity == "block" and issue.scope == "R-009" and issue.package_ids == ("WP-001",)
+    assert issue.coverage_key is None and issue.message == "requirement R-009 in WP-001 is not in scope"
+
+
+def test_out_of_scope_requirement_names_why_once_per_package():
+    feed = other("WP-004", "functional", ["functional.build"], r_ids=["R-002", "R-003"])
+    report = other("WP-005", "functional", ["functional.test"], r_ids=["R-003", "R-004", "R-005"])
+    reasons = {"R-003": "withdrawn", "R-004": "struck", "R-005": "optional and not included"}
+    led = ledger([sfp(r_ids=("R-001",)), feed, report], out_of_scope_reasons=reasons)
+    found = {(i.scope, i.package_ids): i.message for i in codes(led, "requirement_out_of_scope")}
+    assert found == {
+        ("R-003", ("WP-004",)): "requirement R-003 in WP-004 is withdrawn",
+        ("R-003", ("WP-005",)): "requirement R-003 in WP-005 is withdrawn",
+        ("R-004", ("WP-005",)): "requirement R-004 in WP-005 is struck",
+        ("R-005", ("WP-005",)): "requirement R-005 in WP-005 is optional and not included",
+    }
+    assert all(i.severity == "block" for i in codes(led, "requirement_out_of_scope"))
+
+
+def test_unsized_sfp_requirement_blocks():
+    led = ledger([sfp()], unsized={"R-002": "WP-001"})
+    (issue,) = codes(led, "requirement_unsized")
+    assert issue.severity == "block" and issue.scope == "R-002" and issue.package_ids == ("WP-001",)
+    assert issue.message == ("R-002 is in the SFP package WP-001 but has no identified functions; "
+                             "size it or move it to another package")
+
+
+def test_lane_key_owned_or_excluded_only_for_some_r_ids_is_a_gap():
+    scoped = other("WP-002", "nfr", ["nfr.security"], r_ids=["R-001"])
+    partial = Exclusion(coverage_key="delivery.ci_cd", r_ids=["R-002"], responsibility="client", reason="r")
+    whole = Exclusion(coverage_key="delivery.handoff", responsibility="client", reason="r")
+    led = ledger([sfp(), scoped], exclusions=[partial, whole])
+    gaps = {i.coverage_key: i for i in codes(led, "gap") if i.scope == "*"}
+    assert gaps["nfr.security"].severity == "warn"
+    assert gaps["nfr.security"].message == (f"lane software_implementation requires nfr.security for the whole scope, "
+                                           f"but it is covered only for R-001: {GAP_NOTE}")
+    assert "covered only for R-002" in gaps["delivery.ci_cd"].message
+    assert "delivery.handoff" not in gaps and "delivery.project_management" not in gaps  # "*" exclusion, benchmark
+    assert gaps["delivery.environments"].message == f"lane software_implementation requires delivery.environments: {GAP_NOTE}"
 
 
 def test_unknown_key_blocks():

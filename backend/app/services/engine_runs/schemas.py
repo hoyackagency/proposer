@@ -171,6 +171,10 @@ class EngineRunInput(_Strict):
         if self.packages is None:
             if self.exclusions or self.costs is not None:
                 raise ValueError("exclusions and costs need work packages")
+            if self.capacity.role_availability is not None:
+                raise ValueError("capacity.role_availability needs work packages")
+            if self.estimate.lane != EstimateSettings.model_fields["lane"].default:
+                raise ValueError("estimate.lane needs work packages")
             return self
         if self.estimate.milestone_plan is not None:
             raise ValueError("estimate.milestone_plan is not supported with work packages yet")

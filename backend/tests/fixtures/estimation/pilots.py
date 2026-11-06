@@ -46,7 +46,7 @@ FEATURE_IMPLEMENTATION = [
 WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"]
 
 
-def _pilot(layout, *, development_type: str = "new_development", lane: str = "software_implementation"):
+def _pilot(layout, *, development_type: str = "new_development"):
     requirements: list[RequirementInput] = []
     lfs: list[LogicalFile] = []
     eps: list[ElementaryProcess] = []
@@ -79,7 +79,7 @@ def _pilot(layout, *, development_type: str = "new_development", lane: str = "so
         runs=[function_list] * 3,
         classifications=[classes] * 3,
         maturity=Maturity(state="apd", evidence="Synthetic acceptance fixture scope.", sources=["pilot"]),
-        estimate=EstimateSettings(development_type=development_type, lane=lane),
+        estimate=EstimateSettings(development_type=development_type),
         capacity=CapacitySettings(start_date=date(2026, 11, 2), paces=[Decimal("30")], resources_min=1, resources_max=3),
     )
 
@@ -131,8 +131,13 @@ def _sfp(data: EngineRunInput, title: str, boundary: str) -> WorkPackageInput:
                             r_ids=[i.requirement.r_id for i in data.requirements], boundary=boundary)
 
 
-def _with_packages(data: EngineRunInput, packages: list[WorkPackageInput]) -> EngineRunInput:
-    return data.model_copy(update={"packages": packages})
+def _with_packages(data: EngineRunInput, packages: list[WorkPackageInput], **update) -> EngineRunInput:
+    return data.model_copy(update={"packages": packages, **update})
+
+
+def _in_lane(data: EngineRunInput, lane: str) -> dict:
+    """A lane other than the default needs work packages, so it is set together with them."""
+    return {"estimate": data.estimate.model_copy(update={"lane": lane})}
 
 
 def mixed_small_integration() -> EngineRunInput:
@@ -165,7 +170,7 @@ def mixed_legacy_modernization() -> EngineRunInput:
     plus a bottom-up data migration package and an analogy discovery package with one reviewed comparable, in lane
     modernization_integration. The lane's other required keys (environments, CI/CD, hand-off, security) are left
     uncovered on purpose, so the run completes with warn gap findings (indicative analysis is permitted)."""
-    data = _pilot(LEGACY_MODERNIZATION, development_type="enhancement", lane="modernization_integration")
+    data = _pilot(LEGACY_MODERNIZATION, development_type="enhancement")
     sfp = _sfp(data, "Modernised application", "The replacement application and its database.")
     migration = _bottom_up("WP-002", "Data migration", "delivery", [
         _line("delivery.data_migration", "engineer_qa", "4", "table group", "12"),
@@ -178,7 +183,7 @@ def mixed_legacy_modernization() -> EngineRunInput:
         covers=["delivery.discovery"], role_split={"senior": Decimal("0.5"), "engineer_qa": Decimal("0.5")},
         comparables=[{"project_ref": "SYN-LEGACY-1", "version": "v1", "actual_hours": Decimal("60"),
                       "actuals_status": "reviewed", "scope_note": "a synthetic discovery of a similar billing system"}])
-    return _with_packages(data, [sfp, migration, discovery])
+    return _with_packages(data, [sfp, migration, discovery], **_in_lane(data, "modernization_integration"))
 
 
 def mixed_feature_implementation() -> EngineRunInput:
@@ -322,7 +327,7 @@ def full_modernization() -> EngineRunInput:
     one reviewed comparable, WP-005 bottom-up environments, CI/CD and hand-off, WP-006 a bottom-up security review.
     Training is not applicable and warranty out of scope. Every key the lane requires is owned or excluded. A target
     date and per-role availability (the three-person row is short of senior hours) complete the bid."""
-    data = _pilot(FULL_MODERNIZATION, development_type="enhancement", lane="modernization_integration")
+    data = _pilot(FULL_MODERNIZATION, development_type="enhancement")
     data = _with_dependencies(data, {"R-002": ["R-001"], "R-004": ["R-002"], "R-008": ["R-003"]})
     sfp_ids = [r for r, *_ in FULL_MODERNIZATION if r != "R-008"]
     sfp = WorkPackageInput(package_id="WP-001", title="Modernised application", package_class="functional",
@@ -370,7 +375,8 @@ def full_modernization() -> EngineRunInput:
         "role_availability": {"senior": Decimal("18"), "engineer_qa": Decimal("60"), "devops": Decimal("20"),
                               "project_management": Decimal("10")}})
     return data.model_copy(update={"packages": [sfp, export, migration, discovery, delivery, security],
-                                   "exclusions": exclusions, "capacity": capacity})
+                                   "exclusions": exclusions, "capacity": capacity,
+                                   **_in_lane(data, "modernization_integration")})
 
 
 FULL_SCOPE = {"full_software_implementation": full_software_implementation, "full_modernization": full_modernization}

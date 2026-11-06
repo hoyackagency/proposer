@@ -5,6 +5,7 @@ import type { CoverageIssue, EngineRun } from "./api/client";
 
 const EVIDENCE_COLOR: Record<string, string> = { measured: "green", published: "blue", inferred: "orange", judgment: "purple" };
 const OVERLAP_CODES = new Set(["duplicate_owner", "benchmark_overlap", "excluded_and_owned", "requirement_double_owned"]);
+const SEVERITY_COLOR: Record<string, string> = { block: "red", warn: "orange", info: "gray" };
 
 type KeyBadge = { label: string; color: string; note?: string };
 
@@ -22,10 +23,12 @@ function badgesFor(issues: CoverageIssue[]): KeyBadge[] {
 export function EngineCoverage({ run }: { run: EngineRun }) {
   const [showEconomics, setShowEconomics] = useState(false);
   const outputs = run.outputs;
-  const packages = outputs.packages;
-  if (!packages) return <Text fontSize="sm" mt={3} data-testid="engine-coverage">No work packages: legacy estimate</Text>;
+  // A run the ledger stopped has its coverage but no packages: show the ledger, not the legacy note.
+  if (!outputs.packages && !outputs.coverage) return <Text fontSize="sm" mt={3} data-testid="engine-coverage">No work packages: legacy estimate</Text>;
+  const packages = outputs.packages ?? [];
   const cells = outputs.coverage?.cells ?? [];
   const issues = outputs.coverage?.issues ?? [];
+  const requirementIssues = issues.filter((i) => !i.coverage_key);
   const keys = Array.from(new Set([...cells.map((c) => c.coverage_key), ...issues.flatMap((i) => (i.coverage_key ? [i.coverage_key] : []))])).sort();
   const decision = outputs.benchmarks?.decision ?? null;
   const norm = decision?.normalization;
@@ -91,6 +94,19 @@ export function EngineCoverage({ run }: { run: EngineRun }) {
             })}
           </Tbody>
         </Table>
+        {requirementIssues.length > 0 && (
+          <Box mt={2} data-testid="coverage-issues">
+            <Text fontWeight="600" fontSize="sm" mb={1}>Issues</Text>
+            <Stack spacing={1}>
+              {requirementIssues.map((issue, i) => (
+                <HStack key={`${issue.code}-${issue.scope}-${i}`} spacing={2} align="start">
+                  <Badge colorScheme={SEVERITY_COLOR[issue.severity] ?? "gray"}>{issue.severity}</Badge>
+                  <Text fontSize="sm">{issue.message}</Text>
+                </HStack>
+              ))}
+            </Stack>
+          </Box>
+        )}
       </Box>
 
       <Box>

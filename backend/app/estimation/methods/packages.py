@@ -164,6 +164,9 @@ class WorkPackageInput(Strict):
                 raise ValueError(f"{who}: a bottom_up package needs at least one line")
             if self.role_split is not None:
                 raise ValueError(f"{who}: a bottom_up package takes roles from its lines, not a role_split")
+            for n, line in enumerate(self.lines, start=1):
+                if line.coverage_key not in self.covers:
+                    raise ValueError(f"{who}: line {n} coverage_key {line.coverage_key} is not in covers")
         elif self.method == "analogy":
             if not self.comparables:
                 raise ValueError(f"{who}: an analogy package needs at least one comparable")

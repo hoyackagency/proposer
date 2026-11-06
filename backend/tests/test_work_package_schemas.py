@@ -228,3 +228,25 @@ def test_new_settings():
 
 def test_legacy_input_dump_unchanged_outputs():
     assert canonical_json(run_engines(synthetic_input()).outputs) == FIXTURE.read_text(encoding="utf-8")
+
+
+def test_bottom_up_line_coverage_key_must_be_in_covers():
+    second = {"coverage_key": "delivery.environments", "role": "devops", "quantity": "1", "unit": "environment",
+              "hours_per_unit": "6", "basis": BASIS}
+    first = bottom_up()["lines"][0]
+    assert make(**bottom_up(covers=["delivery.ci_cd", "delivery.environments"], lines=[first, second]))
+    rejects("WP-002: line 2 coverage_key delivery.environments is not in covers",
+            **bottom_up(lines=[first, second]))
+    rejects("WP-002: line 1 coverage_key delivery.ci_cd is not in covers", **bottom_up(covers=["delivery.handoff"]))
+
+
+def test_role_availability_and_lane_need_work_packages():
+    data = synthetic_input().model_dump(mode="python")
+    available = data | {"capacity": data["capacity"] | {"role_availability": {"senior": Decimal(20)}}}
+    with pytest.raises(ValidationError, match="capacity.role_availability needs work packages"):
+        EngineRunInput(**available)
+    modern = data | {"estimate": data["estimate"] | {"lane": "modernization_integration"}}
+    with pytest.raises(ValidationError, match="estimate.lane needs work packages"):
+        EngineRunInput(**modern)
+    assert EngineRunInput(**(data | {"estimate": data["estimate"] | {"lane": "software_implementation"}}))
+    assert with_packages(package(), capacity=available["capacity"], estimate=modern["estimate"])

@@ -31,7 +31,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
                          {"rule": true, "activities": ["build", "test", "implement"]}]},
           "capacity": {"start_date": "YYYY-MM-DD", "paces": [30, 34], "resources_min": 1, "resources_max": 6,
                        "commitment": "term"|"none", "payment_terms": "standard", "holidays": [], "target_date": null,
-                       "role_availability": null | {"senior": 20}},   # optional hours per week by role
+                       "role_availability": null | {"senior": 20}},   # optional hours per week by role (packages only)
           # Optional mixed-method path (work packages). Without "packages" the run is a legacy run:
           "packages": [{"package_id": "WP-001", "title": "...", "package_class": "functional"|"delivery"|"nfr"|...,
                         "method": "sfp_parametric"|"bottom_up"|"analogy"|"expert_judgment", "rationale": "...",
@@ -41,9 +41,12 @@ def register(mcp: Any, client: ProposerClient) -> None:
           "exclusions": [{"coverage_key": "...", "r_ids": [], "responsibility": "client"|"third_party"|
                           "out_of_scope"|"not_applicable", "reason": "..."}],
           "costs": {"external": [{"label": "...", "amount": "125", "basis": {...}}], "allowances": [...]},
-          "estimate.lane": "software_implementation" | "modernization_integration"   # inside "estimate"
+          "estimate.lane": "software_implementation" | "modernization_integration"   # inside "estimate"; a lane
+                                                                        # other than software_implementation needs packages
         }
-        With packages, a duplicate coverage claim or an unowned requirement stops the run needs_review; a coverage gap
+        A bottom_up line's coverage_key must be one of its package's covers. With packages, a duplicate coverage claim,
+        an unowned requirement, a package R-id that is struck, withdrawn or an optional not included, or an SFP R-id
+        with no identified functions stops the run needs_review; a coverage gap
         or a judgment-only package is a warn finding (get_engine_run_findings). Never send labor_cost: the server
         stamps it from the company profile.
         Upwork-safe, the fee gross-up, the rate floor and the advance % are taken from the proposal and company
