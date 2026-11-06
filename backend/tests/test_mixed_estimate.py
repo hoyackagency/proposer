@@ -1,23 +1,19 @@
 # backend/tests/test_mixed_estimate.py
 """Mixed-method aggregation (MET-01, MET-04): an SFP package plus bottom-up and judgment packages, one cone, one
 allocation and one milestone set. Hand-checkable against a direct build_estimate of the SFP scope."""
-from datetime import date
 from decimal import Decimal as D
 
 import pytest
 
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import ROLES, EstimateOptions, build_estimate
-from app.estimation.engine.schemas import (
-    ElementaryProcess, FunctionList, ItemClassification, LogicalFile, Requirement, UncertaintyFlags,
-)
+from app.estimation.engine.schemas import UncertaintyFlags
 from app.estimation.engine.uncertainty import multiplier
 from app.estimation.methods.aggregate import build_mixed_estimate
 from app.estimation.methods.catalog_loader import load_catalog
 from app.estimation.methods.packages import WorkPackageInput
 from app.estimation.registry import Registry, registry
-from app.services.engine_runs.schemas import CapacitySettings, EngineRunInput, EstimateSettings, Maturity, RequirementInput
-from tests.fixtures.estimation.pilots import feature_implementation
+from tests.fixtures.estimation.pilots import feature_implementation, tiny_integration
 
 REJ = [{"method": "analogy", "reason": "no comparable project on record"}]
 JUDGED = {"status": "judgment", "note": "estimator experience"}
@@ -63,27 +59,6 @@ def case(packages=None, *, depends=None, **kw):
     mixed = build_mixed_estimate(requirements, data.runs[0], data.classifications[0], packages, kw.get("exclusions", []),
                                  "software_implementation", registry(), load_catalog(), options, depends or {})
     return mixed, data, options
-
-
-def tiny_integration() -> EngineRunInput:
-    """Synthetic acceptance fixture: one requirement, 1 ILF + 2 EI = 7 + 2 x 4.6 = 16.2 SFP (below 25, no table).
-    Shaped like tests/fixtures/estimation/pilots.py `_pilot`; Task 13 moves it there."""
-    r_id, title = "R-001", "Order feed"
-    lf = LogicalFile(lf_id="LF-R-001-1", name=f"{title} records alpha", kind="ILF", r_ids=[r_id],
-                     quote=f"The {title.lower()} system keeps alpha records for {r_id}.", provenance="client_stated")
-    eps = [ElementaryProcess(ep_id=f"EP-R-001-{j}", name=f"{title} {word} {j}", subtype="EI", maintains=[lf.lf_id],
-                             r_ids=[r_id], quote=f"Users of {title.lower()} can perform the {word} EI function {j} for {r_id}.",
-                             provenance="client_stated") for j, word in ((1, "alpha"), (2, "bravo"))]
-    classes = [ItemClassification(item_id=i, ai_activity_class="feature_code", complexity="nominal")
-               for i in (lf.lf_id, *(e.ep_id for e in eps))]
-    function_list = FunctionList(logical_files=[lf], elementary_processes=eps)
-    return EngineRunInput(
-        requirements=[RequirementInput(requirement=Requirement(r_id=r_id, provenance="client_stated"), title=title)],
-        runs=[function_list] * 3, classifications=[classes] * 3,
-        maturity=Maturity(state="apd", evidence="Synthetic acceptance fixture scope.", sources=["pilot"]),
-        estimate=EstimateSettings(),
-        capacity=CapacitySettings(start_date=date(2026, 11, 2), paces=[D("30")], resources_min=1, resources_max=3),
-    )
 
 
 def functional_bottom_up(r_ids=("R-001",)) -> WorkPackageInput:
