@@ -88,7 +88,7 @@ def _not_replayable(reason: str) -> ReplayResult:
 
 
 def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResult:
-    from app.services.engine_runs.service import ENGINE_VERSION, constants_hash, get_run
+    from app.services.engine_runs.service import ENGINE_VERSION, METHODS_ENGINE, constants_hash, get_run
 
     run = get_run(session, proposal_id, run_id)
     if verify_run(run).status == "altered":
@@ -122,6 +122,22 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
         reg, basis = registry(), "legacy_constants_hash_match"
     else:
         return _not_replayable("legacy run: constants were not archived and have changed since")
+    catalog = None
+    if "methods_engine" in versions:  # a mixed run: its own archived method catalog, never the image's
+        if versions["methods_engine"] != METHODS_ENGINE:
+            commit = manifest.get("git_commit", "unknown")
+            return _not_replayable(f"run used methods engine {versions['methods_engine']}, current is {METHODS_ENGINE}; "
+                                   f"replay with the image built from {commit}")
+        from app.services.estimation_evidence.artifacts import catalog_from_artifacts
+
+        try:
+            catalog = catalog_from_artifacts(session, manifest)
+        except (KeyError, TypeError):  # KeyError is a LookupError: catch it first
+            return _not_replayable("the run's archived artifact manifest is missing or malformed")
+        except LookupError as exc:
+            return _not_replayable(str(exc))
+        except (yaml.YAMLError, ValueError) as exc:  # CatalogError is a ValueError
+            return _not_replayable(f"the run's archived method catalog does not load: {type(exc).__name__}")
     try:
         inputs = EngineRunInput.model_validate_json(run.inputs_json)
     except ValueError:
@@ -142,7 +158,7 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
         except ValueError as exc:
             return _not_replayable(str(exc))
         snapshot_text, snapshot_id = snap.text, str(snap.id)
-    result = run_engines(inputs, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id)
+    result = run_engines(inputs, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog)
     recorded_sha, replayed_sha = sha256_of(recorded), sha256_of(result.outputs)
     if canonical_json(recorded) == canonical_json(result.outputs):
         return ReplayResult("reproduced", basis=basis, recorded_sha256=recorded_sha, replayed_sha256=replayed_sha)

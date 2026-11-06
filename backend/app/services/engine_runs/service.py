@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlmodel import Session, select
 
 from app.estimation.canonical import canonical_json, sha256_of
+from app.estimation.methods.catalog_loader import load_catalog
 from app.estimation.registry import default_paths, registry
 from app.models import Proposal
 from app.models.engine_run import EngineRun
@@ -22,6 +23,7 @@ from app.services.pricing.sliding_rate import load_plan
 logger = logging.getLogger(__name__)
 
 ENGINE_VERSION = "ws3a-1"
+METHODS_ENGINE = "mm-1"  # the mixed-method path (work packages); recorded only on runs that take it
 PLAN_VERSION = "v1.4"
 
 
@@ -100,13 +102,17 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     from app.services.estimation_evidence.artifacts import artifact_manifest  # it reads ENGINE_VERSION from here
 
     reg = registry()
-    result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id)
+    catalog = load_catalog() if stamped.packages else None  # the live catalog; the manifest archives the same files
+    result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog)
     # Payload columns are write-once (ImmutablePayloadError): compute every one before the first INSERT.
     inputs_json = stamped.model_dump_json()
     manifest = {**artifact_manifest(session), "quote_locators": result.quote_locators}
     if result.trace_error is not None:
         manifest["trace_error"] = result.trace_error
     versions = {"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}
+    if catalog is not None:
+        versions["methods_engine"] = METHODS_ENGINE
+        versions["methods_catalog"] = catalog.version
     run = EngineRun(
         proposal_id=proposal_id,
         schema_version=2,

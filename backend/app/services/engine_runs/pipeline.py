@@ -17,6 +17,7 @@ from app.estimation.engine.milestones import PlanLineSpec, PlanMilestoneSpec, Pl
 from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.engine.sizing import _normalise_ws, sfp, validate_function_list
+from app.estimation.methods.catalog_loader import MethodCatalog, load_catalog
 from app.estimation.registry import Registry, registry
 from app.estimation.trace import build_trace
 from app.services.engine_runs.calendar import end_date, working_weeks
@@ -178,10 +179,15 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
     return estimate, role_mix
 
 
-def _critical_path(inputs: EngineRunInput, estimate, out: dict) -> Decimal:
+def _critical_path(inputs: EngineRunInput, estimate, out: dict, depends_on: dict[str, list[str]] | None = None,
+                   known: set[str] | None = None) -> Decimal:
+    """The heaviest dependency chain over the priced lines. Legacy runs read the requirements' depends_on; a mixed run
+    passes its merged line-to-line map and its line keys."""
     hours = dict(estimate.displayed[PRICED].requirements)
-    depends_on = {item.requirement.r_id: list(item.depends_on) for item in inputs.requirements if item.depends_on}
-    known = {item.requirement.r_id for item in inputs.requirements}
+    if depends_on is None:
+        depends_on = {item.requirement.r_id: list(item.depends_on) for item in inputs.requirements if item.depends_on}
+    if known is None:
+        known = {item.requirement.r_id for item in inputs.requirements}
     try:
         total, chain = longest_chain(hours, depends_on, known)
     except DependencyError as exc:
@@ -212,6 +218,7 @@ def _row_id(resources: int, pace: Decimal) -> str:
 
 def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal, plan: Plan, out: dict) -> tuple[list[dict], list[dict]]:
     premium = frozenset(item.requirement.r_id for item in inputs.requirements if item.requirement.premium)
+    premium |= frozenset(p.package_id for p in inputs.packages or () if p.premium)  # a premium package line (mixed runs)
     groups = estimate.displayed_milestone_requirements(PRICED)
     # A plan line is premium when its requirement is: line keys are "R-042" or "R-042 plan+specify+design".
     milestones = milestone_inputs(groups, frozenset(key for _, lines in groups for key, _ in lines if key.partition(" ")[0] in premium))
@@ -313,6 +320,7 @@ def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) 
 
 def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict, target: dict | None = None) -> None:
     titles = {item.requirement.r_id: item.title for item in inputs.requirements}
+    titles.update({p.package_id: p.title for p in inputs.packages or ()})  # package lines (mixed runs, P3)
     est = out["estimate"]
     priced_hours = est["requirement_hours"][f"P{PRICED}"]
     out["client"] = {
@@ -329,6 +337,9 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
     }
     if target is not None:
         out["client"]["target"] = target
+    if inputs.packages:
+        out["client"]["packages"] = [{"package_id": p.package_id, "title": p.title, "package_class": p.package_class,
+                                      "method": p.method} for p in inputs.packages]
     out["internal"] = {"m_role": est["m_role"], "pdr": est["pdr"], "gate": out["gate"], "rows": internal_rows}
 
 
@@ -356,7 +367,9 @@ def _locators(adopted: FunctionList, snapshot: str, snapshot_id: str | None) -> 
 
 
 def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None,
-                snapshot: str | None = None, snapshot_id: str | None = None) -> RunResult:
+                snapshot: str | None = None, snapshot_id: str | None = None, catalog: MethodCatalog | None = None) -> RunResult:
+    """A run with work packages takes the mixed estimate stage (with ``catalog``, the live one when None); a run
+    without them is the legacy pipeline, byte for byte."""
     reg = reg or registry()
     plan = plan or load_plan(reg)
     out: dict = {}
@@ -368,9 +381,18 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         adopted, classes = _gate_and_classify(inputs, reg, out)
         if snapshot is not None:
             locators = _locators(adopted, snapshot, snapshot_id)
-        estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
-        trace, trace_error = _trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
-        cp_hours = _critical_path(inputs, estimate, out)
+        if inputs.packages:
+            from app.services.engine_runs.mixed import MIXED_TRACE_PENDING, mixed_estimate_stage  # mixed imports this module
+
+            estimate, role_mix = mixed_estimate_stage(inputs, requirements, adopted, classes, reg, plan,
+                                                      catalog or load_catalog(), out)
+            trace_error = MIXED_TRACE_PENDING
+            cp_hours = _critical_path(inputs, estimate, out, {k: sorted(v) for k, v in estimate.dependencies.items()},
+                                      set(estimate.line_order))
+        else:
+            estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
+            trace, trace_error = _trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
+            cp_hours = _critical_path(inputs, estimate, out)
         client_rows, internal_rows = _menu(inputs, estimate, role_mix, cp_hours, plan, out)
         target = _target(inputs, cp_hours, client_rows)
         out["menu"] = {"rows": len(client_rows)}
