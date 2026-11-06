@@ -31,17 +31,9 @@ const tree = (runId: string) => (
   </ChakraProvider>
 );
 
-function setup(opts: { runOver?: Partial<EngineRun>; trace?: "recorded" | "not_recorded" | "altered"; offer?: boolean } = {}) {
+function setup(opts: { runOver?: Partial<EngineRun>; trace?: "recorded" | "not_recorded" | "altered" } = {}) {
   vi.spyOn(api, "engineRun").mockResolvedValue(run(opts.runOver));
   vi.spyOn(api, "estimateBaseline").mockResolvedValue({ id: "b1", purpose: "bid", revision: 2, status: "frozen" });
-  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({
-    offer: opts.offer === false ? null : { run_id: "r", row_id: "x" }, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [],
-    findings: [
-      { code: "A", severity: "block", message: "Blocking thing", ids: [] },
-      { code: "B", severity: "warn", message: "Warning thing", ids: [] },
-      { code: "C", severity: "info", message: "Info thing", ids: [] },
-    ],
-  });
   vi.spyOn(api, "engineRunCalculations").mockImplementation(async (_p, _r, nodeId) => {
     if (opts.trace === "not_recorded") return { total: 0, offset: 0, nodes: [], reconciliation: [], trace_status: "not_recorded" };
     if (opts.trace === "altered") {
@@ -72,21 +64,15 @@ it("drills from total P70 to base total and back via the breadcrumb", async () =
   expect(screen.queryByText("rate")).toBeNull();
 });
 
-it("shows the baseline, legacy status and findings by severity", async () => {
+it("shows the baseline and legacy status", async () => {
   setup();
   expect(await screen.findByText("bound: bid, revision 2, frozen")).toBeTruthy();
-  expect(await screen.findByText("Blocking thing")).toBeTruthy();
-  expect(screen.getByText("Warning thing")).toBeTruthy();
-  expect(screen.getByText("Info thing")).toBeTruthy();
-  expect(screen.getByTestId("finding-block").textContent).toContain("Blocking thing");
-  expect(screen.getByTestId("finding-warn").textContent).toContain("Warning thing");
-  expect(screen.getByTestId("finding-info").textContent).toContain("Info thing");
+  expect(await screen.findByText("traced")).toBeTruthy();
 });
 
-it("says so when the run is not bound and the findings are not available", async () => {
-  setup({ runOver: { baseline_id: null }, offer: false });
+it("says so when the run is not bound", async () => {
+  setup({ runOver: { baseline_id: null } });
   expect(await screen.findByText("not bound")).toBeTruthy();
-  expect(screen.queryByText("Blocking thing")).toBeNull();
 });
 
 it("explains a legacy run without a trace", async () => {

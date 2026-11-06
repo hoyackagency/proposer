@@ -17,6 +17,8 @@ function setup(over: { offer?: unknown; exception?: unknown; reject?: boolean } 
     outputs: { client: { hours: { P70: "100" }, menu: [row("ok"), row("risky", { selectable: false })], recommended: null, target_date: null } },
   } as EngineRun);
   vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: (over.offer ?? null) as never, exception: over.exception as never, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "getEngineRunFindings").mockResolvedValue({ run_id: "r", offered: false, findings: [] });
+  vi.spyOn(api, "listEngineChecks").mockResolvedValue([]);
   vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
   const set = vi.spyOn(api, "setEngineOffer");
   if (over.reject) set.mockRejectedValue(new Error("row risky needs owner review")); else set.mockResolvedValue({ run_id: "r", row_id: "x" });
@@ -71,4 +73,27 @@ it("keeps the reason box open when the server rejects the exception", async () =
 it("shows the stored offer exception", async () => {
   setup({ offer: { run_id: "r", row_id: "risky" }, exception: { reason: "Owner signed off", channel: "ui" } });
   expect(await screen.findByText("Offered with exception: Owner signed off")).toBeTruthy();
+});
+
+it("state resets when run changes", async () => {
+  const mk = (id: string) => ({ id, created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true });
+  const check = { id: "c1", run_id: "r", method: "analogy", author: "a", independence: "independent", shared_inputs: [], total_hours: "90",
+    primary_p50_hours: "100", divergence: "0.3", threshold: "0.2", status: "divergent", state: "divergent_unreconciled", channel: "ui",
+    created_at: "2026-01-01T00:00:00Z", latest_reconciliation: null };
+  vi.spyOn(api, "engineRuns").mockResolvedValue([mk("r")]);
+  vi.spyOn(api, "engineRun").mockImplementation(async (_p, id) => ({ ...mk(id), proposal_id: "p", outputs: { packages: [] } }) as unknown as EngineRun);
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  vi.spyOn(api, "getEngineRunFindings").mockResolvedValue({ run_id: "r", offered: false, findings: [] });
+  const list = vi.spyOn(api, "listEngineChecks").mockResolvedValue([check] as never);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<ChakraProvider><QueryClientProvider client={qc}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
+  const box = await screen.findByRole("textbox", { name: "Reconciliation explanation" });
+  await userEvent.type(box, "typed for run r");
+  expect((box as HTMLTextAreaElement).value).toBe("typed for run r");
+  list.mockResolvedValue([{ ...check, run_id: "r2" }] as never);
+  qc.setQueryData(["engine-runs", "p"], [mk("r2")]);
+  await waitFor(() => expect(list).toHaveBeenCalledWith("p", "r2"));
+  const fresh = await screen.findByRole("textbox", { name: "Reconciliation explanation" });
+  expect((fresh as HTMLTextAreaElement).value).toBe("");
 });

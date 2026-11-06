@@ -2,12 +2,11 @@
 import { Badge, Box, Button, HStack, Stack, Text } from "@chakra-ui/react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, errorDetail, type CalculationNode, type EngineFinding } from "./api/client";
+import { api, errorDetail, type CalculationNode } from "./api/client";
 
 export const TOTAL_NODE = "effort.total.P70";
 
 const EVIDENCE_COLOR: Record<string, string> = { measured: "green", published: "blue", inferred: "orange", judgment: "purple" };
-const FINDING_COLOR: Record<EngineFinding["severity"], string> = { block: "red", warn: "orange", info: "gray" };
 
 const amount = (v: { value: string; unit: string | null }) => `${v.value}${v.unit ? ` ${v.unit}` : ""}`;
 
@@ -50,10 +49,6 @@ export function EngineCalculations({ proposalId, runId }: { proposalId: string; 
     queryFn: () => api.estimateBaseline(proposalId, baselineId!),
     enabled: Boolean(baselineId),
   });
-  // Findings exist only for the offered run; there is no findings endpoint for an arbitrary run.
-  const offerStatus = useQuery({ queryKey: ["engine-offer", proposalId], queryFn: () => api.engineOfferStatus(proposalId) });
-  const offeredHere = offerStatus.data?.offer?.run_id === runId;
-  const findings = offeredHere ? offerStatus.data?.findings ?? [] : [];
   const current = path.length ? path[path.length - 1] : TOTAL_NODE;
   const calc = useQuery({
     queryKey: ["engine-calc", proposalId, runId, current],
@@ -78,12 +73,6 @@ export function EngineCalculations({ proposalId, runId }: { proposalId: string; 
           </Text>
           {run.data?.legacy_evidence_status && <Badge>{run.data.legacy_evidence_status}</Badge>}
         </HStack>
-        {findings.map((f, i) => (
-          <Box key={`${f.code}-${i}`} data-testid={`finding-${f.severity}`} borderLeftWidth="3px" borderColor={`${FINDING_COLOR[f.severity]}.400`} pl={2}>
-            <Text fontSize="sm" color={`${FINDING_COLOR[f.severity]}.700`}><b>{f.code}</b> {f.message}</Text>
-          </Box>
-        ))}
-        {!offeredHere && <Text fontSize="xs" color="gray.500">Findings are shown for the offered run only.</Text>}
         <HStack spacing={3}>
           <Button size="xs" onClick={() => verify.mutate()} isLoading={verify.isPending}>Verify</Button>
           {verify.data && <Text fontSize="sm">{verify.data.status}</Text>}

@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, errorDetail, reviewInProgress, type AgentRun } from "./api/client";
 import { EngineCalculations } from "./EngineCalculations";
+import { EngineChecks } from "./EngineChecks";
+import { EngineCoverage } from "./EngineCoverage";
 
 // True when an adopted offer prices the draft and is current: the pricing text and its regeneration are then locked.
 export function useEnginePriced(proposalId: string): boolean {
@@ -140,6 +142,12 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
         <Box mb={4}>
           <Button size="xs" variant="outline" onClick={() => setShowCalc(!showCalc)}>{showCalc ? "Hide calculations" : "Calculations"}</Button>
           {showCalc && <EngineCalculations key={adopted.id} proposalId={proposalId} runId={adopted.id} />}
+          {detail.data && detail.data.id === adopted.id && (
+            <>
+              <EngineCoverage key={`coverage-${adopted.id}`} run={detail.data} />
+              <EngineChecks key={`checks-${adopted.id}`} proposalId={proposalId} run={detail.data} />
+            </>
+          )}
         </Box>
       )}
       {status.data?.offer && status.data.exception && (
