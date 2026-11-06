@@ -92,6 +92,8 @@ def test_cohort_constants_exist():
         if cohort.constants_prefix is not None:
             for q in ("p25", "p50", "p75"):
                 assert f"{cohort.constants_prefix}.{q}" in reg
+        p50 = f"{cohort.constants_prefix}.p50" if cohort.constants_prefix else f"pdr.{cohort.cohort_id.removeprefix('isbsg_')}.s.p50"
+        assert cohort.source_id == reg.constant(p50).source_id, cohort.cohort_id
         assert cohort.min_constant in reg
         assert cohort.max_constant in reg
         if not cohort.selectable:
