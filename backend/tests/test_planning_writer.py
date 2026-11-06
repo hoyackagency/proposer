@@ -521,10 +521,9 @@ def test_client_deal_source_stays_out_of_both_writer_context_paths(session) -> N
 
 def short_planning_summary() -> str:
     return (
-        "The eight named feature areas give us enough evidence to plan a useful orchestrator without pretending implementation is priced. "
-        "The real pitfall is building before requirements and exception paths are settled, so this engagement fronts the specifications and review loops. "
-        "The fixed planning fee is exactly $15,000, covering the requirements and code-planning components. "
-        "Would you like the detailed proposal document that’s already prepared?"
+        "The eight feature areas give us a useful orchestrator to plan, and the exception paths are where these projects usually go sideways. "
+        "We’ll settle requirements and review loops before building, with acceptance checks for the happy path and the oddball cases. "
+        "Want to set up a quick video intro, or would you rather I send the detailed proposal?"
     )
 
 
