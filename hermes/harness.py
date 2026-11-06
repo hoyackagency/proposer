@@ -25,6 +25,8 @@ UPSTREAM_MESSAGE_CAP = 65_536  # Hermes's MAX_NORMALIZED_TEXT_LENGTH; the declar
 KINDS = ("specialist", "reviewer", "art")
 FIELDS = ("kind", "roles", "model", "provider", "base_url", "reasoning_effort", "max_turns", "soul", "extra_env")
 OVERRIDE_FIELDS = ("model", "provider", "base_url", "reasoning_effort")
+PENDING_OVERRIDE_MESSAGE = ("profile {} has a pending override in hermes/state/profile-overrides.yaml that is not "
+                            "applied; apply it or remove the entry")
 
 
 @dataclass(frozen=True)
@@ -80,6 +82,25 @@ def load(path: Path = DEFAULT, *, apply_overrides: bool = True) -> HarnessSpec:
     if not overrides.is_file():
         return spec
     return _apply_overrides(spec, overrides)
+
+
+def pending_overrides(root: Path, spec: HarnessSpec, declared: HarnessSpec) -> list[str]:
+    """Profiles whose override changes the model (`spec` merged, `declared` bare) while the profile's rendered
+    <root>/profiles/<name>/config.yaml still names another one: the override was written but never applied. A profile
+    that is not provisioned, or whose config does not parse, is left to the caller's own checks."""
+    names = []
+    for name, profile in spec.profiles.items():
+        base = declared.profiles.get(name)
+        if base is None or base.model == profile.model:
+            continue
+        try:
+            cfg = yaml.safe_load((Path(root) / "profiles" / name / "config.yaml").read_bytes()) or {}
+        except (OSError, yaml.YAMLError):
+            continue
+        model = cfg.get("model") if isinstance(cfg, dict) else None
+        if isinstance(model, dict) and model.get("default") != profile.model:
+            names.append(name)
+    return names
 
 
 def _load_declaration(path: Path) -> HarnessSpec:

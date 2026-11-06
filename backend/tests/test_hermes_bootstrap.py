@@ -1576,3 +1576,32 @@ def test_the_backend_sees_hermes_state_read_only_except_the_request_queue():
         volumes = yaml.safe_load(compose.read_text().replace("!override", ""))["services"]["backend"]["volumes"]
         hermes = [v for v in volumes if ":/app/hermes" in v]
         assert hermes == ["./hermes/state:/app/hermes/state:ro", "./hermes/state/requests:/app/hermes/state/requests"], compose
+
+
+PENDING = ("profile {} has a pending override in hermes/state/profile-overrides.yaml that is not applied; "
+           "apply it or remove the entry")
+
+
+def test_a_pending_override_outside_only_names_the_profile(env, capsys):
+    """A rotation's --only apply attests every profile: one with an unapplied override is named, not a bare exit."""
+    assert run(env, "--apply") == 0
+    state = env["decl"] / "state"
+    state.mkdir()
+    (state / "profile-overrides.yaml").write_text(
+        "alpha:\n  model: grok-4.6\nbeta:\n  model: gpt-6-astra\n")
+    capsys.readouterr()
+
+    assert run(env, "--apply", "--only", "alpha") == 2
+
+    out = capsys.readouterr().out
+    assert f"blocked  manifest: {PENDING.format('beta')}" in out
+    assert "exited 1" not in out
+    assert PENDING.format("beta") + "; no manifest written" in out  # the verify script's own line, indented
+
+
+def test_an_applied_override_attests_through_the_bootstrap(env):
+    assert run(env, "--apply") == 0
+    state = env["decl"] / "state"
+    state.mkdir()
+    (state / "profile-overrides.yaml").write_text("beta:\n  model: gpt-6-astra\n")
+    assert run(env, "--apply", "--only", "beta") == 0

@@ -241,3 +241,64 @@ def test_reviewer_attestation_is_unchanged_by_writer_profiles(hermes_root):
     write_profile(hermes_root, "proposal-writer", isolated_config("gpt-6-astra"))
     after = vap.verify(hermes_root, 32768)["profiles"]
     assert {name: after[name] for name in REVIEWERS} == before
+
+
+# --- a pending override names its profile (C1) ------------------------------------------------------------------------
+
+PENDING = ("profile {} has a pending override in hermes/state/profile-overrides.yaml that is not applied; "
+           "apply it or remove the entry")
+
+
+def _declaration_with_override(tmp_path_factory, overrides: dict) -> Path:
+    decl = tmp_path_factory.mktemp("repo-hermes")
+    (decl / "profiles.yaml").write_bytes(vap.harness.DEFAULT.read_bytes())
+    (decl / "state").mkdir()
+    (decl / "state" / "profile-overrides.yaml").write_text(yaml.safe_dump(overrides))
+    return decl / "profiles.yaml"
+
+
+def test_a_pending_reviewer_override_stops_the_manifest_with_the_profile_named(hermes_root, tmp_path_factory):
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(tmp_path_factory, {"adversary-ceo-sol": {"model": "grok-4.6"}})
+    with pytest.raises(ValueError) as caught:
+        vap.attest(hermes_root, 32768, vap.harness.load(spec_path),
+                   declared=vap.harness.load(spec_path, apply_overrides=False))
+    assert str(caught.value) == PENDING.format("adversary-ceo-sol")
+
+
+def test_a_pending_writer_override_fails_attestation_with_the_profile_named(
+        hermes_root, tmp_path_factory, monkeypatch, capsys):
+    """A writer still never stops the reviewers' manifest: it is left out, named, and the command exits 1."""
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(tmp_path_factory, {"proposal-writer": {"model": "grok-4.6"}})
+    monkeypatch.setattr(vap, "attest_gateway", lambda hermes_root, explicit=None: dict(UNKNOWN_GATEWAY))
+    output = hermes_root / "manifest.json"
+    code = vap.main(["--hermes-root", str(hermes_root), "--output", str(output), "--context-tokens", "32768",
+                     "--spec", str(spec_path)])
+    assert code == 1
+    assert PENDING.format("proposal-writer") in capsys.readouterr().err
+    assert "proposal-writer" not in json.loads(output.read_text())["profiles"]
+
+
+def test_the_manifest_refresh_names_a_pending_override(hermes_root, tmp_path_factory, monkeypatch, capsys):
+    """The 24 h refresh unit runs the script with the default declaration (no --spec)."""
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(tmp_path_factory, {"adversary-cto-grok": {"model": "gpt-6-astra"}})
+    monkeypatch.setattr(vap.harness, "DEFAULT", spec_path)
+    monkeypatch.setattr(vap, "attest_gateway", lambda hermes_root, explicit=None: dict(UNKNOWN_GATEWAY))
+    output = hermes_root / "manifest.json"
+    code = vap.main(["--hermes-root", str(hermes_root), "--output", str(output), "--context-tokens", "32768"])
+    assert code == 1
+    err = capsys.readouterr().err
+    assert PENDING.format("adversary-cto-grok") in err
+    assert err.strip() != "error: no manifest written"
+    assert not output.exists()
+
+
+def test_an_applied_override_attests(hermes_root, tmp_path_factory, monkeypatch):
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(tmp_path_factory, {"proposal-writer": {"model": "grok-4.6"}})
+    with_config(lambda cfg: cfg["model"].__setitem__("default", "grok-4.6"))(hermes_root / "profiles" / "proposal-writer")
+    manifest, problems = vap.attest(hermes_root, 32768, vap.harness.load(spec_path),
+                                    declared=vap.harness.load(spec_path, apply_overrides=False))
+    assert problems == [] and "proposal-writer" in manifest["profiles"]

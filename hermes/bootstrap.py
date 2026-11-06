@@ -905,7 +905,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"blocked  {error}")
                     return 2
             if result.returncode != 0:
-                print(f"blocked  manifest: verify_adversarial_profiles.py exited {result.returncode}")
+                # Name an override that was written but never applied, rather than only an exit code.
+                pending_names = harness.pending_overrides(args.hermes_root, full, harness.load(
+                    args.spec, apply_overrides=False))
+                for name in pending_names:
+                    print(f"blocked  manifest: {harness.PENDING_OVERRIDE_MESSAGE.format(name)}")
+                if not pending_names:
+                    print(f"blocked  manifest: verify_adversarial_profiles.py exited {result.returncode}")
                 return 2
         print("applied" if pending else "nothing to do")
 

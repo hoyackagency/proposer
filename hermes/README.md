@@ -223,7 +223,12 @@ results nor the override file. The flow:
    `hermes/state/results/<id>.json` as `{"state": "running"}`, checks the request again (its fields, the profile
    names, the saved credentials: an OAuth token in `auth.json`, or `OLLAMA_API_KEY` in the secrets file or that
    profile's `.env`), writes the override file, and runs `bootstrap.py --apply --only <profiles>`, which restarts the
-   gateway. A failed apply puts the override file back as it was. The watcher first checks that `state/`,
+   gateway. A rotation is all or nothing: if that apply fails (a non-zero exit, a timeout), the override file is put
+   back byte for byte and the same `--apply --only` runs again to restore the previous models; the result says
+   "Rotation failed and was rolled back: ...", or, if the second apply fails too, "... the rollback also failed: ...;
+   run hermes/bootstrap.py --apply from the main checkout". An override that is written but not applied makes the
+   manifest name it: "profile <name> has a pending override in hermes/state/profile-overrides.yaml that is not
+   applied; apply it or remove the entry". The watcher first checks that `state/`,
    `requests/` and `results/` are real directories owned by you (not symlinks); if not, it logs to the journal,
    writes nothing and exits non-zero. It reads only regular `<uuid>.json` files, opened without following links,
    removes any other file or link entry it finds in `requests/` (never following it), refuses an override file

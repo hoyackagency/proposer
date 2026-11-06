@@ -58,8 +58,12 @@ HEADER = (
     "# Shipped defaults stay in hermes/profiles.yaml. Rotate from Models & review, or edit this file and run\n"
     "#   python hermes/bootstrap.py --apply --only <profile>...\n"
 )
-_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-_REQUEST_NAME = re.compile(r"^[0-9a-f-]{36}\.json$")
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# fullmatch only: "$" would also accept a name that ends in a newline.
+_ID = re.compile(_UUID)
+_REQUEST_NAME = re.compile(_UUID + r"\.json")
+# Opening a request never follows a symlink, never blocks on a fifo and never makes a device the controlling terminal.
+_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
 _SECRET_WORDS = ("api_key", "token", "bearer", "secret", "password")
 _SIBLINGS: dict[str, object] = {}
 
@@ -86,6 +90,11 @@ class RotationError(Exception):
     def __init__(self, message: str, status: int = 422):
         super().__init__(message)
         self.status = status
+
+
+class RotationFailed(RotationError):
+    """The bootstrap did not apply a rotation. The override file was restored and the previous models re-applied
+    (or the re-apply failed too, and the message says so)."""
 
 
 # --- the sibling modules, loaded by path so neither caller needs hermes/ on sys.path ---------------------------------
@@ -120,7 +129,7 @@ def load_spec(repo: Path, *, apply_overrides: bool = True):
 
 def is_request_name(name: str) -> bool:
     """A queued request's file name: <uuid>.json. Temporary files start with a dot and end in .tmp."""
-    return bool(_REQUEST_NAME.match(name))
+    return bool(_REQUEST_NAME.fullmatch(name))
 
 
 def submit(state: Path, payload: dict) -> str:
@@ -148,17 +157,19 @@ def submit(state: Path, payload: dict) -> str:
 
 
 def pending(state: Path) -> bool:
+    """Whether a request is queued: a regular file with a request name. A folder, fifo or socket with such a name
+    is not a request, so it can never make every submit busy."""
     requests = Path(state) / REQUESTS
     try:
         names = os.listdir(requests)
     except (FileNotFoundError, NotADirectoryError):
         return False
-    return any(is_request_name(name) for name in names)
+    return any(is_request_name(name) and _is_regular(requests / name) for name in names)
 
 
 def status(state: Path, request_id: str) -> dict:
     """{"state": "queued"}, {"state": "running"}, or the final result. UnknownRequest for anything else."""
-    if not isinstance(request_id, str) or not _ID.match(request_id):
+    if not isinstance(request_id, str) or not _ID.fullmatch(request_id):
         raise UnknownRequest(request_id)
     found = _read_json(Path(state) / RESULTS / f"{request_id}.json")
     if isinstance(found, dict) and found.get("state") == "done":
@@ -192,7 +203,7 @@ def process_next(state: Path, hermes_root: Path, repo: Path, *, apply, in_flight
     UnsafeState (before any work) when a state folder is suspect.
 
     `apply(names, hermes_root, repo) -> str` applies the written overrides (bootstrap_apply restarts the gateway) and
-    raises on failure. `in_flight() -> list[str]` names LLM work a gateway restart would cut; any entry refuses.
+    raises on failure; apply_rotation then restores the override file and calls it again to restore the old models. `in_flight() -> list[str]` names LLM work a gateway restart would cut; any entry refuses.
     """
     state = Path(state)
     check_state(state)
@@ -254,15 +265,36 @@ def _process(path: Path, state: Path, hermes_root: Path, repo: Path, apply, in_f
     busy = [str(item) for item in (in_flight() or [])]
     if busy:
         return _result(False, 409, "Rotate the model after this finishes: " + "; ".join(busy))
-    snapshot = snapshot_overrides(state)
-    write_overrides(state, declaration, request)
     try:
-        message = apply(names, hermes_root, repo)
-    except Exception as exc:
-        restore_overrides(state, snapshot)
-        code = exc.status if isinstance(exc, RotationError) else 502
-        return _result(False, code, _safe(str(exc)) or "The gateway was not updated.")
+        message = apply_rotation(state, hermes_root, repo, request, run_bootstrap=apply, declaration=declaration)
+    except RotationFailed as exc:
+        return _result(False, exc.status, str(exc))
     return _result(True, 200, str(message or "Rotated."))
+
+
+def apply_rotation(state: Path, hermes_root: Path, repo: Path, request: dict, *, run_bootstrap,
+                   declaration=None) -> str:
+    """All or nothing: snapshot the override file (or note it is absent), write the request's overrides, then
+    `run_bootstrap(names, hermes_root, repo)` (bootstrap --apply --only <names>). On an exception (a non-zero exit, a
+    timeout, anything else) the snapshot is restored byte for byte, the same bootstrap runs again to put the previous
+    models back, and RotationFailed is raised. Returns the bootstrap's message on success."""
+    declaration = declaration if declaration is not None else load_spec(repo, apply_overrides=False)
+    names = request["profiles"]
+    snapshot = snapshot_overrides(state)
+    try:
+        write_overrides(state, declaration, request)
+        return run_bootstrap(names, hermes_root, repo)
+    except Exception as exc:
+        failure = exc
+    reason = _reason(failure)
+    code = failure.status if isinstance(failure, RotationError) else 502
+    try:
+        restore_overrides(state, snapshot)
+        run_bootstrap(names, hermes_root, repo)
+    except Exception:
+        raise RotationFailed(f"Rotation failed and the rollback also failed: {reason}; "
+                             "run hermes/bootstrap.py --apply from the main checkout", code) from failure
+    raise RotationFailed(f"Rotation failed and was rolled back: {reason}", code) from failure
 
 
 def parse_request(raw) -> dict:
@@ -360,15 +392,19 @@ def bootstrap_apply(names: list[str], hermes_root: Path, repo: Path) -> str:
 
 # --- files ----------------------------------------------------------------------------------------------------------
 
+def _reason(exc: BaseException) -> str:
+    return _safe(str(exc)) or type(exc).__name__
+
+
 def _result(ok: bool, code: int, message: str) -> dict:
     return {"state": "done", "ok": ok, "status": code, "message": message}
 
 
 def _oldest(requests: Path) -> Path | None:
     """The oldest regular <uuid>.json in requests/. Everything else is left unread: a young temporary file is a
-    submit in progress; any other regular file or symlink entry is unlinked (never followed); a directory is left
-    alone and never recursed into."""
-    found = []
+    submit in progress; any other regular file or symlink entry is unlinked (never followed); a directory, fifo,
+    socket or device is left in place, never opened or recursed into, and named in one log line per run."""
+    found, left = [], []
     now = time.time()
     with os.scandir(requests) as entries:
         for entry in entries:
@@ -376,7 +412,7 @@ def _oldest(requests: Path) -> Path | None:
                 info = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
                 continue
-            if stat.S_ISREG(info.st_mode) and _REQUEST_NAME.match(entry.name):
+            if stat.S_ISREG(info.st_mode) and _REQUEST_NAME.fullmatch(entry.name):
                 found.append((info.st_mtime_ns, entry.name))
                 continue
             temporary = entry.name.startswith(".") and entry.name.endswith(".tmp")
@@ -385,6 +421,11 @@ def _oldest(requests: Path) -> Path | None:
             if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
                 _log(f"rotation: removed {entry.name!r} from requests/ (not a request)")
                 _unlink_entry(requests / entry.name)
+            elif not stat.S_ISREG(info.st_mode):
+                left.append(entry.name)
+    if left:
+        _log("rotation: left in requests/ (not regular files, never opened): "
+             + ", ".join(repr(name) for name in sorted(left)))
     return requests / min(found)[1] if found else None
 
 
@@ -445,7 +486,7 @@ def _prune_results(results: Path) -> None:
     now = time.time()
     with os.scandir(results) as entries:
         for entry in entries:
-            if not _REQUEST_NAME.match(entry.name):
+            if not _REQUEST_NAME.fullmatch(entry.name):
                 continue
             try:
                 info = entry.stat(follow_symlinks=False)
@@ -471,8 +512,9 @@ def _absent_or_own_regular(path: Path) -> bool:
 
 
 def _read_regular(path: Path, limit: int | None = None) -> bytes:
-    """The bytes of a regular file, opened without following a symlink (ELOOP raises OSError)."""
-    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    """The bytes of a regular file, opened without following a symlink (ELOOP raises OSError), without blocking on a
+    fifo and without taking a terminal; anything but a regular file is refused before a byte is read."""
+    handle = os.open(path, _READ_FLAGS)
     try:
         if not stat.S_ISREG(os.fstat(handle).st_mode):
             raise OSError(errno.EINVAL, "not a regular file", str(path))

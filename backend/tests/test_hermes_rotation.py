@@ -279,9 +279,11 @@ def test_a_failed_apply_restores_the_override_file_and_reports_502(state, root, 
     (state / "profile-overrides.yaml").write_bytes(before)
     rotation.submit(state, _payload("proposal-writer"))
 
-    result = _process(state, root, repo, apply=Recorder(error=rotation.RotationError("The gateway was not updated.", 502)))
+    runs = Bootstraps(state, rotation.RotationError("The gateway was not updated.", 502), "Rotated.")
+    result = _process(state, root, repo, apply=runs)
 
-    assert result == {"state": "done", "ok": False, "status": 502, "message": "The gateway was not updated."}
+    assert result == {"state": "done", "ok": False, "status": 502,
+                      "message": "Rotation failed and was rolled back: The gateway was not updated."}
     assert (state / "profile-overrides.yaml").read_bytes() == before
     assert _requests(state) == []
 
@@ -556,3 +558,167 @@ def test_the_watcher_pauses_on_a_run_that_does_nothing(state, root, repo):
     naps = []
     assert rotate_request.main(["--repo", str(repo), "--hermes-root", str(root)], sleep=naps.append) == 0
     assert naps == [rotate_request.IDLE_WAIT_SECONDS]
+
+
+# --- all or nothing: a failed apply is rolled back (C1) --------------------------------------------------------------
+
+class Bootstraps:
+    """A fake `bootstrap --apply --only` runner: each call takes the next outcome (an exception raises, else it is
+    returned) and records the override file's bytes as the bootstrap would have read them."""
+
+    def __init__(self, state, *outcomes):
+        self.state = state
+        self.outcomes = list(outcomes)
+        self.calls = []
+
+    def __call__(self, names, hermes_root, repo):
+        path = self.state / "profile-overrides.yaml"
+        self.calls.append((list(names), path.read_bytes() if path.exists() else None))
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+OWNER_FILE = b"# the owner's file\nlayout-editor:\n  model: grok-4.6\n"
+
+
+def test_a_bootstrap_that_fails_after_the_restart_is_rolled_back_and_reapplied_once(state, root, repo):
+    (state / "profile-overrides.yaml").write_bytes(OWNER_FILE)
+    rotation.submit(state, _payload("proposal-writer"))
+    failed = rotation.RotationError("The gateway was not updated. blocked  manifest: exited 1", 502)
+    runs = Bootstraps(state, failed, "Rotated proposal-writer. The gateway restarted.")
+
+    result = _process(state, root, repo, apply=runs)
+
+    assert result == {"state": "done", "ok": False, "status": 502, "message":
+                      "Rotation failed and was rolled back: The gateway was not updated. blocked  manifest: exited 1"}
+    assert (state / "profile-overrides.yaml").read_bytes() == OWNER_FILE
+    assert [names for names, _ in runs.calls] == [["proposal-writer"], ["proposal-writer"]]
+    assert b"proposal-writer" in runs.calls[0][1]  # the first apply saw the new entry
+    assert runs.calls[1][1] == OWNER_FILE  # the re-apply ran on the restored file
+    assert _requests(state) == []
+
+
+def test_a_rollback_of_a_file_that_was_absent_removes_it_before_the_reapply(state, root, repo):
+    runs = Bootstraps(state, RuntimeError("boom"), "ok")
+    with pytest.raises(rotation.RotationFailed, match=r"^Rotation failed and was rolled back: boom$"):
+        rotation.apply_rotation(state, root, repo, rotation.parse_request(_payload("proposal-writer")),
+                                run_bootstrap=runs)
+    assert not (state / "profile-overrides.yaml").exists()
+    assert runs.calls[1] == (["proposal-writer"], None)
+
+
+def test_a_timeout_is_rolled_back(state, root, repo):
+    (state / "profile-overrides.yaml").write_bytes(OWNER_FILE)
+    runs = Bootstraps(state, subprocess.TimeoutExpired(["bootstrap.py"], 600), "ok")
+    with pytest.raises(rotation.RotationFailed, match="^Rotation failed and was rolled back: ") as caught:
+        rotation.apply_rotation(state, root, repo, rotation.parse_request(_payload("proposal-writer")),
+                                run_bootstrap=runs)
+    assert caught.value.status == 502
+    assert (state / "profile-overrides.yaml").read_bytes() == OWNER_FILE
+    assert len(runs.calls) == 2
+
+
+def test_a_rollback_that_also_fails_says_so(state, root, repo):
+    (state / "profile-overrides.yaml").write_bytes(OWNER_FILE)
+    rotation.submit(state, _payload("proposal-writer"))
+    runs = Bootstraps(state, rotation.RotationError("The gateway was not updated. first", 502),
+                      rotation.RotationError("The gateway was not updated. second", 502))
+
+    result = _process(state, root, repo, apply=runs)
+
+    assert (result["ok"], result["status"]) == (False, 502)
+    assert result["message"] == (
+        "Rotation failed and the rollback also failed: The gateway was not updated. first; "
+        "run hermes/bootstrap.py --apply from the main checkout")
+    assert (state / "profile-overrides.yaml").read_bytes() == OWNER_FILE
+    assert len(runs.calls) == 2
+
+
+def test_a_successful_rotation_keeps_the_new_entry_and_applies_once(state, root, repo):
+    (state / "profile-overrides.yaml").write_bytes(OWNER_FILE)
+    runs = Bootstraps(state, "Rotated proposal-writer. The gateway restarted.")
+    message = rotation.apply_rotation(state, root, repo, rotation.parse_request(_payload("proposal-writer")),
+                                      run_bootstrap=runs)
+    assert message == "Rotated proposal-writer. The gateway restarted."
+    written = yaml.safe_load((state / "profile-overrides.yaml").read_text())
+    assert written == {"layout-editor": {"model": "grok-4.6"}, "proposal-writer": GROK}
+    assert len(runs.calls) == 1
+
+
+# --- request entries: strict names, regular files only, opened without blocking ---------------------------------------
+
+REQUEST_ID = "0b6f7c4e-1d2a-4c3b-9e8f-7a6b5c4d3e2f"
+
+
+def test_a_request_name_must_match_whole(state):
+    assert rotation.is_request_name(f"{REQUEST_ID}.json")
+    assert not rotation.is_request_name(f"{REQUEST_ID}.json\n")
+    assert not rotation.is_request_name("------------------------------------.json")
+    (state / "requests" / f"{REQUEST_ID}.json\n").write_text("{}")
+    assert not rotation.pending(state)
+    rotation.submit(state, _payload("proposal-writer"))  # not refused as busy
+
+
+def _odd_entries(requests):
+    import socket
+
+    (requests / f"{REQUEST_ID}.json").mkdir()
+    fifo = requests / "1b6f7c4e-1d2a-4c3b-9e8f-7a6b5c4d3e2f.json"
+    os.mkfifo(fifo)
+    sock = socket.socket(socket.AF_UNIX)
+    here = os.getcwd()
+    os.chdir(requests)  # a relative name: the full temp path is longer than AF_UNIX allows
+    try:
+        sock.bind("2b6f7c4e-1d2a-4c3b-9e8f-7a6b5c4d3e2f.json")
+    finally:
+        os.chdir(here)
+    return sock
+
+
+def test_a_folder_fifo_or_socket_named_like_a_request_is_not_pending(state):
+    sock = _odd_entries(state / "requests")
+    try:
+        assert not rotation.pending(state)
+        request_id = rotation.submit(state, _payload("proposal-writer"))
+        assert rotation.status(state, request_id) == {"state": "queued"}
+    finally:
+        sock.close()
+
+
+def test_a_folder_fifo_or_socket_is_left_unread_in_place_and_logged_once(state, root, repo, capsys):
+    requests = state / "requests"
+    sock = _odd_entries(requests)
+    try:
+        request_id = rotation.submit(state, _payload("proposal-writer"))
+        apply = Recorder()
+        result = _process(state, root, repo, apply=apply)
+        assert result["ok"] and rotation.status(state, request_id)["ok"]
+        assert len(apply.calls) == 1
+        left = sorted(p.name for p in requests.iterdir())
+        assert left == sorted([f"{REQUEST_ID}.json", "1b6f7c4e-1d2a-4c3b-9e8f-7a6b5c4d3e2f.json",
+                               "2b6f7c4e-1d2a-4c3b-9e8f-7a6b5c4d3e2f.json"])
+        err = capsys.readouterr().err
+        assert err.count("left in requests/") == 1
+        assert _process(state, root, repo) is None  # the next run: nothing to apply, logged once again
+        assert capsys.readouterr().err.count("left in requests/") == 1
+    finally:
+        sock.close()
+
+
+def test_a_request_is_opened_without_following_blocking_or_taking_a_terminal(state, root, repo, monkeypatch):
+    rotation.submit(state, _payload("proposal-writer"))
+    flags = []
+    real_open = os.open
+
+    def recording_open(path, flag, *args, **kwargs):
+        if str(path).endswith(".json") and "/requests/" in str(path) and not flag & os.O_WRONLY:
+            flags.append(flag)
+        return real_open(path, flag, *args, **kwargs)
+
+    monkeypatch.setattr(rotation.os, "open", recording_open)
+    assert _process(state, root, repo)["ok"]
+    assert flags
+    for flag in flags:
+        assert flag & os.O_NOFOLLOW and flag & os.O_NONBLOCK and flag & os.O_NOCTTY

@@ -67,18 +67,24 @@ def _record(cfg, config_bytes, persona, context_tokens):
     }
 
 
-def verify(root, context_tokens, spec=None):
+def verify(root, context_tokens, spec=None, *, declared=None):
     """The manifest alone; attest() also says which declared profiles could not be attested."""
-    return attest(root, context_tokens, spec)[0]
+    return attest(root, context_tokens, spec, declared=declared)[0]
 
 
-def attest(root, context_tokens, spec=None):
+def attest(root, context_tokens, spec=None, *, declared=None):
     """(manifest, problems) for every profile declared in `spec` (default hermes/profiles.yaml).
 
     Every reviewer must pass with its declared model, or ValueError is raised and no manifest is made. Any other
     declared profile never stops the manifest: one that is missing or cannot be attested is left out with a warning on
-    stderr and listed in problems as (name, reason), so the command can exit non-zero after the manifest is written."""
-    spec = spec if spec is not None else harness.load()
+    stderr and listed in problems as (name, reason), so the command can exit non-zero after the manifest is written.
+
+    With `declared` (the bare declaration; loaded with the default spec), a profile whose override was written but
+    never applied (a failed rotation, a hand edit) is named as such instead of as a bare model mismatch: a reviewer
+    stops the manifest with that message, any other profile is left out with it as the reason."""
+    if spec is None:
+        spec, declared = harness.load(), harness.load(apply_overrides=False)
+    pending = set(harness.pending_overrides(root, spec, declared)) if declared is not None else set()
     try:
         root_config = yaml.safe_load((root / "config.yaml").read_text()) or {}
     except yaml.YAMLError:
@@ -87,6 +93,8 @@ def attest(root, context_tokens, spec=None):
     profiles = {}
     for reviewer in reviewers:
         name = reviewer.name
+        if name in pending:
+            raise ValueError(harness.PENDING_OVERRIDE_MESSAGE.format(name))
         directory = root / "profiles" / name
         if not directory.is_dir():
             raise ValueError(f"{name}: not provisioned under {directory.parent}")
@@ -110,6 +118,11 @@ def attest(root, context_tokens, spec=None):
         if declared.kind == "reviewer":
             continue
         name = declared.name
+        if name in pending:
+            reason = harness.PENDING_OVERRIDE_MESSAGE.format(name)
+            print(f"warning: {reason}; not attested", file=sys.stderr)
+            problems.append((name, reason))
+            continue
         directory = root / "profiles" / name
         if not directory.is_dir():
             reason = "not provisioned"
@@ -288,7 +301,8 @@ def main(argv=None):
     if args.context_tokens < 4096:
         parser.error("Verify a context window of at least 4096 tokens")
     try:
-        manifest, problems = attest(args.hermes_root, args.context_tokens, harness.load(args.spec))
+        manifest, problems = attest(args.hermes_root, args.context_tokens, harness.load(args.spec),
+                                    declared=harness.load(args.spec, apply_overrides=False))
     except yaml.YAMLError:  # never str(exc): the parser's message quotes source lines
         print("error: a config.yaml is not valid YAML; no manifest written", file=sys.stderr)
         return 1
