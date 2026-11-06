@@ -59,9 +59,11 @@ services:
       # ~/.hermes/secrets for it. The directory must exist before `up` (the bootstrap creates it); if it is missing,
       # Docker creates it root-owned and empty, and preflight fails until the bootstrap writes the manifest.
       - "${HERMES_REVIEW_MANIFEST_DIR:-${HOME}/.hermes/proposer-manifest}:/run/hermes-manifest:ro"
-      # Models & review writes profile-overrides.yaml here, and a rotation request the host watcher applies.
-      # The container does not restart the gateway. proposer-model-rotation.path on the host does.
-      - ./hermes:/app/hermes
+      # Models & review queues a rotation request in hermes/state/requests and reads its result and the override file.
+      # Only state/ is mounted (writable): the hermes code, declaration, SOULs and unit templates stay the image's baked
+      # copy, so the container can never rewrite what the host runs. proposer-model-rotation.path on the host applies
+      # the request and restarts the gateway; the container does not.
+      - ./hermes/state:/app/hermes/state
       - ./assets:/assets:ro
       - ./docs:/docs:ro
       - ./backend/generated_documents:/app/generated_documents

@@ -523,8 +523,31 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert "ExecStart=/opt/py/bin/python /srv/proposer/hermes/rotate_request.py --hermes-root " in rotation
     assert f"--hermes-root {root} --repo /srv/proposer\n" in rotation
     watcher = units["proposer-model-rotation.path"]
-    assert "PathModified=/srv/proposer/hermes/rotation-inbox/request.json\n" in watcher
+    assert "DirectoryNotEmpty=/srv/proposer/hermes/state/requests\n" in watcher
+    assert "PathModified" not in watcher
+    assert "TimeoutStartSec=900\n" in rotation
     assert "Unit=proposer-model-rotation.service\n" in watcher
+
+
+def test_apply_creates_the_rotation_queue_folders_open_to_the_container(env):
+    # The container runs as root and writes requests; the host user's watcher must be able to delete them.
+    assert run(env, "--apply", systemd=True) == 0
+    for name in ("requests", "results"):
+        folder = env["decl"] / "state" / name
+        assert folder.is_dir() and folder.stat().st_mode & 0o777 == 0o777
+        assert folder.stat().st_uid == os.getuid()
+
+
+def test_a_container_bootstrap_creates_no_rotation_queue(env):
+    assert run(env, "--apply") == 0
+    assert not (env["decl"] / "state").exists()
+
+
+def test_a_legacy_override_file_blocks_the_bootstrap(env, capsys):
+    (env["decl"] / "profile-overrides.yaml").write_text("alpha:\n  model: grok-4.6\n")
+    assert run(env, "--check") == 2
+    out = capsys.readouterr().out
+    assert "blocked  move hermes/profile-overrides.yaml to hermes/state/" in out and "Traceback" not in out
 
 
 def test_an_installed_gateway_unit_keeps_its_path(env):

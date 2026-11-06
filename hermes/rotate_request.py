@@ -1,75 +1,60 @@
 #!/usr/bin/env python3
-"""Apply one model-rotation request from hermes/rotation-inbox. The host path unit runs this.
+"""Apply the oldest model-rotation request in hermes/state/requests. proposer-model-rotation.path runs this on the
+Hermes host whenever that folder is not empty.
 
-Credentials are checked here. A provider that is not already signed in does not change the override file
-or the gateway. The result file carries the outcome. Secret values are never written.
+Standard library and yaml only (with its siblings rotation.py, harness.py and credentials.py), so any Python that runs
+the bootstrap runs this. The host re-checks the request itself: its fields, the profile names and the saved
+credentials. A refused request changes neither the override file nor the gateway. The result file carries the
+outcome; secret values are never written. One request per run: systemd starts it again while requests remain.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import sys
+import importlib.util
+import time
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "backend"))
-
-from app.schemas.model_bindings import SaveBindings  # noqa: E402
-from app.services.model_bindings import BindingsError  # noqa: E402
-from app.services.model_rotation import apply_with_bootstrap, rotate  # noqa: E402
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
 
 
-def main(argv: list[str] | None = None) -> int:
+def _load_rotation():
+    # By path, beside this file: no package, no sys.path change, so it runs the same as a script or an import.
+    spec = importlib.util.spec_from_file_location("_proposer_rotation", HERE / "rotation.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rotation = _load_rotation()
+IDLE_WAIT_SECONDS = 5
+
+
+def nothing_in_flight() -> list[str]:
+    """The host's own in-flight check. The backend refuses while a review is queued or running before it queues."""
+    return []
+
+
+def main(argv: list[str] | None = None, *, apply=None, in_flight=None, sleep=time.sleep) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-root", type=Path, default=Path.home() / ".hermes")
     parser.add_argument("--repo", type=Path, default=REPO)
     args = parser.parse_args(argv)
-    inbox = args.repo / "hermes" / "rotation-inbox"
-    request_path = inbox / "request.json"
-    result_path = inbox / "result.json"
-    if not request_path.is_file():
+    state = args.repo / "hermes" / "state"
+    result = rotation.process_next(
+        state, args.hermes_root, args.repo,
+        apply=apply or rotation.bootstrap_apply,
+        in_flight=in_flight or nothing_in_flight,
+    )
+    if result is None:
+        if rotation.pending(state):
+            # Another process is applying the queued request. Pause so the path unit does not restart this at once.
+            sleep(IDLE_WAIT_SECONDS)
         return 0
-    try:
-        request = json.loads(request_path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return 0
-    if not isinstance(request, dict) or not request.get("profiles"):
-        return 0
-    request_id = str(request.get("id") or "")
-    existing = _read(result_path)
-    if isinstance(existing, dict) and existing.get("id") == request_id and request_id:
-        return 0
-    try:
-        payload = SaveBindings(
-            profiles=list(request["profiles"]),
-            model=str(request.get("model") or ""),
-            provider=str(request.get("provider") or ""),
-            base_url=str(request.get("base_url") or ""),
-            reasoning_effort=str(request.get("reasoning_effort") or ""),
-        )
-        outcome = rotate(payload, directory=args.repo / "hermes", root=args.hermes_root, apply=apply_with_bootstrap)
-        message = outcome.get("rotation", {}).get("message") or "Rotated."
-        _write(result_path, {"id": request_id, "ok": True, "status": 200, "message": message})
-    except BindingsError as exc:
-        _write(result_path, {"id": request_id, "ok": False, "status": exc.status, "message": str(exc)})
-    except Exception as exc:  # a watcher must record the failure instead of leaving the API waiting
-        _write(result_path, {"id": request_id, "ok": False, "status": 502, "message": f"The gateway was not updated. {exc}"})
+    outcome = "applied" if result["ok"] else "refused"
+    print(f"rotation {outcome} ({result['status']}): {result['message']}")
     return 0
-
-
-def _read(path: Path):
-    if not path.is_file():
-        return None
-    try:
-        return json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return None
-
-
-def _write(path: Path, body: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(body))
 
 
 if __name__ == "__main__":

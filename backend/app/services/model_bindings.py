@@ -1,8 +1,8 @@
 """Per-profile Hermes model bindings.
 
-Shipped defaults stay in hermes/profiles.yaml. The Models screen writes hermes/profile-overrides.yaml for the
-profiles the operator selected. Bootstrap on the Hermes host applies those profiles. This module does not restart
-the gateway.
+Shipped defaults stay in hermes/profiles.yaml. A model rotation (app.services.model_rotation queues it; the Hermes
+host applies it with hermes/rotation.py) writes hermes/state/profile-overrides.yaml. This module only reads: the
+backend never saves an override without applying it.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from pathlib import Path
 
 import yaml
 
-from app.schemas.model_bindings import SaveBindings
 from app.services import hermes_client, llm_roles
 
 JOB_LABELS = (
@@ -30,16 +29,10 @@ FAMILY_ORDER = ("sol", "astra", "deepseek", "grok")
 LENS_ORDER = ("ceo", "cfo", "coo", "cto")
 FAMILY_LABELS = {"sol": "Sol", "astra": "Astra", "deepseek": "DeepSeek", "grok": "Grok"}
 FIELDS = ("model", "provider", "base_url", "reasoning_effort")
-HEADER = (
-    "# Model bindings for selected Hermes profiles. Shipped defaults stay in profiles.yaml.\n"
-    "# Apply on the Hermes host, with no review running:\n"
-    "#   python hermes/bootstrap.py --check --only <profile>...\n"
-    "#   python hermes/bootstrap.py --apply --only <profile>...\n"
-)
 
 
 class BindingsError(Exception):
-    """The override file cannot be read or written. The message is safe to show."""
+    """The declaration or the override file cannot be read, or a rotation cannot be queued. Safe to show."""
 
     def __init__(self, message: str, status: int = 422):
         super().__init__(message)
@@ -104,7 +97,8 @@ def list_bindings(directory: Path | None = None) -> dict:
     """Every writing job and every review seat, with the declaration, the override, and the manifest model."""
     directory = directory or _directory()
     declaration, merged = _loads(directory)
-    raw = _read_override_file(directory / "profile-overrides.yaml")
+    harness, _default = llm_roles.open_harness()
+    raw = _read_override_file(harness.overrides_path(directory / "profiles.yaml"))
     rows = []
     for role, label in JOB_LABELS:
         name = next(profile.name for profile in declaration.profiles.values() if role in profile.roles)
@@ -137,44 +131,3 @@ def _row(name, section, job, role, lens, family, declaration, merged, raw) -> di
         "manifest_model": manifest_model if isinstance(manifest_model, str) and manifest_model.strip() else None,
         "manifest_reasoning_effort": manifest_effort if isinstance(manifest_effort, str) and manifest_effort.strip() else None,
     }
-
-
-def save_bindings(payload: SaveBindings, directory: Path | None = None) -> dict:
-    """Write the binding onto the named profiles only. A binding equal to the declaration drops that override."""
-    directory = directory or _directory()
-    declaration, _merged = _loads(directory)
-    unknown = [name for name in payload.profiles if name not in declaration.profiles]
-    if unknown:
-        raise BindingsError("Unknown profile: " + ", ".join(unknown))
-    path = directory / "profile-overrides.yaml"
-    current = _read_override_file(path)
-    binding = {field: getattr(payload, field) for field in FIELDS}
-    for name in payload.profiles:
-        declared = _fields(declaration.profiles[name])
-        if binding == declared:
-            current.pop(name, None)
-        else:
-            current[name] = dict(binding)
-    _write(path, current)
-    result = list_bindings(directory)
-    result["saved_command"] = apply_command(list(payload.profiles))
-    return result
-
-
-def _write(path: Path, current: dict) -> None:
-    try:
-        if not current:
-            if path.is_file():
-                path.unlink()
-            return
-        text = HEADER + yaml.safe_dump(current, sort_keys=True)
-        temporary = path.with_suffix(".yaml.tmp")
-        temporary.write_text(text)
-        temporary.replace(path)
-    except OSError as exc:
-        raise BindingsError(
-            "Cannot write hermes/profile-overrides.yaml. The backend needs the hermes directory mounted writable.",
-            status=503,
-        ) from exc
-
-

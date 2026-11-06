@@ -4,8 +4,10 @@ A pure library: it reads the repo's declaration and renders a profile's config.y
 Hermes root; hermes/bootstrap.py does that. Rendering merges over the profile's existing config, so keys the
 declaration does not model are kept, and applies the same hardening to every profile.
 
-hermes/profile-overrides.yaml, when present beside the declaration, replaces model, provider, base_url and
-reasoning_effort on the named profiles only. A missing file leaves the declaration as it is.
+hermes/state/profile-overrides.yaml, when present, replaces model, provider, base_url and reasoning_effort on the named
+profiles only. A missing file leaves the declaration as it is. Only a model rotation writes it (hermes/rotation.py, on
+the Hermes host); state/ is the one folder the backend container may write to. The old location beside the declaration
+is refused so an override is never silently ignored.
 """
 
 import copy
@@ -17,6 +19,8 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 DEFAULT = ROOT / "profiles.yaml"
 OVERRIDES_NAME = "profile-overrides.yaml"
+STATE_NAME = "state"
+LEGACY_OVERRIDES_MESSAGE = "move hermes/profile-overrides.yaml to hermes/state/"
 UPSTREAM_MESSAGE_CAP = 65_536  # Hermes's MAX_NORMALIZED_TEXT_LENGTH; the declared cap must exceed it
 KINDS = ("specialist", "reviewer", "art")
 FIELDS = ("kind", "roles", "model", "provider", "base_url", "reasoning_effort", "max_turns", "soul", "extra_env")
@@ -55,13 +59,24 @@ class HarnessSpec:
     profiles: dict[str, ProfileSpec]
 
 
+def overrides_path(declaration: Path = DEFAULT) -> Path:
+    """Where the overrides for the declaration at `declaration` live: <declaration dir>/state/profile-overrides.yaml."""
+    return Path(declaration).parent / STATE_NAME / OVERRIDES_NAME
+
+
 def load(path: Path = DEFAULT, *, apply_overrides: bool = True) -> HarnessSpec:
-    """The declaration at `path`. With `apply_overrides`, merge a sibling profile-overrides.yaml when that file exists."""
+    """The declaration at `path`. With `apply_overrides`, merge state/profile-overrides.yaml when that file exists.
+
+    With `apply_overrides`, a profile-overrides.yaml still beside the declaration raises ValueError: it is no longer
+    read, and applying without it would silently drop the operator's model choices. The bare declaration (the role
+    map) still loads."""
     path = Path(path)
     spec = _load_declaration(path)
     if not apply_overrides:
         return spec
-    overrides = path.parent / OVERRIDES_NAME
+    if (path.parent / OVERRIDES_NAME).exists():
+        raise ValueError(LEGACY_OVERRIDES_MESSAGE)
+    overrides = overrides_path(path)
     if not overrides.is_file():
         return spec
     return _apply_overrides(spec, overrides)

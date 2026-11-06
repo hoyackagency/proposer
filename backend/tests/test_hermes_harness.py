@@ -159,7 +159,8 @@ def test_souls_exist_for_every_profile(spec):
 def test_overrides_replace_only_the_named_profiles(tmp_path):
     target = tmp_path / "profiles.yaml"
     target.write_text((REPO / "hermes" / "profiles.yaml").read_text())
-    (tmp_path / "profile-overrides.yaml").write_text(
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "profile-overrides.yaml").write_text(
         "proposal-writer:\n"
         "  model: grok-4.6\n"
         "  provider: xai-oauth\n"
@@ -200,9 +201,26 @@ def test_a_missing_override_file_leaves_the_declaration(tmp_path):
 def test_overrides_reject_a_bad_file(tmp_path, text, match):
     target = tmp_path / "profiles.yaml"
     target.write_text((REPO / "hermes" / "profiles.yaml").read_text())
-    (tmp_path / "profile-overrides.yaml").write_text(text)
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "profile-overrides.yaml").write_text(text)
     with pytest.raises(ValueError, match=match):
         harness.load(target)
+
+
+def test_the_override_file_lives_in_the_state_folder(tmp_path):
+    target = tmp_path / "profiles.yaml"
+    assert harness.overrides_path(target) == tmp_path / "state" / "profile-overrides.yaml"
+
+
+def test_a_legacy_override_file_beside_the_declaration_is_refused(tmp_path):
+    target = tmp_path / "profiles.yaml"
+    target.write_text((REPO / "hermes" / "profiles.yaml").read_text())
+    (tmp_path / "profile-overrides.yaml").write_text("proposal-writer:\n  model: grok-4.6\n")
+    with pytest.raises(ValueError) as raised:
+        harness.load(target)
+    assert str(raised.value) == "move hermes/profile-overrides.yaml to hermes/state/"
+    # The bare declaration (the role map) still loads, so the backend keeps routing while the file is moved.
+    assert harness.load(target, apply_overrides=False).profiles["proposal-writer"].model == "gpt-6-astra"
 
 
 def test_load_refuses_a_role_claimed_twice(tmp_path):

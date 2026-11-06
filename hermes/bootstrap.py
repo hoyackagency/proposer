@@ -582,6 +582,24 @@ def apply_units(changes: list[Change]) -> None:
         _systemctl("enable", "--now", "proposer-model-rotation.path")
 
 
+STATE_QUEUE_DIRS = ("requests", "results")
+
+
+def ensure_state_dirs(state: Path) -> None:
+    """hermes/state/requests and results, owned by this (the host) user and open to all (0777): the backend container
+    runs as root and writes requests there, and the model-rotation watcher, running as this user, deletes them. A
+    folder that already has that mode is left alone, whoever owns it."""
+    for name in STATE_QUEUE_DIRS:
+        folder = Path(state) / name
+        folder.mkdir(parents=True, exist_ok=True)
+        if folder.stat().st_mode & 0o777 != 0o777:
+            try:
+                folder.chmod(0o777)
+            except PermissionError as error:
+                raise OSError(f"{folder} is not yours to open to the backend container; "
+                              f"chown it to this user, then run the bootstrap again") from error
+
+
 def restart_gateway() -> None:
     _systemctl("restart", "hermes-gateway.service")
 
@@ -799,7 +817,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.repo_given and not args.no_systemd and not (args.repo / "backend" / "scripts" / "verify_adversarial_profiles.py").is_file():
         print(f"blocked  --repo {args.repo} is not a Proposer checkout (no backend/scripts/verify_adversarial_profiles.py)")
         return 2
-    full = spec = harness.load(args.spec)
+    try:
+        full = spec = harness.load(args.spec)
+    except ValueError as error:  # a bad or misplaced override file: say which, never a traceback
+        print(f"blocked  {error}")
+        return 2
     if args.only:
         unknown = sorted(set(args.only) - set(spec.profiles))
         if unknown:
@@ -855,6 +877,12 @@ def main(argv: list[str] | None = None) -> int:
         print("blocked: nothing applied")
         return 2
     if args.apply:
+        if not args.no_systemd:
+            try:
+                ensure_state_dirs(harness.overrides_path(args.spec).parent)
+            except OSError as error:
+                print(f"blocked  {error}")
+                return 2
         try:
             for _, changes, apply in planned:
                 apply(changes)

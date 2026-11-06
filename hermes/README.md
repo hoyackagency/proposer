@@ -204,25 +204,42 @@ updated only after the backend that routes those steps elsewhere is running.
 
 ## 6. Change a profile's model
 
-To change some profiles and leave the rest, write only those names in `hermes/profile-overrides.yaml`
-(`model`, `provider`, `base_url`, `reasoning_effort`). The Models & review screen on Agents does this for the
-writing jobs and the 16 adversarial review seats. The shipped defaults stay in `profiles.yaml`. A missing override
-file means the declaration. Then apply only the profiles you changed:
+To change some profiles and leave the rest, rotate them. The Models & review screen on Agents does this for the
+writing jobs and the 16 adversarial review seats; the shipped defaults stay in `profiles.yaml`. A rotation writes only
+the named profiles into `hermes/state/profile-overrides.yaml` (`model`, `provider`, `base_url`, `reasoning_effort`).
+A missing override file means the declaration. A `hermes/profile-overrides.yaml` left beside `profiles.yaml` (the old
+place) is refused by the harness and the bootstrap with `move hermes/profile-overrides.yaml to hermes/state/`.
 
-```bash
-python hermes/bootstrap.py --check --only proposal-writer adversary-ceo-grok
-python hermes/bootstrap.py --apply --only proposal-writer adversary-ceo-grok
-```
+`hermes/state/` is the only part of `hermes/` the backend container sees writable (`./hermes/state:/app/hermes/state`);
+the code, the declaration, the SOULs and the unit templates are the image's baked copy. The flow:
 
-Or send the same payload to the API. It rotates those profiles when the provider's credentials are already saved
-(an OAuth token in `auth.json`, or `OLLAMA_API_KEY` in the secrets file or that profile's `.env`). A provider that
-is not signed in is refused, and the override file is left unchanged. A review that is queued or running is refused
-too. The host watcher `proposer-model-rotation.path` performs the apply, including the gateway restart:
+1. `POST /api/v1/llm/model-rotation` checks the profile names and answers `202 {"id": ...}`. It writes
+   `hermes/state/requests/<id>.json` atomically (a temporary file renamed into place). While a request is queued or
+   running, a second POST answers `409 a rotation is already pending`. A review that is queued or running is refused
+   with 409 too.
+2. On the host, `proposer-model-rotation.path` (`DirectoryNotEmpty=` on `hermes/state/requests`) starts
+   `hermes/rotate_request.py`. It needs only the standard library and yaml (no backend packages). It writes
+   `hermes/state/results/<id>.json` as `{"state": "running"}`, checks the request again (its fields, the profile
+   names, the saved credentials: an OAuth token in `auth.json`, or `OLLAMA_API_KEY` in the secrets file or that
+   profile's `.env`), writes the override file, and runs `bootstrap.py --apply --only <profiles>`, which restarts the
+   gateway. A failed apply puts the override file back as it was. The final result is
+   `{"state": "done", "ok", "status", "message"}`, and the request file is deleted whatever the outcome. A malformed
+   or half-written request gets `ok: false`, status 400. The unit allows 900 s; the apply itself is capped at 600 s,
+   so a result is always written.
+3. `GET /api/v1/llm/model-rotation/<id>` answers `queued`, `running` or the final result (404 for an unknown id). The
+   screen polls it every 2 s. After 20 minutes without an answer it says to check
+   `systemctl --user status proposer-model-rotation.path`.
+
+There is no way to save an override without applying it. The bootstrap creates `hermes/state/requests` and
+`hermes/state/results` (mode 0777, owned by you) so the root container can write requests and your watcher can delete
+them. `requests/` has no `.gitkeep`: the watcher's trigger needs it empty when idle.
 
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/api/v1/llm/model-rotation \
   -H 'Content-Type: application/json' \
   -d '{"profiles":["proposal-writer"],"model":"grok-4.6","provider":"xai-oauth","base_url":"https://api.x.ai/v1","reasoning_effort":"high"}'
+curl -sS http://127.0.0.1:8000/api/v1/llm/model-rotation/<id>
+systemctl --user status proposer-model-rotation.path proposer-model-rotation.service
 ```
 
 Or edit the profile's `model`, `provider`, `base_url` or `reasoning_effort` in `hermes/profiles.yaml`, then:

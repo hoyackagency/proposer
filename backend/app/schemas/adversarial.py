@@ -82,7 +82,8 @@ class Reviewer(Contract):
 
 def default_reviewers():
     """The 16 panel seats. Profile names stay fixed. expected_model comes from the merged Hermes harness
-    (profiles.yaml plus profile-overrides.yaml), so a per-profile model change does not need a second list here."""
+    (profiles.yaml plus state/profile-overrides.yaml), so a per-profile model change does not need a second list
+    here."""
     from app.services.llm_roles import FALLBACK_REVIEWER_MODELS, reviewer_model_map
 
     models = reviewer_model_map()

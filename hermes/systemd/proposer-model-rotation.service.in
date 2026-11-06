@@ -4,6 +4,7 @@ After=hermes-gateway.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=300
+# Above the apply budget (hermes/rotation.py APPLY_TIMEOUT_SECONDS=600), so a run always writes its result.
+TimeoutStartSec=900
 WorkingDirectory=@REPO@
 ExecStart=@PYTHON@ @REPO@/hermes/rotate_request.py --hermes-root @HERMES_ROOT@ --repo @REPO@

@@ -823,7 +823,6 @@ export type ModelBindings = {
   profiles: ModelBindingRow[];
   override_names: string[];
   apply_command: string;
-  saved_command?: string;
 };
 
 export type SaveModelBindings = {
@@ -834,9 +833,14 @@ export type SaveModelBindings = {
   reasoning_effort: string;
 };
 
-export type ModelRotation = ModelBindings & {
-  rotation?: { applied: boolean; message: string };
-};
+/** POST /llm/model-rotation queues the rotation for the Hermes host and answers 202 with its id. */
+export type ModelRotationRequest = { id: string };
+
+/** GET /llm/model-rotation/{id}: waiting, being applied on the host, or the host's final answer. */
+export type ModelRotationStatus =
+  | { state: "queued" }
+  | { state: "running" }
+  | { state: "done"; ok: boolean; status: number; message: string };
 
 export type LlmStatus = {
   gateway: { ok: boolean; health_status: number | string | null };
@@ -1155,10 +1159,9 @@ export const api = {
   },
   llmStatus: () => request<LlmStatus>("/llm/status"),
   modelBindings: () => request<ModelBindings>("/llm/model-bindings"),
-  saveModelBindings: (body: SaveModelBindings) =>
-    request<ModelBindings>("/llm/model-bindings", { method: "PUT", body: JSON.stringify(body) }),
   rotateModels: (body: SaveModelBindings) =>
-    request<ModelRotation>("/llm/model-rotation", { method: "POST", body: JSON.stringify(body) }),
+    request<ModelRotationRequest>("/llm/model-rotation", { method: "POST", body: JSON.stringify(body) }),
+  modelRotationStatus: (id: string) => request<ModelRotationStatus>(`/llm/model-rotation/${encodeURIComponent(id)}`),
   prepareLayout: (proposalId: string) =>
     request<{ run_id: string; state: string }>(`/proposals/${proposalId}/layout/prepare`, { method: "POST" }),
   layoutStatus: (proposalId: string) => request<LayoutStatus>(`/proposals/${proposalId}/layout`),

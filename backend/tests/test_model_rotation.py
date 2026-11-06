@@ -1,4 +1,8 @@
-"""A model rotation writes only the selected profiles, and only when that provider's credentials are saved."""
+"""The backend queues a model rotation for the Hermes host and reports its status. It never writes the override file.
+
+The host side (hermes/rotation.py) is exercised in test_hermes_rotation.py. Here: the credential check the backend
+re-exports, the queue and status functions, and the HTTP routes against a temporary declaration and state folder.
+"""
 
 import json
 import shutil
@@ -6,20 +10,37 @@ from pathlib import Path
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
 
 from app.schemas.model_bindings import SaveBindings
-from app.services.hermes_credentials import refusal
+from app.services import llm_roles, model_bindings, model_rotation
+from app.services.hermes_credentials import SECRET_KEYS, refusal
 from app.services.model_bindings import BindingsError
-from app.services.model_rotation import queue_and_wait, rotate
+from app.services.model_rotation import rotation_status, submit_rotation
 
 REPO = next(p for p in Path(__file__).resolve().parents if (p / "hermes" / "profiles.yaml").exists())
+BODY = {"profiles": ["proposal-writer"], "model": "grok-4.6", "provider": "xai-oauth",
+        "base_url": "https://api.x.ai/v1", "reasoning_effort": "high"}
 
 
 @pytest.fixture
 def declaration(tmp_path):
-    shutil.copy(REPO / "hermes" / "profiles.yaml", tmp_path / "profiles.yaml")
-    (tmp_path / "bootstrap.py").write_text("# not run\n")
-    return tmp_path
+    """A repo's hermes/ folder in a temporary checkout: <tmp>/repo/hermes/profiles.yaml."""
+    hermes = tmp_path / "repo" / "hermes"
+    hermes.mkdir(parents=True)
+    shutil.copy(REPO / "hermes" / "profiles.yaml", hermes / "profiles.yaml")
+    return hermes
+
+
+@pytest.fixture(autouse=True)
+def never_the_real_gateway(monkeypatch):
+    """No test here sees the host's systemd or runs the real bootstrap."""
+    monkeypatch.setattr(model_rotation, "gateway_controllable", lambda: False)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the real bootstrap must not run in a test")
+
+    monkeypatch.setattr(llm_roles.open_hermes_module("rotation"), "bootstrap_apply", refuse)
 
 
 def _root(tmp_path, provider_state=None, pool=None, secrets="", profile_env=None):
@@ -36,28 +57,16 @@ def _root(tmp_path, provider_state=None, pool=None, secrets="", profile_env=None
 
 
 def _payload(*profiles, provider="xai-oauth"):
-    return SaveBindings(
-        profiles=list(profiles),
-        model="grok-4.6",
-        provider=provider,
-        base_url="https://api.x.ai/v1",
-        reasoning_effort="high",
-    )
+    return SaveBindings(profiles=list(profiles), model="grok-4.6", provider=provider,
+                        base_url="https://api.x.ai/v1", reasoning_effort="high")
 
 
-def test_a_saved_pool_credential_rotates_only_the_selected_profiles(declaration, tmp_path):
-    root = _root(tmp_path, pool={"xai-oauth": [{"access_token": "present", "refresh_token": "present"}]})
-    applied = []
+# --- the credential check, now hermes/credentials.py behind a re-export ---------------------------------------------
 
-    body = rotate(_payload("proposal-writer", "adversary-cto-deepseek"), directory=declaration, root=root,
-                  apply=lambda names, root, directory: applied.append(list(names)) or "Rotated.")
-
-    written = yaml.safe_load((declaration / "profile-overrides.yaml").read_text())
-    assert set(written) == {"proposal-writer", "adversary-cto-deepseek"}
-    assert applied == [["proposal-writer", "adversary-cto-deepseek"]]
-    assert body["rotation"]["applied"] is True
-    estimator = next(row for row in body["profiles"] if row["name"] == "proposal-estimator")
-    assert estimator["effective"]["model"] == "gpt-6-astra"
+def test_the_backend_credential_check_is_the_hermes_module():
+    module = llm_roles.open_hermes_module("credentials")
+    assert refusal is module.refusal and SECRET_KEYS is module.SECRET_KEYS
+    assert Path(module.__file__).resolve() == (REPO / "hermes" / "credentials.py").resolve()
 
 
 def test_a_provider_state_token_counts_as_saved(tmp_path):
@@ -65,25 +74,20 @@ def test_a_provider_state_token_counts_as_saved(tmp_path):
     assert refusal("openai-codex", ["proposal-writer"], root) is None
 
 
-def test_missing_credentials_do_not_write_an_override(declaration, tmp_path):
-    root = _root(tmp_path)
-    with pytest.raises(BindingsError, match="Credentials are not saved for xai-oauth"):
-        rotate(_payload("proposal-writer"), directory=declaration, root=root, apply=lambda *args: "no")
-    assert not (declaration / "profile-overrides.yaml").exists()
+def test_a_saved_pool_credential_counts_as_saved(tmp_path):
+    root = _root(tmp_path, pool={"xai-oauth": [{"access_token": "present", "refresh_token": "present"}]})
+    assert refusal("xai-oauth", ["proposal-writer"], root) is None
 
 
-def test_an_ollama_key_on_the_profile_allows_that_profile_only(declaration, tmp_path):
+def test_missing_credentials_are_refused_by_name(tmp_path):
+    assert refusal("xai-oauth", ["proposal-writer"], _root(tmp_path)) == "Credentials are not saved for xai-oauth."
+
+
+def test_an_ollama_key_on_the_profile_allows_that_profile_only(tmp_path):
     root = _root(tmp_path, profile_env={"adversary-cto-deepseek": "OLLAMA_API_KEY=present\n"})
-    applied = []
-    rotate(
-        _payload("adversary-cto-deepseek", provider="ollama-cloud"),
-        directory=declaration, root=root,
-        apply=lambda names, root, directory: applied.append(names) or "Rotated.",
-    )
-    assert applied == [["adversary-cto-deepseek"]]
-    with pytest.raises(BindingsError, match="proposal-writer"):
-        rotate(_payload("proposal-writer", provider="ollama-cloud"), directory=declaration, root=root,
-               apply=lambda *args: "no")
+    assert refusal("ollama-cloud", ["adversary-cto-deepseek"], root) is None
+    message = refusal("ollama-cloud", ["proposal-writer", "adversary-cto-deepseek"], root)
+    assert "proposal-writer" in message and "adversary-cto-deepseek" not in message and "present" not in message
 
 
 def test_a_secrets_file_key_covers_every_selected_profile(tmp_path):
@@ -91,26 +95,128 @@ def test_a_secrets_file_key_covers_every_selected_profile(tmp_path):
     assert refusal("ollama-cloud", ["proposal-writer", "adversary-cto-deepseek"], root) is None
 
 
-def test_the_queue_waits_for_the_host_and_does_not_write_the_override_itself(declaration):
-    def answer(_seconds):
-        inbox = declaration / "rotation-inbox"
-        request = json.loads((inbox / "request.json").read_text())
-        assert request["profiles"] == ["proposal-writer"]
-        assert request["provider"] == "xai-oauth"
-        assert "access_token" not in json.dumps(request)
-        (inbox / "result.json").write_text(json.dumps({
-            "id": request["id"], "ok": False, "status": 422,
-            "message": "Credentials are not saved for xai-oauth.",
-        }))
+# --- queue and status -----------------------------------------------------------------------------------------------
 
-    with pytest.raises(BindingsError, match="Credentials are not saved for xai-oauth") as raised:
-        queue_and_wait(_payload("proposal-writer"), directory=declaration, timeout=2, sleep=answer)
+def test_submit_queues_a_request_and_writes_no_override(declaration):
+    request_id = submit_rotation(_payload("proposal-writer"), directory=declaration)
+    request = json.loads((declaration / "state" / "requests" / f"{request_id}.json").read_text())
+    assert request["profiles"] == ["proposal-writer"] and request["provider"] == "xai-oauth"
+    assert "access_token" not in json.dumps(request)
+    assert not (declaration / "state" / "profile-overrides.yaml").exists()
+    assert rotation_status(request_id, directory=declaration) == {"state": "queued"}
+
+
+def test_an_unknown_profile_is_rejected_before_anything_is_queued(declaration):
+    with pytest.raises(BindingsError, match="Unknown profile") as raised:
+        submit_rotation(_payload("not-a-profile"), directory=declaration)
     assert raised.value.status == 422
-    assert not (declaration / "profile-overrides.yaml").exists()
+    assert not (declaration / "state" / "requests").exists() or not list((declaration / "state" / "requests").iterdir())
 
 
-def test_an_unknown_profile_is_rejected_before_a_credential_check(declaration, tmp_path):
+def test_a_second_submit_is_409_while_one_is_pending(declaration):
+    submit_rotation(_payload("proposal-writer"), directory=declaration)
+    with pytest.raises(BindingsError, match="a rotation is already pending") as raised:
+        submit_rotation(_payload("layout-editor"), directory=declaration)
+    assert raised.value.status == 409
+
+
+def test_an_unknown_id_is_404(declaration):
+    with pytest.raises(BindingsError) as raised:
+        rotation_status("00000000-0000-4000-8000-000000000000", directory=declaration)
+    assert raised.value.status == 404
+
+
+# --- routes ---------------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def client(declaration, monkeypatch):
+    from app.main import app
+
+    monkeypatch.setattr(model_bindings, "_directory", lambda: declaration)
+    monkeypatch.setattr(model_rotation, "_directory", lambda: declaration)
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+def _host(declaration, root, apply):
+    """What proposer-model-rotation.path does on the Hermes host: process the oldest request."""
+    rotation = llm_roles.open_hermes_module("rotation")
+    return rotation.process_next(declaration / "state", root, declaration.parent, apply=apply, in_flight=lambda: [])
+
+
+def test_post_is_202_with_an_id_then_status_is_polled_to_done(client, declaration, tmp_path):
+    posted = client.post("/api/v1/llm/model-rotation", json=BODY)
+    assert posted.status_code == 202
+    request_id = posted.json()["id"]
+    assert set(posted.json()) == {"id"}
+    assert client.get(f"/api/v1/llm/model-rotation/{request_id}").json() == {"state": "queued"}
+
     root = _root(tmp_path, pool={"xai-oauth": [{"access_token": "present"}]})
-    with pytest.raises(BindingsError, match="Unknown profile"):
-        rotate(_payload("not-a-profile"), directory=declaration, root=root, apply=lambda *args: "no")
-    assert not (declaration / "profile-overrides.yaml").exists()
+    _host(declaration, root, lambda names, hermes_root, repo: f"Rotated {', '.join(names)}.")
+
+    done = client.get(f"/api/v1/llm/model-rotation/{request_id}")
+    assert done.status_code == 200
+    assert done.json() == {"state": "done", "ok": True, "status": 200, "message": "Rotated proposal-writer."}
+    bindings = client.get("/api/v1/llm/model-bindings").json()
+    writer = next(row for row in bindings["profiles"] if row["name"] == "proposal-writer")
+    assert writer["override"]["model"] == "grok-4.6" and writer["effective"]["model"] == "grok-4.6"
+    assert bindings["override_names"] == ["proposal-writer"]
+
+
+def test_a_refusal_on_the_host_is_reported_as_a_failed_status(client, declaration, tmp_path):
+    request_id = client.post("/api/v1/llm/model-rotation", json=BODY).json()["id"]
+    _host(declaration, _root(tmp_path), lambda *args: "never")
+    body = client.get(f"/api/v1/llm/model-rotation/{request_id}").json()
+    assert body == {"state": "done", "ok": False, "status": 422, "message": "Credentials are not saved for xai-oauth."}
+    assert not (declaration / "state" / "profile-overrides.yaml").exists()
+
+
+def test_a_second_post_is_409_while_the_first_is_pending(client):
+    assert client.post("/api/v1/llm/model-rotation", json=BODY).status_code == 202
+    second = client.post("/api/v1/llm/model-rotation", json={**BODY, "profiles": ["layout-editor"]})
+    assert second.status_code == 409
+    assert second.json()["detail"] == "a rotation is already pending"
+
+
+def test_an_unknown_rotation_is_404(client):
+    assert client.get("/api/v1/llm/model-rotation/00000000-0000-4000-8000-000000000000").status_code == 404
+    assert client.get("/api/v1/llm/model-rotation/not-an-id").status_code == 404
+
+
+def test_saving_bindings_without_applying_is_gone(client, declaration):
+    assert client.put("/api/v1/llm/model-bindings", json=BODY).status_code == 405
+    assert not (declaration / "state" / "profile-overrides.yaml").exists()
+
+
+def test_the_bindings_list_reads_overrides_from_the_state_folder(client, declaration):
+    (declaration / "state").mkdir()
+    (declaration / "state" / "profile-overrides.yaml").write_text(yaml.safe_dump({"layout-editor": dict(
+        model="grok-4.6", provider="xai-oauth", base_url="https://api.x.ai/v1", reasoning_effort="high")}))
+    body = client.get("/api/v1/llm/model-bindings").json()
+    layout = next(row for row in body["profiles"] if row["name"] == "layout-editor")
+    assert layout["override"]["model"] == "grok-4.6" and layout["effective"]["model"] == "grok-4.6"
+    assert body["override_names"] == ["layout-editor"]
+
+
+def test_a_legacy_override_file_is_reported_on_the_bindings_list(client, declaration):
+    (declaration / "profile-overrides.yaml").write_text("layout-editor:\n  model: grok-4.6\n")
+    response = client.get("/api/v1/llm/model-bindings")
+    assert response.status_code == 422
+    assert response.json()["detail"] == "move hermes/profile-overrides.yaml to hermes/state/"
+
+
+def test_a_process_that_owns_the_gateway_applies_through_the_same_queue(client, declaration, tmp_path, monkeypatch):
+    rotation = llm_roles.open_hermes_module("rotation")
+    root = _root(tmp_path, pool={"xai-oauth": [{"access_token": "present"}]})
+    applied = []
+    monkeypatch.setattr(model_rotation, "gateway_controllable", lambda: True)
+    monkeypatch.setattr(model_rotation, "hermes_root", lambda: root)
+    monkeypatch.setattr(rotation, "bootstrap_apply", lambda names, hermes_root, repo: applied.append(
+        (list(names), hermes_root, repo)) or "Rotated.")
+
+    request_id = client.post("/api/v1/llm/model-rotation", json=BODY).json()["id"]
+
+    # The background task has run by the time TestClient returns.
+    assert applied == [(["proposal-writer"], root, declaration.parent)]
+    assert client.get(f"/api/v1/llm/model-rotation/{request_id}").json()["ok"] is True
+    assert not list((declaration / "state" / "requests").iterdir())

@@ -75,13 +75,15 @@ CALLER_ROLES: dict[str, tuple[str, ...]] = {
 
 _HARNESS = None
 _HARNESS_DIR: Path | None = None
+_MODULES: dict[tuple[Path, str], object] = {}
 
 
 def open_harness():
     """(harness module, directory that holds profiles.yaml). (None, None) when the declaration is absent.
 
     The module is loaded once per directory. The role map is read from the declaration only. Model overrides are
-    re-read by reviewer_model_map and the Models screen, so a saved profile-overrides.yaml is visible without a restart.
+    re-read by reviewer_model_map and the Models screen, so a rotation's state/profile-overrides.yaml is visible without a
+    restart.
     """
     global _HARNESS, _HARNESS_DIR
     for directory in HERMES_DIRS:
@@ -96,6 +98,22 @@ def open_harness():
             _HARNESS_DIR = directory
             return harness, directory
     return None, None
+
+
+def open_hermes_module(name: str):
+    """hermes/<name>.py (credentials, rotation), loaded by path from the directory open_harness found, once per
+    directory. None when the declaration or the file is absent. These modules need only the standard library and yaml,
+    so the host's rotation watcher runs the same code without the backend."""
+    _harness, directory = open_harness()
+    if directory is None or not (directory / f"{name}.py").is_file():
+        return None
+    key = (directory, name)
+    if key not in _MODULES:
+        spec = importlib.util.spec_from_file_location(f"_proposer_hermes_{name}", directory / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _MODULES[key] = module
+    return _MODULES[key]
 
 
 def _load() -> tuple[dict[str, str], frozenset[str]]:
@@ -114,7 +132,7 @@ ROLES, NON_WRITER_PROFILES = _load()
 
 
 def reviewer_model_map() -> dict[str, str]:
-    """Reviewer profile name to its model, from the declaration plus profile-overrides.yaml. Re-read on each call."""
+    """Reviewer profile name to its model, from the declaration plus state/profile-overrides.yaml. Re-read on each call."""
     harness, directory = open_harness()
     if harness is None or directory is None:
         return dict(FALLBACK_REVIEWER_MODELS)

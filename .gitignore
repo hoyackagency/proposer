@@ -29,10 +29,14 @@ backend/pipeline-tmp-*/
 outputs/
 logs/
 
-# Machine model choices. Shipped defaults stay in hermes/profiles.yaml.
+# Machine model choices and the rotation queue (hermes/rotation.py). Shipped defaults stay in hermes/profiles.yaml.
+# hermes/state/requests/ has no .gitkeep: the watcher's DirectoryNotEmpty= trigger needs it empty when idle.
 hermes/profile-overrides.yaml
-hermes/rotation-inbox/request.json
-hermes/rotation-inbox/result.json
+hermes/state/*
+!hermes/state/.gitkeep
+!hermes/state/results/
+hermes/state/results/*
+!hermes/state/results/.gitkeep
 
 # Local agent/runtime state
 .codex/
