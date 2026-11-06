@@ -82,9 +82,9 @@ def test_every_datetime_column_is_timezone_aware():
     on a host, a field annotated for naive storage) must fail here rather than store timestamps without a zone."""
     columns = dict(datetime_columns())
     assert [name for name, kind in columns.items() if kind.timezone is not True] == []
-    # 62: estimation evidence added four (baseline created_at+frozen_at, artifact and audit created_at); 58 before: the cover judge added five (proposal_visual_slot.owner_reset_at, the proposal_visual_judgement timestamps
+    # 64: estimate checks added two (estimate_check and estimate_check_reconciliation created_at); 62: estimation evidence added four (baseline created_at+frozen_at, artifact and audit created_at); 58 before: the cover judge added five (proposal_visual_slot.owner_reset_at, the proposal_visual_judgement timestamps
     # including the lease expiry, cover_judge_state.since_at).
-    assert len(columns) == 62
+    assert len(columns) == 64
 
 
 def test_naive_datetime_bind_raises():

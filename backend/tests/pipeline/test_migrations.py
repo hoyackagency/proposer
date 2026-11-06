@@ -53,6 +53,9 @@ CASCADE_FKS_0011 = ("estimate_baseline_proposal_id_fkey", "engine_run_trace_run_
                     "estimate_audit_event_proposal_id_fkey")
 SET_NULL_FKS_0011 = ("estimate_baseline_definition_snapshot_id_fkey", "estimate_baseline_supersedes_id_fkey",
                      "fk_engine_run_baseline_id")
+# 0012_estimate_checks: a check goes with its proposal and its run, a reconciliation with its check.
+CASCADE_FKS_0012 = ("estimate_check_proposal_id_fkey", "estimate_check_run_id_fkey",
+                    "estimate_check_reconciliation_check_id_fkey")
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -219,8 +222,8 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 35
-    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011}, **{name: "n" for name in SET_NULL_FKS + SET_NULL_FKS_0011}, RESTRICT_FK: "r"}
+    assert len(actions) == 38
+    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012}, **{name: "n" for name in SET_NULL_FKS + SET_NULL_FKS_0011}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:
@@ -305,6 +308,21 @@ def test_0011_estimation_evidence_marks_existing_runs_legacy(postgres) -> None:
         inspector.get_table_names())
     assert not {"baseline_id", "schema_version", "inputs_sha256", "outputs_sha256", "artifacts_json",
                 "artifacts_sha256", "legacy_evidence_status"} & {c["name"] for c in inspector.get_columns("engine_run")}
+
+
+def test_0012_estimate_checks_up_down(postgres) -> None:
+    """0012: the check tables match the models and cascade from proposal, run and check; downgrade drops them."""
+    _alembic(postgres, "upgrade", "0011")
+    assert not {"estimate_check", "estimate_check_reconciliation"} & set(inspect(postgres).get_table_names())
+    _alembic(postgres, "upgrade", "0012")
+    inspector = inspect(postgres)
+    for name in ("estimate_check", "estimate_check_reconciliation"):
+        assert {c["name"] for c in inspector.get_columns(name)} == {c.name for c in SQLModel.metadata.tables[name].columns}
+    actions = _delete_actions(postgres)
+    assert {actions[name] for name in CASCADE_FKS_0012} == {"c"}
+
+    _alembic(postgres, "downgrade", "0011")
+    assert not {"estimate_check", "estimate_check_reconciliation"} & set(inspect(postgres).get_table_names())
 
 
 def test_cascade_delete_on_postgres(postgres) -> None:

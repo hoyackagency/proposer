@@ -6,6 +6,7 @@ from app.models.client import Client
 from app.models.conch import ConchEventInbox, ConchSubmission
 from app.models.document import GeneratedDocument
 from app.models.engine_run import EngineRun
+from app.models.estimate_check import EstimateCheck, EstimateCheckReconciliation
 from app.models.estimation_evidence import (EngineRunTrace, EstimateAuditEvent, EstimateBaseline, EstimationArtifact,
                                              ImmutablePayloadError)
 from app.models.llm_call import LlmCall
@@ -30,6 +31,8 @@ __all__ = [
     "EngineRunTrace",
     "EstimateAuditEvent",
     "EstimateBaseline",
+    "EstimateCheck",
+    "EstimateCheckReconciliation",
     "EstimationArtifact",
     "ImmutablePayloadError",
     "GeneratedDocument",

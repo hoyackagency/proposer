@@ -9,6 +9,7 @@ import logging
 from datetime import date
 from decimal import Decimal
 
+from app.estimation.engine.crosscheck import bottom_up
 from app.estimation.engine.estimate import EstimateOptions
 from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.methods.aggregate import SFP_METHOD, MixedEstimate, assess_mixed_scope, estimate_mixed_scope
@@ -168,3 +169,21 @@ def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: l
             mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs)})
     out["internal"]["economics"] = rows
     out["internal"]["economics_note"] = ECONOMICS_NOTE
+
+
+CORRELATED_NOTE = ("derived from this run's own base hours (bottom_up(), JA CSRUH); repeatability-style diagnostic, "
+                   "not an independent check")
+GATE_MEANING = "agreement between repeated identification runs is repeatability, not independent validation"
+
+
+def add_correlated_diagnostic(mixed: MixedEstimate, reg: Registry, out: dict) -> None:
+    """The bottom-up cross-check of the run's own base hours, labelled a correlated diagnostic (MET-07), and the gate's
+    meaning, under ``outputs.internal`` only. Neither is an independent check and neither records a check row."""
+    rho = reg["rho.bottom_up"]
+    result = bottom_up(mixed.base_by_line, mixed.cv_class_by_line, rho, reg)
+    out["internal"]["correlated_diagnostic"] = {
+        "independence": "correlated_diagnostic", "rho": str(rho), "mean": str(result.mean),
+        "sigma": str(result.sigma), "percentiles": {f"P{p}": str(result.percentiles[p]) for p in (50, 70, 80)},
+        "note": CORRELATED_NOTE,
+    }
+    out["internal"]["gate"] = {**out["internal"]["gate"], "meaning": GATE_MEANING}  # a copy: outputs.gate is unchanged
