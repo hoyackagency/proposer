@@ -85,6 +85,8 @@ def test_sfp_needs_boundary_and_r_ids_and_nothing_else():
     rejects("takes no covers", **package(comparables=analogy()["comparables"]))
     rejects("takes no covers", **package(judgment=judgment()["judgment"]))
     rejects("no role_split", **package(role_split={"senior": "1"}))
+    rejects(r"WP-001: an sfp_parametric package takes no wait_weeks \(waits apply to the other methods' packages\)",
+            **package(wait_weeks="2"))
 
 
 def test_bottom_up_needs_lines_and_covers():

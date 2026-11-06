@@ -151,6 +151,8 @@ class WorkPackageInput(Strict):
                 raise ValueError(f"{who}: an sfp_parametric package takes no covers, lines, comparables or judgment")
             if self.role_split is not None:
                 raise ValueError(f"{who}: an sfp_parametric package takes no role_split")
+            if self.wait_weeks:
+                raise ValueError(f"{who}: an sfp_parametric package takes no wait_weeks (waits apply to the other methods' packages)")
             return self
         if not self.covers:
             raise ValueError(f"{who}: a {self.method} package needs at least one covers entry")

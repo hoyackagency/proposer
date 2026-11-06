@@ -68,6 +68,7 @@ def test_role_short_row_unselectable():
     assert D(shares["devops"]) > 0
     short = [(c, i) for c, i in zip(out.outputs["client"]["menu"], out.outputs["internal"]["rows"]) if c["priced"]]
     assert short
+    assert any(i["role_capacity_short"] == ["devops"] for _, i in short)  # not vacuous
     for client, internal in short:
         demand = client["resources"] * D(client["pace"]) * D(shares["devops"]) / sum(D(v) for v in shares.values())
         assert (internal["role_capacity_short"] == ["devops"]) == (demand > 2)
@@ -89,3 +90,9 @@ def test_legacy_rows_unchanged():
     assert "schedule" not in out
     assert all("elapsed_weeks" not in r and "waits_extend" not in r for r in out["client"]["menu"])
     assert all("role_capacity_short" not in r for r in out["internal"]["rows"])
+
+
+def test_dependency_cycle_through_a_package_needs_review():
+    packages = [sfp_package(), delivery_package(depends_on=["WP-003"]), security_package(depends_on=["WP-002"])]
+    result = run_engines(mixed_input(packages))
+    assert result.status == "needs_review" and "cycle" in result.reason
