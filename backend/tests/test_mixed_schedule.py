@@ -1,0 +1,91 @@
+"""Schedule foundations on mixed runs (SCH-01): package waits, role availability and target-date honesty."""
+from datetime import date
+from decimal import Decimal as D
+
+from app.services.engine_runs.critical_path import wait_aware_chain
+from app.services.engine_runs.pipeline import run_engines
+from tests.test_mixed_estimate import delivery_package, security_package, sfp_package
+from tests.test_mixed_pipeline import mixed_input
+
+
+def with_capacity(inputs, **changes):
+    return inputs.model_copy(update={"capacity": inputs.capacity.model_copy(update=changes)})
+
+
+def chained(wait=0):
+    return [sfp_package(), delivery_package(depends_on=["WP-003"], wait_weeks=D(wait)), security_package(depends_on=["R-001"])]
+
+
+def priced(out):
+    return [r for r in out["client"]["menu"] if r["priced"]]
+
+
+def test_wait_aware_chain_weights():
+    weeks, chain = wait_aware_chain({"A": D(60), "B": D(30)}, {"B": D(3)}, {"B": ["A"]}, D(30))
+    assert (weeks, chain) == (D(6), ["A", "B"])
+
+
+def test_waits_extend_end_date():
+    plain = run_engines(mixed_input(chained(0)))
+    waited = run_engines(mixed_input(chained(3)))
+    assert plain.status == waited.status == "complete"
+    assert plain.outputs["estimate"]["hours"] == waited.outputs["estimate"]["hours"]
+    assert waited.outputs["schedule"]["waits"] == {"WP-002": "3"}
+    assert waited.outputs["schedule"]["chain"] == ["R-001", "WP-003", "WP-002"]
+    moved = [(a, b) for a, b in zip(priced(plain.outputs), priced(waited.outputs)) if b["waits_extend"]]
+    assert moved
+    for a, b in moved:
+        assert b["end_date"] > a["end_date"] and D(b["elapsed_weeks"]) > D(a["elapsed_weeks"])
+        assert a["fee"] == b["fee"] and a["invoices"] == b["invoices"]
+    assert all(r["waits_extend"] is False for r in priced(plain.outputs))
+
+
+def test_target_date_never_changes_hours():
+    base = mixed_input()
+    free = run_engines(base)
+    tight = run_engines(with_capacity(base, target_date=date(2000, 1, 1)))
+    assert tight.outputs["estimate"]["hours"] == free.outputs["estimate"]["hours"]
+    assert tight.outputs["client"]["target"]["verdict"] in ("not_achievable", "not_met_offered")
+    assert tight.outputs["client"]["recommended"] is None
+
+
+def test_wait_moves_the_target_verdict():
+    base = with_capacity(mixed_input(chained(0)), start_date=date(2027, 1, 4))
+    free = run_engines(base).outputs
+    finish = min(date.fromisoformat(r["end_date"]) for r in priced(free) if r["selectable"])
+    on_time = run_engines(with_capacity(base, target_date=finish)).outputs
+    assert on_time["client"]["target"]["verdict"] == "met" and on_time["client"]["recommended"]
+    late = run_engines(with_capacity(mixed_input(chained(6)), start_date=date(2027, 1, 4), target_date=finish)).outputs
+    assert late["client"]["target"]["verdict"] != "met" and late["client"]["recommended"] is None
+    assert all(not r["meets_target"] for r in priced(late))
+
+
+def test_role_short_row_unselectable():
+    base = mixed_input()
+    ok = run_engines(base)
+    out = run_engines(with_capacity(base, role_availability={"devops": D(2)}))
+    shares = ok.outputs["estimate"]["role_hours"]
+    assert D(shares["devops"]) > 0
+    short = [(c, i) for c, i in zip(out.outputs["client"]["menu"], out.outputs["internal"]["rows"]) if c["priced"]]
+    assert short
+    for client, internal in short:
+        demand = client["resources"] * D(client["pace"]) * D(shares["devops"]) / sum(D(v) for v in shares.values())
+        assert (internal["role_capacity_short"] == ["devops"]) == (demand > 2)
+        if demand > 2:
+            assert client["selectable"] is False and client["advice"] == "Needs owner review before signature"
+
+
+def test_role_availability_ok_row_unchanged():
+    base = mixed_input()
+    plain = run_engines(base).outputs
+    roomy = run_engines(with_capacity(base, role_availability={"devops": D(1000), "senior": D(1000)})).outputs
+    assert roomy["client"] == plain["client"]
+    assert all(r["role_capacity_short"] == [] for r in roomy["internal"]["rows"])
+
+
+def test_legacy_rows_unchanged():
+    from tests.engine_run_fixtures import synthetic_input
+    out = run_engines(synthetic_input()).outputs
+    assert "schedule" not in out
+    assert all("elapsed_weeks" not in r and "waits_extend" not in r for r in out["client"]["menu"])
+    assert all("role_capacity_short" not in r for r in out["internal"]["rows"])

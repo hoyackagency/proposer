@@ -6,6 +6,7 @@ benchmark stops still shows them; then ``outputs.estimate`` (the legacy keys plu
 ``outputs.packages``. The rest of the pipeline (critical path, menu, target, client block) is shared with legacy."""
 
 import logging
+from datetime import date
 from decimal import Decimal
 
 from app.estimation.engine.estimate import EstimateOptions
@@ -15,7 +16,9 @@ from app.estimation.methods.benchmarks import BenchmarkDecision
 from app.estimation.methods.catalog_loader import MethodCatalog
 from app.estimation.methods.trace_mixed import build_mixed_trace
 from app.estimation.registry import Registry
-from app.services.engine_runs.pipeline import PERCENTILES, jsonable
+from app.services.engine_runs.calendar import end_date
+from app.services.engine_runs.critical_path import wait_aware_chain
+from app.services.engine_runs.pipeline import PERCENTILES, PRICED, jsonable, recommend
 from app.services.engine_runs.schemas import EngineRunInput
 from app.services.pricing.sliding_rate import Plan, m_role
 
@@ -106,3 +109,46 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
     }
     out["packages"] = _packages(inputs, mixed, catalog)
     return mixed, role_mix
+
+
+SCHEDULE_NOTE = "elapsed time only; effort hours are unchanged by waits, availability or target dates"
+NEEDS_REVIEW = "Needs owner review before signature"
+
+
+def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: list[dict], internal_rows: list[dict],
+                   out: dict) -> Decimal:
+    """Schedule foundations (SCH-01) on the priced menu of a mixed run: package waits extend the elapsed time of a row,
+    a weekly role demand above the stated availability makes a row need owner review, and the target verdict and the
+    recommended row are rebuilt from the result. Pricing, hours and invoices never change. Returns the wait-aware chain
+    in weeks at the fastest pace (the target block's chain end)."""
+    cap = inputs.capacity
+    holidays = frozenset(cap.holidays)
+    hours = dict(mixed.displayed[PRICED].requirements)
+    depends_on = {k: sorted(v) for k, v in mixed.dependencies.items()}
+    waits = {pkg.package_id: pkg.wait_weeks for pkg in inputs.packages if pkg.package_id in hours and pkg.wait_weeks > 0}
+    total_role_hours = sum(mixed.role_hours.values(), Decimal(0))
+    for client, internal in zip(client_rows, internal_rows):
+        internal["role_capacity_short"] = []
+        if not client["priced"]:
+            continue
+        pace = Decimal(client["pace"])
+        chain_weeks, _ = wait_aware_chain(hours, waits, depends_on, pace)
+        weeks = Decimal(client["weeks"])
+        # compared at the row's own 2-decimal precision, so rounding alone never reads as a wait
+        client["waits_extend"] = chain_weeks.quantize(Decimal("0.01")) > weeks
+        client["elapsed_weeks"] = str(max(weeks, chain_weeks.quantize(Decimal("0.01"))))
+        if client["waits_extend"]:
+            client["end_date"] = end_date(cap.start_date, chain_weeks, holidays).isoformat()
+            client["meets_target"] = cap.target_date is not None and date.fromisoformat(client["end_date"]) <= cap.target_date
+        if cap.role_availability and total_role_hours > 0:
+            demand = {role: client["resources"] * pace * hours_ / total_role_hours for role, hours_ in mixed.role_hours.items()}
+            internal["role_capacity_short"] = sorted(role for role, available in cap.role_availability.items()
+                                                     if demand.get(role, Decimal(0)) > available)
+            if internal["role_capacity_short"]:
+                client["selectable"] = False
+                client["advice"] = client["advice"] or NEEDS_REVIEW
+    recommend(client_rows)
+    fastest = max(cap.paces)
+    chain_weeks, chain = wait_aware_chain(hours, waits, depends_on, fastest)
+    out["schedule"] = {"waits": {k: str(w) for k, w in waits.items()}, "chain": chain, "note": SCHEDULE_NOTE}
+    return chain_weeks

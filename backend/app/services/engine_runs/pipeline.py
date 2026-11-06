@@ -274,11 +274,17 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
                 "capacity_weeks": str(q.rate.billed_hours / (resources * pace)), "floor_weeks": str(cp_hours / pace),
                 "engine_fee": str(fee.fee), "gross_up": str(client_fee - money(fee.fee)),
             })
+    recommend(client_rows)
+    return client_rows, internal_rows
+
+
+def recommend(client_rows: list[dict]) -> None:
+    """Flag the cheapest priced, selectable row that meets the target (clearing any earlier flag)."""
+    for row in client_rows:
+        row["recommended"] = False
     eligible = [r for r in client_rows if r["priced"] and r["selectable"] and r["meets_target"]]
     if eligible:
-        best = min(eligible, key=lambda r: Decimal(r["fee"]))
-        best["recommended"] = True
-    return client_rows, internal_rows
+        min(eligible, key=lambda r: Decimal(r["fee"]))["recommended"] = True
 
 
 def _client_milestone(m: dict, titles: dict, priced_hours: dict) -> dict:
@@ -294,7 +300,7 @@ def _client_milestone(m: dict, titles: dict, priced_hours: dict) -> dict:
     return entry
 
 
-def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) -> dict | None:
+def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict], chain_weeks: Decimal | None = None) -> dict | None:
     """Target-date facts (WS6 spec A3): the verdict, where the longest dependency chain ends at the fastest pace, and
     how much of each priced row's billed effort falls by the target (pro rata, the model the milestone dates use); a row
     that misses the target shows at most 99%."""
@@ -302,11 +308,12 @@ def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) 
     if cap.target_date is None:
         return None
     holidays = frozenset(cap.holidays)
-    chain_end = end_date(cap.start_date, cp_hours / max(cap.paces), holidays)
+    # a mixed run passes its wait-aware chain (in weeks, at the fastest pace)
+    chain_end = end_date(cap.start_date, cp_hours / max(cap.paces) if chain_weeks is None else chain_weeks, holidays)
     by_target = working_weeks(cap.start_date, cap.target_date, holidays)
     for row in client_rows:
         if row["priced"]:
-            weeks = Decimal(row["weeks"])
+            weeks = Decimal(row.get("elapsed_weeks", row["weeks"]))
             share = 100 if weeks <= 0 else int((by_target / weeks * 100).to_integral_value(rounding=ROUND_HALF_UP))
             row["done_by_target_pct"] = min(100 if row.get("meets_target") else 99, share)
     if any(row["priced"] and row["selectable"] and row["meets_target"] for row in client_rows):
@@ -395,7 +402,15 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
             trace, trace_error = _trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
             cp_hours = _critical_path(inputs, estimate, out)
         client_rows, internal_rows = _menu(inputs, estimate, role_mix, cp_hours, plan, out)
-        target = _target(inputs, cp_hours, client_rows)
+        chain_weeks = None
+        if inputs.packages:
+            from app.services.engine_runs.mixed import apply_schedule  # mixed imports this module
+
+            try:
+                chain_weeks = apply_schedule(inputs, estimate, client_rows, internal_rows, out)
+            except DependencyError as exc:
+                raise _Stop("needs_review", str(exc)) from exc
+        target = _target(inputs, cp_hours, client_rows, chain_weeks)
         out["menu"] = {"rows": len(client_rows)}
         _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
     except _Stop as stop:
