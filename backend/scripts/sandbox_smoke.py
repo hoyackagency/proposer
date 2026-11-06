@@ -29,9 +29,10 @@ sys.path.insert(0, str(BACKEND))
 DEFAULT_BASE = "http://localhost:8100/api/v1"
 
 
-def call(base: str, method: str, path: str, body=None):
+def call(base: str, method: str, path: str, body=None, headers: dict | None = None):
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    request = urllib.request.Request(base + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
             return json.loads(response.read() or "null")
@@ -39,12 +40,13 @@ def call(base: str, method: str, path: str, body=None):
         raise SystemExit(f"{method} {path} -> HTTP {exc.code}: {exc.read().decode()[:500]}") from None
 
 
-def bound_run(base: str, data, title: str, boundary: str):
-    """Client, proposal, definition snapshot and frozen baseline over the pilot's text, then a run bound to it."""
+def bound_run(base: str, data, title: str, boundary: str, company: str = "Smoke Test Co (sandbox)", review: bool = False):
+    """Client, proposal, definition snapshot and frozen baseline over the pilot's text (reviewed first when ``review``),
+    then a run bound to it."""
     from tests.fixtures.estimation.pilots import snapshot_text
 
     text = snapshot_text(data)
-    client = call(base, "POST", "/clients", {"company_name": "Smoke Test Co (sandbox)"})
+    client = call(base, "POST", "/clients", {"company_name": company})
     proposal = call(base, "POST", "/proposals", {"client_id": client["id"], "title": title, "msa_template": "none"})
     pid = proposal["id"]
     print(f"client {client['id']}  proposal {pid}")
@@ -58,6 +60,9 @@ def bound_run(base: str, data, title: str, boundary: str):
     baseline = call(base, "POST", f"/proposals/{pid}/estimate-baselines", {
         "purpose": "budget", "maturity": "apd", "validity_conditions": "90 days", "owner": "Smoke Test",
         "boundary": boundary, "definition_snapshot_id": snapshot["id"], "requirements": requirements})
+    if review:
+        baseline = call(base, "POST", f"/proposals/{pid}/estimate-baselines/{baseline['id']}/review",
+                        {"expected_version": baseline["version"]})
     baseline = call(base, "POST", f"/proposals/{pid}/estimate-baselines/{baseline['id']}/freeze",
                     {"expected_sha256": baseline["preview_sha256"]})
     print(f"baseline {baseline['id']} {baseline['status']} rev {baseline['revision']}")
@@ -92,22 +97,8 @@ def phase1(base: str) -> int:
     return 0 if replay["status"] == "reproduced" else 1
 
 
-def independent_check(p50: Decimal) -> dict:
-    """A separately authored bottom-up estimate within the divergence threshold (5 percent above the run's P50)."""
-    total = (p50 * Decimal("1.05")).quantize(Decimal("0.01"))
-    basis = {"status": "judgment", "note": "a second estimator's task list"}
-    return {"method": "bottom_up", "author": "Smoke second estimator", "authored_independently": True,
-            "shared_inputs": ["requirements_baseline"],
-            "package": {"package_id": "WP-010", "title": "Independent bottom-up", "package_class": "delivery",
-                        "method": "bottom_up", "rationale": "A second estimator listed the whole job task by task.",
-                        "alternatives_rejected": [{"method": "analogy", "reason": "no comparable project on record"}],
-                        "covers": ["delivery.ci_cd"],
-                        "lines": [{"coverage_key": "delivery.ci_cd", "role": "engineer_qa", "quantity": str(total),
-                                   "unit": "hour", "hours_per_unit": "1", "basis": basis}]}}
-
-
 def phase2(base: str) -> int:
-    from tests.fixtures.estimation.pilots import mixed_feature_implementation
+    from tests.fixtures.estimation.pilots import independent_check, mixed_feature_implementation
 
     pid, run = bound_run(base, mixed_feature_implementation(), "Phase 2 smoke: mixed feature implementation",
                          "Synthetic feature implementation")

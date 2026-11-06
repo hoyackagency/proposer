@@ -21,7 +21,7 @@ from app.estimation.engine.schemas import (
     LogicalFile,
     Requirement,
 )
-from app.estimation.methods.packages import WorkPackageInput
+from app.estimation.methods.packages import CostInputs, Exclusion, WorkPackageInput
 from app.services.engine_runs.schemas import CapacitySettings, EngineRunInput, EstimateSettings, Maturity, RequirementInput
 
 # (r_id, title, ILF count, EI, EO, EQ)
@@ -202,6 +202,194 @@ def mixed_feature_implementation() -> EngineRunInput:
         _line("ai_oversight.review", "senior", "3", "requirement", "4"),
     ], "Each requirement's generated code is reviewed once by a senior engineer.")
     return _with_packages(data, [sfp, delivery, security, review])
+
+
+# --- full-scope engagements (Phase 2, Task 14): synthetic bids sized like real Hoyack work ----------------------
+
+FULL_SOFTWARE_IMPLEMENTATION = [
+    ("R-001", "Accounts and roles", 2, 4, 1, 1),
+    ("R-002", "Customer profiles", 2, 3, 1, 1),
+    ("R-003", "Product catalogue", 2, 4, 1, 1),
+    ("R-004", "Orders", 2, 4, 2, 2),
+    ("R-005", "Payments", 2, 3, 2, 1),
+    ("R-006", "Invoicing", 2, 2, 2, 1),
+    ("R-007", "Notifications", 1, 2, 1, 1),
+    ("R-008", "Reporting dashboard", 1, 1, 2, 2),
+    ("R-009", "Audit log", 1, 1, 1, 2),
+    ("R-010", "Support tickets", 2, 3, 1, 1),
+    ("R-011", "Partner interface", 1, 3, 1, 1),
+    ("R-012", "Admin settings", 1, 3, 0, 1),
+]
+FULL_MODERNIZATION = [
+    ("R-001", "Customer records", 2, 3, 1, 1),
+    ("R-002", "Billing rules", 2, 3, 1, 0),
+    ("R-003", "Reporting", 1, 1, 1, 2),
+    ("R-004", "Batch jobs", 1, 2, 1, 0),
+    ("R-005", "Document archive", 1, 2, 0, 1),
+    ("R-006", "User access", 1, 2, 0, 1),
+    ("R-007", "Legacy interfaces", 1, 1, 1, 1),
+    ("R-008", "Data export", 1, 1, 1, 0),
+]
+REVIEWED = {"status": "inferred", "note": "measured from the comparable project's closed change list"}
+
+
+def _with_dependencies(data: EngineRunInput, depends_on: dict[str, list[str]]) -> EngineRunInput:
+    requirements = [item.model_copy(update={"depends_on": depends_on.get(item.requirement.r_id, [])})
+                    for item in data.requirements]
+    return data.model_copy(update={"requirements": requirements})
+
+
+def _judgment(package_id: str, title: str, key: str, split: dict[str, str], low: str, likely: str, high: str,
+              assumption: str) -> WorkPackageInput:
+    return WorkPackageInput(
+        package_id=package_id, title=title, package_class="nfr", method="expert_judgment",
+        rationale="No benchmark or comparable covers this work for this product.", alternatives_rejected=NO_COMPARABLE,
+        covers=[key], role_split={role: Decimal(share) for role, share in split.items()},
+        judgment={"estimator": "Lead engineer", "assumptions": [assumption], "low_hours": Decimal(low),
+                  "likely_hours": Decimal(likely), "high_hours": Decimal(high),
+                  "validation_action": "Compare with the actual effort at the first release review."})
+
+
+def full_software_implementation() -> EngineRunInput:
+    """Synthetic full-scope engagement (labelled synthetic; invented requirements, quotes and hours): a twelve
+    requirement web platform, new development, about 400 SFP, lane software_implementation.
+
+    WP-001 sizes every requirement through SFP (the benchmark also carries project management). WP-002 is bottom-up
+    delivery (environments, CI/CD, hand-off, training), WP-003 an analogy security review over two reviewed comparables
+    (one adjusted) that waits two weeks for the client's security team, WP-004 and WP-005 expert-judgment performance
+    and accessibility, WP-006 bottom-up oversight of AI work (orchestration, review, rework, each once). Warranty is out
+    of scope and compliance is the client's. Requirement and package dependencies, a target date, per-role availability
+    (the four-person row is short of senior hours), external costs and an allowance complete the bid."""
+    data = _pilot(FULL_SOFTWARE_IMPLEMENTATION)
+    data = _with_dependencies(data, {"R-004": ["R-001", "R-003"], "R-005": ["R-004"], "R-011": ["R-004"]})
+    sfp = _sfp(data, "Platform features", "The web platform, its database and its partner interface.")
+    delivery = _bottom_up("WP-002", "Delivery setup and hand-off", "delivery", [
+        _line("delivery.environments", "devops", "3", "environment", "12"),
+        _line("delivery.ci_cd", "devops", "2", "pipeline", "20"),
+        _line("delivery.handoff", "senior", "4", "session", "6"),
+        _line("delivery.training", "senior", "3", "session", "8"),
+    ], "Known delivery tasks with known effort.", depends_on=["WP-001"])
+    security = WorkPackageInput(
+        package_id="WP-003", title="Security review", package_class="nfr", method="analogy",
+        rationale="Two reviewed security reviews of similar platforms are on record.",
+        alternatives_rejected=[{"method": "bottom_up", "reason": "the findings are not known before the review"}],
+        covers=["nfr.security"], depends_on=["WP-001"], wait_weeks=Decimal(2),
+        role_split={"senior": Decimal("0.75"), "devops": Decimal("0.25")},
+        comparables=[
+            {"project_ref": "SYN-SEC-1", "version": "v2", "actual_hours": Decimal(180), "actuals_status": "reviewed",
+             "scope_note": "a synthetic review of a similar order platform"},
+            {"project_ref": "SYN-SEC-2", "version": "v1", "actual_hours": Decimal(220), "actuals_status": "reviewed",
+             "scope_note": "a synthetic review of a larger platform with two partner interfaces",
+             "adjustments": [{"description": "one partner interface fewer than the comparable",
+                              "delta_hours": Decimal(-20), "basis": REVIEWED}]},
+        ])
+    performance = _judgment("WP-004", "Performance testing", "nfr.performance",
+                            {"senior": "0.5", "engineer_qa": "0.5"}, "40", "60", "100",
+                            "one load test round before launch")
+    accessibility = _judgment("WP-005", "Accessibility review", "nfr.accessibility",
+                              {"engineer_qa": "0.75", "senior": "0.25"}, "32", "48", "80",
+                              "one audit of the customer screens")
+    oversight = _bottom_up("WP-006", "Oversight of AI work", "ai_oversight", [
+        _line("ai_oversight.orchestration", "senior", "12", "requirement", "2"),
+        _line("ai_oversight.review", "senior", "12", "requirement", "4"),
+        _line("ai_oversight.rework", "engineer_qa", "12", "requirement", "3"),
+    ], "Each requirement's generated work is planned, reviewed and reworked once.")
+    exclusions = [
+        Exclusion(coverage_key="delivery.warranty", responsibility="out_of_scope",
+                  reason="A warranty is offered separately after launch."),
+        Exclusion(coverage_key="nfr.compliance", responsibility="client",
+                  reason="The client's compliance team certifies the platform."),
+    ]
+    costs = CostInputs.model_validate({
+        "external": [{"label": "Staging hosting", "amount": "2400",
+                      "basis": {"status": "published", "note": "the provider's published plan"}}],
+        "allowances": [{"label": "Third-party licences", "amount": "3000",
+                        "basis": {"status": "judgment", "note": "an allowance until the client picks a vendor"}}]})
+    capacity = data.capacity.model_copy(update={
+        "resources_min": 1, "resources_max": 4, "target_date": date(2027, 11, 30),
+        "role_availability": {"senior": Decimal("30"), "engineer_qa": Decimal("90"), "devops": Decimal("30"),
+                              "project_management": Decimal("20")}})
+    return data.model_copy(update={"packages": [sfp, delivery, security, performance, accessibility, oversight],
+                                   "exclusions": exclusions, "costs": costs, "capacity": capacity})
+
+
+def full_modernization() -> EngineRunInput:
+    """Synthetic full-scope engagement (labelled synthetic; invented requirements, quotes and hours): an eight
+    requirement legacy modernisation, sized as an enhancement (about 180 SFP), lane modernization_integration.
+
+    WP-001 sizes R-001 to R-007 through SFP; R-008, a small export, is carried by the functional bottom-up WP-002
+    instead (mixed functional ownership). WP-003 is the bottom-up data migration, WP-004 an analogy discovery over
+    one reviewed comparable, WP-005 bottom-up environments, CI/CD and hand-off, WP-006 a bottom-up security review.
+    Training is not applicable and warranty out of scope. Every key the lane requires is owned or excluded. A target
+    date and per-role availability (the three-person row is short of senior hours) complete the bid."""
+    data = _pilot(FULL_MODERNIZATION, development_type="enhancement", lane="modernization_integration")
+    data = _with_dependencies(data, {"R-002": ["R-001"], "R-004": ["R-002"], "R-008": ["R-003"]})
+    sfp_ids = [r for r, *_ in FULL_MODERNIZATION if r != "R-008"]
+    sfp = WorkPackageInput(package_id="WP-001", title="Modernised application", package_class="functional",
+                           method="sfp_parametric",
+                           rationale="The scope is countable user functions with a published enhancement benchmark.",
+                           alternatives_rejected=[{"method": "analogy", "reason": "no comparable modernisation on record"}],
+                           r_ids=sfp_ids, boundary="The replacement application and its database.",
+                           depends_on=["WP-004"])
+    export = WorkPackageInput(
+        package_id="WP-002", title="Data export rebuild", package_class="functional", method="bottom_up",
+        rationale="The export is a known rewrite of one legacy report, so it is estimated task by task.",
+        alternatives_rejected=[{"method": "sfp_parametric", "reason": "the rewrite reuses the legacy queries"}],
+        r_ids=["R-008"], covers=FUNCTIONAL_KEYS,
+        lines=[_line("functional.specify", "senior", "1", "workshop", "6"),
+               _line("functional.build", "engineer_qa", "3", "export format", "10"),
+               _line("functional.test", "engineer_qa", "3", "export format", "4"),
+               _line("functional.implement", "devops", "1", "release", "4")])
+    migration = _bottom_up("WP-003", "Data migration", "delivery", [
+        _line("delivery.data_migration", "engineer_qa", "6", "table group", "14"),
+        _line("delivery.data_migration", "devops", "3", "rehearsal", "10"),
+    ], "The legacy tables are listed, so each migration step can be estimated.", depends_on=["WP-004"])
+    discovery = WorkPackageInput(
+        package_id="WP-004", title="Legacy discovery", package_class="delivery", method="analogy",
+        rationale="A reviewed discovery on a similar legacy system is on record.",
+        alternatives_rejected=[{"method": "bottom_up", "reason": "the discovery tasks are not known before it starts"}],
+        covers=["delivery.discovery"], role_split={"senior": Decimal("0.6"), "engineer_qa": Decimal("0.4")},
+        comparables=[{"project_ref": "SYN-LEGACY-2", "version": "v1", "actual_hours": Decimal(90),
+                      "actuals_status": "reviewed", "scope_note": "a synthetic discovery of a similar billing system"}])
+    delivery = _bottom_up("WP-005", "Delivery setup and hand-off", "delivery", [
+        _line("delivery.environments", "devops", "2", "environment", "10"),
+        _line("delivery.ci_cd", "devops", "1", "pipeline", "16"),
+        _line("delivery.handoff", "senior", "2", "session", "6"),
+    ], "Known delivery tasks with known effort.")
+    security = _bottom_up("WP-006", "Security review", "nfr", [
+        _line("nfr.security", "senior", "2", "review", "12"),
+    ], "Two reviews: the new access model and the migrated data.")
+    exclusions = [
+        Exclusion(coverage_key="delivery.training", responsibility="not_applicable",
+                  reason="The users keep their current screens and workflows."),
+        Exclusion(coverage_key="delivery.warranty", responsibility="out_of_scope",
+                  reason="A warranty is offered separately after cut-over."),
+    ]
+    capacity = data.capacity.model_copy(update={
+        "target_date": date(2027, 8, 31),
+        "role_availability": {"senior": Decimal("18"), "engineer_qa": Decimal("60"), "devops": Decimal("20"),
+                              "project_management": Decimal("10")}})
+    return data.model_copy(update={"packages": [sfp, export, migration, discovery, delivery, security],
+                                   "exclusions": exclusions, "capacity": capacity})
+
+
+FULL_SCOPE = {"full_software_implementation": full_software_implementation, "full_modernization": full_modernization}
+
+
+def independent_check(p50: Decimal, factor: str = "1.05", **over) -> dict:
+    """A check payload (JSON-ready, for CheckInput or the checks route): a separately authored bottom-up total of
+    ``p50 x factor``, by default independent and within the divergence threshold. ``over`` replaces top-level fields,
+    e.g. ``authored_independently=False, shared_inputs=[...]`` for a dependent check."""
+    total = (p50 * Decimal(factor)).quantize(Decimal("0.01"))
+    payload = {"method": "bottom_up", "author": "Second estimator", "authored_independently": True,
+               "shared_inputs": ["requirements_baseline"],
+               "package": {"package_id": "WP-010", "title": "Independent bottom-up", "package_class": "delivery",
+                           "method": "bottom_up", "rationale": "A second estimator listed the whole job task by task.",
+                           "alternatives_rejected": NO_COMPARABLE, "covers": ["delivery.ci_cd"],
+                           "lines": [{"coverage_key": "delivery.ci_cd", "role": "engineer_qa", "quantity": str(total),
+                                      "unit": "hour", "hours_per_unit": "1", "basis": JUDGED}]}}
+    payload.update(over)
+    return payload
 
 
 def snapshot_text(data: EngineRunInput) -> str:

@@ -11,7 +11,7 @@ from sqlmodel import Session, SQLModel
 
 from app.core.db import make_engine
 from app.estimation.canonical import sha256_of
-from app.estimation.methods.packages import LaborCostBasis, WorkPackageInput
+from app.estimation.methods.packages import LaborCostBasis
 from app.models import Client, Proposal
 from app.services.engine_runs import service
 from app.services.engine_runs.mixed import GATE_MEANING
@@ -19,7 +19,7 @@ from app.services.engine_runs.pipeline import run_engines
 from app.services.estimation_evidence.checks import CheckInput, list_checks, record_check
 from app.services.estimation_evidence.replay import replay_run, verify_run
 from tests.fixtures.estimation.pilots import (
-    JUDGED, LEGACY_PILOTS, MIXED_PILOTS, mixed_feature_implementation, mixed_small_integration, snapshot_text,
+    LEGACY_PILOTS, MIXED_PILOTS, independent_check, mixed_feature_implementation, mixed_small_integration, snapshot_text,
 )
 from tests.test_engine_run_baseline_binding import _baseline
 
@@ -60,16 +60,16 @@ def _with_cohort(data, cohort_id):
 @pytest.mark.parametrize("name", list(MIXED_PILOTS))
 def test_all_three_pilot_types_representable(db, monkeypatch, name):
     session, proposal = db
+
+    def no_network(*a, **k):
+        raise AssertionError("estimation or replay touched the network")
+
+    monkeypatch.setattr(socket.socket, "connect", no_network)  # before create_run: estimation is guarded too
     data = MIXED_PILOTS[name]()
     baseline, _ = _baseline(session, proposal, data, snapshot_text(data))
     run = service.create_run(session, proposal.id, data.model_copy(update={"baseline_id": baseline.id}))
     assert run.status == "complete", run.reason
     assert run.baseline_id == baseline.id and run.outputs["estimate"]["method"] == "mixed"
-
-    def no_network(*a, **k):
-        raise AssertionError("replay touched the network")
-
-    monkeypatch.setattr(socket.socket, "connect", no_network)
     result = replay_run(session, proposal.id, run.id)
     assert result.status == "reproduced", result
     assert result.recorded_sha256 == result.replayed_sha256 == run.outputs_sha256
@@ -118,25 +118,12 @@ def test_unsuitable_benchmark_cannot_be_selected(cohort_id):
     assert decision["status"] == "needs_review" and decision["selected"] is None
 
 
-def _independent_check(run) -> CheckInput:
-    p50 = Decimal(run.outputs["estimate"]["hours"]["P50"])
-    total = (p50 * Decimal("1.05")).quantize(Decimal("0.01"))
-    package = WorkPackageInput.model_validate({
-        "package_id": "WP-010", "title": "Independent bottom-up", "package_class": "delivery", "method": "bottom_up",
-        "rationale": "A second estimator listed the whole job task by task.",
-        "alternatives_rejected": [{"method": "analogy", "reason": "no comparable project on record"}],
-        "covers": ["delivery.ci_cd"],
-        "lines": [{"coverage_key": "delivery.ci_cd", "role": "engineer_qa", "quantity": str(total), "unit": "hour",
-                   "hours_per_unit": "1", "basis": JUDGED}]})
-    return CheckInput(method="bottom_up", author="Second estimator", authored_independently=True,
-                      shared_inputs=["requirements_baseline"], package=package)
-
-
 def test_independent_check_distinguishable_from_correlated_diagnostic(db):
     session, proposal = db
     run = service.create_run(session, proposal.id, mixed_feature_implementation())
     assert run.status == "complete", run.reason
-    check = record_check(session, proposal.id, run.id, _independent_check(run), "ui")
+    payload = independent_check(Decimal(run.outputs["estimate"]["hours"]["P50"]))
+    check = record_check(session, proposal.id, run.id, CheckInput.model_validate(payload), "ui")
     shown = list_checks(session, proposal.id, run.id)
     assert [(c["id"], c["independence"]) for c in shown] == [(str(check.id), "independent")]
     diagnostic = run.outputs["internal"]["correlated_diagnostic"]
