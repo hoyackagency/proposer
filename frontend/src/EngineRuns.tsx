@@ -42,7 +42,7 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
   });
   // The run whose panels are shown: the one picked with View, else the adopted run, else the newest.
   const [pickedId, setPickedId] = useState<string | null>(null);
-  const newest = runs.data?.reduce((a, b) => (b.created_at > a.created_at ? b : a));
+  const newest = runs.data?.length ? runs.data.reduce((a, b) => (b.created_at > a.created_at ? b : a)) : undefined;
   const viewed = runs.data?.find((run) => run.id === pickedId) ?? adopted ?? newest;
   const viewedDetail = useQuery({
     queryKey: ["engine-run", proposalId, viewed?.id],

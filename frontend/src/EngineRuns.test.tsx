@@ -110,3 +110,12 @@ it("state resets when run changes", async () => {
   const fresh = await screen.findByRole("textbox", { name: "Reconciliation explanation" });
   expect((fresh as HTMLTextAreaElement).value).toBe("");
 });
+
+it("renders nothing and does not throw when there are no engine runs", async () => {
+  vi.spyOn(api, "engineRuns").mockResolvedValue([]);
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  const { container } = render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
+  await waitFor(() => expect(api.engineRuns).toHaveBeenCalled());
+  expect(container.textContent).toBe("");
+});
