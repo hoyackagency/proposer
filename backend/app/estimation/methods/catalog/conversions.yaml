@@ -1,0 +1,8 @@
+# Size-unit conversions. Same-unit identity needs no entry.
+version: conversions.v1
+conversions:
+  - from: sfp
+    to: ufp
+    factor_constant: sfp.ufp_factor
+    evidence_status: judgment
+    note: "nominal factor 1; practitioner review open (D01)"

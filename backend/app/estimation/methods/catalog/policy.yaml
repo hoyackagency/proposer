@@ -1,0 +1,23 @@
+# Mixed-method policy decisions, all provisional (plan decisions P2, P6, P7).
+version: methods.v1
+decisions:
+  - id: package_cv_class
+    value: max_linked_flag_class_else_low
+    status: provisional
+    rationale: "P6: the CV class of a package is the highest flag class among its linked requirements, or low when it links none."
+  - id: check_divergence_threshold
+    value: "0.15"
+    status: provisional
+    rationale: "An independent check that differs from the primary estimate by more than this fraction needs a reconciliation."
+  - id: single_sfp_package
+    value: "true"
+    status: provisional
+    rationale: "P2: at most one sfp_parametric package per run."
+  - id: analogy_formula
+    value: mean_of_adjusted_actuals
+    status: provisional
+    rationale: "An analogy package averages the adjusted actuals of its comparables."
+  - id: milestone_plan_with_packages
+    value: unsupported
+    status: provisional
+    rationale: "P7: estimate.milestone_plan with work packages is rejected."

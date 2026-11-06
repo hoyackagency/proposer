@@ -1,0 +1,111 @@
+# Benchmark cohorts, mirroring select_pdr in app/estimation/engine/pdr.py. The numbers stay in
+# the constants registry; a cohort names them by id. Bounds and numeric fields are quoted strings.
+# `includes` is inferred from the taxonomy note that ISBSG Level 1 includes project
+# management; open item O12.
+version: cohorts.v1
+cohorts:
+  - cohort_id: isbsg_sar2010_t7_team_1_4
+    source: isbsg_sar2010_t7
+    source_id: isbsg-sar-2010-team-size
+    constants_prefix: pdr.t7.team_1_4
+    size_unit: ufp
+    min_constant: pdr.t7.valid_min
+    min_inclusive: true
+    max_constant: pdr.t7.valid_max
+    max_inclusive: true
+    development_type: new_development
+    effort_level: level_1
+    includes: ["functional.*", delivery.project_management]
+    selectable: true
+    not_selectable_reason: null
+    priority: "1"
+  - cohort_id: isbsg_enh2022
+    source: isbsg_enh2022
+    source_id: isbsg-short-2022-07
+    constants_prefix: pdr.enh2022
+    size_unit: ufp
+    min_constant: pdr.enh2022.valid_min
+    min_inclusive: true
+    max_constant: pdr.enh2022.valid_max
+    max_inclusive: false
+    development_type: enhancement
+    effort_level: level_1
+    includes: ["functional.*", delivery.project_management]
+    selectable: true
+    not_selectable_reason: null
+    priority: "1"
+  - cohort_id: isbsg_enh2021
+    source: isbsg_enh2021
+    source_id: isbsg-presentation-2021-06-01
+    constants_prefix: pdr.enh2021
+    size_unit: ufp
+    min_constant: pdr.enh2022.valid_max
+    min_inclusive: true
+    max_constant: pdr.t7.valid_max
+    max_inclusive: true
+    development_type: enhancement
+    effort_level: level_1
+    includes: ["functional.*", delivery.project_management]
+    selectable: true
+    not_selectable_reason: null
+    priority: "2"
+  - cohort_id: isbsg_sar2010_t7_team_5_8
+    source: isbsg_sar2010_t7
+    source_id: isbsg-sar-2010-team-size
+    constants_prefix: pdr.t7.team_5_8
+    size_unit: ufp
+    min_constant: pdr.t7.valid_min
+    min_inclusive: true
+    max_constant: pdr.t7.valid_max
+    max_inclusive: true
+    development_type: new_development
+    effort_level: level_1
+    includes: ["functional.*", delivery.project_management]
+    selectable: false
+    not_selectable_reason: "D22 holds the row at team 1-4"
+    priority: "9"
+  - cohort_id: isbsg_sar2010_t7_team_9_plus
+    source: isbsg_sar2010_t7
+    source_id: isbsg-sar-2010-team-size
+    constants_prefix: pdr.t7.team_9_plus
+    size_unit: ufp
+    min_constant: pdr.t7.valid_min
+    min_inclusive: true
+    max_constant: pdr.t7.valid_max
+    max_inclusive: true
+    development_type: new_development
+    effort_level: level_1
+    includes: ["functional.*", delivery.project_management]
+    selectable: false
+    not_selectable_reason: "D22 holds the row at team 1-4"
+    priority: "9"
+  - cohort_id: isbsg_java2021
+    source: isbsg_java2021
+    source_id: isbsg-short-2021-05
+    constants_prefix: null
+    size_unit: ufp
+    min_constant: pdr.t7.valid_min
+    min_inclusive: true
+    max_constant: pdr.t7.valid_max
+    max_inclusive: true
+    development_type: new_development
+    effort_level: level_1
+    includes: ["functional.*", delivery.project_management]
+    selectable: false
+    not_selectable_reason: "chart-read band values, open item O11; not used for selection"
+    priority: "9"
+  - cohort_id: isbsg_dotnet2021
+    source: isbsg_dotnet2021
+    source_id: isbsg-short-2021-05
+    constants_prefix: null
+    size_unit: ufp
+    min_constant: pdr.t7.valid_min
+    min_inclusive: true
+    max_constant: pdr.t7.valid_max
+    max_inclusive: true
+    development_type: new_development
+    effort_level: level_1
+    includes: ["functional.*", delivery.project_management]
+    selectable: false
+    not_selectable_reason: "chart-read band values, open item O11; not used for selection"
+    priority: "9"

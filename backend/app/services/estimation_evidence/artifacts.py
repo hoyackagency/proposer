@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
+from app.estimation.methods.catalog_loader import MethodCatalog, catalog_paths, load_catalog
 from app.estimation.registry import Registry, default_paths, load_registry
 from app.models.estimation_evidence import EstimationArtifact
 
@@ -33,6 +34,11 @@ def archive_constants(session: Session) -> list[dict]:
     return sorted(files, key=lambda f: f["name"])
 
 
+def archive_catalog(session: Session) -> list[dict]:
+    files = [{"name": p.name, "sha256": _store(session, p.name, p.read_bytes())} for p in catalog_paths()]
+    return sorted(files, key=lambda f: f["name"])
+
+
 def _uv_lock_sha256() -> str | None:
     try:
         return hashlib.sha256((_BACKEND_ROOT / "uv.lock").read_bytes()).hexdigest()
@@ -45,6 +51,7 @@ def artifact_manifest(session: Session) -> dict:
 
     return {
         "files": archive_constants(session),
+        "method_files": archive_catalog(session),
         "engine_version": ENGINE_VERSION,
         "plan_version": PLAN_VERSION,
         "git_commit": os.environ.get("PROPOSER_GIT_COMMIT", "unknown"),
@@ -77,3 +84,13 @@ def registry_from_artifacts(session: Session, manifest: dict[str, Any]) -> Regis
             raise LookupError(f"archived constants file {entry['name']} ({entry['sha256']}) is missing")
         paths.append(_ArchivedFile(entry["name"], row.content))
     return load_registry(paths)
+
+
+def catalog_from_artifacts(session: Session, manifest: dict[str, Any]) -> MethodCatalog:
+    paths = []
+    for entry in manifest["method_files"]:
+        row = session.get(EstimationArtifact, entry["sha256"])
+        if row is None:
+            raise LookupError(f"archived catalog file {entry['name']} ({entry['sha256']}) is missing")
+        paths.append(_ArchivedFile(entry["name"], row.content))
+    return load_catalog(paths)

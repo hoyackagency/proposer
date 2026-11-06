@@ -6,6 +6,7 @@ from sqlmodel import Session, SQLModel, func, select
 
 from app.core.db import make_engine
 from app.estimation.canonical import sha256_of
+from app.estimation.methods.catalog_loader import catalog_paths
 from app.estimation.registry import default_paths, registry
 from app.models import Client, Proposal
 from app.models.estimation_evidence import EstimationArtifact
@@ -52,7 +53,7 @@ def test_archive_is_deduplicated(db):
     session, proposal = db
     service.create_run(session, proposal.id, synthetic_input())
     after_first = _count(session)
-    assert after_first == len(default_paths())
+    assert after_first == len(default_paths()) + len(catalog_paths())  # constants plus method catalogs
     service.create_run(session, proposal.id, synthetic_input())
     assert _count(session) == after_first
 

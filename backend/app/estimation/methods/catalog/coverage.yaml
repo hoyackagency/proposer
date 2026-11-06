@@ -1,0 +1,45 @@
+# Coverage taxonomy (docs/estimation/phase0/coverage-taxonomy.md): the package keys a ledger
+# must cover, and the keys each engagement lane requires.
+# provisional (decision log D03); owner may change required keys.
+version: coverage.v1
+keys:
+  - {key: functional.plan, class: functional, label: "Plan"}
+  - {key: functional.specify, class: functional, label: "Specify"}
+  - {key: functional.design, class: functional, label: "Design"}
+  - {key: functional.build, class: functional, label: "Build"}
+  - {key: functional.test, class: functional, label: "Test"}
+  - {key: functional.implement, class: functional, label: "Implement"}
+  - {key: nfr.security, class: nfr, label: "Security"}
+  - {key: nfr.performance, class: nfr, label: "Performance"}
+  - {key: nfr.availability, class: nfr, label: "Availability"}
+  - {key: nfr.accessibility, class: nfr, label: "Accessibility"}
+  - {key: nfr.usability, class: nfr, label: "Usability"}
+  - {key: nfr.compliance, class: nfr, label: "Compliance"}
+  - {key: delivery.project_management, class: delivery, label: "Project management"}
+  - {key: delivery.environments, class: delivery, label: "Environments"}
+  - {key: delivery.ci_cd, class: delivery, label: "CI/CD"}
+  - {key: delivery.data_migration, class: delivery, label: "Data migration"}
+  - {key: delivery.training, class: delivery, label: "Training"}
+  - {key: delivery.handoff, class: delivery, label: "Hand-off"}
+  - {key: delivery.discovery, class: delivery, label: "Discovery"}
+  - {key: delivery.warranty, class: delivery, label: "Warranty"}
+  - {key: ai_oversight.orchestration, class: ai_oversight, label: "Orchestration of AI work"}
+  - {key: ai_oversight.review, class: ai_oversight, label: "Review of AI output"}
+  - {key: ai_oversight.rework, class: ai_oversight, label: "Rework of AI output"}
+lanes:
+  - name: software_implementation
+    required:
+      - delivery.project_management
+      - delivery.environments
+      - delivery.ci_cd
+      - delivery.handoff
+      - nfr.security
+  - name: modernization_integration
+    required:
+      - delivery.project_management
+      - delivery.environments
+      - delivery.ci_cd
+      - delivery.handoff
+      - nfr.security
+      - delivery.data_migration
+      - delivery.discovery
