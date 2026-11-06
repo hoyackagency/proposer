@@ -30,8 +30,22 @@ def register(mcp: Any, client: ProposerClient) -> None:
                           "lines": [{"r_ids": ["R-015"] | "rest", "activities": "all" | ["plan", "specify", "design"]}]},
                          {"rule": true, "activities": ["build", "test", "implement"]}]},
           "capacity": {"start_date": "YYYY-MM-DD", "paces": [30, 34], "resources_min": 1, "resources_max": 6,
-                       "commitment": "term"|"none", "payment_terms": "standard", "holidays": [], "target_date": null}
+                       "commitment": "term"|"none", "payment_terms": "standard", "holidays": [], "target_date": null,
+                       "role_availability": null | {"senior": 20}},   # optional hours per week by role
+          # Optional mixed-method path (work packages). Without "packages" the run is a legacy run:
+          "packages": [{"package_id": "WP-001", "title": "...", "package_class": "functional"|"delivery"|"nfr"|...,
+                        "method": "sfp_parametric"|"bottom_up"|"analogy"|"expert_judgment", "rationale": "...",
+                        "alternatives_rejected": [{"method": "analogy", "reason": "..."}],   # required
+                        "covers": ["delivery.ci_cd"], "r_ids": ["R-001"], ...method fields (lines, comparables or
+                        judgment)}],           # at most one sfp_parametric package; every in-scope R-id needs an owner
+          "exclusions": [{"coverage_key": "...", "r_ids": [], "responsibility": "client"|"third_party"|
+                          "out_of_scope"|"not_applicable", "reason": "..."}],
+          "costs": {"external": [{"label": "...", "amount": "125", "basis": {...}}], "allowances": [...]},
+          "estimate.lane": "software_implementation" | "modernization_integration"   # inside "estimate"
         }
+        With packages, a duplicate coverage claim or an unowned requirement stops the run needs_review; a coverage gap
+        or a judgment-only package is a warn finding (get_engine_run_findings). Never send labor_cost: the server
+        stamps it from the company profile.
         Upwork-safe, the fee gross-up, the rate floor and the advance % are taken from the proposal and company
         profile, never from inputs. status is complete, gate_failed or needs_review (reason says why; fix the inputs
         and run again: runs are immutable). Then adopt_engine_run and set_engine_offer; documents read only the

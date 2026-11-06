@@ -40,6 +40,19 @@ def list_checks(proposal_id: UUID, run_id: UUID, session: SessionDep) -> list[di
     return _call(ck.list_checks, session, proposal_id, run_id)
 
 
+@router.get("/proposals/{proposal_id}/engine-runs/{run_id}/findings")
+def run_findings(proposal_id: UUID, run_id: UUID, session: SessionDep) -> dict:
+    from app.models.proposal import Proposal
+    from app.services.engine_runs import service
+    from app.services.estimation_evidence.findings import evidence_findings
+
+    run = _call(service.get_run, session, proposal_id, run_id)
+    proposal = session.get(Proposal, proposal_id)
+    offered = str((proposal.engine_offer or {}).get("run_id")) == str(run.id) if proposal is not None else False
+    return {"run_id": str(run.id), "offered": offered,
+            "findings": [f.as_dict() for f in evidence_findings(session, run)]}
+
+
 @router.post("/proposals/{proposal_id}/estimate-checks/{check_id}/reconcile", status_code=201)
 def reconcile_check(proposal_id: UUID, check_id: UUID, body: ReconcileBody, session: SessionDep,
                     channel: ChannelDep) -> dict:

@@ -1,5 +1,5 @@
 # mcp-server/proposer_mcp/tools/estimation.py
-"""Defensible estimation: baselines, calculation traces, verify, replay and the audit trail."""
+"""Defensible estimation: baselines, calculation traces, verify, replay, findings, independent checks and the audit trail."""
 
 from __future__ import annotations
 
@@ -79,3 +79,36 @@ def register(mcp: Any, client: ProposerClient) -> None:
         if entity is not None:
             params["entity"] = entity
         return client.get(f"/proposals/{proposal_id}/estimate-audit", params=params)
+
+    @mcp.tool()
+    def get_engine_run_findings(proposal_id: str, run_id: str) -> dict:
+        """The evidence findings of any engine run (not only the offered one): {"run_id", "offered", "findings":
+        [{"code", "severity": "block"|"warn"|"info", "message", "ids"}]}. Covers integrity, constants, coverage gaps and
+        overlaps, judgment-only packages, unreviewed analogy actuals, missing or divergent independent checks and
+        labor cost not calculated. Only block findings stop an offer; warn findings are shown, not enforced yet."""
+        return client.get(f"/proposals/{proposal_id}/engine-runs/{run_id}/findings")
+
+    @mcp.tool()
+    def record_independent_check(proposal_id: str, run_id: str, check: dict) -> dict:
+        """Record an independent check of a complete run: a separately authored work package whose total hours are
+        compared with the run's P50. check = {"method": "bottom_up"|"analogy"|"expert_judgment", "author": "...",
+        "authored_independently": true|false, "shared_inputs": ["requirements_baseline"|"function_list"|
+        "classifications"|"primary_estimate"|"benchmark"], "package": <a work package of the same method, as in
+        run_engines>}. The check is independent only when authored independently and nothing but the requirements
+        baseline was shared; otherwise it is recorded as dependent. Returns the check with its divergence from the
+        primary P50 and its state (within_threshold or divergent_unreconciled)."""
+        return client.post(f"/proposals/{proposal_id}/engine-runs/{run_id}/checks", json=check)
+
+    @mcp.tool()
+    def list_independent_checks(proposal_id: str, run_id: str) -> list:
+        """A run's independent checks, newest first, each with independence, divergence, threshold, state
+        (within_threshold, divergent_unreconciled or reconciled) and its reconciliations."""
+        return client.get(f"/proposals/{proposal_id}/engine-runs/{run_id}/checks")
+
+    @mcp.tool()
+    def reconcile_independent_check(proposal_id: str, check_id: str, explanation: str, action: str) -> dict:
+        """Record the reconciliation of a divergent check. action is accept_primary, revise_primary or
+        accept_check_conditional. explanation is plain words (up to 1000 characters, no money, percentages or hours).
+        A check within its threshold has nothing to reconcile (409)."""
+        return client.post(f"/proposals/{proposal_id}/estimate-checks/{check_id}/reconcile",
+                           json={"explanation": explanation, "action": action})

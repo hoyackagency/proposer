@@ -10,7 +10,8 @@ from .test_planning_tools import FakeClient, call, tool_names
 
 NEW = {"create_estimate_baseline", "list_estimate_baselines", "get_estimate_baseline", "review_estimate_baseline",
        "freeze_estimate_baseline", "supersede_estimate_baseline", "explain_engine_calculation", "verify_engine_run",
-       "replay_engine_run", "list_estimate_audit"}
+       "replay_engine_run", "list_estimate_audit", "get_engine_run_findings", "record_independent_check",
+       "list_independent_checks", "reconcile_independent_check"}
 
 
 def test_estimation_tools_registered() -> None:
@@ -33,6 +34,12 @@ def test_estimation_tools_proxy_the_api() -> None:
     call(mcp, "replay_engine_run", {"proposal_id": "p1", "run_id": "r1"})
     call(mcp, "list_estimate_audit", {"proposal_id": "p1"})
     call(mcp, "list_estimate_audit", {"proposal_id": "p1", "entity": "baseline", "limit": 5})
+    check = {"method": "bottom_up", "author": "A", "authored_independently": True, "package": {}}
+    call(mcp, "get_engine_run_findings", {"proposal_id": "p1", "run_id": "r1"})
+    call(mcp, "record_independent_check", {"proposal_id": "p1", "run_id": "r1", "check": check})
+    call(mcp, "list_independent_checks", {"proposal_id": "p1", "run_id": "r1"})
+    call(mcp, "reconcile_independent_check", {"proposal_id": "p1", "check_id": "c1", "explanation": "Left out testing.",
+                                              "action": "revise_primary"})
     assert fake.calls == [
         ("POST", "/proposals/p1/estimate-baselines", None, body),
         ("GET", "/proposals/p1/estimate-baselines", None, None),
@@ -46,6 +53,11 @@ def test_estimation_tools_proxy_the_api() -> None:
         ("POST", "/proposals/p1/engine-runs/r1/replay", None, None),
         ("GET", "/proposals/p1/estimate-audit", {"limit": 100}, None),
         ("GET", "/proposals/p1/estimate-audit", {"limit": 5, "entity": "baseline"}, None),
+        ("GET", "/proposals/p1/engine-runs/r1/findings", None, None),
+        ("POST", "/proposals/p1/engine-runs/r1/checks", None, check),
+        ("GET", "/proposals/p1/engine-runs/r1/checks", None, None),
+        ("POST", "/proposals/p1/estimate-checks/c1/reconcile", None,
+         {"explanation": "Left out testing.", "action": "revise_primary"}),
     ]
 
 
@@ -67,3 +79,11 @@ def test_every_request_sends_the_channel_header() -> None:
 def test_run_engines_documents_baseline_id() -> None:
     tools = asyncio.run(build_server(FakeClient()).list_tools())
     assert "baseline_id" in next(t for t in tools if t.name == "run_engines").description
+
+
+def test_run_engines_documents_packages_and_labor_cost_rule() -> None:
+    tools = asyncio.run(build_server(FakeClient()).list_tools())
+    text = next(t for t in tools if t.name == "run_engines").description
+    for word in ("packages", "sfp_parametric", "alternatives_rejected", "exclusions", "costs", "role_availability",
+                 "Never send labor_cost"):
+        assert word in text

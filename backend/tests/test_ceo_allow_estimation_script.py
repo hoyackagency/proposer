@@ -11,7 +11,8 @@ from tests.test_ceo_allow_script import CONFIG
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ceo_allow_estimation_tools.py"
 NAMES = ["create_estimate_baseline", "list_estimate_baselines", "get_estimate_baseline", "review_estimate_baseline",
          "freeze_estimate_baseline", "supersede_estimate_baseline", "explain_engine_calculation",
-         "verify_engine_run", "replay_engine_run", "list_estimate_audit"]
+         "verify_engine_run", "replay_engine_run", "list_estimate_audit", "get_engine_run_findings",
+         "record_independent_check", "list_independent_checks", "reconcile_independent_check"]
 
 
 def run(path: Path) -> subprocess.CompletedProcess:

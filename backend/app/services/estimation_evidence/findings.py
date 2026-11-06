@@ -67,6 +67,67 @@ def load_trace(trace: EngineRunTrace) -> tuple[list[dict] | None, str | None]:
     return nodes, None
 
 
+def _cell(issue: dict) -> str:
+    key, scope = issue.get("coverage_key"), issue.get("scope")
+    if key is None:
+        return str(scope)
+    return key if scope in (None, "*") else f"{key}@{scope}"
+
+
+def _issue_finding(code: str, severity: str, issues: list[dict], what: str) -> Finding:
+    ids = sorted({_cell(i) for i in issues})
+    return Finding(code, severity, f"{len(ids)} coverage cell(s) {what}: {issues[0].get('message', '')}", ids)
+
+
+def _method_findings(session: Session, run: EngineRun) -> list[Finding]:
+    """Coverage, method and check findings (Phase 2). A run without a coverage ledger is a legacy-path run."""
+    from app.services.estimation_evidence.checks import list_checks  # checks imports the run service, which imports this
+
+    outputs = run.outputs or {}
+    found: list[Finding] = []
+    coverage = outputs.get("coverage")
+    if coverage is None:
+        if run.schema_version >= 2:
+            found.append(Finding("no_coverage_ledger", "info",
+                                 "The run has no work packages, so no coverage ledger records who owns each part of the scope."))
+        return found
+    issues = [i for i in coverage.get("issues", []) if isinstance(i, dict)]
+    for code, severity, what in (("gap", "warn", "have no owner or exclusion"),
+                                 ("incremental_overlap", "warn", "are owned by more than one package"),
+                                 ("excluded", "info", "are excluded from the quote")):
+        matching = [i for i in issues if i.get("code") == code]
+        if matching:
+            name = "coverage_" + code if code != "incremental_overlap" else code
+            found.append(_issue_finding(name, severity, matching, what))
+    packages = [p for p in outputs.get("packages", []) if isinstance(p, dict)]
+    judged = [p["package_id"] for p in packages if p.get("evidence_status") == "judgment"]
+    if judged:
+        found.append(Finding("judgment_packages", "warn",
+                             f"{len(judged)} work package(s) rest on judgment alone, not on measured or published evidence.",
+                             judged))
+    unreviewed = [(p.get("package_id"), w) for p in packages for w in p.get("warnings", []) if "not reviewed" in w]
+    if unreviewed:
+        found.append(Finding("analogy_unreviewed_actuals", "warn",
+                             f"{len(unreviewed)} analogy comparable(s) use actual effort that has not been reviewed: "
+                             f"{unreviewed[0][1]}", sorted({str(pid) for pid, _ in unreviewed})))
+    if (outputs.get("estimate") or {}).get("method") == "mixed":
+        checks = list_checks(session, run.proposal_id, run.id)
+        if not checks:
+            found.append(Finding("no_independent_check", "info", "No independent check has been recorded for this run."))
+        divergent = [c["id"] for c in checks if c["state"] == "divergent_unreconciled"]
+        if divergent:
+            found.append(Finding("check_divergent_unreconciled", "warn",
+                                 "commitment is held until the divergence is reconciled (spec 9.3); Phase 4 enforces this",
+                                 divergent))
+        rows = ((outputs.get("internal") or {}).get("economics")) or []
+        uncalculated = [r for r in rows if isinstance(r, dict) and r.get("status") == "not_calculated"]
+        if uncalculated:
+            found.append(Finding("labor_cost_not_calculated", "info",
+                                 f"Labor cost and margin are not calculated: {uncalculated[0].get('reason')}",
+                                 [str(r.get("row_id")) for r in uncalculated]))
+    return found
+
+
 def evidence_findings(session: Session, run: EngineRun, offer: dict | None = None) -> list[Finding]:
     """``offer`` is the offer being set (set_offer); by default the proposal's stored offer is read."""
     found: list[Finding] = []
@@ -134,4 +195,5 @@ def evidence_findings(session: Session, run: EngineRun, offer: dict | None = Non
     if isinstance(exception, dict) and exception.get("channel") == "mcp":
         found.append(Finding("exception_by_agent", "warn",
                              "The owner-review exception was recorded by an agent over MCP, not confirmed by the owner."))
+    found.extend(_method_findings(session, run))
     return found
