@@ -48,6 +48,7 @@ class Expected:
     package_bases: dict[str, Decimal]  # every non-SFP package, hand-summed from the fixture's lines and comparables
     owned: frozenset[str]
     excluded: frozenset[str]
+    not_in_lane: frozenset[str]        # taxonomy keys this engagement neither owns nor excludes (none lane-required)
     offered_row: str                   # recommended: selectable and meets the target
     short_row: str                     # needs owner review: short of senior hours
     judged: tuple[str, ...]            # non-SFP packages resting on judgment
@@ -62,7 +63,7 @@ EXPECTED = {
         cohort="isbsg_sar2010_t7_team_1_4",
         package_bases={
             "WP-002": Decimal(3 * 12 + 2 * 20 + 4 * 6 + 3 * 8),   # environments, CI/CD, hand-off, training = 124
-            "WP-003": Decimal((180 + (220 - 20)) / 2),             # mean of two reviewed actuals, one adjusted = 190
+            "WP-003": Decimal(180 + (220 - 20)) / 2,               # mean of two reviewed actuals, one adjusted = 190
             "WP-004": Decimal(60),                                 # performance, judgment likely hours
             "WP-005": Decimal(48),                                 # accessibility, judgment likely hours
             "WP-006": Decimal(12 * 2 + 12 * 4 + 12 * 3),           # orchestration, review, rework = 108
@@ -72,6 +73,7 @@ EXPECTED = {
                                       "nfr.accessibility", "ai_oversight.orchestration", "ai_oversight.review",
                                       "ai_oversight.rework"}),
         excluded=frozenset({"delivery.warranty", "nfr.compliance"}),
+        not_in_lane=frozenset({"nfr.availability", "nfr.usability", "delivery.data_migration", "delivery.discovery"}),
         offered_row="R3@30", short_row="R4@30",
         judged=("WP-002", "WP-004", "WP-005", "WP-006"),
         external="2400.00", allowances="3000.00",
@@ -91,6 +93,9 @@ EXPECTED = {
                                       "delivery.handoff", "delivery.data_migration", "delivery.discovery",
                                       "nfr.security"}),
         excluded=frozenset({"delivery.training", "delivery.warranty"}),
+        not_in_lane=frozenset({"nfr.performance", "nfr.availability", "nfr.accessibility", "nfr.usability",
+                               "nfr.compliance", "ai_oversight.orchestration", "ai_oversight.review",
+                               "ai_oversight.rework"}),
         offered_row="R2@30", short_row="R3@30",
         judged=("WP-002", "WP-003", "WP-005", "WP-006"),
         external="0.00", allowances="0.00",
@@ -221,11 +226,11 @@ def test_full_scope_ledger_closed(env, name):
     assert coverage["lane"] == lane
     for key in catalog.lanes[lane].required:
         assert key in owned or key in excluded, f"lane {lane} requires {key}"
-    # every taxonomy key is accounted for exactly once: owned, excluded, or outside this lane and unclaimed
-    status = {key: ("owned" if key in owned else "excluded" if key in excluded else "not_in_lane") for key in catalog.keys}
-    assert set(status) == set(catalog.keys) and owned | excluded <= set(catalog.keys)
-    unclaimed = {key for key, s in status.items() if s == "not_in_lane"}
-    assert not unclaimed & set(catalog.lanes[lane].required) and not unclaimed & FUNCTIONAL
+    # the taxonomy keys neither owned nor excluded are exactly the hand-listed ones, and the three sets partition it
+    unclaimed = set(catalog.keys) - owned - excluded
+    assert unclaimed == expected.not_in_lane
+    assert owned | excluded | expected.not_in_lane == set(catalog.keys)
+    assert len(owned) + len(excluded) + len(expected.not_in_lane) == len(catalog.keys)
     # each in-scope requirement is owned by exactly one functional package, at every functional key
     for r_id in (i.requirement.r_id for i in FULL_SCOPE[name]().requirements):
         for key in FUNCTIONAL:
@@ -247,8 +252,8 @@ def test_full_scope_totals_hand_checked(env, name):
                                   function_list, data.classifications[0], registry(),
                                   EstimateOptions(development_type=data.estimate.development_type,
                                                   priced_state=data.maturity.state))
-    assert sfp_estimate.pdr.constant_ids[1].startswith({"isbsg_sar2010_t7_team_1_4": "pdr.t7.team_1_4",
-                                                        "isbsg_enh2021": "pdr.enh2021"}[expected.cohort])
+    prefix = {"isbsg_sar2010_t7_team_1_4": "pdr.t7.team_1_4", "isbsg_enh2021": "pdr.enh2021"}[expected.cohort]
+    assert f"{prefix}.p50" in sfp_estimate.pdr.constant_ids
     by_id = {p["package_id"]: p for p in out["packages"]}
     assert Decimal(by_id["WP-001"]["base_hours"]) == sfp_estimate.base
     for package_id, hours in expected.package_bases.items():
