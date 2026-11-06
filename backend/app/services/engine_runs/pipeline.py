@@ -413,6 +413,10 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         target = _target(inputs, cp_hours, client_rows, chain_weeks)
         out["menu"] = {"rows": len(client_rows)}
         _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
+        if inputs.packages:
+            from app.services.engine_runs.mixed import add_economics  # mixed imports this module
+
+            add_economics(inputs, estimate, internal_rows, out)
     except _Stop as stop:
         return RunResult(stop.status, stop.reason, out, trace, locators, trace_error)
     except (EstimationError, SlidingRateError, ValueError) as exc:

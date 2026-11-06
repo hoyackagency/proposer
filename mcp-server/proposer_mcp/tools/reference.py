@@ -21,7 +21,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Replace the company profile. Send the full object from get_company_profile with your edits:
         policies (list of strings), past_performance (entries with unique slug ids, title, client_type,
         client_name, may_name_client (default false = anonymous), summary, outcomes, tags, active),
-        default_support_annual_percent, default_payment_terms, and check_severities (export check id -> "block" | "warn" | "off"), upwork_fee_percent and rate_floor. This is a
+        default_support_annual_percent, default_payment_terms, and check_severities (export check id -> "block" | "warn" | "off"), upwork_fee_percent, rate_floor and labor_cost_rates (role -> hourly cost, internal). This is a
         full replace: send every field back, because an omitted field resets to its default. Policies override conflicting constraints in every
         future proposal, so change them only on the owner's instruction."""
         return client.put("/company-profile", json=profile)

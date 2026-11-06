@@ -14,6 +14,7 @@ from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.methods.aggregate import SFP_METHOD, MixedEstimate, assess_mixed_scope, estimate_mixed_scope
 from app.estimation.methods.benchmarks import BenchmarkDecision
 from app.estimation.methods.catalog_loader import MethodCatalog
+from app.estimation.methods.economics import ECONOMICS_NOTE, row_economics
 from app.estimation.methods.trace_mixed import build_mixed_trace
 from app.estimation.registry import Registry
 from app.services.engine_runs.calendar import end_date
@@ -152,3 +153,18 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
     chain_weeks, chain = wait_aware_chain(hours, waits, depends_on, fastest)
     out["schedule"] = {"waits": {k: str(w) for k, w in waits.items()}, "chain": chain, "note": SCHEDULE_NOTE}
     return chain_weeks
+
+
+def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: list[dict], out: dict) -> None:
+    """Internal economics (ECO-01) per priced menu row, under ``outputs.internal`` only. The sell unit is the engine or
+    floor unit before the Upwork gross-up, and the price is the engine fee before it."""
+    rates = inputs.labor_cost.rates if inputs.labor_cost is not None else None
+    rows = []
+    for row in internal_rows:
+        if "engine_fee" not in row:  # an unpriced row
+            continue
+        sell_unit = max(Decimal(row["engine_unit"]), Decimal(row["loaded_floor"]))
+        rows.append({"row_id": row["row_id"], **row_economics(
+            mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs)})
+    out["internal"]["economics"] = rows
+    out["internal"]["economics_note"] = ECONOMICS_NOTE

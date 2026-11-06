@@ -9,6 +9,7 @@ from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.estimation.methods.packages import LaborCostBasis
 from app.estimation.canonical import canonical_json, sha256_of
 from app.estimation.methods.catalog_loader import load_catalog
 from app.estimation.registry import default_paths, registry
@@ -85,9 +86,17 @@ def current_commercial(session: Session, proposal: Proposal) -> Commercial:
     )
 
 
+def current_labor_cost(session: Session) -> LaborCostBasis:
+    """Hoyack's labor cost rates from the company profile (ECO-01); ``rates`` is None when none are set."""
+    rates = get_profile(session).labor_cost_rates
+    return LaborCostBasis(rates=None if not rates else {role: Decimal(str(rate)) for role, rate in rates.items()})
+
+
 def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp") -> EngineRun:
     proposal = _proposal(session, proposal_id)
-    stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal)})
+    # labor cost is service-stamped, never trusted from the caller: only a run with work packages carries it
+    stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal),
+                                        "labor_cost": current_labor_cost(session) if inputs.packages else None})
     snapshot_text = snapshot_id = None
     if inputs.baseline_id is not None:
         from app.services.estimation_evidence.baselines import bound_snapshot, get_baseline  # engine_pricing imports this module
