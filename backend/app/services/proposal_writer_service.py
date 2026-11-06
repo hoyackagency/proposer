@@ -1,4 +1,5 @@
 import functools
+import hashlib
 import json
 import logging
 import logging.handlers
@@ -70,6 +71,53 @@ https://calendly.com/hoyack"""
 
 UPWORK_SIGNATURE_BLOCK = "-Brandon Cross\nCEO, Hoyack LLC"
 
+
+@dataclass(frozen=True)
+class ShortBidVoice:
+    structure: str
+    cta: str
+
+
+SHORT_BID_VOICE_STRUCTURES = (
+    "Open with the outcome the evidence supports, then name the pitfall and its control; put the price and component hints in a second short paragraph when that improves readability.",
+    "Lead with a measured assessment of what can be delivered, move from the delivery pitfall to the bounded scope, and keep the price beside the component hints.",
+    "Start with the client's operational evidence, distinguish today's useful scope from later expansion, and connect the pitfall, price and component hints in that order.",
+    "Use a direct confidence statement grounded in the discovery record, follow with the main delivery risk and its response, then make the commercial detail easy to scan.",
+)
+SHORT_BID_CTAS = (
+    "Would you like me to send the detailed proposal document I've already prepared?",
+    "Should I send over the detailed proposal document that's already prepared?",
+    "Would you like the detailed proposal document I've prepared for this?",
+    "Do you want me to send the detailed proposal document that's already prepared?",
+)
+
+
+def _short_bid_voice(proposal: Proposal) -> ShortBidVoice:
+    identity = proposal.notes if proposal.notes else str(proposal.id)
+    digest = hashlib.sha256(identity.encode("utf-8")).digest()
+    return ShortBidVoice(
+        SHORT_BID_VOICE_STRUCTURES[digest[0] % len(SHORT_BID_VOICE_STRUCTURES)],
+        SHORT_BID_CTAS[digest[1] % len(SHORT_BID_CTAS)],
+    )
+
+
+def short_bid_summary_instruction(proposal: Proposal) -> str:
+    voice = _short_bid_voice(proposal)
+    signature = "" if proposal.upwork_safe else (
+        f" After the CTA, end with this exact signature block:\n{EXECUTIVE_SIGNATURE_BLOCK}"
+    )
+    return (
+        "Short-bid executive_summary requirements (these replace the normal executive-summary requirements):\n"
+        "- Write 2-4 sentences in one or two short paragraphs, roughly 60-100 words. Use a casual, natural voice, becoming measured and serious when the facts warrant it; do not adopt a persona.\n"
+        "- Use evidence-backed confidence about the specific outcome, grounded only in the supplied discovery, scope and pricing facts. Do not invent or embellish facts.\n"
+        "- Name one real pitfall and the practical control for it. State the exact supplied price or rate once without rounding or changing it; if none is supplied, do not invent one.\n"
+        "- Give at most two restrained component hints from the supplied scope, not a full scope recap. You may call the numbers realistic or defensible for today's scope only when the evidence supports it, without repeating stock wording.\n"
+        f"- Use this deterministic voice structure: {voice.structure}\n"
+        "- Do not add generic thanks, hype, right-partner or best-fit claims, an approval request, a repository or access demand, or a video-call CTA.\n"
+        f"- End with this exact final CTA: {voice.cta}{signature}"
+    )
+
+
 PRICING_PAYMENT_TERMS = (
     "Payment terms: Hoyack will invoice 20% of the approved project budget up front as a project deposit. "
     "After kickoff, Hoyack will invoice monthly based on time accrued."
@@ -107,7 +155,10 @@ def short_bid_mode(request: ProposalWriterRequest, *, discovery: str, constraint
 
 
 def _apply_short_bid_and_term(draft: ProposalDraft, request: ProposalWriterRequest, *, discovery: str) -> ProposalDraft:
-    update = {"short_bid": bool(request.short_bid)}
+    update = {
+        "short_bid": bool(request.short_bid),
+        "short_upwork_summary": bool(request.short_upwork_summary),
+    }
     if request.short_bid:
         update["research_plan"] = []
     if draft.pricing_model is not None:
@@ -138,7 +189,7 @@ BUDGET_WITHIN = "This price is within your stated budget of {budget}."
 MONTHLY_WITHIN = "This monthly {noun} ({amount}) is within your stated monthly budget of {budget}."
 MONTHLY_BAND = "Your stated monthly budget is up to {budget}/month."
 RC3_REQUEST_FIELDS = ("target_monthly_budget", "start_date", "target_date", "target_milestone", "blackouts",
-                      "weekly_hours", "engagement_term", "short_bid")
+                      "weekly_hours", "engagement_term", "short_bid", "short_upwork_summary")
 
 
 def _rc3_request_fields(request: ProposalWriterRequest) -> dict:
@@ -387,6 +438,7 @@ def _planning_review(draft: ProposalDraft, extra_fields: dict | None) -> tuple[s
         draft,
         planning_writer_service.allowed_amounts(table),
         planning_writer_service.pricing_allowed_amounts(table),
+        summary_allowed={table.fixed_fee} if draft.short_bid or draft.short_upwork_summary else None,
     )
     if reasons:
         return "needs_review", f"{planning_writer_service.UNEXPECTED_PRICE_REASON}: " + "; ".join(reasons), {"review_reasons": reasons}
@@ -449,11 +501,19 @@ def run_proposal_writer(
     pricing = session.exec(select(PricingModel).where(PricingModel.proposal_id == proposal_id).order_by(PricingModel.created_at.desc())).first()
     requested_terms = request.payment_terms  # only terms the request itself carried are ever stored (WS12)
     if _is_standard_writer_path(proposal, request):
-        short = short_bid_mode(request, discovery=discovery_text(proposal, qa_records),
-                               constraints=request.adversarial_constraints or "", session=session)
+        short = (
+            False
+            if request.short_upwork_summary and request.short_bid is None
+            else short_bid_mode(
+                request,
+                discovery=discovery_text(proposal, qa_records),
+                constraints=request.adversarial_constraints or "",
+                session=session,
+            )
+        )
         request = request.model_copy(update={"payment_terms": _resolve_payment_terms(request, proposal), "short_bid": short,
                                              **({"include_exhibits": False, "research_mode": "off", "allow_research_plan": False} if short else {})})
-    else:
+    elif not _is_planning_request(request):
         request = request.model_copy(update={"short_bid": None})
     snapshot_id = definition.snapshot_id if definition is not None else None
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request,
@@ -1579,16 +1639,23 @@ def _run_writer_tasks(
             "Do not mention discarded, overridden, internal, prior, default, legacy, or conflicting estimates in client-facing fields. "
             "Do not say phrases like 'current pricing record', 'existing estimate', 'should not be sent', 'conflicts with', or 'original estimate'. "
             "Do not add constraints that are not in the provided context. "
-            "The executive_summary is the hype section, not another dry scope recap. It must: "
-            "open by gratefully thanking the client contact by name when available; "
-            "reassure the client that Hoyack is the right choice for this project; "
-            "make the benefits of the proposed scope feel exciting, concrete, and valuable; "
-            "define the scope in confident business language; "
-            "and close with a true call to action telling the client exactly what to do next to start. "
-            "After the call to action, the executive_summary must end with this exact signature block:\n"
-            f"{EXECUTIVE_SIGNATURE_BLOCK}\n"
-            "Keep the excitement credible and grounded in the provided facts. "
-            + ("Write the client-facing sections as full proposal pages, not short section summaries." if not request.short_bid else "")
+            + (short_bid_summary_instruction(proposal) if request.short_bid or request.short_upwork_summary else (
+                "The executive_summary is the hype section, not another dry scope recap. It must: "
+                "open by gratefully thanking the client contact by name when available; "
+                "reassure the client that Hoyack is the right choice for this project; "
+                "make the benefits of the proposed scope feel exciting, concrete, and valuable; "
+                "define the scope in confident business language; "
+                "and close with a true call to action telling the client exactly what to do next to start. "
+                "After the call to action, the executive_summary must end with this exact signature block:\n"
+                f"{EXECUTIVE_SIGNATURE_BLOCK}\n"
+                "Keep the excitement credible and grounded in the provided facts. "
+                "Write the client-facing sections as full proposal pages, not short section summaries."))
+            + (
+                " Outside the executive_summary, write the client-facing sections as full proposal pages, "
+                "not short section summaries."
+                if request.short_upwork_summary and not request.short_bid
+                else ""
+            )
             + "\n\n" + context
         ),
         expected_output="Valid JSON matching the requested keys.",
@@ -1964,7 +2031,7 @@ def _proposal_context(
         resolve_payment_terms(request, proposal, campaigns, request.adversarial_constraints or "", company_profile.get_profile(session),
                               discovery=discovery_text(proposal, qa_records)).text if standard_path else _payment_terms_for_request(request),
         EXECUTIVE_SIGNATURE_BLOCK,
-        short=standard_path and bool(request.short_bid),
+        short=bool(request.short_bid),
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
     experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience) if standard_path else ""
@@ -2107,10 +2174,21 @@ def _sanitize_client_facing_draft(draft: ProposalDraft, *, support_offered: bool
     return ProposalDraft.model_validate(data)
 
 
-def _strengthen_executive_summary(draft: ProposalDraft, client: Client | None) -> ProposalDraft:
-    """Ensure the summary sells the work and ends with a real next step."""
+def _strengthen_executive_summary(
+    draft: ProposalDraft,
+    client: Client | None,
+    *,
+    request: ProposalWriterRequest | None = None,
+    proposal: Proposal | None = None,
+) -> ProposalDraft:
+    """Preserve concise short-summary copy; strengthen and sign normal-bid copy."""
     data = draft.model_dump()
     summary = str(data["executive_summary"]).strip()
+    if request is not None and (request.short_bid or request.short_upwork_summary):
+        data["executive_summary"] = (
+            summary if proposal is not None and proposal.upwork_safe else _ensure_executive_signature(summary)
+        )
+        return ProposalDraft.model_validate(data)
     contact = _contact_first_name(client)
     company = client.company_name if client and client.company_name else "your team"
 
@@ -2255,7 +2333,7 @@ def _finalize_client_facing_draft(draft: ProposalDraft, client: Client | None, r
                                   proposal: Proposal | None = None, session: Session | None = None, today: date | None = None,
                                   qa_records: Sequence[QARecord] | None = None) -> ProposalDraft:
     today = today or date.today()
-    data = _strengthen_executive_summary(draft, client).model_dump()
+    data = _strengthen_executive_summary(draft, client, request=request, proposal=proposal).model_dump()
     method = effective_pricing_method(request, proposal, _proposal_campaigns(proposal) if proposal else [])
     pricing_model = _normalize_writer_pricing(draft.pricing_model, _client_billing_rate(client), request, method, session)
     if pricing_model and session is not None:

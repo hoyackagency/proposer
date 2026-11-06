@@ -789,7 +789,7 @@ def call_answers_writer(prepared: RevisionInput) -> OwnerAnswersRevision:
 # client_monthly_budget, monthly_fee and budget_gap_reason stay licensed because they print.
 UNLICENSED_KEYS = frozenset(
     {"adversarial_estimate_notes", "research_plan", "review_items", "bid_context", "msa_text", "msa_placeholders",
-     "outline", "short_bid", "faster_option", "start_date_assumed", "payment_terms", "engagement_term", "client_dates"}
+     "outline", "short_bid", "short_upwork_summary", "faster_option", "start_date_assumed", "payment_terms", "engagement_term", "client_dates"}
 )
 CHARACTERS_REASON = "Unsupported characters in revised text"
 COMMERCIAL_REASON = "Would author a commercial commitment"
@@ -2683,6 +2683,27 @@ def _restore_budget_statement(raw: dict, candidate: dict) -> None:
         candidate["executive_summary"] = pws.ensure_budget_statement(ProposalDraft.model_validate(candidate)).executive_summary
 
 
+def _restore_short_bid_cta(prepared: RevisionInput, candidate: dict) -> None:
+    if not (prepared.request.short_bid or prepared.request.short_upwork_summary):
+        return
+    from app.services import proposal_writer_service as pws
+
+    original = pws._strip_executive_signature(str(prepared.raw.get("executive_summary") or ""))
+    cta = next((item for item in pws.SHORT_BID_CTAS if original.rstrip().endswith(item)), None)
+    if cta is None or "executive_summary" not in candidate:
+        return
+    current = str(candidate["executive_summary"])
+    body = pws._strip_executive_signature(current).rstrip()
+    for variant in pws.SHORT_BID_CTAS:
+        if body.endswith(variant):
+            body = body[: -len(variant)].rstrip()
+            break
+    body = f"{body} {cta}" if body else cta
+    candidate["executive_summary"] = (
+        pws._ensure_executive_signature(body) if pws._has_executive_signature(current) else body
+    )
+
+
 def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> SimpleNamespace:
     """Remove what the auditor flagged and build the record. Raises AuditUnavailable when an
     audit was needed but is missing or invalid, ProtectedChange on a protected change."""
@@ -2754,6 +2775,7 @@ def conclude(prepared: RevisionInput, screened: Screened, request, audit) -> Sim
         parse_draft(candidate)
     revision = screened.revision
     _restore_budget_statement(raw, candidate)
+    _restore_short_bid_cta(prepared, candidate)
     changed = canonical(candidate) != canonical(raw)
     decisions, counts = normalise_decisions(prepared, revision, dropped, applied)
     status, error, fields = resting_status(candidate)
