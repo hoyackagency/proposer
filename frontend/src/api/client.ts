@@ -916,6 +916,11 @@ export type ModelRotationStatus =
   | { state: "running" }
   | { state: "done"; ok: boolean; status: number; message: string };
 
+export type ModelPresetChange = { profile: string; from: ModelFields; to: ModelFields };
+export type ModelPreset = { name: string; label: string; description: string; changes: ModelPresetChange[] };
+/** GET /llm/model-presets: the declared presets, which one is active (null when custom) and the closest one. */
+export type ModelPresets = { presets: ModelPreset[]; active: string | null; closest: string };
+
 export type LlmStatus = {
   gateway: { ok: boolean; health_status: number | string | null };
   manifest: { present: boolean; age_seconds: number | null; fresh: boolean; verified_at: string | null };
@@ -1248,6 +1253,9 @@ export const api = {
   modelBindings: () => request<ModelBindings>("/llm/model-bindings"),
   rotateModels: (body: SaveModelBindings) =>
     request<ModelRotationRequest>("/llm/model-rotation", { method: "POST", body: JSON.stringify(body) }),
+  modelPresets: () => request<ModelPresets>("/llm/model-presets"),
+  applyPreset: (preset: string) =>
+    request<{ id: string }>("/llm/model-presets/apply", { method: "POST", body: JSON.stringify({ preset }) }),
   modelRotationStatus: (id: string) => request<ModelRotationStatus>(`/llm/model-rotation/${encodeURIComponent(id)}`),
   prepareLayout: (proposalId: string) =>
     request<{ run_id: string; state: string }>(`/proposals/${proposalId}/layout/prepare`, { method: "POST" }),
