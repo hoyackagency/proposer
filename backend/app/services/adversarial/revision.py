@@ -133,7 +133,8 @@ EDIT_RULES = """Edit rules:
     quotes and apostrophes, en and em dashes, the ellipsis and the bullet. No markup (< > [ ]
     {{ }} or backticks: no HTML tags or comments, links or code), no other symbols, special
     spaces or invisible characters.
-- Keep your voice and the client-facing tone. Do not mention the review, reviewers, the panel,
+- Keep your voice (first person singular: I, me, my; never we, us or our) and the client-facing
+  tone. Do not mention the review, reviewers, the panel,
   findings, flags, verdicts, scores, the audit or the auditor in the proposal text, and never
   address the review process. Never write a cluster_key into the proposal text.
 - List the cluster_keys each edit addresses in cluster_keys.

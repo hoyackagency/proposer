@@ -204,7 +204,9 @@ def fake_crew(monkeypatch, db_session):
 # LLM-routing keys): the no-offer crew must stay byte-identical. WS14 (CrewAI retired) keeps the same digest: the
 # personas and task texts moved verbatim, and the context counts are those of the tasks that read earlier output.
 # Re-taken for the Upwork hourly payment type (2026-10-30): its only change is the reworded Upwork payment policy.
-NO_FACTS_CREW_SHA = "e838bb7fc8affb1ff8de4eb6031612c17492fd22fe9d140229c3c6b7e637ede4"
+# Re-taken for the first-person voice (2026-11-07): the writer task carries FIRST_PERSON_VOICE_RULE, says "my price"
+# and "I am the right choice"; the personas and the other task texts are unchanged.
+NO_FACTS_CREW_SHA = "568c30483b3c8b296da22a525d8c77679833ac75b7388e43a2a8a854b9216476"
 
 
 def _crew_fingerprint(crew) -> str:

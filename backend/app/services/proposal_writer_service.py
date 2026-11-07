@@ -71,6 +71,14 @@ https://calendly.com/hoyack"""
 
 UPWORK_SIGNATURE_BLOCK = "-Brandon Cross\nCEO, Hoyack LLC"
 
+# The client-facing voice of every writer pass (draft, section regeneration, master revision).
+FIRST_PERSON_VOICE_RULE = (
+    "Write in the first person singular as Brandon Cross: I, me, my. Never narrate as we, us, our or "
+    "the team; say my team only where delivery by others matters. Hoyack appears only in the signature "
+    "block, payment terms and legal wording. State plainly that I can do this work and how I will "
+    "approach it; do not walk the client through every part of the task."
+)
+
 
 @dataclass(frozen=True)
 class ShortBidVoice:
@@ -109,9 +117,9 @@ def short_bid_summary_instruction(proposal: Proposal) -> str:
     return (
         "Short-bid executive_summary requirements (these replace the normal executive-summary requirements):\n"
         "- Write 2-4 sentences in one or two short paragraphs, roughly 50-90 words. Sound like a sharp, observant friend who is casual but knows when to be serious; use natural contractions and vary sentence lengths without adopting a persona.\n"
-        "- Use evidence-backed confidence about the specific outcome, grounded only in the supplied discovery and scope. Do not invent or embellish facts.\n"
+        "- Write in the first person singular (I, me, my), never we, us or our. Say directly that I can do this work, with evidence-backed confidence about the specific outcome, grounded only in the supplied discovery and scope. Do not invent or embellish facts.\n"
         "- Name one real pitfall and the practical control for it. When it helps, use one clever, unexpected everyday analogy or a dry, deadpan observation that makes the technical point concrete; never force a joke or a metaphor.\n"
-        "- Give at most two restrained component hints from the supplied scope, not a full scope recap or a consulting-style list.\n"
+        "- Give at most two restrained component hints from the supplied scope, not a full scope recap, a task-by-task walkthrough or a consulting-style list.\n"
         f"- Use this deterministic voice structure: {voice.structure}\n"
         "- Never mention price, fee, rate, budget, hours, availability, immediate start, capacity or schedule; the Upwork bid already carries those details. Do not suggest the work may be unsupported because of availability.\n"
         "- Do not add generic thanks, corporate filler, hype, right-partner or best-fit claims, an approval request, a repository or access demand, canned AI disclaimers, or any CTA other than the exact video-or-document choice below.\n"
@@ -120,7 +128,8 @@ def short_bid_summary_instruction(proposal: Proposal) -> str:
 
 
 UPWORK_SUMMARY_FORBIDDEN_RE = re.compile(
-    r"\b(?:fee|fees|price|pricing|rate|rates|budget|cost|costs|charge|charges|availability|available|immediate|hours?|weekly|capacity|calendar|schedule)\b",
+    # "available" is not here: "the available data sources" is scope talk, not an availability claim.
+    r"\b(?:fee|fees|price|pricing|rate|rates|budget|cost|costs|charge|charges|availability|immediate|hours?|weekly|capacity|calendar|schedule)\b",
     re.IGNORECASE,
 )
 
@@ -1572,7 +1581,8 @@ def _run_writer_tasks(
         role="Hoyack Proposal Writer",
         goal="Write a concise, founder-led Hoyack proposal using the approved scope and pricing constraint.",
         backstory=(
-            "You write in Brandon Cross's direct style: practical, specific, business-outcome driven, and honest about uncertainty."
+            "You write as Brandon Cross in the first person singular (I, me, my; never we, us or our): direct, practical, "
+            "specific, business-outcome driven, and honest about uncertainty. You say plainly that you can do the work."
         ),
     )
     pricing_model_expert = llm_tasks.Persona(
@@ -1653,8 +1663,9 @@ def _run_writer_tasks(
             + (ENGINE_PRICING_WRITER_RULE if engine_facts else (
                 "pricing_model must be the exact structured JSON object produced by the Pricing Model Expert. "
                 "The pricing field will be deterministically rendered from pricing_model after generation, so keep it brief if needed. "
-                "If target_budget is present, keep protected scope. In executive_summary, name the client's budget once. If the priced scope exceeds it, say so in one or two plain sentences: the client's figure, Hoyack's price and the reason. "))
-            + "If adversarial constraints are present, apply them faithfully as controlling facts in pricing and scope. "
+                "If target_budget is present, keep protected scope. In executive_summary, name the client's budget once. If the priced scope exceeds it, say so in one or two plain sentences: the client's figure, my price and the reason. "))
+            + FIRST_PERSON_VOICE_RULE + " "
+            "If adversarial constraints are present, apply them faithfully as controlling facts in pricing and scope. "
             "Explicit In Scope, required, critical, must include, or most important items are protected scope. Do not put protected scope in scope_limitations or pricing_model.deferred_items unless the user explicitly removes it. "
             "If budget pressure exists, reduce optional/stretch work, integrations, implementation depth, or polish before removing protected scope. "
             "Do not mention discarded, overridden, internal, prior, default, legacy, or conflicting estimates in client-facing fields. "
@@ -1663,7 +1674,7 @@ def _run_writer_tasks(
             + (short_bid_summary_instruction(proposal) if request.short_bid or request.short_upwork_summary else (
                 "The executive_summary is the hype section, not another dry scope recap. It must: "
                 "open by gratefully thanking the client contact by name when available; "
-                "reassure the client that Hoyack is the right choice for this project; "
+                "reassure the client, in the first person, that I am the right choice for this project; "
                 "make the benefits of the proposed scope feel exciting, concrete, and valuable; "
                 "define the scope in confident business language; "
                 "and close with a true call to action telling the client exactly what to do next to start. "
@@ -2216,20 +2227,20 @@ def _strengthen_executive_summary(
     if not re.search(r"(?i)\b(thank|appreciate|grateful)\b", summary[:450]):
         summary = (
             f"{contact}, thank you for the opportunity to put this proposal together for {company}. "
-            "We appreciate the chance to help turn the workflow you described into a practical first automation win.\n\n"
+            "I appreciate the chance to help turn the workflow you described into a practical first automation win.\n\n"
             f"{summary}"
         )
 
     if not re.search(r"(?i)\b(right|best|strong)\s+(choice|fit|partner)\b|\bHoyack is\b", summary):
         summary += (
-            "\n\nHoyack is the right partner for this project because the approach is grounded in the way the work actually happens: "
-            "start with the real workflow, protect the human review points, build the smallest useful automation first, and expand only when the results justify it."
+            "\n\nI'm the right partner for this project because my approach is grounded in the way the work actually happens: "
+            "I start with the real workflow, protect the human review points, build the smallest useful automation first, and expand only when the results justify it."
         )
 
     if not re.search(r"(?i)\b(next step|move forward|approve|authorize|kickoff|working session)\b", summary[-700:]):
         summary += (
-            "\n\nThe next step is straightforward: approve this proposal, confirm the first working session, and send the source materials we should review first. "
-            "Once that is done, Hoyack can begin the mapping work and move the project from concept into execution."
+            "\n\nThe next step is straightforward: approve this proposal, confirm the first working session, and send the source materials I should review first. "
+            "Once that is done, I can begin the mapping work and move the project from concept into execution."
         )
 
     summary = _ensure_executive_signature(summary)

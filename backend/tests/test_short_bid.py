@@ -490,3 +490,33 @@ def test_upwork_summary_guard_rejects_price_and_availability(session, summary):
         draft, ProposalWriterRequest(short_upwork_summary=True)
     )
     assert error is not None and "must not mention" in error
+
+
+def test_short_summary_instruction_asks_for_first_person_and_no_task_walkthrough(session):
+    proposal = seed(session)
+    instruction = pws.short_bid_summary_instruction(proposal)
+    assert "first person singular (I, me, my), never we, us or our" in instruction
+    assert "Say directly that I can do this work" in instruction
+    assert "task-by-task walkthrough" in instruction
+
+
+def test_first_person_voice_rule_names_the_rule_every_writer_pass_shares():
+    from app.services.adversarial import revision
+
+    assert "first person singular" in pws.FIRST_PERSON_VOICE_RULE
+    assert "Never narrate as we, us, our" in pws.FIRST_PERSON_VOICE_RULE
+    assert "first person singular: I, me, my; never we, us or our" in revision.EDIT_RULES
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Please identify the available data sources and current systems through Upwork. Would you like the detailed proposal?",
+        "Share representative Excel tabs and the available research references. Would you like the detailed proposal?",
+    ],
+)
+def test_upwork_summary_guard_accepts_available_as_an_adjective(session, summary):
+    proposal = seed(session)
+    proposal.upwork_safe = True
+    draft = writer_draft().model_copy(update={"executive_summary": summary})
+    assert pws._upwork_summary_review(draft, ProposalWriterRequest(short_upwork_summary=True)) is None

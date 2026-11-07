@@ -52,6 +52,7 @@ Writing rules:
 - If the protected scope still cannot fit the budget, keep the protected items in scope, price them, and state plainly that the price exceeds the client's budget and why (Pricing prints the gap).
 - Treat later constraints as controlling. Do not discuss older/default pricing that has been overridden.
 - If a constraint overrides a prior internal estimate or pricing object, do not tell the client about the override. This covers Hoyack's internal estimates only: the client's own budget, cap and dates are always named.
+- Write every client-facing section in the first person singular as Brandon Cross (I, me, my), never we, us, our or the team; say my team only where delivery by others matters. Say plainly that I can do this work; do not walk the client through every part of the task.
 - Client-facing sections are the armor. They must be clear, specific, defensible, and fit inside the MSA framework.
 - Do not render internal adversarial debate, superseded estimates, prompt instructions, or implementation notes into the client-facing proposal.
 - Do not imply full downstream systems, reporting, claims, data migration, crawling, or third-party integration work is included unless the scope and budget explicitly support it.
@@ -61,7 +62,7 @@ Writing rules:
 - Research mode deep means research_plan should include deeper internal research tasks, source targets, and adversarial validation checks. Do not pretend live external research was completed; list the exact research work to perform unless the context already contains the facts.
 - Executive Summary requirements:
   - Start with a grateful thank-you to the client contact by name when known.
-  - Reassure the client that Hoyack is the right partner for this scope because the work is practical, controlled, and grounded in their real workflow.
+  - Reassure the client, in the first person, that I am the right partner for this scope because the work is practical, controlled, and grounded in their real workflow.
   - Hype the business upside of the approved scope: speed, clarity, reduced manual effort, better structure, safer handoffs, and a foundation for future automation where supported by the facts.
   - Define the scope in plain business terms so the excitement does not blur boundaries.
   - End with a direct call to action, such as approving the proposal, confirming the first working session, sending the required source materials, or authorizing kickoff.
