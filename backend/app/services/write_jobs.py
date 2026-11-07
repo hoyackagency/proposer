@@ -176,13 +176,32 @@ def payload_for(payload: Any) -> dict:
     return payload.model_dump(mode="json", exclude_unset=True)
 
 
+def job_active(session: Session, proposal_id: UUID) -> bool:
+    """Whether the proposal has a background write queued or running."""
+    return session.exec(select(WriteJob.id).where(WriteJob.proposal_id == proposal_id,
+                                                  WriteJob.status.in_(ACTIVE))).first() is not None
+
+
+def writer_running(session: Session, proposal_id: UUID) -> bool:
+    """Whether a proposal_writer run for the proposal is running (a synchronous write, or a job's own run)."""
+    return session.exec(select(AgentRun.id).where(AgentRun.proposal_id == proposal_id,
+                                                  AgentRun.agent_name == "proposal_writer",
+                                                  AgentRun.status == "running")).first() is not None
+
+
+def refuse_sync_write(session: Session, proposal_id: UUID) -> None:
+    """One writer at a time per proposal across both paths: a synchronous write raises WriteBusy while a background
+    write for the proposal is queued or running."""
+    if job_active(session, proposal_id):
+        raise WriteBusy()
+
+
 def enqueue(session: Session, proposal_id: UUID, kind: str, payload: dict) -> WriteJob:
-    """Queue one write. WriteBusy when the proposal already has one queued or running (the unique index backs this)."""
+    """Queue one write. WriteBusy when the proposal already has one queued or running (the unique index backs this), or
+    while a synchronous write for it is running."""
     if kind not in WRITE_KINDS:
         raise ValueError(f"unknown write kind {kind!r}")
-    active = session.exec(select(WriteJob.id).where(WriteJob.proposal_id == proposal_id,
-                                                    WriteJob.status.in_(ACTIVE))).first()
-    if active is not None:
+    if job_active(session, proposal_id) or writer_running(session, proposal_id):
         raise WriteBusy()
     job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued")
     session.add(job)

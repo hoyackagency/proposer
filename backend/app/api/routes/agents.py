@@ -78,6 +78,14 @@ def _queue_write(session: SessionDep, proposal_id: UUID, kind: str, payload) -> 
     return JSONResponse(status_code=202, content=WriteJobRead.model_validate(job).model_dump(mode="json"))
 
 
+def _refuse_sync_write(session: SessionDep, proposal_id: UUID) -> None:
+    """409 while a background write for the proposal is queued or running: one writer at a time per proposal."""
+    try:
+        write_jobs.refuse_sync_write(session, proposal_id)
+    except write_jobs.WriteBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/write-proposal", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
 def write_proposal(
     proposal_id: UUID,
@@ -89,6 +97,7 @@ def write_proposal(
         raise HTTPException(status_code=404, detail="Proposal not found")
     if background:
         return _queue_write(session, proposal_id, "write_proposal", payload)
+    _refuse_sync_write(session, proposal_id)
     try:
         return write_jobs.run_write(session, proposal_id, "write_proposal", payload, writer=run_proposal_writer)
     except ValidationError as exc:
@@ -127,6 +136,7 @@ def write_proposal_from_input(
     )
     if background:
         return _queue_write(session, proposal_id, "write_from_input", payload)
+    _refuse_sync_write(session, proposal_id)  # before the notes are saved: a refused write changes nothing
     # The job runs these same two steps (write_jobs.run_write); the notes are saved before the writer's error mapping.
     try:
         prepared = write_jobs.prepare(session, proposal_id, "write_from_input", payload)

@@ -1,0 +1,403 @@
+"""Concurrent review panels (spec B2, Task 7): run_worker keeps up to pipeline_concurrency panels in flight, each reviewer
+profile has that many lease slots, a quarantine on one slot stops every panel's use of the profile, and layout kits run
+on their own thread instead of waiting behind panels.
+
+Every wait is an Event or Barrier with a bounded timeout; the tests never sleep for correctness. The worker loops poll
+with poll_seconds=0 and the main thread waits on a bounded deadline for the database to show the outcome."""
+
+# ruff: noqa: F811 — pytest injects imported fixtures into test arguments
+
+import json
+import threading
+import time
+
+import pytest
+from sqlmodel import Session, select
+
+from app.core.config import get_settings
+from app.models import AgentRun, Proposal, QARecord
+from app.models.adversarial import ReviewAttempt, ReviewJob, ReviewPanel, ReviewRound
+from app.schemas.adversarial import PanelConfig, RevisionEdit
+from app.services import hermes_client
+from app.services import proposal_writer_service as pws
+from app.services.adversarial import store
+from app.services.adversarial import worker
+from app.services.adversarial.packet import canonical
+from app.services.adversarial.service import ACTIVE, TERMINAL
+from app.services.adversarial.transport import UncertainExecution
+from app.services.layout import editor
+from app.services.layout.kit import LayoutKit, PullLine
+from tests.layout.test_editor import SHORT, scripted_call, settle_dispatch
+from tests.test_adversarial import CLEAN, FakeTransport, concern, env, launch, reset, writer  # noqa: F401
+
+WAIT = 10.0      # the longest any test thread waits on an event
+DEADLINE = 60.0  # the longest a test waits for the database to settle
+PROFILE = "adversary-ceo-sol"
+BASE = "profile:" + PROFILE
+
+
+@pytest.fixture
+def cap(monkeypatch):
+    def set_cap(value):
+        monkeypatch.setattr(get_settings(), "pipeline_concurrency", value)
+    return set_cap
+
+
+def add_proposal(engine, pid, title):
+    """Another proposal with the fixture proposal's discovery record and latest draft (its review dispatch stays queued)."""
+    with Session(engine) as s:
+        a = s.get(Proposal, pid)
+        b = Proposal(client_id=a.client_id, title=title, msa_template="none")
+        s.add(b)
+        s.flush()
+        for record in s.exec(select(QARecord).where(QARecord.proposal_id == pid)).all():
+            s.add(QARecord(proposal_id=b.id, section=record.section, question_key=record.question_key,
+                           question=record.question, answer=record.answer))
+        latest = pws._latest_writer_run(s, pid)
+        s.add(AgentRun(proposal_id=b.id, agent_name="proposal_writer", output_json=latest.output_json, input_json="{}",
+                       model_used="test-writer"))
+        s.commit()
+        return b.id
+
+
+def panels_for(env, count):
+    """`count` proposals (the fixture's and copies), each with a launched panel, oldest first: [(proposal_id, panel_id)]."""
+    engine, pid = env
+    out = [(pid, launch(env))]
+    for n in range(1, count):
+        other = add_proposal(engine, pid, f"Acme pilot {n}")
+        out.append((other, launch((engine, other))))
+    return out
+
+
+def statuses(engine, panel_ids):
+    with Session(engine) as s:
+        return [s.get(ReviewPanel, p).status for p in panel_ids]
+
+
+def wait_for(condition, what):
+    """Wait on the database (bounded): the worker threads do the work, the main thread only reads."""
+    deadline = time.monotonic() + DEADLINE
+    pause = threading.Event()
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        pause.wait(0.02)
+
+
+def run_workers(engine, done, what, *, loops=1, layout=False, **kwargs):
+    """Start `loops` run_worker threads (and the layout worker when asked), wait for `done`, stop and join them."""
+    stop = threading.Event()
+    kwargs = dict(dict(transport_factory=FakeTransport, poll_seconds=0), **kwargs)
+    threads = [threading.Thread(target=worker.run_worker, args=(engine, stop), kwargs=kwargs, daemon=True,
+                                name=f"test-review-loop-{n}") for n in range(loops)]
+    if layout:
+        threads.append(threading.Thread(target=editor.run_layout_worker, args=(engine, stop), kwargs={"poll_seconds": 0},
+                                        daemon=True, name="test-layout-loop"))
+    for thread in threads:
+        thread.start()
+    try:
+        wait_for(done, what)
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(timeout=WAIT)
+    assert not any(t.is_alive() for t in threads), "a worker loop did not stop"
+
+
+class Probe:
+    """Shared state the per-panel transports report into."""
+
+    def __init__(self, need=0):
+        self.lock = threading.Lock()
+        self.need = need                  # panels that must be inside a review call at once
+        self.all_in = threading.Event()
+        self.timed_out = False
+        self.inside = {}                  # panel id -> reviewer calls now in flight
+        self.peak = 0                     # most panels with a call in flight at once
+        self.first_entry = []             # panel ids in the order their first review call started
+        self.calls = []                   # (panel id, profile)
+        self.factories = 0
+
+    def enter(self, panel):
+        with self.lock:
+            self.inside[panel] = self.inside.get(panel, 0) + 1
+            if panel not in self.first_entry:
+                self.first_entry.append(panel)
+            self.peak = max(self.peak, sum(1 for n in self.inside.values() if n))
+            if self.need and len(self.first_entry) >= self.need:
+                self.all_in.set()
+
+    def leave(self, panel):
+        with self.lock:
+            self.inside[panel] -= 1
+
+    def wait_all_in(self):
+        if self.need and not self.all_in.wait(WAIT):
+            with self.lock:
+                self.timed_out = True
+            self.all_in.set()  # fail fast: the rest of the calls stop waiting
+
+
+def transport(probe, *, review=None, negative=False):
+    """A transport factory: one instance per panel (process_panel builds one), answering CLEAN, or REVISE from the
+    CFO seat when `negative`. Concurrent calls on one profile are allowed (FakeTransport asserts they never happen)."""
+
+    class Concurrent(FakeTransport):
+        def __init__(self, cfg):
+            super().__init__(cfg)
+            with probe.lock:
+                probe.factories += 1
+
+        def review(self, r, packet, attempt_id, attestation):
+            panel = packet["panel_run_id"]
+            probe.enter(panel)
+            try:
+                with probe.lock:
+                    probe.calls.append((panel, r.profile))
+                probe.wait_all_in()
+                if review is not None:
+                    review(r, packet)
+                result = dict(CLEAN)
+                if negative and r.profile == "adversary-cfo-astra":
+                    result = dict(CLEAN, verdict="REVISE", findings=[concern(packet)])
+                return canonical(result), r.expected_model, {"total_tokens": 100}, {"packet_sha256": packet["packet_sha256"]}
+            finally:
+                probe.leave(panel)
+
+    return Concurrent
+
+
+def test_three_panels_run_concurrently_at_cap_3(env, cap):
+    cap(3)
+    engine = env[0]
+    pairs = panels_for(env, 3)
+    ids = [p for _, p in pairs]
+    probe = Probe(need=3)
+    run_workers(engine, lambda: all(s in TERMINAL for s in statuses(engine, ids)), "three panels to settle",
+                transport_factory=transport(probe))
+    assert not probe.timed_out, "the three panels were never inside a review call at the same time"
+    assert probe.peak == 3 and set(probe.first_entry) == {str(p) for p in ids}
+    assert statuses(engine, ids) == ["completed"] * 3
+    assert len(probe.calls) == 48  # 16 reviewers per panel, each once
+
+
+def test_cap_1_is_serial(env, cap):
+    """Today's behaviour: one panel at a time, oldest first."""
+    cap(1)
+    engine = env[0]
+    pairs = panels_for(env, 2)
+    ids = [p for _, p in pairs]
+    probe = Probe()
+    run_workers(engine, lambda: all(s in TERMINAL for s in statuses(engine, ids)), "two panels to settle",
+                transport_factory=transport(probe))
+    assert probe.peak == 1
+    assert probe.first_entry == [str(p) for p in ids]
+    assert statuses(engine, ids) == ["completed"] * 2
+
+
+def test_same_panel_never_processed_twice(env, cap, monkeypatch):
+    """Two run_worker loops share one engine (two processes, or a restart overlap). Each panel's first review call waits
+    until the other loop has tried, and failed, to take that panel's coordinator lease: the lease is what keeps a panel
+    to one worker, and every reviewer job still runs exactly once."""
+    cap(3)
+    engine = env[0]
+    pairs = panels_for(env, 2)
+    ids = [p for _, p in pairs]
+    contested = {str(p): threading.Event() for p in ids}
+    real_acquire = store.acquire
+
+    def acquire(engine_, key, owner, seconds):
+        got = real_acquire(engine_, key, owner, seconds)
+        if key.startswith("panel:") and not got and key[len("panel:"):] in contested:
+            contested[key[len("panel:"):]].set()
+        return got
+
+    monkeypatch.setattr(store, "acquire", acquire)
+    waited = []
+
+    def hold_until_contested(r, packet):
+        event = contested[packet["panel_run_id"]]
+        if not event.is_set():
+            waited.append(event.wait(WAIT))
+
+    probe = Probe()
+    run_workers(engine, lambda: all(s in TERMINAL for s in statuses(engine, ids)), "two panels to settle", loops=2,
+                transport_factory=transport(probe, review=hold_until_contested))
+    assert all(e.is_set() for e in contested.values()), "the second loop never tried a panel the first one held"
+    assert all(waited)  # a call that waited saw the contest; one that started after it had nothing to wait for
+    assert probe.factories == 2  # process_panel got past the coordinator lease once per panel
+    assert len(probe.calls) == 32 and len(set(probe.calls)) == 32
+    with Session(engine) as s:
+        attempts = s.exec(select(ReviewAttempt.job_id)).all()
+    assert len(attempts) == 32 and len(set(attempts)) == 32  # one attempt per reviewer job, never a second
+    assert statuses(engine, ids) == ["completed"] * 2
+
+
+def test_revision_lands_on_its_own_proposal(env, cap):
+    """Three panels revise at once; each master revision is saved on the panel's own proposal, from its own findings."""
+    cap(3)
+    engine = env[0]
+    pairs = panels_for(env, 3)
+    tags = {str(panel): name for (_, panel), name in zip(pairs, ("alpha", "bravo", "charlie"))}
+    reviser = writer(lambda prepared: [RevisionEdit(
+        section="executive_summary", content=f"Proposed approach with buyer acceptance for the {tags[prepared.panel_id]} pilot.",
+        cluster_keys=[f["cluster_key"] for f in prepared.findings])])
+    probe = Probe(need=3)
+    ids = [p for _, p in pairs]
+    run_workers(engine, lambda: all(s in TERMINAL for s in statuses(engine, ids)), "three panels to settle",
+                transport_factory=transport(probe, negative=True), reviser=reviser)
+    assert not probe.timed_out and len(reviser.calls) == 3
+    with Session(engine) as s:
+        for proposal_id, panel_id in pairs:
+            panel = s.get(ReviewPanel, panel_id)
+            assert panel.revision_status == "applied", panel.revision_status
+            selected = s.get(AgentRun, panel.selected_run_id)
+            assert selected.proposal_id == proposal_id
+            latest = pws._latest_writer_run(s, proposal_id)
+            assert latest.id == selected.id
+            summary = json.loads(latest.output_json)["executive_summary"]
+            own = tags[str(panel_id)]
+            assert f"the {own} pilot" in summary, summary
+            assert not any(f"the {t} pilot" in summary for t in tags.values() if t != own), summary
+
+
+def test_quarantined_slot_fails_other_panels_fast(env, cap, monkeypatch):
+    """Review Focus 5. Slots 1 and 2 of one profile are held elsewhere, so two panels race for slot 0. The panel that
+    gets it has an uncertain call, which quarantines slot 0. The other panel, waiting for a slot, fails that seat at its
+    next poll with the unchanged message, well inside its time budget; a later panel fails the seat before it waits."""
+    cap(3)
+    engine = env[0]
+    for slot in (1, 2):
+        assert store.acquire(engine, f"{BASE}:{slot}", "elsewhere", 600)
+    waiting = threading.Event()
+    real_slot = store.acquire_slot
+
+    def acquire_slot(engine_, base, owner, seconds, slots):
+        key = real_slot(engine_, base, owner, seconds, slots)
+        if base == BASE and key is None:
+            waiting.set()
+        return key
+
+    monkeypatch.setattr(store, "acquire_slot", acquire_slot)
+    seen_waiting = []
+
+    def uncertain_once_other_waits(r, packet):
+        if r.profile == PROFILE:
+            seen_waiting.append(waiting.wait(WAIT))
+            raise UncertainExecution("upstream still executing")
+
+    pairs = panels_for(env, 2)
+    ids = [p for _, p in pairs]
+    probe = Probe()
+    started = time.monotonic()
+    run_workers(engine, lambda: all(s in TERMINAL for s in statuses(engine, ids)), "two panels to settle",
+                transport_factory=transport(probe, review=uncertain_once_other_waits))
+    elapsed = time.monotonic() - started
+    assert seen_waiting == [True], "exactly one panel called the profile, after the other was waiting for a slot"
+    with Session(engine) as s:
+        errors = sorted(j.error for j in s.exec(select(ReviewJob).join(ReviewRound)
+                                                 .where(ReviewJob.profile == PROFILE, ReviewRound.panel_id.in_(ids))).all())
+        others = s.exec(select(ReviewJob).join(ReviewRound).where(ReviewJob.profile != PROFILE,
+                                                                   ReviewRound.panel_id.in_(ids))).all()
+        budget = min(PanelConfig.model_validate_json(s.get(ReviewPanel, p).config_json).max_duration_seconds for p in ids)
+    assert errors == ["Profile quarantined after an uncertain request.",
+                      "Reviewer request outcome is unknown; profile quarantined pending operator recovery."]
+    assert all(j.status == "completed" for j in others) and len(others) == 30
+    assert elapsed < WAIT * 2 < budget  # failed within a poll of the quarantine, not at budget expiry
+    assert store.quarantined(engine, BASE + ":0") and store.quarantined_any(engine, BASE, 3)
+    assert not store.quarantined(engine, BASE + ":1")  # the other slots stay as they were
+
+    # A later panel fails the seat at once, before it ever waits for a slot.
+    later = add_proposal(engine, env[1], "Acme later pilot")
+    panel = launch((engine, later))
+    worker.process_panel(engine, panel, transport(Probe()))
+    with Session(engine) as s:
+        (job,) = s.exec(select(ReviewJob).join(ReviewRound).where(ReviewJob.profile == PROFILE,
+                                                                   ReviewRound.panel_id == panel)).all()
+        assert job.error == "Profile has an unknown in-flight request; operator recovery is required."
+        assert s.exec(select(ReviewAttempt).where(ReviewAttempt.job_id == job.id)).all() == []
+
+
+def test_layout_kit_runs_while_panel_runs(env, cap, monkeypatch):
+    """Proposal A's panel is inside a review call; proposal B (no review of its own) has a queued kit. The layout worker
+    runs B's kit then, instead of waiting for A's panel to settle."""
+    cap(1)
+    engine, pid = env
+    other = add_proposal(engine, pid, "Acme kit pilot")
+    settle_dispatch(engine, other)
+    kit_called = threading.Event()
+    seen = []
+    answer = scripted_call(LayoutKit(draft_hash="x", pull_lines=[PullLine(section="Overview & Objectives", text=SHORT)]), seen)
+
+    def call(profile, system, user, **options):
+        kit_called.set()
+        return answer(profile, system, user, **options)
+
+    monkeypatch.setattr(hermes_client, "chat_json_raw", call)
+    with Session(engine) as s:
+        kit_id = editor.enqueue_layout_kit(s, other, reason="on_demand").id
+        s.commit()
+    panel = launch(env)
+    during = []
+
+    def hold_for_kit(r, packet):
+        if not during:
+            during.append(kit_called.wait(WAIT))
+            with Session(engine) as s:
+                during.append(s.get(ReviewPanel, panel).status in ACTIVE)
+
+    def done():
+        with Session(engine) as s:
+            return s.get(ReviewPanel, panel).status in TERMINAL and s.get(AgentRun, kit_id).status == "completed"
+
+    run_workers(engine, done, "the panel to settle and the kit to complete", layout=True,
+                transport_factory=transport(Probe(), review=hold_for_kit))
+    assert during == [True, True], "the kit did not run while the panel was inside a review call"
+    with Session(engine) as s:
+        assert s.get(ReviewPanel, panel).status == "completed"
+
+
+def test_status_reads_the_last_pass_before_the_finalized_draft(env, monkeypatch):
+    """The automatic-review status reads the answers (and so the last pass) before the finalized draft. On Postgres each
+    statement sees what was committed when it ran; read the other way round, a pass completing between the two reads
+    showed completed beside the older finalized draft (the intermittent tests/pipeline/test_standard.py failure)."""
+    from app.services.adversarial import answers
+    from app.services.adversarial.dispatch import automatic_result
+
+    engine, pid = env
+    panel = launch(env)
+    worker.process_panel(engine, panel, FakeTransport)
+    order = []
+    real_summary, real_finalized = answers.summary, answers.finalized_run_id
+    monkeypatch.setattr(answers, "summary", lambda *a, **k: order.append("summary") or real_summary(*a, **k))
+    monkeypatch.setattr(answers, "finalized_run_id", lambda *a, **k: order.append("finalized") or real_finalized(*a, **k))
+    with Session(engine) as s:
+        data = automatic_result(s, pid)
+    assert data["terminal"] and data["finalized_run_id"]
+    assert order.index("summary") < order.index("finalized"), order
+
+
+def test_operator_recovery_clears_every_quarantined_slot(env, monkeypatch, capsys):
+    """scripts/recover_adversarial_profile.py clears the profile's quarantined slots (and a bare pre-slot key), and
+    leaves a held, unquarantined slot alone."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    engine = env[0]
+    for key in (BASE + ":0", BASE + ":2", BASE):
+        assert store.acquire(engine, key, "hung", 600)
+        store.quarantine(engine, key, "hung")
+    assert store.acquire(engine, BASE + ":1", "busy", 600)
+    path = Path(__file__).resolve().parents[1] / "scripts" / "recover_adversarial_profile.py"
+    spec = importlib.util.spec_from_file_location("recover_adversarial_profile", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    monkeypatch.setattr(script, "engine", engine)
+    monkeypatch.setattr(script, "configure", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["recover", "--profile", PROFILE, "--reason", "upstream checked", "--confirm-upstream-idle"])
+    script.main()
+    assert "quarantine cleared" in capsys.readouterr().out
+    assert not store.quarantined_any(engine, BASE, 3)
+    assert not store.acquire(engine, BASE + ":1", "other", 600)  # the held slot is still held

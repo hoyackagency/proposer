@@ -4362,7 +4362,9 @@ def test_uncertain_gateway_timeout_quarantines_profile_without_retry(env):
     data = result(env, panel)
     assert data["verdict"] == "BLOCKED"
     assert all(len(j["attempts"]) == 1 for j in data["rounds"][0]["jobs"])
-    assert store.quarantined(env[0], "profile:adversary-ceo-sol")
+    # The quarantine sits on the lease slot the call held, and stops every slot of the profile (spec B2).
+    assert store.quarantined(env[0], "profile:adversary-ceo-sol:0")
+    assert store.quarantined_any(env[0], "profile:adversary-ceo-sol", 1)
 
 
 @pytest.mark.parametrize(

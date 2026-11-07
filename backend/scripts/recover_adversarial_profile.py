@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 from app.core.db import engine
 from app.core.logging import configure
 from app.models.adversarial import ReviewAttempt, ReviewJob, ReviewLease, now
+from app.services.adversarial import store
 from app.services.adversarial.transport import redact
 
 
@@ -25,9 +26,9 @@ def main():
     if not args.profile.startswith("adversary-") or not args.reason.strip():
         parser.error("A reviewer profile and recovery reason are required")
     with Session(engine) as session:
-        key = "profile:" + args.profile
-        lease = session.get(ReviewLease, key)
-        if not lease or lease.expires_at < 1e19:
+        # Every quarantined lease of the profile: its numbered slots (spec B2) and the bare key from before slots.
+        keys = store.quarantined_keys(session, "profile:" + args.profile)
+        if not keys:
             parser.error(
                 "This profile is not quarantined; active leases cannot be cleared"
             )
@@ -49,7 +50,7 @@ def main():
             session.add(attempt)
         session.execute(
             delete(ReviewLease).where(
-                ReviewLease.key == key, ReviewLease.expires_at >= 1e19
+                ReviewLease.key.in_(keys), ReviewLease.expires_at >= store.QUARANTINED
             )
         )
         session.commit()

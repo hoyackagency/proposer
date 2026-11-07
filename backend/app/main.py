@@ -43,6 +43,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     stop = threading.Event()
     if settings.adversarial_worker_enabled:
         threading.Thread(target=run_worker, args=(engine, stop), daemon=True, name="adversarial-worker").start()
+        # Layout kits run on their own thread, one at a time, so a kit never waits behind running panels (spec B2).
+        from app.services.layout.editor import run_layout_worker
+        layout = threading.Thread(target=run_layout_worker, args=(engine, stop), daemon=True, name="layout-worker")
+        layout.start()
+        logging.getLogger("uvicorn.error").info("%s thread started", layout.name)
     from app.services.visuals.worker import run_worker as run_visuals_worker
     if settings.visuals_worker_enabled:
         visuals = threading.Thread(target=run_visuals_worker, args=(engine, stop), daemon=True, name="visuals-worker")

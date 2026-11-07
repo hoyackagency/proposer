@@ -526,6 +526,62 @@ def test_sync_write_unchanged(api, engine, proposal, monkeypatch):
     assert (snapshot.status_code, snapshot.json()["detail"]) == (404, "Definition snapshot not found")
 
 
+def test_sync_write_409_while_background_job_active(api, engine, proposal, fake_writer, monkeypatch):
+    """One writer at a time per proposal across both paths: a synchronous write is refused while a background job for
+    the proposal is queued or running, and the writer is never called; another proposal is unaffected."""
+    import app.api.routes.agents as routes
+    from app.services import write_jobs
+
+    def never(*args, **kwargs):
+        raise AssertionError("the synchronous writer must not run while a background write is active")
+
+    monkeypatch.setattr(routes, "run_proposal_writer", never)
+    assert api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true").status_code == 202
+    for state in ("queued", "running"):
+        if state == "running":
+            job_id = write_jobs.claim_next(engine, 1)
+        for path, body in (("write-from-input", {"input_text": "Notes."}), ("write-proposal", {})):
+            refused = api.post(f"/api/v1/proposals/{proposal.id}/agents/{path}", json=body)
+            assert (refused.status_code, refused.json()) == (409, {"detail": BUSY}), (state, path)
+    with Session(engine) as session:
+        assert session.exec(select(routes.QARecord).where(routes.QARecord.proposal_id == proposal.id)).all() == []
+    write_jobs.execute(engine, job_id)
+
+    def writer(session, proposal_id, request, **kwargs):
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="completed")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        return run
+
+    monkeypatch.setattr(routes, "run_proposal_writer", writer)
+    assert api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal").status_code == 200  # the job finished
+
+
+def test_enqueue_409_while_sync_writer_running(api, engine, proposal, fake_writer):
+    """The other direction: while a proposal_writer run for the proposal is running (a synchronous write in progress),
+    a background write is refused; once that run settles it queues."""
+    url = f"/api/v1/proposals/{proposal.id}/agents/write-from-input?background=true"
+    with Session(engine) as session:
+        run = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status="running")
+        session.add(run)
+        session.commit()
+        run_id = run.id
+    refused = api.post(url, json={"input_text": "Notes."})
+    assert (refused.status_code, refused.json()) == (409, {"detail": BUSY})
+    with Session(engine) as session:
+        from app.models.write_job import WriteJob
+
+        assert session.exec(select(WriteJob)).all() == []
+        other = AgentRun(proposal_id=proposal.id, agent_name="layout_editor", status="running")  # not a writer
+        session.add(other)
+        settled = session.get(AgentRun, run_id)
+        settled.status = "completed"
+        session.add(settled)
+        session.commit()
+    assert api.post(url, json={"input_text": "Notes."}).status_code == 202
+
+
 # --- the job runner ---------------------------------------------------------------------------------------------------
 
 def test_a_failed_background_write_records_a_redacted_error(engine, proposal, monkeypatch):

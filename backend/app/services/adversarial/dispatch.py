@@ -253,6 +253,16 @@ def automatic_result(session, proposal_id, run_id=None):
     )
     revision = service.revision_detail(session, panel) if panel else None
     revision_run_id = revision["run_id"] if revision else None
+    # Read the answers (and so the last pass) before the finalized draft. On Postgres each statement sees what was
+    # committed when it ran, so a pass that completes between two reads must not show as completed while the finalized
+    # draft was read before it: read in this order, a pass shown completed is already the finalized draft.
+    read = answers.state(session, panel, report or None) if panel else None
+    owner_needed = _owner_needed(session, round, revision, report or None, read)
+    answer_summary = (
+        answers.summary(session, panel, owner_needed, read)
+        if panel
+        else dict(answered=0, pending=0, owner_needed=0, can_apply=False, last_pass=None)
+    )
     if panel and (revision_run_id or terminal):
         # The latest completed answer pass's draft, else the master revision, else the base.
         finalized = str(answers.finalized_run_id(session, panel))
@@ -261,8 +271,6 @@ def automatic_result(session, proposal_id, run_id=None):
     else:
         finalized = None
     current = _latest_writer_run(session, proposal_id)
-    read = answers.state(session, panel, report or None) if panel else None
-    owner_needed = _owner_needed(session, round, revision, report or None, read)
     return dict(
         automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,
@@ -282,9 +290,7 @@ def automatic_result(session, proposal_id, run_id=None):
         decisions=revision["counts"] if revision else empty_counts(),
         owner_needed=owner_needed,
         # Owner answers per claim and the latest answer pass.
-        answers=answers.summary(session, panel, owner_needed, read)
-        if panel
-        else dict(answered=0, pending=0, owner_needed=0, can_apply=False, last_pass=None),
+        answers=answer_summary,
         # New wording the writer authored in the finalized draft, by the master revision and by
         # every completed answer pass (listed in the panel detail and the report): more than zero
         # means the owner reads it before sending.
