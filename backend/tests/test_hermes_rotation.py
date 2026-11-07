@@ -881,6 +881,17 @@ def test_the_watcher_unit_outlasts_an_apply_and_its_rollback():
     assert rotation.STALE_RUNNING_SECONDS > timeout
 
 
+def test_the_screen_gives_up_after_the_watcher_unit_can_have_run():
+    import re
+
+    unit = (REPO / "hermes" / "systemd" / "proposer-model-rotation.service.in").read_text()
+    timeout = int(re.search(r"^TimeoutStartSec=(\d+)$", unit, re.M).group(1))
+    source = (REPO / "frontend" / "src" / "ModelsReview.tsx").read_text()
+    match = re.search(r"GIVE_UP_MS\s*=\s*(\d+)\s*\*\s*(\d+)\s*\*\s*(\d+)", source)
+    assert match, "GIVE_UP_MS must be a product of integer literals"
+    assert int(match.group(1)) * int(match.group(2)) * int(match.group(3)) > timeout * 1000
+
+
 # --- the host checks the endpoint and the reviewer's model again (I1, I3) -------------------------------------------
 
 def _forge(state, request_id, **fields):

@@ -314,6 +314,22 @@ remove the entry the same way. A request stuck in `requests/` with the watcher r
 in the journal) means a state folder is a link or owned by someone else: remove it and run `bootstrap.py --apply`,
 which recreates the folders 0700.
 
+Also know these limits:
+
+- A request the host can never process leaves submit answering 409 and the watcher retriggering. On the host,
+  `rm hermes/state/requests/*.json`, then check `journalctl --user -u proposer-model-rotation.service` for why.
+- The Hermes-in-Docker compose variant has no host watcher, so rotation needs the host watcher; without it requests
+  only queue.
+- A watcher killed mid-apply is not rolled back. Attestation names the pending override. Remove the entry from
+  `hermes/state/profile-overrides.yaml` and run `python hermes/bootstrap.py --apply` from the main checkout.
+- The rollback restart is not preceded by a new in-flight check.
+- Hermes sessions that bypass Proposer, such as a ceo chat on the gateway, are invisible to the in-flight check; a
+  restart cuts them.
+- A crashed job row left `running` blocks rotation. Find it in the tables `reviewpanel`, `reviewanswerpass`,
+  `agentrun`, `proposal_visual_request` and `proposal_visual_judgement` (rows still `running` or queued long after
+  the API restarted). The owner settles it (finish or fail the row); the in-flight endpoint names what blocks.
+- The image must be rebuilt when `profiles.yaml` changes (the backend container carries a copy of the declaration).
+
 Or edit the profile's `model`, `provider`, `base_url` or `reasoning_effort` in `hermes/profiles.yaml`, then:
 
 ```bash

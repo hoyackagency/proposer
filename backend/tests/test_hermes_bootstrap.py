@@ -564,6 +564,23 @@ def test_a_legacy_override_file_blocks_the_bootstrap(env, capsys):
     assert "blocked  move hermes/profile-overrides.yaml to hermes/state/" in out and "Traceback" not in out
 
 
+def test_the_rotation_watcher_restarts_only_when_its_units_changed(env, runner):
+    watcher = ["restart", "proposer-model-rotation.path"]
+    assert run(env, "--apply", systemd=True) == 0
+    assert watcher in runner.systemctl()
+    (env["units"] / "proposer-review-manifest.timer").write_text("[Timer]\n")  # another unit: no watcher restart
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert ["daemon-reload"] in runner.systemctl() and watcher not in runner.systemctl()
+    (env["units"] / "proposer-model-rotation.path").write_text("[Path]\n")  # an upgraded watcher: re-armed
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert watcher in runner.systemctl()
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert runner.systemctl() == []
+
+
 def test_an_installed_gateway_unit_keeps_its_path(env):
     env["units"].mkdir()
     (env["units"] / "hermes-gateway.service").write_text('[Service]\nEnvironment="PATH=/machine/bin:/usr/bin"\n')
@@ -578,6 +595,7 @@ def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
     assert runner.systemctl() == [["daemon-reload"], ["enable", "hermes-gateway.service"],
                                   ["enable", "proposer-review-manifest.timer"],
                                   ["enable", "--now", "proposer-model-rotation.path"],
+                                  ["restart", "proposer-model-rotation.path"],
                                   ["restart", "hermes-gateway.service"], ["start", "proposer-review-manifest.timer"]]
     verify_at = next(i for i, call in enumerate(runner.calls) if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)])
     start_at = runner.calls.index(["systemctl", "--user", "start", "proposer-review-manifest.timer"])
@@ -605,7 +623,7 @@ def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
 
 def test_a_failed_systemctl_call_blocks_without_a_traceback(env, monkeypatch, capsys):
     def failing(argv):
-        if argv[:3] == ["systemctl", "--user", "restart"]:
+        if argv[:4] == ["systemctl", "--user", "restart", "hermes-gateway.service"]:
             return subprocess.CompletedProcess(argv, 1, "", "Unit hermes-gateway.service not found.")
         return subprocess.CompletedProcess(argv, 0, "0\n", "")
 

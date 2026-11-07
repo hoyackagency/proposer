@@ -580,6 +580,9 @@ def apply_units(changes: list[Change]) -> None:
         _systemctl("enable", "proposer-review-manifest.timer")
         # Starts the watcher only. It does not restart the gateway until a rotation request arrives.
         _systemctl("enable", "--now", "proposer-model-rotation.path")
+        # An active path unit does not re-arm on enable, so an upgraded watcher would keep its old PathModified watch.
+        if any(path.name.startswith("proposer-model-rotation.") for change in changes for path in change.files):
+            _systemctl("restart", "proposer-model-rotation.path")
 
 
 STATE_QUEUE_DIRS = ("requests", "results")
