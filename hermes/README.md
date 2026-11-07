@@ -354,6 +354,17 @@ resolves it: it runs Hermes's own resolver with the gateway process's Python and
 profile, and compares the answer with the declaration. The line is `ok       stale budget <profile>`, or
 `blocked` with what was resolved. It runs only when nothing is pending, so after `--apply` and on a clean `--check`.
 
+### Model presets
+
+A preset is a named model mapping declared in `hermes/presets.yaml` (Standard and Low-cost bidding). It holds no
+profile names, only rules: each rule's `match` (any of `model`, `provider`, `base_url`, `reasoning_effort`) must equal
+a profile's declared fields, and then its `set` fields replace them. `hermes/presets.py` resolves a preset over
+`profiles.yaml` into one binding per profile; Standard has no rules and so is the declaration itself.
+
+To add Balanced, append an entry under `presets:` with a `label`, a `description` and its `rules`, for example
+`- match: {model: gpt-6-astra}` / `set: {reasoning_effort: high}`. Every `set` model must be one a rotation may use
+(listed in `verified_models` for reviewers).
+
 ## 7. Update Hermes
 
 1. Update the Hermes install to the new release.

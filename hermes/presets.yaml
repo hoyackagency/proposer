@@ -1,0 +1,14 @@
+# Named model presets. A preset is a set of rules applied over the binding profiles.yaml declares: each rule's
+# `match` fields (model, provider, base_url, reasoning_effort) must all equal a profile's declared fields, and then
+# its `set` fields replace them. hermes/presets.py resolves this; nothing here names a profile.
+presets:
+  standard:
+    label: Standard
+    description: Flagship quality. The declared mapping in profiles.yaml.
+    rules: []
+  low-cost:
+    label: Low-cost bidding
+    description: Every gpt-6-astra slot runs gpt-6-luna at high effort. Sol, DeepSeek and Grok are unchanged.
+    rules:
+      - match: {model: gpt-6-astra}
+        set: {model: gpt-6-luna, reasoning_effort: high}
