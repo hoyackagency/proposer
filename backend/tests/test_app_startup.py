@@ -64,3 +64,28 @@ def test_the_write_worker_recovers_interrupted_writes_before_it_starts(monkeypat
         if thread.name == "write-worker":
             thread.join(timeout=5)
     assert order == ["recover", "worker"]
+
+
+def test_startup_recovers_interrupted_writes_even_with_the_worker_off(monkeypatch) -> None:
+    from app.services import write_jobs
+
+    order = []
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(write_jobs, "recover_interrupted", lambda engine: order.append("recover") or 0)
+    monkeypatch.setattr(write_jobs, "run_write_worker", lambda engine, stop: order.append("worker"))
+    assert main.settings.write_worker_enabled is False
+    with TestClient(main.app):
+        pass
+    assert order == ["recover"]
+
+
+def test_startup_recovery_skips_a_database_without_the_table(monkeypatch) -> None:
+    import app.core.db as db
+    from sqlalchemy.pool import StaticPool
+
+    from app.services import write_jobs
+
+    bare = db.make_engine("sqlite://", poolclass=StaticPool)
+    monkeypatch.setattr(write_jobs, "recover_interrupted", lambda engine: (_ for _ in ()).throw(AssertionError("ran")))
+    assert write_jobs.recover_at_startup(bare) == 0
+    bare.dispose()

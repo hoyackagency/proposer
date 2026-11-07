@@ -50,13 +50,13 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # uvicorn.error keeps its own handler, so this line also shows under uvicorn's formatting in
         # `docker compose logs backend` (the spec's ops check that the worker started).
         logging.getLogger("uvicorn.error").info("%s thread started", visuals.name)
+    from app.services import write_jobs
+    try:
+        # Before the worker starts, and whether or not it does: a write the last process was running can't finish.
+        write_jobs.recover_at_startup(engine)
+    except Exception:
+        LOGGER.exception("write job recovery failed")
     if settings.write_worker_enabled:
-        from app.services import write_jobs
-        try:
-            # Before the worker starts: a write the last process was running can't finish, so it fails clearly.
-            write_jobs.recover_interrupted(engine)
-        except Exception:
-            LOGGER.exception("write job recovery failed")
         writes = threading.Thread(target=write_jobs.run_write_worker, args=(engine, stop), daemon=True,
                                   name="write-worker")
         writes.start()

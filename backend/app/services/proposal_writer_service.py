@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -505,9 +505,14 @@ def run_proposal_writer(
     request: ProposalWriterRequest | None = None,
     *,
     definition: DefinitionInput | None = None,
+    on_run_created: Callable[[AgentRun], None] | None = None,
 ) -> AgentRun:
     """Write a draft. With ``definition`` (an immutable snapshot of this proposal) the writer reads the snapshot
-    text in place of the mutable meeting_notes row, and the run records and links the snapshot (guide §7)."""
+    text in place of the mutable meeting_notes row, and the run records and links the snapshot (guide §7).
+
+    ``on_run_created`` is called with the running run as soon as it is committed, before any model call: a background
+    write records the run id on its job there, so a restart can fail exactly that run. If the callback raises, the run
+    is marked failed and the error propagates; the writer never runs a run nobody can recover."""
     started = time.perf_counter()
     request = request or ProposalWriterRequest()
     proposal = session.get(Proposal, proposal_id)
@@ -538,6 +543,17 @@ def run_proposal_writer(
     snapshot_id = definition.snapshot_id if definition is not None else None
     run = _create_running_writer_run(session, proposal, client, qa_records, pricing, request,
                                      definition_snapshot_id=snapshot_id)
+    if on_run_created is not None:
+        try:
+            on_run_created(run)
+        except Exception as exc:
+            session.rollback()
+            run.status = "failed"
+            run.error_message = hermes_client.redact(f"{type(exc).__name__}: {exc}")
+            run.completed_at = datetime.now(timezone.utc)
+            session.add(run)
+            session.commit()
+            raise
     if snapshot_id is not None:
         _link_definition_snapshot(session, snapshot_id, run)
     # Every model call below is ledgered against this proposal and run (WS14); each call site names its caller.
