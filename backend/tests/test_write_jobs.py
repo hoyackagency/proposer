@@ -582,6 +582,40 @@ def test_enqueue_409_while_sync_writer_running(api, engine, proposal, fake_write
     assert api.post(url, json={"input_text": "Notes."}).status_code == 202
 
 
+def test_startup_fails_orphaned_sync_writer_run(engine, proposal):
+    """A synchronous write a restart cut leaves its writer run running for good. At startup that run fails with the
+    interrupted message, so it no longer blocks background writes; the recorded run of a queued job is left alone, and so
+    is a running run of another agent."""
+    from app.models.write_job import WriteJob
+    from app.services import write_jobs
+
+    with Session(engine) as session:
+        orphan = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status="running")
+        owned = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status="running")
+        kit = AgentRun(proposal_id=proposal.id, agent_name="layout_editor", status="running")
+        session.add_all([orphan, owned, kit])
+        session.flush()
+        session.add(WriteJob(proposal_id=proposal.id, kind="write_proposal", payload_json="{}", status="queued",
+                             agent_run_id=owned.id))
+        session.commit()
+        ids = orphan.id, owned.id, kit.id
+    with Session(engine) as session:
+        with pytest.raises(write_jobs.WriteBusy):
+            write_jobs.enqueue(session, proposal.id, "write_proposal", {})
+    write_jobs.recover_at_startup(engine)
+    with Session(engine) as session:
+        orphan, owned, kit = (session.get(AgentRun, i) for i in ids)
+        assert (orphan.status, orphan.error_message) == ("failed", INTERRUPTED) and orphan.completed_at
+        assert owned.status == "running" and owned.error_message is None
+        assert kit.status == "running"
+        for job in session.exec(select(WriteJob)).all():
+            session.delete(job)
+        owned.status = "completed"
+        session.add(owned)
+        session.commit()
+        assert write_jobs.enqueue(session, proposal.id, "write_proposal", {}).status == "queued"
+
+
 # --- the job runner ---------------------------------------------------------------------------------------------------
 
 def test_a_failed_background_write_records_a_redacted_error(engine, proposal, monkeypatch):

@@ -401,3 +401,125 @@ def test_operator_recovery_clears_every_quarantined_slot(env, monkeypatch, capsy
     assert "quarantine cleared" in capsys.readouterr().out
     assert not store.quarantined_any(engine, BASE, 3)
     assert not store.acquire(engine, BASE + ":1", "other", 600)  # the held slot is still held
+
+
+def test_three_shot_panels_never_wait_at_cap_3(env, cap, monkeypatch):
+    """Three panels with 3 shots per seat at cap 3. A panel's shots of one profile are serialized by their own lease, so a
+    panel holds at most one slot of a profile and no panel ever waits for a slot another panel holds. The first seat's
+    three shots start together (dispatch orders 1-3, inner concurrency 3): its first shot waits until a second shot of
+    the same panel and profile has either entered a review call (an overlap) or been refused the shot lease."""
+    cap(3)
+    engine = env[0]
+    first_profile = PanelConfig().reviewers[0].profile
+    pid = env[1]
+    pairs = [(pid, launch(env, shots_per_role_model=3))]
+    for n in (1, 2):
+        other = add_proposal(engine, pid, f"Acme shot pilot {n}")
+        pairs.append((other, launch((engine, other), shots_per_role_model=3)))
+    ids = [p for _, p in pairs]
+    lock = threading.Lock()
+    inside, overlaps, slot_waits = {}, [], []
+    second = {str(p): threading.Event() for p in ids}
+    real_acquire, real_slot = store.acquire, store.acquire_slot
+
+    def acquire(engine_, key, owner, seconds):
+        got = real_acquire(engine_, key, owner, seconds)
+        if not got and key.startswith(f"profile:{first_profile}:panel:"):
+            second[key.rsplit(":", 1)[1]].set()
+        return got
+
+    def acquire_slot(engine_, base, owner, seconds, slots):
+        key = real_slot(engine_, base, owner, seconds, slots)
+        if key is None:
+            with lock:
+                slot_waits.append(base)
+        return key
+
+    monkeypatch.setattr(store, "acquire", acquire)
+    monkeypatch.setattr(store, "acquire_slot", acquire_slot)
+    waited = []
+
+    def review(r, packet):
+        panel = packet["panel_run_id"]
+        with lock:
+            n = inside.get((panel, r.profile), 0) + 1
+            inside[(panel, r.profile)] = n
+            if n > 1:
+                overlaps.append((panel, r.profile))
+                second[panel].set()
+        try:
+            if r.profile == first_profile and not second[panel].is_set():
+                waited.append(second[panel].wait(WAIT))
+        finally:
+            with lock:
+                inside[(panel, r.profile)] -= 1
+
+    probe = Probe(need=3)
+    run_workers(engine, lambda: all(s in TERMINAL for s in statuses(engine, ids)), "three 3-shot panels to settle",
+                transport_factory=transport(probe, review=review))
+    assert not probe.timed_out and probe.peak == 3
+    assert overlaps == [], overlaps
+    assert slot_waits == [], slot_waits
+    assert all(waited)  # a first shot that waited saw its second shot refused (or overlap, caught above)
+    assert all(e.is_set() for e in second.values()), "a second shot of the first seat never contended"
+    assert len(probe.calls) == 144 and statuses(engine, ids) == ["completed"] * 3
+
+
+def test_cap_1_skips_a_panel_another_worker_holds(env, cap):
+    """Head of line: at cap 1 the oldest panel's coordinator lease is held by another worker; the loop moves on and runs
+    the next panel instead of retrying the held one."""
+    cap(1)
+    engine = env[0]
+    (_, held), (_, nxt) = panels_for(env, 2)
+    assert store.acquire(engine, "panel:" + str(held), "another-process", 600)
+    probe = Probe()
+    run_workers(engine, lambda: statuses(engine, [nxt]) == ["completed"], "the next panel to complete",
+                transport_factory=transport(probe))
+    assert probe.first_entry == [str(nxt)]
+    assert statuses(engine, [held]) == ["queued"]
+
+
+def test_quarantine_found_right_after_the_claim_gives_the_slot_back(env, cap, monkeypatch):
+    """A quarantine set between the last check and the slot claim: the job gives the slot back and fails with the waiting
+    message, without calling the profile."""
+    cap(3)
+    engine = env[0]
+    real_slot = store.acquire_slot
+
+    def acquire_slot(engine_, base, owner, seconds, slots):
+        key = real_slot(engine_, base, owner, seconds, slots)
+        if base == BASE and key is not None:
+            assert store.acquire(engine_, BASE + ":2", "hung", 600)
+            store.quarantine(engine_, BASE + ":2", "hung")
+        return key
+
+    monkeypatch.setattr(store, "acquire_slot", acquire_slot)
+    probe = Probe()
+    panel = launch(env)
+    worker.process_panel(engine, panel, transport(probe))
+    with Session(engine) as s:
+        (job,) = s.exec(select(ReviewJob).join(ReviewRound).where(ReviewJob.profile == PROFILE,
+                                                                   ReviewRound.panel_id == panel)).all()
+        assert job.error == "Profile quarantined after an uncertain request."
+        assert s.exec(select(ReviewAttempt).where(ReviewAttempt.job_id == job.id)).all() == []
+    assert (str(panel), PROFILE) not in probe.calls
+    assert store.acquire(engine, BASE + ":0", "next", 600)  # slot 0 was given back
+
+
+def test_panels_run_on_daemon_threads(env, cap, monkeypatch):
+    """Interpreter exit (a container stop) never joins a running panel: the loop starts each panel on a daemon thread."""
+    cap(2)
+    engine = env[0]
+    ids = [p for _, p in panels_for(env, 2)]
+    seen, both = [], threading.Event()
+
+    def fake_process(engine_, panel_id, *args):
+        seen.append((panel_id, threading.current_thread().daemon))
+        if len({p for p, _ in seen}) == 2:
+            both.set()
+        both.wait(WAIT)
+
+    monkeypatch.setattr(worker, "process_panel", fake_process)
+    run_workers(engine, both.is_set, "both panels to start")
+    assert {p for p, _ in seen} == set(ids)  # the fake leaves them active, so the loop starts them again: fine here
+    assert all(daemon for _, daemon in seen)

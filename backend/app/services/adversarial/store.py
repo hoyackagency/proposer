@@ -149,3 +149,12 @@ def quarantined_any(engine, base, slots):
     current cap; a slot at or above it (left by a higher cap) and the bare pre-slot key count as well."""
     with Session(engine) as s:
         return bool(quarantined_keys(s, base))
+
+
+def held_keys(session, keys):
+    """The keys among `keys` whose lease an owner holds now (unexpired; a quarantine counts as held)."""
+    if not keys:
+        return set()
+    return set(session.exec(
+        select(ReviewLease.key).where(ReviewLease.key.in_(keys), ReviewLease.expires_at >= time.time())
+    ).all())

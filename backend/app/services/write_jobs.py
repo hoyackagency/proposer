@@ -405,7 +405,29 @@ def recover_at_startup(engine) -> int:
 
     if not inspect(engine).has_table(WriteJob.__tablename__):
         return 0
-    return recover_interrupted(engine)
+    count = recover_interrupted(engine)
+    fail_orphaned_writer_runs(engine)
+    return count
+
+
+def fail_orphaned_writer_runs(engine) -> int:
+    """At startup: every proposal_writer run still running that is not the recorded run of a queued or running job fails
+    with INTERRUPTED. One backend process runs every write, so at startup such a run (a synchronous write a restart cut)
+    is dead; left running it would block background writes for its proposal (enqueue's writer_running) for good."""
+    with Session(engine) as session:
+        owned = set(session.exec(select(WriteJob.agent_run_id).where(WriteJob.status.in_(ACTIVE),
+                                                                     WriteJob.agent_run_id.is_not(None))).all())
+        runs = [run for run in session.exec(select(AgentRun).where(AgentRun.agent_name == "proposal_writer",
+                                                                   AgentRun.status == "running"))
+                if run.id not in owned]
+        now = _now()
+        for run in runs:
+            run.status, run.error_message, run.completed_at = "failed", INTERRUPTED, now
+            session.add(run)
+        session.commit()
+    if runs:
+        LOG.warning("write_job.orphaned_writer_runs_failed count=%d", len(runs))
+    return len(runs)
 
 
 def job_for(session: Session, proposal_id: UUID, job_id: UUID) -> WriteJob | None:
