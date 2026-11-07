@@ -1073,6 +1073,14 @@ def _start_daemon(fn, *args) -> Future:
     return future
 
 
+def _pass_queued(engine) -> bool:
+    """Whether any owner-answer pass is queued (the rows process_passes selects), as one cheap existence query."""
+    with Session(engine) as s:
+        return s.exec(
+            select(ReviewAnswerPass.id).where(ReviewAnswerPass.status == "queued").limit(1)
+        ).first() is not None
+
+
 def _rotation_pending() -> bool:
     from app.services import model_rotation
 
@@ -1090,7 +1098,7 @@ def run_worker(
     poll_seconds=2,
 ):
     """The review loop: dispatch new reviews, keep up to pipeline_concurrency panels running at once (oldest first), and
-    run owner-answer passes. Layout kits run on their own thread (editor.run_layout_worker).
+    run owner-answer passes (a queued pass takes a freed slot ahead of the next queued panel). Layout kits run on their own thread (editor.run_layout_worker).
 
     The loop only starts panels; each runs on a daemon thread under its coordinator lease "panel:<id>", which keeps a
     panel to one worker across loops and processes. A panel is not started while its proposal's layout kit is running,
@@ -1115,6 +1123,12 @@ def run_worker(
                 # pass begins on one model and ends on the next. Running panels finish; the host waits for them.
                 stop_event.wait(poll_seconds)
                 continue
+            # A queued owner-answer pass takes a freed slot before the next queued panel, so a panel backlog never
+            # starves it into expiry (answers.settle_expired). It runs in this loop thread while fewer than cap panels
+            # are in progress; panels then start only with the slots that remain. At cap 1 that keeps the loop
+            # sequential: the pass runs between two panels, never beside one.
+            if len(in_progress) < cap and not stop_event.is_set() and _pass_queued(engine):
+                process_passes(engine, stop_event, answer_writer, auditor)
             with Session(engine, expire_on_commit=False) as s:
                 rows = list(
                     s.exec(
@@ -1138,7 +1152,8 @@ def run_worker(
                 )
             # Owner-answer passes run in this loop thread and count against the cap: one runs only while fewer than
             # cap panels are in progress, and no panel starts while it runs (the loop is busy). At cap 1 a pass never
-            # overlaps a panel, as when panels ran one after another.
+            # overlaps a panel, as when panels ran one after another. This call also settles interrupted and expired
+            # passes each loop, and runs a pass queued while the panels above were being started.
             if len(in_progress) < cap and not stop_event.is_set():
                 process_passes(engine, stop_event, answer_writer, auditor)
         except Exception:

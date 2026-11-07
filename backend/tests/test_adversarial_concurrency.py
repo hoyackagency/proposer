@@ -652,3 +652,139 @@ def test_no_panel_started_while_rotation_pending(env, cap, monkeypatch):
         stop.set()
         loop.join(timeout=WAIT)
     assert sorted(started) == sorted(ids)
+
+
+def _queue_pass(engine, proposal_id, panel_id):
+    """A queued owner-answer pass on the panel (its own round), as apply_review_answers queues one."""
+    from uuid import uuid4
+
+    from app.models.adversarial import ReviewAnswerPass
+
+    with Session(engine) as s:
+        number = len(s.exec(select(ReviewRound.id).where(ReviewRound.panel_id == panel_id)).all()) + 100
+        round_ = ReviewRound(panel_id=panel_id, number=number, revision_id="r", packet_json="{}", packet_hash="p",
+                             content_hash="c", draft_json="{}", expected_jobs=0)
+        s.add(round_)
+        s.flush()
+        item = ReviewAnswerPass(panel_id=panel_id, round_id=round_.id, proposal_id=proposal_id, base_run_id=uuid4(),
+                                status="queued", answers_json="{}")
+        s.add(item)
+        s.commit()
+        return item.id
+
+
+def _pass_status(engine, pass_id):
+    from app.models.adversarial import ReviewAnswerPass
+
+    with Session(engine) as s:
+        return s.get(ReviewAnswerPass, pass_id).status
+
+
+class Gated:
+    """Fake panels that each block on their own gate, and a fake pass runner, recording one shared event order."""
+
+    def __init__(self, monkeypatch):
+        self.lock = threading.Lock()
+        self.events = []          # ("panel", id) when a panel starts, ("pass", id) when a pass runs
+        self.running = 0          # panels in progress
+        self.overlap = []
+        self.gates = {}
+
+    def gate(self, panel_id):
+        with self.lock:
+            return self.gates.setdefault(panel_id, threading.Event())
+
+    def panel(self, engine_, pid, *args):
+        with self.lock:
+            self.events.append(("panel", pid))
+            self.running += 1
+        self.gate(pid).wait(WAIT)
+        _settle(engine_, pid)
+        with self.lock:
+            self.running -= 1
+
+    def run_pass(self, engine_, pass_id, *args):
+        from app.models.adversarial import ReviewAnswerPass
+
+        with self.lock:
+            self.events.append(("pass", pass_id))
+            self.overlap.append(self.running)
+        with Session(engine_) as s:
+            item = s.get(ReviewAnswerPass, pass_id)
+            item.status = "completed"
+            s.add(item)
+            s.commit()
+
+    def started(self, kind):
+        with self.lock:
+            return [i for k, i in self.events if k == kind]
+
+
+def test_cap_1_queued_pass_runs_before_next_queued_panel(env, cap, monkeypatch):
+    """N1: at cap 1 a queued owner-answer pass runs as soon as the current panel finishes, ahead of the next queued
+    panel, so a steady stream of panels never starves it into expiry; it never overlaps a panel."""
+    cap(1)
+    engine = env[0]
+    pairs = panels_for(env, 3)
+    ids = [p for _, p in pairs]
+    g = Gated(monkeypatch)
+    monkeypatch.setattr(worker, "process_panel", g.panel)
+    monkeypatch.setattr(worker, "process_pass", g.run_pass)
+    stop = threading.Event()
+    loop = threading.Thread(target=worker.run_worker, args=(engine, stop),
+                            kwargs={"transport_factory": FakeTransport, "poll_seconds": 0}, daemon=True)
+    loop.start()
+    try:
+        wait_for(lambda: g.started("panel") == ids[:1], "the first panel to start")
+        pass_id = _queue_pass(engine, pairs[0][0], ids[0])
+        g.gate(ids[0]).set()
+        wait_for(lambda: g.started("pass") == [pass_id] or len(g.started("panel")) > 1,
+                 "the pass or the next panel after the first panel")
+        assert g.started("pass") == [pass_id], f"the next panel started ahead of the queued pass: {g.events}"
+        wait_for(lambda: len(g.started("panel")) == 2, "the second panel after the pass")
+        for pid in ids:
+            g.gate(pid).set()
+        wait_for(lambda: all(s in TERMINAL for s in statuses(engine, ids)), "every panel to settle")
+    finally:
+        for pid in ids:
+            g.gate(pid).set()
+        stop.set()
+        loop.join(timeout=WAIT)
+    assert not loop.is_alive()
+    assert [k for k, _ in g.events] == ["panel", "pass", "panel", "panel"], g.events
+    assert g.overlap == [0], "a pass ran while a panel was in progress at cap 1"
+    assert _pass_status(engine, pass_id) == "completed"
+
+
+def test_cap_3_pass_not_starved_by_panel_backlog(env, cap, monkeypatch):
+    """N1 at cap 3: with more queued panels than slots, a freed slot goes to the queued pass before the next panel."""
+    cap(3)
+    engine = env[0]
+    pairs = panels_for(env, 5)
+    ids = [p for _, p in pairs]
+    g = Gated(monkeypatch)
+    monkeypatch.setattr(worker, "process_panel", g.panel)
+    monkeypatch.setattr(worker, "process_pass", g.run_pass)
+    stop = threading.Event()
+    loop = threading.Thread(target=worker.run_worker, args=(engine, stop),
+                            kwargs={"transport_factory": FakeTransport, "poll_seconds": 0}, daemon=True)
+    loop.start()
+    try:
+        wait_for(lambda: g.started("panel") == ids[:3], "the first three panels to start")
+        pass_id = _queue_pass(engine, pairs[0][0], ids[0])
+        g.gate(ids[0]).set()
+        wait_for(lambda: g.started("pass") == [pass_id] or len(g.started("panel")) > 3,
+                 "the pass or a fourth panel after a slot frees")
+        assert g.started("pass") == [pass_id], f"a queued panel took the freed slot ahead of the pass: {g.events}"
+        wait_for(lambda: len(g.started("panel")) == 4, "the fourth panel after the pass")
+        for pid in ids:
+            g.gate(pid).set()
+        wait_for(lambda: all(s in TERMINAL for s in statuses(engine, ids)), "every panel to settle")
+    finally:
+        for pid in ids:
+            g.gate(pid).set()
+        stop.set()
+        loop.join(timeout=WAIT)
+    assert not loop.is_alive()
+    assert g.overlap == [2], "the pass should use the one freed slot while two panels run"
+    assert _pass_status(engine, pass_id) == "completed"
