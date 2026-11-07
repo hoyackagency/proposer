@@ -214,14 +214,22 @@ The backend container mounts `./hermes/state` read-only and only `./hermes/state
 declaration, the SOULs and the unit templates are the image's baked copy, and the container can write neither the
 results nor the override file. The flow:
 
-1. `POST /api/v1/llm/model-rotation` checks the profile names and answers `202 {"id": ...}`. It writes
+1. `POST /api/v1/llm/model-rotation` checks the profile names, the endpoint and the reviewers' model, and answers
+   `202 {"id": ..., "warnings": [...]}`. The `(provider, base_url)` pair must be one a profile in `profiles.yaml`
+   declares, or one listed under its top-level `rotation_endpoints:`; anything else is refused with "provider <p> at
+   <url> is not an endpoint declared in profiles.yaml". `base_url` must be `https://`, or `http://localhost` /
+   `http://127.0.0.1`. A reviewer seat can only move to a model listed under `verified_models:` (its verified context
+   window, which the manifest records as `context_tokens`); otherwise "add it to verified_models in profiles.yaml
+   first". `warnings` includes "the review panel would use fewer than four distinct models" when that is true. A
+   profile rotated onto a provider that signs in with a key (`ollama-cloud`: `OLLAMA_API_KEY`) gets that key name in
+   its `.env`, even when its declaration lists no `extra_env`. It writes
    `hermes/state/requests/<id>.json` atomically (a temporary file renamed into place). While a request is queued or
    running, a second POST answers `409 a rotation is already pending`. A review that is queued or running is refused
    with 409 too.
 2. On the host, `proposer-model-rotation.path` (`DirectoryNotEmpty=` on `hermes/state/requests`) starts
    `hermes/rotate_request.py`. It needs only the standard library and yaml (no backend packages). It writes
    `hermes/state/results/<id>.json` as `{"state": "running"}`, checks the request again (its fields, the profile
-   names, the saved credentials: an OAuth token in `auth.json`, or `OLLAMA_API_KEY` in the secrets file or that
+   names, the endpoint and the reviewers' model as above, the saved credentials: an OAuth token in `auth.json`, or `OLLAMA_API_KEY` in the secrets file or that
    profile's `.env`), writes the override file, and runs `bootstrap.py --apply --only <profiles>`, which restarts the
    gateway. A rotation is all or nothing: if that apply fails (a non-zero exit, a timeout), the override file is put
    back byte for byte and the same `--apply --only` runs again to restore the previous models; the result says

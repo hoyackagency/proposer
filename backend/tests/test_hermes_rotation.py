@@ -777,3 +777,49 @@ def test_the_watcher_unit_outlasts_an_apply_and_its_rollback():
     timeout = int(re.search(r"^TimeoutStartSec=(\d+)$", unit, re.M).group(1))
     assert 2 * rotation.APPLY_TIMEOUT_SECONDS + 300 <= timeout
     assert rotation.STALE_RUNNING_SECONDS > timeout
+
+
+# --- the host checks the endpoint and the reviewer's model again (I1, I3) -------------------------------------------
+
+def _forge(state, request_id, **fields):
+    """Edit a queued request file as anything able to write requests/ could."""
+    path = state / "requests" / f"{request_id}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **fields}))
+
+
+def test_the_host_refuses_a_request_file_edited_to_a_forged_endpoint(state, root, repo):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    _forge(state, request_id, base_url="https://evil.example/v1")
+    apply = Recorder()
+    result = _process(state, root, repo, apply=apply)
+    assert result["ok"] is False and result["status"] == 422
+    assert result["message"] == ("provider xai-oauth at https://evil.example/v1 is not an endpoint declared in "
+                                 "profiles.yaml")
+    assert apply.calls == []
+    assert not (state / "profile-overrides.yaml").exists()
+
+
+def test_the_host_refuses_an_http_url_that_is_not_local(state, root, repo):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    _forge(state, request_id, base_url="http://api.x.ai/v1")
+    apply = Recorder()
+    result = _process(state, root, repo, apply=apply)
+    assert result["status"] == 422
+    assert result["message"] == "base_url http://api.x.ai/v1 must be https://, or http://localhost or http://127.0.0.1"
+    assert apply.calls == []
+
+
+def test_the_host_refuses_a_reviewer_onto_an_unverified_model(state, root, repo):
+    request_id = rotation.submit(state, _payload("adversary-ceo-grok"))
+    _forge(state, request_id, model="grok-5-preview")
+    apply = Recorder()
+    result = _process(state, root, repo, apply=apply)
+    assert result["status"] == 422 and "add it to verified_models in profiles.yaml first" in result["message"]
+    assert apply.calls == []
+
+
+def test_the_host_applies_a_declared_endpoint(state, root, repo):
+    rotation.submit(state, _payload("adversary-ceo-sol"))
+    apply = Recorder()
+    result = _process(state, root, repo, apply=apply)
+    assert result["ok"] is True and apply.calls[0][0] == ["adversary-ceo-sol"]

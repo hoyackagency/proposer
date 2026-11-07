@@ -40,13 +40,15 @@ def hermes_root() -> Path:
     return Path(os.environ.get("HERMES_ROOT", Path.home() / ".hermes"))
 
 
-def submit_rotation(payload: SaveBindings, *, directory: Path | None = None) -> str:
-    """Queue the rotation and return its id. 422 for an unknown profile, 409 while another rotation is pending."""
+def submit_rotation(payload: SaveBindings, *, directory: Path | None = None) -> tuple[str, list[str]]:
+    """Queue the rotation and return (its id, warnings). 422 for an unknown profile, an endpoint profiles.yaml does
+    not declare, or a reviewer onto a model without a verified context window; 409 while another rotation is
+    pending."""
     directory = directory or _directory()
-    _require_known(payload, directory)
+    warnings = _require_allowed(payload, directory)
     rotation = _rotation()
     try:
-        return rotation.submit(directory / "state", payload.model_dump())
+        return rotation.submit(directory / "state", payload.model_dump()), warnings
     except rotation.RotationBusy as exc:
         raise BindingsError(str(exc), 409) from exc
     except rotation.StateMissing as exc:
@@ -77,8 +79,15 @@ def process_directly(in_flight, *, directory: Path | None = None, root: Path | N
     )
 
 
-def _require_known(payload: SaveBindings, directory: Path) -> None:
-    declaration, _merged = _loads(directory)
+def _require_allowed(payload: SaveBindings, directory: Path) -> list[str]:
+    """The rotation's warnings, or BindingsError 422. The host checks the same rules again (hermes/rotation.py)."""
+    declaration, merged = _loads(directory)
     unknown = [name for name in payload.profiles if name not in declaration.profiles]
     if unknown:
         raise BindingsError("Unknown profile: " + ", ".join(unknown))
+    harness, _default = llm_roles.open_harness()
+    refused = harness.rotation_refusal(declaration, payload.profiles, payload.provider, payload.base_url,
+                                       payload.model)
+    if refused:
+        raise BindingsError(refused)
+    return harness.rotation_warnings(merged, payload.profiles, payload.model)

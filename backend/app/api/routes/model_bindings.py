@@ -34,12 +34,12 @@ def post_model_rotation(payload: SaveBindings, session: SessionDep, background: 
     if _review_running(session):
         raise HTTPException(409, REVIEW_RUNNING)
     try:
-        request_id = model_rotation.submit_rotation(payload)
+        request_id, warnings = model_rotation.submit_rotation(payload)
     except BindingsError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
     if model_rotation.gateway_controllable():
         background.add_task(model_rotation.process_directly, _in_flight_now)
-    return {"id": request_id}
+    return {"id": request_id, "warnings": warnings}
 
 
 @router.get("/model-rotation/{request_id}")

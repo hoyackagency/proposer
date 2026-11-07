@@ -11,8 +11,10 @@ is refused so an override is never silently ignored.
 """
 
 import copy
-from dataclasses import dataclass, replace
+import importlib.util
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -25,6 +27,13 @@ UPSTREAM_MESSAGE_CAP = 65_536  # Hermes's MAX_NORMALIZED_TEXT_LENGTH; the declar
 KINDS = ("specialist", "reviewer", "art")
 FIELDS = ("kind", "roles", "model", "provider", "base_url", "reasoning_effort", "max_turns", "soul", "extra_env")
 OVERRIDE_FIELDS = ("model", "provider", "base_url", "reasoning_effort")
+ENDPOINT_MESSAGE = "provider {} at {} is not an endpoint declared in profiles.yaml"
+SCHEME_MESSAGE = "base_url {} must be https://, or http://localhost or http://127.0.0.1"
+UNVERIFIED_MESSAGE = ("model {} has no verified context window for the reviewers; "
+                      "add it to verified_models in profiles.yaml first")
+DIVERSITY_WARNING = "the review panel would use fewer than four distinct models"
+PANEL_MODELS = 4
+LOCAL_HOSTS = ("localhost", "127.0.0.1")
 PENDING_OVERRIDE_MESSAGE = ("profile {} has a pending override in hermes/state/profile-overrides.yaml that is not "
                             "applied; apply it or remove the entry")
 
@@ -59,6 +68,11 @@ class HarnessSpec:
     hermes_version: str
     root: RootSpec
     profiles: dict[str, ProfileSpec]
+    # Each model's independently verified context window; the manifest records it, and a reviewer may only be
+    # rotated onto a model listed here.
+    verified_models: dict[str, int] = field(default_factory=dict)
+    # Extra (provider, base_url) pairs a rotation may use beyond those the profiles declare.
+    rotation_endpoints: tuple[tuple[str, str], ...] = ()
 
 
 def overrides_path(declaration: Path = DEFAULT) -> Path:
@@ -75,13 +89,91 @@ def load(path: Path = DEFAULT, *, apply_overrides: bool = True) -> HarnessSpec:
     path = Path(path)
     spec = _load_declaration(path)
     if not apply_overrides:
-        return spec
+        return _with_provider_keys(spec)
     if (path.parent / OVERRIDES_NAME).exists():
         raise ValueError(LEGACY_OVERRIDES_MESSAGE)
     overrides = overrides_path(path)
     if not overrides.is_file():
-        return spec
-    return _apply_overrides(spec, overrides)
+        return _with_provider_keys(spec)
+    return _with_provider_keys(_apply_overrides(spec, overrides))
+
+
+def endpoint_refusal(declared: HarnessSpec, provider: str, base_url: str) -> str | None:
+    """None when `base_url` is https:// (or http:// on this host) and (provider, base_url) is declared by a profile
+    in `declared` or listed under rotation_endpoints; otherwise the refusal."""
+    if not _allowed_scheme(base_url):
+        return SCHEME_MESSAGE.format(_shown(base_url))
+    if (provider, base_url) not in allowed_endpoints(declared):
+        return ENDPOINT_MESSAGE.format(provider, _shown(base_url))
+    return None
+
+
+def _shown(url: str) -> str:
+    """`url` as a refusal may echo it: without user info, query or fragment, which could carry a credential."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+    except ValueError:
+        return "(an unparseable URL)"
+    return f"{parts.scheme}://{host}{port}{parts.path}" if parts.scheme else "(a URL without a scheme)"
+
+
+def allowed_endpoints(declared: HarnessSpec) -> set[tuple[str, str]]:
+    pairs = {(profile.provider, profile.base_url) for profile in declared.profiles.values()}
+    return pairs | set(declared.rotation_endpoints)
+
+
+def rotation_refusal(declared: HarnessSpec, names, provider: str, base_url: str, model: str) -> str | None:
+    """Why rotating the profiles `names` onto (provider, base_url, model) is refused, or None. A reviewer may only
+    move to a model whose context window is listed in verified_models."""
+    refused = endpoint_refusal(declared, provider, base_url)
+    if refused:
+        return refused
+    reviewers = [name for name in names if name in declared.profiles and declared.profiles[name].kind == "reviewer"]
+    if reviewers and model not in declared.verified_models:
+        return UNVERIFIED_MESSAGE.format(model)
+    return None
+
+
+def rotation_warnings(merged: HarnessSpec, names, model: str) -> list[str]:
+    """Warnings for rotating `names` onto `model` in the merged spec: today, a review panel of fewer than four
+    distinct models."""
+    models = {model if name in names else profile.model
+              for name, profile in merged.profiles.items() if profile.kind == "reviewer"}
+    return [DIVERSITY_WARNING] if models and len(models) < PANEL_MODELS else []
+
+
+def _allowed_scheme(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return False
+    if not host or parts.username or parts.password:
+        return False
+    if parts.scheme == "https":
+        return True
+    return parts.scheme == "http" and host in LOCAL_HOSTS
+
+
+def _secret_keys() -> dict:
+    """credentials.SECRET_KEYS, loaded by path beside this file (no package import, as the host watcher needs)."""
+    module_spec = importlib.util.spec_from_file_location("_proposer_harness_credentials", ROOT / "credentials.py")
+    module = importlib.util.module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    return module.SECRET_KEYS
+
+
+def _with_provider_keys(spec: HarnessSpec) -> HarnessSpec:
+    """Each profile's extra_env plus the key names its effective provider signs in with (credentials.SECRET_KEYS),
+    so a profile rotated onto ollama-cloud gets OLLAMA_API_KEY in its .env even when its declaration lists none."""
+    secret_keys = _secret_keys()
+    profiles = {}
+    for name, profile in spec.profiles.items():
+        extra = [key for key in secret_keys.get(profile.provider, ()) if key not in profile.extra_env]
+        profiles[name] = replace(profile, extra_env=profile.extra_env + tuple(extra)) if extra else profile
+    return replace(spec, profiles=profiles)
 
 
 def pending_override_message(names) -> str:
@@ -162,7 +254,38 @@ def _load_declaration(path: Path) -> HarnessSpec:
             message_cap=cap,
         ),
         profiles=profiles,
+        verified_models=_verified_models(data.get("verified_models")),
+        rotation_endpoints=_rotation_endpoints(data.get("rotation_endpoints")),
     )
+
+
+def _verified_models(value) -> dict[str, int]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"verified_models must be a mapping of model to context tokens, not {value!r}")
+    for model, tokens in value.items():
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"verified_models has a model name that is not a string: {model!r}")
+        if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 4096:
+            raise ValueError(f"verified_models {model} must be an integer of at least 4096 tokens, not {tokens!r}")
+    return dict(value)
+
+
+def _rotation_endpoints(value) -> tuple[tuple[str, str], ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError(f"rotation_endpoints must be a list of provider and base_url pairs, not {value!r}")
+    pairs = []
+    for entry in value:
+        if (not isinstance(entry, dict) or set(entry) != {"provider", "base_url"}
+                or not all(isinstance(entry[key], str) and entry[key].strip() for key in entry)):
+            raise ValueError(f"rotation_endpoints entries need exactly a provider and a base_url, not {entry!r}")
+        if not _allowed_scheme(entry["base_url"].strip()):
+            raise ValueError(SCHEME_MESSAGE.format(entry["base_url"]))
+        pairs.append((entry["provider"].strip(), entry["base_url"].strip()))
+    return tuple(pairs)
 
 
 def _apply_overrides(spec: HarnessSpec, path: Path) -> HarnessSpec:
@@ -192,7 +315,7 @@ def _apply_overrides(spec: HarnessSpec, path: Path) -> HarnessSpec:
             updates[field] = value.strip()
         if updates:
             profiles[name] = replace(profiles[name], **updates)
-    return HarnessSpec(hermes_version=spec.hermes_version, root=spec.root, profiles=profiles)
+    return replace(spec, profiles=profiles)
 
 
 def _strip_fallbacks(section: dict) -> None:

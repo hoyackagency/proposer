@@ -755,7 +755,7 @@ def test_reviewers_match_the_panel_registry_and_attest(tmp_path):
     only = bootstrap.dataclasses.replace(spec, profiles=reviewers)
     bootstrap.apply_profiles(bootstrap.plan_profiles(root, only, key, secrets), root)
     vap = bootstrap._verify_module()
-    manifest = vap.verify(root, 32768, only)
+    manifest = vap.verify(root, only)
     assert {name: info["model"] for name, info in manifest["profiles"].items()} == {
         n: p.model for n, p in reviewers.items()}
     for name in reviewers:
@@ -765,7 +765,7 @@ def test_reviewers_match_the_panel_registry_and_attest(tmp_path):
     cfg["agent"]["disabled_toolsets"] = []
     target.write_text(yaml.safe_dump(cfg))
     with pytest.raises(ValueError, match="adversary-cto-grok"):
-        vap.verify(root, 32768, only)
+        vap.verify(root, only)
 
 
 # --- Task 3 fix round: edge cases.
@@ -814,7 +814,7 @@ def test_a_broken_reviewer_config_never_leaks_through_verify_or_the_bootstrap(en
     config.write_text("model:\n  default: deepseek-v4.1-flash\n  api_key: synthetic-reviewer-secret: [unclosed\n")
     vap = bootstrap._verify_module()
     with pytest.raises(ValueError, match=r"^beta: config.yaml is not valid YAML$") as caught:
-        vap.verify(env["root"], 32768, harness.load(env["spec"]))
+        vap.verify(env["root"], harness.load(env["spec"]))
     assert caught.value.__cause__ is None and caught.value.__suppress_context__
     # The bootstrap blocks on the profile itself (cannot parse) before it would run verify ...
     capsys.readouterr()
@@ -1605,3 +1605,32 @@ def test_an_applied_override_attests_through_the_bootstrap(env):
     state.mkdir()
     (state / "profile-overrides.yaml").write_text("beta:\n  model: gpt-6-astra\n")
     assert run(env, "--apply", "--only", "beta") == 0
+
+
+# --- a provider's sign-in key reaches a profile rotated onto it (I2) ------------------------------------------------
+
+def _rotate_alpha_onto_ollama(env):
+    state = env["decl"] / "state"
+    state.mkdir()
+    (state / "profile-overrides.yaml").write_text(
+        "alpha: {model: deepseek-v4.1-flash, provider: ollama-cloud, base_url: 'https://ollama.com/v1'}\n")
+
+
+def test_a_profile_rotated_onto_ollama_cloud_gets_its_key_name_rendered(env):
+    _rotate_alpha_onto_ollama(env)
+    assert harness.load(env["spec"], apply_overrides=False).profiles["alpha"].extra_env == ()
+    assert harness.load(env["spec"]).profiles["alpha"].extra_env == ("OLLAMA_API_KEY",)
+    change = plan(env)["alpha"]
+    assert change.kind == "create" and change.missing_keys == []
+    bootstrap.apply_profiles([change], env["root"])
+    # Key names only: no assertion here compares or prints a value.
+    assert sorted(read_env(env["root"] / "profiles" / "alpha" / ".env")) == ["API_SERVER_KEY", "OLLAMA_API_KEY"]
+    key_lines = [line for line in change.diff.splitlines() if "OLLAMA_API_KEY=" in line]
+    assert key_lines and all(line.endswith("=<set>") for line in key_lines)
+
+
+def test_a_rotated_profile_without_the_key_anywhere_is_blocked_by_key_name(env):
+    _rotate_alpha_onto_ollama(env)
+    env["secrets"].write_text("# operator secrets\n")
+    change = plan(env)["alpha"]
+    assert change.kind == "blocked" and change.missing_keys == ["OLLAMA_API_KEY"]

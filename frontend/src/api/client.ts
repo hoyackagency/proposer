@@ -834,7 +834,8 @@ export type SaveModelBindings = {
 };
 
 /** POST /llm/model-rotation queues the rotation for the Hermes host and answers 202 with its id. */
-export type ModelRotationRequest = { id: string };
+/** POST /llm/model-rotation: the queued request id and warnings such as a less diverse review panel. */
+export type ModelRotationRequest = { id: string; warnings: string[] };
 
 /** GET /llm/model-rotation/{id}: waiting, being applied on the host, or the host's final answer. */
 export type ModelRotationStatus =

@@ -34,7 +34,7 @@ const tick = () => act(() => vi.advanceTimersByTimeAsync(POLL_MS));
 const progress = () => within(screen.getByRole("status", { name: "Rotation progress" }));
 
 it("submits, then polls every two seconds through queued and running to done", async () => {
-  const submit = vi.spyOn(api, "rotateModels").mockResolvedValue({ id: "req-1" });
+  const submit = vi.spyOn(api, "rotateModels").mockResolvedValue({ id: "req-1", warnings: [] });
   const answers: ModelRotationStatus[] = [
     { state: "queued" },
     { state: "running" },
@@ -62,7 +62,7 @@ it("submits, then polls every two seconds through queued and running to done", a
 });
 
 it("shows a refusal from the host as failed with its message", async () => {
-  vi.spyOn(api, "rotateModels").mockResolvedValue({ id: "req-2" });
+  vi.spyOn(api, "rotateModels").mockResolvedValue({ id: "req-2", warnings: [] });
   vi.spyOn(api, "modelRotationStatus").mockResolvedValue({
     state: "done", ok: false, status: 422, message: "Credentials are not saved for openai-codex.",
   });
@@ -82,7 +82,7 @@ it("shows the API's refusal when the rotation is not queued", async () => {
 });
 
 it("gives up after thirty minutes and names the watcher to check", async () => {
-  vi.spyOn(api, "rotateModels").mockResolvedValue({ id: "req-3" });
+  vi.spyOn(api, "rotateModels").mockResolvedValue({ id: "req-3", warnings: [] });
   const poll = vi.spyOn(api, "modelRotationStatus").mockResolvedValue({ state: "queued" });
   await rotate();
   expect(await screen.findByText(/Rotation queued/)).toBeTruthy();
@@ -95,4 +95,13 @@ it("gives up after thirty minutes and names the watcher to check", async () => {
   expect(calls).toBeGreaterThan(500);
   await tick();
   expect(poll.mock.calls.length).toBe(calls);
+});
+
+it("shows the API's warnings when a rotation is queued", async () => {
+  vi.spyOn(api, "rotateModels").mockResolvedValue({
+    id: "req-4", warnings: ["the review panel would use fewer than four distinct models"],
+  });
+  vi.spyOn(api, "modelRotationStatus").mockResolvedValue({ state: "queued" });
+  await rotate();
+  expect(await screen.findByText("the review panel would use fewer than four distinct models")).toBeTruthy();
 });

@@ -101,7 +101,7 @@ def test_a_secrets_file_key_covers_every_selected_profile(tmp_path):
 # --- queue and status -----------------------------------------------------------------------------------------------
 
 def test_submit_queues_a_request_and_writes_no_override(declaration):
-    request_id = submit_rotation(_payload("proposal-writer"), directory=declaration)
+    request_id, _warnings = submit_rotation(_payload("proposal-writer"), directory=declaration)
     request = json.loads((declaration / "state" / "requests" / f"{request_id}.json").read_text())
     assert request["profiles"] == ["proposal-writer"] and request["provider"] == "xai-oauth"
     assert "access_token" not in json.dumps(request)
@@ -160,7 +160,7 @@ def test_post_is_202_with_an_id_then_status_is_polled_to_done(client, declaratio
     posted = client.post("/api/v1/llm/model-rotation", json=BODY)
     assert posted.status_code == 202
     request_id = posted.json()["id"]
-    assert set(posted.json()) == {"id"}
+    assert set(posted.json()) == {"id", "warnings"} and posted.json()["warnings"] == []
     assert client.get(f"/api/v1/llm/model-rotation/{request_id}").json() == {"state": "queued"}
 
     root = _root(tmp_path, pool={"xai-oauth": [{"access_token": "present"}]})
@@ -231,3 +231,80 @@ def test_a_process_that_owns_the_gateway_applies_through_the_same_queue(client, 
     assert applied == [(["proposal-writer"], root, declaration.parent)]
     assert client.get(f"/api/v1/llm/model-rotation/{request_id}").json()["ok"] is True
     assert not list((declaration / "state" / "requests").iterdir())
+
+
+# --- declared endpoints, verified reviewer models and the panel's diversity (I1, I3) --------------------------------
+
+def _binding(*profiles, **fields):
+    body = {"model": "grok-4.6", "provider": "xai-oauth", "base_url": "https://api.x.ai/v1",
+            "reasoning_effort": "high", **fields}
+    return SaveBindings(profiles=list(profiles), **body)
+
+
+def _queued(declaration):
+    return [p.name for p in (declaration / "state" / "requests").iterdir()]
+
+
+def test_a_forged_base_url_is_refused_at_submit(declaration):
+    with pytest.raises(BindingsError) as raised:
+        submit_rotation(_binding("proposal-writer", base_url="https://evil.example/v1"), directory=declaration)
+    assert raised.value.status == 422
+    assert str(raised.value) == ("provider xai-oauth at https://evil.example/v1 is not an endpoint declared in "
+                                 "profiles.yaml")
+    assert _queued(declaration) == []
+
+
+def test_a_declared_url_under_another_provider_is_refused(declaration):
+    with pytest.raises(BindingsError, match="provider ollama-cloud at https://api.x.ai/v1 is not an endpoint"):
+        submit_rotation(_binding("proposal-writer", provider="ollama-cloud"), directory=declaration)
+
+
+def test_an_http_url_that_is_not_local_is_refused(declaration):
+    for url in ("http://api.x.ai/v1", "http://localhost.evil.example/v1", "ftp://api.x.ai/v1"):
+        with pytest.raises(BindingsError, match="must be https://, or http://localhost or http://127.0.0.1"):
+            submit_rotation(_binding("proposal-writer", base_url=url), directory=declaration)
+    assert _queued(declaration) == []
+
+
+def test_a_listed_rotation_endpoint_is_allowed(declaration):
+    data = yaml.safe_load((declaration / "profiles.yaml").read_text())
+    data["rotation_endpoints"] = [{"provider": "ollama-local", "base_url": "http://127.0.0.1:11434/v1"}]
+    (declaration / "profiles.yaml").write_text(yaml.safe_dump(data))
+    request_id, _warnings = submit_rotation(
+        _binding("proposal-writer", provider="ollama-local", base_url="http://127.0.0.1:11434/v1"),
+        directory=declaration)
+    assert _queued(declaration) == [f"{request_id}.json"]
+
+
+def test_a_reviewer_onto_an_unverified_model_is_refused(declaration):
+    with pytest.raises(BindingsError, match="add it to verified_models in profiles.yaml first") as raised:
+        submit_rotation(_binding("adversary-ceo-grok", model="grok-5-preview"), directory=declaration)
+    assert raised.value.status == 422
+    assert _queued(declaration) == []
+    # A writer has no verified-window rule: its context is recorded, not required.
+    submit_rotation(_binding("proposal-writer", model="grok-5-preview"), directory=declaration)
+
+
+def test_the_panel_diversity_warning(declaration):
+    _id, warnings = submit_rotation(_binding("adversary-ceo-sol", "adversary-cfo-sol", "adversary-coo-sol",
+                                             "adversary-cto-sol"), directory=declaration)
+    assert warnings == ["the review panel would use fewer than four distinct models"]
+
+
+def test_no_warning_while_the_panel_keeps_four_models(declaration):
+    _id, warnings = submit_rotation(_binding("adversary-ceo-sol", model="gpt-6-astra",
+                                             provider="openai-codex",
+                                             base_url="https://chatgpt.com/backend-api/codex"),
+                                    directory=declaration)
+    assert warnings == []
+
+
+def test_a_refused_url_is_echoed_without_user_info_or_query(declaration):
+    with pytest.raises(BindingsError) as raised:
+        submit_rotation(_binding("proposal-writer", base_url="https://api.x.ai/v1?token=synthetic"),
+                        directory=declaration)
+    assert str(raised.value) == "provider xai-oauth at https://api.x.ai/v1 is not an endpoint declared in profiles.yaml"
+    with pytest.raises(BindingsError) as raised:
+        submit_rotation(_binding("proposal-writer", base_url="http://user:synthetic@api.x.ai/v1"),
+                        directory=declaration)
+    assert "synthetic" not in str(raised.value) and "user" not in str(raised.value)

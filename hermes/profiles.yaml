@@ -22,6 +22,20 @@ root:
     env: [API_SERVER_KEY]
   message_cap: 1048576
 
+# Each model's independently verified context window, in tokens. verify_adversarial_profiles.py records it in the
+# manifest as context_tokens (null for a model not listed), and a reviewer can only be rotated onto a model listed
+# here. Seeded from the four attested reviewer models (2026-11-06).
+verified_models:
+  gpt-5.6-sol: 262144
+  gpt-6-astra: 262144
+  deepseek-v4.1-flash: 262144
+  grok-4.6: 262144
+
+# A rotation may only use a (provider, base_url) pair a profile below declares, or one listed here, e.g.
+#   rotation_endpoints:
+#     - {provider: ollama-cloud, base_url: https://ollama.com/v1}
+# base_url must be https://, or http://localhost or http://127.0.0.1.
+
 profiles:
   # Specialists: one per Proposer job. Each declares stale_timeout_seconds, the gateway's per-attempt budget for one
   # model call; harness.py renders it as providers.<provider>.models.<model>.stale_timeout_seconds. Left out, the

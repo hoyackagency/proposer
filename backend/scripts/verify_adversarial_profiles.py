@@ -67,12 +67,12 @@ def _record(cfg, config_bytes, persona, context_tokens):
     }
 
 
-def verify(root, context_tokens, spec=None, *, declared=None):
+def verify(root, spec=None, *, declared=None):
     """The manifest alone; attest() also says which declared profiles could not be attested."""
-    return attest(root, context_tokens, spec, declared=declared)[0]
+    return attest(root, spec, declared=declared)[0]
 
 
-def attest(root, context_tokens, spec=None, *, declared=None):
+def attest(root, spec=None, *, declared=None):
     """(manifest, problems) for every profile declared in `spec` (default hermes/profiles.yaml).
 
     Every reviewer must pass with its declared model, or ValueError is raised and no manifest is made. Any other
@@ -81,7 +81,10 @@ def attest(root, context_tokens, spec=None, *, declared=None):
 
     With `declared` (the bare declaration; loaded with the default spec), a profile whose override was written but
     never applied (a failed rotation, a hand edit) is named as such instead of as a bare model mismatch: a reviewer
-    stops the manifest with that message, any other profile is left out with it as the reason."""
+    stops the manifest with that message, any other profile is left out with it as the reason.
+
+    Each record's context_tokens is its model's entry in the declaration's verified_models, or null for a model not
+    listed there (the panel then refuses that reviewer)."""
     if spec is None:
         spec, declared = harness.load(), harness.load(apply_overrides=False)
     pending = set(harness.pending_overrides(root, spec, declared)) if declared is not None else set()
@@ -111,9 +114,8 @@ def attest(root, context_tokens, spec=None, *, declared=None):
             raise ValueError(
                 f"{name}: model, tool, memory or fallback isolation is not accepted"
             )
-        profiles[name] = _record(cfg, config_bytes, persona, context_tokens)
-    # --context-tokens is verified for the reviewer models only.
-    verified_models = {reviewer.model for reviewer in reviewers}
+        profiles[name] = _record(cfg, config_bytes, persona, spec.verified_models.get(reviewer.model))
+    verified_models = spec.verified_models
     problems = []
     for declared in spec.profiles.values():
         if declared.kind == "reviewer":
@@ -131,7 +133,7 @@ def attest(root, context_tokens, spec=None, *, declared=None):
             problems.append((name, reason))
             continue
         try:
-            profiles[name] = _writer_record(directory, root_config, context_tokens, verified_models)
+            profiles[name] = _writer_record(directory, root_config, verified_models)
         except Exception as exc:
             reason = _writer_problem(exc)
             print(f"warning: {name}: {reason}; not attested", file=sys.stderr)
@@ -139,7 +141,7 @@ def attest(root, context_tokens, spec=None, *, declared=None):
     return {"schema_version": SCHEMA_VERSION, "verified_at": time.time(), "profiles": profiles}, problems
 
 
-def _writer_record(directory, root_config, context_tokens, verified_models):
+def _writer_record(directory, root_config, verified_models):
     """A non-reviewer profile's record, or an error saying why it cannot be attested. Its model is recorded, not
     asserted."""
     config_bytes = (directory / "config.yaml").read_bytes()
@@ -153,8 +155,7 @@ def _writer_record(directory, root_config, context_tokens, verified_models):
         raise ValueError("config.yaml names no model default")
     if not _isolation_accepted(cfg, root_config):
         raise ValueError("tool, memory or fallback isolation is not accepted")
-    # --context-tokens was verified for the four reviewer models only; a writer on another model records none.
-    return _record(cfg, config_bytes, persona, context_tokens if actual in verified_models else None)
+    return _record(cfg, config_bytes, persona, verified_models.get(actual))
 
 
 def _writer_problem(exc):
@@ -288,8 +289,9 @@ def main(argv=None):
     parser.add_argument(
         "--context-tokens",
         type=int,
-        required=True,
-        help="Smallest independently verified context window among the four deployed models",
+        default=None,
+        help="Ignored: each model's context window comes from verified_models in the declaration. Still accepted so "
+             "an installed refresh unit that passes it keeps working.",
     )
     parser.add_argument(
         "--gateway-source",
@@ -299,10 +301,8 @@ def main(argv=None):
     )
     parser.add_argument("--spec", type=Path, default=harness.DEFAULT, help="the declared profile set")
     args = parser.parse_args(argv)
-    if args.context_tokens < 4096:
-        parser.error("Verify a context window of at least 4096 tokens")
     try:
-        manifest, problems = attest(args.hermes_root, args.context_tokens, harness.load(args.spec),
+        manifest, problems = attest(args.hermes_root, harness.load(args.spec),
                                     declared=harness.load(args.spec, apply_overrides=False))
     except yaml.YAMLError:  # never str(exc): the parser's message quotes source lines
         print("error: a config.yaml is not valid YAML; no manifest written", file=sys.stderr)

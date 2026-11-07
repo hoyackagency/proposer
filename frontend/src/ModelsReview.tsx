@@ -109,6 +109,9 @@ export function ModelsReview() {
     onSuccess: (body: ModelRotationRequest) => {
       setProgress({ label: "queued", message: "" });
       setPendingId(body.id);
+      if (body.warnings?.length) {
+        toast({ status: "warning", title: "Rotation queued with a warning", description: body.warnings.join("; ") });
+      }
     },
     onError: (error) => {
       setProgress({ label: "failed", message: errorDetail(error) });

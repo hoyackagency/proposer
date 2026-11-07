@@ -262,6 +262,11 @@ def _process(path: Path, state: Path, hermes_root: Path, repo: Path, apply, in_f
     unknown = [name for name in names if name not in declaration.profiles]
     if unknown:
         return _result(False, 422, "Unknown profile: " + ", ".join(unknown))
+    # The backend checked these at submit; the request file sat in a folder the container can write, so check again.
+    refused = harness().rotation_refusal(declaration, names, request["provider"], request["base_url"],
+                                         request["model"])
+    if refused:
+        return _result(False, 422, refused)
     refused = credentials().refusal(request["provider"], names, hermes_root)
     if refused:
         return _result(False, 422, refused)
