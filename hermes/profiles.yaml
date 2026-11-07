@@ -30,7 +30,8 @@ verified_models:
   gpt-6-astra: 262144
   deepseek-v4.1-flash: 262144
   grok-4.6: 262144
-  # 2026-11-07: Codex endpoint-learned window 272000 (Hermes context_length_cache); declared at 262144 like gpt-6-astra
+  # 2026-11-07: live probe (`hermes -z` on gpt-6-luna via openai-codex), endpoint-learned 272000 in Hermes
+  # context_length_cache; declared at 262144 like gpt-6-astra
   gpt-6-luna: 262144
 
 # A rotation may only use a (provider, base_url) pair a profile below declares, or one listed here, e.g.

@@ -97,10 +97,18 @@ def test_window_refusal_names_the_profile_that_does_not_fit():
 
 
 def test_window_refusal_none_when_all_fit():
-    # 1.25 x 160000 = 200000 exactly fits; a profile with no ledger figure is held to 0 and so fits any verified model
+    # 1.25 x 160000 = 200000 exactly fits; cover-judge has no ledger figure and no declared model given
     assert presets_mod.window_refusal(_bindings(), {"gpt-6-luna": 200000}, {"proposal-writer": 160000}) is None
     assert presets_mod.window_refusal(_bindings(), {"gpt-6-luna": 200000}, {"proposal-writer": 160001}) is not None
 
 
 def test_verified_models_declare_luna_at_262144(decl):
     assert decl.verified_models["gpt-6-luna"] == 262144
+
+
+def test_window_refusal_no_ledger_uses_declared_window():
+    verified = {"gpt-6-luna": 100000, "gpt-6-astra": 262144}
+    declared = {"proposal-writer": "gpt-6-astra", "cover-judge": "gpt-6-astra"}
+    message = presets_mod.window_refusal(_bindings(), verified, {"proposal-writer": 10}, declared=declared)
+    assert message is not None and "cover-judge" in message and "gpt-6-luna" in message and "262144" in message
+    assert presets_mod.window_refusal(_bindings(), {**verified, "gpt-6-luna": 262144}, {}, declared=declared) is None

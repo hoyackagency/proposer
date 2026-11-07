@@ -93,16 +93,24 @@ def active(declaration, merged: dict[str, dict[str, str]], presets: dict[str, Pr
 WINDOW_HEADROOM = 1.25
 
 
-def window_refusal(bindings: dict[str, dict], verified: dict[str, int], largest_prompt: dict[str, int]) -> str | None:
-    """A message naming the first profile whose bound model has no verified window, or one too small for the largest
-    prompt the ledger has seen from it (with 25% headroom); None when every binding fits. A profile with no ledger
-    figure is held to 0 tokens, so it needs only a verified model."""
+def window_refusal(bindings: dict[str, dict], verified: dict[str, int], largest_prompt: dict[str, int], *,
+                   declared: dict[str, str] | None = None) -> str | None:
+    """A message naming the first profile whose bound model has no verified window, or one too small; None when every
+    binding fits. With a ledger figure the window must hold the largest prompt plus 25% headroom. Without one, the
+    window must be at least the declared model's verified window (`declared`: profile -> declared model); with no
+    declared model either, only a verified model is required."""
     for name, fields in bindings.items():
         model = fields["model"]
         if model not in verified:
             return f"{model} is not in verified_models"
-        need = math.ceil(largest_prompt.get(name, 0) * WINDOW_HEADROOM)
-        if verified[model] < need:
-            return (f"{name}: largest prompt {largest_prompt[name]} tokens needs {need} with headroom, "
-                    f"but {model} is verified at {verified[model]}")
+        if name in largest_prompt:
+            need = math.ceil(largest_prompt[name] * WINDOW_HEADROOM)
+            if verified[model] < need:
+                return (f"{name}: largest prompt {largest_prompt[name]} tokens needs {need} with headroom, "
+                        f"but {model} is verified at {verified[model]}")
+        elif declared and name in declared:
+            have = verified.get(declared[name], 0)
+            if verified[model] < have:
+                return (f"{name}: no prompt-size history, so {model} (verified at {verified[model]}) must be at least "
+                        f"the declared {declared[name]} window ({have})")
     return None
