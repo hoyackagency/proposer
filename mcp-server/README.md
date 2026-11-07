@@ -64,7 +64,7 @@ Proposals: `list_proposals`, `get_proposal`, `create_proposal`, `update_proposal
 Discovery: `interview_status`, `answer_interview_question`
 
 Authoring: `run_cross_examination`, `run_pain_chain`, `write_proposal_from_input`,
-`write_proposal`, `get_latest_draft`, `list_agent_runs`, `update_draft`, `regenerate_section`
+`write_proposal`, `get_write_job`, `get_latest_draft`, `list_agent_runs`, `update_draft`, `regenerate_section`
 
 Visuals (standard proposals): `generate_visuals`, `get_visuals`, `regenerate_visual`, `update_visual_slot`,
 `pick_cover`, `retry_cover`. For proposals created after the cover-judge deploy, the `cover-judge` Hermes vision
@@ -117,7 +117,8 @@ Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposa
 4. (Optional) `run_cross_examination`, `run_pain_chain`.
 5. `write_proposal` / `write_proposal_from_input` (add `engagement_kind=greenfield|brownfield|audit`
    for a fixed-price planning engagement; the draft then carries `planning_table` and no
-   implementation price).
+   implementation price). Writes are background jobs: poll `get_write_job` every 30-60 s until
+   `completed` or `failed`.
 6. Poll `get_review_status` until `terminal` is true (one review plus one master revision, usually
    15-30 minutes once the panel starts, though the master revision alone may take up to 30; not
    counting time queued behind other reviews). The panel's 90-minute time budget also counts from

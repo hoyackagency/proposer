@@ -34,7 +34,9 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    paste notes via write_proposal_from_input, or pull a real meeting from Fireflies
    (list_meetings -> import_meeting_to_proposal).
 4. Optionally enrich with run_cross_examination and run_pain_chain.
-5. Generate the draft (write_proposal_from_input or write_proposal). Every new draft gets one
+5. Generate the draft (write_proposal_from_input or write_proposal). Writes are background jobs: the call
+   returns a job at once; poll get_write_job(proposal_id, job_id) every 30-60 seconds until status is
+   completed or failed (a second write for the same proposal returns 409 while one is running). Every new draft gets one
    automatic adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models).
    The writer then makes one master revision within what Hoyack offers, and that revision
    becomes the final draft. There is no second review.

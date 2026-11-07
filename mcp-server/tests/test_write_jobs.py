@@ -1,0 +1,34 @@
+"""The write tools queue a background job and return at once; get_write_job reads its status."""
+
+from proposer_mcp.server import build_server
+
+from .test_planning_tools import FakeClient, call, tool_names
+
+JOB = {"id": "j1", "proposal_id": "p1", "kind": "write_from_input", "status": "queued"}
+
+
+class JobClient(FakeClient):
+    def request(self, method, path, *, params=None, json=None, timeout=None):
+        super().request(method, path, params=params, json=json, timeout=timeout)
+        return dict(JOB)
+
+
+def test_write_tool_returns_job_without_blocking() -> None:
+    fake = JobClient()
+    mcp = build_server(fake)
+    out_a = call(mcp, "write_proposal_from_input", {"proposal_id": "p1", "input_text": "notes"})
+    out_b = call(mcp, "write_proposal", {"proposal_id": "p1"})
+    assert fake.calls[0][:3] == ("POST", "/proposals/p1/agents/write-from-input", {"background": "true"})
+    assert fake.calls[1][:3] == ("POST", "/proposals/p1/agents/write-proposal", {"background": "true"})
+    assert fake.timeouts == [None, None]  # no long wait: the call returns a job
+    for out in (out_a, out_b):
+        text = str(out)
+        assert "j1" in text and "queued" in text and "get_write_job" in text and "get_review_status" in text
+
+
+def test_get_write_job() -> None:
+    fake = JobClient()
+    mcp = build_server(fake)
+    assert "get_write_job" in tool_names(mcp)
+    call(mcp, "get_write_job", {"proposal_id": "p1", "job_id": "j1"})
+    assert fake.calls[0][:2] == ("GET", "/proposals/p1/agents/write-jobs/j1")

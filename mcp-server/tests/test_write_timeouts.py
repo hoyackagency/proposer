@@ -12,8 +12,6 @@ from .test_planning_tools import FakeClient, call
 
 STILL_RUNNING = "The write is still running on the server; poll get_review_status / get_latest_draft instead of retrying."
 WRITES = {
-    "write_proposal_from_input": ({"proposal_id": "p1", "input_text": "notes"}, "/proposals/p1/agents/write-from-input"),
-    "write_proposal": ({"proposal_id": "p1"}, "/proposals/p1/agents/write-proposal"),
     "regenerate_section": ({"proposal_id": "p1", "section_key": "pricing"}, "/proposals/p1/agents/draft/regenerate-section"),
 }
 
@@ -40,8 +38,8 @@ def test_the_writer_tools_pass_the_write_timeout_and_other_tools_keep_the_defaul
     call(mcp, "update_draft", {"proposal_id": "p1", "pricing": "x"})
     call(mcp, "run_cross_examination", {"proposal_id": "p1"})
     call(mcp, "run_engines", {"proposal_id": "p1", "inputs": {}})
-    assert [path for _, path, _, _ in fake.calls[:3]] == [path for _, path in WRITES.values()]
-    assert fake.timeouts == [1800, 1800, 1800, None, None, None, None]
+    assert [path for _, path, _, _ in fake.calls[:1]] == [path for _, path in WRITES.values()]
+    assert fake.timeouts == [1800, None, None, None, None]
 
 
 @pytest.mark.parametrize("name", WRITES)
@@ -59,7 +57,7 @@ def test_a_write_that_times_out_is_reported_as_still_running(name) -> None:
 def test_a_write_that_never_reached_the_server_is_not_reported_as_running() -> None:
     client, sent = failing_client(httpx.ConnectTimeout)
     with pytest.raises(ToolError) as raised:
-        call(build_server(client), "write_proposal", {"proposal_id": "p1"})
+        call(build_server(client), "regenerate_section", {"proposal_id": "p1", "section_key": "pricing"})
     assert "Could not reach the Proposer API" in str(raised.value) and STILL_RUNNING not in str(raised.value)
 
 
