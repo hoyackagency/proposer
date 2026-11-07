@@ -32,3 +32,19 @@ def test_get_write_job() -> None:
     assert "get_write_job" in tool_names(mcp)
     call(mcp, "get_write_job", {"proposal_id": "p1", "job_id": "j1"})
     assert fake.calls[0][:2] == ("GET", "/proposals/p1/agents/write-jobs/j1")
+
+
+def test_a_failed_write_says_what_to_do() -> None:
+    """On failed: report the error, do not poll get_review_status, resubmit only after fixing the cause."""
+    import asyncio
+
+    from proposer_mcp.server import INSTRUCTIONS
+
+    mcp = build_server(JobClient())
+    tools = asyncio.run(mcp.list_tools())
+    doc = next(tool.description for tool in tools if tool.name == "get_write_job")
+    for text in (doc, INSTRUCTIONS):
+        flat = " ".join(text.split())
+        assert "If status is failed, report error to the owner" in flat
+        assert "do not poll get_review_status" in flat
+        assert "submit the write again only after fixing the cause" in flat

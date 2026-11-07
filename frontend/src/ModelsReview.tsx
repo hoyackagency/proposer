@@ -65,6 +65,8 @@ export function ModelsReview() {
           finish({ label: answer.ok ? "done" : "failed", message: answer.message });
           if (answer.ok) {
             void queryClient.invalidateQueries({ queryKey: ["model-bindings"] });
+            // A custom rotation can change which preset is active and what each preset would change.
+            void queryClient.invalidateQueries({ queryKey: ["model-presets"] });
             toast({ status: "success", title: "Model rotated", description: answer.message });
           } else {
             toast({ status: "error", title: "Could not rotate the model", description: answer.message });

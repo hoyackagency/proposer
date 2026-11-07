@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ModelPresets } from "./ModelPresets";
-import { POLL_MS } from "./ModelsReview";
+import { GIVE_UP_MS, POLL_MS } from "./ModelsReview";
 import { api, HttpError, ModelBindings, ModelPresets as Presets, ModelRotationStatus } from "./api/client";
 
 const ASTRA = { model: "gpt-6-astra", provider: "openai-codex", base_url: "u", reasoning_effort: "max" };
@@ -96,4 +96,35 @@ it("apply disabled when already active", async () => {
   mount();
   await screen.findByLabelText("Preset");
   expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(true);
+});
+
+it("apply shows failure message when rotation fails", async () => {
+  vi.spyOn(api, "modelPresets").mockResolvedValue(PRESETS("standard"));
+  vi.spyOn(api, "applyPreset").mockResolvedValue({ id: "req-10" });
+  vi.spyOn(api, "modelRotationStatus").mockResolvedValue({
+    state: "done", ok: false, status: 502, message: "Rotation failed and was rolled back: The gateway was not updated.",
+  });
+  const user = mount();
+  await user.selectOptions(await screen.findByLabelText("Preset"), "low-cost");
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  expect(await screen.findByText(/Preset failed/)).toBeTruthy();
+  expect(screen.getByText("Rotation failed and was rolled back: The gateway was not updated.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Apply" }).hasAttribute("disabled")).toBe(false);
+});
+
+it("apply shows host-silent message after give-up", async () => {
+  vi.spyOn(api, "modelPresets").mockResolvedValue(PRESETS("standard"));
+  vi.spyOn(api, "applyPreset").mockResolvedValue({ id: "req-11" });
+  const poll = vi.spyOn(api, "modelRotationStatus").mockResolvedValue({ state: "queued" });
+  const user = mount();
+  await user.selectOptions(await screen.findByLabelText("Preset"), "low-cost");
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  expect(await screen.findByText(/Preset queued/)).toBeTruthy();
+
+  await act(() => vi.advanceTimersByTimeAsync(GIVE_UP_MS + POLL_MS));
+
+  expect(await screen.findByText("The Hermes host has not answered. Check the model rotation watcher.")).toBeTruthy();
+  const calls = poll.mock.calls.length;
+  await tick();
+  expect(poll.mock.calls.length).toBe(calls);
 });

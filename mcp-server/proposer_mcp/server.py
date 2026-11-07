@@ -36,7 +36,9 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
 4. Optionally enrich with run_cross_examination and run_pain_chain.
 5. Generate the draft (write_proposal_from_input or write_proposal). Writes are background jobs: the call
    returns a job at once; poll get_write_job(proposal_id, job_id) every 30-60 seconds until status is
-   completed or failed (a second write for the same proposal returns 409 while one is running). Every new draft gets one
+   completed or failed (a second write for the same proposal returns 409 while one is running). If status is failed,
+   report error to the owner, do not poll get_review_status, and submit the write again only after fixing the cause.
+   Every new draft gets one
    automatic adversarial review (16 reviewers: CEO, CFO, COO and CTO lenses across four models).
    The writer then makes one master revision within what Hoyack offers, and that revision
    becomes the final draft. There is no second review.

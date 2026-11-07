@@ -204,7 +204,7 @@ updated only after the backend that routes those steps elsewhere is running.
 
 ## 6. Change a profile's model
 
-To change some profiles and leave the rest, rotate them. The Models & review screen on Agents does this for the
+To change some profiles and leave the rest, rotate them. The Models & review screen on Settings does this for the
 writing jobs and the 16 adversarial review seats; the shipped defaults stay in `profiles.yaml`. A rotation writes only
 the named profiles into `hermes/state/profile-overrides.yaml` (`model`, `provider`, `base_url`, `reasoning_effort`).
 A missing override file means the declaration. A `hermes/profile-overrides.yaml` left beside `profiles.yaml` (the old
@@ -362,8 +362,24 @@ a profile's declared fields, and then its `set` fields replace them. `hermes/pre
 `profiles.yaml` into one binding per profile; Standard has no rules and so is the declaration itself.
 
 To add Balanced, append an entry under `presets:` with a `label`, a `description` and its `rules`, for example
-`- match: {model: gpt-6-astra}` / `set: {reasoning_effort: high}`. Every `set` model must be one a rotation may use
-(listed in `verified_models` for reviewers).
+`- match: {model: gpt-6-astra}` / `set: {reasoning_effort: high}`. Every `set` model must be listed in
+`verified_models`, for every profile it can reach, not only reviewers: applying a preset checks each profile it moves off
+its declaration against that model's verified window.
+
+**The window check.** The host reads `hermes/state/role-prompt-sizes.json` (`{profile: largest prompt tokens}`). A
+profile with a figure there needs a window of at least that figure plus 25%; a profile without one needs a window at
+least as large as its declared model's. Only the profiles the preset changes are checked, and a profile returning to
+its declaration is never refused, so Standard always applies. The file is absent until you write it, and then the
+second rule applies to every profile. To refresh it from the `llm_call` ledger, run the read-only script in the
+backend container and save its output on the host (the container cannot write `hermes/state`):
+
+```bash
+cd /home/hoyack/work/proposer
+docker compose exec -T backend python scripts/role_prompt_sizes.py > hermes/state/role-prompt-sizes.json
+```
+
+A file that is not a JSON mapping of profile to a non-negative integer (or is a symlink) refuses the preset with 500
+until you fix or remove it.
 
 ## 7. Update Hermes
 

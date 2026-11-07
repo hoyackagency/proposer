@@ -305,6 +305,8 @@ Other backend settings (`backend/app/core/config.py`, set as env vars):
 | `GOV_SECTION_WORKERS`, `GOV_SECTION_REASONING_EFFORT` | `4` (1-8 sections written at once), `high` (sent to the gateway for the Gov outline and section calls; empty = each profile's own effort) |
 | `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |
 | `ADVERSARIAL_WORKER_ENABLED` | `true` (set `false` for API-only processes) |
+| `WRITE_WORKER_ENABLED` | `true`: the write worker runs background writes (`?background=true`); set `false` for API-only processes |
+| `PIPELINE_CONCURRENCY` | `1`: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). `1` is the old one-at-a-time behaviour. Neither worker starts new work while a model rotation request is queued |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
 | `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
 

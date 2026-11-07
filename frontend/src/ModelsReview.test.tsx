@@ -105,3 +105,14 @@ it("shows the API's warnings when a rotation is queued", async () => {
   await rotate();
   expect(await screen.findByText("the review panel would use fewer than four distinct models")).toBeTruthy();
 });
+
+it("refreshes the preset badge and changes after a successful rotation", async () => {
+  const invalidate = vi.spyOn(QueryClient.prototype, "invalidateQueries");
+  vi.spyOn(api, "rotateModels").mockResolvedValue({ id: "req-7", warnings: [] });
+  vi.spyOn(api, "modelRotationStatus").mockResolvedValue({ state: "done", ok: true, status: 200, message: "Rotated." });
+  await rotate();
+  expect(await screen.findByText(/Rotation done/)).toBeTruthy();
+  const keys = invalidate.mock.calls.map(([filters]) => JSON.stringify(filters?.queryKey));
+  expect(keys).toContain(JSON.stringify(["model-bindings"]));
+  expect(keys).toContain(JSON.stringify(["model-presets"]));
+});

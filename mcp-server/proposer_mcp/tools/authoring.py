@@ -207,6 +207,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
         status is queued, running, completed or failed. Poll every 30-60 s after write_proposal /
         write_proposal_from_input; when it is completed, poll get_review_status, then get_latest_draft.
         A second write for the same proposal returns 409 while one is queued or running.
+        If status is failed, report error to the owner, do not poll get_review_status, and submit the
+        write again only after fixing the cause.
         """
         return client.get(f"/proposals/{proposal_id}/agents/write-jobs/{job_id}")
 
