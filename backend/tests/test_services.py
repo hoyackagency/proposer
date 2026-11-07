@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -269,7 +270,8 @@ def test_executive_summary_gets_gratitude_reassurance_and_cta() -> None:
     strengthened = proposal_writer_service._strengthen_executive_summary(draft, client)
 
     assert strengthened.executive_summary.startswith("Alex, thank you")
-    assert "Hoyack is the right partner" in strengthened.executive_summary
+    assert "I'm the right partner" in strengthened.executive_summary
+    assert not re.search(r"\b(?:we|our|us)\b", strengthened.executive_summary, re.IGNORECASE)
     assert "The next step is straightforward" in strengthened.executive_summary
     assert "approve this proposal" in strengthened.executive_summary
     assert strengthened.executive_summary.endswith(

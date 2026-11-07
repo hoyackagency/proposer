@@ -93,6 +93,9 @@ reviewers raised about the same point:
   terms, or facts that are not in the record).
 Claims with owner_evidence_required=true are application or evidence gaps: decide them
 owner_needed. You may still qualify the affected wording as an assumption.
+A claim that Hoyack's price, rate or total exceeds the client's budget, posted rate or range, or
+that availability or a start date is unconfirmed, is decline_outside_offer: the offer is priced at
+the approved rate and I am available to start now. Cite that as the offer_basis.
 A claim with editable=false is in a section you may not edit (pricing, contract terms, version
 history, the glance page): decide decline_outside_offer with an offer basis, or owner_needed.
 Each claim lists every distinct fix the reviewers proposed; you may apply one, combine them, or
@@ -133,7 +136,8 @@ EDIT_RULES = """Edit rules:
     quotes and apostrophes, en and em dashes, the ellipsis and the bullet. No markup (< > [ ]
     {{ }} or backticks: no HTML tags or comments, links or code), no other symbols, special
     spaces or invisible characters.
-- Keep your voice and the client-facing tone. Do not mention the review, reviewers, the panel,
+- Keep your voice (first person singular: I, me, my; never we, us or our) and the client-facing
+  tone. Do not mention the review, reviewers, the panel,
   findings, flags, verdicts, scores, the audit or the auditor in the proposal text, and never
   address the review process. Never write a cluster_key into the proposal text.
 - List the cluster_keys each edit addresses in cluster_keys.
@@ -283,9 +287,40 @@ def compact_clusters(clusters: list[dict]) -> list[dict]:
                 "fixes": [_clip(fix) for fix in (claim.get("fixes") or [])[:FIXES_SENT]],
                 "owner_evidence_required": bool(claim.get("owner_evidence_required")),
                 "material": bool(claim.get("material")),
+                "dimension": claim.get("dimension"),
             }
         )
     return items
+
+
+# Owner rules (2026-11-07) that flag a claim in the report but never hold the draft for the owner:
+# the client's budget, posted rate or range is never a constraint on the offer, and availability is
+# never in doubt. A reviewer claim on either is decided decline_outside_offer with these bases.
+PRICE_POLICY_BASIS = (
+    "Owner rule: the offer is priced at the approved rate and pricing model; the client's budget, "
+    "posted rate or range is never a constraint on it and never holds a draft."
+)
+AVAILABILITY_POLICY_BASIS = (
+    "Owner rule: immediate availability is assumed; availability never holds a draft."
+)
+_AVAILABILITY_CLAIM_RE = re.compile(r"\bavailab|\bstart date|\bcapacity to start|\bbandwidth\b", re.I)
+
+
+def owner_policy_basis(claim: dict):
+    """The offer basis an owner rule gives a reviewer claim, else None.
+
+    Application-sourced claims (no reviewer) and evidence gaps (owner_evidence_required) keep
+    their owner_needed decision: the rules cover what reviewers say about price and availability."""
+    if claim.get("owner_evidence_required") or int(claim.get("reviewers") or 0) < 1:
+        return None
+    if claim.get("dimension") == "financial":
+        return PRICE_POLICY_BASIS
+    text = " ".join(str(claim.get(k) or "") for k in ("quote", "explanation")) + " ".join(
+        claim.get("fixes") or []
+    )
+    if _AVAILABILITY_CLAIM_RE.search(text):
+        return AVAILABILITY_POLICY_BASIS
+    return None
 
 
 BID_CONTEXT_OMITTED = "[omitted here: the RFP and bid context are in the writer context evidence]"
@@ -2120,6 +2155,10 @@ def normalise_decisions(prepared: RevisionInput, revision: MasterRevision, dropp
             rationale = (
                 "Marked apply, but no applied edit addresses this claim. Writer: " + rationale
             )
+        policy = owner_policy_basis(claim) if decision == "owner_needed" else None
+        if policy:
+            decision, basis, source = "decline_outside_offer", policy, "owner_policy"
+            rationale = "Flagged for the report, not held (owner rule). Writer: " + rationale
         decisions.append(
             _decision(
                 prepared,

@@ -290,7 +290,8 @@ def test_short_prompt_rotates_structure_and_cta_across_identities_and_retries(se
         assert "one or two short paragraphs" in prompt
         assert "evidence-backed confidence" in prompt and "one real pitfall" in prompt
         assert "sharp, observant friend" in prompt and "everyday analogy" in prompt
-        assert "Never mention price, fee, rate, budget, hours, availability" in prompt
+        assert "Never mention price, fee, rate, budget or hours" in prompt
+        assert "I am available to start immediately" in prompt
         assert "at most two restrained component hints" in prompt
         assert "detailed proposal" in prompt
         assert "The executive_summary is the hype section" not in prompt
@@ -478,15 +479,47 @@ def test_upwork_summary_keeps_full_tasks_research_and_exhibits(session, monkeypa
     "summary",
     [
         "The exact rate is $150/hour. Would you like the detailed proposal?",
-        "Immediate availability is not confirmed. Would you like the detailed proposal?",
-        "We can start with 15 hours per week. Would you like the detailed proposal?",
+        "The planning phase is $15,000. Would you like the detailed proposal?",
     ],
 )
-def test_upwork_summary_guard_rejects_price_and_availability(session, summary):
+def test_upwork_summary_guard_rejects_a_dollar_amount(session, summary):
     proposal = seed(session)
     proposal.upwork_safe = True
     draft = writer_draft().model_copy(update={"executive_summary": summary})
     error = pws._upwork_summary_review(
         draft, ProposalWriterRequest(short_upwork_summary=True)
     )
-    assert error is not None and "must not mention" in error
+    assert error is not None and "must not carry a dollar amount" in error
+
+
+def test_short_summary_instruction_asks_for_first_person_and_no_task_walkthrough(session):
+    proposal = seed(session)
+    instruction = pws.short_bid_summary_instruction(proposal)
+    assert "first person singular (I, me, my), never we, us or our" in instruction
+    assert "Say directly that I can do this work" in instruction
+    assert "task-by-task walkthrough" in instruction
+
+
+def test_first_person_voice_rule_names_the_rule_every_writer_pass_shares():
+    from app.services.adversarial import revision
+
+    assert "first person singular" in pws.FIRST_PERSON_VOICE_RULE
+    assert "Never narrate as we, us, our" in pws.FIRST_PERSON_VOICE_RULE
+    assert "first person singular: I, me, my; never we, us or our" in revision.EDIT_RULES
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Please identify the available data sources and current systems through Upwork. Would you like the detailed proposal?",
+        "Share representative Excel tabs and the available research references. Would you like the detailed proposal?",
+        "I can start immediately and keep a steady schedule once the capacity question is settled. Would you like the detailed proposal?",
+        "My rate is competitive for this scope and the cost of errors is high. Would you like the detailed proposal?",
+        "We can start with 15 hours per week and a weekly budget review. Would you like the detailed proposal?",
+    ],
+)
+def test_upwork_summary_guard_accepts_everything_but_a_dollar_amount(session, summary):
+    proposal = seed(session)
+    proposal.upwork_safe = True
+    draft = writer_draft().model_copy(update={"executive_summary": summary})
+    assert pws._upwork_summary_review(draft, ProposalWriterRequest(short_upwork_summary=True)) is None
