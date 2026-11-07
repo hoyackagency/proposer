@@ -6156,6 +6156,7 @@ def test_prompt_sends_clusters_with_material_first():
     keys = [c["cluster_key"] for c in compact]
     assert keys == ["crit", "high", "two-reviewers", "minor-med-a", "minor-med-b", "minor-low"]
     assert set(compact[0]) == {
+        "dimension",
         "cluster_key",
         "severity",
         "section",
@@ -6514,3 +6515,43 @@ def test_rc3_named_money_field_licenses_only_its_amount(field):
         assert bool(result.record["edits_applied"]) is allowed
         if not allowed:
             assert any(d["reason"].startswith(revision_module.FIGURE_REASON) for d in result.record["edits_dropped"])
+
+
+def test_price_gap_and_availability_claims_are_flagged_not_held():
+    """Owner rule (2026-11-07): the client's budget or posted rate and availability never hold a
+    draft. Reviewer claims on them end decline_outside_offer with the policy basis; application
+    checks (no reviewer) and evidence gaps still go to the owner."""
+    raw = dict(template_key="default")
+    findings = [
+        dict(_finding("rate", editable=False), dimension="financial", reviewers=7,
+             explanation="pricing: $175/hour against a posted $60-$100 range"),
+        dict(_finding("avail"), dimension="delivery",
+             explanation="staffing: availability to start is unconfirmed"),
+        dict(_finding("arith", editable=False), dimension="financial", reviewers=0,
+             explanation="arithmetic: hours x rate differs from amount"),
+        dict(_finding("gap", category="missing_evidence", owner=True), dimension="financial"),
+        dict(_finding("scope"), dimension="delivery", explanation="scope: migration not covered"),
+    ]
+    prepared = _prepared(raw, findings)
+    revision = MasterRevision(summary="Decisions", decisions=[
+        FindingDecision(cluster_key="rate", decision="owner_needed", rationale="rate above range"),
+        FindingDecision(cluster_key="avail", decision="owner_needed", rationale="unknown start"),
+        FindingDecision(cluster_key="arith", decision="owner_needed", rationale="numbers"),
+        FindingDecision(cluster_key="gap", decision="owner_needed", rationale="no evidence"),
+        FindingDecision(cluster_key="scope", decision="owner_needed", rationale="owner call"),
+    ])
+    decisions, counts = revision_module.normalise_decisions(prepared, revision, [], [])
+    by_key = {d["cluster_key"]: d for d in decisions}
+    assert by_key["rate"]["decision"] == "decline_outside_offer"
+    assert by_key["rate"]["source"] == "owner_policy"
+    assert by_key["rate"]["offer_basis"] == revision_module.PRICE_POLICY_BASIS
+    assert by_key["rate"]["rationale"].startswith("Flagged for the report, not held")
+    assert by_key["avail"]["decision"] == "decline_outside_offer"
+    assert by_key["avail"]["offer_basis"] == revision_module.AVAILABILITY_POLICY_BASIS
+    assert by_key["arith"]["decision"] == "owner_needed"
+    assert by_key["gap"]["decision"] == "owner_needed"
+    assert by_key["scope"]["decision"] == "owner_needed"
+    assert counts["declined_outside_offer"] == 2 and counts["owner_needed"] == 3
+    assert "never a constraint on it" in revision_module.PRICE_POLICY_BASIS
+    text = " ".join(revision_module.INSTRUCTIONS.split())
+    assert "exceeds the client's budget, posted rate or range" in text

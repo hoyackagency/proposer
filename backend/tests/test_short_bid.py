@@ -290,7 +290,8 @@ def test_short_prompt_rotates_structure_and_cta_across_identities_and_retries(se
         assert "one or two short paragraphs" in prompt
         assert "evidence-backed confidence" in prompt and "one real pitfall" in prompt
         assert "sharp, observant friend" in prompt and "everyday analogy" in prompt
-        assert "Never mention price, fee, rate, budget, hours, availability" in prompt
+        assert "Never mention price, fee, rate, budget or hours" in prompt
+        assert "I am available to start immediately" in prompt
         assert "at most two restrained component hints" in prompt
         assert "detailed proposal" in prompt
         assert "The executive_summary is the hype section" not in prompt
@@ -478,7 +479,7 @@ def test_upwork_summary_keeps_full_tasks_research_and_exhibits(session, monkeypa
     "summary",
     [
         "The exact rate is $150/hour. Would you like the detailed proposal?",
-        "Immediate availability is not confirmed. Would you like the detailed proposal?",
+        "My rate is competitive for this scope. Would you like the detailed proposal?",
         "We can start with 15 hours per week. Would you like the detailed proposal?",
     ],
 )
@@ -513,9 +514,10 @@ def test_first_person_voice_rule_names_the_rule_every_writer_pass_shares():
     [
         "Please identify the available data sources and current systems through Upwork. Would you like the detailed proposal?",
         "Share representative Excel tabs and the available research references. Would you like the detailed proposal?",
+        "I can start immediately and keep a steady schedule once the capacity question is settled. Would you like the detailed proposal?",
     ],
 )
-def test_upwork_summary_guard_accepts_available_as_an_adjective(session, summary):
+def test_upwork_summary_guard_accepts_available_as_an_adjective_and_availability_talk(session, summary):
     proposal = seed(session)
     proposal.upwork_safe = True
     draft = writer_draft().model_copy(update={"executive_summary": summary})

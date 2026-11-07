@@ -121,15 +121,16 @@ def short_bid_summary_instruction(proposal: Proposal) -> str:
         "- Name one real pitfall and the practical control for it. When it helps, use one clever, unexpected everyday analogy or a dry, deadpan observation that makes the technical point concrete; never force a joke or a metaphor.\n"
         "- Give at most two restrained component hints from the supplied scope, not a full scope recap, a task-by-task walkthrough or a consulting-style list.\n"
         f"- Use this deterministic voice structure: {voice.structure}\n"
-        "- Never mention price, fee, rate, budget, hours, availability, immediate start, capacity or schedule; the Upwork bid already carries those details. Do not suggest the work may be unsupported because of availability.\n"
+        "- Never mention price, fee, rate, budget or hours; the Upwork bid already carries those details. I am available to start immediately: never hedge on availability or suggest the work may be unsupported because of it.\n"
         "- Do not add generic thanks, corporate filler, hype, right-partner or best-fit claims, an approval request, a repository or access demand, canned AI disclaimers, or any CTA other than the exact video-or-document choice below.\n"
         f"- End with this exact final CTA: {voice.cta}{signature}"
     )
 
 
 UPWORK_SUMMARY_FORBIDDEN_RE = re.compile(
-    # "available" is not here: "the available data sources" is scope talk, not an availability claim.
-    r"\b(?:fee|fees|price|pricing|rate|rates|budget|cost|costs|charge|charges|availability|immediate|hours?|weekly|capacity|calendar|schedule)\b",
+    # Availability words are not here (owner rule 2026-11-07: immediate availability is assumed and
+    # never a blocker), nor is the adjective "available" ("the available data sources" is scope talk).
+    r"\b(?:fee|fees|price|pricing|rate|rates|budget|cost|costs|charge|charges|hours?|weekly)\b",
     re.IGNORECASE,
 )
 
@@ -144,7 +145,7 @@ def _upwork_summary_review(draft: ProposalDraft, request: ProposalWriterRequest)
     if not amounts and forbidden is None:
         return None
     evidence = amounts[0] if amounts else forbidden.group(0)
-    return f"Upwork summary must not mention price, fee, rate, budget, hours or availability: {evidence}"
+    return f"Upwork summary must not mention price, fee, rate, budget or hours: {evidence}"
 
 
 PRICING_PAYMENT_TERMS = (
