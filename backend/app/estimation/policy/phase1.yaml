@@ -1,0 +1,29 @@
+# Provisional Phase 1 method policy (defensible-estimation spec 17.4). Owner: Brandon.
+# Every decision is provisional until the Phase 0 exit gate; an open_item marks a question
+# that is recorded, not resolved.
+decisions:
+  - id: gate_mode
+    value: observe
+    status: provisional
+    rationale: "Phase 1 records eligibility findings beside each run and blocks nothing; blocking gates arrive with approvals in Phase 4."
+  - id: purposes
+    value: "indicative, budget, commitment"
+    status: provisional
+    rationale: "The three estimate purposes of spec 5.2; a run is labelled with one so later gates can tell a rough range from an offer."
+  - id: actor_model
+    value: unauthenticated_channel
+    status: provisional
+    rationale: "The API and MCP channel carries no per-user identity today, so audit events name the channel, not a person; real roles arrive with approval workflow in Phase 4."
+  - id: retention
+    value: "Keep source snapshot text and content hashes exactly as today; no new deletion or redaction behavior in Phase 1."
+    status: provisional
+    rationale: "Replay needs the archived inputs; changing retention before the access policy is decided would risk losing evidence."
+  - id: counting_edition
+    value: "IFPUG Simple Function Points as implemented (ifpug-sfp-pm-2.1)"
+    status: provisional
+    rationale: "Keep the existing SFP engine; the manual itself was not read, so the edition is what the code implements, not a conformity claim."
+    open_item: "Spec 17.4: a measurement practitioner has not yet reviewed method/version, boundary rules or SFP-to-UFP benchmark compatibility."
+  - id: default_quote_lane
+    value: "Existing P70 fixed price, unchanged until RSK-04 in Phase 3."
+    status: provisional
+    rationale: "Legacy issued totals must not move; the risk and quote-lane change belongs to the uncertainty work in Phase 3."

@@ -28,6 +28,11 @@ from app.api.routes import company_profile
 api_router.include_router(company_profile.router)
 api_router.include_router(engine_runs.router)
 
+from app.api.routes import estimate_baselines
+api_router.include_router(estimate_baselines.router)
+from app.api.routes import estimate_checks
+api_router.include_router(estimate_checks.router)
+
 from app.api.routes import visuals
 api_router.include_router(visuals.router)
 

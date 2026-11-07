@@ -47,5 +47,8 @@ include = ["app*"]
 
 [tool.setuptools.package-data]
 "app.estimation" = ["constants/*.yaml"]
+"app.estimation.evidence" = ["*.yaml"]
+"app.estimation.policy" = ["*.yaml"]
+"app.estimation.methods" = ["catalog/*.yaml"]
 "app.services.pricing" = ["plan/*.yaml"]
 "app.services.layout" = ["*.json"]

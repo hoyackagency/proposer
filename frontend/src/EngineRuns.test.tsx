@@ -1,0 +1,121 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ChakraProvider } from "@chakra-ui/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { EngineRuns } from "./EngineRuns";
+import { api, type EngineRun } from "./api/client";
+
+const row = (id: string, over = {}) => ({ row_id: id, resources: 1, pace: "std", priced: true, selectable: true, advice: null, recommended: false, ...over });
+
+function setup(over: { offer?: unknown; exception?: unknown; reject?: boolean } = {}) {
+  const adopted = { id: "r", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true };
+  vi.spyOn(api, "engineRuns").mockResolvedValue([adopted]);
+  vi.spyOn(api, "engineRun").mockResolvedValue({
+    ...adopted, proposal_id: "p",
+    outputs: { client: { hours: { P70: "100" }, menu: [row("ok"), row("risky", { selectable: false })], recommended: null, target_date: null } },
+  } as EngineRun);
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: (over.offer ?? null) as never, exception: over.exception as never, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "getEngineRunFindings").mockResolvedValue({ run_id: "r", offered: false, findings: [] });
+  vi.spyOn(api, "listEngineChecks").mockResolvedValue([]);
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  const set = vi.spyOn(api, "setEngineOffer");
+  if (over.reject) set.mockRejectedValue(new Error("row risky needs owner review")); else set.mockResolvedValue({ run_id: "r", row_id: "x" });
+  render(
+    <ChakraProvider>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <EngineRuns proposalId="p" />
+      </QueryClientProvider>
+    </ChakraProvider>,
+  );
+  return set;
+}
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+it("offers a selectable row immediately, without a reason", async () => {
+  const set = setup();
+  const radios = await screen.findAllByRole("radio");
+  await userEvent.click(radios[0]);
+  await waitFor(() => expect(set).toHaveBeenCalledWith("p", "r", "ok"));
+});
+
+it("asks for a reason before offering an unselectable row", async () => {
+  const set = setup();
+  const radios = await screen.findAllByRole("radio");
+  await userEvent.click(radios[1]);
+  expect(set).not.toHaveBeenCalled();
+  const submit = await screen.findByRole("button", { name: "Offer with exception" });
+  await userEvent.click(submit);
+  expect(set).not.toHaveBeenCalled();
+  await userEvent.type(screen.getByRole("textbox", { name: "Exception reason" }), "  Owner approved  ");
+  await userEvent.click(screen.getByRole("button", { name: "Offer with exception" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("p", "r", "risky", "Owner approved"));
+});
+
+it("cancel closes the reason input without offering", async () => {
+  const set = setup();
+  await userEvent.click((await screen.findAllByRole("radio"))[1]);
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("button", { name: "Offer with exception" })).toBeNull();
+  expect(set).not.toHaveBeenCalled();
+});
+
+it("keeps the reason box open when the server rejects the exception", async () => {
+  const set = setup({ reject: true });
+  await userEvent.click((await screen.findAllByRole("radio"))[1]);
+  await userEvent.type(await screen.findByRole("textbox", { name: "Exception reason" }), "because");
+  await userEvent.click(screen.getByRole("button", { name: "Offer with exception" }));
+  await waitFor(() => expect(set).toHaveBeenCalledWith("p", "r", "risky", "because"));
+  expect(screen.getByRole("textbox", { name: "Exception reason" })).toBeTruthy();
+});
+
+it("shows the stored offer exception", async () => {
+  setup({ offer: { run_id: "r", row_id: "risky" }, exception: { reason: "Owner signed off", channel: "ui" } });
+  expect(await screen.findByText("Offered with exception: Owner signed off")).toBeTruthy();
+});
+
+function twoRuns() {
+  const mk = (id: string, adopted: boolean, created: string) => ({ id, created_at: created, created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted });
+  const check = { id: "c1", run_id: "r", method: "analogy", author: "a", independence: "independent", shared_inputs: [], total_hours: "90",
+    primary_p50_hours: "100", divergence: "0.3", threshold: "0.2", status: "divergent", state: "divergent_unreconciled", channel: "ui",
+    created_at: "2026-01-01T00:00:00Z", latest_reconciliation: null };
+  vi.spyOn(api, "engineRuns").mockResolvedValue([mk("r2", false, "2026-01-02T00:00:00Z"), mk("r", true, "2026-01-01T00:00:00Z")]);
+  vi.spyOn(api, "engineRun").mockImplementation(async (_p, id) => ({ ...mk(id, id === "r", "2026-01-01T00:00:00Z"), proposal_id: "p", outputs: { packages: [] } }) as unknown as EngineRun);
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  const findings = vi.spyOn(api, "getEngineRunFindings").mockImplementation(async (_p, id) => ({
+    run_id: id, offered: false, findings: id === "r2" ? [{ code: "X", severity: "warn", message: "Only on r2", ids: [] }] : [] }));
+  vi.spyOn(api, "listEngineChecks").mockImplementation(async (_p, id) => [{ ...check, run_id: id }] as never);
+  render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
+  return findings;
+}
+
+it("opens a non-adopted run and shows its findings", async () => {
+  const findings = twoRuns();
+  await screen.findByRole("textbox", { name: "Reconciliation explanation" });
+  expect(screen.queryByText("Only on r2")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "View" }));
+  expect(await screen.findByText("Only on r2")).toBeTruthy();
+  expect(findings).toHaveBeenCalledWith("p", "r2");
+});
+
+it("state resets when run changes", async () => {
+  twoRuns();
+  const box = await screen.findByRole("textbox", { name: "Reconciliation explanation" });
+  await userEvent.type(box, "typed for run r");
+  expect((box as HTMLTextAreaElement).value).toBe("typed for run r");
+  await userEvent.click(screen.getByRole("button", { name: "View" }));
+  await screen.findByText("Only on r2");
+  const fresh = await screen.findByRole("textbox", { name: "Reconciliation explanation" });
+  expect((fresh as HTMLTextAreaElement).value).toBe("");
+});
+
+it("renders nothing and does not throw when there are no engine runs", async () => {
+  vi.spyOn(api, "engineRuns").mockResolvedValue([]);
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  const { container } = render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
+  await waitFor(() => expect(api.engineRuns).toHaveBeenCalled());
+  expect(container.textContent).toBe("");
+});

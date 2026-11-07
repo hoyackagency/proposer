@@ -262,7 +262,7 @@ def gov_rows(view, scope, columns) -> list[dict]:
 def facts_block(view, terms_text) -> str:
     row = view.row
     lines = ["Controlling price facts (computed by Hoyack's estimating engine; use them exactly and never change, round or recompute them):",
-             f"- Team: {team(row['resources'], row['pace'])} for {row['weeks']} weeks; estimated completion {day(row['end_date'])}.",
+             f"- Team: {team(row['resources'], row['pace'])} for {row.get('elapsed_weeks', row['weeks'])} weeks; estimated completion {day(row['end_date'])}.",
              f"- Total price: {money(row['fee'])}. Do not state any other total, rate or hour figure."]
     fact = target_fact(view)
     if fact:

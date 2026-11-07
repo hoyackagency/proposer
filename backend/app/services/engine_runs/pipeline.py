@@ -4,6 +4,7 @@
 Pure: no I/O, no database, no LLM. Each stage writes its own block to ``outputs`` so a stopped run shows how
 far it got. Engine errors become needs_review with their message; they never escape as exceptions."""
 
+import logging
 from dataclasses import dataclass, field, is_dataclass, replace
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -15,8 +16,10 @@ from app.estimation.engine.estimate import EstimateOptions, build_estimate
 from app.estimation.engine.milestones import PlanLineSpec, PlanMilestoneSpec, PlanRuleSpec
 from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
-from app.estimation.engine.sizing import sfp, validate_function_list
+from app.estimation.engine.sizing import _normalise_ws, sfp, validate_function_list
+from app.estimation.methods.catalog_loader import MethodCatalog, load_catalog
 from app.estimation.registry import Registry, registry
+from app.estimation.trace import build_trace
 from app.services.engine_runs.calendar import end_date, working_weeks
 from app.services.engine_runs.critical_path import DependencyError, longest_chain
 from app.services.engine_runs.schemas import AdoptRun, EngineRunInput, PlanRuleInput
@@ -27,12 +30,17 @@ from app.services.pricing.sliding_rate import (
 PERCENTILES = (50, 70, 80)
 PRICED = 70
 
+logger = logging.getLogger(__name__)
+
 
 @dataclass
 class RunResult:
     status: str
     reason: str | None
     outputs: dict = field(default_factory=dict)
+    trace: list[dict] | None = None  # calculation nodes (BOE-05), once the run reached the estimate stage
+    quote_locators: dict[str, dict] = field(default_factory=dict)
+    trace_error: str | None = None  # the trace failed to build: a warning that never changes status or outputs
 
 
 class _Stop(Exception):
@@ -58,10 +66,10 @@ def jsonable(value):
     return value
 
 
-def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict) -> None:
+def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict, snapshot: str | None = None) -> None:
     block = []
     for index, run in enumerate(inputs.runs, start=1):
-        issues = validate_function_list(run, requirements, reg)
+        issues = validate_function_list(run, requirements, reg, snapshot=snapshot)
         block.append({
             "run": index,
             "sfp": str(sfp(run, reg)),
@@ -171,10 +179,15 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
     return estimate, role_mix
 
 
-def _critical_path(inputs: EngineRunInput, estimate, out: dict) -> Decimal:
+def _critical_path(inputs: EngineRunInput, estimate, out: dict, depends_on: dict[str, list[str]] | None = None,
+                   known: set[str] | None = None) -> Decimal:
+    """The heaviest dependency chain over the priced lines. Legacy runs read the requirements' depends_on; a mixed run
+    passes its merged line-to-line map and its line keys."""
     hours = dict(estimate.displayed[PRICED].requirements)
-    depends_on = {item.requirement.r_id: list(item.depends_on) for item in inputs.requirements if item.depends_on}
-    known = {item.requirement.r_id for item in inputs.requirements}
+    if depends_on is None:
+        depends_on = {item.requirement.r_id: list(item.depends_on) for item in inputs.requirements if item.depends_on}
+    if known is None:
+        known = {item.requirement.r_id for item in inputs.requirements}
     try:
         total, chain = longest_chain(hours, depends_on, known)
     except DependencyError as exc:
@@ -205,6 +218,7 @@ def _row_id(resources: int, pace: Decimal) -> str:
 
 def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal, plan: Plan, out: dict) -> tuple[list[dict], list[dict]]:
     premium = frozenset(item.requirement.r_id for item in inputs.requirements if item.requirement.premium)
+    premium |= frozenset(p.package_id for p in inputs.packages or () if p.premium)  # a premium package line (mixed runs)
     groups = estimate.displayed_milestone_requirements(PRICED)
     # A plan line is premium when its requirement is: line keys are "R-042" or "R-042 plan+specify+design".
     milestones = milestone_inputs(groups, frozenset(key for _, lines in groups for key, _ in lines if key.partition(" ")[0] in premium))
@@ -260,11 +274,17 @@ def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal
                 "capacity_weeks": str(q.rate.billed_hours / (resources * pace)), "floor_weeks": str(cp_hours / pace),
                 "engine_fee": str(fee.fee), "gross_up": str(client_fee - money(fee.fee)),
             })
+    recommend(client_rows)
+    return client_rows, internal_rows
+
+
+def recommend(client_rows: list[dict]) -> None:
+    """Flag the cheapest priced, selectable row that meets the target (clearing any earlier flag)."""
+    for row in client_rows:
+        row["recommended"] = False
     eligible = [r for r in client_rows if r["priced"] and r["selectable"] and r["meets_target"]]
     if eligible:
-        best = min(eligible, key=lambda r: Decimal(r["fee"]))
-        best["recommended"] = True
-    return client_rows, internal_rows
+        min(eligible, key=lambda r: Decimal(r["fee"]))["recommended"] = True
 
 
 def _client_milestone(m: dict, titles: dict, priced_hours: dict) -> dict:
@@ -280,7 +300,7 @@ def _client_milestone(m: dict, titles: dict, priced_hours: dict) -> dict:
     return entry
 
 
-def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) -> dict | None:
+def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict], chain_weeks: Decimal | None = None) -> dict | None:
     """Target-date facts (WS6 spec A3): the verdict, where the longest dependency chain ends at the fastest pace, and
     how much of each priced row's billed effort falls by the target (pro rata, the model the milestone dates use); a row
     that misses the target shows at most 99%."""
@@ -288,11 +308,12 @@ def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) 
     if cap.target_date is None:
         return None
     holidays = frozenset(cap.holidays)
-    chain_end = end_date(cap.start_date, cp_hours / max(cap.paces), holidays)
+    # a mixed run passes its wait-aware chain (in weeks, at the fastest pace)
+    chain_end = end_date(cap.start_date, cp_hours / max(cap.paces) if chain_weeks is None else chain_weeks, holidays)
     by_target = working_weeks(cap.start_date, cap.target_date, holidays)
     for row in client_rows:
         if row["priced"]:
-            weeks = Decimal(row["weeks"])
+            weeks = Decimal(row.get("elapsed_weeks", row["weeks"]))
             share = 100 if weeks <= 0 else int((by_target / weeks * 100).to_integral_value(rounding=ROUND_HALF_UP))
             row["done_by_target_pct"] = min(100 if row.get("meets_target") else 99, share)
     if any(row["priced"] and row["selectable"] and row["meets_target"] for row in client_rows):
@@ -306,6 +327,7 @@ def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict]) 
 
 def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict, target: dict | None = None) -> None:
     titles = {item.requirement.r_id: item.title for item in inputs.requirements}
+    titles.update({p.package_id: p.title for p in inputs.packages or ()})  # package lines (mixed runs, P3)
     est = out["estimate"]
     priced_hours = est["requirement_hours"][f"P{PRICED}"]
     out["client"] = {
@@ -322,25 +344,82 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
     }
     if target is not None:
         out["client"]["target"] = target
+    if inputs.packages:
+        out["client"]["packages"] = [{"package_id": p.package_id, "title": p.title, "package_class": p.package_class,
+                                      "method": p.method} for p in inputs.packages]
     out["internal"] = {"m_role": est["m_role"], "pdr": est["pdr"], "gate": out["gate"], "rows": internal_rows}
 
 
-def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None) -> RunResult:
+def _trace(estimate, reg: Registry, classes: list[ItemClassification], state: str, adopted: str) -> tuple[list[dict] | None, str | None]:
+    """The calculation trace as JSON-ready nodes, or why it could not be built. Never raises: the trace explains a run,
+    it must not change one."""
+    try:
+        nodes = build_trace(estimate, reg, {c.item_id: c for c in classes}, state, adopted=adopted.replace(" ", "-"))
+        return [node.model_dump(mode="json") for node in nodes], None
+    except Exception as exc:  # noqa: BLE001 - any failure is recorded as a run warning
+        logger.exception("calculation trace failed")
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _locators(adopted: FunctionList, snapshot: str, snapshot_id: str | None) -> dict[str, dict]:
+    """Where each adopted item's quote sits in the whitespace-normalised snapshot (first match)."""
+    normalised = _normalise_ws(snapshot)
+    found: dict[str, dict] = {}
+    for item in adopted.items():
+        quote = _normalise_ws(item.quote)
+        offset = normalised.find(quote) if quote else -1
+        if offset >= 0:
+            found[item.item_id] = {"snapshot_id": snapshot_id, "offset": offset, "length": len(quote)}
+    return found
+
+
+def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None,
+                snapshot: str | None = None, snapshot_id: str | None = None, catalog: MethodCatalog | None = None) -> RunResult:
+    """A run with work packages takes the mixed estimate stage (with ``catalog``, the live one when None); a run
+    without them is the legacy pipeline, byte for byte."""
     reg = reg or registry()
     plan = plan or load_plan(reg)
     out: dict = {}
+    locators: dict[str, dict] = {}
+    trace = trace_error = None
     try:
         requirements = [item.requirement for item in inputs.requirements]
-        _validate(inputs, requirements, reg, out)
+        _validate(inputs, requirements, reg, out, snapshot)
         adopted, classes = _gate_and_classify(inputs, reg, out)
-        estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
-        cp_hours = _critical_path(inputs, estimate, out)
+        if snapshot is not None:
+            locators = _locators(adopted, snapshot, snapshot_id)
+        if inputs.packages:
+            from app.services.engine_runs.mixed import MIXED_TRACE_STOPPED, mixed_estimate_stage, mixed_trace  # mixed imports this module
+
+            trace_error = MIXED_TRACE_STOPPED  # until the estimate exists
+            estimate, role_mix = mixed_estimate_stage(inputs, requirements, adopted, classes, reg, plan,
+                                                      catalog or load_catalog(), out)
+            trace, trace_error = mixed_trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
+            cp_hours = _critical_path(inputs, estimate, out, {k: sorted(v) for k, v in estimate.dependencies.items()},
+                                      set(estimate.line_order))
+        else:
+            estimate, role_mix = _estimate(inputs, requirements, adopted, classes, reg, plan, out)
+            trace, trace_error = _trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
+            cp_hours = _critical_path(inputs, estimate, out)
         client_rows, internal_rows = _menu(inputs, estimate, role_mix, cp_hours, plan, out)
-        target = _target(inputs, cp_hours, client_rows)
+        chain_weeks = None
+        if inputs.packages:
+            from app.services.engine_runs.mixed import apply_schedule  # mixed imports this module
+
+            try:
+                chain_weeks = apply_schedule(inputs, estimate, client_rows, internal_rows, out)
+            except DependencyError as exc:
+                raise _Stop("needs_review", str(exc)) from exc
+        target = _target(inputs, cp_hours, client_rows, chain_weeks)
         out["menu"] = {"rows": len(client_rows)}
         _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
+        if inputs.packages:
+            from app.services.engine_runs.mixed import add_correlated_diagnostic, add_economics  # mixed imports this module
+
+            add_economics(inputs, estimate, internal_rows, out)
+            add_correlated_diagnostic(estimate, reg, out)
     except _Stop as stop:
-        return RunResult(stop.status, stop.reason, out)
+        return RunResult(stop.status, stop.reason, out, trace, locators, trace_error)
     except (EstimationError, SlidingRateError, ValueError) as exc:
-        return RunResult("needs_review", str(exc), out)
-    return RunResult("complete", None, out)
+        return RunResult("needs_review", str(exc), out, trace, locators, trace_error)
+    return RunResult("complete", None, out, trace, locators, trace_error)

@@ -28,6 +28,8 @@ class CompanyProfile(BaseModel):
     # Internal pricing settings (WS3a): never rendered in client text.
     upwork_fee_percent: float = Field(default=10.0, ge=0, lt=50)
     rate_floor: float = Field(default=175.0, ge=0)
+    # Hoyack's own hourly labor cost per role (ECO-01): internal, distinct from the sell rate, never in client text.
+    labor_cost_rates: dict[Literal["project_management", "senior", "engineer_qa", "devops"], float] | None = None
 
     @field_validator("check_severities")
     @classmethod
@@ -37,6 +39,13 @@ class CompanyProfile(BaseModel):
         unknown = sorted(set(value) - set(REGISTRY))
         if unknown:
             raise ValueError(f"unknown export checks: {', '.join(unknown)}")
+        return value
+
+    @field_validator("labor_cost_rates")
+    @classmethod
+    def non_negative_rates(cls, value: dict[str, float] | None) -> dict[str, float] | None:
+        if value is not None and any(rate < 0 for rate in value.values()):
+            raise ValueError("labor_cost_rates must be 0 or more")
         return value
 
     @field_validator("policies")

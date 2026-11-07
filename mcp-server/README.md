@@ -77,6 +77,14 @@ Recordings and sources (read and review only; upload and Start transcription are
 `list_recordings`, `list_sources`, `review_source`, `get_definition_preview`, `create_definition_snapshot`, then
 `write_proposal_from_input(definition_snapshot_id=...)`.
 
+Defensible estimation: `create_estimate_baseline`, `list_estimate_baselines`, `get_estimate_baseline`,
+`review_estimate_baseline`, `freeze_estimate_baseline`, `supersede_estimate_baseline` manage the baseline an engine run
+can bind to (`run_engines` accepts `inputs.baseline_id` of a frozen baseline). `explain_engine_calculation` reads a run's
+calculation trace (optionally one `node_id` with its children), `verify_engine_run` checks the stored hashes,
+`replay_engine_run` re-runs the engines over the run's archived inputs and constants, and `list_estimate_audit` lists the
+audit trail. `get_engine_run_findings` lists the evidence findings of any run, and `record_independent_check`,
+`list_independent_checks` and `reconcile_independent_check` manage independent checks of a run's P50. Every request carries `X-Proposer-Channel: mcp` so the audit records the channel.
+
 Documents: `generate_document`, `list_documents`, `get_document_preview`,
 `get_document_download_url`
 

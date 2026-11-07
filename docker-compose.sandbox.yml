@@ -1,0 +1,31 @@
+# Sandbox override for the Defensible Estimation epic. Run it ONLY through scripts/sandbox.sh, which pins the compose
+# project to proposer-est so it never touches the live proposer stack. Needs Compose >= 2.24.4 for !override.
+# Ports: backend 8100, frontend 5275, Postgres 5433. Own volume: proposer-est_postgres_data.
+# Volumes stay relative, so they resolve inside whichever checkout (worktree) the script runs from.
+services:
+  db:
+    ports: !override
+      - "5433:5432"
+
+  backend:
+    ports: !override
+      - "8100:8000"
+    environment:
+      CORS_ORIGIN_REGEX: "http://.*:(5173|5174|5175|5275)"
+      # The sandbox never reaches the Hermes gateway.
+      HERMES_API_BASE: http://hermes.invalid:1
+      HERMES_REQUIRE_ATTESTATION: "false"
+    # The base file mounts a repo-root .env; a worktree has none (and the sandbox must not copy the live one), so the
+    # list is restated without it. Everything else is identical to docker-compose.yml.
+    volumes: !override
+      - ${HERMES_ENV_FILE:-${HOME}/.hermes/secrets/proposer-ceo-api.env}:/run/secrets/hermes.env:ro
+      - "${HERMES_REVIEW_MANIFEST_DIR:-${HOME}/.hermes/proposer-manifest}:/run/hermes-manifest:ro"
+      - ./assets:/assets:ro
+      - ./docs:/docs:ro
+      - ./backend/generated_documents:/app/generated_documents
+      - ./backend/client_assets:/app/client_assets
+      - ./backend/conch_spool:/app/conch_spool
+
+  frontend:
+    ports: !override
+      - "5275:5175"

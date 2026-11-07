@@ -12,6 +12,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends chromium fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 COPY backend/pyproject.toml ./
+# artifact_manifest records its hash (the backend root is /app in the image).
+COPY backend/uv.lock ./
 RUN pip install --no-cache-dir -e .
 COPY backend/app ./app
 # The migrations the app runs at startup (app.core.db.alembic_config finds /app/alembic.ini beside /app/app).
@@ -19,6 +21,9 @@ COPY backend/alembic.ini ./
 COPY backend/alembic ./alembic
 COPY backend/scripts ./scripts
 COPY hermes ./hermes
+# Last in the stage so a new commit does not bust the apt/pip layers; the test stage inherits it.
+ARG GIT_COMMIT=unknown
+ENV PROPOSER_GIT_COMMIT=$GIT_COMMIT
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 

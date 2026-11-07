@@ -236,6 +236,7 @@ export type CompanyProfile = {
   check_severities?: Record<string, CheckSeverity>;
   upwork_fee_percent?: number;
   rate_floor?: number;
+  labor_cost_rates?: Record<string, number> | null;
 };
 
 export type ProposalDetail = Proposal & {
@@ -383,11 +384,59 @@ export type EngineMenuRow = {
 };
 export type EngineRun = EngineRunSummary & {
   proposal_id: string;
+  baseline_id?: string | null;
+  schema_version?: number;
+  legacy_evidence_status?: string | null;
+  inputs_sha256?: string | null;
+  outputs_sha256?: string | null;
   outputs: {
     client?: { hours: Record<string, string>; menu: EngineMenuRow[]; recommended: string | null; target_date: string | null };
-    internal?: { rows: Array<Record<string, unknown>> };
+    internal?: {
+      rows: Array<Record<string, unknown>>;
+      economics?: EngineEconomics[];
+      economics_note?: string;
+      correlated_diagnostic?: CorrelatedDiagnostic;
+    };
+    packages?: EnginePackage[];
+    coverage?: EngineCoverageOutput;
+    benchmarks?: EngineBenchmarks;
   };
 };
+
+export type EnginePackage = {
+  package_id: string; title: string; package_class: string; method: string; rationale: string;
+  alternatives_rejected?: Array<{ method: string; reason: string }>;
+  r_ids: string[]; coverage: string[]; base_hours: string; role_hours?: Record<string, string>;
+  evidence_status: EvidenceStatus; warnings?: string[];
+  size_sfp?: string; cohort_id?: string | null;
+  counting?: { method: string; edition: string; boundary?: string | null };
+};
+export type CoverageCell = { coverage_key: string; scope: string; owner: string; source: string };
+export type CoverageIssue = {
+  code: string; severity: "block" | "warn" | "info"; coverage_key: string | null; scope: string | null; package_ids: string[]; message: string;
+};
+export type EngineCoverageOutput = { lane: string; cells: CoverageCell[]; issues: CoverageIssue[] };
+export type EngineBenchmarks = {
+  decision: {
+    status: string; selected: string | null; reason: string;
+    normalization?: { from_unit: string; to_unit: string; factor: string; factor_constant?: string | null; evidence_status: EvidenceStatus } | null;
+  } | null;
+  assessments: Array<{ cohort_id: string; eligible: boolean; reasons: string[]; size_unit?: string; normalized_size?: string | null }>;
+};
+export type EngineEconomics = {
+  row_id: string; status: string; reason: string | null; sell_unit: string; delivery_cost: string | null;
+  price: string; margin: string | null; markup: string | null; note?: string;
+};
+export type CorrelatedDiagnostic = { independence: string; rho: string; mean: string; sigma: string; percentiles: Record<string, string>; note: string };
+export type EngineCheckReconciliation = { id: string; check_id: string; explanation: string; action: string; channel: string; created_at: string };
+export type EngineCheck = {
+  id: string; run_id: string; method: string; author: string; independence: "independent" | "dependent";
+  shared_inputs: string[]; total_hours: string; primary_p50_hours: string; divergence: string; threshold: string; status: string;
+  state: "within_threshold" | "reconciled" | "divergent_unreconciled"; channel: string; created_at: string;
+  latest_reconciliation: EngineCheckReconciliation | null;
+};
+export type ReconcileAction = "accept_primary" | "revise_primary" | "accept_check_conditional";
+export type EngineRunFindings = { run_id: string; offered: boolean; findings: EngineFinding[] };
 
 export type AgentRun = {
   id: string;
@@ -422,8 +471,32 @@ export type ProposalDraftUpdate = {
 
 export type MilestoneScopeUpdate = { template_key?: "gov"; milestone_scope: Record<string, string> };
 
+export type EvidenceStatus = "measured" | "published" | "inferred" | "judgment";
+export type CalculationInput = {
+  name: string; value: string; unit: string | null;
+  from_node: string | null; constant_id: string | null; assertion_id: string | null;
+};
+export type CalculationNode = {
+  node_id: string; formula_id: string; inputs: CalculationInput[];
+  output: { value: string; unit: string | null }; display: { value: string; unit: string | null } | null;
+  evidence_status: EvidenceStatus; use_status: string | null; calibration_status: string | null; note: string | null;
+};
+export type EngineCalculationsPage = {
+  total: number; offset: number; nodes: CalculationNode[]; reconciliation: string[];
+  trace_status: "recorded" | "not_recorded" | "altered"; reason?: string; node?: CalculationNode & { children: string[] };
+};
+export type EngineVerify = { status: "intact" | "altered" | "legacy_unhashed"; mismatches: unknown[] };
+export type EngineReplay = {
+  status: "reproduced" | "differs" | "not_replayable"; reason: string | null; basis: string | null;
+  recorded_sha256: string | null; replayed_sha256: string | null; differences: unknown[];
+};
+export type EstimateBaseline = { id: string; purpose: string; revision: number; status: string; [key: string]: unknown };
+export type EngineFinding = { code: string; severity: "block" | "warn" | "info"; message: string; ids: string[] };
+
 export type EngineOfferStatus = {
   offer: { run_id: string; row_id: string } | null;
+  findings?: EngineFinding[];
+  exception?: Record<string, unknown> | string | null;
   stale_reason: string | null;
   // False when this proposal's variant ignores offers (Planning, Thunderstaff, Gov planning/thunderstaff).
   applies: boolean;
@@ -1139,8 +1212,21 @@ export const api = {
   engineRun: (proposalId: string, runId: string) => request<EngineRun>(`/proposals/${proposalId}/engine-runs/${runId}`),
   adoptEngineRun: (proposalId: string, runId: string) => request<EngineRun>(`/proposals/${proposalId}/engine-runs/${runId}/adopt`, { method: "POST" }),
   engineOfferStatus: (proposalId: string) => request<EngineOfferStatus>(`/proposals/${proposalId}/engine-offer`),
-  setEngineOffer: (proposalId: string, runId: string, rowId: string) =>
-    request<{ run_id: string; row_id: string }>(`/proposals/${proposalId}/engine-offer`, { method: "PUT", body: JSON.stringify({ run_id: runId, row_id: rowId }) }),
+  setEngineOffer: (proposalId: string, runId: string, rowId: string, exceptionReason?: string) =>
+    request<{ run_id: string; row_id: string }>(`/proposals/${proposalId}/engine-offer`, {
+      method: "PUT",
+      body: JSON.stringify(exceptionReason === undefined ? { run_id: runId, row_id: rowId } : { run_id: runId, row_id: rowId, exception_reason: exceptionReason }),
+    }),
+  estimateBaseline: (proposalId: string, baselineId: string) =>
+    request<EstimateBaseline>(`/proposals/${proposalId}/estimate-baselines/${baselineId}`),
+  engineRunCalculations: (proposalId: string, runId: string, nodeId?: string) =>
+    request<EngineCalculationsPage>(`/proposals/${proposalId}/engine-runs/${runId}/calculations${nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ""}`),
+  verifyEngineRun: (proposalId: string, runId: string) => request<EngineVerify>(`/proposals/${proposalId}/engine-runs/${runId}/verify`),
+  replayEngineRun: (proposalId: string, runId: string) => request<EngineReplay>(`/proposals/${proposalId}/engine-runs/${runId}/replay`, { method: "POST" }),
+  getEngineRunFindings: (proposalId: string, runId: string) => request<EngineRunFindings>(`/proposals/${proposalId}/engine-runs/${runId}/findings`),
+  listEngineChecks: (proposalId: string, runId: string) => request<EngineCheck[]>(`/proposals/${proposalId}/engine-runs/${runId}/checks`),
+  reconcileEngineCheck: (proposalId: string, checkId: string, body: { explanation: string; action: ReconcileAction }) =>
+    request<EngineCheckReconciliation>(`/proposals/${proposalId}/estimate-checks/${checkId}/reconcile`, { method: "POST", body: JSON.stringify(body) }),
   clearEngineOffer: (proposalId: string) => request<{ offer: null }>(`/proposals/${proposalId}/engine-offer`, { method: "DELETE" }),
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,

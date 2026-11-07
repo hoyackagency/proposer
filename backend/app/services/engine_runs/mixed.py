@@ -1,0 +1,189 @@
+# backend/app/services/engine_runs/mixed.py
+"""The estimate stage of a run with work packages (Phase 2, MET-01, MET-04).
+
+Writes ``outputs.coverage`` and ``outputs.benchmarks`` as soon as they are known, so a run the ledger or the
+benchmark stops still shows them; then ``outputs.estimate`` (the legacy keys plus ``method: mixed``) and
+``outputs.packages``. The rest of the pipeline (critical path, menu, target, client block) is shared with legacy."""
+
+import logging
+from datetime import date
+from decimal import Decimal
+
+from app.estimation.engine.crosscheck import bottom_up
+from app.estimation.engine.estimate import EstimateOptions
+from app.estimation.engine.schemas import FunctionList, ItemClassification
+from app.estimation.methods.aggregate import SFP_METHOD, MixedEstimate, assess_mixed_scope, estimate_mixed_scope
+from app.estimation.methods.benchmarks import BenchmarkDecision
+from app.estimation.methods.catalog_loader import MethodCatalog
+from app.estimation.methods.economics import ECONOMICS_NOTE, row_economics
+from app.estimation.methods.trace_mixed import build_mixed_trace
+from app.estimation.registry import Registry
+from app.services.engine_runs.calendar import end_date
+from app.services.engine_runs.critical_path import wait_aware_chain
+from app.services.engine_runs.pipeline import PERCENTILES, PRICED, jsonable, recommend
+from app.services.engine_runs.schemas import EngineRunInput
+from app.services.pricing.sliding_rate import Plan, m_role
+
+logger = logging.getLogger(__name__)
+
+MIXED_TRACE_STOPPED = "the run stopped before the estimate"
+
+
+def counting_edition(catalog: MethodCatalog) -> str:
+    """The counting method edition the SFP engine implements, from the run's (archived) method catalog."""
+    return catalog.policy.decisions["counting_edition"].value
+
+
+def _benchmarks(decision: BenchmarkDecision | None) -> dict:
+    if decision is None:
+        return {"decision": None, "assessments": []}
+    return {
+        "decision": {"status": decision.status, "selected": decision.selected, "reason": decision.reason,
+                     "normalization": jsonable(decision.normalization)},
+        "assessments": jsonable(list(decision.assessments)),
+    }
+
+
+def _packages(inputs: EngineRunInput, mixed: MixedEstimate, catalog: MethodCatalog) -> list[dict]:
+    entries = []
+    for pkg, est in zip(inputs.packages, mixed.packages):
+        entry = {
+            "package_id": pkg.package_id, "title": pkg.title, "package_class": pkg.package_class, "method": pkg.method,
+            "rationale": pkg.rationale, "alternatives_rejected": jsonable(pkg.alternatives_rejected),
+            "r_ids": list(pkg.r_ids), "coverage": list(est.coverage), "base_hours": str(est.base_hours),
+            "role_hours": {role: str(hours) for role, hours in est.role_hours.items()},
+            "evidence_status": est.evidence_status, "warnings": list(est.warnings),
+            "lines": jsonable(list(est.lines)), "comparables": jsonable(list(est.comparables)),
+            "judgment_range": jsonable(est.judgment_range),
+        }
+        if pkg.method == SFP_METHOD:
+            entry["size_sfp"] = str(mixed.sfp.size)
+            entry["cohort_id"] = mixed.benchmark.selected
+            entry["counting"] = {"method": "ifpug_sfp", "edition": counting_edition(catalog), "boundary": pkg.boundary}
+        entries.append(entry)
+    return entries
+
+
+def _milestones(mixed: MixedEstimate) -> list[dict]:
+    return [{"id": mid, "r_ids": list(group)} for mid, group in zip(mixed.milestone_ids, mixed.milestone_groups)]
+
+
+def mixed_trace(mixed: MixedEstimate, reg: Registry, classes: list[ItemClassification], state: str,
+                adopted: str) -> tuple[list[dict] | None, str | None]:
+    """The mixed calculation trace as JSON-ready nodes, or why it could not be built. Never raises: the trace explains
+    a run, it must not change one."""
+    try:
+        nodes = build_mixed_trace(mixed, reg, {c.item_id: c for c in classes}, state, adopted.replace(" ", "-"))
+        return [node.model_dump(mode="json") for node in nodes], None
+    except Exception as exc:  # noqa: BLE001 - any failure is recorded as a run warning
+        logger.exception("mixed calculation trace failed")
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: FunctionList, classes: list[ItemClassification],
+                         reg: Registry, plan: Plan, catalog: MethodCatalog, out: dict) -> tuple[MixedEstimate, Decimal]:
+    options = EstimateOptions(
+        development_type=inputs.estimate.development_type,
+        activities_excluded=tuple(inputs.estimate.activities_excluded),
+        priced_state=inputs.maturity.state,
+        percentiles=PERCENTILES,
+        include_optional=tuple(inputs.estimate.include_optional),
+        strike=tuple(inputs.estimate.strike),
+    )
+    dependencies = {item.requirement.r_id: set(item.depends_on) for item in inputs.requirements if item.depends_on}
+    scope = assess_mixed_scope(requirements, adopted, inputs.packages, inputs.exclusions, inputs.estimate.lane, reg,
+                               catalog, options)
+    out["coverage"] = scope.ledger.as_json()
+    out["benchmarks"] = _benchmarks(scope.benchmark)
+    mixed = estimate_mixed_scope(scope, classes, reg, options, dependencies)
+    role_mix = m_role(mixed.role_hours, plan)
+    out["estimate"] = {
+        "method": "mixed",
+        "size_sfp": None if mixed.size is None else str(mixed.size),
+        "pdr": jsonable(mixed.sfp.pdr) if mixed.sfp is not None else None,
+        "base_hours": str(mixed.base),
+        "hours": {f"P{p}": str(mixed.displayed[p].total) for p in PERCENTILES},
+        "requirement_hours": {f"P{p}": {k: str(h) for k, h in mixed.displayed[p].requirements.items()} for p in PERCENTILES},
+        "role_hours": jsonable(mixed.role_hours),
+        "m_role": str(role_mix),
+        "milestones": _milestones(mixed),
+        "flags": list(mixed.flags),
+    }
+    out["packages"] = _packages(inputs, mixed, catalog)
+    return mixed, role_mix
+
+
+SCHEDULE_NOTE = "elapsed time only; effort hours are unchanged by waits, availability or target dates"
+NEEDS_REVIEW = "Needs owner review before signature"
+
+
+def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: list[dict], internal_rows: list[dict],
+                   out: dict) -> Decimal:
+    """Schedule foundations (SCH-01) on the priced menu of a mixed run: package waits extend the elapsed time of a row,
+    a weekly role demand above the stated availability makes a row need owner review, and the target verdict and the
+    recommended row are rebuilt from the result. Pricing, hours and invoices never change. Returns the wait-aware chain
+    in weeks at the fastest pace (the target block's chain end)."""
+    cap = inputs.capacity
+    holidays = frozenset(cap.holidays)
+    hours = dict(mixed.displayed[PRICED].requirements)
+    depends_on = {k: sorted(v) for k, v in mixed.dependencies.items()}
+    waits = {pkg.package_id: pkg.wait_weeks for pkg in inputs.packages if pkg.package_id in hours and pkg.wait_weeks > 0}
+    total_role_hours = sum(mixed.role_hours.values(), Decimal(0))
+    for client, internal in zip(client_rows, internal_rows):
+        internal["role_capacity_short"] = []
+        if not client["priced"]:
+            continue
+        pace = Decimal(client["pace"])
+        chain_weeks, _ = wait_aware_chain(hours, waits, depends_on, pace)
+        weeks = Decimal(client["weeks"])
+        # compared at the row's own 2-decimal precision, so rounding alone never reads as a wait
+        client["waits_extend"] = chain_weeks.quantize(Decimal("0.01")) > weeks
+        client["elapsed_weeks"] = str(max(weeks, chain_weeks.quantize(Decimal("0.01"))))
+        if client["waits_extend"]:
+            client["end_date"] = end_date(cap.start_date, Decimal(client["elapsed_weeks"]), holidays).isoformat()
+            client["meets_target"] = cap.target_date is not None and date.fromisoformat(client["end_date"]) <= cap.target_date
+        if cap.role_availability and total_role_hours > 0:
+            demand = {role: client["resources"] * pace * hours_ / total_role_hours for role, hours_ in mixed.role_hours.items()}
+            internal["role_capacity_short"] = sorted(role for role, available in cap.role_availability.items()
+                                                     if demand.get(role, Decimal(0)) > available)
+            if internal["role_capacity_short"]:
+                client["selectable"] = False
+                client["advice"] = client["advice"] or NEEDS_REVIEW
+    recommend(client_rows)
+    fastest = max(cap.paces)
+    chain_weeks, chain = wait_aware_chain(hours, waits, depends_on, fastest)
+    out["schedule"] = {"waits": {k: str(w) for k, w in waits.items()}, "chain": chain, "note": SCHEDULE_NOTE}
+    return chain_weeks
+
+
+def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: list[dict], out: dict) -> None:
+    """Internal economics (ECO-01) per priced menu row, under ``outputs.internal`` only. The sell unit is the engine or
+    floor unit before the Upwork gross-up, and the price is the engine fee before it."""
+    rates = inputs.labor_cost.rates if inputs.labor_cost is not None else None
+    rows = []
+    for row in internal_rows:
+        if "engine_fee" not in row:  # an unpriced row
+            continue
+        sell_unit = max(Decimal(row["engine_unit"]), Decimal(row["loaded_floor"]))
+        rows.append({"row_id": row["row_id"], **row_economics(
+            mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs)})
+    out["internal"]["economics"] = rows
+    out["internal"]["economics_note"] = ECONOMICS_NOTE
+
+
+CORRELATED_NOTE = ("derived from this run's own base hours (bottom_up(), JA CSRUH); repeatability-style diagnostic, "
+                   "not an independent check")
+GATE_MEANING = "agreement between repeated identification runs is repeatability, not independent validation"
+
+
+def add_correlated_diagnostic(mixed: MixedEstimate, reg: Registry, out: dict) -> None:
+    """The bottom-up cross-check of the run's own base hours, labelled a correlated diagnostic (MET-07), and the gate's
+    meaning, under ``outputs.internal`` only. Neither is an independent check and neither records a check row."""
+    rho = reg["rho.bottom_up"]
+    result = bottom_up(mixed.base_by_line, mixed.cv_class_by_line, rho, reg)
+    out["internal"]["correlated_diagnostic"] = {
+        "independence": "correlated_diagnostic", "rho": str(rho), "mean": str(result.mean),
+        "sigma": str(result.sigma), "percentiles": {f"P{p}": str(result.percentiles[p]) for p in (50, 70, 80)},
+        "note": CORRELATED_NOTE,
+    }
+    out["internal"]["gate"] = {**out["internal"]["gate"], "meaning": GATE_MEANING}  # a copy: outputs.gate is unchanged
