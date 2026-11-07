@@ -479,18 +479,17 @@ def test_upwork_summary_keeps_full_tasks_research_and_exhibits(session, monkeypa
     "summary",
     [
         "The exact rate is $150/hour. Would you like the detailed proposal?",
-        "My rate is competitive for this scope. Would you like the detailed proposal?",
-        "We can start with 15 hours per week. Would you like the detailed proposal?",
+        "The planning phase is $15,000. Would you like the detailed proposal?",
     ],
 )
-def test_upwork_summary_guard_rejects_price_and_availability(session, summary):
+def test_upwork_summary_guard_rejects_a_dollar_amount(session, summary):
     proposal = seed(session)
     proposal.upwork_safe = True
     draft = writer_draft().model_copy(update={"executive_summary": summary})
     error = pws._upwork_summary_review(
         draft, ProposalWriterRequest(short_upwork_summary=True)
     )
-    assert error is not None and "must not mention" in error
+    assert error is not None and "must not carry a dollar amount" in error
 
 
 def test_short_summary_instruction_asks_for_first_person_and_no_task_walkthrough(session):
@@ -515,9 +514,11 @@ def test_first_person_voice_rule_names_the_rule_every_writer_pass_shares():
         "Please identify the available data sources and current systems through Upwork. Would you like the detailed proposal?",
         "Share representative Excel tabs and the available research references. Would you like the detailed proposal?",
         "I can start immediately and keep a steady schedule once the capacity question is settled. Would you like the detailed proposal?",
+        "My rate is competitive for this scope and the cost of errors is high. Would you like the detailed proposal?",
+        "We can start with 15 hours per week and a weekly budget review. Would you like the detailed proposal?",
     ],
 )
-def test_upwork_summary_guard_accepts_available_as_an_adjective_and_availability_talk(session, summary):
+def test_upwork_summary_guard_accepts_everything_but_a_dollar_amount(session, summary):
     proposal = seed(session)
     proposal.upwork_safe = True
     draft = writer_draft().model_copy(update={"executive_summary": summary})

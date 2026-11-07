@@ -206,7 +206,9 @@ def fake_crew(monkeypatch, db_session):
 # Re-taken for the Upwork hourly payment type (2026-10-30): its only change is the reworded Upwork payment policy.
 # Re-taken for the first-person voice (2026-11-07): the writer task carries FIRST_PERSON_VOICE_RULE, says "my price"
 # and "I am the right choice"; the personas and the other task texts are unchanged.
-NO_FACTS_CREW_SHA = "568c30483b3c8b296da22a525d8c77679833ac75b7388e43a2a8a854b9216476"
+# Re-taken again the same day: the client's budget is a wish, not a constraint (estimator goal, pricing
+# and writer budget sentences).
+NO_FACTS_CREW_SHA = "e29240df7e137906b48ef0049f0ae1b0223bfe26910ad50a1df68cbbb4c74e51"
 
 
 def _crew_fingerprint(crew) -> str:
