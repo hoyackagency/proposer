@@ -25,7 +25,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         seconds is enough. The panel's 90-minute time budget counts from when the panel starts, not
         from when the draft was queued; stop about 100 minutes after the status first showed running.
         status is queued (waiting, possibly behind other reviews), running or revising while in
-        progress (draft_running while the writer is still writing). Terminal statuses: completed,
+        progress (draft_running while the writer is still writing). If held is set on a queued review,
+        a model switch is pending and the review starts once it is applied; tell the owner, and keep
+        polling. Terminal statuses: completed,
         failed, cancelled, blocked, superseded (a newer draft replaced this one), disabled,
         not_requested, draft_failed. disabled means automatic review was off when the draft was
         written: the draft is final and never reviewed later, even after review is switched back on

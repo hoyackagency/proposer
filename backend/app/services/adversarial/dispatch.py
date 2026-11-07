@@ -271,11 +271,16 @@ def automatic_result(session, proposal_id, run_id=None):
     else:
         finalized = None
     current = _latest_writer_run(session, proposal_id)
+    from app.services import model_rotation
+
     return dict(
         automatic_enabled=cfg.enabled and cfg.auto_review_on_draft,
         writer_run_id=str(run.id) if run else None,
         status=status,
         terminal=terminal,
+        # "model rotation pending" while this review is queued and not started and a model rotation waits for the
+        # host: the review worker starts nothing until the host takes it. None otherwise (read time only).
+        held=model_rotation.held() if status == "queued" else None,
         panel_id=str(panel.id) if panel else None,
         verdict=panel.verdict if panel and round and round.status == "completed" else None,
         score=round.score if report else None,

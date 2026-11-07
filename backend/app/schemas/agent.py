@@ -35,3 +35,6 @@ class WriteJobRead(BaseModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    # "model rotation pending" while the job is queued and a model rotation waits for the host (it starts once the
+    # host has taken the rotation); otherwise None. Computed at read time.
+    held: str | None = None

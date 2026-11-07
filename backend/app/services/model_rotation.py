@@ -78,6 +78,30 @@ def rotation_pending(directory: Path | None = None) -> bool:
         return False
 
 
+HELD = "model rotation pending"  # the held field of a queued write or review that a pending rotation holds
+
+
+def held() -> str | None:
+    """HELD while a model rotation is pending, else None: read-time only, for work that is queued and not started."""
+    return HELD if rotation_pending() else None
+
+
+class HoldLog:
+    """Logs a worker's rotation hold on state change only: one WARNING when it starts holding, one INFO when the hold
+    ends. A hold that is never logged (the host watcher down) would look like plain queued work forever."""
+
+    def __init__(self, logger, worker: str) -> None:
+        self.logger, self.worker, self.holding = logger, worker, False
+
+    def update(self, pending: bool) -> bool:
+        if pending and not self.holding:
+            self.logger.warning("%s holding new work: a model rotation is pending", self.worker)
+        elif self.holding and not pending:
+            self.logger.info("%s hold ended: the model rotation was taken; new work starts again", self.worker)
+        self.holding = pending
+        return pending
+
+
 def submit_rotation(payload: SaveBindings, *, directory: Path | None = None) -> tuple[str, list[str]]:
     """Queue the rotation and return (its id, warnings). 422 for an unknown profile, an endpoint profiles.yaml does
     not declare, or a reviewer onto a model without a verified context window; 409 while another rotation is

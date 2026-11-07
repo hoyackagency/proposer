@@ -19,7 +19,8 @@ from app.models import AgentRun, Client, Proposal
 
 INTERRUPTED = "Interrupted by a restart; submit the write again"
 BUSY = "a write is already queued or running for this proposal"
-JOB_FIELDS = {"id", "proposal_id", "kind", "status", "agent_run_id", "error", "created_at", "started_at", "finished_at"}
+JOB_FIELDS = {"id", "proposal_id", "kind", "status", "agent_run_id", "error", "created_at", "started_at", "finished_at",
+              "held"}
 
 
 @pytest.fixture
@@ -849,3 +850,62 @@ def test_reaped_job_whose_run_failed_keeps_the_run_error(engine, proposal):
     assert write_jobs.reap_dead(engine, {job_id: _Dead()}) == 1
     job = _job(engine, job_id)
     assert (job.status, job.error) == ("failed", "Proposal writer failed: boom")
+
+
+# --- residual fixes: a held write says so, the hold logs its start and end ------------------------------------------
+
+HELD = "model rotation pending"
+
+
+def test_write_job_shows_held_while_rotation_pending(api, engine, proposal, fake_writer, hermes_dir):
+    """N2: a queued write held by a pending model rotation reads held, so the caller knows why it is not starting."""
+    from uuid import UUID
+
+    from app.services import llm_roles, write_jobs
+
+    rotation = llm_roles.open_hermes_module("rotation")
+    request_id = rotation.submit(hermes_dir / "state", {"preset": "standard"})
+    posted = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true")
+    assert posted.status_code == 202 and posted.json()["held"] == HELD
+    url = f"/api/v1/proposals/{proposal.id}/agents/write-jobs/{posted.json()['id']}"
+    body = api.get(url).json()
+    assert (body["status"], body["held"]) == ("queued", HELD)
+
+    (hermes_dir / "state" / "requests" / f"{request_id}.json").unlink()  # the host took it
+    assert api.get(url).json()["held"] is None
+    assert write_jobs.claim_next(engine, 1) == UUID(body["id"])
+    rotation.submit(hermes_dir / "state", {"preset": "standard"})  # a running write is not held
+    assert api.get(url).json()["held"] is None
+
+
+def test_hold_logs_once_on_start_and_end(engine, monkeypatch, caplog):
+    """N2: the write worker logs one WARNING when it starts holding for a pending rotation and one INFO when the hold
+    ends, never once per poll."""
+    import logging
+
+    from app.services import model_rotation, write_jobs
+
+    state = {"pending": True, "checks": 0}
+
+    def pending():
+        state["checks"] += 1
+        return state["pending"]
+
+    monkeypatch.setattr(model_rotation, "rotation_pending", pending)
+    caplog.set_level(logging.INFO, logger="app.services.write_jobs")
+    stop = threading.Event()
+    loop = threading.Thread(target=write_jobs.run_write_worker, args=(engine, stop), kwargs={"poll_seconds": 0},
+                            daemon=True)
+    loop.start()
+    try:
+        _wait(lambda: state["checks"] >= 10)
+        state["pending"] = False
+        target = state["checks"] + 10
+        _wait(lambda: state["checks"] >= target)
+    finally:
+        stop.set()
+        loop.join(timeout=10)
+    held = [r for r in caplog.records if "holding new work: a model rotation is pending" in r.getMessage()]
+    ended = [r for r in caplog.records if "hold ended" in r.getMessage()]
+    assert [r.levelno for r in held] == [logging.WARNING]
+    assert [r.levelno for r in ended] == [logging.INFO]

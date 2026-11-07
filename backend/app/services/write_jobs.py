@@ -335,12 +335,16 @@ def run_write_worker(engine, stop: threading.Event, *, poll_seconds: float = 2.0
     could settle the job) is settled by reap_dead, so it never holds a cap slot until the next restart."""
     from app.core.config import get_settings
 
+    from app.services import model_rotation
+
     threads: dict[UUID, threading.Thread] = {}
+    hold = model_rotation.HoldLog(LOG, "write worker")
     while not stop.is_set():
         try:
             reap_dead(engine, threads)
             cap = get_settings().pipeline_concurrency
-            while not stop.is_set():
+            # claim_next claims nothing while a rotation is pending; checked here too so the hold is logged.
+            while not stop.is_set() and not hold.update(model_rotation.rotation_pending()):
                 job_id = claim_next(engine, cap)
                 if job_id is None:
                     break
@@ -461,3 +465,10 @@ def fail_orphaned_writer_runs(engine) -> int:
 def job_for(session: Session, proposal_id: UUID, job_id: UUID) -> WriteJob | None:
     job = session.get(WriteJob, job_id)
     return job if job is not None and job.proposal_id == proposal_id else None
+
+
+def held(job: WriteJob) -> str | None:
+    """Why a queued job is not starting: model_rotation.HELD while a rotation is pending, else None (read time only)."""
+    from app.services import model_rotation
+
+    return model_rotation.held() if job.status == "queued" else None

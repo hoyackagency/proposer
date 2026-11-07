@@ -48,3 +48,18 @@ def test_a_failed_write_says_what_to_do() -> None:
         assert "If status is failed, report error to the owner" in flat
         assert "do not poll get_review_status" in flat
         assert "submit the write again only after fixing the cause" in flat
+
+
+def test_a_held_write_says_what_to_do() -> None:
+    """N2: held set means a model switch is pending; tell the owner and do not resubmit."""
+    import asyncio
+
+    from proposer_mcp.server import INSTRUCTIONS
+
+    mcp = build_server(JobClient())
+    tools = asyncio.run(mcp.list_tools())
+    doc = next(tool.description for tool in tools if tool.name == "get_write_job")
+    for text in (doc, INSTRUCTIONS):
+        flat = " ".join(text.split())
+        assert "If held is set, a model switch is pending" in flat
+        assert "tell the owner, and do not resubmit" in flat

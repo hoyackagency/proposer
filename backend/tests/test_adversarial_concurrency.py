@@ -788,3 +788,56 @@ def test_cap_3_pass_not_starved_by_panel_backlog(env, cap, monkeypatch):
     assert not loop.is_alive()
     assert g.overlap == [2], "the pass should use the one freed slot while two panels run"
     assert _pass_status(engine, pass_id) == "completed"
+
+
+def test_review_status_shows_held_while_rotation_pending(env, monkeypatch):
+    """N2: a review queued and not started while a model rotation is pending reads held in the automatic review
+    status; it is None once the rotation is applied."""
+    from app.services import model_rotation
+    from app.services.adversarial.dispatch import automatic_result
+
+    engine, pid = env
+    launch(env)
+    pending = {"value": True}
+    monkeypatch.setattr(model_rotation, "rotation_pending", lambda: pending["value"])
+    with Session(engine) as s:
+        body = automatic_result(s, pid)
+    assert (body["status"], body["held"]) == ("queued", "model rotation pending")
+    pending["value"] = False
+    with Session(engine) as s:
+        assert automatic_result(s, pid)["held"] is None
+
+
+def test_review_hold_logs_once_on_start_and_end(env, monkeypatch, caplog):
+    """N2: the review worker logs one WARNING when it starts holding for a pending rotation and one INFO when the hold
+    ends, never once per poll."""
+    import logging
+
+    from app.services import model_rotation
+
+    engine = env[0]
+    state = {"pending": True, "checks": 0}
+
+    def pending():
+        state["checks"] += 1
+        return state["pending"]
+
+    monkeypatch.setattr(model_rotation, "rotation_pending", pending)
+    monkeypatch.setattr(worker, "process_panel", lambda engine_, pid, *a: _settle(engine_, pid))
+    caplog.set_level(logging.INFO, logger=worker.LOG.name)
+    stop = threading.Event()
+    loop = threading.Thread(target=worker.run_worker, args=(engine, stop),
+                            kwargs={"transport_factory": FakeTransport, "poll_seconds": 0}, daemon=True)
+    loop.start()
+    try:
+        wait_for(lambda: state["checks"] >= 10, "ten held loops")
+        state["pending"] = False
+        target = state["checks"] + 10
+        wait_for(lambda: state["checks"] >= target, "ten loops after the hold")
+    finally:
+        stop.set()
+        loop.join(timeout=WAIT)
+    held = [r for r in caplog.records if "holding new work: a model rotation is pending" in r.getMessage()]
+    ended = [r for r in caplog.records if "hold ended" in r.getMessage()]
+    assert [r.levelno for r in held] == [logging.WARNING]
+    assert [r.levelno for r in ended] == [logging.INFO]

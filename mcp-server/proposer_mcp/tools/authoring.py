@@ -202,13 +202,16 @@ def register(mcp: Any, client: ProposerClient) -> None:
 
     @mcp.tool()
     def get_write_job(proposal_id: str, job_id: str) -> dict:
-        """Return a background write job: {id, kind, status, agent_run_id, error, created_at, started_at, finished_at}.
+        """Return a background write job: {id, kind, status, agent_run_id, error, created_at, started_at, finished_at,
+        held}.
 
         status is queued, running, completed or failed. Poll every 30-60 s after write_proposal /
         write_proposal_from_input; when it is completed, poll get_review_status, then get_latest_draft.
         A second write for the same proposal returns 409 while one is queued or running.
         If status is failed, report error to the owner, do not poll get_review_status, and submit the
         write again only after fixing the cause.
+        If held is set, a model switch is pending; tell the owner, and do not resubmit (the queued
+        write starts by itself once the switch is applied).
         """
         return client.get(f"/proposals/{proposal_id}/agents/write-jobs/{job_id}")
 

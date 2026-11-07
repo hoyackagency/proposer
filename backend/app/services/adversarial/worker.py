@@ -1105,8 +1105,11 @@ def run_worker(
     so one proposal never has two of write, review, revision and kit at once."""
     from app.services.adversarial.dispatch import dispatch_pending
 
+    from app.services import model_rotation
+
     cap = pipeline_cap()
     in_progress = {}  # panel id -> Future
+    hold = model_rotation.HoldLog(LOG, "review worker")
     while not stop_event.is_set():
         try:
             # Reap first, so a slot a panel just freed is used in this iteration.
@@ -1118,7 +1121,7 @@ def run_worker(
                         LOG.error("Review panel %s stopped with an error; durable work retained", panel_id,
                                   exc_info=error)
             dispatch_pending(engine)
-            if _rotation_pending():
+            if hold.update(_rotation_pending()):
                 # A queued model rotation: start nothing new until the host has applied it (spec B5), so no panel or
                 # pass begins on one model and ends on the next. Running panels finish; the host waits for them.
                 stop_event.wait(poll_seconds)

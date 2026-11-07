@@ -75,7 +75,12 @@ def _queue_write(session: SessionDep, proposal_id: UUID, kind: str, payload) -> 
         job = write_jobs.enqueue(session, proposal_id, kind, write_jobs.payload_for(payload))
     except write_jobs.WriteBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return JSONResponse(status_code=202, content=WriteJobRead.model_validate(job).model_dump(mode="json"))
+    return JSONResponse(status_code=202, content=_job_read(job).model_dump(mode="json"))
+
+
+def _job_read(job: WriteJob) -> WriteJobRead:
+    """The job as the API answers it, with held computed at read time."""
+    return WriteJobRead.model_validate(job).model_copy(update={"held": write_jobs.held(job)})
 
 
 def _refuse_sync_write(session: SessionDep, proposal_id: UUID) -> None:
@@ -161,11 +166,11 @@ def write_proposal_from_input(
 
 
 @router.get("/write-jobs/{job_id}", response_model=WriteJobRead)
-def get_write_job(proposal_id: UUID, job_id: UUID, session: SessionDep) -> WriteJob:
+def get_write_job(proposal_id: UUID, job_id: UUID, session: SessionDep) -> WriteJobRead:
     job = write_jobs.job_for(session, proposal_id, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Write job not found")
-    return job
+    return _job_read(job)
 
 
 @router.get("/runs", response_model=list[AgentRunRead])
