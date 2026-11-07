@@ -6,6 +6,7 @@ Standard library and yaml only, loaded by path like rotation.py. `resolve` and `
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -87,3 +88,21 @@ def active(declaration, merged: dict[str, dict[str, str]], presets: dict[str, Pr
     exact = next((name for name, score in scores.items() if score == 0), None)
     closest = min(scores, key=lambda n: (scores[n], n != DEFAULT_PRESET))
     return exact, closest
+
+
+WINDOW_HEADROOM = 1.25
+
+
+def window_refusal(bindings: dict[str, dict], verified: dict[str, int], largest_prompt: dict[str, int]) -> str | None:
+    """A message naming the first profile whose bound model has no verified window, or one too small for the largest
+    prompt the ledger has seen from it (with 25% headroom); None when every binding fits. A profile with no ledger
+    figure is held to 0 tokens, so it needs only a verified model."""
+    for name, fields in bindings.items():
+        model = fields["model"]
+        if model not in verified:
+            return f"{model} is not in verified_models"
+        need = math.ceil(largest_prompt.get(name, 0) * WINDOW_HEADROOM)
+        if verified[model] < need:
+            return (f"{name}: largest prompt {largest_prompt[name]} tokens needs {need} with headroom, "
+                    f"but {model} is verified at {verified[model]}")
+    return None

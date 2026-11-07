@@ -317,8 +317,8 @@ def test_every_pending_reviewer_is_named_in_one_message(hermes_root, tmp_path_fa
     assert "pending overrides in hermes/state/profile-overrides.yaml" in message
 
 
-def test_the_seeded_verified_models_are_the_reviewer_models_at_262144():
-    assert SPEC.verified_models == {model: 262144 for model in set(REVIEWERS.values())}
+def test_the_seeded_verified_models_cover_the_reviewer_models_at_262144():
+    assert {m: SPEC.verified_models.get(m) for m in set(REVIEWERS.values())} == {m: 262144 for m in set(REVIEWERS.values())}
 
 
 def test_context_tokens_come_from_verified_models_not_the_command_line(hermes_root, tmp_path, monkeypatch):

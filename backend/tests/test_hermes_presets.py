@@ -79,3 +79,28 @@ def test_presets_module_imports_with_stdlib_only(tmp_path):
                           env={"PATH": os.environ.get("PATH", "")}, timeout=60)
     assert done.returncode == 0, done.stderr
     assert done.stdout.strip() == "ok"
+
+
+def _bindings(model="gpt-6-luna"):
+    return {"proposal-writer": {"model": model}, "cover-judge": {"model": model}}
+
+
+def test_window_refusal_unverified_model():
+    message = presets_mod.window_refusal(_bindings(), {"gpt-6-astra": 262144}, {})
+    assert message == "gpt-6-luna is not in verified_models"
+
+
+def test_window_refusal_names_the_profile_that_does_not_fit():
+    message = presets_mod.window_refusal(_bindings(), {"gpt-6-luna": 200000}, {"proposal-writer": 230000})
+    assert message is not None and "proposal-writer" in message and "gpt-6-luna" in message
+    assert "cover-judge" not in message
+
+
+def test_window_refusal_none_when_all_fit():
+    # 1.25 x 160000 = 200000 exactly fits; a profile with no ledger figure is held to 0 and so fits any verified model
+    assert presets_mod.window_refusal(_bindings(), {"gpt-6-luna": 200000}, {"proposal-writer": 160000}) is None
+    assert presets_mod.window_refusal(_bindings(), {"gpt-6-luna": 200000}, {"proposal-writer": 160001}) is not None
+
+
+def test_verified_models_declare_luna_at_262144(decl):
+    assert decl.verified_models["gpt-6-luna"] == 262144
