@@ -108,6 +108,16 @@ def test_a_planning_writer_run_in_progress_counts(db_session, proposal):
     assert in_flight(db_session) == [f"planning writer run {run.id} (proposal Acme portal) is running"]
 
 
+@pytest.mark.parametrize("status", ["queued", "running"])
+def test_a_background_write_queued_or_running_counts(db_session, proposal, status):
+    from app.models.write_job import WriteJob
+
+    _add(db_session, WriteJob(proposal_id=proposal.id, kind="write_from_input", status=status,
+                              payload_json=json.dumps({"input_text": "SECRET NOTES"})))
+    _add(db_session, WriteJob(proposal_id=proposal.id, kind="write_proposal", status="completed"))
+    assert in_flight(db_session) == [f"write for Acme portal ({status})"]
+
+
 def test_descriptions_carry_no_prompt_text(db_session, proposal):
     _add(db_session, AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status="running",
                               input_json=json.dumps({"prompt": "SECRET PROMPT TEXT"})))

@@ -19,3 +19,19 @@ class AgentRunRead(BaseModel):
     error_message: str | None
     created_at: datetime
     completed_at: datetime | None
+
+
+class WriteJobRead(BaseModel):
+    """A background write (spec B1): poll GET …/agents/write-jobs/{id} until status is completed or failed."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    proposal_id: UUID
+    kind: str
+    status: str
+    agent_run_id: UUID | None
+    error: str | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None

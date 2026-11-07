@@ -15,6 +15,7 @@ from app.models.proposal import Proposal
 from app.models.proposal_source import ProposalDefinitionSnapshot, ProposalSource
 from app.models.qa_record import QARecord
 from app.models.transcript import Transcript
+from app.models.write_job import WriteJob
 from app.models.visual import (CoverJudgeState, ProposalVisualCandidate, ProposalVisualJudgement, ProposalVisualRequest,
                                ProposalVisualSlot)
 
@@ -48,6 +49,7 @@ __all__ = [
     "ProposalVisualSlot",
     "QARecord",
     "Transcript",
+    "WriteJob",
 ]
 
 from app.models.adversarial import ReviewPanel, ReviewRound, ReviewJob, ReviewAttempt, ReviewFinding, ReviewLease, ReviewCorrection, ReviewDispatch, ReviewAnswerPass  # noqa: F401 — register review tables

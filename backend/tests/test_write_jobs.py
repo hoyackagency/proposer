@@ -1,0 +1,444 @@
+"""Background writes (spec B1): a write queued as a job, run by the write worker under the pipeline cap.
+
+The synchronous routes stay as they were; ``?background=true`` queues the same work (app.services.write_jobs.run_write)
+and answers 202 at once. A restart leaves an interrupted job, and its writer run, failed with one clear message.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlmodel import Session, SQLModel, select
+
+from app.models import AgentRun, Client, Proposal
+
+INTERRUPTED = "Interrupted by a restart; submit the write again"
+BUSY = "a write is already queued or running for this proposal"
+JOB_FIELDS = {"id", "proposal_id", "kind", "status", "agent_run_id", "error", "created_at", "started_at", "finished_at"}
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    """A file database: the worker's job threads open their own connections, which one in-memory connection can't."""
+    import app.core.db as db
+
+    item = db.make_engine(f"sqlite:///{tmp_path / 'writes.db'}")
+    SQLModel.metadata.create_all(item)
+    monkeypatch.setattr(db, "engine", item)
+    yield item
+    item.dispose()
+
+
+@pytest.fixture
+def api(engine):
+    from app.api.deps import get_session
+    from app.main import app
+
+    def session():
+        with Session(engine) as item:
+            yield item
+
+    app.dependency_overrides[get_session] = session
+    yield TestClient(app)
+    app.dependency_overrides.pop(get_session, None)
+
+
+def _proposal(engine, title="Acme portal"):
+    with Session(engine, expire_on_commit=False) as session:
+        client = Client(company_name="Acme")
+        session.add(client)
+        session.commit()
+        item = Proposal(client_id=client.id, title=title)
+        session.add(item)
+        session.commit()
+        return item
+
+
+@pytest.fixture
+def proposal(engine):
+    return _proposal(engine)
+
+
+@pytest.fixture
+def fake_writer(monkeypatch):
+    """run_write replaced by a writer that saves a completed run at once and records what it was asked."""
+    from app.services import write_jobs
+
+    calls = []
+
+    def write(session, proposal_id, kind, payload, **kwargs):
+        calls.append((proposal_id, kind, payload))
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="completed")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        return run
+
+    monkeypatch.setattr(write_jobs, "run_write", write)
+    return calls
+
+
+def _job(engine, job_id):
+    from app.models.write_job import WriteJob
+
+    with Session(engine) as session:
+        return session.get(WriteJob, job_id)
+
+
+# --- Step 1 tests (brief) --------------------------------------------------------------------------------------------
+
+def test_background_write_returns_202_then_completes(api, engine, proposal, fake_writer):
+    from uuid import UUID
+
+    from app.services import write_jobs
+
+    posted = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-from-input?background=true",
+                      json={"input_text": "Notes from the call.", "force_llm": True})
+    assert posted.status_code == 202, posted.text
+    body = posted.json()
+    assert set(body) == JOB_FIELDS
+    assert (body["status"], body["kind"], body["proposal_id"]) == ("queued", "write_from_input", str(proposal.id))
+    assert body["agent_run_id"] is None and body["started_at"] is None and fake_writer == []
+
+    job_id = UUID(body["id"])
+    assert write_jobs.claim_next(engine, 1) == job_id
+    assert api.get(f"/api/v1/proposals/{proposal.id}/agents/write-jobs/{job_id}").json()["status"] == "running"
+    write_jobs.execute(engine, job_id)
+
+    done = api.get(f"/api/v1/proposals/{proposal.id}/agents/write-jobs/{job_id}").json()
+    assert done["status"] == "completed" and done["error"] is None
+    assert done["started_at"] and done["finished_at"]
+    [(proposal_id, kind, payload)] = fake_writer
+    assert (proposal_id, kind) == (proposal.id, "write_from_input")
+    assert payload["input_text"] == "Notes from the call." and payload["force_llm"] is True
+    with Session(engine) as session:
+        run = session.get(AgentRun, UUID(done["agent_run_id"]))
+    assert run is not None and run.proposal_id == proposal.id
+
+    # write-proposal queues the same way, with its own kind; an absent body is an empty payload.
+    second = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true")
+    assert second.status_code == 202 and second.json()["kind"] == "write_proposal"
+    write_jobs.execute(engine, write_jobs.claim_next(engine, 1))
+    assert fake_writer[1][1:] == ("write_proposal", {})
+
+
+def test_write_job_route_is_404_for_an_unknown_or_foreign_job(api, engine, proposal, fake_writer):
+    other = _proposal(engine, title="Other")
+    job = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true", json={}).json()
+    assert api.get(f"/api/v1/proposals/{proposal.id}/agents/write-jobs/{uuid4()}").status_code == 404
+    assert api.get(f"/api/v1/proposals/{other.id}/agents/write-jobs/{job['id']}").status_code == 404
+    assert api.post(f"/api/v1/proposals/{uuid4()}/agents/write-proposal?background=true").status_code == 404
+
+
+def test_second_write_same_proposal_409(api, engine, proposal, fake_writer):
+    """Review Focus 3: one write at a time per proposal, whether the first is queued or running."""
+    from app.services import write_jobs
+
+    url = f"/api/v1/proposals/{proposal.id}/agents/write-from-input?background=true"
+    first = api.post(url, json={"input_text": "one"})
+    assert first.status_code == 202
+    queued = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true", json={})
+    assert queued.status_code == 409 and queued.json()["detail"] == BUSY
+
+    job_id = write_jobs.claim_next(engine, 1)
+    running = api.post(url, json={"input_text": "two"})
+    assert running.status_code == 409 and running.json()["detail"] == BUSY
+
+    write_jobs.execute(engine, job_id)
+    assert api.post(url, json={"input_text": "three"}).status_code == 202  # a finished write frees the proposal
+    other = _proposal(engine, title="Other")
+    assert api.post(f"/api/v1/proposals/{other.id}/agents/write-proposal?background=true").status_code == 202
+
+
+def test_enqueue_refuses_a_duplicate_even_past_the_check(engine, proposal):
+    """The database holds the rule too (a partial unique index), so two racing requests can't both queue."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.models.write_job import WriteJob
+    from app.services import write_jobs
+
+    with Session(engine) as session:
+        write_jobs.enqueue(session, proposal.id, "write_proposal", {})
+        with pytest.raises(write_jobs.WriteBusy, match=f"^{BUSY}$"):
+            write_jobs.enqueue(session, proposal.id, "write_proposal", {})
+        session.add(WriteJob(proposal_id=proposal.id, kind="write_proposal", payload_json="{}", status="running"))
+        with pytest.raises(IntegrityError):
+            session.commit()
+
+
+def test_cap_limits_running_jobs(engine, monkeypatch):
+    """Cap 2 with 3 queued: the worker runs two and the third waits until one finishes."""
+    from app.core.config import get_settings
+    from app.models.write_job import WriteJob
+    from app.services import write_jobs
+
+    release = threading.Event()
+    started = []
+
+    def slow(session, proposal_id, kind, payload, **kwargs):
+        started.append(proposal_id)
+        assert release.wait(20)
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="completed")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        return run
+
+    monkeypatch.setattr(write_jobs, "run_write", slow)
+    monkeypatch.setattr(get_settings(), "pipeline_concurrency", 2)
+    proposals = [_proposal(engine, title=f"P{n}") for n in range(3)]
+    with Session(engine) as session:
+        for item in proposals:
+            write_jobs.enqueue(session, item.id, "write_proposal", {})
+            time.sleep(0.01)  # distinct created_at, so the oldest-first order is observable
+
+    def statuses():
+        with Session(engine) as session:
+            return sorted(job.status for job in session.exec(select(WriteJob)))
+
+    stop = threading.Event()
+    worker = threading.Thread(target=write_jobs.run_write_worker, args=(engine, stop),
+                              kwargs={"poll_seconds": 0.05}, daemon=True)
+    worker.start()
+    try:
+        _wait(lambda: len(started) == 2)
+        time.sleep(0.3)  # several more polls: none of them may start the third
+        assert statuses() == ["queued", "running", "running"] and len(started) == 2
+        assert started == [proposals[0].id, proposals[1].id]
+        assert write_jobs.claim_next(engine, 2) is None
+        release.set()
+        _wait(lambda: statuses() == ["completed"] * 3)
+        assert len(started) == 3
+    finally:
+        release.set()
+        stop.set()
+        worker.join(timeout=10)
+
+
+def test_recover_interrupted_marks_job_and_run_failed(engine, proposal):
+    """Review Focus 2: a restart leaves the job and its writer run failed, with exactly one message."""
+    from app.models.write_job import WriteJob
+    from app.services import write_jobs
+
+    other = _proposal(engine, title="Other")
+    third = _proposal(engine, title="Third")
+    began = datetime.now(timezone.utc) - timedelta(minutes=5)
+    with Session(engine, expire_on_commit=False) as session:
+        # A job the restart cut after the writer saved its running row (the id is not on the job yet).
+        cut = WriteJob(proposal_id=proposal.id, kind="write_from_input", payload_json="{}", status="running",
+                       started_at=began)
+        older = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status="completed",
+                         created_at=began - timedelta(hours=1))
+        run = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status="running", completed_at=None,
+                       created_at=began + timedelta(seconds=1))
+        # A job whose run id is known, and whose run already settled: the run is left as it is.
+        settled_run = AgentRun(proposal_id=other.id, agent_name="proposal_writer", status="completed")
+        session.add_all([cut, older, run, settled_run])
+        session.commit()
+        known = WriteJob(proposal_id=other.id, kind="write_proposal", payload_json="{}", status="running",
+                         started_at=began, agent_run_id=settled_run.id)
+        waiting = WriteJob(proposal_id=third.id, kind="write_proposal", payload_json="{}", status="queued")
+        session.add_all([known, waiting])
+        session.commit()
+
+    assert write_jobs.recover_interrupted(engine) == 2
+
+    with Session(engine) as session:
+        cut, known, waiting = (session.get(WriteJob, item.id) for item in (cut, known, waiting))
+        run, older, settled_run = (session.get(AgentRun, item.id) for item in (run, older, settled_run))
+        assert (cut.status, cut.error) == ("failed", INTERRUPTED) and cut.finished_at is not None
+        assert cut.agent_run_id == run.id
+        assert (run.status, run.error_message) == ("failed", INTERRUPTED) and run.completed_at is not None
+        assert older.status == "completed"
+        assert (known.status, known.error) == ("failed", INTERRUPTED)
+        assert settled_run.status == "completed" and settled_run.error_message is None
+        assert waiting.status == "queued"  # queued work survives a restart and runs when the worker starts
+    assert write_jobs.recover_interrupted(engine) == 0
+
+
+def test_queued_write_counts_as_in_flight(api, engine, proposal, fake_writer, monkeypatch):
+    """Review Focus 1: a write that is only queued already blocks a model rotation, preset apply included."""
+    from app.services import model_rotation, write_jobs
+    from app.services.llm_in_flight import busy_message
+
+    def never(*args, **kwargs):
+        raise AssertionError("a preset must not be queued while a write is in flight")
+
+    monkeypatch.setattr(model_rotation, "submit_preset", never)
+    monkeypatch.setattr(model_rotation, "gateway_controllable", lambda: False)
+    assert api.get("/api/v1/llm/in-flight").json() == {"in_flight": []}
+
+    assert api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal?background=true").status_code == 202
+    assert api.get("/api/v1/llm/in-flight").json() == {"in_flight": ["write for Acme portal (queued)"]}
+    refused = api.post("/api/v1/llm/model-presets/apply", json={"preset": "low-cost"})
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == busy_message(["write for Acme portal (queued)"])
+
+    job_id = write_jobs.claim_next(engine, 1)
+    assert api.get("/api/v1/llm/in-flight").json() == {"in_flight": ["write for Acme portal (running)"]}
+    assert api.post("/api/v1/llm/model-presets/apply", json={"preset": "low-cost"}).status_code == 409
+    write_jobs.execute(engine, job_id)
+    assert api.get("/api/v1/llm/in-flight").json() == {"in_flight": []}
+
+
+def test_sync_write_unchanged(api, engine, proposal, monkeypatch):
+    """Without background the routes answer as before: the run itself, the same error mapping, and no job row."""
+    import app.api.routes.agents as routes
+    from app.models.write_job import WriteJob
+    from app.services.proposal_writer_service import WriterOutputError
+
+    seen = []
+
+    def writer(session, proposal_id, request, **kwargs):
+        seen.append((request, kwargs))
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="completed")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        return run
+
+    monkeypatch.setattr(routes, "run_proposal_writer", writer)
+    done = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-from-input", json={"input_text": "Notes."})
+    assert done.status_code == 200 and done.json()["agent_name"] == "proposal_writer"
+    assert {"input_json", "output_json", "model_used"} <= set(done.json())  # an AgentRunRead, not a job
+    assert seen[0][1] == {} and seen[0][0].hermes_profile is None
+    assert api.post(f"/api/v1/proposals/{proposal.id}/agents/write-proposal").status_code == 200
+    assert seen[1][0] is None  # an absent body still reaches the writer as None
+    with Session(engine) as session:
+        assert session.exec(select(WriteJob)).all() == []
+        notes = session.exec(select(routes.QARecord).where(routes.QARecord.proposal_id == proposal.id)).one()
+        assert notes.answer == "Notes."
+
+    def answered_without_json(*args, **kwargs):
+        raise WriterOutputError("the model did not return JSON")
+
+    def missing(*args, **kwargs):
+        raise ValueError("Proposal not found")
+
+    monkeypatch.setattr(routes, "run_proposal_writer", answered_without_json)
+    for path, body in (("write-from-input", {"input_text": "n"}), ("write-proposal", {})):
+        failed = api.post(f"/api/v1/proposals/{proposal.id}/agents/{path}", json=body)
+        assert (failed.status_code, failed.json()["detail"]) == (502, "Proposal writer failed: the model did not return JSON")
+    monkeypatch.setattr(routes, "run_proposal_writer", missing)
+    gone = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-from-input", json={"input_text": "n"})
+    assert (gone.status_code, gone.json()["detail"]) == (404, "Proposal not found")
+    snapshot = api.post(f"/api/v1/proposals/{proposal.id}/agents/write-from-input",
+                        json={"definition_snapshot_id": str(uuid4())})
+    assert (snapshot.status_code, snapshot.json()["detail"]) == (404, "Definition snapshot not found")
+
+
+# --- the job runner ---------------------------------------------------------------------------------------------------
+
+def test_a_failed_background_write_records_a_redacted_error(engine, proposal, monkeypatch):
+    from app.services import write_jobs
+
+    def leaky(session, proposal_id, kind, payload, **kwargs):
+        raise RuntimeError("Error code: 401 - Bearer sk-live-secret rejected")
+
+    monkeypatch.setattr(write_jobs, "run_write", leaky)
+    with Session(engine) as session:
+        job = write_jobs.enqueue(session, proposal.id, "write_proposal", {})
+    write_jobs.execute(engine, write_jobs.claim_next(engine, 1))
+    failed = _job(engine, job.id)
+    assert failed.status == "failed" and failed.finished_at is not None
+    assert failed.error.startswith("Proposal writer failed:") and "sk-live-secret" not in failed.error
+
+
+def test_run_write_is_the_route_body(engine, proposal, monkeypatch):
+    """The job runs the same body the sync route does: notes saved, the request built, the writer called."""
+    from app.services import proposal_writer_service as pws
+    from app.services import write_jobs
+
+    seen = []
+
+    def writer(session, proposal_id, request, **kwargs):
+        seen.append(request)
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="completed")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        return run
+
+    monkeypatch.setattr(pws, "run_proposal_writer", writer)
+    with Session(engine) as session:
+        run = write_jobs.run_write(session, proposal.id, "write_from_input",
+                                   {"input_text": "Notes.", "hermes_profile": "proposal-writer", "target_budget": 9000})
+        assert run.status == "completed"
+        assert (seen[0].hermes_profile, seen[0].target_budget) == ("proposal-writer", 9000)
+        assert isinstance(seen[0], pws.ProposalWriterRequest) and not hasattr(seen[0], "input_text")
+        write_jobs.run_write(session, proposal.id, "write_proposal", {"force_llm": True})
+        assert seen[1].force_llm is True
+        with pytest.raises(ValueError):
+            write_jobs.run_write(session, proposal.id, "something_else", {})
+
+
+def test_the_claim_locks_and_skips_on_postgres():
+    """The claim is one UPDATE whose oldest-queued subquery is FOR UPDATE SKIP LOCKED on Postgres."""
+    from sqlalchemy.dialects import postgresql
+
+    from app.services import write_jobs
+
+    sql = str(write_jobs.claim_statement(2, datetime.now(timezone.utc), postgres=True)
+              .compile(dialect=postgresql.dialect()))
+    assert sql.startswith("UPDATE write_job SET") and "FOR UPDATE SKIP LOCKED" in sql and "RETURNING" in sql
+    assert "count(" in sql.lower()
+
+
+def test_migration_0013_up_down():
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    from sqlalchemy import create_engine, inspect
+    from sqlalchemy.pool import StaticPool
+
+    path = Path(__file__).resolve().parents[1] / "alembic" / "versions" / "0013_write_jobs.py"
+    spec = importlib.util.spec_from_file_location("rev0013", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert (migration.revision, migration.down_revision) == ("0013", "0012")
+
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    SQLModel.metadata.create_all(engine, tables=[t for name, t in SQLModel.metadata.tables.items() if name != "write_job"])
+    with engine.begin() as connection:
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.upgrade()
+        inspector = inspect(connection)
+        assert {c["name"] for c in inspector.get_columns("write_job")} == {
+            c.name for c in SQLModel.metadata.tables["write_job"].columns}
+        [fk] = inspector.get_foreign_keys("write_job")
+        assert (fk["referred_table"], fk["options"].get("ondelete")) == ("proposal", "CASCADE")
+        indexes = {index["name"]: index for index in inspector.get_indexes("write_job")}
+        assert {"ix_write_job_proposal_id", "ix_write_job_status", "uq_write_job_active_proposal"} <= set(indexes)
+        assert indexes["uq_write_job_active_proposal"]["unique"]
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+        assert "write_job" not in inspect(connection).get_table_names()
+
+
+def test_a_deleted_proposal_takes_its_jobs(engine, proposal):
+    from app.models.write_job import WriteJob
+    from app.services import write_jobs
+
+    with Session(engine) as session:
+        job_id = write_jobs.enqueue(session, proposal.id, "write_proposal", {}).id
+        session.delete(session.get(Proposal, proposal.id))
+        session.commit()
+    assert _job(engine, job_id) is None
+    with Session(engine) as session:
+        assert session.exec(select(WriteJob)).all() == []
+
+
+def _wait(condition, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.02)
+    raise AssertionError("condition not met in time")

@@ -3,20 +3,20 @@ import traceback
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlmodel import select
 
 from app.api.deps import SessionDep
-from app.models import AgentRun, Proposal, QARecord
+from app.models import AgentRun, Proposal, QARecord, WriteJob
 from app.models.proposal_source import ProposalDefinitionSnapshot
-from app.schemas.agent import AgentRunRead
+from app.schemas.agent import AgentRunRead, WriteJobRead
 from app.schemas.gov import GovDraftUpdate
 from app.schemas.proposal_writer import ProposalDraftUpdate, ProposalSectionRegenerateRequest, ProposalWriterInputRequest, ProposalWriterRequest
 from app.services.agent_service import run_cross_examination, run_pain_chain
 from app.services.exhibits import ExhibitValidationError
 from app.services.hermes_client import redact
-from app.services.proposal_definition import DefinitionInput
-from app.services.import_service import strip_nul_bytes
+from app.services import write_jobs
 from app.services.engine_pricing import ConflictError
 from app.services.proposal_writer_service import (
     WriterOutputError,
@@ -65,16 +65,32 @@ def pricing(proposal_id: UUID, session: SessionDep) -> dict:
     return {"status": "deferred", "message": "Use the pricing endpoints for deterministic MVP calculators."}
 
 
-@router.post("/write-proposal", response_model=AgentRunRead)
+def _queue_write(session: SessionDep, proposal_id: UUID, kind: str, payload) -> JSONResponse:
+    """?background=true: queue the write and answer 202 with the job; poll GET write-jobs/{id}."""
+    if kind == "write_from_input" and payload.definition_snapshot_id is not None:
+        snapshot = session.get(ProposalDefinitionSnapshot, payload.definition_snapshot_id)
+        if snapshot is None or snapshot.proposal_id != proposal_id:
+            raise HTTPException(status_code=404, detail=write_jobs.SNAPSHOT_NOT_FOUND)
+    try:
+        job = write_jobs.enqueue(session, proposal_id, kind, write_jobs.payload_for(payload))
+    except write_jobs.WriteBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse(status_code=202, content=WriteJobRead.model_validate(job).model_dump(mode="json"))
+
+
+@router.post("/write-proposal", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
 def write_proposal(
     proposal_id: UUID,
     session: SessionDep,
     payload: ProposalWriterRequest | None = None,
+    background: bool = False,
 ) -> AgentRun:
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    if background:
+        return _queue_write(session, proposal_id, "write_proposal", payload)
     try:
-        return run_proposal_writer(session, proposal_id, payload)
+        return write_jobs.run_write(session, proposal_id, "write_proposal", payload, writer=run_proposal_writer)
     except ValidationError as exc:
         # A pydantic ValidationError is a ValueError; it means the model's output did not fit the draft schema.
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: the model output did not match the draft schema: {redact(str(exc))}") from exc
@@ -87,16 +103,17 @@ def write_proposal(
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
 
 
-@router.post("/write-from-input", response_model=AgentRunRead)
+@router.post("/write-from-input", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
 def write_proposal_from_input(
     proposal_id: UUID,
     session: SessionDep,
     payload: ProposalWriterInputRequest,
+    background: bool = False,
 ) -> AgentRun:
     if session.get(Proposal, proposal_id) is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     LOGGER.info(
-        "write_from_input.received proposal_id=%s input_chars=%s definition_snapshot_id=%s constraint_chars=%s profile=%s pricing_method=%s research_mode=%s force_llm=%s engagement_kind=%s",
+        "write_from_input.received proposal_id=%s input_chars=%s definition_snapshot_id=%s constraint_chars=%s profile=%s pricing_method=%s research_mode=%s force_llm=%s engagement_kind=%s background=%s",
         proposal_id,
         len(payload.input_text or ""),
         payload.definition_snapshot_id,
@@ -106,37 +123,17 @@ def write_proposal_from_input(
         payload.research_mode,
         payload.force_llm,
         payload.engagement_kind,
+        background,
     )
-    definition = None
-    if payload.definition_snapshot_id is not None:
-        # Source-backed Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not written.
-        snapshot = session.get(ProposalDefinitionSnapshot, payload.definition_snapshot_id)
-        if snapshot is None or snapshot.proposal_id != proposal_id:
-            raise HTTPException(status_code=404, detail="Definition snapshot not found")
-        definition = DefinitionInput(snapshot.id, snapshot.text)
-    else:
-        _upsert_input_record(session, proposal_id, payload.input_text)
-        LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
-    from app.services.proposal_writer_service import RC3_REQUEST_FIELDS
-
-    writer_payload = ProposalWriterRequest(
-        **payload.model_dump(include=set(RC3_REQUEST_FIELDS)),
-        target_budget=payload.target_budget,
-        adversarial_constraints=payload.adversarial_constraints,
-        allow_research_plan=payload.allow_research_plan,
-        include_exhibits=payload.include_exhibits,
-        force_llm=payload.force_llm,
-        hermes_profile=payload.hermes_profile,
-        research_mode=payload.research_mode,
-        pricing_method=payload.pricing_method,
-        billing_rate_override=payload.billing_rate_override,
-        engagement_kind=payload.engagement_kind,
-        planning_tier=payload.planning_tier,
-        planning_scope_override=payload.planning_scope_override,
-    )
+    if background:
+        return _queue_write(session, proposal_id, "write_from_input", payload)
+    # The job runs these same two steps (write_jobs.run_write); the notes are saved before the writer's error mapping.
     try:
-        # The legacy call is unchanged; only a source-backed Generate passes the snapshot.
-        run = run_proposal_writer(session, proposal_id, writer_payload, **({"definition": definition} if definition else {}))
+        prepared = write_jobs.prepare(session, proposal_id, "write_from_input", payload)
+    except write_jobs.SnapshotNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    try:
+        run = write_jobs.call_writer(session, proposal_id, prepared, writer=run_proposal_writer)
         LOGGER.info("write_from_input.completed proposal_id=%s agent_run_id=%s status=%s", proposal_id, run.id, run.status)
         return run
     except ValidationError as exc:
@@ -151,6 +148,14 @@ def write_proposal_from_input(
     except Exception as exc:
         LOGGER.error("write_from_input.failed proposal_id=%s\n%s", proposal_id, redact(traceback.format_exc()))
         raise HTTPException(status_code=502, detail=f"Proposal writer failed: {redact(str(exc))}") from exc
+
+
+@router.get("/write-jobs/{job_id}", response_model=WriteJobRead)
+def get_write_job(proposal_id: UUID, job_id: UUID, session: SessionDep) -> WriteJob:
+    job = write_jobs.job_for(session, proposal_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Write job not found")
+    return job
 
 
 @router.get("/runs", response_model=list[AgentRunRead])
@@ -208,24 +213,4 @@ def get_agent_run(proposal_id: UUID, agent_run_id: UUID, session: SessionDep) ->
     return run
 
 
-def _upsert_input_record(session: SessionDep, proposal_id: UUID, input_text: str) -> QARecord:
-    input_text = strip_nul_bytes(input_text)
-    record = session.exec(
-        select(QARecord).where(QARecord.proposal_id == proposal_id, QARecord.question_key == "meeting_notes")
-    ).first()
-    if record is None:
-        record = QARecord(
-            proposal_id=proposal_id,
-            section="discovery",
-            question_key="meeting_notes",
-            question="Meeting notes and requirements",
-            answer=input_text,
-            source="pasted-input",
-        )
-    else:
-        record.answer = input_text
-        record.source = "pasted-input"
-    session.add(record)
-    session.commit()
-    session.refresh(record)
-    return record
+_upsert_input_record = write_jobs.upsert_input_record  # moved to the shared body; the name stays for callers
