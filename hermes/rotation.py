@@ -354,8 +354,14 @@ def _preset_request(state: Path, hermes_root: Path, repo: Path, declaration, nam
     _planned, changed = _plan_overrides(current, declaration, bindings)
     if not changed:
         return None, f"{preset.label} is already active; nothing changed"
-    refused = module.window_refusal(bindings, dict(declaration.verified_models), _prompt_sizes(state),
-                                    declared={profile: spec.model for profile, spec in declaration.profiles.items()})
+    # Only the profiles this preset moves are checked, and a profile returning to its declaration never is: an
+    # unchanged profile, or the declaration itself, cannot make a preset unsafe to apply.
+    moving = {profile: bindings[profile] for profile in changed
+              if {field: bindings[profile][field] for field in FIELDS}
+              != {field: getattr(declaration.profiles[profile], field) for field in FIELDS}}
+    refused = moving and module.window_refusal(
+        moving, dict(declaration.verified_models), _prompt_sizes(state),
+        declared={profile: spec.model for profile, spec in declaration.profiles.items()})
     if refused:
         raise RotationError(refused, 422)
     groups: dict[tuple[str, str, str], list[str]] = {}

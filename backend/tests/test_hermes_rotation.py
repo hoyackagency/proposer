@@ -1120,3 +1120,34 @@ def test_write_overrides_many_reports_what_changed(state, repo):
     assert sorted(changed) == ["cover-judge", "layout-editor"]
     assert yaml.safe_load((state / "profile-overrides.yaml").read_text()) == {
         "proposal-writer": LUNA, "layout-editor": LUNA}
+
+
+@pytest.mark.parametrize("low_cost_on", [False, True])
+def test_standard_never_refused_by_window_check(state, codex_root, repo, low_cost_on):
+    # The ledger says proposal-writer's prompts outgrow every verified window; Standard leaves it on (or returns it
+    # to) its declaration, which is never refused.
+    overrides = {**(_low_cost_overrides() if low_cost_on else {}), "cover-judge": dict(GROK)}
+    (state / "profile-overrides.yaml").write_text(yaml.safe_dump(overrides))
+    (state / "role-prompt-sizes.json").write_text(json.dumps({"proposal-writer": 250000}))
+    rotation.submit(state, {"preset": "standard"})
+    apply = Recorder()
+
+    result = _process(state, codex_root, repo, apply=apply)
+
+    assert (result["ok"], result["status"]) == (True, 200), result
+    assert sorted(apply.calls[0][0]) == sorted([*(ASTRA if low_cost_on else []), "cover-judge"])
+    assert not (state / "profile-overrides.yaml").exists()
+
+
+def test_window_check_covers_only_the_profiles_a_preset_changes(state, codex_root, repo):
+    # proposal-writer is already on Luna (a custom start); its oversize ledger figure does not block the profiles
+    # Low-cost still has to move.
+    (state / "profile-overrides.yaml").write_text(yaml.safe_dump({"proposal-writer": dict(LUNA)}))
+    (state / "role-prompt-sizes.json").write_text(json.dumps({"proposal-writer": 250000}))
+    rotation.submit(state, {"preset": "low-cost"})
+    apply = Recorder()
+
+    result = _process(state, codex_root, repo, apply=apply)
+
+    assert result["ok"] is True, result
+    assert "proposal-writer" not in apply.calls[0][0] and len(apply.calls[0][0]) == 11
