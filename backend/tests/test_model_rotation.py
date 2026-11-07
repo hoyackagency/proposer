@@ -276,6 +276,23 @@ def test_a_listed_rotation_endpoint_is_allowed(declaration):
     assert _queued(declaration) == [f"{request_id}.json"]
 
 
+def test_a_bad_rotation_endpoint_is_reported_without_its_credential(declaration):
+    harness, _default = llm_roles.open_harness()
+    data = yaml.safe_load((declaration / "profiles.yaml").read_text())
+    data["rotation_endpoints"] = [{"provider": "ollama-local", "base_url": "http://user:synthetic@evil.example/v1"}]
+    (declaration / "profiles.yaml").write_text(yaml.safe_dump(data))
+    with pytest.raises(ValueError) as raised:
+        harness.load(declaration / "profiles.yaml", apply_overrides=False)
+    assert "synthetic" not in str(raised.value) and "user" not in str(raised.value)
+    assert "http://evil.example/v1 (query removed)" in str(raised.value)
+
+
+def test_the_provider_key_names_are_loaded_once():
+    harness, _default = llm_roles.open_harness()
+    assert harness._secret_keys() is harness._secret_keys()
+    assert harness._secret_keys()["ollama-cloud"] == SECRET_KEYS["ollama-cloud"]
+
+
 def test_a_reviewer_onto_an_unverified_model_is_refused(declaration):
     with pytest.raises(BindingsError, match="add it to verified_models in profiles.yaml first") as raised:
         submit_rotation(_binding("adversary-ceo-grok", model="grok-5-preview"), directory=declaration)
@@ -303,8 +320,34 @@ def test_a_refused_url_is_echoed_without_user_info_or_query(declaration):
     with pytest.raises(BindingsError) as raised:
         submit_rotation(_binding("proposal-writer", base_url="https://api.x.ai/v1?token=synthetic"),
                         directory=declaration)
-    assert str(raised.value) == "provider xai-oauth at https://api.x.ai/v1 is not an endpoint declared in profiles.yaml"
+    assert str(raised.value) == ("provider xai-oauth at https://api.x.ai/v1 (query removed) is not an endpoint "
+                                 "declared in profiles.yaml")
+    with pytest.raises(BindingsError) as raised:
+        submit_rotation(_binding("proposal-writer", base_url="https://api.x.ai/v1#synthetic"), directory=declaration)
+    assert "synthetic" not in str(raised.value) and "(query removed)" in str(raised.value)
     with pytest.raises(BindingsError) as raised:
         submit_rotation(_binding("proposal-writer", base_url="http://user:synthetic@api.x.ai/v1"),
                         directory=declaration)
     assert "synthetic" not in str(raised.value) and "user" not in str(raised.value)
+    assert "(query removed)" in str(raised.value)
+
+
+@pytest.mark.parametrize("base_url", [
+    "https://API.X.AI/v1",      # uppercase host
+    "https://api.x.ai/v1/",     # trailing slash
+    "https://api.x.ai:8443/v1",  # another port
+    "https://api.x.ai/v1/../v1",  # a path that only resolves to the declared one
+])
+def test_a_near_miss_of_a_declared_url_is_refused(declaration, base_url):
+    with pytest.raises(BindingsError) as raised:
+        submit_rotation(_binding("proposal-writer", base_url=base_url), directory=declaration)
+    assert raised.value.status == 422
+    assert "is not an endpoint declared in profiles.yaml" in str(raised.value)
+    assert "(query removed)" not in str(raised.value)
+    assert _queued(declaration) == []
+
+
+def test_a_clean_refused_url_is_echoed_without_the_marker(declaration):
+    with pytest.raises(BindingsError) as raised:
+        submit_rotation(_binding("proposal-writer", base_url="https://evil.example/v1"), directory=declaration)
+    assert "(query removed)" not in str(raised.value)

@@ -515,7 +515,7 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert "Restart=always" in gateway and "WantedBy=default.target" in gateway
     manifest = units["proposer-review-manifest.service"]
     assert (f"ExecStart=/opt/py/bin/python /srv/proposer/backend/scripts/verify_adversarial_profiles.py "
-            f"--hermes-root {root} --context-tokens 262144 --output {root}/proposer-manifest/review-profiles.json\n") in manifest
+            f"--hermes-root {root} --output {root}/proposer-manifest/review-profiles.json\n") in manifest
     timer = units["proposer-review-manifest.timer"]
     assert "OnBootSec=2min\n" in timer and "OnUnitActiveSec=6h\n" in timer and "Persistent=true\n" in timer
     assert "WantedBy=timers.target" in timer
@@ -1086,7 +1086,7 @@ def test_the_manifest_refresh_is_a_supervised_service_every_six_hours_at_most():
     assert 'interval="${PROPOSER_MANIFEST_INTERVAL_SECONDS:-21600}"' in text
     assert '[ "$interval" -gt 21600 ] && interval=21600' in text and 6 * 3600 == 21600
     argv = _script_argv(run_script, "verify_adversarial_profiles.py")
-    assert argv[argv.index("--context-tokens") + 1] == str(bootstrap.CONTEXT_TOKENS)
+    assert "--context-tokens" not in argv  # context windows come from verified_models in the declaration
     assert argv[argv.index("--output") + 1] == "$manifest"
     assert argv[argv.index("--gateway-source") + 1] == "/opt/hermes/gateway/platforms/api_server.py"
     assert 'manifest="${PROPOSER_MANIFEST:-/opt/manifest/review-profiles.json}"' in text
@@ -1634,3 +1634,12 @@ def test_a_rotated_profile_without_the_key_anywhere_is_blocked_by_key_name(env):
     env["secrets"].write_text("# operator secrets\n")
     change = plan(env)["alpha"]
     assert change.kind == "blocked" and change.missing_keys == ["OLLAMA_API_KEY"]
+
+
+def test_the_manifest_call_passes_no_context_tokens(tmp_path, monkeypatch):
+    """The window per model comes from verified_models; the verify script still accepts the flag for old units."""
+    calls = []
+    monkeypatch.setattr(bootstrap, "run_command", lambda argv, *args, **kwargs: calls.append(argv))
+    bootstrap.write_manifest(tmp_path, tmp_path / "profiles.yaml", "python", tmp_path / "out" / "manifest.json")
+    assert len(calls) == 1 and "--context-tokens" not in calls[0]
+    assert "--context-tokens" not in (bootstrap.SYSTEMD / "proposer-review-manifest.service.in").read_text()

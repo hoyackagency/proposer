@@ -59,6 +59,9 @@ STALE_TEMP_SECONDS = 300
 # Final results are kept this long for the UI to read, then pruned.
 RESULT_KEEP_SECONDS = 7 * 24 * 3600
 BUSY_MESSAGE = "a rotation is already pending"
+# The sentence the backend refuses with at submit too (app.services.llm_in_flight.BUSY_PREFIX); a test holds them
+# equal.
+IN_FLIGHT_PREFIX = "Rotate the model after this finishes: "
 STATE_MISSING_MESSAGE = "The Hermes state folder is missing; run python hermes/bootstrap.py --apply on the host"
 HEADER = (
     "# Model bindings for selected Hermes profiles, written by a model rotation on the Hermes host.\n"
@@ -298,12 +301,16 @@ def _process(path: Path, state: Path, hermes_root: Path, repo: Path, apply, in_f
         return _result(False, 422, refused)
     busy = [str(item) for item in (in_flight() or [])]
     if busy:
-        return _result(False, 409, "Rotate the model after this finishes: " + "; ".join(busy))
+        return _result(False, 409, in_flight_message(busy))
     try:
         message = apply_rotation(state, hermes_root, repo, request, run_bootstrap=apply, declaration=declaration)
     except RotationFailed as exc:
         return _result(False, exc.status, str(exc))
     return _result(True, 200, str(message or "Rotated."))
+
+
+def in_flight_message(items: list[str]) -> str:
+    return IN_FLIGHT_PREFIX + "; ".join(items)
 
 
 def apply_rotation(state: Path, hermes_root: Path, repo: Path, request: dict, *, run_bootstrap,

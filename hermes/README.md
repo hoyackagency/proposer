@@ -224,8 +224,8 @@ results nor the override file. The flow:
    profile rotated onto a provider that signs in with a key (`ollama-cloud`: `OLLAMA_API_KEY`) gets that key name in
    its `.env`, even when its declaration lists no `extra_env`. It writes
    `hermes/state/requests/<id>.json` atomically (a temporary file renamed into place). While a request is queued or
-   running, a second POST answers `409 a rotation is already pending`. A review that is queued or running is refused
-   with 409 too.
+   running, a second POST answers `409 a rotation is already pending`. LLM work in flight is refused with 409 too
+   (see "Operating rotation" below).
 2. On the host, `proposer-model-rotation.path` (`DirectoryNotEmpty=` on `hermes/state/requests`) starts
    `hermes/rotate_request.py`. It needs only the standard library and yaml (no backend packages). It writes
    `hermes/state/results/<id>.json` as `{"state": "running"}`, checks the request again (its fields, the profile
@@ -263,6 +263,56 @@ curl -sS -X POST http://127.0.0.1:8000/api/v1/llm/model-rotation \
 curl -sS http://127.0.0.1:8000/api/v1/llm/model-rotation/<id>
 systemctl --user status proposer-model-rotation.path proposer-model-rotation.service
 ```
+
+### Operating rotation
+
+**How it works.** The API only queues: it checks the request, writes `hermes/state/requests/<id>.json` and answers
+`202`. The host watcher (`proposer-model-rotation.path` -> `hermes/rotate_request.py`) checks the same request again,
+because the container can write that folder, asks `GET /api/v1/llm/in-flight` on the live API (`--api-base`, default
+`http://127.0.0.1:8000`) just before it restarts anything, then writes the override file and runs
+`bootstrap.py --apply --only <profiles>`. Only the host writes `state/profile-overrides.yaml` and `state/results/`.
+
+**What is refused, and why.** A refusal leaves the override file, every `config.yaml` and the gateway as they were.
+Messages carry key names, profile names and job descriptions only; a refused URL is echoed without user info, query or
+fragment, marked `(query removed)` when any was stripped.
+
+| Status | Message (start) | Why |
+|---|---|---|
+| 400 | `The rotation request could not be read ...`, or a field error | Malformed or half-written request. |
+| 409 | `a rotation is already pending` | One rotation at a time. |
+| 409 | `Rotate the model after this finishes: <jobs>` | A restart would cut that work: review panels (also one whose cancel is still stopping), answer passes, layout-editor jobs, art direction, cover judges, running writer / gov / planning drafts, and `N model call(s) in progress in the API` (in-request calls with no job row: section and gov section regeneration, cross-examination, pain chain). The API refuses at submit; the host asks again before the restart. |
+| 409 | `Rotate the model after this finishes: could not confirm nothing is running (...)` | The host could not get a clean answer from the API (down, non-200, bad JSON). It fails closed. |
+| 422 | `Unknown profile: ...` | Not declared in `profiles.yaml`. |
+| 422 | `provider <p> at <url> is not an endpoint declared in profiles.yaml` | Only declared `(provider, base_url)` pairs, or `rotation_endpoints:` entries, compared exactly: another host case, a trailing slash, another port or a `..` path is a different endpoint. |
+| 422 | `base_url <url> must be https://, or http://localhost or http://127.0.0.1` | No plain HTTP off this host, no user info in the URL. |
+| 422 | `model <m> has no verified context window for the reviewers; ...` | A reviewer seat needs its model's window in `verified_models:`. |
+| 422 | the missing key or token names | The provider's credentials are not saved (`auth.json`, the secrets file or the profile's `.env`). |
+| 500 | `state/profile-overrides.yaml is not a regular file ...`, or the declaration error | Suspect or unreadable state; fix by hand. |
+| 502 | `Rotation failed and was rolled back: ...` | The apply failed; the previous override file and models are back. |
+
+**The 30-minute behaviour.** Each apply (and its rollback) is capped at 600 s and the unit allows 1500 s, so a result
+is normally written well inside 30 minutes. A `running` result older than 30 minutes whose request is still queued is
+finalised as interrupted (500) on the next watcher run, so the queue drains. The screen polls every 2 s and gives up
+after 30 minutes with "The Hermes host has not answered".
+
+**Recovery.**
+
+```bash
+systemctl --user status proposer-model-rotation.path proposer-model-rotation.service
+journalctl --user -u proposer-model-rotation.service -n 50      # the watcher's refusals and tracebacks
+ls -l hermes/state/requests hermes/state/results                # queued requests and results (0700, yours)
+curl -sS http://127.0.0.1:8000/api/v1/llm/in-flight             # what blocks a rotation right now
+systemctl --user start proposer-model-rotation.service          # process the oldest request now
+python hermes/bootstrap.py --check                              # what is pending against the declaration
+python hermes/bootstrap.py --apply                              # re-apply the declaration plus the override file
+```
+
+If the result says "the rollback also failed" or "the override file could not be restored", remove the named entries
+from `hermes/state/profile-overrides.yaml` (or the file, to return to the declaration), then run
+`python hermes/bootstrap.py --apply` from the main checkout. If the manifest names a pending override, apply it or
+remove the entry the same way. A request stuck in `requests/` with the watcher refusing the folder (`rotation refused:`
+in the journal) means a state folder is a link or owned by someone else: remove it and run `bootstrap.py --apply`,
+which recreates the folders 0700.
 
 Or edit the profile's `model`, `provider`, `base_url` or `reasoning_effort` in `hermes/profiles.yaml`, then:
 

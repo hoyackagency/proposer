@@ -605,7 +605,6 @@ def restart_gateway() -> None:
     _systemctl("restart", "hermes-gateway.service")
 
 
-CONTEXT_TOKENS = 262_144  # the smallest verified reviewer context window; the manifest unit passes the same
 MANIFEST_MAX_AGE_SECONDS = 24 * 3600  # Proposer's freshness rule (hermes_client.MANIFEST_MAX_AGE_SECONDS)
 
 
@@ -650,8 +649,8 @@ def write_manifest(root: Path, spec_path: Path, python: str, output: Path,
     # 0755: the manifest is non-secret and the backend container (another uid) reads it through a directory mount.
     Path(output).parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     source = ["--gateway-source", str(gateway_source)] if gateway_source is not None else []
-    return run_command([str(python), str(VERIFY_SCRIPT), "--hermes-root", str(root), "--context-tokens",
-                        str(CONTEXT_TOKENS), "--output", str(output), "--spec", str(spec_path), *source])
+    return run_command([str(python), str(VERIFY_SCRIPT), "--hermes-root", str(root), "--output", str(output),
+                        "--spec", str(spec_path), *source])
 
 
 def check_gateway(base: str, key: str | None, profiles, wait: float = 0, timeout: float = 10) -> list[Change]:

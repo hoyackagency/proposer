@@ -10,7 +10,9 @@ Each source is a job table with a persisted status:
 - layout-editor jobs (agentrun, agent_name layout_editor) queued or running;
 - art direction (proposal_visual_request) queued or writing, and cover-judge batches (proposal_visual_judgement)
   pending or running;
-- writer drafts, gov writes and planning-writer runs (agentrun, agent_name proposal_writer) running.
+- writer drafts, gov writes and planning-writer runs (agentrun, agent_name proposal_writer) running;
+- model calls this API process has in progress (hermes_client.calls_in_progress): the in-request work that saves no
+  row (section regeneration, gov section regeneration, cross-examination, pain chain), and every worker's calls too.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from app.models.agent_run import AgentRun
 from app.models.proposal import Proposal
 from app.models.visual import ProposalVisualJudgement, ProposalVisualRequest
 from app.schemas.proposal_writer import PLANNING_ENGAGEMENT_KINDS
+from app.services import hermes_client
 from app.services.adversarial.service import ACTIVE as PANEL_ACTIVE
 from app.services.layout.editor import AGENT_NAME as LAYOUT_AGENT
 from app.services.visuals.service import ACTIVE as VISUAL_ACTIVE
@@ -64,6 +67,9 @@ def in_flight(session: Session) -> list[str]:
     for run in session.exec(select(AgentRun).where(AgentRun.agent_name == "proposal_writer",
                                                     AgentRun.status.in_(WRITER_ACTIVE)).order_by(AgentRun.created_at)):
         found.append(f"{_writer_kind(session, run)} {run.id} (proposal {title(run.proposal_id)}) is {run.status}")
+    calls = hermes_client.calls_in_progress()
+    if calls > 0:
+        found.append(f"{calls} model call(s) in progress in the API")
     return found
 
 

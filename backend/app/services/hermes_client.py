@@ -6,8 +6,10 @@ shared client. The key never appears in messages, logs or exceptions.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 import time
 import uuid
 from collections.abc import Mapping
@@ -456,8 +458,40 @@ def _gave_up(failure: str) -> HermesError:
     return HermesError(f"The gateway gave up on this call: {failure}", outcome=OUTCOME_GATEWAY_ERROR)
 
 
+_calls_lock = threading.Lock()
+_calls_in_progress = 0
+
+
+def calls_in_progress() -> int:
+    """Model calls this process has posted to the gateway and not yet finished (in a request or a worker thread). A
+    model rotation restarts the gateway, so it waits for this to be 0 (app.services.llm_in_flight)."""
+    with _calls_lock:
+        return _calls_in_progress
+
+
+@contextlib.contextmanager
+def _counted_call():
+    global _calls_in_progress
+    with _calls_lock:
+        _calls_in_progress += 1
+    try:
+        yield
+    finally:
+        with _calls_lock:
+            _calls_in_progress -= 1
+
+
 def _complete(http: httpx.Client, url: str, key: str, messages: list[dict], profile: str, *,
               session_id: str, reasoning_effort: str | None = None) -> Completion:
+    """_post_and_record, counted in calls_in_progress for as long as it runs, whatever its outcome. Every model call
+    in this module goes through here."""
+    with _counted_call():
+        return _post_and_record(http, url, key, messages, profile, session_id=session_id,
+                                reasoning_effort=reasoning_effort)
+
+
+def _post_and_record(http: httpx.Client, url: str, key: str, messages: list[dict], profile: str, *,
+                     session_id: str, reasoning_effort: str | None = None) -> Completion:
     """One POST, recorded as one llm_call row (WS14). The handle is always closed, whatever the outcome.
 
     session_id goes on every POST, so the gateway continues that session (history from its store; an unknown id is a

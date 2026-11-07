@@ -11,6 +11,7 @@ is refused so an override is never silently ignored.
 """
 
 import copy
+import functools
 import importlib.util
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -116,7 +117,10 @@ def _shown(url: str) -> str:
         port = f":{parts.port}" if parts.port else ""
     except ValueError:
         return "(an unparseable URL)"
-    return f"{parts.scheme}://{host}{port}{parts.path}" if parts.scheme else "(a URL without a scheme)"
+    if not parts.scheme:
+        return "(a URL without a scheme)"
+    removed = bool(parts.username or parts.password or parts.query or parts.fragment or "@" in parts.netloc)
+    return f"{parts.scheme}://{host}{port}{parts.path}" + (" (query removed)" if removed else "")
 
 
 def allowed_endpoints(declared: HarnessSpec) -> set[tuple[str, str]]:
@@ -157,8 +161,10 @@ def _allowed_scheme(url: str) -> bool:
     return parts.scheme == "http" and host in LOCAL_HOSTS
 
 
+@functools.lru_cache(maxsize=1)
 def _secret_keys() -> dict:
-    """credentials.SECRET_KEYS, loaded by path beside this file (no package import, as the host watcher needs)."""
+    """credentials.SECRET_KEYS, loaded by path beside this file (no package import, as the host watcher needs), once
+    per process."""
     module_spec = importlib.util.spec_from_file_location("_proposer_harness_credentials", ROOT / "credentials.py")
     module = importlib.util.module_from_spec(module_spec)
     module_spec.loader.exec_module(module)
@@ -283,7 +289,7 @@ def _rotation_endpoints(value) -> tuple[tuple[str, str], ...]:
                 or not all(isinstance(entry[key], str) and entry[key].strip() for key in entry)):
             raise ValueError(f"rotation_endpoints entries need exactly a provider and a base_url, not {entry!r}")
         if not _allowed_scheme(entry["base_url"].strip()):
-            raise ValueError(SCHEME_MESSAGE.format(entry["base_url"]))
+            raise ValueError(SCHEME_MESSAGE.format(_shown(entry["base_url"].strip())))
         pairs.append((entry["provider"].strip(), entry["base_url"].strip()))
     return tuple(pairs)
 

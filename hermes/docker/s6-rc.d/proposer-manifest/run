@@ -18,7 +18,7 @@ manifest="${PROPOSER_MANIFEST:-/opt/manifest/review-profiles.json}"
 while :; do
     s6-setuidgid hermes env HOME="$HERMES_HOME" /opt/proposer/venv/bin/python \
         /opt/proposer/backend/scripts/verify_adversarial_profiles.py --hermes-root "$HERMES_HOME" \
-        --context-tokens 262144 --output "$manifest" \
+        --output "$manifest" \
         --gateway-source /opt/hermes/gateway/platforms/api_server.py \
         || echo "[proposer-manifest] verify_adversarial_profiles.py exited $?" >&2
     sleep "$interval"

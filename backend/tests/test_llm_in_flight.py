@@ -13,7 +13,7 @@ from app.models.adversarial import ReviewAnswerPass, ReviewPanel, ReviewRound
 from app.models.agent_run import AgentRun
 from app.models.proposal import Proposal
 from app.models.visual import ProposalVisualJudgement, ProposalVisualRequest
-from app.services.llm_in_flight import busy_message, in_flight
+from app.services.llm_in_flight import BUSY_PREFIX, busy_message, in_flight
 
 
 @pytest.fixture
@@ -147,3 +147,67 @@ def test_submit_is_409_with_the_joined_list_while_work_is_in_flight(api, db_sess
         f"layout editor job {layout.id} (proposal Acme portal) is queued",
         f"art direction request {art.id} (proposal Acme portal) is writing",
     ])
+
+
+def test_the_backend_and_the_host_refuse_with_the_same_sentence():
+    from app.services import llm_roles
+
+    rotation = llm_roles.open_hermes_module("rotation")
+    for items in (["review panel 1 (proposal A) is running"],
+                  ["answer pass 2 (proposal B) is queued", "cover judge 3 (proposal C) is pending"]):
+        assert busy_message(items) == rotation.in_flight_message(items)
+    assert BUSY_PREFIX == rotation.IN_FLIGHT_PREFIX
+
+
+# --- model calls in progress in this process (in-request work that saves no row) -------------------------------------
+
+@pytest.fixture
+def gateway(monkeypatch):
+    import httpx
+
+    from app.core.config import get_settings
+    from app.services import hermes_client
+
+    monkeypatch.setattr(get_settings(), "hermes_api_base", "http://hermes.test:8642")
+    monkeypatch.setattr(hermes_client, "get_hermes_api_key", lambda: "synthetic-key")
+    return httpx, hermes_client
+
+
+def test_a_model_call_blocked_in_the_transport_is_in_flight_until_it_returns(db_session, gateway):
+    import threading
+
+    httpx, hermes_client = gateway
+    entered, release = threading.Event(), threading.Event()
+
+    def handler(request):
+        entered.set()
+        assert release.wait(10)
+        return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "done"},
+                                                      "finish_reason": "stop"}]})
+
+    replies = []
+    worker = threading.Thread(target=lambda: replies.append(hermes_client.chat_text(
+        "proposal-writer", [{"role": "user", "content": "u"}], timeout=5, transport=httpx.MockTransport(handler))))
+    assert in_flight(db_session) == []
+    worker.start()
+    try:
+        assert entered.wait(10)
+        assert hermes_client.calls_in_progress() == 1
+        assert in_flight(db_session) == ["1 model call(s) in progress in the API"]
+    finally:
+        release.set()
+        worker.join(10)
+    assert replies == ["done"]
+    assert hermes_client.calls_in_progress() == 0 and in_flight(db_session) == []
+
+
+def test_the_call_count_returns_to_zero_after_a_failed_call(db_session, gateway):
+    httpx, hermes_client = gateway
+
+    def handler(request):
+        raise httpx.ConnectError("gateway down")
+
+    with pytest.raises(hermes_client.HermesError):
+        hermes_client.chat_text("proposal-writer", [{"role": "user", "content": "u"}], timeout=5,
+                                transport=httpx.MockTransport(handler))
+    assert hermes_client.calls_in_progress() == 0 and in_flight(db_session) == []
