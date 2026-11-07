@@ -29,6 +29,7 @@ def declaration(tmp_path):
     hermes = tmp_path / "repo" / "hermes"
     hermes.mkdir(parents=True)
     shutil.copy(REPO / "hermes" / "profiles.yaml", hermes / "profiles.yaml")
+    shutil.copy(REPO / "hermes" / "presets.yaml", hermes / "presets.yaml")
     # The state folders as the host bootstrap creates them.
     for folder in (hermes / "state", hermes / "state" / "requests", hermes / "state" / "results"):
         folder.mkdir(mode=0o700)
@@ -351,3 +352,78 @@ def test_a_clean_refused_url_is_echoed_without_the_marker(declaration):
     with pytest.raises(BindingsError) as raised:
         submit_rotation(_binding("proposal-writer", base_url="https://evil.example/v1"), directory=declaration)
     assert "(query removed)" not in str(raised.value)
+
+
+# --- presets (Task 3) -----------------------------------------------------------------------------------------------
+
+LUNA = {"model": "gpt-6-luna", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex",
+        "reasoning_effort": "high"}
+
+
+def test_apply_preset_202(client, declaration, tmp_path):
+    posted = client.post("/api/v1/llm/model-presets/apply", json={"preset": "low-cost"})
+    assert posted.status_code == 202
+    request_id = posted.json()["id"]
+    assert set(posted.json()) == {"id"}
+    request = json.loads((declaration / "state" / "requests" / f"{request_id}.json").read_text())
+    assert request == {"id": request_id, "preset": "low-cost"}
+    assert client.get(f"/api/v1/llm/model-rotation/{request_id}").json() == {"state": "queued"}
+
+    root = _root(tmp_path, pool={"openai-codex": [{"access_token": "present"}]})
+    _host(declaration, root, lambda names, hermes_root, repo: "Rotated.")
+    done = client.get(f"/api/v1/llm/model-rotation/{request_id}").json()
+    assert done == {"state": "done", "ok": True, "status": 200,
+                    "message": "Low-cost bidding applied: 12 profiles changed"}
+
+
+def test_apply_preset_409_in_flight(client, declaration, monkeypatch):
+    from app.api.routes import model_bindings as routes
+
+    monkeypatch.setattr(routes.llm_in_flight, "in_flight", lambda session: ["proposal 3 is being written"])
+    response = client.post("/api/v1/llm/model-presets/apply", json={"preset": "low-cost"})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Rotate the model after this finishes: proposal 3 is being written"
+    assert not list((declaration / "state" / "requests").iterdir())
+
+
+def test_apply_preset_409_while_a_rotation_is_pending(client):
+    assert client.post("/api/v1/llm/model-rotation", json=BODY).status_code == 202
+    second = client.post("/api/v1/llm/model-presets/apply", json={"preset": "low-cost"})
+    assert second.status_code == 409 and second.json()["detail"] == "a rotation is already pending"
+
+
+def test_apply_unknown_preset_422(client, declaration):
+    response = client.post("/api/v1/llm/model-presets/apply", json={"preset": "no-such-preset"})
+    assert response.status_code == 422 and response.json()["detail"] == "unknown preset"
+    assert not list((declaration / "state" / "requests").iterdir())
+
+
+@pytest.mark.parametrize("body", [{"preset": ""}, {"preset": "x" * 65}, {"preset": "low-cost", "model": "m"}, {}])
+def test_apply_preset_body_is_validated(client, declaration, body):
+    assert client.post("/api/v1/llm/model-presets/apply", json=body).status_code == 422
+    assert not list((declaration / "state" / "requests").iterdir())
+
+
+def test_list_presets_active_and_changes(client, declaration):
+    body = client.get("/api/v1/llm/model-presets").json()
+    assert body["active"] == "standard" and body["closest"] == "standard"
+    by_name = {preset["name"]: preset for preset in body["presets"]}
+    assert set(by_name) == {"standard", "low-cost"}
+    assert by_name["standard"]["label"] == "Standard" and by_name["standard"]["changes"] == []
+    low = by_name["low-cost"]
+    assert low["label"] == "Low-cost bidding" and low["description"]
+    assert len(low["changes"]) == 12
+    writer = next(change for change in low["changes"] if change["profile"] == "proposal-writer")
+    assert writer["to"] == LUNA and writer["from"]["model"] == "gpt-6-astra"
+
+    overrides = {change["profile"]: LUNA for change in low["changes"]}
+    overrides["cover-judge"] = {"model": "grok-4.6", "provider": "xai-oauth", "base_url": "https://api.x.ai/v1",
+                                "reasoning_effort": "high"}
+    (declaration / "state" / "profile-overrides.yaml").write_text(yaml.safe_dump(overrides))
+    body = client.get("/api/v1/llm/model-presets").json()
+    assert body["active"] is None and body["closest"] == "low-cost"
+    by_name = {preset["name"]: preset for preset in body["presets"]}
+    assert [change["profile"] for change in by_name["low-cost"]["changes"]] == ["cover-judge"]
+    assert by_name["low-cost"]["changes"][0]["from"]["model"] == "grok-4.6"
+    assert by_name["low-cost"]["changes"][0]["to"]["model"] == "gpt-5.6-sol"
+    assert len(by_name["standard"]["changes"]) == 13

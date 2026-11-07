@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import sys
 from pathlib import Path
 
 from sqlmodel import Session
@@ -111,6 +112,8 @@ def open_hermes_module(name: str):
     if key not in _MODULES:
         spec = importlib.util.spec_from_file_location(f"_proposer_hermes_{name}", directory / f"{name}.py")
         module = importlib.util.module_from_spec(spec)
+        # Registered before it runs: a dataclass looks its module up in sys.modules (presets.py has dataclasses).
+        sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         _MODULES[key] = module
     return _MODULES[key]

@@ -33,6 +33,7 @@ def repo(tmp_path):
     repo = tmp_path / "repo"
     (repo / "hermes").mkdir(parents=True)
     shutil.copy(REPO / "hermes" / "profiles.yaml", repo / "hermes" / "profiles.yaml")
+    shutil.copy(REPO / "hermes" / "presets.yaml", repo / "hermes" / "presets.yaml")
     return repo
 
 
@@ -939,3 +940,183 @@ def test_the_host_applies_a_declared_endpoint(state, root, repo):
     apply = Recorder()
     result = _process(state, root, repo, apply=apply)
     assert result["ok"] is True and apply.calls[0][0] == ["adversary-ceo-sol"]
+
+
+# --- presets: one rotation over every profile the preset changes (Task 3) -------------------------------------------
+
+ASTRA = ["proposal-estimator", "proposal-pricing", "proposal-writer", "planning-sizer", "gov-writer",
+         "revision-editor", "commitment-auditor", "layout-editor", "adversary-ceo-astra", "adversary-cfo-astra",
+         "adversary-coo-astra", "adversary-cto-astra"]
+LUNA = {"model": "gpt-6-luna", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex",
+        "reasoning_effort": "high"}
+
+
+@pytest.fixture
+def codex_root(root):
+    """The Hermes root with an openai-codex token (a fake value) beside the xai-oauth one."""
+    store = json.loads((root / "auth.json").read_text())
+    store["credential_pool"]["openai-codex"] = [{"access_token": "fake-token"}]
+    (root / "auth.json").write_text(json.dumps(store))
+    return root
+
+
+def _low_cost_overrides():
+    return {name: dict(LUNA) for name in ASTRA}
+
+
+def test_preset_request_applies_all_with_one_bootstrap(state, codex_root, repo):
+    request_id = rotation.submit(state, {"preset": "low-cost"})
+    apply = Recorder("Rotated.")
+
+    result = _process(state, codex_root, repo, apply=apply)
+
+    assert result["ok"] is True and result["status"] == 200
+    assert result["message"] == "Low-cost bidding applied: 12 profiles changed"
+    assert len(apply.calls) == 1 and sorted(apply.calls[0][0]) == sorted(ASTRA)
+    assert yaml.safe_load((state / "profile-overrides.yaml").read_text()) == _low_cost_overrides()
+    assert rotation.status(state, request_id) == result
+    assert _requests(state) == []
+
+
+def test_preset_failure_rolls_back_every_profile(state, codex_root, repo):
+    (state / "profile-overrides.yaml").write_bytes(OWNER_FILE)
+    rotation.submit(state, {"preset": "low-cost"})
+    runs = Bootstraps(state, rotation.RotationError("The gateway was not updated.", 502), "Rotated.")
+
+    result = _process(state, codex_root, repo, apply=runs)
+
+    assert (result["ok"], result["status"]) == (False, 502)
+    assert result["message"] == "Rotation failed and was rolled back: The gateway was not updated."
+    assert (state / "profile-overrides.yaml").read_bytes() == OWNER_FILE
+    assert len(runs.calls) == 2 and runs.calls[0][0] == runs.calls[1][0]
+    assert runs.calls[1][1] == OWNER_FILE
+
+
+def test_preset_already_active_is_noop(state, codex_root, repo):
+    (state / "profile-overrides.yaml").write_text(yaml.safe_dump(_low_cost_overrides()))
+    before = (state / "profile-overrides.yaml").read_bytes()
+    rotation.submit(state, {"preset": "low-cost"})
+    apply = Recorder()
+
+    result = _process(state, codex_root, repo, apply=apply)
+
+    assert result == {"state": "done", "ok": True, "status": 200,
+                      "message": "Low-cost bidding is already active; nothing changed"}
+    assert apply.calls == []
+    assert (state / "profile-overrides.yaml").read_bytes() == before
+
+
+def test_preset_removes_custom_override_and_says_so(state, codex_root, repo):
+    custom = {**_low_cost_overrides(), "cover-judge": dict(GROK)}
+    (state / "profile-overrides.yaml").write_text(yaml.safe_dump(custom))
+    rotation.submit(state, {"preset": "low-cost"})
+    apply = Recorder()
+
+    result = _process(state, codex_root, repo, apply=apply)
+
+    assert result["ok"] is True
+    assert result["message"] == "Low-cost bidding applied: 1 profile changed; removed custom binding on cover-judge"
+    assert apply.calls[0][0] == ["cover-judge"]
+    assert yaml.safe_load((state / "profile-overrides.yaml").read_text()) == _low_cost_overrides()
+    # Exactly the preset: the merged spec now equals the resolved preset on every profile.
+    presets = rotation.presets()
+    declaration = rotation.load_spec(repo, apply_overrides=False)
+    want = presets.resolve(presets.load_presets(repo)["low-cost"], declaration)
+    merged = rotation.load_spec(repo)
+    assert {name: {f: getattr(p, f) for f in rotation.FIELDS} for name, p in merged.profiles.items()} == want
+
+
+def test_standard_preset_drops_every_override(state, codex_root, repo):
+    (state / "profile-overrides.yaml").write_text(yaml.safe_dump({**_low_cost_overrides(),
+                                                                  "cover-judge": dict(GROK)}))
+    rotation.submit(state, {"preset": "standard"})
+    apply = Recorder()
+
+    result = _process(state, codex_root, repo, apply=apply)
+
+    assert result["message"] == "Standard applied: 13 profiles changed; removed custom binding on cover-judge"
+    assert sorted(apply.calls[0][0]) == sorted([*ASTRA, "cover-judge"])
+    assert not (state / "profile-overrides.yaml").exists()
+
+
+def test_unknown_preset_400(state, codex_root, repo):
+    rotation.submit(state, {"preset": "no-such-preset"})
+    apply = Recorder()
+    result = _process(state, codex_root, repo, apply=apply)
+    assert result == {"state": "done", "ok": False, "status": 400, "message": "unknown preset"}
+    assert apply.calls == [] and not (state / "profile-overrides.yaml").exists()
+
+
+@pytest.mark.parametrize("extra", [{"profiles": ["proposal-writer"]}, GROK, {"model": "gpt-6-luna"}])
+def test_preset_and_binding_fields_together_400(state, codex_root, repo, extra):
+    rotation.submit(state, {"preset": "low-cost", **extra})
+    apply = Recorder()
+    result = _process(state, codex_root, repo, apply=apply)
+    assert (result["ok"], result["status"]) == (False, 400)
+    assert result["message"] == "The rotation request cannot carry both a preset and binding fields."
+    assert apply.calls == [] and not (state / "profile-overrides.yaml").exists()
+
+
+@pytest.mark.parametrize("name", ["", "Low-Cost", "../x", 7, None, "a" * 65])
+def test_a_preset_that_is_not_a_plain_name_is_400(state, codex_root, repo, name):
+    rotation.submit(state, {"preset": name})
+    result = _process(state, codex_root, repo, apply=Recorder())
+    assert (result["ok"], result["status"]) == (False, 400)
+    assert result["message"] == "The rotation request's preset must be a preset name (a-z, 0-9, '.', '_', '-')."
+
+
+def test_preset_refused_when_window_does_not_fit(state, codex_root, repo):
+    (state / "role-prompt-sizes.json").write_text(json.dumps({"proposal-writer": 250000}))
+    rotation.submit(state, {"preset": "low-cost"})
+    apply = Recorder()
+
+    result = _process(state, codex_root, repo, apply=apply)
+
+    assert (result["ok"], result["status"]) == (False, 422)
+    assert result["message"] == ("proposal-writer: largest prompt 250000 tokens needs 312500 with headroom, "
+                                 "but gpt-6-luna is verified at 262144")
+    assert apply.calls == [] and not (state / "profile-overrides.yaml").exists()
+
+
+def test_preset_window_check_never_follows_a_symlinked_size_file(state, codex_root, repo, outside):
+    (outside / "sizes.json").write_text(json.dumps({}))
+    (state / "role-prompt-sizes.json").symlink_to(outside / "sizes.json")
+    rotation.submit(state, {"preset": "low-cost"})
+    apply = Recorder()
+    result = _process(state, codex_root, repo, apply=apply)
+    assert (result["ok"], result["status"]) == (False, 500)
+    assert result["message"].startswith("state/role-prompt-sizes.json is not a readable JSON mapping")
+    assert apply.calls == [] and not (state / "profile-overrides.yaml").exists()
+
+
+def test_preset_needs_the_credentials_of_every_provider_it_moves_to(state, root, repo):
+    rotation.submit(state, {"preset": "low-cost"})
+    apply = Recorder()
+    result = _process(state, root, repo, apply=apply)
+    assert result == {"state": "done", "ok": False, "status": 422,
+                      "message": "Credentials are not saved for openai-codex."}
+    assert apply.calls == []
+
+
+def test_preset_waits_for_work_in_flight(state, codex_root, repo):
+    rotation.submit(state, {"preset": "low-cost"})
+    apply = Recorder()
+    result = _process(state, codex_root, repo, apply=apply, in_flight=lambda: ["review panel 7 is revising"])
+    assert (result["ok"], result["status"]) == (False, 409)
+    assert result["message"] == rotation.IN_FLIGHT_PREFIX + "review panel 7 is revising"
+    assert apply.calls == []
+
+
+def test_write_overrides_many_reports_what_changed(state, repo):
+    declaration = rotation.load_spec(repo, apply_overrides=False)
+    (state / "profile-overrides.yaml").write_text(yaml.safe_dump({"cover-judge": dict(GROK),
+                                                                  "proposal-writer": dict(LUNA)}))
+    changed = rotation.write_overrides_many(state, declaration, {
+        "proposal-writer": dict(LUNA),  # unchanged
+        "layout-editor": dict(LUNA),  # added
+        "cover-judge": {f: getattr(declaration.profiles["cover-judge"], f) for f in rotation.FIELDS},  # removed
+        "gov-writer": {f: getattr(declaration.profiles["gov-writer"], f) for f in rotation.FIELDS},  # no entry
+    })
+    assert sorted(changed) == ["cover-judge", "layout-editor"]
+    assert yaml.safe_load((state / "profile-overrides.yaml").read_text()) == {
+        "proposal-writer": LUNA, "layout-editor": LUNA}

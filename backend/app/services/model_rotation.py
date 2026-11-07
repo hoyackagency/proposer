@@ -4,6 +4,9 @@ The request goes to hermes/state/requests/<id>.json, the one folder the containe
 proposer-model-rotation.path runs hermes/rotate_request.py, which checks the request again, writes the override file
 and applies it. A backend process that can restart the host gateway itself (one running on the host, not in Docker)
 processes the request in the background through the same hermes/rotation.py code path.
+
+A preset (hermes/presets.yaml) is queued by name only and resolved on the host; list_presets shows what each would
+change now.
 """
 
 from __future__ import annotations
@@ -12,9 +15,11 @@ import os
 import subprocess
 from pathlib import Path
 
-from app.schemas.model_bindings import SaveBindings
+import yaml
+
+from app.schemas.model_bindings import ApplyPreset, SaveBindings
 from app.services import llm_roles
-from app.services.model_bindings import BindingsError, _directory, _loads
+from app.services.model_bindings import BindingsError, _directory, _fields, _loads
 
 
 def _rotation():
@@ -22,6 +27,21 @@ def _rotation():
     if module is None:
         raise BindingsError("hermes/rotation.py was not found", 503)
     return module
+
+
+def _presets():
+    module = llm_roles.open_hermes_module("presets")
+    if module is None:
+        raise BindingsError("hermes/presets.py was not found", 503)
+    return module
+
+
+def _load_presets(directory: Path) -> tuple[object, dict]:
+    module = _presets()
+    try:
+        return module, module.load_presets(directory.parent)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise BindingsError(str(exc) or "hermes/presets.yaml could not be read", 500) from exc
 
 
 def gateway_controllable() -> bool:
@@ -57,6 +77,43 @@ def submit_rotation(payload: SaveBindings, *, directory: Path | None = None) -> 
         raise BindingsError(
             "Cannot write hermes/state/requests. The backend needs ./hermes/state/requests mounted writable.", 503,
         ) from exc
+
+
+def submit_preset(payload: ApplyPreset, *, directory: Path | None = None) -> str:
+    """Queue {"preset": name} and return its id. 422 for a name hermes/presets.yaml does not declare; 409 while
+    another rotation is pending. The host resolves the preset and checks everything again."""
+    directory = directory or _directory()
+    _module, known = _load_presets(directory)
+    if payload.preset not in known:
+        raise BindingsError("unknown preset", 422)
+    rotation = _rotation()
+    try:
+        return rotation.submit(directory / "state", {"preset": payload.preset})
+    except rotation.RotationBusy as exc:
+        raise BindingsError(str(exc), 409) from exc
+    except rotation.StateMissing as exc:
+        raise BindingsError(str(exc), 503) from exc
+    except OSError as exc:
+        raise BindingsError(
+            "Cannot write hermes/state/requests. The backend needs ./hermes/state/requests mounted writable.", 503,
+        ) from exc
+
+
+def list_presets(*, directory: Path | None = None) -> dict:
+    """{"presets": [{name, label, description, changes: [{profile, from, to}]}], "active", "closest"}. `changes` is
+    what applying that preset would change now, against the merged (declared plus override) bindings."""
+    directory = directory or _directory()
+    declaration, merged = _loads(directory)
+    module, known = _load_presets(directory)
+    current = {name: _fields(profile) for name, profile in merged.profiles.items()}
+    exact, closest = module.active(declaration, current, known)
+    rows = []
+    for name, preset in known.items():
+        wanted = module.resolve(preset, declaration)
+        changes = [{"profile": profile, "from": current.get(profile), "to": fields}
+                   for profile, fields in wanted.items() if current.get(profile) != fields]
+        rows.append({"name": name, "label": preset.label, "description": preset.description, "changes": changes})
+    return {"presets": rows, "active": exact, "closest": closest}
 
 
 def rotation_status(request_id: str, *, directory: Path | None = None) -> dict:

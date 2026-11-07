@@ -29,3 +29,11 @@ class SaveBindings(BindingFields):
         if not cleaned:
             raise ValueError("Select at least one profile")
         return cleaned
+
+
+class ApplyPreset(BaseModel):
+    """A preset by name. The Hermes host resolves it against profiles.yaml; nothing else travels with it."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    preset: str = Field(min_length=1, max_length=64)

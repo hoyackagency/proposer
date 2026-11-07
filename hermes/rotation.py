@@ -6,6 +6,11 @@ bootstrap. The backend loads this file by path (llm_roles.open_harness's lookup)
     state/requests/<uuid>.json     written by the backend (the container runs as root), one at a time
     state/results/<uuid>.json      written by the host: {"state": "running"}, then the final result
     state/profile-overrides.yaml   written by the host only, after its checks
+    state/role-prompt-sizes.json   written by the host (role_prompt_sizes.py output); read for a preset's window check
+
+A request is either one binding for named profiles, or {"preset": <name>}. A preset is resolved here on the host
+only (hermes/presets.py over the declaration); the container sends nothing but its name. It is applied as one
+rotation over every profile whose override entry changes, so there is one bootstrap and one rollback.
 
 The bootstrap creates state/, requests/ and results/ on the host, owned by the host user, mode 0700; root in the
 container ignores the mode. The container mounts state/ read-only and only requests/ writable. Everything the host
@@ -39,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 REQUESTS = "requests"
 RESULTS = "results"
 OVERRIDES_NAME = "profile-overrides.yaml"
+PROMPT_SIZES_NAME = "role-prompt-sizes.json"
 FIELDS = ("model", "provider", "base_url", "reasoning_effort")
 IN_FLIGHT_PATH = "/api/v1/llm/in-flight"
 IN_FLIGHT_TIMEOUT_SECONDS = 10
@@ -113,6 +119,8 @@ def _sibling(name: str):
     if name not in _SIBLINGS:
         spec = importlib.util.spec_from_file_location(f"_proposer_rotation_{name}", HERE / f"{name}.py")
         module = importlib.util.module_from_spec(spec)
+        # Registered before it runs: a dataclass looks its module up in sys.modules (presets.py has dataclasses).
+        sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         _SIBLINGS[name] = module
     return _SIBLINGS[name]
@@ -124,6 +132,10 @@ def harness():
 
 def credentials():
     return _sibling("credentials")
+
+
+def presets():
+    return _sibling("presets")
 
 
 def declaration_path(repo: Path) -> Path:
@@ -287,18 +299,18 @@ def _process(path: Path, state: Path, hermes_root: Path, repo: Path, apply, in_f
         load_spec(repo)  # an unreadable override file, or one in the legacy place, refuses before anything changes
     except (OSError, ValueError, yaml.YAMLError) as exc:
         return _result(False, 500, _safe(str(exc)) or "hermes/profiles.yaml could not be read")
-    names = request["profiles"]
-    unknown = [name for name in names if name not in declaration.profiles]
-    if unknown:
-        return _result(False, 422, "Unknown profile: " + ", ".join(unknown))
-    # The backend checked these at submit; the request file sat in a folder the container can write, so check again.
-    refused = harness().rotation_refusal(declaration, names, request["provider"], request["base_url"],
-                                         request["model"])
-    if refused:
-        return _result(False, 422, refused)
-    refused = credentials().refusal(request["provider"], names, hermes_root)
-    if refused:
-        return _result(False, 422, refused)
+    success = None
+    if "preset" in request:
+        try:
+            request, success = _preset_request(state, hermes_root, repo, declaration, request["preset"])
+        except RotationError as exc:
+            return _result(False, exc.status, str(exc))
+        if request is None:
+            return _result(True, 200, success)
+    else:
+        refused = _binding_refusal(declaration, request, hermes_root)
+        if refused:
+            return _result(False, 422, refused)
     busy = [str(item) for item in (in_flight() or [])]
     if busy:
         return _result(False, 409, in_flight_message(busy))
@@ -306,7 +318,89 @@ def _process(path: Path, state: Path, hermes_root: Path, repo: Path, apply, in_f
         message = apply_rotation(state, hermes_root, repo, request, run_bootstrap=apply, declaration=declaration)
     except RotationFailed as exc:
         return _result(False, exc.status, str(exc))
-    return _result(True, 200, str(message or "Rotated."))
+    return _result(True, 200, success or str(message or "Rotated."))
+
+
+def _binding_refusal(declaration, request: dict, hermes_root: Path) -> str | None:
+    names = request["profiles"]
+    unknown = [name for name in names if name not in declaration.profiles]
+    if unknown:
+        return "Unknown profile: " + ", ".join(unknown)
+    # The backend checked these at submit; the request file sat in a folder the container can write, so check again.
+    refused = harness().rotation_refusal(declaration, names, request["provider"], request["base_url"],
+                                         request["model"])
+    if refused:
+        return refused
+    return credentials().refusal(request["provider"], names, hermes_root)
+
+
+def _preset_request(state: Path, hermes_root: Path, repo: Path, declaration, name: str) -> tuple[dict | None, str]:
+    """(the rotation request for apply_rotation, its success message), or (None, the message) when the preset is
+    already in place. RotationError for an unknown preset or a refusal; nothing is written before it returns.
+
+    The request binds every declared profile to the preset's resolution, so a custom override on any profile is
+    removed; the message lists those. `profiles` is the profiles whose override entry changes: the bootstrap's
+    --only list."""
+    module = presets()
+    try:
+        known = module.load_presets(repo)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise RotationError(_safe(str(exc)) or "hermes/presets.yaml could not be read", 500) from exc
+    preset = known.get(name)
+    if preset is None:
+        raise RotationError("unknown preset", 400)
+    bindings = module.resolve(preset, declaration)
+    current = read_overrides(state)
+    _planned, changed = _plan_overrides(current, declaration, bindings)
+    if not changed:
+        return None, f"{preset.label} is already active; nothing changed"
+    refused = module.window_refusal(bindings, dict(declaration.verified_models), _prompt_sizes(state),
+                                    declared={profile: spec.model for profile, spec in declaration.profiles.items()})
+    if refused:
+        raise RotationError(refused, 422)
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for profile in changed:
+        fields = bindings[profile]
+        groups.setdefault((fields["provider"], fields["base_url"], fields["model"]), []).append(profile)
+    for (provider, base_url, model), names in groups.items():
+        refused = harness().rotation_refusal(declaration, names, provider, base_url, model)
+        if refused:
+            raise RotationError(refused, 422)
+    by_provider: dict[str, list[str]] = {}
+    for profile in changed:
+        by_provider.setdefault(bindings[profile]["provider"], []).append(profile)
+    for provider, names in by_provider.items():
+        refused = credentials().refusal(provider, names, hermes_root)
+        if refused:
+            raise RotationError(refused, 422)
+    # A custom override is an entry no preset would write for that profile.
+    resolved = [module.resolve(other, declaration) for other in known.values()]
+    custom = [profile for profile in changed
+              if profile in current and not any(current[profile] == want[profile] for want in resolved)]
+    count = len(changed)
+    message = f"{preset.label} applied: {count} profile{'' if count == 1 else 's'} changed"
+    if custom:
+        message += "; removed custom binding on " + ", ".join(custom)
+    return {"profiles": changed, "bindings": bindings}, message
+
+
+def _prompt_sizes(state: Path) -> dict[str, int]:
+    """state/role-prompt-sizes.json as {profile: largest prompt tokens}; {} when absent. Opened without following a
+    symlink; anything but a regular file holding that mapping is a RotationError 500."""
+    path = Path(state) / PROMPT_SIZES_NAME
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(_read_regular(path, MAX_REQUEST_BYTES))
+    except (OSError, UnicodeDecodeError, ValueError):
+        data = None
+    if not isinstance(data, dict) or not all(isinstance(key, str) and type(value) is int and value >= 0
+                                             for key, value in data.items()):
+        raise RotationError(f"state/{PROMPT_SIZES_NAME} is not a readable JSON mapping of profile to prompt tokens; "
+                            "fix or remove it, then apply the preset again.", 500)
+    return data
 
 
 def in_flight_message(items: list[str]) -> str:
@@ -315,7 +409,8 @@ def in_flight_message(items: list[str]) -> str:
 
 def apply_rotation(state: Path, hermes_root: Path, repo: Path, request: dict, *, run_bootstrap,
                    declaration=None) -> str:
-    """All or nothing: snapshot the override file (or note it is absent), write the request's overrides, then
+    """All or nothing: snapshot the override file (or note it is absent), write the request's overrides (a preset
+    request's "bindings" through write_overrides_many, otherwise its one binding), then
     `run_bootstrap(names, hermes_root, repo)` (bootstrap --apply --only <names>). On an exception (a non-zero exit, a
     timeout, anything else) the snapshot is restored byte for byte, the same bootstrap runs again to put the previous
     models back, and RotationFailed is raised; its message names the step that failed. A write that fails before any
@@ -324,7 +419,10 @@ def apply_rotation(state: Path, hermes_root: Path, repo: Path, request: dict, *,
     names = request["profiles"]
     snapshot = snapshot_overrides(state)
     try:
-        write_overrides(state, declaration, request)
+        if "bindings" in request:
+            write_overrides_many(state, declaration, request["bindings"])
+        else:
+            write_overrides(state, declaration, request)
     except Exception as exc:
         _restore_quietly(state, snapshot)
         raise RotationFailed(f"Rotation failed: the override file could not be written ({_reason(exc)}); "
@@ -361,12 +459,15 @@ def _restore_quietly(state: Path, snapshot: bytes | None) -> None:
 
 
 def parse_request(raw) -> dict:
-    """The request's profiles and four binding fields, cleaned as the API schema cleans them. RotationError 400.
+    """The request's profiles and four binding fields, cleaned as the API schema cleans them; or {"preset": name}
+    for a preset request. RotationError 400.
 
     Messages name the schema's own fields, never a key or a value from the request. Profile names and the provider
     must be plain names, since a refusal names them."""
     if not isinstance(raw, dict):
         raise RotationError("The rotation request must be a JSON object.", 400)
+    if "preset" in raw:
+        return _parse_preset(raw)
     if any(key not in ("id", "profiles", *FIELDS) for key in raw):
         raise RotationError("The rotation request has fields that are not allowed.", 400)
     profiles = raw.get("profiles")
@@ -389,6 +490,19 @@ def parse_request(raw) -> dict:
     return request
 
 
+def _parse_preset(raw: dict) -> dict:
+    """{"id", "preset"} only: a preset name never travels with a binding, and the name must be a plain name."""
+    extra = [key for key in raw if key not in ("id", "preset")]
+    if any(key in ("profiles", *FIELDS) for key in extra):
+        raise RotationError("The rotation request cannot carry both a preset and binding fields.", 400)
+    if extra:
+        raise RotationError("The rotation request has fields that are not allowed.", 400)
+    name = raw.get("preset")
+    if not isinstance(name, str) or not _SAFE_NAME.fullmatch(name):
+        raise RotationError("The rotation request's preset must be a preset name (a-z, 0-9, '.', '_', '-').", 400)
+    return {"preset": name}
+
+
 # --- the override file ----------------------------------------------------------------------------------------------
 
 def overrides_file(state: Path) -> Path:
@@ -408,19 +522,38 @@ def read_overrides(state: Path) -> dict:
 def write_overrides(state: Path, declaration, request: dict) -> None:
     """Set the binding on the request's profiles only. A binding equal to the declaration drops that entry; an empty
     mapping removes the file."""
-    current = read_overrides(state)
     binding = {field: request[field] for field in FIELDS}
-    for name in request["profiles"]:
+    write_overrides_many(state, declaration, {name: binding for name in request["profiles"]})
+
+
+def write_overrides_many(state: Path, declaration, bindings: dict[str, dict]) -> list[str]:
+    """Set each named profile's binding; profiles not named are left as they are. A binding equal to the declaration
+    drops that entry; an empty mapping removes the file. Returns the profiles whose entry was added, changed or
+    removed, in the order given."""
+    planned, changed = _plan_overrides(read_overrides(state), declaration, bindings)
+    path = overrides_file(state)
+    if not planned:
+        _unlink_entry(path)
+    else:
+        _write_bytes(path, (HEADER + yaml.safe_dump(planned, sort_keys=True)).encode())
+    return changed
+
+
+def _plan_overrides(current: dict, declaration, bindings: dict[str, dict]) -> tuple[dict, list[str]]:
+    """(the override mapping after setting `bindings`, the profiles whose entry changes). Writes nothing."""
+    planned = dict(current)
+    changed = []
+    for name, fields in bindings.items():
+        binding = {field: fields[field] for field in FIELDS}
         declared = {field: getattr(declaration.profiles[name], field) for field in FIELDS}
         if binding == declared:
-            current.pop(name, None)
-        else:
-            current[name] = dict(binding)
-    path = overrides_file(state)
-    if not current:
-        _unlink_entry(path)
-        return
-    _write_bytes(path, (HEADER + yaml.safe_dump(current, sort_keys=True)).encode())
+            if name in planned:
+                del planned[name]
+                changed.append(name)
+        elif planned.get(name) != binding:
+            planned[name] = binding
+            changed.append(name)
+    return planned, changed
 
 
 def snapshot_overrides(state: Path) -> bytes | None:

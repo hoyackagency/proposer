@@ -1,4 +1,4 @@
-"""Models & review: read every Hermes profile's model, and rotate selected profiles onto one model.
+"""Models & review: read every Hermes profile's model, rotate selected profiles onto one model, or apply a preset.
 
 A rotation is queued (202 with an id) and applied on the Hermes host; the UI polls its status. There is no route that
 saves an override without applying it.
@@ -9,7 +9,7 @@ from sqlmodel import Session
 
 from app.api.deps import SessionDep
 from app.core import db
-from app.schemas.model_bindings import SaveBindings
+from app.schemas.model_bindings import ApplyPreset, SaveBindings
 from app.services import llm_in_flight, model_rotation
 from app.services.model_bindings import BindingsError, list_bindings
 
@@ -38,6 +38,30 @@ def post_model_rotation(payload: SaveBindings, session: SessionDep, background: 
     if model_rotation.gateway_controllable():
         background.add_task(model_rotation.process_directly, _in_flight_now)
     return {"id": request_id, "warnings": warnings}
+
+
+@router.get("/model-presets")
+def get_model_presets():
+    """The declared presets, what each would change now, the one in place exactly (or null) and the closest."""
+    try:
+        return model_rotation.list_presets()
+    except BindingsError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/model-presets/apply", status_code=202)
+def post_model_preset(payload: ApplyPreset, session: SessionDep, background: BackgroundTasks):
+    """Queue a preset as one rotation; the host resolves it. Poll GET /llm/model-rotation/{id} for the outcome."""
+    busy = llm_in_flight.in_flight(session)
+    if busy:
+        raise HTTPException(409, llm_in_flight.busy_message(busy))
+    try:
+        request_id = model_rotation.submit_preset(payload)
+    except BindingsError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    if model_rotation.gateway_controllable():
+        background.add_task(model_rotation.process_directly, _in_flight_now)
+    return {"id": request_id}
 
 
 @router.get("/model-rotation/{request_id}")
