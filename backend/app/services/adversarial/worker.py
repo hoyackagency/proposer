@@ -1073,6 +1073,12 @@ def _start_daemon(fn, *args) -> Future:
     return future
 
 
+def _rotation_pending() -> bool:
+    from app.services import model_rotation
+
+    return model_rotation.rotation_pending()
+
+
 def run_worker(
     engine,
     stop_event,
@@ -1104,6 +1110,11 @@ def run_worker(
                         LOG.error("Review panel %s stopped with an error; durable work retained", panel_id,
                                   exc_info=error)
             dispatch_pending(engine)
+            if _rotation_pending():
+                # A queued model rotation: start nothing new until the host has applied it (spec B5), so no panel or
+                # pass begins on one model and ends on the next. Running panels finish; the host waits for them.
+                stop_event.wait(poll_seconds)
+                continue
             with Session(engine, expire_on_commit=False) as s:
                 rows = list(
                     s.exec(
@@ -1125,8 +1136,11 @@ def run_worker(
                 in_progress[panel_id] = _start_daemon(
                     process_panel, engine, panel_id, transport_factory, reviser, auditor
                 )
-            # Owner-answer passes run in this loop, beside the panels.
-            process_passes(engine, stop_event, answer_writer, auditor)
+            # Owner-answer passes run in this loop thread and count against the cap: one runs only while fewer than
+            # cap panels are in progress, and no panel starts while it runs (the loop is busy). At cap 1 a pass never
+            # overlaps a panel, as when panels ran one after another.
+            if len(in_progress) < cap and not stop_event.is_set():
+                process_passes(engine, stop_event, answer_writer, auditor)
         except Exception:
             # DB outage or incomplete startup migration: queued work remains durable.
             LOG.exception("Adversarial worker iteration failed; durable work retained")

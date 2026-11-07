@@ -40,7 +40,8 @@ from app.services.proposal_definition import DefinitionInput
 LOGGER = logging.getLogger("app.agents")  # the route's logger: the shared body logs as the route always has
 LOG = logging.getLogger(__name__)
 
-INTERRUPTED = "Interrupted by a restart; submit the write again"
+INTERRUPTED = "Interrupted by a restart; submit the write again"  # startup recovery only
+STOPPED = "The write stopped unexpectedly; submit the write again"  # a job thread that ended without settling
 BUSY = "a write is already queued or running for this proposal"
 SNAPSHOT_NOT_FOUND = "Definition snapshot not found"
 # pg_advisory_xact_lock key that serializes claims across processes, so the running count a claim reads is current.
@@ -232,11 +233,19 @@ def claim_statement(cap: int, now: datetime, *, postgres: bool):
 def claim_next(engine, cap: int) -> UUID | None:
     """Atomically flip the oldest queued job to running while fewer than ``cap`` run. None when nothing is claimed.
 
+    Nothing is claimed while a model rotation request waits for the host (spec B5): the host checks in-flight work once
+    and then restarts the gateway, so a write claimed after that check would start on one model and finish on the next.
+    enqueue still accepts the job; it stays queued and is claimed once the host has taken the request.
+
     One statement; on Postgres the transaction first takes an advisory lock, so two processes claiming at once can't
     both read a running count below the cap, and the oldest-queued row is taken FOR UPDATE SKIP LOCKED. SQLite runs
     one writer at a time, so the single UPDATE is atomic there as it is.
     """
     if cap < 1:
+        return None
+    from app.services import model_rotation
+
+    if model_rotation.rotation_pending():
         return None
     postgres = engine.dialect.name == "postgresql"
     with engine.begin() as connection:
@@ -323,7 +332,7 @@ def run_write_worker(engine, stop: threading.Event, *, poll_seconds: float = 2.0
     """Claim jobs up to the cap and run each in a daemon thread; poll every ``poll_seconds``.
 
     The threads are tracked by job id. A job still running after its thread has ended (the thread died before it
-    could settle the job) fails with INTERRUPTED, so it never holds a cap slot until the next restart."""
+    could settle the job) is settled by reap_dead, so it never holds a cap slot until the next restart."""
     from app.core.config import get_settings
 
     threads: dict[UUID, threading.Thread] = {}
@@ -346,7 +355,11 @@ def run_write_worker(engine, stop: threading.Event, *, poll_seconds: float = 2.0
 
 
 def reap_dead(engine, threads: dict[UUID, threading.Thread]) -> int:
-    """Fail every job of this process whose thread has ended while the job is still running. Returns the count."""
+    """Settle every job of this process whose thread has ended while the job is still running. Returns the count.
+
+    No restart happened, so INTERRUPTED is never used here. A recorded run that already completed (only settling the
+    job failed) completes the job; one that failed fails it with the run's error; a run still running, or none
+    recorded, fails the job (and that run) with STOPPED."""
     dead = [job_id for job_id, thread in threads.items() if not thread.is_alive()]
     if not dead:
         return 0
@@ -356,7 +369,7 @@ def reap_dead(engine, threads: dict[UUID, threading.Thread]) -> int:
         for job_id in dead:
             job = session.get(WriteJob, job_id)
             if job is not None and job.status == "running":
-                _fail_interrupted(session, job, now)
+                _settle_dead(session, job, now)
                 failed += 1
         session.commit()
     for job_id in dead:
@@ -371,6 +384,21 @@ def _execute_logged(engine, job_id: UUID) -> None:
         execute(engine, job_id)
     except Exception:
         LOG.exception("write_job.crashed job=%s; the worker fails it once the thread has ended", job_id)
+
+
+def _settle_dead(session: Session, job: WriteJob, now: datetime) -> None:
+    run = session.get(AgentRun, job.agent_run_id) if job.agent_run_id is not None else None
+    if run is not None and run.status == "completed":
+        job.status, job.error = "completed", None
+    elif run is not None and run.status == "failed":
+        job.status, job.error = "failed", redact(run.error_message) if run.error_message else STOPPED
+    else:
+        if run is not None and run.status == "running":
+            run.status, run.error_message, run.completed_at = "failed", STOPPED, now
+            session.add(run)
+        job.status, job.error = "failed", STOPPED
+    job.finished_at = now
+    session.add(job)
 
 
 def _fail_interrupted(session: Session, job: WriteJob, now: datetime) -> None:

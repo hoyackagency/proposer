@@ -523,3 +523,132 @@ def test_panels_run_on_daemon_threads(env, cap, monkeypatch):
     run_workers(engine, both.is_set, "both panels to start")
     assert {p for p, _ in seen} == set(ids)  # the fake leaves them active, so the loop starts them again: fine here
     assert all(daemon for _, daemon in seen)
+
+
+class LoopCounter:
+    """Counts run_worker iterations (each reads the running kits once), so a test can wait for N full loops."""
+
+    def __init__(self, monkeypatch):
+        self.lock = threading.Lock()
+        self.count = 0
+        real = worker.editor.kit_running_proposals
+
+        def counted(s):
+            with self.lock:
+                self.count += 1
+            return real(s)
+
+        monkeypatch.setattr(worker.editor, "kit_running_proposals", counted)
+
+    def wait_more(self, n, what):
+        with self.lock:
+            target = self.count + n
+        wait_for(lambda: self.count >= target, what)
+
+
+def _settle(engine, panel_id):
+    with Session(engine) as s:
+        panel = s.get(ReviewPanel, panel_id)
+        panel.status = "completed"
+        s.add(panel)
+        s.commit()
+
+
+def test_cap_1_answer_pass_never_overlaps_a_panel(env, cap, monkeypatch):
+    """At cap 1 the loop is sequential, as before parallel panels: an owner-answer pass never runs while a panel does,
+    and no panel starts while a pass runs."""
+    cap(1)
+    engine = env[0]
+    (_, panel_id), = panels_for(env, 1)
+    lock = threading.Lock()
+    state = {"panel": 0, "pass": 0, "overlap": [], "passes": 0}
+    entered, release = threading.Event(), threading.Event()
+    pass_after, release_pass = threading.Event(), threading.Event()
+
+    def fake_panel(engine_, pid, *args):
+        with lock:
+            if state["pass"]:
+                state["overlap"].append("panel started during a pass")
+            state["panel"] += 1
+        entered.set()
+        release.wait(WAIT)
+        _settle(engine_, pid)
+        with lock:
+            state["panel"] -= 1
+
+    def fake_passes(engine_, stop_event=None, *args):
+        with lock:
+            if state["panel"]:
+                state["overlap"].append("pass during a panel")
+            state["pass"] += 1
+            state["passes"] += 1
+        if release.is_set():
+            pass_after.set()
+            release_pass.wait(WAIT)
+        with lock:
+            state["pass"] -= 1
+
+    monkeypatch.setattr(worker, "process_panel", fake_panel)
+    monkeypatch.setattr(worker, "process_passes", fake_passes)
+    loops = LoopCounter(monkeypatch)
+    stop = threading.Event()
+    loop = threading.Thread(target=worker.run_worker, args=(engine, stop),
+                            kwargs={"transport_factory": FakeTransport, "poll_seconds": 0}, daemon=True)
+    loop.start()
+    try:
+        assert entered.wait(WAIT), "the panel never started"
+        loops.wait_more(5, "five loops while the panel runs")
+        with lock:
+            assert state["overlap"] == [] and state["passes"] == 0, state
+        release.set()
+        assert pass_after.wait(WAIT), "the answer pass never ran once the panel finished"
+        # A second panel queued while the pass runs must wait for it.
+        other = add_proposal(engine, env[1], "Acme pilot during a pass")
+        launch((engine, other))
+        release_pass.set()
+        wait_for(lambda: _active_panels(engine) == [], "the second panel to settle")
+    finally:
+        release.set()
+        release_pass.set()
+        stop.set()
+        loop.join(timeout=WAIT)
+    assert not loop.is_alive()
+    assert state["overlap"] == [], state["overlap"]
+
+
+def _active_panels(engine):
+    with Session(engine) as s:
+        return list(s.exec(select(ReviewPanel.id).where(ReviewPanel.status.in_(ACTIVE))).all())
+
+
+def test_no_panel_started_while_rotation_pending(env, cap, monkeypatch):
+    """A queued model rotation holds new panels (and answer passes) until it is applied, so none starts on the old
+    model and finishes on the new one."""
+    from app.services import model_rotation
+
+    cap(3)
+    engine = env[0]
+    ids = [p for _, p in panels_for(env, 2)]
+    pending = {"value": True, "checks": 0}
+
+    def rotation_pending():
+        pending["checks"] += 1
+        return pending["value"]
+
+    monkeypatch.setattr(model_rotation, "rotation_pending", rotation_pending)
+    started, passes = [], []
+    monkeypatch.setattr(worker, "process_panel", lambda engine_, pid, *a: (started.append(pid), _settle(engine_, pid)))
+    monkeypatch.setattr(worker, "process_passes", lambda *a, **k: passes.append(1))
+    stop = threading.Event()
+    loop = threading.Thread(target=worker.run_worker, args=(engine, stop),
+                            kwargs={"transport_factory": FakeTransport, "poll_seconds": 0}, daemon=True)
+    loop.start()
+    try:
+        wait_for(lambda: pending["checks"] >= 5, "five loops while a rotation is pending")
+        assert started == [] and passes == []
+        pending["value"] = False
+        wait_for(lambda: all(s in TERMINAL for s in statuses(engine, ids)), "both panels once the rotation is done")
+    finally:
+        stop.set()
+        loop.join(timeout=WAIT)
+    assert sorted(started) == sorted(ids)

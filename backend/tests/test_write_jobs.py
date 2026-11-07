@@ -381,7 +381,7 @@ def test_dead_thread_job_is_failed_and_slot_freed(engine, monkeypatch):
     assert ran == ids  # the second ran only after the first's slot was freed
     for job_id in ids:
         job = _job(engine, job_id)
-        assert (job.status, job.error) == ("failed", INTERRUPTED) and job.finished_at is not None
+        assert (job.status, job.error) == ("failed", STOPPED) and job.finished_at is not None
     with Session(engine) as session:
         assert session.exec(select(WriteJob).where(WriteJob.status == "running")).all() == []
 
@@ -726,3 +726,126 @@ def _wait(condition, timeout=10.0):
             return
         time.sleep(0.02)
     raise AssertionError("condition not met in time")
+
+
+# --- final review fixes: the rotation hold and the reaper's messages ----------------------------------------------
+
+STOPPED = "The write stopped unexpectedly; submit the write again"
+
+
+@pytest.fixture
+def hermes_dir(tmp_path, monkeypatch):
+    """A hermes/ folder with the state folders the host bootstrap creates, as the backend's rotation directory."""
+    import shutil
+    from pathlib import Path
+
+    from app.services import model_rotation
+
+    repo = next(p for p in Path(__file__).resolve().parents if (p / "hermes" / "profiles.yaml").exists())
+    hermes = tmp_path / "repo" / "hermes"
+    hermes.mkdir(parents=True)
+    shutil.copy(repo / "hermes" / "profiles.yaml", hermes / "profiles.yaml")
+    for folder in (hermes / "state", hermes / "state" / "requests", hermes / "state" / "results"):
+        folder.mkdir(mode=0o700)
+    monkeypatch.setattr(model_rotation, "_directory", lambda: hermes)
+    return hermes
+
+
+def test_no_write_claimed_while_rotation_pending(engine, proposal, hermes_dir):
+    """B5: a write queued while a model rotation waits for the host stays queued (enqueue still accepts it) and is
+    claimed only once the request has been taken, so it never starts before the gateway restart."""
+    from app.services import llm_roles, model_rotation, write_jobs
+
+    rotation = llm_roles.open_hermes_module("rotation")
+    request_id = rotation.submit(hermes_dir / "state", {"preset": "standard"})
+    assert model_rotation.rotation_pending() is True
+    with Session(engine) as session:
+        job_id = write_jobs.enqueue(session, proposal.id, "write_proposal", {}).id
+
+    assert write_jobs.claim_next(engine, 3) is None
+    assert _job(engine, job_id).status == "queued"
+
+    (hermes_dir / "state" / "requests" / f"{request_id}.json").unlink()  # the host took it
+    assert model_rotation.rotation_pending() is False
+    assert write_jobs.claim_next(engine, 3) == job_id
+
+
+def test_rotation_pending_is_false_without_a_state_folder(tmp_path, monkeypatch):
+    from app.services import model_rotation
+    from app.services.model_bindings import BindingsError
+
+    monkeypatch.setattr(model_rotation, "_directory", lambda: tmp_path)  # no state/ here
+    assert model_rotation.rotation_pending() is False
+
+    def missing():
+        raise BindingsError("hermes/profiles.yaml was not found")
+
+    monkeypatch.setattr(model_rotation, "_directory", missing)
+    assert model_rotation.rotation_pending() is False
+
+
+class _Dead(threading.Thread):
+    def __init__(self):
+        super().__init__(daemon=True)
+
+    def is_alive(self):
+        return False
+
+
+def _running_job(engine, proposal, run_status=None):
+    """A running job (its thread already dead) and, when `run_status` is set, its recorded writer run."""
+    from app.models.write_job import WriteJob
+
+    with Session(engine, expire_on_commit=False) as session:
+        run = None
+        if run_status is not None:
+            run = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status=run_status,
+                           error_message="Proposal writer failed: boom" if run_status == "failed" else None)
+            session.add(run)
+            session.commit()
+        job = WriteJob(proposal_id=proposal.id, kind="write_proposal", payload_json="{}", status="running",
+                       started_at=datetime.now(timezone.utc), agent_run_id=run.id if run else None)
+        session.add(job)
+        session.commit()
+        return job.id, (run.id if run else None)
+
+
+def test_reaped_job_whose_run_completed_is_completed(engine, proposal):
+    """_finish failed after a completed run: the write is done, so the caller is never told to submit it again."""
+    from app.services import write_jobs
+
+    job_id, run_id = _running_job(engine, proposal, "completed")
+    assert write_jobs.reap_dead(engine, {job_id: _Dead()}) == 1
+    job = _job(engine, job_id)
+    assert (job.status, job.error, job.agent_run_id) == ("completed", None, run_id) and job.finished_at is not None
+    with Session(engine) as session:
+        assert session.get(AgentRun, run_id).status == "completed"
+
+
+def test_reaped_job_whose_run_still_runs_stopped_unexpectedly(engine, proposal):
+    from app.services import write_jobs
+
+    job_id, run_id = _running_job(engine, proposal, "running")
+    assert write_jobs.reap_dead(engine, {job_id: _Dead()}) == 1
+    job = _job(engine, job_id)
+    assert (job.status, job.error) == ("failed", STOPPED)
+    with Session(engine) as session:
+        run = session.get(AgentRun, run_id)
+        assert (run.status, run.error_message) == ("failed", STOPPED) and run.completed_at is not None
+
+
+def test_reaped_job_without_a_run_stopped_unexpectedly(engine, proposal):
+    from app.services import write_jobs
+
+    job_id, _ = _running_job(engine, proposal)
+    assert write_jobs.reap_dead(engine, {job_id: _Dead()}) == 1
+    assert (_job(engine, job_id).status, _job(engine, job_id).error) == ("failed", STOPPED)
+
+
+def test_reaped_job_whose_run_failed_keeps_the_run_error(engine, proposal):
+    from app.services import write_jobs
+
+    job_id, _ = _running_job(engine, proposal, "failed")
+    assert write_jobs.reap_dead(engine, {job_id: _Dead()}) == 1
+    job = _job(engine, job_id)
+    assert (job.status, job.error) == ("failed", "Proposal writer failed: boom")

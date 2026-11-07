@@ -60,6 +60,24 @@ def hermes_root() -> Path:
     return Path(os.environ.get("HERMES_ROOT", Path.home() / ".hermes"))
 
 
+def rotation_pending(directory: Path | None = None) -> bool:
+    """Whether a model rotation request is queued for the host (hermes/state/requests). The write and review workers
+    start no new work while one is (spec B5), so nothing starts after the host's in-flight check and runs across the
+    gateway restart. False when the declaration, rotation.py or the state folder is absent, or it cannot be read."""
+    try:
+        directory = directory or _directory()
+    except BindingsError:
+        return False
+    state = directory / "state"
+    module = llm_roles.open_hermes_module("rotation")
+    if module is None or not state.is_dir():
+        return False
+    try:
+        return bool(module.pending(state))
+    except OSError:
+        return False
+
+
 def submit_rotation(payload: SaveBindings, *, directory: Path | None = None) -> tuple[str, list[str]]:
     """Queue the rotation and return (its id, warnings). 422 for an unknown profile, an endpoint profiles.yaml does
     not declare, or a reviewer onto a model without a verified context window; 409 while another rotation is
