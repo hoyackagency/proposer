@@ -7,7 +7,8 @@ const EMPTY: ModelFields = { model: "", provider: "", base_url: "", reasoning_ef
 /** How often the screen asks for the rotation's status. */
 export const POLL_MS = 2000;
 /** After this long without a final answer the screen stops asking and points at the host watcher. */
-export const GIVE_UP_MS = 20 * 60 * 1000;
+// Above the watcher unit's TimeoutStartSec=1500 (an apply and its rollback, 600 s each).
+export const GIVE_UP_MS = 30 * 60 * 1000;
 const WATCHER_STATUS = "systemctl --user status proposer-model-rotation.path";
 const HINTS: Record<string, string> = {
   queued: "Waiting for the Hermes host to pick up the request.",

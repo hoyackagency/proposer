@@ -631,6 +631,7 @@ def test_a_rollback_that_also_fails_says_so(state, root, repo):
     assert (result["ok"], result["status"]) == (False, 502)
     assert result["message"] == (
         "Rotation failed and the rollback also failed: The gateway was not updated. first; "
+        "the re-apply failed: The gateway was not updated. second; "
         "run hermes/bootstrap.py --apply from the main checkout")
     assert (state / "profile-overrides.yaml").read_bytes() == OWNER_FILE
     assert len(runs.calls) == 2
@@ -722,3 +723,57 @@ def test_a_request_is_opened_without_following_blocking_or_taking_a_terminal(sta
     assert flags
     for flag in flags:
         assert flag & os.O_NOFOLLOW and flag & os.O_NONBLOCK and flag & os.O_NOCTTY
+
+
+def test_a_restore_that_fails_names_the_entries_to_remove_and_skips_the_reapply(state, root, repo, monkeypatch,
+                                                                                 capsys):
+    (state / "profile-overrides.yaml").write_bytes(OWNER_FILE)
+    runs = Bootstraps(state, rotation.RotationError("The gateway was not updated.", 502), "ok")
+
+    def broken(state, snapshot):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(rotation, "restore_overrides", broken)
+    with pytest.raises(rotation.RotationFailed) as caught:
+        rotation.apply_rotation(state, root, repo, rotation.parse_request(_payload("proposal-writer")),
+                                run_bootstrap=runs)
+    assert str(caught.value) == (
+        "Rotation failed and the override file could not be restored (read-only file system): remove the "
+        "proposal-writer entries from hermes/state/profile-overrides.yaml, then run hermes/bootstrap.py --apply "
+        "from the main checkout")
+    assert len(runs.calls) == 1
+    assert "could not be restored: read-only file system" in capsys.readouterr().err
+
+
+def test_a_failed_reapply_is_logged(state, root, repo, capsys):
+    runs = Bootstraps(state, RuntimeError("first"), RuntimeError("second"))
+    with pytest.raises(rotation.RotationFailed):
+        rotation.apply_rotation(state, root, repo, rotation.parse_request(_payload("proposal-writer")),
+                                run_bootstrap=runs)
+    assert "rollback apply failed: second" in capsys.readouterr().err
+
+
+def test_a_write_that_fails_applies_nothing(state, root, repo, monkeypatch):
+    (state / "profile-overrides.yaml").write_bytes(OWNER_FILE)
+    runs = Bootstraps(state)
+
+    def broken(state, declaration, request):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rotation, "write_overrides", broken)
+    with pytest.raises(rotation.RotationFailed) as caught:
+        rotation.apply_rotation(state, root, repo, rotation.parse_request(_payload("proposal-writer")),
+                                run_bootstrap=runs)
+    assert str(caught.value) == ("Rotation failed: the override file could not be written (disk full); "
+                                 "nothing was applied")
+    assert runs.calls == []
+    assert (state / "profile-overrides.yaml").read_bytes() == OWNER_FILE
+
+
+def test_the_watcher_unit_outlasts_an_apply_and_its_rollback():
+    import re
+
+    unit = (REPO / "hermes" / "systemd" / "proposer-model-rotation.service.in").read_text()
+    timeout = int(re.search(r"^TimeoutStartSec=(\d+)$", unit, re.M).group(1))
+    assert 2 * rotation.APPLY_TIMEOUT_SECONDS + 300 <= timeout
+    assert rotation.STALE_RUNNING_SECONDS > timeout

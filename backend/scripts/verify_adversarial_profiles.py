@@ -85,6 +85,9 @@ def attest(root, context_tokens, spec=None, *, declared=None):
     if spec is None:
         spec, declared = harness.load(), harness.load(apply_overrides=False)
     pending = set(harness.pending_overrides(root, spec, declared)) if declared is not None else set()
+    pending_reviewers = [p.name for p in spec.profiles.values() if p.kind == "reviewer" and p.name in pending]
+    if pending_reviewers:
+        raise ValueError(harness.pending_override_message(pending_reviewers))
     try:
         root_config = yaml.safe_load((root / "config.yaml").read_text()) or {}
     except yaml.YAMLError:
@@ -93,8 +96,6 @@ def attest(root, context_tokens, spec=None, *, declared=None):
     profiles = {}
     for reviewer in reviewers:
         name = reviewer.name
-        if name in pending:
-            raise ValueError(harness.PENDING_OVERRIDE_MESSAGE.format(name))
         directory = root / "profiles" / name
         if not directory.is_dir():
             raise ValueError(f"{name}: not provisioned under {directory.parent}")

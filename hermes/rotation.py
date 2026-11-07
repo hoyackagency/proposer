@@ -43,10 +43,12 @@ LIMITS = {"model": 200, "provider": 200, "base_url": 500, "reasoning_effort": 50
 _SAFE_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 MAX_PROFILES = 26
 MAX_REQUEST_BYTES = 64 * 1024
-# Below the watcher unit's TimeoutStartSec=900, so systemd never kills a run before it writes the final result.
+# A rotation runs at most two applies (the apply and its rollback). The watcher unit's TimeoutStartSec=1500 is above
+# 2 x 600 s plus slack, so systemd never kills a run before it writes the final result.
 APPLY_TIMEOUT_SECONDS = 600
-# A "running" result older than this, with its request still queued, belongs to a run that was killed.
-STALE_RUNNING_SECONDS = 1200
+# A "running" result older than this, with its request still queued, belongs to a run that was killed. Above the
+# unit's TimeoutStartSec=1500.
+STALE_RUNNING_SECONDS = 30 * 60
 # A temporary file older than this was left by a writer that died before its rename.
 STALE_TEMP_SECONDS = 300
 # Final results are kept this long for the UI to read, then pruned.
@@ -203,7 +205,8 @@ def process_next(state: Path, hermes_root: Path, repo: Path, *, apply, in_flight
     UnsafeState (before any work) when a state folder is suspect.
 
     `apply(names, hermes_root, repo) -> str` applies the written overrides (bootstrap_apply restarts the gateway) and
-    raises on failure; apply_rotation then restores the override file and calls it again to restore the old models. `in_flight() -> list[str]` names LLM work a gateway restart would cut; any entry refuses.
+    raises on failure; apply_rotation then restores the override file and calls it again to restore the old models.
+    `in_flight() -> list[str]` names LLM work a gateway restart would cut; any entry refuses.
     """
     state = Path(state)
     check_state(state)
@@ -277,12 +280,18 @@ def apply_rotation(state: Path, hermes_root: Path, repo: Path, request: dict, *,
     """All or nothing: snapshot the override file (or note it is absent), write the request's overrides, then
     `run_bootstrap(names, hermes_root, repo)` (bootstrap --apply --only <names>). On an exception (a non-zero exit, a
     timeout, anything else) the snapshot is restored byte for byte, the same bootstrap runs again to put the previous
-    models back, and RotationFailed is raised. Returns the bootstrap's message on success."""
+    models back, and RotationFailed is raised; its message names the step that failed. A write that fails before any
+    bootstrap ran is only restored, never re-applied. Returns the bootstrap's message on success."""
     declaration = declaration if declaration is not None else load_spec(repo, apply_overrides=False)
     names = request["profiles"]
     snapshot = snapshot_overrides(state)
     try:
         write_overrides(state, declaration, request)
+    except Exception as exc:
+        _restore_quietly(state, snapshot)
+        raise RotationFailed(f"Rotation failed: the override file could not be written ({_reason(exc)}); "
+                             "nothing was applied", 500) from exc
+    try:
         return run_bootstrap(names, hermes_root, repo)
     except Exception as exc:
         failure = exc
@@ -290,11 +299,27 @@ def apply_rotation(state: Path, hermes_root: Path, repo: Path, request: dict, *,
     code = failure.status if isinstance(failure, RotationError) else 502
     try:
         restore_overrides(state, snapshot)
+    except Exception as exc:
+        _log(f"rotation: the override file could not be restored: {_reason(exc)}")
+        raise RotationFailed(
+            f"Rotation failed and the override file could not be restored ({_reason(exc)}): remove the "
+            f"{', '.join(names)} entries from hermes/state/{OVERRIDES_NAME}, then run hermes/bootstrap.py --apply "
+            "from the main checkout", code) from failure
+    try:
         run_bootstrap(names, hermes_root, repo)
-    except Exception:
-        raise RotationFailed(f"Rotation failed and the rollback also failed: {reason}; "
-                             "run hermes/bootstrap.py --apply from the main checkout", code) from failure
+    except Exception as exc:
+        _log(f"rotation: the rollback apply failed: {_reason(exc)}")
+        raise RotationFailed(f"Rotation failed and the rollback also failed: {reason}; the re-apply failed: "
+                             f"{_reason(exc)}; run hermes/bootstrap.py --apply from the main checkout",
+                             code) from failure
     raise RotationFailed(f"Rotation failed and was rolled back: {reason}", code) from failure
+
+
+def _restore_quietly(state: Path, snapshot: bytes | None) -> None:
+    try:
+        restore_overrides(state, snapshot)
+    except Exception as exc:
+        _log(f"rotation: the override file could not be restored: {_reason(exc)}")
 
 
 def parse_request(raw) -> dict:
@@ -421,7 +446,7 @@ def _oldest(requests: Path) -> Path | None:
             if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
                 _log(f"rotation: removed {entry.name!r} from requests/ (not a request)")
                 _unlink_entry(requests / entry.name)
-            elif not stat.S_ISREG(info.st_mode):
+            else:
                 left.append(entry.name)
     if left:
         _log("rotation: left in requests/ (not regular files, never opened): "

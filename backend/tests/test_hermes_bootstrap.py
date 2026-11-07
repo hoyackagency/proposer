@@ -525,7 +525,7 @@ def test_units_render_with_this_machines_python_and_paths(env):
     watcher = units["proposer-model-rotation.path"]
     assert "DirectoryNotEmpty=/srv/proposer/hermes/state/requests\n" in watcher
     assert "PathModified" not in watcher
-    assert "TimeoutStartSec=900\n" in rotation
+    assert "TimeoutStartSec=1500\n" in rotation
     assert "Unit=proposer-model-rotation.service\n" in watcher
 
 

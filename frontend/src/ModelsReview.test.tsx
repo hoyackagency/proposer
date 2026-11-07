@@ -81,7 +81,7 @@ it("shows the API's refusal when the rotation is not queued", async () => {
   expect(poll).not.toHaveBeenCalled();
 });
 
-it("gives up after twenty minutes and names the watcher to check", async () => {
+it("gives up after thirty minutes and names the watcher to check", async () => {
   vi.spyOn(api, "rotateModels").mockResolvedValue({ id: "req-3" });
   const poll = vi.spyOn(api, "modelRotationStatus").mockResolvedValue({ state: "queued" });
   await rotate();

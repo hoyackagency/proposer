@@ -302,3 +302,15 @@ def test_an_applied_override_attests(hermes_root, tmp_path_factory, monkeypatch)
     manifest, problems = vap.attest(hermes_root, 32768, vap.harness.load(spec_path),
                                     declared=vap.harness.load(spec_path, apply_overrides=False))
     assert problems == [] and "proposal-writer" in manifest["profiles"]
+
+
+def test_every_pending_reviewer_is_named_in_one_message(hermes_root, tmp_path_factory):
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(
+        tmp_path_factory, {"adversary-ceo-sol": {"model": "grok-4.6"}, "adversary-cto-grok": {"model": "gpt-6-astra"}})
+    with pytest.raises(ValueError) as caught:
+        vap.attest(hermes_root, 32768, vap.harness.load(spec_path),
+                   declared=vap.harness.load(spec_path, apply_overrides=False))
+    message = str(caught.value)
+    assert "adversary-ceo-sol" in message and "adversary-cto-grok" in message
+    assert "pending overrides in hermes/state/profile-overrides.yaml" in message

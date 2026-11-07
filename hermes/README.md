@@ -234,10 +234,11 @@ results nor the override file. The flow:
    removes any other file or link entry it finds in `requests/` (never following it), refuses an override file
    that is a link, and prunes final results after 7 days. The final result is
    `{"state": "done", "ok", "status", "message"}`, and the request file is deleted whatever the outcome. A malformed
-   or half-written request gets `ok: false`, status 400. The unit allows 900 s; the apply itself is capped at 600 s,
-   so a result is always written.
+   or half-written request gets `ok: false`, status 400. The unit allows 1500 s; each apply (the apply and its
+   rollback) is capped at 600 s, so a result is always written. A `running` result older than 30 minutes with its
+   request still queued is finalised as interrupted.
 3. `GET /api/v1/llm/model-rotation/<id>` answers `queued`, `running` or the final result (404 for an unknown id). The
-   screen polls it every 2 s. After 20 minutes without an answer it says to check
+   screen polls it every 2 s. After 30 minutes without an answer it says to check
    `systemctl --user status proposer-model-rotation.path`.
 
 There is no way to save an override without applying it. `python hermes/bootstrap.py --apply` creates

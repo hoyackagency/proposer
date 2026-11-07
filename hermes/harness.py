@@ -84,6 +84,15 @@ def load(path: Path = DEFAULT, *, apply_overrides: bool = True) -> HarnessSpec:
     return _apply_overrides(spec, overrides)
 
 
+def pending_override_message(names) -> str:
+    """PENDING_OVERRIDE_MESSAGE for one profile; for several, one message naming them all."""
+    names = list(names)
+    if len(names) == 1:
+        return PENDING_OVERRIDE_MESSAGE.format(names[0])
+    return (f"profiles {', '.join(names)} have pending overrides in hermes/state/profile-overrides.yaml that are not "
+            "applied; apply them or remove the entries")
+
+
 def pending_overrides(root: Path, spec: HarnessSpec, declared: HarnessSpec) -> list[str]:
     """Profiles whose override changes the model (`spec` merged, `declared` bare) while the profile's rendered
     <root>/profiles/<name>/config.yaml still names another one: the override was written but never applied. A profile
