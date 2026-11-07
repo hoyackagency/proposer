@@ -28,6 +28,8 @@ import stat
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -38,6 +40,9 @@ REQUESTS = "requests"
 RESULTS = "results"
 OVERRIDES_NAME = "profile-overrides.yaml"
 FIELDS = ("model", "provider", "base_url", "reasoning_effort")
+IN_FLIGHT_PATH = "/api/v1/llm/in-flight"
+IN_FLIGHT_TIMEOUT_SECONDS = 10
+UNCONFIRMED = "could not confirm nothing is running"
 LIMITS = {"model": 200, "provider": 200, "base_url": 500, "reasoning_effort": 50}
 # Values a result message may name: a profile and a provider. Anything else in a request is never echoed.
 _SAFE_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -198,6 +203,27 @@ def check_state(state: Path) -> None:
             raise UnsafeState(f"{folder} is not a directory (a symlink or a file); nothing was read or written")
         if info.st_uid != me:
             raise UnsafeState(f"{folder} is owned by uid {info.st_uid}, not {me}; nothing was read or written")
+
+
+def api_in_flight(api_base: str, *, timeout: float = IN_FLIGHT_TIMEOUT_SECONDS) -> list[str]:
+    """The live API's in-flight list (GET /api/v1/llm/in-flight), for `process_next(in_flight=...)` on the host.
+
+    Fails closed: an unreachable API, a non-200 answer or anything but {"in_flight": [str, ...]} is returned as one
+    entry saying the check could not be made, so the rotation is refused rather than restarting a busy gateway."""
+    url = api_base.rstrip("/") + IN_FLIGHT_PATH
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            if response.status != 200:
+                return [f"{UNCONFIRMED} (the API answered {response.status})"]
+            body = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        return [f"{UNCONFIRMED} (the API answered {error.code})"]
+    except (OSError, ValueError) as error:
+        return [f"{UNCONFIRMED} (the API at {api_base} did not answer: {type(error).__name__})"]
+    items = body.get("in_flight") if isinstance(body, dict) else None
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        return [f"{UNCONFIRMED} (the API's answer was not an in-flight list)"]
+    return items
 
 
 def process_next(state: Path, hermes_root: Path, repo: Path, *, apply, in_flight) -> dict | None:

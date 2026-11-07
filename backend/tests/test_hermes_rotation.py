@@ -5,9 +5,11 @@ Hermes root. Nothing here touches ~/.hermes, systemd or the gateway; `apply` is 
 """
 
 import ast
+import http.server
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -345,11 +347,111 @@ def test_a_stale_temporary_file_is_swept(state, root, repo):
 
 # --- the host watcher -----------------------------------------------------------------------------------------------
 
-def test_the_watcher_processes_the_oldest_request(state, root, repo, capsys):
+class FakeApi:
+    """The live API's GET /api/v1/llm/in-flight on a local port: answers `status` with `body`."""
+
+    def __init__(self):
+        self.status, self.body, self.paths = 200, {"in_flight": []}, []
+        api = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                api.paths.append(self.path)
+                data = (api.body if isinstance(api.body, bytes) else json.dumps(api.body).encode())
+                self.send_response(api.status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def fake_api():
+    api = FakeApi()
+    yield api
+    api.server.shutdown()
+    api.server.server_close()
+
+
+def _closed_port() -> str:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+def _watch(state, root, repo, api_base, apply):
+    return rotate_request.main(["--repo", str(repo), "--hermes-root", str(root), "--api-base", api_base],
+                               apply=apply, sleep=lambda s: None)
+
+
+def test_the_host_refuses_when_the_api_says_work_is_in_flight(state, root, repo, fake_api):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    fake_api.body = {"in_flight": ["review panel 7 (proposal Acme) is revising, cancel requested"]}
+    apply = Recorder()
+    assert _watch(state, root, repo, fake_api.base, apply) == 0
+    result = json.loads((state / "results" / f"{request_id}.json").read_text())
+    assert (result["ok"], result["status"]) == (False, 409)
+    assert result["message"] == ("Rotate the model after this finishes: "
+                                 "review panel 7 (proposal Acme) is revising, cancel requested")
+    assert apply.calls == [] and not (state / "profile-overrides.yaml").exists()
+
+
+@pytest.mark.parametrize("status, body", [
+    (500, {"detail": "boom"}),
+    (404, {"detail": "Not Found"}),
+    (200, b"not json"),
+    (200, {"in_flight": "review"}),
+    (200, {"something": []}),
+    (200, {"in_flight": [7]}),
+])
+def test_the_host_refuses_when_the_api_answer_is_not_a_clean_list(state, root, repo, fake_api, status, body):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    fake_api.status, fake_api.body = status, body
+    apply = Recorder()
+    _watch(state, root, repo, fake_api.base, apply)
+    result = json.loads((state / "results" / f"{request_id}.json").read_text())
+    assert (result["ok"], result["status"]) == (False, 409)
+    assert "could not confirm nothing is running" in result["message"]
+    assert apply.calls == []
+
+
+def test_the_host_refuses_when_the_api_is_unreachable(state, root, repo):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    apply = Recorder()
+    _watch(state, root, repo, _closed_port(), apply)
+    result = json.loads((state / "results" / f"{request_id}.json").read_text())
+    assert (result["ok"], result["status"]) == (False, 409)
+    assert "could not confirm nothing is running" in result["message"]
+    assert apply.calls == [] and not (state / "profile-overrides.yaml").exists()
+
+
+def test_an_empty_answer_lets_the_rotation_proceed(state, root, repo, fake_api):
     request_id = rotation.submit(state, _payload("proposal-writer"))
     apply = Recorder("Rotated proposal-writer.")
-    code = rotate_request.main(["--repo", str(repo), "--hermes-root", str(root)], apply=apply, sleep=lambda s: None)
+    _watch(state, root, repo, fake_api.base, apply)
+    result = json.loads((state / "results" / f"{request_id}.json").read_text())
+    assert (result["ok"], result["status"]) == (True, 200)
+    assert apply.calls == [(["proposal-writer"], root, repo)]
+
+
+def test_the_default_api_base_is_the_local_api():
+    assert rotate_request.DEFAULT_API_BASE == "http://127.0.0.1:8000"
+
+
+def test_the_watcher_processes_the_oldest_request(state, root, repo, capsys, fake_api):
+    request_id = rotation.submit(state, _payload("proposal-writer"))
+    apply = Recorder("Rotated proposal-writer.")
+    code = rotate_request.main(["--repo", str(repo), "--hermes-root", str(root), "--api-base", fake_api.base],
+                               apply=apply, sleep=lambda s: None)
     assert code == 0
+    assert fake_api.paths == ["/api/v1/llm/in-flight"]
     assert apply.calls == [(["proposal-writer"], root, repo)]
     result = json.loads((state / "results" / f"{request_id}.json").read_text())
     assert result == {"state": "done", "ok": True, "status": 200, "message": "Rotated proposal-writer."}
