@@ -502,7 +502,10 @@ def test_a_config_that_does_not_parse_blocks_without_quoting_it(env, capsys, whe
 
 def test_units_render_with_this_machines_python_and_paths(env):
     units = bootstrap.render_units(env["root"], env["units"], "/opt/py/bin/python", repo=Path("/srv/proposer"))
-    assert set(units) == {"hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer"}
+    assert set(units) == {
+        "hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer",
+        "proposer-model-rotation.service", "proposer-model-rotation.path",
+    }
     assert not any("@" in text.replace("$MAINPID", "") for text in units.values())
     root = env["root"]
     gateway = units["hermes-gateway.service"]
@@ -512,10 +515,70 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert "Restart=always" in gateway and "WantedBy=default.target" in gateway
     manifest = units["proposer-review-manifest.service"]
     assert (f"ExecStart=/opt/py/bin/python /srv/proposer/backend/scripts/verify_adversarial_profiles.py "
-            f"--hermes-root {root} --context-tokens 262144 --output {root}/proposer-manifest/review-profiles.json\n") in manifest
+            f"--hermes-root {root} --output {root}/proposer-manifest/review-profiles.json\n") in manifest
     timer = units["proposer-review-manifest.timer"]
     assert "OnBootSec=2min\n" in timer and "OnUnitActiveSec=6h\n" in timer and "Persistent=true\n" in timer
     assert "WantedBy=timers.target" in timer
+    rotation = units["proposer-model-rotation.service"]
+    assert "ExecStart=/opt/py/bin/python /srv/proposer/hermes/rotate_request.py --hermes-root " in rotation
+    assert f"--hermes-root {root} --repo /srv/proposer\n" in rotation
+    watcher = units["proposer-model-rotation.path"]
+    assert "DirectoryNotEmpty=/srv/proposer/hermes/state/requests\n" in watcher
+    assert "PathModified" not in watcher
+    assert "TimeoutStartSec=1500\n" in rotation
+    assert "Unit=proposer-model-rotation.service\n" in watcher
+
+
+def test_apply_creates_the_rotation_state_folders_private_to_the_host_user(env):
+    # Root in the container ignores the mode; nobody else on the host may write the queue.
+    assert run(env, "--apply", systemd=True) == 0
+    for folder in (env["decl"] / "state", env["decl"] / "state" / "requests", env["decl"] / "state" / "results"):
+        info = folder.lstat()
+        assert folder.is_dir() and not folder.is_symlink()
+        assert info.st_mode & 0o777 == 0o700 and info.st_uid == os.getuid()
+
+
+def test_apply_tightens_an_open_state_folder_and_refuses_a_symlinked_one(env, tmp_path, capsys):
+    (env["decl"] / "state" / "requests").mkdir(parents=True)
+    (env["decl"] / "state" / "requests").chmod(0o777)
+    assert run(env, "--apply", systemd=True) == 0
+    assert (env["decl"] / "state" / "requests").stat().st_mode & 0o777 == 0o700
+    (env["decl"] / "state" / "results").rmdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (env["decl"] / "state" / "results").symlink_to(elsewhere, target_is_directory=True)
+    capsys.readouterr()
+    assert run(env, "--apply", systemd=True) == 2
+    assert "is a symlink" in capsys.readouterr().out
+
+
+def test_a_container_bootstrap_creates_no_rotation_queue(env):
+    assert run(env, "--apply") == 0
+    assert not (env["decl"] / "state").exists()
+
+
+def test_a_legacy_override_file_blocks_the_bootstrap(env, capsys):
+    (env["decl"] / "profile-overrides.yaml").write_text("alpha:\n  model: grok-4.6\n")
+    assert run(env, "--check") == 2
+    out = capsys.readouterr().out
+    assert "blocked  move hermes/profile-overrides.yaml to hermes/state/" in out and "Traceback" not in out
+
+
+def test_the_rotation_watcher_restarts_only_when_its_units_changed(env, runner):
+    watcher = ["restart", "proposer-model-rotation.path"]
+    assert run(env, "--apply", systemd=True) == 0
+    assert watcher in runner.systemctl()
+    (env["units"] / "proposer-review-manifest.timer").write_text("[Timer]\n")  # another unit: no watcher restart
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert ["daemon-reload"] in runner.systemctl() and watcher not in runner.systemctl()
+    (env["units"] / "proposer-model-rotation.path").write_text("[Path]\n")  # an upgraded watcher: re-armed
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert watcher in runner.systemctl()
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert runner.systemctl() == []
 
 
 def test_an_installed_gateway_unit_keeps_its_path(env):
@@ -531,6 +594,8 @@ def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
     # The timer is enabled with the units but started only after the manifest is written, so they cannot race.
     assert runner.systemctl() == [["daemon-reload"], ["enable", "hermes-gateway.service"],
                                   ["enable", "proposer-review-manifest.timer"],
+                                  ["enable", "--now", "proposer-model-rotation.path"],
+                                  ["restart", "proposer-model-rotation.path"],
                                   ["restart", "hermes-gateway.service"], ["start", "proposer-review-manifest.timer"]]
     verify_at = next(i for i, call in enumerate(runner.calls) if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)])
     start_at = runner.calls.index(["systemctl", "--user", "start", "proposer-review-manifest.timer"])
@@ -558,7 +623,7 @@ def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
 
 def test_a_failed_systemctl_call_blocks_without_a_traceback(env, monkeypatch, capsys):
     def failing(argv):
-        if argv[:3] == ["systemctl", "--user", "restart"]:
+        if argv[:4] == ["systemctl", "--user", "restart", "hermes-gateway.service"]:
             return subprocess.CompletedProcess(argv, 1, "", "Unit hermes-gateway.service not found.")
         return subprocess.CompletedProcess(argv, 0, "0\n", "")
 
@@ -708,7 +773,7 @@ def test_reviewers_match_the_panel_registry_and_attest(tmp_path):
     only = bootstrap.dataclasses.replace(spec, profiles=reviewers)
     bootstrap.apply_profiles(bootstrap.plan_profiles(root, only, key, secrets), root)
     vap = bootstrap._verify_module()
-    manifest = vap.verify(root, 32768, only)
+    manifest = vap.verify(root, only)
     assert {name: info["model"] for name, info in manifest["profiles"].items()} == {
         n: p.model for n, p in reviewers.items()}
     for name in reviewers:
@@ -718,7 +783,7 @@ def test_reviewers_match_the_panel_registry_and_attest(tmp_path):
     cfg["agent"]["disabled_toolsets"] = []
     target.write_text(yaml.safe_dump(cfg))
     with pytest.raises(ValueError, match="adversary-cto-grok"):
-        vap.verify(root, 32768, only)
+        vap.verify(root, only)
 
 
 # --- Task 3 fix round: edge cases.
@@ -767,7 +832,7 @@ def test_a_broken_reviewer_config_never_leaks_through_verify_or_the_bootstrap(en
     config.write_text("model:\n  default: deepseek-v4.1-flash\n  api_key: synthetic-reviewer-secret: [unclosed\n")
     vap = bootstrap._verify_module()
     with pytest.raises(ValueError, match=r"^beta: config.yaml is not valid YAML$") as caught:
-        vap.verify(env["root"], 32768, harness.load(env["spec"]))
+        vap.verify(env["root"], harness.load(env["spec"]))
     assert caught.value.__cause__ is None and caught.value.__suppress_context__
     # The bootstrap blocks on the profile itself (cannot parse) before it would run verify ...
     capsys.readouterr()
@@ -1039,7 +1104,7 @@ def test_the_manifest_refresh_is_a_supervised_service_every_six_hours_at_most():
     assert 'interval="${PROPOSER_MANIFEST_INTERVAL_SECONDS:-21600}"' in text
     assert '[ "$interval" -gt 21600 ] && interval=21600' in text and 6 * 3600 == 21600
     argv = _script_argv(run_script, "verify_adversarial_profiles.py")
-    assert argv[argv.index("--context-tokens") + 1] == str(bootstrap.CONTEXT_TOKENS)
+    assert "--context-tokens" not in argv  # context windows come from verified_models in the declaration
     assert argv[argv.index("--output") + 1] == "$manifest"
     assert argv[argv.index("--gateway-source") + 1] == "/opt/hermes/gateway/platforms/api_server.py"
     assert 'manifest="${PROPOSER_MANIFEST:-/opt/manifest/review-profiles.json}"' in text
@@ -1522,3 +1587,77 @@ def test_a_blocked_gateway_check_skips_the_budget_check_with_one_note(env, capsy
     out = capsys.readouterr().out
     assert "blocked  gateway  (gateway not reachable at" in out
     assert out.count("stale budget") == 1 and "stale budget  check skipped: the gateway check is blocked" in out
+
+
+def test_the_backend_sees_hermes_state_read_only_except_the_request_queue():
+    for compose in (REPO / "docker-compose.yml", REPO / "docker-compose.hermes.yml"):
+        volumes = yaml.safe_load(compose.read_text().replace("!override", ""))["services"]["backend"]["volumes"]
+        hermes = [v for v in volumes if ":/app/hermes" in v]
+        assert hermes == ["./hermes/state:/app/hermes/state:ro", "./hermes/state/requests:/app/hermes/state/requests"], compose
+
+
+PENDING = ("profile {} has a pending override in hermes/state/profile-overrides.yaml that is not applied; "
+           "apply it or remove the entry")
+
+
+def test_a_pending_override_outside_only_names_the_profile(env, capsys):
+    """A rotation's --only apply attests every profile: one with an unapplied override is named, not a bare exit."""
+    assert run(env, "--apply") == 0
+    state = env["decl"] / "state"
+    state.mkdir()
+    (state / "profile-overrides.yaml").write_text(
+        "alpha:\n  model: grok-4.6\nbeta:\n  model: gpt-6-astra\n")
+    capsys.readouterr()
+
+    assert run(env, "--apply", "--only", "alpha") == 2
+
+    out = capsys.readouterr().out
+    assert f"blocked  manifest: {PENDING.format('beta')}" in out
+    assert "exited 1" not in out
+    assert PENDING.format("beta") + "; no manifest written" in out  # the verify script's own line, indented
+
+
+def test_an_applied_override_attests_through_the_bootstrap(env):
+    assert run(env, "--apply") == 0
+    state = env["decl"] / "state"
+    state.mkdir()
+    (state / "profile-overrides.yaml").write_text("beta:\n  model: gpt-6-astra\n")
+    assert run(env, "--apply", "--only", "beta") == 0
+
+
+# --- a provider's sign-in key reaches a profile rotated onto it (I2) ------------------------------------------------
+
+def _rotate_alpha_onto_ollama(env):
+    state = env["decl"] / "state"
+    state.mkdir()
+    (state / "profile-overrides.yaml").write_text(
+        "alpha: {model: deepseek-v4.1-flash, provider: ollama-cloud, base_url: 'https://ollama.com/v1'}\n")
+
+
+def test_a_profile_rotated_onto_ollama_cloud_gets_its_key_name_rendered(env):
+    _rotate_alpha_onto_ollama(env)
+    assert harness.load(env["spec"], apply_overrides=False).profiles["alpha"].extra_env == ()
+    assert harness.load(env["spec"]).profiles["alpha"].extra_env == ("OLLAMA_API_KEY",)
+    change = plan(env)["alpha"]
+    assert change.kind == "create" and change.missing_keys == []
+    bootstrap.apply_profiles([change], env["root"])
+    # Key names only: no assertion here compares or prints a value.
+    assert sorted(read_env(env["root"] / "profiles" / "alpha" / ".env")) == ["API_SERVER_KEY", "OLLAMA_API_KEY"]
+    key_lines = [line for line in change.diff.splitlines() if "OLLAMA_API_KEY=" in line]
+    assert key_lines and all(line.endswith("=<set>") for line in key_lines)
+
+
+def test_a_rotated_profile_without_the_key_anywhere_is_blocked_by_key_name(env):
+    _rotate_alpha_onto_ollama(env)
+    env["secrets"].write_text("# operator secrets\n")
+    change = plan(env)["alpha"]
+    assert change.kind == "blocked" and change.missing_keys == ["OLLAMA_API_KEY"]
+
+
+def test_the_manifest_call_passes_no_context_tokens(tmp_path, monkeypatch):
+    """The window per model comes from verified_models; the verify script still accepts the flag for old units."""
+    calls = []
+    monkeypatch.setattr(bootstrap, "run_command", lambda argv, *args, **kwargs: calls.append(argv))
+    bootstrap.write_manifest(tmp_path, tmp_path / "profiles.yaml", "python", tmp_path / "out" / "manifest.json")
+    assert len(calls) == 1 and "--context-tokens" not in calls[0]
+    assert "--context-tokens" not in (bootstrap.SYSTEMD / "proposer-review-manifest.service.in").read_text()

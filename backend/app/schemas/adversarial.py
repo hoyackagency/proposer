@@ -81,15 +81,20 @@ class Reviewer(Contract):
 
 
 def default_reviewers():
+    """The 16 panel seats. Profile names stay fixed. expected_model comes from the merged Hermes harness
+    (profiles.yaml plus state/profile-overrides.yaml), so a per-profile model change does not need a second list
+    here."""
+    from app.services.llm_roles import FALLBACK_REVIEWER_MODELS, reviewer_model_map
+
+    models = reviewer_model_map()
     return [
-        Reviewer(role=role, profile=f"adversary-{role}-{family}", expected_model=model)
-        for family, model in [
-            ("sol", "gpt-5.6-sol"),
-            ("astra", "gpt-6-astra"),
-            ("deepseek", "deepseek-v4.1-flash"),
-            ("grok", "grok-4.6"),
-        ]
-        for role in ["ceo", "cfo", "coo", "cto"]
+        Reviewer(
+            role=role,
+            profile=f"adversary-{role}-{family}",
+            expected_model=models.get(f"adversary-{role}-{family}") or FALLBACK_REVIEWER_MODELS[f"adversary-{role}-{family}"],
+        )
+        for family in ("sol", "astra", "deepseek", "grok")
+        for role in ("ceo", "cfo", "coo", "cto")
     ]
 
 
@@ -124,10 +129,22 @@ class PanelConfig(Contract):
 
     @model_validator(mode="after")
     def complete_matrix(self):
-        # Frozen v1 panels remain readable; all new configurations use v2.
-        roles = {"ceo", "cfo", "coo"}
+        # Frozen v1 panels remain readable as a 3×3 rectangle. v2 keeps 16 isolated profiles and four of each
+        # lens. Seats may share a model id; one seat's model may change without the other fifteen.
         if self.schema_version == "2.0":
-            roles.add("cto")
+            counts: dict[str, int] = {}
+            for reviewer in self.reviewers:
+                counts[reviewer.role] = counts.get(reviewer.role, 0) + 1
+            if (
+                len(self.reviewers) != 16
+                or len({reviewer.profile for reviewer in self.reviewers}) != 16
+                or counts != {"ceo": 4, "cfo": 4, "coo": 4, "cto": 4}
+            ):
+                raise ValueError(
+                    "The review panel needs 16 isolated profiles, four each of CEO, CFO, COO and CTO."
+                )
+            return self
+        roles = {"ceo", "cfo", "coo"}
         models = {r.expected_model for r in self.reviewers}
         pairs = {(r.role, r.expected_model) for r in self.reviewers}
         expected = {(role, model) for role in roles for model in models}

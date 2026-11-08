@@ -1,8 +1,11 @@
 // frontend/src/EngineRuns.tsx
-import { Badge, Box, Button, HStack, Stack, Switch, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, useToast } from "@chakra-ui/react";
+import { Badge, Box, Button, FormControl, FormHelperText, HStack, Stack, Switch, Table, Tbody, Td, Text, Textarea, Th, Thead, Tr, useToast } from "@chakra-ui/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api, errorDetail, reviewInProgress, type AgentRun } from "./api/client";
+import { EngineCalculations } from "./EngineCalculations";
+import { EngineChecks } from "./EngineChecks";
+import { EngineCoverage } from "./EngineCoverage";
 
 // True when an adopted offer prices the draft and is current: the pricing text and its regeneration are then locked.
 export function useEnginePriced(proposalId: string): boolean {
@@ -26,12 +29,25 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
   const toast = useToast();
   const queryClient = useQueryClient();
   const [showInternal, setShowInternal] = useState(false);
+  const [showCalc, setShowCalc] = useState(false);
+  // An unselectable priced row needs an owner exception: the row waiting for its reason, and the reason typed so far.
+  const [exceptionRow, setExceptionRow] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
   const runs = useQuery({ queryKey: ["engine-runs", proposalId], queryFn: () => api.engineRuns(proposalId) });
   const adopted = runs.data?.find((run) => run.adopted);
   const detail = useQuery({
     queryKey: ["engine-run", proposalId, adopted?.id],
     queryFn: () => api.engineRun(proposalId, adopted!.id),
     enabled: Boolean(adopted),
+  });
+  // The run whose panels are shown: the one picked with View, else the adopted run, else the newest.
+  const [pickedId, setPickedId] = useState<string | null>(null);
+  const newest = runs.data?.length ? runs.data.reduce((a, b) => (b.created_at > a.created_at ? b : a)) : undefined;
+  const viewed = runs.data?.find((run) => run.id === pickedId) ?? adopted ?? newest;
+  const viewedDetail = useQuery({
+    queryKey: ["engine-run", proposalId, viewed?.id],
+    queryFn: () => api.engineRun(proposalId, viewed!.id),
+    enabled: Boolean(viewed),
   });
   const status = useQuery({ queryKey: ["engine-offer", proposalId], queryFn: () => api.engineOfferStatus(proposalId) });
   // An edit or an offer change during the automatic review cancels its master revision (the packet hash
@@ -72,8 +88,9 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
     onError: (error) => toast({ status: "error", title: "Adopt failed", description: errorDetail(error) }),
   });
   const choose = useMutation({
-    mutationFn: (rowId: string) => api.setEngineOffer(proposalId, adopted!.id, rowId),
-    onSuccess: refresh,
+    mutationFn: ({ rowId, exceptionReason }: { rowId: string; exceptionReason?: string }) =>
+      exceptionReason === undefined ? api.setEngineOffer(proposalId, adopted!.id, rowId) : api.setEngineOffer(proposalId, adopted!.id, rowId, exceptionReason),
+    onSuccess: () => { setExceptionRow(null); setReason(""); refresh(); },
     onError: (error) => toast({ status: "error", title: "Offer failed", description: errorDetail(error) }),
   });
   const clear = useMutation({
@@ -97,6 +114,9 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
               <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending} isDisabled={reviewRunning}
                 title={reviewTitle}>Adopt</Button>
             )}
+            {viewed?.id === run.id
+              ? <Badge variant="outline">viewing</Badge>
+              : <Button size="xs" variant="outline" onClick={() => setPickedId(run.id)}>View</Button>}
             {run.reason && <Text fontSize="sm" color="gray.600">{run.reason}</Text>}
           </HStack>
         ))}
@@ -130,6 +150,24 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
             title={reviewTitle}>Save descriptions</Button></Box>
         </Stack>
       )}
+      {viewed && (
+        <Box mb={4}>
+          <Text fontSize="sm" mb={1}>Viewing the run from {new Date(viewed.created_at).toLocaleString()} ({viewed.status})</Text>
+          <Button size="xs" variant="outline" onClick={() => setShowCalc(!showCalc)}>{showCalc ? "Hide calculations" : "Calculations"}</Button>
+          {showCalc && <EngineCalculations key={viewed.id} proposalId={proposalId} runId={viewed.id} />}
+          {viewedDetail.data && viewedDetail.data.id === viewed.id && (
+            <>
+              <EngineCoverage key={`coverage-${viewed.id}`} run={viewedDetail.data} />
+              <EngineChecks key={`checks-${viewed.id}`} proposalId={proposalId} run={viewedDetail.data} />
+            </>
+          )}
+        </Box>
+      )}
+      {status.data?.offer && status.data.exception && (
+        <Text fontSize="sm" color="orange.800" mb={3}>
+          Offered with exception: {typeof status.data.exception === "string" ? status.data.exception : String(status.data.exception.reason ?? "")}
+        </Text>
+      )}
       {client && (
         <Stack spacing={3}>
           {offer && (
@@ -149,7 +187,10 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
                     {row.priced && (
                       <input type="radio" name={`offer-${proposalId}`} checked={offer?.run_id === adopted?.id && offer?.row_id === row.row_id}
                         disabled={reviewRunning} title={reviewTitle}
-                        onChange={() => choose.mutate(row.row_id)} />
+                        onChange={() => {
+                          if (row.selectable) { setExceptionRow(null); choose.mutate({ rowId: row.row_id }); }
+                          else { setExceptionRow(row.row_id); setReason(""); }
+                        }} />
                     )}
                   </Td>
                   <Td>{row.row_id}</Td>
@@ -169,6 +210,21 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
               ))}
             </Tbody>
           </Table>
+          {exceptionRow && (
+            <Box borderWidth="1px" borderColor="orange.300" bg="orange.50" borderRadius="md" p={3}>
+              <FormControl isRequired>
+                <Text fontSize="sm" mb={1}>Row {exceptionRow} needs owner review. Record why it is being offered.</Text>
+                <Textarea size="sm" rows={2} maxLength={1000} aria-label="Exception reason" value={reason}
+                  onChange={(e) => setReason(e.target.value)} />
+                <FormHelperText>Required, up to 1000 characters.</FormHelperText>
+              </FormControl>
+              <HStack mt={2}>
+                <Button size="sm" colorScheme="orange" isDisabled={!reason.trim() || reviewRunning} isLoading={choose.isPending}
+                  onClick={() => choose.mutate({ rowId: exceptionRow, exceptionReason: reason.trim() })}>Offer with exception</Button>
+                <Button size="sm" variant="ghost" onClick={() => { setExceptionRow(null); setReason(""); }}>Cancel</Button>
+              </HStack>
+            </Box>
+          )}
         </Stack>
       )}
     </Box>

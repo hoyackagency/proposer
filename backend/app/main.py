@@ -43,6 +43,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     stop = threading.Event()
     if settings.adversarial_worker_enabled:
         threading.Thread(target=run_worker, args=(engine, stop), daemon=True, name="adversarial-worker").start()
+        # Layout kits run on their own thread, one at a time, so a kit never waits behind running panels (spec B2).
+        from app.services.layout.editor import run_layout_worker
+        layout = threading.Thread(target=run_layout_worker, args=(engine, stop), daemon=True, name="layout-worker")
+        layout.start()
+        logging.getLogger("uvicorn.error").info("%s thread started", layout.name)
     from app.services.visuals.worker import run_worker as run_visuals_worker
     if settings.visuals_worker_enabled:
         visuals = threading.Thread(target=run_visuals_worker, args=(engine, stop), daemon=True, name="visuals-worker")
@@ -50,6 +55,17 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         # uvicorn.error keeps its own handler, so this line also shows under uvicorn's formatting in
         # `docker compose logs backend` (the spec's ops check that the worker started).
         logging.getLogger("uvicorn.error").info("%s thread started", visuals.name)
+    from app.services import write_jobs
+    try:
+        # Before the worker starts, and whether or not it does: a write the last process was running can't finish.
+        write_jobs.recover_at_startup(engine)
+    except Exception:
+        LOGGER.exception("write job recovery failed")
+    if settings.write_worker_enabled:
+        writes = threading.Thread(target=write_jobs.run_write_worker, args=(engine, stop), daemon=True,
+                                  name="write-worker")
+        writes.start()
+        logging.getLogger("uvicorn.error").info("%s thread started", writes.name)
     if settings.conch_enabled and settings.conch_inbox_worker_enabled:
         from app.services import conch_inbox_worker
         conch = threading.Thread(target=conch_inbox_worker.run_worker, args=(engine, stop), daemon=True,

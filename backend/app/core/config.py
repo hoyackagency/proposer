@@ -101,6 +101,10 @@ class Settings(BaseSettings):
 
     adversarial_worker_enabled: bool = True
 
+    # Background writes (spec B1): the write worker runs queued writes, at most pipeline_concurrency at a time.
+    write_worker_enabled: bool = True
+    pipeline_concurrency: int = Field(default=1, ge=1)  # env PIPELINE_CONCURRENCY
+
 
 @lru_cache
 def get_settings() -> Settings:

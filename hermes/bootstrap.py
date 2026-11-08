@@ -516,6 +516,8 @@ UNITS = {
     "hermes-gateway.service": "hermes-gateway.service.in",
     "proposer-review-manifest.service": "proposer-review-manifest.service.in",
     "proposer-review-manifest.timer": "proposer-review-manifest.timer",
+    "proposer-model-rotation.service": "proposer-model-rotation.service.in",
+    "proposer-model-rotation.path": "proposer-model-rotation.path.in",
 }
 _UNIT_PATH = re.compile(r'^Environment="PATH=([^"]*)"$', re.MULTILINE)
 _UNIT_ENV = re.compile(r'^(Environment="?[A-Za-z_][A-Za-z0-9_]*=)[^\n]*$', re.MULTILINE)
@@ -554,7 +556,7 @@ def render_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) -> 
 
 
 def install_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) -> Change:
-    """The gateway unit and the manifest service and timer, rendered for this machine (planned; apply_units writes)."""
+    """The gateway, the manifest timer, and the model-rotation watcher (planned; apply_units writes)."""
     unit_dir = Path(unit_dir)
     files, diff, created = {}, "", 0
     for name, text in render_units(root, unit_dir, python, repo).items():
@@ -576,13 +578,36 @@ def apply_units(changes: list[Change]) -> None:
         _systemctl("enable", "hermes-gateway.service")
         # Enabled, not started: main starts it after writing the manifest, so a first timer run cannot race that write.
         _systemctl("enable", "proposer-review-manifest.timer")
+        # Starts the watcher only. It does not restart the gateway until a rotation request arrives.
+        _systemctl("enable", "--now", "proposer-model-rotation.path")
+        # An active path unit does not re-arm on enable, so an upgraded watcher would keep its old PathModified watch.
+        if any(path.name.startswith("proposer-model-rotation.") for change in changes for path in change.files):
+            _systemctl("restart", "proposer-model-rotation.path")
+
+
+STATE_QUEUE_DIRS = ("requests", "results")
+STATE_MODE = 0o700
+
+
+def ensure_state_dirs(state: Path) -> None:
+    """hermes/state, state/requests and state/results: real directories owned by this (the host) user, mode 0700.
+    Root in the backend container ignores the mode, so it can still write requests; nobody else on the host can. The
+    model-rotation watcher refuses any of them that is a symlink or owned by someone else."""
+    for folder in (Path(state), *(Path(state) / name for name in STATE_QUEUE_DIRS)):
+        if folder.is_symlink():
+            raise OSError(f"{folder} is a symlink; remove it, then run the bootstrap again")
+        folder.mkdir(mode=STATE_MODE, exist_ok=True)
+        info = folder.lstat()
+        if info.st_uid != os.getuid():
+            raise OSError(f"{folder} is owned by uid {info.st_uid}; chown it to this user, then run the bootstrap again")
+        if info.st_mode & 0o777 != STATE_MODE:
+            folder.chmod(STATE_MODE)
 
 
 def restart_gateway() -> None:
     _systemctl("restart", "hermes-gateway.service")
 
 
-CONTEXT_TOKENS = 262_144  # the smallest verified reviewer context window; the manifest unit passes the same
 MANIFEST_MAX_AGE_SECONDS = 24 * 3600  # Proposer's freshness rule (hermes_client.MANIFEST_MAX_AGE_SECONDS)
 
 
@@ -627,8 +652,8 @@ def write_manifest(root: Path, spec_path: Path, python: str, output: Path,
     # 0755: the manifest is non-secret and the backend container (another uid) reads it through a directory mount.
     Path(output).parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     source = ["--gateway-source", str(gateway_source)] if gateway_source is not None else []
-    return run_command([str(python), str(VERIFY_SCRIPT), "--hermes-root", str(root), "--context-tokens",
-                        str(CONTEXT_TOKENS), "--output", str(output), "--spec", str(spec_path), *source])
+    return run_command([str(python), str(VERIFY_SCRIPT), "--hermes-root", str(root), "--output", str(output),
+                        "--spec", str(spec_path), *source])
 
 
 def check_gateway(base: str, key: str | None, profiles, wait: float = 0, timeout: float = 10) -> list[Change]:
@@ -795,7 +820,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.repo_given and not args.no_systemd and not (args.repo / "backend" / "scripts" / "verify_adversarial_profiles.py").is_file():
         print(f"blocked  --repo {args.repo} is not a Proposer checkout (no backend/scripts/verify_adversarial_profiles.py)")
         return 2
-    full = spec = harness.load(args.spec)
+    try:
+        full = spec = harness.load(args.spec)
+    except ValueError as error:  # a bad or misplaced override file: say which, never a traceback
+        print(f"blocked  {error}")
+        return 2
     if args.only:
         unknown = sorted(set(args.only) - set(spec.profiles))
         if unknown:
@@ -851,6 +880,12 @@ def main(argv: list[str] | None = None) -> int:
         print("blocked: nothing applied")
         return 2
     if args.apply:
+        if not args.no_systemd:
+            try:
+                ensure_state_dirs(harness.overrides_path(args.spec).parent)
+            except OSError as error:
+                print(f"blocked  {error}")
+                return 2
         try:
             for _, changes, apply in planned:
                 apply(changes)
@@ -872,7 +907,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"blocked  {error}")
                     return 2
             if result.returncode != 0:
-                print(f"blocked  manifest: verify_adversarial_profiles.py exited {result.returncode}")
+                # Name an override that was written but never applied, rather than only an exit code.
+                pending_names = harness.pending_overrides(args.hermes_root, full, harness.load(
+                    args.spec, apply_overrides=False))
+                for name in pending_names:
+                    print(f"blocked  manifest: {harness.PENDING_OVERRIDE_MESSAGE.format(name)}")
+                if not pending_names:
+                    print(f"blocked  manifest: verify_adversarial_profiles.py exited {result.returncode}")
                 return 2
         print("applied" if pending else "nothing to do")
 

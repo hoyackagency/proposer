@@ -1,0 +1,294 @@
+# Evidence source register (defensible-estimation spec section 19 + every source_id used by the constants).
+# retrieved_on is null throughout: the research notes do not record retrieval dates and none is invented.
+# review_status is unreviewed throughout: no measurement practitioner has reviewed any source yet (spec 17.4).
+sources:
+- source_id: S01
+  title: 'IFPUG: Simple Function Points'
+  publisher: IFPUG
+  url: https://ifpug.org/ifpug-standards/sfp
+  edition: public web page, undated
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. SFP components and relationship to functional measurement. The retrieved page held unrelated inserted promotional text, ignored; method cross-checked against S02.
+- source_id: S02
+  title: SFP Counting Practices Manual v2.2 catalog entry
+  publisher: IFPUG
+  url: https://ifpug.mclms.net/en/package/15188/course/28227/view
+  edition: v2.2 (catalog description only)
+  retrieved_on: null
+  access_depth: catalog
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Method/version and approximation statement. The full download required login and was not read. Note the code cites 2.1 (ifpug-sfp-pm-2.1), not 2.2.
+- source_id: S03
+  title: 'Accenture: Agility in the Age of Enterprise Solutions'
+  publisher: Accenture
+  url: https://www.accenture.com/content/dam/accenture/final/a-com-migration/manual/pdf/Accenture-Agility-In-The-Age-Of-Enterprise-POV.pdf
+  edition: PDF, read through page 17
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Page 15 describes estimators and later story-point use. Historical enterprise-solutions context; proprietary estimation formulas unavailable.
+- source_id: S04
+  title: ISO/IEC/IEEE 32430:2025 (nonfunctional size) and IFPUG SNAP overview
+  publisher: ISO; IFPUG
+  url: https://www.iso.org/standard/86303.html
+  edition: 2025 (public abstract); SNAP public overview at https://ifpug.org/ifpug-standards/snap
+  retrieved_on: null
+  access_depth: abstract
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Nonfunctional sizing scope and complementarity. Full standard and manual not read; cost and effort estimation are outside the standard's stated scope.
+- source_id: S05
+  title: 'ISBSG Practical Guide: Productivity Measurement of Software Projects'
+  publisher: ISBSG
+  url: https://www.isbsg.org/wp-content/uploads/2021/08/Productivity-Measurement-of-Software-Projects.pdf
+  edition: PDF text retrieved (guide dated 08-2019 per the research notes)
+  retrieved_on: null
+  access_depth: full
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. PDR, effort and lifecycle normalization, comparable filters. Does not validate Proposer's individual copied tables. Same PDF as isbsg-productivity-guide-2019-08 (the constants' source entry); keep the two access_depth values aligned.
+- source_id: S06
+  title: 'GAO-20-195G: GAO Cost Estimating and Assessment Guide'
+  publisher: U.S. Government Accountability Office
+  url: https://www.gao.gov/products/gao-20-195g
+  edition: GAO-20-195G; landing page and selected passages of https://www.gao.gov/assets/gao-20-195g.pdf
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: US government work; cite with attribution
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Process design, especially chapters 3, 10, 12-16. Targeted passages reviewed, not a complete 476-page read.
+- source_id: S07
+  title: Cui et al., author-hosted paper (Effects of Generative AI on High-Skilled Work)
+  publisher: MIT Economics (author-hosted); SSRN record 4945566
+  url: https://economics.mit.edu/sites/default/files/inline-files/draft_copilot_experiments.pdf
+  edition: author-hosted February 2025 draft, read with a 40-page limit; SSRN record shows an August 2025 revision that was not read
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Methods, results and Table 2 passages read. Do not call the retrieved February 2025 paper a 2026 study or merge versions silently.
+- source_id: S08
+  title: 'METR: early-2025 AI experienced open-source developer productivity study'
+  publisher: METR
+  url: https://metr.org/blog/2025-07-10-early-2025-ai-experienced-os-dev-study/
+  edition: report and FAQ, 2025-07-10
+  retrieved_on: null
+  access_depth: full
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Randomized real-task context, slowdown finding and representativeness limits. Makes no claim about current Hoyack tools.
+- source_id: S09
+  title: 'METR: February 24, 2026 experiment-design update'
+  publisher: METR
+  url: https://metr.org/blog/2026-02-24-uplift-update/
+  edition: report, 2026-02-24
+  retrieved_on: null
+  access_depth: full
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Later selection effects and concurrent-agent measurement limits; the authors call subsequent estimates unreliable for current uplift.
+- source_id: S10
+  title: ISO/IEC/IEEE 15939:2017 (measurement process)
+  publisher: ISO
+  url: https://www.iso.org/standard/71197.html
+  edition: 2017 edition; public abstract and status page
+  retrieved_on: null
+  access_depth: abstract
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Measurement-process reference; a replacement draft was identified, not substituted for a published edition.
+- source_id: S11
+  title: 'COSMIC: Early Software Sizing, Experts Guide page'
+  publisher: COSMIC
+  url: https://cosmic-sizing.org/publications/early-software-sizing-with-cosmic-experts-guide/
+  edition: publisher description page
+  retrieved_on: null
+  access_depth: abstract
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Confirms early approximation is contextual. The linked guide was not read and no COSMIC rules are asserted.
+- source_id: S12
+  title: ISBSG estimation resources
+  publisher: ISBSG
+  url: https://www.isbsg.org/resources-estimation/
+  edition: public publisher page
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: Defensible-estimation spec section 19 register. Context on functional measurement and historical estimation. Not a license to redistribute the underlying datasets.
+- source_id: abualkishik-2017
+  title: A study on the statistical convertibility of IFPUG Function Point, COSMIC Function Point and Simple Function Point (Abualkishik, Ferrucci, Gravino, Lavazza, Liu, Meli, Robiolo)
+  publisher: Information and Software Technology 86 (Elsevier)
+  url: null
+  edition: IST 86:1-19, 2017; read from the authors' accepted preprint
+  retrieved_on: null
+  access_depth: full
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Source of the SFP-to-UFP convertibility band (Table 13) behind sfp.ufp_factor.sensitivity. Practitioner review of SFP-to-UFP benchmark compatibility is open (spec 17.4).
+- source_id: cui-2026
+  title: 'Cui, Demirer, Jaffe, Musolff, Peng, Salz: The Effects of Generative AI on High-Skilled Work: Evidence from Three Field Experiments with Software Developers'
+  publisher: Management Science (INFORMS)
+  url: https://doi.org/10.1287/mnsc.2025.00535
+  edition: published online 27 Feb 2026 (doi 10.1287/mnsc.2025.00535); tables read from the author-hosted February 2025 working draft, not the paywalled published version
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: published version paywalled; draft is author-hosted; cite with attribution
+  review_status: unreviewed
+  applicability_note: Anchor for the AI productivity adjustment (pooled 26.08%, SE 10.3, Table 2). The published version may differ from the February 2025 draft the tables were read from; verify before freezing the anchor (spec 3.6, Phase 0 metadata review). A productivity observation, not a measurement of total fixed-scope labor savings.
+- source_id: hoyack-rebuild-plan-v1.4
+  title: Hoyack rebuild plan v1.4 (sliding capacity rate workbook)
+  publisher: Hoyack (owner's internal workbook)
+  url: null
+  edition: v1.4, Sliding Rate tab
+  retrieved_on: null
+  access_depth: full
+  usage_rights: internal Hoyack document; never client-facing
+  review_status: unreviewed
+  applicability_note: Source of the pricing plan constants (plan.v1_4.*) in the pricing engine. Owner-maintained, not an external source.
+- source_id: ifpug-sfp-pm-2.1
+  title: IFPUG Simple Function Points (SFP) Practices Manual
+  publisher: IFPUG
+  url: null
+  edition: 2.1 (2021) per the research notes; the manual itself was not read
+  retrieved_on: null
+  access_depth: not_retrieved
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: The edition the code implements (SFP = 4.6 x EP + 7 x LF). Exact identification rules, enhancement formulas and ISBN still needed; counting-edition review by a measurement practitioner is open (spec 17.4).
+- source_id: isbsg-field-descriptions-r2017
+  title: ISBSG Field Descriptions, D&E Repository, Release 2017 R1
+  publisher: ISBSG
+  url: https://isbsg.org/wp-content/uploads/2017/05/e.-ISBSG-Release-2017-R1-Field-Descriptions.pdf
+  edition: Release 2017 R1
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: Defines effort, productivity, resource level, relative size. Basis for how PDR fields are read.
+- source_id: isbsg-presentation-2021-06-01
+  title: ISBSG Corporate Presentation
+  publisher: ISBSG
+  url: https://isbsg.org/wp-content/uploads/2022/01/2021.06.01-ISBSG-Corporate-Presentation.pdf
+  edition: '2021-06-01'
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: Source of enhancement phase-effort ratios (activity.enh.*, PDF p.19). Published pie chart values.
+- source_id: isbsg-productivity-guide-2019-08
+  title: 'ISBSG Practical Guide: Productivity Measurement of Software Projects (Industry Report 08-2019)'
+  publisher: ISBSG
+  url: https://www.isbsg.org/wp-content/uploads/2021/08/Productivity-Measurement-of-Software-Projects.pdf
+  edition: 08-2019
+  retrieved_on: null
+  access_depth: full
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: Source of new-development phase-effort ratios (activity.new.*, PDF p.7). Same PDF as S05 (spec section 19, PDF text retrieved), so access_depth is full like S05.
+- source_id: isbsg-sar-2010-team-size
+  title: 'ISBSG Special Analysis Report: The Impact of Team Size and Software Size on Project Delivery Rate'
+  publisher: ISBSG
+  url: https://isbsg.org/wp-content/uploads/2017/03/The-impact-of-team-size-and-software-size-on-project-delivery-rate-2010.pdf
+  edition: 2010, ISBSG Release 11
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: Source of the team-size PDR percentiles (pdr.t7.*, Table 7). Data vintage ends 2009; applicability to current stacks is an open item (O12).
+- source_id: isbsg-short-2021-05
+  title: 'ISBSG Short paper 2021-05: Analysis of Productivity of Projects developed in the Java programming language'
+  publisher: ISBSG
+  url: https://www.isbsg.org/wp-content/uploads/2021/08/2021-05-Productivity-of-Java-projects.pdf
+  edition: 2021-05
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: 'Java PDR by size category (Figures 2-3). A proxy: ISBSG publishes no free PDR for TypeScript or Python.'
+- source_id: isbsg-short-2021-10
+  title: 'ISBSG Short paper 2021-10: Analysis of Productivity of Projects Developed Using .Net Programming Language'
+  publisher: ISBSG
+  url: https://www.isbsg.org/wp-content/uploads/2022/05/Short-Paper-2021-10-Productivity-of-.Net-projects.pdf
+  edition: 2021-10
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: .NET PDR by size category (Figure 2). A proxy, as for the Java paper.
+- source_id: isbsg-short-2022-07
+  title: 'ISBSG Short paper 2022-07: Measuring Team Performance to understand High-Performing and Low-Performing teams'
+  publisher: ISBSG
+  url: https://www.isbsg.org/wp-content/uploads/2022/08/Short-Paper-2022-07-Measuring-Team-Performance.pdf
+  edition: 2022-07
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: published summary tables; dataset redistribution not licensed (spec S12)
+  review_status: unreviewed
+  applicability_note: Source of the enhancement PDR percentiles (pdr.enh2022.*, Figure 3). Data vintage ends 2020.
+- source_id: iso-24570-2018
+  title: ISO/IEC 24570:2018 Software engineering - NESMA functional size measurement method - Definitions and counting guidelines for the application of function point analysis
+  publisher: ISO/IEC
+  url: null
+  edition: 2nd ed., 2018; preview pages only
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: paywalled standard; do not reproduce text
+  review_status: unreviewed
+  applicability_note: 'Names the indicative and high-level FPA methods (section 3.2.2) behind the hlfpa.weight.* cross-check. The standard text was not read beyond the preview; weights are secondary via IFPUG uTip #03.'
+- source_id: ja-csruh-2014
+  title: Joint Agency Cost Schedule Risk and Uncertainty Handbook (JA CSRUH)
+  publisher: U.S. DoD / NASA (joint agency)
+  url: https://mosaicprojects.com.au/PDF-Gen/CSRUH.pdf
+  edition: dated March 12, 2014 per GAO-20-195G footnote 36; read via a third-party-hosted copy
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: US government work; the hosting copy is third-party
+  review_status: unreviewed
+  applicability_note: Source of the CV categories (Table 2-9) and the correlation approach. Read pp.28-31 and 45-48 only.
+- source_id: kemerer-1993
+  title: 'Kemerer, C.F.: Reliability of Function Points Measurement: A Field Experiment'
+  publisher: Communications of the ACM 36(2) (ACM); MIT Sloan WP 3193-90
+  url: https://doi.org/10.1145/151220.151230
+  edition: CACM 36(2):85-97, Feb 1993; the 10.78% figure was read from the 1990 working paper
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Source of repeat.are_max (10.78% average relative error between experienced raters). Confirm the figure in the published CACM version; some secondary sources cite 11-12%.
+- source_id: lavazza-2022
+  title: 'Lavazza, Locoro, Meli: Using Locally Weighted Regression to Estimate the Functional Size of Software: a Preliminary Study'
+  publisher: IARIA Congress 2022
+  url: https://irinsubria.uninsubria.it/bitstream/11383/2143993/1/IARIA_congress_2022.pdf
+  edition: IARIA Congress 2022, pp.20-24
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Source for the SFP weights being fixed constants and for the SFP-vs-UFP comparison on a 110-project ISBSG subset (Tables I-II). Basis of the policy value sfp.ufp_factor = 1.
+- source_id: lavazza-softeng-2023
+  title: 'Lavazza, Locoro, Meli: Estimating Functional Size of Software with Confidence Intervals'
+  publisher: SOFTENG 2023 (IARIA)
+  url: null
+  edition: SOFTENG 2023, pp.14-19
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Source of the 1.08 high-level FPA correction and the confidence bands (Tables I-II), derived on 103-4,202 UFP ISBSG projects; band applicability below 100 SFP is flagged by policy.
+- source_id: mcconnell-2006
+  title: 'McConnell, S.: Software Estimation: Demystifying the Black Art'
+  publisher: Microsoft Press
+  url: null
+  edition: 2006 (1st printing Feb 2006); Table 4-1 on p.39 per the author's cross-reference; read through an online excerpt
+  retrieved_on: null
+  access_depth: partial
+  usage_rights: publisher copyright; cite short extracts with attribution; redistribution of the source not reviewed
+  review_status: unreviewed
+  applicability_note: Source of the cone-of-uncertainty bands (cone.*). Table 4-1 is adapted from Boehm et al. 2000; the cone is a best-case accuracy, not a prediction.

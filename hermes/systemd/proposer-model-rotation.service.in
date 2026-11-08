@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply a Proposer model rotation on the Hermes gateway
+After=hermes-gateway.service
+
+[Service]
+Type=oneshot
+# A rotation runs at most two applies (the apply, then its rollback), each capped at hermes/rotation.py
+# APPLY_TIMEOUT_SECONDS=600: 2 x 600 s plus 300 s of slack, so a run always writes its result.
+TimeoutStartSec=1500
+WorkingDirectory=@REPO@
+ExecStart=@PYTHON@ @REPO@/hermes/rotate_request.py --hermes-root @HERMES_ROOT@ --repo @REPO@

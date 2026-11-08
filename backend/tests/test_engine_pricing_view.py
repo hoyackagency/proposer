@@ -72,3 +72,17 @@ def test_unadopted_or_unpriced_offers_are_stale(db) -> None:
     proposal.engine_offer_json = f'{{"run_id": "{run.id}", "row_id": "R9@30"}}'
     session.add(proposal); session.commit()
     assert "not a priced row" in offer_status(session, proposal)[1]
+
+
+def test_premium_package_line_discloses_the_specialized_rate(db) -> None:
+    from tests.test_mixed_estimate import delivery_package, security_package, sfp_package
+    from tests.test_mixed_pipeline import mixed_input
+
+    session, proposal = db
+    run = service.create_run(session, proposal.id,
+                             mixed_input([sfp_package(), delivery_package(), security_package(premium=True)]))
+    assert not any(r["requirement"].get("premium") for r in run.inputs["requirements"])
+    service.adopt(session, proposal.id, run.id)
+    service.set_offer(session, proposal.id, run.id, "R1@30")
+    session.refresh(proposal)
+    assert engine_offer_view(session, proposal).uses_premium is True

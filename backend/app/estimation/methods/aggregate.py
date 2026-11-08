@@ -1,0 +1,256 @@
+# backend/app/estimation/methods/aggregate.py
+"""Mixed-method aggregation (MET-01, MET-04): an SFP package sized against one benchmark plus bottom-up, analogy and
+expert-judgment packages, combined into one base, one cone of uncertainty, one allocation and one milestone set.
+
+Pure: no I/O. The order is fixed (spec 6.1, Ruling P-A): scope, size the SFP scope and assess its benchmark, build
+the coverage ledger with that benchmark's coverage, stop on ledger blocks, stop on a non-table benchmark, and only
+then do effort arithmetic. ``assess_mixed_scope`` never raises for a block, so a stopped run can still show its
+ledger; ``build_mixed_estimate`` is the two halves together."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from decimal import Decimal
+
+from app.estimation.engine.activities import activities_in_scope
+from app.estimation.engine.errors import EstimationError
+from app.estimation.engine.estimate import ROLES, Estimate, EstimateOptions, _scope, build_estimate, require_percentile
+from app.estimation.engine.milestones import epic_order, group_milestones, milestone_ids
+from app.estimation.engine.rounding import DisplayedHours, hierarchical_round
+from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement
+from app.estimation.engine.sizing import base_function_list, sfp
+from app.estimation.engine.uncertainty import FLAG_CLASSES, allocate, flag_class, multiplier
+from app.estimation.methods.benchmarks import BenchmarkDecision, assess_benchmarks
+from app.estimation.methods.calculators import PackageEstimate, package_estimate
+from app.estimation.methods.catalog_loader import MethodCatalog
+from app.estimation.methods.coverage import CoverageLedger, build_ledger
+from app.estimation.methods.packages import Exclusion, WorkPackageInput
+from app.estimation.registry import Registry
+from app.estimation.trace import weakest
+
+SFP_METHOD = "sfp_parametric"
+# SFP item counts are identified from the source text (inferred), the rate is a published benchmark, and the
+# benchmark's size unit is reached through a rated conversion: the weakest of the three (BOE-03).
+SFP_BASE_EVIDENCE = ("inferred", "published")
+
+
+@dataclass(frozen=True)
+class MixedScope:
+    """Everything known before effort arithmetic: the scope, the SFP scope's size, its benchmark and the ledger."""
+
+    scoped: tuple[Requirement, ...]
+    in_scope_r_ids: tuple[str, ...]
+    sfp_package: WorkPackageInput | None
+    sfp_requirements: tuple[Requirement, ...]
+    sfp_function_list: FunctionList | None
+    sfp_size: Decimal | None
+    sfp_activities: tuple[str, ...]
+    size: Decimal | None
+    benchmark: BenchmarkDecision | None
+    ledger: CoverageLedger
+    packages: tuple[WorkPackageInput, ...]
+
+
+@dataclass(frozen=True)
+class MixedEstimate:
+    packages: tuple[PackageEstimate, ...]          # input order; the SFP package has method sfp_parametric
+    sfp: Estimate | None
+    benchmark: BenchmarkDecision | None
+    ledger: CoverageLedger
+    line_order: list[str]                          # SFP R-ids in requirement order, then packages in input order
+    line_package: dict[str, str]                   # line key -> package id
+    base_by_line: dict[str, Decimal]
+    cv_class_by_line: dict[str, str]
+    cv_by_line: dict[str, Decimal]
+    state: str
+    multipliers: dict[int, Decimal]
+    totals: dict[int, Decimal]
+    line_hours: dict[int, dict[str, Decimal]]
+    milestone_groups: list[list[str]]
+    milestone_ids: list[str]
+    displayed: dict[int, DisplayedHours]
+    role_hours: dict[str, Decimal]
+    base: Decimal
+    size: Decimal | None                           # SFP of the whole in-scope function list, reported for information
+    dependencies: dict[str, set[str]]              # line key -> line keys it waits for (requirements and packages)
+
+    @property
+    def flags(self) -> tuple[str, ...]:
+        return self.sfp.flags if self.sfp is not None else ()
+
+    def displayed_milestone_requirements(self, percentile: int) -> list[tuple[str, list[tuple[str, Decimal]]]]:
+        """(milestone id, [(line key, displayed hours)]) in the order pricing reads them."""
+        require_percentile(percentile, self.displayed)
+        shown = self.displayed[percentile]
+        return [(mid, [(key, shown.requirements[key]) for key in group])
+                for mid, group in zip(self.milestone_ids, self.milestone_groups)]
+
+
+def _sfp_list(function_list: FunctionList, r_ids: set[str]) -> FunctionList:
+    return FunctionList(
+        logical_files=[lf for lf in function_list.logical_files if lf.primary_r_id in r_ids],
+        elementary_processes=[ep for ep in function_list.elementary_processes if ep.primary_r_id in r_ids],
+    )
+
+
+def _out_of_scope_reasons(requirements: list[Requirement], options: EstimateOptions) -> dict[str, str]:
+    """Why each R-id outside the priced scope is out of it, in the words the ledger uses."""
+    reasons = {}
+    for r in requirements:
+        if r.r_id in options.strike:
+            reasons[r.r_id] = "struck"
+        elif r.withdrawn:
+            reasons[r.r_id] = "withdrawn"
+        elif r.provenance == "optional" and r.r_id not in options.include_optional:
+            reasons[r.r_id] = "optional and not included"
+    return reasons
+
+
+def assess_mixed_scope(requirements: list[Requirement], function_list: FunctionList, packages: list[WorkPackageInput],
+                       exclusions: list[Exclusion], lane: str, reg: Registry, catalog: MethodCatalog,
+                       options: EstimateOptions) -> MixedScope:
+    """Scope, SFP sizing, benchmark applicability and the coverage ledger. Raises only for invalid scope edits."""
+    scoped = _scope(requirements, options)
+    in_scope = tuple(r.r_id for r in scoped if r.provenance != "optional" and not r.withdrawn)
+    base_list = base_function_list(function_list, scoped)
+    size = sfp(base_list, reg) if base_list.items() else None
+    sfp_package = next((p for p in packages if p.method == SFP_METHOD), None)
+    sfp_requirements: tuple[Requirement, ...] = ()
+    sfp_function_list = sfp_size = decision = None
+    sfp_activities: tuple[str, ...] = ()
+    includes: tuple[str, ...] = ()
+    unsized: dict[str, str] = {}
+    if sfp_package is not None:
+        ids = set(sfp_package.r_ids)
+        sfp_requirements = tuple(r for r in scoped if r.r_id in ids)
+        sfp_function_list = _sfp_list(function_list, ids)
+        sfp_base = base_function_list(sfp_function_list, list(sfp_requirements))
+        sized = {item.primary_r_id for item in sfp_base.items()}
+        unsized = {r: sfp_package.package_id for r in dict.fromkeys(sfp_package.r_ids) if r in in_scope and r not in sized}
+        sfp_size = sfp(sfp_base, reg)
+        decision = assess_benchmarks(sfp_size, options.development_type, options.resources, catalog, reg,
+                                     requested=sfp_package.cohort_id)
+        sfp_activities = activities_in_scope(options.activities_excluded)
+        if decision.selected is not None:
+            includes = next(c.includes for c in catalog.cohorts if c.cohort_id == decision.selected)
+    ledger = build_ledger(list(packages), list(in_scope), sfp_activities, includes, list(exclusions), lane, catalog,
+                          out_of_scope_reasons=_out_of_scope_reasons(requirements, options), unsized=unsized)
+    return MixedScope(tuple(scoped), in_scope, sfp_package, sfp_requirements, sfp_function_list, sfp_size,
+                      sfp_activities, size, decision, ledger, tuple(packages))
+
+
+def _require_clear(scope: MixedScope) -> None:
+    """Ledger blocks first, then the benchmark status (Ruling P-A); both before any effort arithmetic."""
+    blocks = scope.ledger.blocking()
+    if blocks:
+        raise EstimationError("coverage ledger: " + "; ".join(i.message for i in blocks), status="needs_review")
+    if scope.benchmark is not None and scope.benchmark.status != "table":
+        raise EstimationError(scope.benchmark.reason, status=scope.benchmark.status)
+
+
+def _package_cv_class(pkg: WorkPackageInput, by_id: dict[str, Requirement]) -> str:
+    """Policy package_cv_class (P6): the highest flag class among the linked requirements, low when it links none."""
+    classes = [flag_class(by_id[r].flags.count()) for r in pkg.r_ids if r in by_id]
+    return max(classes, key=FLAG_CLASSES.index) if classes else "low"
+
+
+def _line_dependencies(scope: MixedScope, sfp_lines: list[str], line_order: list[str],
+                       depends_on: dict[str, set[str]]) -> dict[str, set[str]]:
+    """Requirement and package dependencies as line-to-line edges. An R-id resolves to its own SFP line or to the
+    line of the non-SFP functional package that owns it; the SFP package id resolves to every SFP line. Names that
+    price nothing (struck, withdrawn, no items) resolve to no line; an edge from a line to itself is dropped."""
+    lines = set(line_order)
+    sfp_id = scope.sfp_package.package_id if scope.sfp_package is not None else None
+    owner = {r: p.package_id for p in scope.packages
+             if p.method != SFP_METHOD and p.package_class == "functional" for r in p.r_ids}
+
+    def resolve(name: str) -> list[str]:
+        if name == sfp_id:
+            return list(sfp_lines)
+        if name in lines:
+            return [name]
+        if name in owner and owner[name] in lines:
+            return [owner[name]]
+        return []
+
+    edges: dict[str, set[str]] = {}
+
+    def link(sources: list[str], targets: list[str]) -> None:
+        for src in sources:
+            for dst in targets:
+                if dst != src:
+                    edges.setdefault(src, set()).add(dst)
+
+    for r_id, deps in depends_on.items():
+        for dep in deps:
+            link(resolve(r_id), resolve(dep))
+    for pkg in scope.packages:
+        for dep in pkg.depends_on:
+            link(resolve(pkg.package_id), resolve(dep))
+    return edges
+
+
+def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassification], reg: Registry,
+                         options: EstimateOptions, depends_on: dict[str, set[str]] | None = None) -> MixedEstimate:
+    """Effort, percentiles, allocation, milestones and display for an assessed scope; stops on its blocks first."""
+    _require_clear(scope)
+    sfp_estimate: Estimate | None = None
+    estimates: list[PackageEstimate] = []
+    for pkg in scope.packages:
+        if pkg.method != SFP_METHOD:
+            estimates.append(package_estimate(pkg))
+            continue
+        # Strike and include were applied by _scope; the sub-estimate sees the scoped SFP requirements only.
+        sub_options = replace(options, strike=(), include_optional=(), dependencies=None, milestone_groups=None,
+                              milestone_plan=None)
+        sfp_estimate = build_estimate(list(scope.sfp_requirements), scope.sfp_function_list, classifications, reg,
+                                      sub_options, pdr_override=scope.benchmark.selection)
+        coverage = tuple(f"functional.{a}" for a in scope.sfp_activities)
+        estimates.append(PackageEstimate(pkg.package_id, SFP_METHOD, pkg.package_class, sfp_estimate.base,
+                                         dict(sfp_estimate.role_hours), coverage,
+                                         weakest([*SFP_BASE_EVIDENCE, scope.benchmark.normalization.evidence_status])))
+    sfp_lines = list(sfp_estimate.base_by_requirement) if sfp_estimate is not None else []
+    line_order = [*sfp_lines, *(e.package_id for e in estimates if e.method != SFP_METHOD)]
+    line_package = {r: scope.sfp_package.package_id for r in sfp_lines}
+    line_package.update({e.package_id: e.package_id for e in estimates if e.method != SFP_METHOD})
+    by_pkg = {e.package_id: e for e in estimates}
+    base_by_line = {r: sfp_estimate.base_by_requirement[r] for r in sfp_lines}
+    base_by_line.update({k: by_pkg[k].base_hours for k in line_order[len(sfp_lines):]})
+    req_by_id = {r.r_id: r for r in scope.scoped}
+    pkg_by_id = {p.package_id: p for p in scope.packages}
+    cv_class = {r: sfp_estimate.cv_class_by_requirement[r] for r in sfp_lines}
+    cv_class.update({k: _package_cv_class(pkg_by_id[k], req_by_id) for k in line_order[len(sfp_lines):]})
+    cv = {k: reg[f"cv.{c}"] for k, c in cv_class.items()}
+    base = sum(base_by_line.values(), Decimal(0))
+    mults = {p: multiplier(options.priced_state, p, reg) for p in options.percentiles}
+    totals = {p: base * m for p, m in mults.items()}
+    line_hours = {}
+    for p in options.percentiles:
+        shares = allocate(base_by_line, cv, totals[p] - base) if p != 50 else {k: Decimal(0) for k in line_order}
+        line_hours[p] = {k: base_by_line[k] + shares[k] for k in line_order}
+    dependencies = _line_dependencies(scope, sfp_lines, line_order, depends_on or {})
+    groups = group_milestones(epic_order(line_order, dependencies), base_by_line, reg["milestone.cut_hours"])
+    ids = milestone_ids(groups)
+    position = {k: i for i, k in enumerate(line_order)}
+    groups = [sorted(g, key=position.__getitem__) for g in groups]
+    quantum = reg["rounding.hours_quantum"]
+    displayed = {p: hierarchical_round([(mid, [(k, line_hours[p][k]) for k in g]) for mid, g in zip(ids, groups)], quantum)
+                 for p in options.percentiles}
+    role_hours = {role: sum((e.role_hours[role] for e in estimates), Decimal(0)) for role in ROLES}
+    return MixedEstimate(
+        packages=tuple(estimates), sfp=sfp_estimate, benchmark=scope.benchmark, ledger=scope.ledger,
+        line_order=line_order, line_package=line_package, base_by_line=base_by_line, cv_class_by_line=cv_class,
+        cv_by_line=cv, state=options.priced_state, multipliers=mults, totals=totals, line_hours=line_hours,
+        milestone_groups=groups, milestone_ids=ids, displayed=displayed, role_hours=role_hours, base=base,
+        size=scope.size, dependencies=dependencies,
+    )
+
+
+def build_mixed_estimate(requirements: list[Requirement], function_list: FunctionList,
+                         classifications: list[ItemClassification], packages: list[WorkPackageInput],
+                         exclusions: list[Exclusion], lane: str, reg: Registry, catalog: MethodCatalog,
+                         options: EstimateOptions, depends_on: dict[str, set[str]] | None = None) -> MixedEstimate:
+    """Deterministic hours for a run with work packages. Raises EstimationError (with the run status) on a ledger
+    block, a non-table benchmark, a dependency cycle or an invalid package."""
+    scope = assess_mixed_scope(requirements, function_list, packages, exclusions, lane, reg, catalog, options)
+    return estimate_mixed_scope(scope, classifications, reg, options, depends_on)

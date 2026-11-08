@@ -45,6 +45,18 @@ def _writer_options(
     )
 
 
+WRITE_JOB_HINT = (
+    "The write runs in the background. Poll get_write_job every 30-60 s until status is completed or failed, "
+    "then poll get_review_status."
+)
+
+
+def _queue_write(client: ProposerClient, path: str, body: dict) -> dict:
+    """Queue a background write job (202) and return it with the polling hint."""
+    job = client.post(path, json=body, params={"background": "true"})
+    return {**job, "next": WRITE_JOB_HINT} if isinstance(job, dict) else job
+
+
 def register(mcp: Any, client: ProposerClient) -> None:
     @mcp.tool()
     def run_cross_examination(proposal_id: str) -> dict:
@@ -100,7 +112,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         input_text is raw discovery notes / requirements / a transcript. It is saved and fed to the
         writer along with the attached campaign(s). target_budget caps pricing; adversarial_constraints
         are objections/budget signals applied as controlling facts. Set force_llm=true to require the
-        LLM path (otherwise a deterministic fallback may be used). Returns the agent run with the draft.
+        LLM path (otherwise a deterministic fallback may be used). Returns a background write job (id, status), not the draft: poll get_write_job until completed or failed.
         engagement_kind=greenfield|brownfield|audit prices a fixed-price planning engagement from the planning
         catalog (pricing_method is forced to fixed_price; the draft contains no implementation price).
         planning_tier forces poc|sprint|program; planning_scope_override hands the counts in directly
@@ -108,7 +120,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
         hermes_profile names the Hermes gateway profile that writes the draft (default: the proposal_writer agent
         config's profile, proposal-writer). Hermes owns the model and reasoning settings; Proposer has no direct model provider.
 
-        The returned run is the pre-review draft. Every new draft gets one automatic adversarial review
+        Once the job completes its run is the pre-review draft. Every new draft gets one automatic adversarial review
         and one master revision by the writer: poll get_review_status until terminal is true, then call
         get_latest_draft for the finalized draft. Do not edit the draft while the review is in progress.
         include_exhibits=true adds supporting tables (the milestone task breakdown plus tables built from facts in the input, never dollar amounts). With an MSA-2026 contract they print as Statement of Work schedules; otherwise as Appendices.
@@ -142,7 +154,7 @@ def register(mcp: Any, client: ProposerClient) -> None:
                 include_exhibits=include_exhibits,
             ),
         }
-        return client.post(f"/proposals/{proposal_id}/agents/write-from-input", json=body, timeout=WRITE_TIMEOUT_SECONDS)
+        return _queue_write(client, f"/proposals/{proposal_id}/agents/write-from-input", body)
 
     @mcp.tool()
     def write_proposal(
@@ -163,10 +175,10 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """Generate a proposal draft from the proposal's stored Q&A (the guided path).
 
         Use this after the interview is complete (and optionally cross-examination / pain-chain).
-        Returns the agent run with the structured draft.
+        Returns a background write job (id, status): poll get_write_job until completed or failed.
         hermes_profile names the Hermes gateway profile that writes the draft (default: the proposal_writer agent
         config's profile, proposal-writer). Hermes owns the model and reasoning settings; Proposer has no direct model provider.
-        That run is the pre-review draft: every new
+        The finished run is the pre-review draft: every new
         draft gets one automatic adversarial review and one master revision by the writer. Poll
         get_review_status until terminal is true, then call get_latest_draft for the finalized draft.
         Do not edit the draft while the review is in progress.
@@ -186,7 +198,22 @@ def register(mcp: Any, client: ProposerClient) -> None:
             planning_scope_override=planning_scope_override,
             include_exhibits=include_exhibits,
         )
-        return client.post(f"/proposals/{proposal_id}/agents/write-proposal", json=body, timeout=WRITE_TIMEOUT_SECONDS)
+        return _queue_write(client, f"/proposals/{proposal_id}/agents/write-proposal", body)
+
+    @mcp.tool()
+    def get_write_job(proposal_id: str, job_id: str) -> dict:
+        """Return a background write job: {id, kind, status, agent_run_id, error, created_at, started_at, finished_at,
+        held}.
+
+        status is queued, running, completed or failed. Poll every 30-60 s after write_proposal /
+        write_proposal_from_input; when it is completed, poll get_review_status, then get_latest_draft.
+        A second write for the same proposal returns 409 while one is queued or running.
+        If status is failed, report error to the owner, do not poll get_review_status, and submit the
+        write again only after fixing the cause.
+        If held is set, a model switch is pending; tell the owner, and do not resubmit (the queued
+        write starts by itself once the switch is applied).
+        """
+        return client.get(f"/proposals/{proposal_id}/agents/write-jobs/{job_id}")
 
     @mcp.tool()
     def get_latest_draft(proposal_id: str) -> dict:

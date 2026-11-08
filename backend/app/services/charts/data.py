@@ -76,7 +76,7 @@ def _holidays(run) -> frozenset[date]:
 
 
 def _rate(row: dict, p70: Decimal) -> Decimal:
-    weeks = Decimal(str(row["weeks"]))
+    weeks = Decimal(str(row.get("elapsed_weeks", row["weeks"])))  # a mixed row's waits lengthen its elapsed time
     if weeks <= 0:
         raise ChartOmitted("a team size has no duration")
     return p70 / weeks

@@ -71,3 +71,12 @@ def test_new_proposals_take_the_company_default_support_percent(db, default_msa)
     assert created["support_annual_percent"] == 12
     explicit = http.post("/api/v1/proposals", json={"client_id": str(c.id), "title": "T2", "support_annual_percent": 0}).json()
     assert explicit["support_annual_percent"] == 0
+
+
+def test_labor_cost_rates_default_none_and_validated():
+    assert CompanyProfile.model_validate({"policies": []}).labor_cost_rates is None  # old stored JSON still loads
+    assert CompanyProfile(labor_cost_rates={"senior": 80}).labor_cost_rates == {"senior": 80}
+    with pytest.raises(ValueError):
+        CompanyProfile(labor_cost_rates={"senior": -1})
+    with pytest.raises(ValueError):
+        CompanyProfile(labor_cost_rates={"janitor": 5})

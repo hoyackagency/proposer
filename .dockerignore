@@ -30,3 +30,6 @@ inputs
 outputs
 temp
 **/*.pyc
+# Host state: the rotation queue and the machine's model overrides. The backend mounts hermes/state at run time.
+hermes/state
+hermes/profile-overrides.yaml

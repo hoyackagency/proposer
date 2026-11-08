@@ -1,0 +1,478 @@
+"""Background writes and the pipeline cap (spec B1).
+
+``POST …/agents/write-from-input`` and ``…/write-proposal`` take ``?background=true``: the route queues a WriteJob and
+answers 202 at once, and the caller polls ``GET …/agents/write-jobs/{id}``. The write worker claims the oldest queued
+job while fewer than ``settings.pipeline_concurrency`` jobs are running and runs each in a daemon thread of its own.
+
+The synchronous routes and the job run the same body: ``prepare`` (the write-from-input notes and request, or the
+write-proposal request) then ``call_writer``; ``run_write`` is the two together. A write survives a client disconnect.
+A backend restart cannot finish a write, so at startup ``recover_interrupted`` settles every running job by its
+recorded writer run: completed if the run completed, failed with the run's error if it failed, otherwise failed (with
+the run while that is still running) with one message asking for the write again. Queued jobs wait for the worker.
+
+Every stored error is redacted (hermes_client.redact); payloads, prompts and model output never reach a log line.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID
+
+from pydantic import ValidationError
+from sqlalchemy import func, select as sql_select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, select
+
+from app.models import AgentRun, Proposal, QARecord
+from app.models.proposal_source import ProposalDefinitionSnapshot
+from app.models.write_job import ACTIVE, WRITE_KINDS, WriteJob
+from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
+from app.services import proposal_writer_service
+from app.services.hermes_client import redact
+from app.services.import_service import strip_nul_bytes
+from app.services.proposal_definition import DefinitionInput
+
+LOGGER = logging.getLogger("app.agents")  # the route's logger: the shared body logs as the route always has
+LOG = logging.getLogger(__name__)
+
+INTERRUPTED = "Interrupted by a restart; submit the write again"  # startup recovery only
+STOPPED = "The write stopped unexpectedly; submit the write again"  # a job thread that ended without settling
+BUSY = "a write is already queued or running for this proposal"
+SNAPSHOT_NOT_FOUND = "Definition snapshot not found"
+# pg_advisory_xact_lock key that serializes claims across processes, so the running count a claim reads is current.
+CLAIM_LOCK_KEY = 0x50524F5057524954  # "PROPWRIT"
+
+
+class WriteBusy(Exception):
+    """The proposal already has a queued or running write (HTTP 409)."""
+
+    def __init__(self) -> None:
+        super().__init__(BUSY)
+
+
+class SnapshotNotFound(Exception):
+    """The write names a definition snapshot that is not this proposal's (HTTP 404)."""
+
+    def __init__(self) -> None:
+        super().__init__(SNAPSHOT_NOT_FOUND)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# --- the shared body ----------------------------------------------------------------------------------------------
+
+Prepared = tuple[ProposalWriterRequest | None, DefinitionInput | None]
+
+
+def prepare(session: Session, proposal_id: UUID, kind: str,
+            payload: dict | ProposalWriterRequest | None) -> Prepared:
+    """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here."""
+    if kind == "write_proposal":
+        if payload is None or isinstance(payload, ProposalWriterRequest):
+            return payload, None
+        return (ProposalWriterRequest.model_validate(payload) if payload else None), None
+    if kind != "write_from_input":
+        raise ValueError(f"unknown write kind {kind!r}")
+    request = (payload if isinstance(payload, ProposalWriterInputRequest)
+               else ProposalWriterInputRequest.model_validate(payload or {}))
+    definition = None
+    if request.definition_snapshot_id is not None:
+        # Source-backed Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not written.
+        snapshot = session.get(ProposalDefinitionSnapshot, request.definition_snapshot_id)
+        if snapshot is None or snapshot.proposal_id != proposal_id:
+            raise SnapshotNotFound()
+        definition = DefinitionInput(snapshot.id, snapshot.text)
+    else:
+        upsert_input_record(session, proposal_id, request.input_text)
+        LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
+    from app.services.proposal_writer_service import RC3_REQUEST_FIELDS
+
+    writer_request = ProposalWriterRequest(
+        **request.model_dump(include=set(RC3_REQUEST_FIELDS)),
+        target_budget=request.target_budget,
+        adversarial_constraints=request.adversarial_constraints,
+        allow_research_plan=request.allow_research_plan,
+        include_exhibits=request.include_exhibits,
+        force_llm=request.force_llm,
+        hermes_profile=request.hermes_profile,
+        research_mode=request.research_mode,
+        pricing_method=request.pricing_method,
+        billing_rate_override=request.billing_rate_override,
+        engagement_kind=request.engagement_kind,
+        planning_tier=request.planning_tier,
+        planning_scope_override=request.planning_scope_override,
+    )
+    return writer_request, definition
+
+
+def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writer=None,
+                on_run_created: Callable[[AgentRun], None] | None = None) -> AgentRun:
+    """Run the writer on a prepared request. ``writer`` is the route's own name for it, so a patch there applies.
+    ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved."""
+    writer = writer or proposal_writer_service.run_proposal_writer
+    request, definition = prepared
+    # The legacy call is unchanged; only a source-backed Generate passes the snapshot.
+    kwargs = {"definition": definition} if definition else {}
+    if on_run_created is not None:
+        kwargs["on_run_created"] = on_run_created
+    return writer(session, proposal_id, request, **kwargs)
+
+
+def run_write(session: Session, proposal_id: UUID, kind: str, payload: dict | ProposalWriterRequest | None,
+              *, writer=None, on_run_created: Callable[[AgentRun], None] | None = None) -> AgentRun:
+    """One write, exactly as the synchronous route runs it (the route calls the same two steps)."""
+    return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload), writer=writer,
+                       on_run_created=on_run_created)
+
+
+def upsert_input_record(session: Session, proposal_id: UUID, input_text: str) -> QARecord:
+    input_text = strip_nul_bytes(input_text)
+    record = session.exec(
+        select(QARecord).where(QARecord.proposal_id == proposal_id, QARecord.question_key == "meeting_notes")
+    ).first()
+    if record is None:
+        record = QARecord(
+            proposal_id=proposal_id,
+            section="discovery",
+            question_key="meeting_notes",
+            question="Meeting notes and requirements",
+            answer=input_text,
+            source="pasted-input",
+        )
+    else:
+        record.answer = input_text
+        record.source = "pasted-input"
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    return record
+
+
+def describe_error(exc: BaseException) -> str:
+    """The route's error detail for a failed write, redacted; stored on a failed job."""
+    if isinstance(exc, ValidationError):
+        return f"Proposal writer failed: the model output did not match the draft schema: {redact(str(exc))}"
+    if isinstance(exc, proposal_writer_service.WriterOutputError):
+        return f"Proposal writer failed: {redact(str(exc))}"
+    if isinstance(exc, (ValueError, SnapshotNotFound)):
+        return redact(str(exc))
+    return f"Proposal writer failed: {redact(str(exc))}"
+
+
+# --- the queue ----------------------------------------------------------------------------------------------------
+
+def payload_for(payload: Any) -> dict:
+    """A route payload as the job stores it: only the fields the caller set, as JSON values."""
+    if payload is None:
+        return {}
+    if isinstance(payload, dict):
+        return payload
+    return payload.model_dump(mode="json", exclude_unset=True)
+
+
+def job_active(session: Session, proposal_id: UUID) -> bool:
+    """Whether the proposal has a background write queued or running."""
+    return session.exec(select(WriteJob.id).where(WriteJob.proposal_id == proposal_id,
+                                                  WriteJob.status.in_(ACTIVE))).first() is not None
+
+
+def writer_running(session: Session, proposal_id: UUID) -> bool:
+    """Whether a proposal_writer run for the proposal is running (a synchronous write, or a job's own run)."""
+    return session.exec(select(AgentRun.id).where(AgentRun.proposal_id == proposal_id,
+                                                  AgentRun.agent_name == "proposal_writer",
+                                                  AgentRun.status == "running")).first() is not None
+
+
+def refuse_sync_write(session: Session, proposal_id: UUID) -> None:
+    """One writer at a time per proposal across both paths: a synchronous write raises WriteBusy while a background
+    write for the proposal is queued or running."""
+    if job_active(session, proposal_id):
+        raise WriteBusy()
+
+
+def enqueue(session: Session, proposal_id: UUID, kind: str, payload: dict) -> WriteJob:
+    """Queue one write. WriteBusy when the proposal already has one queued or running (the unique index backs this), or
+    while a synchronous write for it is running."""
+    if kind not in WRITE_KINDS:
+        raise ValueError(f"unknown write kind {kind!r}")
+    if job_active(session, proposal_id) or writer_running(session, proposal_id):
+        raise WriteBusy()
+    job = WriteJob(proposal_id=proposal_id, kind=kind, payload_json=json.dumps(payload), status="queued")
+    session.add(job)
+    try:
+        session.commit()
+    except IntegrityError as exc:  # another request queued one between the check and this insert
+        session.rollback()
+        raise WriteBusy() from exc
+    session.refresh(job)
+    LOG.info("write_job.queued job=%s proposal_id=%s kind=%s", job.id, proposal_id, kind)
+    return job
+
+
+def claim_statement(cap: int, now: datetime, *, postgres: bool):
+    """UPDATE the oldest queued job to running, only while fewer than ``cap`` are running; RETURNING its id."""
+    table = WriteJob.__table__
+    oldest = (sql_select(table.c.id).where(table.c.status == "queued")
+              .order_by(table.c.created_at, table.c.id).limit(1))
+    if postgres:
+        oldest = oldest.with_for_update(skip_locked=True)
+    running = sql_select(func.count()).select_from(table).where(table.c.status == "running").scalar_subquery()
+    return (update(table)
+            .where(table.c.id == oldest.scalar_subquery(), running < cap)
+            .values(status="running", started_at=now)
+            .returning(table.c.id))
+
+
+def claim_next(engine, cap: int) -> UUID | None:
+    """Atomically flip the oldest queued job to running while fewer than ``cap`` run. None when nothing is claimed.
+
+    Nothing is claimed while a model rotation request waits for the host (spec B5): the host checks in-flight work once
+    and then restarts the gateway, so a write claimed after that check would start on one model and finish on the next.
+    enqueue still accepts the job; it stays queued and is claimed once the host has taken the request.
+
+    One statement; on Postgres the transaction first takes an advisory lock, so two processes claiming at once can't
+    both read a running count below the cap, and the oldest-queued row is taken FOR UPDATE SKIP LOCKED. SQLite runs
+    one writer at a time, so the single UPDATE is atomic there as it is.
+    """
+    if cap < 1:
+        return None
+    from app.services import model_rotation
+
+    if model_rotation.rotation_pending():
+        return None
+    postgres = engine.dialect.name == "postgresql"
+    with engine.begin() as connection:
+        if postgres:
+            connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": CLAIM_LOCK_KEY})
+        row = connection.execute(claim_statement(cap, _now(), postgres=postgres)).first()
+    return row[0] if row else None
+
+
+FINISH_ATTEMPTS = 3
+FINISH_BACKOFF_SECONDS = (0.2, 0.5)
+
+
+def _finish_once(engine, job_id: UUID, status: str, error: str | None, run_id: UUID | None) -> None:
+    with Session(engine) as session:
+        job = session.get(WriteJob, job_id)
+        if job is None or job.status != "running":  # deleted with its proposal, or already settled
+            return
+        job.status, job.error, job.finished_at = status, error, _now()
+        if run_id is not None:
+            job.agent_run_id = run_id
+        session.add(job)
+        session.commit()
+
+
+def _finish(engine, job_id: UUID, status: str, *, error: str | None, run_id: UUID | None = None) -> None:
+    """Settle a running job, retried briefly: a job left running would hold a cap slot until the worker reaps it."""
+    for attempt in range(FINISH_ATTEMPTS):
+        try:
+            _finish_once(engine, job_id, status, error, run_id)
+            return
+        except Exception:
+            if attempt == FINISH_ATTEMPTS - 1:
+                raise
+            LOG.warning("write_job.finish_retry job=%s attempt=%d", job_id, attempt + 1)
+            time.sleep(FINISH_BACKOFF_SECONDS[min(attempt, len(FINISH_BACKOFF_SECONDS) - 1)])
+
+
+def _record_run(engine, job_id: UUID, run_id: UUID) -> None:
+    """The writer's running run, on its job, committed at once in a short session of its own."""
+    with Session(engine) as session:
+        job = session.get(WriteJob, job_id)
+        if job is None:
+            return
+        job.agent_run_id = run_id
+        session.add(job)
+        session.commit()
+
+
+def execute(engine, job_id: UUID) -> None:
+    """Run one claimed job in a session of its own and record its writer run, status and redacted error.
+
+    The writer run id is recorded on the job the moment the writer saves its running row (on_run_created), so a
+    restart or a failure settles exactly that run and never another proposal_writer run of the same proposal."""
+    with Session(engine, expire_on_commit=False) as session:
+        job = session.get(WriteJob, job_id)
+        if job is None or job.status != "running":
+            return
+        proposal_id, kind = job.proposal_id, job.kind
+        LOG.info("write_job.started job=%s proposal_id=%s kind=%s", job_id, proposal_id, kind)
+        try:
+            if session.get(Proposal, proposal_id) is None:
+                raise ValueError("Proposal not found")
+            run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"),
+                            on_run_created=lambda created: _record_run(engine, job_id, created.id))
+        except Exception as exc:
+            session.rollback()
+            error = describe_error(exc)
+            LOG.warning("write_job.failed job=%s proposal_id=%s error=%s", job_id, proposal_id, error)
+            try:
+                _finish(engine, job_id, "failed", error=error)
+            except Exception:
+                LOG.exception("write_job.finish_failed job=%s; the worker or the next start settles it", job_id)
+            return
+        run_id, run_status = run.id, run.status
+        run_error = redact(run.error_message) if run.error_message else None
+    failed = run_status == "failed"
+    LOG.info("write_job.%s job=%s proposal_id=%s agent_run_id=%s", "failed" if failed else "completed", job_id,
+             proposal_id, run_id)
+    _finish(engine, job_id, "failed" if failed else "completed", error=run_error if failed else None, run_id=run_id)
+
+
+def run_write_worker(engine, stop: threading.Event, *, poll_seconds: float = 2.0) -> None:
+    """Claim jobs up to the cap and run each in a daemon thread; poll every ``poll_seconds``.
+
+    The threads are tracked by job id. A job still running after its thread has ended (the thread died before it
+    could settle the job) is settled by reap_dead, so it never holds a cap slot until the next restart."""
+    from app.core.config import get_settings
+
+    from app.services import model_rotation
+
+    threads: dict[UUID, threading.Thread] = {}
+    hold = model_rotation.HoldLog(LOG, "write worker")
+    while not stop.is_set():
+        try:
+            reap_dead(engine, threads)
+            cap = get_settings().pipeline_concurrency
+            # claim_next claims nothing while a rotation is pending; checked here too so the hold is logged.
+            while not stop.is_set() and not hold.update(model_rotation.rotation_pending()):
+                job_id = claim_next(engine, cap)
+                if job_id is None:
+                    break
+                thread = threading.Thread(target=_execute_logged, args=(engine, job_id), daemon=True,
+                                          name=f"write-job-{job_id}")
+                threads[job_id] = thread
+                thread.start()
+        except Exception:
+            # DB outage or incomplete startup migration: queued jobs stay durable and are claimed later.
+            LOG.exception("write worker iteration failed; queued writes retained")
+        stop.wait(poll_seconds)
+
+
+def reap_dead(engine, threads: dict[UUID, threading.Thread]) -> int:
+    """Settle every job of this process whose thread has ended while the job is still running. Returns the count.
+
+    No restart happened, so INTERRUPTED is never used here. A recorded run that already completed (only settling the
+    job failed) completes the job; one that failed fails it with the run's error; a run still running, or none
+    recorded, fails the job (and that run) with STOPPED."""
+    dead = [job_id for job_id, thread in threads.items() if not thread.is_alive()]
+    if not dead:
+        return 0
+    failed = 0
+    with Session(engine) as session:
+        now = _now()
+        for job_id in dead:
+            job = session.get(WriteJob, job_id)
+            if job is not None and job.status == "running":
+                _settle_dead(session, job, now)
+                failed += 1
+        session.commit()
+    for job_id in dead:
+        threads.pop(job_id, None)
+    if failed:
+        LOG.warning("write_job.reaped count=%d", failed)
+    return failed
+
+
+def _execute_logged(engine, job_id: UUID) -> None:
+    try:
+        execute(engine, job_id)
+    except Exception:
+        LOG.exception("write_job.crashed job=%s; the worker fails it once the thread has ended", job_id)
+
+
+def _settle_by_run(session: Session, job: WriteJob, now: datetime, message: str) -> None:
+    """Settle a running job by its recorded writer run: a completed run completes the job (only settling the job was
+    cut), a failed run fails it with the run's redacted error, and a run still running, or none recorded, fails the
+    job (and that run) with ``message``."""
+    run = session.get(AgentRun, job.agent_run_id) if job.agent_run_id is not None else None
+    if run is not None and run.status == "completed":
+        job.status, job.error = "completed", None
+    elif run is not None and run.status == "failed":
+        job.status, job.error = "failed", redact(run.error_message) if run.error_message else message
+    else:
+        if run is not None and run.status == "running":
+            run.status, run.error_message, run.completed_at = "failed", message, now
+            session.add(run)
+        job.status, job.error = "failed", message
+    job.finished_at = now
+    session.add(job)
+
+
+def _settle_dead(session: Session, job: WriteJob, now: datetime) -> None:
+    """The reaper's rule: no restart happened, so a cut job fails with STOPPED."""
+    _settle_by_run(session, job, now, STOPPED)
+
+
+def _fail_interrupted(session: Session, job: WriteJob, now: datetime) -> None:
+    """Startup recovery, by the reaper's rule: a run that completed completes the job, one that failed fails it with
+    its error, and a run still running (failed too) or none recorded fails the job with INTERRUPTED."""
+    _settle_by_run(session, job, now, INTERRUPTED)
+
+
+def recover_interrupted(engine) -> int:
+    """At startup: every running job is settled by its recorded writer run (_fail_interrupted): completed when the run
+    completed, failed with the run's error when it failed, else failed with INTERRUPTED (and a running run with it).
+    Returns the number of jobs. A run that already settled is left as it is; queued jobs wait for the worker."""
+    with Session(engine) as session:
+        jobs = list(session.exec(select(WriteJob).where(WriteJob.status == "running")))
+        now = _now()
+        for job in jobs:
+            _fail_interrupted(session, job, now)
+        session.commit()
+    if jobs:
+        LOG.warning("write_job.recovered count=%d", len(jobs))
+    return len(jobs)
+
+
+def recover_at_startup(engine) -> int:
+    """recover_interrupted whenever the write_job table exists, whether or not this process runs the worker."""
+    from sqlalchemy import inspect
+
+    if not inspect(engine).has_table(WriteJob.__tablename__):
+        return 0
+    count = recover_interrupted(engine)
+    fail_orphaned_writer_runs(engine)
+    return count
+
+
+def fail_orphaned_writer_runs(engine) -> int:
+    """At startup: every proposal_writer run still running that is not the recorded run of a queued or running job fails
+    with INTERRUPTED. One backend process runs every write, so at startup such a run (a synchronous write a restart cut)
+    is dead; left running it would block background writes for its proposal (enqueue's writer_running) for good."""
+    with Session(engine) as session:
+        owned = set(session.exec(select(WriteJob.agent_run_id).where(WriteJob.status.in_(ACTIVE),
+                                                                     WriteJob.agent_run_id.is_not(None))).all())
+        runs = [run for run in session.exec(select(AgentRun).where(AgentRun.agent_name == "proposal_writer",
+                                                                   AgentRun.status == "running"))
+                if run.id not in owned]
+        now = _now()
+        for run in runs:
+            run.status, run.error_message, run.completed_at = "failed", INTERRUPTED, now
+            session.add(run)
+        session.commit()
+    if runs:
+        LOG.warning("write_job.orphaned_writer_runs_failed count=%d", len(runs))
+    return len(runs)
+
+
+def job_for(session: Session, proposal_id: UUID, job_id: UUID) -> WriteJob | None:
+    job = session.get(WriteJob, job_id)
+    return job if job is not None and job.proposal_id == proposal_id else None
+
+
+def held(job: WriteJob) -> str | None:
+    """Why a queued job is not starting: model_rotation.HELD while a rotation is pending, else None (read time only)."""
+    from app.services import model_rotation
+
+    return model_rotation.held() if job.status == "queued" else None

@@ -1,0 +1,11 @@
+[Unit]
+Description=Watch for a Proposer model rotation request
+
+[Path]
+# The backend writes each request atomically as hermes/state/requests/<id>.json; the watcher deletes it once its
+# result is written, so this clears when the queue is empty.
+DirectoryNotEmpty=@REPO@/hermes/state/requests
+Unit=proposer-model-rotation.service
+
+[Install]
+WantedBy=default.target

@@ -2,18 +2,16 @@
 """What a caller sends to an engine run. The judgment inputs (requirements, three identification runs,
 classifications, maturity) come from an agent over MCP in WS3a; the numbers come only from the engines."""
 
-import re
 from datetime import date
 from decimal import Decimal
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement
-
-
-class _Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+from app.estimation.methods.packages import CostInputs, Exclusion, LaborCostBasis, Role, WorkPackageInput
+from app.estimation.methods.plain import FIGURES, Strict as _Strict, plain_text as _plain_text  # noqa: F401  (re-exported)
 
 
 class RequirementInput(_Strict):
@@ -41,10 +39,6 @@ class Maturity(_Strict):
 
 
 Activity = Literal["plan", "specify", "design", "build", "test", "implement"]
-# Labels and notes are plain words: money, percentages and hour figures come only from the engine (WS6 spec A1).
-FIGURES = re.compile(r"[$%]|\d[\s-]*(?:h|hrs?|hours?)\b", re.IGNORECASE)
-
-
 def _distinct(value, what: str):
     if isinstance(value, list):
         if not value:
@@ -52,19 +46,6 @@ def _distinct(value, what: str):
         if len(set(value)) != len(value):
             raise ValueError(f"{what} repeats an entry")
     return value
-
-
-def _plain_text(value: str | None, limit: int, what: str) -> str | None:
-    if value is None:
-        return None
-    text = " ".join(value.split())
-    if not text:
-        raise ValueError(f"{what} must not be blank")
-    if len(text) > limit:
-        raise ValueError(f"{what} must be at most {limit} characters")
-    if FIGURES.search(text):
-        raise ValueError(f"{what} must not carry money, percentages or hours; the engine supplies every figure")
-    return text
 
 
 class PlanLineInput(_Strict):
@@ -116,6 +97,7 @@ class EstimateSettings(_Strict):
     include_optional: list[str] = []
     strike: list[str] = []
     milestone_plan: list[PlanMilestoneInput | PlanRuleInput] | None = None
+    lane: Literal["software_implementation", "modernization_integration"] = "software_implementation"
 
     @field_validator("milestone_plan")
     @classmethod
@@ -137,6 +119,14 @@ class CapacitySettings(_Strict):
     payment_terms: Literal["standard", "prepaid", "net30", "net45", "net60"] = "standard"
     holidays: list[date] = []
     target_date: date | None = None
+    role_availability: dict[Role, Decimal] | None = None  # hours per week
+
+    @field_validator("role_availability")
+    @classmethod
+    def positive_availability(cls, value):
+        if value is not None and any(hours <= 0 for hours in value.values()):
+            raise ValueError("every role availability must be greater than 0 hours per week")
+        return value
 
     @field_validator("paces")
     @classmethod
@@ -170,6 +160,43 @@ class EngineRunInput(_Strict):
     estimate: EstimateSettings = EstimateSettings()
     capacity: CapacitySettings
     commercial: Commercial = Commercial()
+    baseline_id: UUID | None = None
+    packages: list[WorkPackageInput] | None = Field(default=None, min_length=1)
+    exclusions: list[Exclusion] = []
+    costs: CostInputs | None = None
+    labor_cost: LaborCostBasis | None = None  # stamped by the service
+
+    @model_validator(mode="after")
+    def work_packages(self) -> "EngineRunInput":
+        if self.packages is None:
+            if self.exclusions or self.costs is not None:
+                raise ValueError("exclusions and costs need work packages")
+            if self.capacity.role_availability is not None:
+                raise ValueError("capacity.role_availability needs work packages")
+            if self.estimate.lane != EstimateSettings.model_fields["lane"].default:
+                raise ValueError("estimate.lane needs work packages")
+            return self
+        if self.estimate.milestone_plan is not None:
+            raise ValueError("estimate.milestone_plan is not supported with work packages yet")
+        r_ids = {item.requirement.r_id for item in self.requirements}
+        ids = [package.package_id for package in self.packages]
+        duplicates = sorted({i for i in ids if ids.count(i) > 1})
+        if duplicates:
+            raise ValueError(f"duplicate package ids: {', '.join(duplicates)}")
+        if sum(package.method == "sfp_parametric" for package in self.packages) > 1:
+            raise ValueError("at most one sfp_parametric package is allowed per run")
+        for package in self.packages:
+            unknown = [r for r in package.r_ids if r not in r_ids]
+            if unknown:
+                raise ValueError(f"{package.package_id} names unknown requirements: {', '.join(unknown)}")
+            missing = [d for d in package.depends_on if d not in r_ids and d not in ids]
+            if missing:
+                raise ValueError(f"{package.package_id} depends_on names unknown ids: {', '.join(missing)}")
+        for exclusion in self.exclusions:
+            unknown = [r for r in exclusion.r_ids if r not in r_ids]
+            if unknown:
+                raise ValueError(f"exclusion {exclusion.coverage_key} names unknown requirements: {', '.join(unknown)}")
+        return self
 
     @model_validator(mode="after")
     def unique_requirements(self) -> "EngineRunInput":

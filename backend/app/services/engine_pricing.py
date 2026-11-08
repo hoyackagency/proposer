@@ -54,6 +54,10 @@ def offer_status(session, proposal) -> tuple[OfferView | None, str | None]:
         return None, "the offered engine run no longer exists"
     if not run.adopted:
         return None, "the offered engine run is no longer the adopted run"
+    from app.services.estimation_evidence.replay import verify_run
+
+    if verify_run(run).status == "altered":
+        return None, "the offered engine run's payload was altered; re-run the engines"
     client = run.outputs.get("client") or {}
     row = next((r for r in client.get("menu", []) if r.get("row_id") == offer.get("row_id")), None)
     if row is None or not row.get("priced"):
@@ -156,6 +160,7 @@ def _milestone_dates(start: date, weeks: Decimal, milestones: list[dict], holida
 def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
     inputs = run.inputs
     premium = {item["requirement"]["r_id"] for item in inputs.get("requirements", []) if item["requirement"].get("premium")}
+    premium |= {p["package_id"] for p in inputs.get("packages") or [] if p.get("premium")}  # premium package lines (P3)
     milestones = client["milestones"]
     holidays = frozenset(date.fromisoformat(d) for d in inputs.get("capacity", {}).get("holidays", []))
     return OfferView(
@@ -163,7 +168,7 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         start_date=client["start_date"], target_date=client.get("target_date"),
         uses_premium=any(r in premium for m in milestones for r in m["r_ids"]),
         alternatives=_alternatives(client["menu"], row),
-        milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row["weeks"]), milestones,
+        milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row.get("elapsed_weeks", row["weeks"])), milestones,
                                          holidays, date.fromisoformat(row["end_date"])),
         target=client.get("target"),
     )

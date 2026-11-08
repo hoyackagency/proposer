@@ -8,10 +8,11 @@ import queue
 import threading
 import time
 from contextlib import nullcontext
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from uuid import UUID, uuid4
 from sqlalchemy import update
 from sqlmodel import Session, select
+from app.core.config import get_settings
 from app.models import AgentRun, Proposal
 from app.models.adversarial import (
     ReviewAnswerPass,
@@ -115,6 +116,37 @@ def reserve_size(packet, cfg):
     )
 
 
+def pipeline_cap() -> int:
+    """How many panels run at once, and so how many lease slots each reviewer profile has (settings.pipeline_concurrency)."""
+    return max(1, int(get_settings().pipeline_concurrency))
+
+
+QUARANTINED_WHILE_WAITING = "Profile quarantined after an uncertain request."
+
+
+def _fail_job(engine, job_id, message):
+    with Session(engine) as s:
+        job = s.get(ReviewJob, job_id)
+        job.status = "failed"
+        job.error = message
+        s.add(job)
+        s.commit()
+
+
+def _wait_lease(engine, take, base, slots, job_id, panel_id, cfg):
+    """Poll `take` until it answers a lease key. None when the profile is quarantined meanwhile (the job is failed, within
+    one poll) or the panel stopped."""
+    while (key := take()) is None:
+        if store.quarantined_any(engine, base, slots):
+            _fail_job(engine, job_id, QUARANTINED_WHILE_WAITING)
+            return None
+        with Session(engine, expire_on_commit=False) as s:
+            if stopped(s.get(ReviewPanel, panel_id), cfg):
+                return None
+        time.sleep(0.25)
+    return key
+
+
 def execute_job(engine, job_id, cfg, transport, attestation):
     owner = str(uuid4())
     with Session(engine, expire_on_commit=False) as s:
@@ -124,30 +156,33 @@ def execute_job(engine, job_id, cfg, transport, attestation):
         if job.status == "completed":
             return
         profile = job.profile
-    key = "profile:" + profile
+    # One numbered lease slot per panel that may run at once (spec B2), so up to pipeline_concurrency panels call one
+    # profile together. A panel's shots of one profile are serialized by their own lease first, so a panel holds at
+    # most one slot per profile: with slots equal to the panel cap a panel never waits for a slot another panel holds.
+    base = "profile:" + profile
+    slots = pipeline_cap()
+    seconds = cfg.job_timeout_seconds + 90
+    shot_key = f"{base}:panel:{panel.id}"
+    key = None
     uncertain = False
-    if store.quarantined(engine, key):
-        with Session(engine) as s:
-            job = s.get(ReviewJob, job_id)
-            job.status = "failed"
-            job.error = "Profile has an unknown in-flight request; operator recovery is required."
-            s.add(job)
-            s.commit()
+    if store.quarantined_any(engine, base, slots):
+        _fail_job(engine, job_id, "Profile has an unknown in-flight request; operator recovery is required.")
         return
-    # Across all processes/panels. Repeated shots on one profile are serialized.
-    while not store.acquire(engine, key, owner, cfg.job_timeout_seconds + 90):
-        if store.quarantined(engine, key):
-            with Session(engine) as s:
-                job = s.get(ReviewJob, job_id)
-                job.status = "failed"
-                job.error = "Profile quarantined after an uncertain request."
-                s.add(job)
-                s.commit()
-            return
-        with Session(engine, expire_on_commit=False) as s:
-            if stopped(s.get(ReviewPanel, panel.id), cfg):
-                return
-        time.sleep(0.25)
+    if _wait_lease(engine, lambda: shot_key if store.acquire(engine, shot_key, owner, seconds) else None,
+                   base, slots, job_id, panel.id, cfg) is None:
+        return
+    # Across all processes/panels: at most `slots` calls on one profile at a time.
+    key = _wait_lease(engine, lambda: store.acquire_slot(engine, base, owner, seconds, slots),
+                      base, slots, job_id, panel.id, cfg)
+    if key is None:
+        store.release(engine, shot_key, owner)
+        return
+    if store.quarantined_any(engine, base, slots):
+        # Quarantined between the last check and the claim: give the slot back and stop, as a waiting job does.
+        store.release(engine, key, owner)
+        store.release(engine, shot_key, owner)
+        _fail_job(engine, job_id, QUARANTINED_WHILE_WAITING)
+        return
     try:
         for _ in range(cfg.max_attempts_per_job):
             with Session(engine, expire_on_commit=False) as s:
@@ -297,10 +332,12 @@ def execute_job(engine, job_id, cfg, transport, attestation):
             if not error or uncertain or final:
                 return  # Negative verdicts are valid completions, never retried; nor is a cap refusal.
     finally:
+        # The quarantine sits on the slot this call held; quarantined_any then stops every slot of the profile.
         if uncertain:
             store.quarantine(engine, key, owner)
         else:
             store.release(engine, key, owner)
+        store.release(engine, shot_key, owner)  # the next shot then sees any quarantine and fails at once
 
 
 def aggregate(engine, round_id):
@@ -820,6 +857,14 @@ def process_panel(
     # Short renewable coordinator claim; profile claims outlive their hard HTTP deadlines.
     if not store.acquire(engine, key, owner, 60):
         return
+    with Session(engine) as s:
+        # Read again under the claim: another worker may have settled the panel between the read above and the claim, and
+        # a settled panel must never be set running again (spec B2: the same panel is never processed twice).
+        current = s.get(ReviewPanel, panel_id)
+        settled = not current or current.status not in ACTIVE
+    if settled:
+        store.release(engine, key, owner)
+        return
     heartbeat_stop = threading.Event()
     lease_lost = threading.Event()
 
@@ -995,17 +1040,51 @@ def process_passes(engine, stop_event=None, writer=call_answers_writer, auditor=
     answers.settle_interrupted(engine)
     answers.settle_expired(engine)
     with Session(engine, expire_on_commit=False) as s:
-        ids = list(
+        rows = list(
             s.exec(
-                select(ReviewAnswerPass.id)
+                select(ReviewAnswerPass.id, ReviewAnswerPass.proposal_id)
                 .where(ReviewAnswerPass.status == "queued")
                 .order_by(ReviewAnswerPass.created_at)
             ).all()
         )
-    for pass_id in ids:
+        busy = editor.kit_running_proposals(s)  # a pass waits for its proposal's running kit, as a panel does
+    for pass_id, proposal_id in rows:
         if stop_event is not None and stop_event.is_set():
             return
+        if proposal_id in busy:
+            continue
         process_pass(engine, pass_id, writer, auditor)
+
+
+def _start_daemon(fn, *args) -> Future:
+    """Run fn(*args) on a daemon thread and answer its Future. Daemon, so interpreter exit (a container stop) never joins
+    a running panel; an interrupted panel is left to its leases, as a restart leaves it."""
+    future = Future()
+
+    def run():
+        if not future.set_running_or_notify_cancel():
+            return
+        try:
+            future.set_result(fn(*args))
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True, name="review-panel").start()
+    return future
+
+
+def _pass_queued(engine) -> bool:
+    """Whether any owner-answer pass is queued (the rows process_passes selects), as one cheap existence query."""
+    with Session(engine) as s:
+        return s.exec(
+            select(ReviewAnswerPass.id).where(ReviewAnswerPass.status == "queued").limit(1)
+        ).first() is not None
+
+
+def _rotation_pending() -> bool:
+    from app.services import model_rotation
+
+    return model_rotation.rotation_pending()
 
 
 def run_worker(
@@ -1018,31 +1097,69 @@ def run_worker(
     answer_writer=call_answers_writer,
     poll_seconds=2,
 ):
-    from app.services.adversarial.dispatch import dispatch_pending
-    import logging
+    """The review loop: dispatch new reviews, keep up to pipeline_concurrency panels running at once (oldest first), and
+    run owner-answer passes (a queued pass takes a freed slot ahead of the next queued panel). Layout kits run on their own thread (editor.run_layout_worker).
 
+    The loop only starts panels; each runs on a daemon thread under its coordinator lease "panel:<id>", which keeps a
+    panel to one worker across loops and processes. A panel is not started while its proposal's layout kit is running,
+    so one proposal never has two of write, review, revision and kit at once."""
+    from app.services.adversarial.dispatch import dispatch_pending
+
+    from app.services import model_rotation
+
+    cap = pipeline_cap()
+    in_progress = {}  # panel id -> Future
+    hold = model_rotation.HoldLog(LOG, "review worker")
     while not stop_event.is_set():
         try:
+            # Reap first, so a slot a panel just freed is used in this iteration.
+            for panel_id, future in list(in_progress.items()):
+                if future.done():
+                    del in_progress[panel_id]
+                    error = future.exception()
+                    if error is not None:
+                        LOG.error("Review panel %s stopped with an error; durable work retained", panel_id,
+                                  exc_info=error)
             dispatch_pending(engine)
+            if hold.update(_rotation_pending()):
+                # A queued model rotation: start nothing new until the host has applied it (spec B5), so no panel or
+                # pass begins on one model and ends on the next. Running panels finish; the host waits for them.
+                stop_event.wait(poll_seconds)
+                continue
+            # A queued owner-answer pass takes a freed slot before the next queued panel, so a panel backlog never
+            # starves it into expiry (answers.settle_expired). It runs in this loop thread while fewer than cap panels
+            # are in progress; panels then start only with the slots that remain. At cap 1 that keeps the loop
+            # sequential: the pass runs between two panels, never beside one.
+            if len(in_progress) < cap and not stop_event.is_set() and _pass_queued(engine):
+                process_passes(engine, stop_event, answer_writer, auditor)
             with Session(engine, expire_on_commit=False) as s:
-                ids = list(
+                rows = list(
                     s.exec(
-                        select(ReviewPanel.id)
+                        select(ReviewPanel.id, ReviewPanel.proposal_id)
                         .where(ReviewPanel.status.in_(ACTIVE))
                         .order_by(ReviewPanel.created_at)
                     ).all()
                 )
-            for panel_id in ids:
+                busy = editor.kit_running_proposals(s)
+                # A panel another worker holds is skipped, so it never takes this loop's place ahead of the next panel.
+                held = store.held_keys(s, ["panel:" + str(panel_id) for panel_id, _ in rows])
+            for panel_id, proposal_id in rows:
                 if stop_event.is_set():
                     return
-                process_panel(engine, panel_id, transport_factory, reviser, auditor)
-            # Owner-answer passes run between panels.
-            process_passes(engine, stop_event, answer_writer, auditor)
-            if not stop_event.is_set():  # one kit per iteration: the next iteration dispatches and runs reviews first
-                editor.process_layout_jobs(engine)
+                if len(in_progress) >= cap:
+                    break
+                if panel_id in in_progress or proposal_id in busy or "panel:" + str(panel_id) in held:
+                    continue
+                in_progress[panel_id] = _start_daemon(
+                    process_panel, engine, panel_id, transport_factory, reviser, auditor
+                )
+            # Owner-answer passes run in this loop thread and count against the cap: one runs only while fewer than
+            # cap panels are in progress, and no panel starts while it runs (the loop is busy). At cap 1 a pass never
+            # overlaps a panel, as when panels ran one after another. This call also settles interrupted and expired
+            # passes each loop, and runs a pass queued while the panels above were being started.
+            if len(in_progress) < cap and not stop_event.is_set():
+                process_passes(engine, stop_event, answer_writer, auditor)
         except Exception:
             # DB outage or incomplete startup migration: queued work remains durable.
-            logging.getLogger(__name__).exception(
-                "Adversarial worker iteration failed; durable work retained"
-            )
+            LOG.exception("Adversarial worker iteration failed; durable work retained")
         stop_event.wait(poll_seconds)

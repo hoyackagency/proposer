@@ -31,7 +31,7 @@ def get_config(session: SessionDep):
 def set_config(payload: PanelConfig, session: SessionDep):
     if payload.schema_version != "2.0":
         raise HTTPException(
-            422, "New panels require the four-role, four-model registry (schema 2.0)."
+            422, "New panels require the four-role registry (schema 2.0)."
         )
     record = session.exec(
         select(AgentConfig)

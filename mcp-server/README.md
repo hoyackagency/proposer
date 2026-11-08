@@ -64,7 +64,7 @@ Proposals: `list_proposals`, `get_proposal`, `create_proposal`, `update_proposal
 Discovery: `interview_status`, `answer_interview_question`
 
 Authoring: `run_cross_examination`, `run_pain_chain`, `write_proposal_from_input`,
-`write_proposal`, `get_latest_draft`, `list_agent_runs`, `update_draft`, `regenerate_section`
+`write_proposal`, `get_write_job`, `get_latest_draft`, `list_agent_runs`, `update_draft`, `regenerate_section`
 
 Visuals (standard proposals): `generate_visuals`, `get_visuals`, `regenerate_visual`, `update_visual_slot`,
 `pick_cover`, `retry_cover`. For proposals created after the cover-judge deploy, the `cover-judge` Hermes vision
@@ -76,6 +76,14 @@ revised scene; it is not part of the automatic flow, so call it only when the ow
 Recordings and sources (read and review only; upload and Start transcription are the owner's actions in the UI):
 `list_recordings`, `list_sources`, `review_source`, `get_definition_preview`, `create_definition_snapshot`, then
 `write_proposal_from_input(definition_snapshot_id=...)`.
+
+Defensible estimation: `create_estimate_baseline`, `list_estimate_baselines`, `get_estimate_baseline`,
+`review_estimate_baseline`, `freeze_estimate_baseline`, `supersede_estimate_baseline` manage the baseline an engine run
+can bind to (`run_engines` accepts `inputs.baseline_id` of a frozen baseline). `explain_engine_calculation` reads a run's
+calculation trace (optionally one `node_id` with its children), `verify_engine_run` checks the stored hashes,
+`replay_engine_run` re-runs the engines over the run's archived inputs and constants, and `list_estimate_audit` lists the
+audit trail. `get_engine_run_findings` lists the evidence findings of any run, and `record_independent_check`,
+`list_independent_checks` and `reconcile_independent_check` manage independent checks of a run's P50. Every request carries `X-Proposer-Channel: mcp` so the audit records the channel.
 
 Documents: `generate_document`, `list_documents`, `get_document_preview`,
 `get_document_download_url`
@@ -109,7 +117,8 @@ Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposa
 4. (Optional) `run_cross_examination`, `run_pain_chain`.
 5. `write_proposal` / `write_proposal_from_input` (add `engagement_kind=greenfield|brownfield|audit`
    for a fixed-price planning engagement; the draft then carries `planning_table` and no
-   implementation price).
+   implementation price). Writes are background jobs: poll `get_write_job` every 30-60 s until
+   `completed` or `failed`.
 6. Poll `get_review_status` until `terminal` is true (one review plus one master revision, usually
    15-30 minutes once the panel starts, though the master revision alone may take up to 30; not
    counting time queued behind other reviews). The panel's 90-minute time budget also counts from

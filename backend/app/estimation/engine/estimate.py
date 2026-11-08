@@ -16,7 +16,7 @@ from app.estimation.engine.milestones import (
 from app.estimation.engine.pdr import MeasuredPdr, PdrSelection, select_pdr
 from app.estimation.engine.rounding import DisplayedHours, hierarchical_round
 from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement
-from app.estimation.engine.sizing import base_function_list, item_sfp, sfp
+from app.estimation.engine.sizing import base_function_list, item_sfp, item_weight_id, sfp
 from app.estimation.engine.uncertainty import allocate, flag_class, mean_multiplier, multiplier
 from app.estimation.registry import Registry
 
@@ -50,6 +50,7 @@ class ItemEstimate:
     ai_hours: Decimal
     base: Decimal                       # in-scope hours minus the AI adjustment (T_i)
     base_activity_hours: dict[str, Decimal]
+    weight_id: str = ""                 # the registry id of the item's SFP weight (for the calculation trace)
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,8 @@ class Estimate:
     flags: tuple[str, ...] = field(default_factory=tuple)
     plan: tuple[ResolvedMilestone, ...] | None = None        # WS6: the resolved owner milestone plan
     plan_displayed: dict[int, DisplayedHours] | None = None  # its hours, rounded milestone -> line
+    development_type: str = "new_development"                # read by the calculation trace (activity ratio ids)
+    cv_class_by_requirement: dict[str, str] = field(default_factory=dict)  # K-FLAGMAP class behind each CV
 
     def displayed_milestone_requirements(self, percentile: int) -> list[tuple[str, list[tuple[str, Decimal]]]]:
         """(milestone id, [(R-id or plan line key, displayed hours)]) in the order pricing reads them."""
@@ -197,11 +200,13 @@ def build_estimate(
             ai_hours += cut
             base_acts[a] -= cut
         base_i = sum(base_acts.values(), Decimal(0))
-        items.append(ItemEstimate(item.item_id, item.primary_r_id, size_i, level1, split, decision.r, decision.reason, ai_hours, base_i, base_acts))
+        items.append(ItemEstimate(item.item_id, item.primary_r_id, size_i, level1, split, decision.r, decision.reason, ai_hours, base_i, base_acts,
+                                  item_weight_id(item)))
     r_order = [r.r_id for r in scoped if any(i.primary_r_id == r.r_id for i in items)]
     base_by_r = {r: sum((i.base for i in items if i.primary_r_id == r), Decimal(0)) for r in r_order}
     req_by_id = {r.r_id: r for r in scoped}
-    cv_by_r = {r: reg[f"cv.{flag_class(req_by_id[r].flags.count())}"] for r in r_order}
+    cv_class_by_r = {r: flag_class(req_by_id[r].flags.count()) for r in r_order}
+    cv_by_r = {r: reg[f"cv.{cv_class_by_r[r]}"] for r in r_order}
     base_total = sum(base_by_r.values(), Decimal(0))
     level1_total = sum((i.level1 for i in items), Decimal(0))
     ai_total = sum((i.ai_hours for i in items), Decimal(0))
@@ -279,4 +284,6 @@ def build_estimate(
         flags=selection.flags,
         plan=plan,
         plan_displayed=plan_displayed,
+        development_type=options.development_type,
+        cv_class_by_requirement=cv_class_by_r,
     )

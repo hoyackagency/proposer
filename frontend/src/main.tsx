@@ -1,4 +1,6 @@
 import { CommercialTerms } from "./CommercialTerms";
+import { ModelsReview } from "./ModelsReview";
+import { ModelPresets } from "./ModelPresets";
 import { AdversarialReview } from "./AdversarialReview";
 import { EngineRuns, ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
 import { VisualsPanel } from "./VisualsPanel";
@@ -96,6 +98,7 @@ function AppShell() {
         <NavLink to="/campaigns" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Campaigns</NavLink>
         <NavLink to="/contracts" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Contracts</NavLink>
         <NavLink to="/agents" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Agents</NavLink>
+        <NavLink to="/settings" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Settings</NavLink>
         <NavLink to="/profile" className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>Company Profile</NavLink>
       </HStack>
       <Routes>
@@ -107,6 +110,7 @@ function AppShell() {
         <Route path="/campaigns" element={<CampaignsView />} />
         <Route path="/contracts" element={<ContractsView />} />
         <Route path="/agents" element={<AgentsView />} />
+        <Route path="/settings" element={<SettingsView />} />
         <Route path="/profile" element={<CompanyProfileView />} />
         <Route path="*" element={<Navigate to="/proposals" replace />} />
       </Routes>
@@ -360,6 +364,15 @@ function CampaignsView() {
 
 function AgentsView() {
   return <AgentConfigManager />;
+}
+
+function SettingsView() {
+  return (
+    <Stack spacing={10}>
+      <ModelPresets />
+      <ModelsReview />
+    </Stack>
+  );
 }
 
 function ProposalsView() {

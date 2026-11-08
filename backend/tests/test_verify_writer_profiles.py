@@ -20,16 +20,7 @@ vap = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(vap)
 
 SPEC = vap.harness.load()
-REVIEWERS = {
-    f"adversary-{role}-{family}": model
-    for family, model in (
-        ("sol", "gpt-5.6-sol"),
-        ("astra", "gpt-6-astra"),
-        ("deepseek", "deepseek-v4.1-flash"),
-        ("grok", "grok-4.6"),
-    )
-    for role in ("ceo", "cfo", "coo", "cto")
-}
+REVIEWERS = {name: profile.model for name, profile in SPEC.profiles.items() if profile.kind == "reviewer"}
 # Every declared profile that is not a reviewer: the specialists and the art-director.
 WRITERS = {name: p.model for name, p in SPEC.profiles.items() if p.kind != "reviewer"}
 UNKNOWN_GATEWAY = {"api_server_max_normalized_text_length": None, "api_server_source": None}
@@ -93,7 +84,13 @@ def warning_for(err: str, name: str) -> str:
 
 
 def test_the_declaration_is_the_reviewer_set_plus_the_writers():
-    assert {n: p.model for n, p in SPEC.profiles.items() if p.kind == "reviewer"} == REVIEWERS
+    seats = {
+        f"adversary-{role}-{family}"
+        for family in ("sol", "astra", "deepseek", "grok")
+        for role in ("ceo", "cfo", "coo", "cto")
+    }
+    assert set(REVIEWERS) == seats
+    assert all(REVIEWERS.values())
     assert {"proposal-writer", "art-director", "proposal-estimator", "commitment-auditor"} <= set(WRITERS)
 
 
@@ -105,7 +102,10 @@ def test_every_declared_profile_is_attested_with_the_reviewer_record_shape(herme
     assert set(manifest["profiles"]) == set(REVIEWERS) | set(WRITERS) == set(SPEC.profiles)
     writer = manifest["profiles"]["proposal-writer"]
     assert set(writer) == set(manifest["profiles"]["adversary-ceo-sol"])
-    assert writer["model"] == "gpt-6-astra" and writer["context_tokens"] == 32768
+    assert writer["model"] == SPEC.profiles["proposal-writer"].model
+    # Context comes from verified_models in the declaration, never from --context-tokens; null for a model not listed.
+    assert writer["context_tokens"] == SPEC.verified_models.get(writer["model"])
+    assert {manifest["profiles"][name]["context_tokens"] for name in REVIEWERS} == {262144}
     assert writer["tools_enabled"] is False and writer["memory_enabled"] is False and writer["fallback_enabled"] is False
     assert writer["reasoning_effort"] == "high" and writer["max_turns"] == 4
     assert len(writer["config_sha256"]) == 64 and len(writer["persona_sha256"]) == 64
@@ -115,10 +115,10 @@ def test_every_declared_profile_is_attested_with_the_reviewer_record_shape(herme
 
 
 def test_the_writer_model_is_recorded_not_asserted(hermes_root):
-    # Hermes owns the writer's model; the attestation records what config.yaml says. The context window given on the
-    # command line was verified for the four reviewer models only, so a writer on another model records none.
+    # Hermes owns the writer's model; the attestation records what config.yaml says. A model outside verified_models
+    # records no context window.
     write_profile(hermes_root, "proposal-writer", isolated_config("kimi-k2-thinking"))
-    manifest = vap.verify(hermes_root, 32768)
+    manifest = vap.verify(hermes_root)
     assert manifest["profiles"]["proposal-writer"]["model"] == "kimi-k2-thinking"
     assert manifest["profiles"]["proposal-writer"]["context_tokens"] is None
 
@@ -147,14 +147,14 @@ def test_a_missing_reviewer_stops_the_manifest(hermes_root):
 
     shutil.rmtree(hermes_root / "profiles" / "adversary-cto-grok")
     with pytest.raises(ValueError, match="adversary-cto-grok: not provisioned"):
-        vap.verify(hermes_root, 32768)
+        vap.verify(hermes_root)
 
 
 def test_a_reviewer_on_another_model_stops_the_manifest(hermes_root):
     with_config(lambda cfg: cfg["model"].__setitem__("default", "gpt-6-astra"))(
         hermes_root / "profiles" / "adversary-ceo-sol")
     with pytest.raises(ValueError, match="adversary-ceo-sol"):
-        vap.verify(hermes_root, 32768)
+        vap.verify(hermes_root)
 
 
 def test_spec_option_attests_another_declaration(hermes_root, monkeypatch, tmp_path_factory, capsys):
@@ -233,12 +233,109 @@ def test_verify_never_raises_for_a_writer_profile(hermes_root):
     # verify() keeps its contract for callers that want only the manifest: a broken writer is left out, no exception.
     write_profile(hermes_root, "proposal-writer", isolated_config("gpt-6-astra"))
     (hermes_root / "profiles" / "proposal-writer" / "SOUL.md").unlink()
-    manifest = vap.verify(hermes_root, 32768)
+    manifest = vap.verify(hermes_root)
     assert set(manifest["profiles"]) == set(REVIEWERS)
 
 
 def test_reviewer_attestation_is_unchanged_by_writer_profiles(hermes_root):
-    before = vap.verify(hermes_root, 32768)["profiles"]
+    before = vap.verify(hermes_root)["profiles"]
     write_profile(hermes_root, "proposal-writer", isolated_config("gpt-6-astra"))
-    after = vap.verify(hermes_root, 32768)["profiles"]
+    after = vap.verify(hermes_root)["profiles"]
     assert {name: after[name] for name in REVIEWERS} == before
+
+
+# --- a pending override names its profile (C1) ------------------------------------------------------------------------
+
+PENDING = ("profile {} has a pending override in hermes/state/profile-overrides.yaml that is not applied; "
+           "apply it or remove the entry")
+
+
+def _declaration_with_override(tmp_path_factory, overrides: dict) -> Path:
+    decl = tmp_path_factory.mktemp("repo-hermes")
+    (decl / "profiles.yaml").write_bytes(vap.harness.DEFAULT.read_bytes())
+    (decl / "state").mkdir()
+    (decl / "state" / "profile-overrides.yaml").write_text(yaml.safe_dump(overrides))
+    return decl / "profiles.yaml"
+
+
+def test_a_pending_reviewer_override_stops_the_manifest_with_the_profile_named(hermes_root, tmp_path_factory):
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(tmp_path_factory, {"adversary-ceo-sol": {"model": "grok-4.6"}})
+    with pytest.raises(ValueError) as caught:
+        vap.attest(hermes_root, vap.harness.load(spec_path),
+                   declared=vap.harness.load(spec_path, apply_overrides=False))
+    assert str(caught.value) == PENDING.format("adversary-ceo-sol")
+
+
+def test_a_pending_writer_override_fails_attestation_with_the_profile_named(
+        hermes_root, tmp_path_factory, monkeypatch, capsys):
+    """A writer still never stops the reviewers' manifest: it is left out, named, and the command exits 1."""
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(tmp_path_factory, {"proposal-writer": {"model": "grok-4.6"}})
+    monkeypatch.setattr(vap, "attest_gateway", lambda hermes_root, explicit=None: dict(UNKNOWN_GATEWAY))
+    output = hermes_root / "manifest.json"
+    code = vap.main(["--hermes-root", str(hermes_root), "--output", str(output), "--context-tokens", "32768",
+                     "--spec", str(spec_path)])
+    assert code == 1
+    assert PENDING.format("proposal-writer") in capsys.readouterr().err
+    assert "proposal-writer" not in json.loads(output.read_text())["profiles"]
+
+
+def test_the_manifest_refresh_names_a_pending_override(hermes_root, tmp_path_factory, monkeypatch, capsys):
+    """The 24 h refresh unit runs the script with the default declaration (no --spec)."""
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(tmp_path_factory, {"adversary-cto-grok": {"model": "gpt-6-astra"}})
+    monkeypatch.setattr(vap.harness, "DEFAULT", spec_path)
+    monkeypatch.setattr(vap, "attest_gateway", lambda hermes_root, explicit=None: dict(UNKNOWN_GATEWAY))
+    output = hermes_root / "manifest.json"
+    code = vap.main(["--hermes-root", str(hermes_root), "--output", str(output), "--context-tokens", "32768"])
+    assert code == 1
+    err = capsys.readouterr().err
+    assert PENDING.format("adversary-cto-grok") in err
+    assert err.strip() != "error: no manifest written"
+    assert not output.exists()
+
+
+def test_an_applied_override_attests(hermes_root, tmp_path_factory, monkeypatch):
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(tmp_path_factory, {"proposal-writer": {"model": "grok-4.6"}})
+    with_config(lambda cfg: cfg["model"].__setitem__("default", "grok-4.6"))(hermes_root / "profiles" / "proposal-writer")
+    manifest, problems = vap.attest(hermes_root, vap.harness.load(spec_path),
+                                    declared=vap.harness.load(spec_path, apply_overrides=False))
+    assert problems == [] and "proposal-writer" in manifest["profiles"]
+
+
+def test_every_pending_reviewer_is_named_in_one_message(hermes_root, tmp_path_factory):
+    write_writers(hermes_root)
+    spec_path = _declaration_with_override(
+        tmp_path_factory, {"adversary-ceo-sol": {"model": "grok-4.6"}, "adversary-cto-grok": {"model": "gpt-6-astra"}})
+    with pytest.raises(ValueError) as caught:
+        vap.attest(hermes_root, vap.harness.load(spec_path),
+                   declared=vap.harness.load(spec_path, apply_overrides=False))
+    message = str(caught.value)
+    assert "adversary-ceo-sol" in message and "adversary-cto-grok" in message
+    assert "pending overrides in hermes/state/profile-overrides.yaml" in message
+
+
+def test_the_seeded_verified_models_cover_the_reviewer_models_at_262144():
+    assert {m: SPEC.verified_models.get(m) for m in set(REVIEWERS.values())} == {m: 262144 for m in set(REVIEWERS.values())}
+
+
+def test_context_tokens_come_from_verified_models_not_the_command_line(hermes_root, tmp_path, monkeypatch):
+    spec_path = tmp_path / "spec" / "profiles.yaml"
+    spec_path.parent.mkdir()
+    data = yaml.safe_load(vap.harness.DEFAULT.read_text())
+    data["verified_models"] = {**data["verified_models"], "gpt-6-astra": 131072}
+    for name, entry in data["profiles"].items():
+        entry["soul"] = str(vap.harness.DEFAULT.parent / entry["soul"])
+    spec_path.write_text(yaml.safe_dump(data))
+    write_writers(hermes_root, skip=("proposal-writer",))
+    write_profile(hermes_root, "proposal-writer", isolated_config("kimi-k2-thinking"))
+    monkeypatch.setattr(vap, "attest_gateway", lambda hermes_root, explicit=None: dict(UNKNOWN_GATEWAY))
+    output = hermes_root / "manifest.json"
+    vap.main(["--hermes-root", str(hermes_root), "--output", str(output), "--context-tokens", "32768",
+              "--spec", str(spec_path)])
+    profiles = json.loads(output.read_text())["profiles"]
+    assert profiles["adversary-ceo-astra"]["context_tokens"] == 131072
+    assert profiles["adversary-ceo-sol"]["context_tokens"] == 262144
+    assert profiles["proposal-writer"]["context_tokens"] is None

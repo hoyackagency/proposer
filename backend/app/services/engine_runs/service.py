@@ -3,20 +3,28 @@
 
 import hashlib
 import json
+import logging
 from decimal import Decimal
 from uuid import UUID
 
 from sqlmodel import Session, select
 
+from app.estimation.methods.packages import LaborCostBasis
+from app.estimation.canonical import canonical_json, sha256_of
+from app.estimation.methods.catalog_loader import load_catalog
 from app.estimation.registry import default_paths, registry
 from app.models import Proposal
 from app.models.engine_run import EngineRun
+from app.models.estimation_evidence import EngineRunTrace
 from app.services.company_profile import get_profile
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import Commercial, EngineRunInput
 from app.services.pricing.sliding_rate import load_plan
 
+logger = logging.getLogger(__name__)
+
 ENGINE_VERSION = "ws3a-1"
+METHODS_ENGINE = "mm-1"  # the mixed-method path (work packages); recorded only on runs that take it
 PLAN_VERSION = "v1.4"
 
 
@@ -27,6 +35,11 @@ def constants_hash() -> str:
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+def artifacts_hash(versions: dict, artifacts: dict) -> str:
+    """The hash over a run's versions and artifact manifest (R10): the stored JSON is re-read before hashing."""
+    return sha256_of({"versions": versions, "artifacts": artifacts})
 
 
 def _plain(value) -> Decimal:
@@ -73,27 +86,69 @@ def current_commercial(session: Session, proposal: Proposal) -> Commercial:
     )
 
 
+def current_labor_cost(session: Session) -> LaborCostBasis:
+    """Hoyack's labor cost rates from the company profile (ECO-01); ``rates`` is None when none are set."""
+    rates = get_profile(session).labor_cost_rates
+    return LaborCostBasis(rates=None if not rates else {role: Decimal(str(rate)) for role, rate in rates.items()})
+
+
 def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp") -> EngineRun:
     proposal = _proposal(session, proposal_id)
-    stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal)})
+    # labor cost is service-stamped, never trusted from the caller: only a run with work packages carries it
+    stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal),
+                                        "labor_cost": current_labor_cost(session) if inputs.packages else None})
+    snapshot_text = snapshot_id = None
+    if inputs.baseline_id is not None:
+        from app.services.estimation_evidence.baselines import bound_snapshot, get_baseline  # engine_pricing imports this module
+
+        baseline = get_baseline(session, proposal_id, inputs.baseline_id)
+        if baseline.status != "frozen":
+            raise ValueError("bind a frozen baseline")
+        if sha256_of([r.model_dump(mode="json") for r in inputs.requirements]) != baseline.requirements_sha256:
+            raise ValueError(f"the run's requirements differ from baseline revision {baseline.revision}")
+        snapshot = bound_snapshot(session, baseline)  # re-hashes the stored baseline and snapshot (ValueError -> 409)
+        snapshot_text, snapshot_id = snapshot.text, str(snapshot.id)
+    from app.services.estimation_evidence.artifacts import artifact_manifest  # it reads ENGINE_VERSION from here
+
     reg = registry()
-    result = run_engines(stamped, reg, load_plan(reg))
+    catalog = load_catalog() if stamped.packages else None  # the live catalog; the manifest archives the same files
+    result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog)
+    # Payload columns are write-once (ImmutablePayloadError): compute every one before the first INSERT.
+    inputs_json = stamped.model_dump_json()
+    manifest = {**artifact_manifest(session), "quote_locators": result.quote_locators}
+    if result.trace_error is not None:
+        manifest["trace_error"] = result.trace_error
+    versions = {"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}
+    if catalog is not None:
+        versions["methods_engine"] = METHODS_ENGINE
+        versions["methods_catalog"] = catalog.version
     run = EngineRun(
         proposal_id=proposal_id,
+        schema_version=2,
+        legacy_evidence_status="assessed",
+        baseline_id=inputs.baseline_id,
         created_by=created_by,
         status=result.status,
         reason=result.reason,
-        inputs_json=stamped.model_dump_json(),
+        inputs_json=inputs_json,
         outputs_json=json.dumps(result.outputs),
-        versions_json=json.dumps({"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}),
+        inputs_sha256=sha256_of(json.loads(inputs_json)),
+        outputs_sha256=sha256_of(result.outputs),
+        artifacts_json=json.dumps(manifest),
+        versions_json=json.dumps(versions),
+        artifacts_sha256=artifacts_hash(versions, manifest),
     )
     session.add(run)
+    if result.trace is not None:
+        session.flush()  # the run row first: the trace's run_id references it; one transaction, one commit
+        session.add(EngineRunTrace(run_id=run.id, nodes_json=canonical_json(result.trace), sha256=sha256_of(result.trace),
+                                   node_count=len(result.trace)))
     session.commit()
     session.refresh(run)
     return run
 
 
-def adopt(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
+def adopt(session: Session, proposal_id: UUID, run_id: UUID, channel: str = "ui") -> EngineRun:
     proposal = _proposal(session, proposal_id)
     _require_review_settled(session, proposal_id)
     run = get_run(session, proposal_id, run_id)
@@ -104,16 +159,29 @@ def adopt(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
         session.add(other)
     run.adopted = True
     offer = proposal.engine_offer
+    cleared = None
     if offer and offer.get("run_id") != str(run.id):
+        cleared = offer
         proposal.engine_offer_json = None
         session.add(proposal)
     session.add(run)
+    from app.services.estimation_evidence.audit import record_event
+
+    record_event(session, proposal_id, "run", run.id, "adopt", channel, {"run_id": str(run.id), "cleared_offer": cleared})
     session.commit()
     session.refresh(run)
     return run
 
 
-def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) -> dict:
+def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str, exception_reason: str | None = None,
+              channel: str = "ui") -> dict:
+    from datetime import datetime, timezone
+
+    from app.services.engine_pricing import ConflictError
+    from app.services.estimation_evidence.audit import record_event
+    from app.services.estimation_evidence.findings import evidence_findings
+    from app.services.estimation_evidence.replay import verify_run
+
     proposal = _proposal(session, proposal_id)
     _require_review_settled(session, proposal_id)
     run = get_run(session, proposal_id, run_id)
@@ -122,9 +190,27 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) ->
     rows = {r["row_id"]: r for r in run.outputs.get("client", {}).get("menu", [])}
     if row_id not in rows or not rows[row_id].get("priced"):
         raise ValueError(f"row {row_id} is not a priced row of this run")
-    offer = {"run_id": str(run.id), "row_id": row_id}
+    if verify_run(run).status == "altered":
+        logger.info("engine offer refused: proposal %s run %s codes payload_altered", proposal_id, run.id)
+        raise ConflictError("the run payload was altered; it cannot be offered")  # no waiver
+    reason = (exception_reason or "").strip()
+    selectable = rows[row_id].get("selectable") is not False
+    if not selectable and not reason:
+        raise ValueError(f"row {row_id} needs owner review: send exception_reason to offer it")
+    offer: dict = {"run_id": str(run.id), "row_id": row_id}
+    if not selectable:
+        offer["exception"] = {"reason": reason, "channel": channel,
+                              "recorded_at": datetime.now(timezone.utc).isoformat()}
+    findings = evidence_findings(session, run, offer)
+    blocking = [f.code for f in findings if f.severity == "block"]
+    if blocking:
+        logger.info("engine offer refused: proposal %s run %s codes %s", proposal_id, run.id, ",".join(blocking))
+        raise ConflictError("the run has blocking evidence findings and cannot be offered: " + ", ".join(blocking))
     proposal.engine_offer_json = json.dumps(offer)
     session.add(proposal)
+    record_event(session, proposal_id, "offer", run.id, "set", channel,
+                 {"row_id": row_id, "selectable": selectable, "exception_reason": reason or None,
+                  "findings": [f.code for f in findings]})
     from app.services.layout import editor
 
     editor.try_enqueue(session, proposal_id, reason="offer_changed")
@@ -132,11 +218,16 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str) ->
     return offer
 
 
-def clear_offer(session: Session, proposal_id: UUID) -> dict:
+def clear_offer(session: Session, proposal_id: UUID, channel: str = "ui") -> dict:
+    from app.services.estimation_evidence.audit import record_event
+
     proposal = _proposal(session, proposal_id)
     _require_review_settled(session, proposal_id)
+    previous = proposal.engine_offer
     proposal.engine_offer_json = None
     session.add(proposal)
+    record_event(session, proposal_id, "offer", (previous or {}).get("run_id") or proposal_id, "clear", channel,
+                 {"previous": previous})
     session.commit()
     return {"offer": None}
 

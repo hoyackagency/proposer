@@ -242,8 +242,8 @@ def test_kit_prompt_omits_template_blocks_and_keeps_prose():
 
 
 def test_layout_jobs_wait_while_a_panel_is_active(env, monkeypatch):
-    """Spec §5.5: the layout editor never starts while a panel or answers pass is active. The worker loop is one thread, so a
-    queued job waits (stays queued, is not failed) while any panel is active, and runs once the panel has settled."""
+    """A kit never starts while its own proposal's review is in progress: the queued job waits (stays queued, is not failed)
+    while the proposal's panel is active, and runs once the panel has settled."""
     engine, pid = env
     seen = []
     monkeypatch.setattr(hermes_client, "chat_json_raw", scripted_call(
@@ -263,7 +263,7 @@ def test_layout_jobs_wait_while_a_panel_is_active(env, monkeypatch):
 
 def test_review_terminal_enqueues_kit(env, monkeypatch):
     """finish() queues the kit in the transaction that settles the panel, for the draft that is final afterwards (here
-    the master revision); the worker loop then runs layout jobs after the answer passes, every iteration."""
+    the master revision); the layout-worker thread then runs layout jobs (spec B2: no longer the review loop)."""
     engine, pid = env
     FakeTransport.behavior = "negative"
     panel = launch(env)
@@ -285,8 +285,13 @@ def test_review_terminal_enqueues_kit(env, monkeypatch):
         return 0
 
     monkeypatch.setattr(editor, "process_layout_jobs", fake_process)
-    run_worker(engine, stop, transport_factory=FakeTransport, poll_seconds=0)
+    editor.run_layout_worker(engine, stop, poll_seconds=0)
     assert calls == [engine]
+    from app.services.adversarial import worker as review_worker
+    review_stop = threading.Event()
+    monkeypatch.setattr(review_worker, "process_passes", lambda *a, **k: review_stop.set())  # one full iteration
+    run_worker(engine, review_stop, transport_factory=FakeTransport, poll_seconds=0)
+    assert calls == [engine]   # the review loop runs no kit
 
 
 def test_owner_edit_enqueues_kit(env):
@@ -323,10 +328,10 @@ def second_proposal(engine, pid):
     return b_id
 
 
-def test_one_kit_job_per_call_so_a_new_panel_runs_first(env, monkeypatch):
-    """F2 (design §5.5: a kit never starts while a panel or answers pass is active): two queued kits for proposals A and B; a review
-    panel on A starts during A's kit call (the reviewer's probe). The call takes one job off the queue and returns, so B's kit does not
-    start while that panel is active (B's own per-proposal check would not stop it), and the worker loop runs the panel first."""
+def test_one_kit_job_per_call_and_other_panels_do_not_hold_a_kit(env, monkeypatch):
+    """Two queued kits for proposals A and B; a review panel on A starts during A's kit call. Each call takes one job off the
+    queue. Kits run on their own thread now (spec B2), so B's kit runs while A's panel is active: only a proposal's own review
+    holds its kit. A queued kit on A waits for A's panel."""
     from app.models.adversarial import ReviewPanel
     from app.services.adversarial import service as review_service
     engine, pid = env
@@ -350,9 +355,14 @@ def test_one_kit_job_per_call_so_a_new_panel_runs_first(env, monkeypatch):
     with Session(engine) as s:
         assert s.get(AgentRun, first).status == "completed" and s.get(AgentRun, second).status == "queued"
         assert s.get(ReviewPanel, started[0]).status in review_service.ACTIVE
-    assert editor.process_layout_jobs(engine) == 0 and len(seen) == 1   # the panel is active: the second kit waits
+        third = editor.enqueue_layout_kit(s, pid, reason="on_demand").id
+        s.commit()
+    assert editor.process_layout_jobs(engine) == 1 and len(seen) == 2   # B's kit runs beside A's panel
     with Session(engine) as s:
-        assert s.get(AgentRun, second).status == "queued"
+        assert s.get(AgentRun, second).status == "completed"
+    assert editor.process_layout_jobs(engine) == 0 and len(seen) == 2   # A's own panel holds A's kit
+    with Session(engine) as s:
+        assert s.get(AgentRun, third).status == "queued"
 
 
 def test_upwork_safe_toggle_makes_the_kit_stale(env, monkeypatch):

@@ -42,3 +42,36 @@ def longest_chain(hours: dict[str, Decimal], depends_on: dict[str, list[str]], k
         if candidate[0] > result[0]:
             result = candidate
     return result
+
+
+def wait_aware_chain(hours: dict[str, Decimal], waits: dict[str, Decimal], depends_on: dict[str, list[str]],
+                     pace: Decimal) -> tuple[Decimal, list[str]]:
+    """Longest chain in weeks through ``depends_on``, each node weighing ``hours / pace + wait_weeks``.
+
+    Waits are elapsed time only (a procurement lead time, a client review): they lengthen the chain, never the effort.
+    A dependency without hours is skipped; a cycle raises DependencyError."""
+    memo: dict[str, tuple[Decimal, list[str]]] = {}
+    visiting: set[str] = set()
+
+    def best(key: str) -> tuple[Decimal, list[str]]:
+        if key in memo:
+            return memo[key]
+        if key in visiting:
+            raise DependencyError(f"dependency cycle through {key}")
+        visiting.add(key)
+        before: tuple[Decimal, list[str]] = (Decimal(0), [])
+        for dep in sorted(depends_on.get(key, ())):
+            if dep in hours:
+                candidate = best(dep)
+                if candidate[0] > before[0]:
+                    before = candidate
+        visiting.discard(key)
+        memo[key] = (before[0] + hours[key] / pace + waits.get(key, Decimal(0)), [*before[1], key])
+        return memo[key]
+
+    result: tuple[Decimal, list[str]] = (Decimal(0), [])
+    for key in sorted(hours):
+        candidate = best(key)
+        if candidate[0] > result[0]:
+            result = candidate
+    return result

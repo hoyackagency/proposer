@@ -23,7 +23,7 @@ if [ "$MODE" = "docker" ]; then
   # Compose names the project after the directory; from the main checkout that is `proposer`, the LIVE project, and
   # `down --remove-orphans` below would stop the live db, backend and frontend. Pin a separate project for the gate.
   export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-proposer-gate}"
-  docker compose --profile test build tests || exit $?
+  docker compose --profile test build --build-arg "GIT_COMMIT=$(git rev-parse HEAD)" tests || exit $?
   docker compose --profile test run --rm tests
   status=$?
   docker compose --profile test down --remove-orphans >/dev/null 2>&1 || true

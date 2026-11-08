@@ -38,6 +38,7 @@ def test_the_app_settings_have_both_workers_off_and_no_comfy_key() -> None:
     cache, so it is main.settings that must be guarded.)"""
     settings = main.settings
     assert (settings.visuals_worker_enabled, settings.adversarial_worker_enabled, settings.comfy_cloud_api_key) == (False, False, None)
+    assert settings.write_worker_enabled is False
 
 
 def test_starting_the_app_under_test_starts_no_worker_thread(monkeypatch) -> None:
@@ -45,4 +46,73 @@ def test_starting_the_app_under_test_starts_no_worker_thread(monkeypatch) -> Non
     before = {thread.name for thread in threading.enumerate()}
     with TestClient(main.app):
         started = {thread.name for thread in threading.enumerate()} - before
-    assert not started & {"visuals-worker", "adversarial-worker"}
+    assert not started & {"visuals-worker", "adversarial-worker", "layout-worker", "write-worker"}
+
+
+def test_the_write_worker_recovers_interrupted_writes_before_it_starts(monkeypatch) -> None:
+    """With the write worker on, startup first settles writes a restart cut, then starts the worker thread."""
+    from app.services import write_jobs
+
+    order = []
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(write_jobs, "recover_interrupted", lambda engine: order.append("recover") or 0)
+    monkeypatch.setattr(write_jobs, "run_write_worker", lambda engine, stop: order.append("worker"))
+    monkeypatch.setattr(main.settings, "write_worker_enabled", True)
+    with TestClient(main.app):
+        pass
+    for thread in threading.enumerate():
+        if thread.name == "write-worker":
+            thread.join(timeout=5)
+    assert order == ["recover", "worker"]
+
+
+def test_startup_recovers_interrupted_writes_even_with_the_worker_off(monkeypatch) -> None:
+    from app.services import write_jobs
+
+    order = []
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(write_jobs, "recover_interrupted", lambda engine: order.append("recover") or 0)
+    monkeypatch.setattr(write_jobs, "run_write_worker", lambda engine, stop: order.append("worker"))
+    assert main.settings.write_worker_enabled is False
+    with TestClient(main.app):
+        pass
+    assert order == ["recover"]
+
+
+def test_startup_recovery_skips_a_database_without_the_table(monkeypatch) -> None:
+    import app.core.db as db
+    from sqlalchemy.pool import StaticPool
+
+    from app.services import write_jobs
+
+    bare = db.make_engine("sqlite://", poolclass=StaticPool)
+    monkeypatch.setattr(write_jobs, "recover_interrupted", lambda engine: (_ for _ in ()).throw(AssertionError("ran")))
+    assert write_jobs.recover_at_startup(bare) == 0
+    bare.dispose()
+
+
+def test_the_review_worker_starts_the_layout_worker_beside_it(monkeypatch) -> None:
+    """Spec B2: layout kits run on their own thread, started with the review worker, so a kit never waits behind panels."""
+    import app.services.adversarial.worker as review_worker
+    from app.services.layout import editor
+
+    gate, both, lock, names = threading.Event(), threading.Event(), threading.Lock(), []
+
+    def fake(engine, stop):
+        with lock:
+            names.append(threading.current_thread().name)
+            if len(names) == 2:
+                both.set()
+        gate.wait(5)
+
+    monkeypatch.setattr(main, "init_db", lambda: None)
+    monkeypatch.setattr(review_worker, "run_worker", fake)
+    monkeypatch.setattr(editor, "run_layout_worker", fake)
+    monkeypatch.setattr(main.settings, "adversarial_worker_enabled", True)
+    try:
+        with TestClient(main.app):
+            pass
+        assert both.wait(5)
+    finally:
+        gate.set()
+    assert sorted(names) == ["adversarial-worker", "layout-worker"]

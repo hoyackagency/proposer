@@ -1,7 +1,7 @@
 """The layout editor: the sidecar run that prepares the layout kit for a finished draft (spec §5.5).
 
 A kit job is an AgentRun named `layout_editor` (never `proposal_writer`, so the latest-draft queries, the review outbox and the
-finalized-run check never see it): queued by a trigger, processed in the review worker's loop through the `layout-editor` Hermes
+finalized-run check never see it): queued by a trigger, processed on the layout-worker thread through the `layout-editor` Hermes
 profile, and read back by the export as the newest completed kit whose `draft_hash` equals the hash of the draft being exported.
 The export itself never waits for it and never calls a model.
 
@@ -22,7 +22,6 @@ from sqlmodel import Session, select
 
 from app.core.config import get_settings
 from app.models import AgentRun, Client, PricingModel, Proposal
-from app.models.adversarial import ReviewAnswerPass, ReviewPanel
 from app.services import gov_writer_service, hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.adversarial import service, store
@@ -315,25 +314,38 @@ def _settle_interrupted(engine) -> None:
 
 
 def process_layout_jobs(engine) -> int:
-    """Run the oldest queued kit job that may run, and answer how many it took off the queue (0 or 1). Spec §5.5: a kit never starts
-    while a panel or an owner-answer pass is active (the loop is one thread and a kit call is budgeted at 1500 s), nor for a proposal
-    whose own review is in progress; those jobs stay queued for a later iteration. One job per call (F2): the worker loop dispatches
-    reviews, runs panels and answer passes, and checks its stop event before the next kit, so a review that starts during a kit
-    call never waits behind the rest of the queue."""
+    """Run the oldest queued kit job that may run, and answer how many it took off the queue (0 or 1). Kits run on their own
+    thread (run_layout_worker), serial across proposals, so a kit no longer waits for other proposals' panels (spec B2). A job
+    whose own proposal has a review or owner-answer pass in progress stays queued for a later call (service.review_in_progress),
+    and the review worker does not start a panel or pass on a proposal while its kit runs: one proposal never has two of these
+    at once."""
     _settle_interrupted(engine)
     with Session(engine) as s:
-        panels = len(s.exec(select(ReviewPanel.id).where(ReviewPanel.status.in_(service.ACTIVE))).all())
-        passes = len(s.exec(select(ReviewAnswerPass.id).where(ReviewAnswerPass.status.in_(("queued", "running")))).all())
         jobs = [(r.id, r.proposal_id) for r in s.exec(select(AgentRun).where(AgentRun.agent_name == AGENT_NAME, AgentRun.status == "queued")
                                                       .order_by(AgentRun.created_at)).all()]
-    if panels or passes:
-        if jobs:
-            LOGGER.info("layout jobs wait: %d panel(s) active, %d answer pass(es) pending", panels, passes)
-        return 0
     for job_id, proposal_id in jobs:
         if _process(engine, job_id, proposal_id):
             return 1
     return 0
+
+
+def kit_running_proposals(session) -> set:
+    """The proposals whose layout kit is running now."""
+    return set(session.exec(select(AgentRun.proposal_id).where(AgentRun.agent_name == AGENT_NAME,
+                                                                AgentRun.status == "running")).all())
+
+
+def run_layout_worker(engine, stop_event, *, poll_seconds: float = 2) -> None:
+    """The layout-worker thread: one kit at a time, oldest first, until stopped. A kit call is budgeted at up to 1500 s."""
+    while not stop_event.is_set():
+        took = 0
+        try:
+            took = process_layout_jobs(engine)
+        except Exception:
+            # DB outage or incomplete startup migration: queued kits remain durable.
+            LOGGER.exception("Layout worker iteration failed; queued kits retained")
+        if not took:
+            stop_event.wait(poll_seconds)
 
 
 def _process(engine, job_id: UUID, proposal_id: UUID) -> bool:

@@ -114,10 +114,18 @@ Settings: `CONCH_ENABLED`, `CONCH_BASE_URL`, `CONCH_API_TOKEN`, `CONCH_CALLBACK_
 - **Planning and audit:** `GET /api/v1/pricing/planning/catalog` and `POST /api/v1/pricing/planning/quote`
   price a scope without a proposal. The `PLANNING_*` settings tune the catalog.
 - **Thunderstaff:** subscription and ROI calculators (`services/pricing/thunderstaff.py`, `roi.py`).
-- **Not wired yet:** the phase-1 estimation engine (`backend/app/estimation/`: constants registry, SFP
-  sizing, PDR, uncertainty cone, milestones, repeatability, AI activities) and the sliding capacity-rate
-  pricing engine (`backend/app/services/pricing/sliding_rate.py` with `plan/v1_4.yaml`: budget, retainer
-  and menu quotes, invoices). They have tests, but no route or writer imports them.
+- **Estimation and sliding-rate engines (wired):** the phase-1 estimation engine (`backend/app/estimation/`:
+  constants registry, SFP sizing, PDR, uncertainty cone, milestones, repeatability, AI activities) and the
+  sliding capacity-rate pricing engine (`backend/app/services/pricing/sliding_rate.py` with `plan/v1_4.yaml`:
+  budget, retainer and menu quotes, invoices) run through the engine-run routes, the Engine runs page
+  (`frontend/src/EngineRuns.tsx`), the service layer and the MCP tools in
+  `mcp-server/proposer_mcp/tools/engines.py` (`run_engines`, `get_engine_run`, `adopt_engine_run`, the offer
+  status tools).
+- **Sandbox stack:** `scripts/sandbox.sh up|down|status|logs` runs a second compose project, `proposer-est`,
+  from the current checkout (or worktree) so estimation work never touches the live stack: backend
+  `localhost:8100`, frontend `localhost:5275`, Postgres `localhost:5433`, own volume
+  `proposer-est_postgres_data`. It uses `docker-compose.sandbox.yml` over `docker-compose.yml`, points Hermes at an
+  unreachable host, and mounts no `.env`. `down` keeps the data; `down --wipe` drops it.
 
 ## LLM providers
 
@@ -297,6 +305,8 @@ Other backend settings (`backend/app/core/config.py`, set as env vars):
 | `GOV_SECTION_WORKERS`, `GOV_SECTION_REASONING_EFFORT` | `4` (1-8 sections written at once), `high` (sent to the gateway for the Gov outline and section calls; empty = each profile's own effort) |
 | `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |
 | `ADVERSARIAL_WORKER_ENABLED` | `true` (set `false` for API-only processes) |
+| `WRITE_WORKER_ENABLED` | `true`: the write worker runs background writes (`?background=true`); set `false` for API-only processes |
+| `PIPELINE_CONCURRENCY` | `1`: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). `1` is the old one-at-a-time behaviour. Neither worker starts new work while a model rotation request is queued |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
 | `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
 

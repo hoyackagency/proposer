@@ -204,7 +204,133 @@ updated only after the backend that routes those steps elsewhere is running.
 
 ## 6. Change a profile's model
 
-Edit the profile's `model`, `provider`, `base_url` or `reasoning_effort` in `hermes/profiles.yaml`, then:
+To change some profiles and leave the rest, rotate them. The Models & review screen on Settings does this for the
+writing jobs and the 16 adversarial review seats; the shipped defaults stay in `profiles.yaml`. A rotation writes only
+the named profiles into `hermes/state/profile-overrides.yaml` (`model`, `provider`, `base_url`, `reasoning_effort`).
+A missing override file means the declaration. A `hermes/profile-overrides.yaml` left beside `profiles.yaml` (the old
+place) is refused by the harness and the bootstrap with `move hermes/profile-overrides.yaml to hermes/state/`.
+
+The backend container mounts `./hermes/state` read-only and only `./hermes/state/requests` writable. The code, the
+declaration, the SOULs and the unit templates are the image's baked copy, and the container can write neither the
+results nor the override file. The flow:
+
+1. `POST /api/v1/llm/model-rotation` checks the profile names, the endpoint and the reviewers' model, and answers
+   `202 {"id": ..., "warnings": [...]}`. The `(provider, base_url)` pair must be one a profile in `profiles.yaml`
+   declares, or one listed under its top-level `rotation_endpoints:`; anything else is refused with "provider <p> at
+   <url> is not an endpoint declared in profiles.yaml". `base_url` must be `https://`, or `http://localhost` /
+   `http://127.0.0.1`. A reviewer seat can only move to a model listed under `verified_models:` (its verified context
+   window, which the manifest records as `context_tokens`); otherwise "add it to verified_models in profiles.yaml
+   first". `warnings` includes "the review panel would use fewer than four distinct models" when that is true. A
+   profile rotated onto a provider that signs in with a key (`ollama-cloud`: `OLLAMA_API_KEY`) gets that key name in
+   its `.env`, even when its declaration lists no `extra_env`. It writes
+   `hermes/state/requests/<id>.json` atomically (a temporary file renamed into place). While a request is queued or
+   running, a second POST answers `409 a rotation is already pending`. LLM work in flight is refused with 409 too
+   (see "Operating rotation" below).
+2. On the host, `proposer-model-rotation.path` (`DirectoryNotEmpty=` on `hermes/state/requests`) starts
+   `hermes/rotate_request.py`. It needs only the standard library and yaml (no backend packages). It writes
+   `hermes/state/results/<id>.json` as `{"state": "running"}`, checks the request again (its fields, the profile
+   names, the endpoint and the reviewers' model as above, the saved credentials: an OAuth token in `auth.json`, or `OLLAMA_API_KEY` in the secrets file or that
+   profile's `.env`), writes the override file, and runs `bootstrap.py --apply --only <profiles>`, which restarts the
+   gateway. A rotation is all or nothing: if that apply fails (a non-zero exit, a timeout), the override file is put
+   back byte for byte and the same `--apply --only` runs again to restore the previous models; the result says
+   "Rotation failed and was rolled back: ...", or, if the second apply fails too, "... the rollback also failed: ...;
+   run hermes/bootstrap.py --apply from the main checkout". An override that is written but not applied makes the
+   manifest name it: "profile <name> has a pending override in hermes/state/profile-overrides.yaml that is not
+   applied; apply it or remove the entry". The watcher first checks that `state/`,
+   `requests/` and `results/` are real directories owned by you (not symlinks); if not, it logs to the journal,
+   writes nothing and exits non-zero. It reads only regular `<uuid>.json` files, opened without following links,
+   removes any other file or link entry it finds in `requests/` (never following it), refuses an override file
+   that is a link, and prunes final results after 7 days. The final result is
+   `{"state": "done", "ok", "status", "message"}`, and the request file is deleted whatever the outcome. A malformed
+   or half-written request gets `ok: false`, status 400. The unit allows 1500 s; each apply (the apply and its
+   rollback) is capped at 600 s, so a result is always written. A `running` result older than 30 minutes with its
+   request still queued is finalised as interrupted.
+3. `GET /api/v1/llm/model-rotation/<id>` answers `queued`, `running` or the final result (404 for an unknown id). The
+   screen polls it every 2 s. After 30 minutes without an answer it says to check
+   `systemctl --user status proposer-model-rotation.path`.
+
+There is no way to save an override without applying it. `python hermes/bootstrap.py --apply` creates
+`hermes/state`, `hermes/state/requests` and `hermes/state/results`, owned by you with mode 0700 (root in the
+container ignores the mode). Run it before `docker compose up`: a missing bind-mount source is created by Docker as
+root, and the watcher refuses it. The backend never creates them; with `requests/` missing, the POST answers
+`503 The Hermes state folder is missing; run python hermes/bootstrap.py --apply on the host`. `requests/` has no
+`.gitkeep`: the watcher's trigger needs it empty when idle.
+
+```bash
+curl -sS -X POST http://127.0.0.1:8000/api/v1/llm/model-rotation \
+  -H 'Content-Type: application/json' \
+  -d '{"profiles":["proposal-writer"],"model":"grok-4.6","provider":"xai-oauth","base_url":"https://api.x.ai/v1","reasoning_effort":"high"}'
+curl -sS http://127.0.0.1:8000/api/v1/llm/model-rotation/<id>
+systemctl --user status proposer-model-rotation.path proposer-model-rotation.service
+```
+
+### Operating rotation
+
+**How it works.** The API only queues: it checks the request, writes `hermes/state/requests/<id>.json` and answers
+`202`. The host watcher (`proposer-model-rotation.path` -> `hermes/rotate_request.py`) checks the same request again,
+because the container can write that folder, asks `GET /api/v1/llm/in-flight` on the live API (`--api-base`, default
+`http://127.0.0.1:8000`) just before it restarts anything, then writes the override file and runs
+`bootstrap.py --apply --only <profiles>`. Only the host writes `state/profile-overrides.yaml` and `state/results/`.
+
+**What is refused, and why.** A refusal leaves the override file, every `config.yaml` and the gateway as they were.
+Messages carry key names, profile names and job descriptions only; a refused URL is echoed without user info, query or
+fragment, marked `(query removed)` when any was stripped.
+
+| Status | Message (start) | Why |
+|---|---|---|
+| 400 | `The rotation request could not be read ...`, or a field error | Malformed or half-written request. |
+| 409 | `a rotation is already pending` | One rotation at a time. |
+| 409 | `Rotate the model after this finishes: <jobs>` | A restart would cut that work: review panels (also one whose cancel is still stopping), answer passes, layout-editor jobs, art direction, cover judges, running writer / gov / planning drafts, and `N model call(s) in progress in the API` (in-request calls with no job row: section and gov section regeneration, cross-examination, pain chain). The API refuses at submit; the host asks again before the restart. |
+| 409 | `Rotate the model after this finishes: could not confirm nothing is running (...)` | The host could not get a clean answer from the API (down, non-200, bad JSON). It fails closed. |
+| 422 | `Unknown profile: ...` | Not declared in `profiles.yaml`. |
+| 422 | `provider <p> at <url> is not an endpoint declared in profiles.yaml` | Only declared `(provider, base_url)` pairs, or `rotation_endpoints:` entries, compared exactly: another host case, a trailing slash, another port or a `..` path is a different endpoint. |
+| 422 | `base_url <url> must be https://, or http://localhost or http://127.0.0.1` | No plain HTTP off this host, no user info in the URL. |
+| 422 | `model <m> has no verified context window for the reviewers; ...` | A reviewer seat needs its model's window in `verified_models:`. |
+| 422 | the missing key or token names | The provider's credentials are not saved (`auth.json`, the secrets file or the profile's `.env`). |
+| 500 | `state/profile-overrides.yaml is not a regular file ...`, or the declaration error | Suspect or unreadable state; fix by hand. |
+| 502 | `Rotation failed and was rolled back: ...` | The apply failed; the previous override file and models are back. |
+
+**The 30-minute behaviour.** Each apply (and its rollback) is capped at 600 s and the unit allows 1500 s, so a result
+is normally written well inside 30 minutes. A `running` result older than 30 minutes whose request is still queued is
+finalised as interrupted (500) on the next watcher run, so the queue drains. The screen polls every 2 s and gives up
+after 30 minutes with "The Hermes host has not answered".
+
+**Recovery.**
+
+```bash
+systemctl --user status proposer-model-rotation.path proposer-model-rotation.service
+journalctl --user -u proposer-model-rotation.service -n 50      # the watcher's refusals and tracebacks
+ls -l hermes/state/requests hermes/state/results                # queued requests and results (0700, yours)
+curl -sS http://127.0.0.1:8000/api/v1/llm/in-flight             # what blocks a rotation right now
+systemctl --user start proposer-model-rotation.service          # process the oldest request now
+python hermes/bootstrap.py --check                              # what is pending against the declaration
+python hermes/bootstrap.py --apply                              # re-apply the declaration plus the override file
+```
+
+If the result says "the rollback also failed" or "the override file could not be restored", remove the named entries
+from `hermes/state/profile-overrides.yaml` (or the file, to return to the declaration), then run
+`python hermes/bootstrap.py --apply` from the main checkout. If the manifest names a pending override, apply it or
+remove the entry the same way. A request stuck in `requests/` with the watcher refusing the folder (`rotation refused:`
+in the journal) means a state folder is a link or owned by someone else: remove it and run `bootstrap.py --apply`,
+which recreates the folders 0700.
+
+Also know these limits:
+
+- A request the host can never process leaves submit answering 409 and the watcher retriggering. On the host,
+  `rm hermes/state/requests/*.json`, then check `journalctl --user -u proposer-model-rotation.service` for why.
+- The Hermes-in-Docker compose variant has no host watcher, so rotation needs the host watcher; without it requests
+  only queue.
+- A watcher killed mid-apply is not rolled back. Attestation names the pending override. Remove the entry from
+  `hermes/state/profile-overrides.yaml` and run `python hermes/bootstrap.py --apply` from the main checkout.
+- The rollback restart is not preceded by a new in-flight check.
+- Hermes sessions that bypass Proposer, such as a ceo chat on the gateway, are invisible to the in-flight check; a
+  restart cuts them.
+- A crashed job row left `running` blocks rotation. Find it in the tables `reviewpanel`, `reviewanswerpass`,
+  `agentrun`, `proposal_visual_request` and `proposal_visual_judgement` (rows still `running` or queued long after
+  the API restarted). The owner settles it (finish or fail the row); the in-flight endpoint names what blocks.
+- The image must be rebuilt when `profiles.yaml` changes (the backend container carries a copy of the declaration).
+
+Or edit the profile's `model`, `provider`, `base_url` or `reasoning_effort` in `hermes/profiles.yaml`, then:
 
 ```bash
 python hermes/bootstrap.py --check --only <profile>
@@ -227,6 +353,33 @@ starts it again from the beginning. Once the gateway answers, the bootstrap chec
 resolves it: it runs Hermes's own resolver with the gateway process's Python and virtualenv and `HERMES_HOME` at the
 profile, and compares the answer with the declaration. The line is `ok       stale budget <profile>`, or
 `blocked` with what was resolved. It runs only when nothing is pending, so after `--apply` and on a clean `--check`.
+
+### Model presets
+
+A preset is a named model mapping declared in `hermes/presets.yaml` (Standard and Low-cost bidding). It holds no
+profile names, only rules: each rule's `match` (any of `model`, `provider`, `base_url`, `reasoning_effort`) must equal
+a profile's declared fields, and then its `set` fields replace them. `hermes/presets.py` resolves a preset over
+`profiles.yaml` into one binding per profile; Standard has no rules and so is the declaration itself.
+
+To add Balanced, append an entry under `presets:` with a `label`, a `description` and its `rules`, for example
+`- match: {model: gpt-6-astra}` / `set: {reasoning_effort: high}`. Every `set` model must be listed in
+`verified_models`, for every profile it can reach, not only reviewers: applying a preset checks each profile it moves off
+its declaration against that model's verified window.
+
+**The window check.** The host reads `hermes/state/role-prompt-sizes.json` (`{profile: largest prompt tokens}`). A
+profile with a figure there needs a window of at least that figure plus 25%; a profile without one needs a window at
+least as large as its declared model's. Only the profiles the preset changes are checked, and a profile returning to
+its declaration is never refused, so Standard always applies. The file is absent until you write it, and then the
+second rule applies to every profile. To refresh it from the `llm_call` ledger, run the read-only script in the
+backend container and save its output on the host (the container cannot write `hermes/state`):
+
+```bash
+cd /home/hoyack/work/proposer
+docker compose exec -T backend python scripts/role_prompt_sizes.py > hermes/state/role-prompt-sizes.json
+```
+
+A file that is not a JSON mapping of profile to a non-negative integer (or is a symlink) refuses the preset with 500
+until you fix or remove it.
 
 ## 7. Update Hermes
 
