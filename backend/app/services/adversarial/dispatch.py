@@ -256,10 +256,12 @@ def automatic_result(session, proposal_id, run_id=None):
     # Read the answers (and so the last pass) before the finalized draft. On Postgres each statement sees what was
     # committed when it ran, so a pass that completes between two reads must not show as completed while the finalized
     # draft was read before it: read in this order, a pass shown completed is already the finalized draft.
+    # The last pass is read before the claim statuses for the same reason: a pass shown finished is counted in them.
+    last_pass = answers.latest_pass(session, panel) if panel else None
     read = answers.state(session, panel, report or None) if panel else None
     owner_needed = _owner_needed(session, round, revision, report or None, read)
     answer_summary = (
-        answers.summary(session, panel, owner_needed, read)
+        answers.summary(session, panel, owner_needed, read, last_pass)
         if panel
         else dict(answered=0, pending=0, owner_needed=0, can_apply=False, last_pass=None)
     )
