@@ -42,8 +42,9 @@ services:
       HERMES_REQUIRE_ATTESTATION: ${HERMES_REQUIRE_ATTESTATION:-true}
       # The manifest directory below; the file is replaced atomically on every refresh.
       HERMES_REVIEW_MANIFEST_FILE: /run/hermes-manifest/review-profiles.json
-      # How many background writes and how many review panels run at once (README "PIPELINE_CONCURRENCY").
-      PIPELINE_CONCURRENCY: ${PIPELINE_CONCURRENCY:-1}
+      # How many background writes and how many review panels run at once (README "PIPELINE_CONCURRENCY"); 3 held live
+      # 2026-11-08 with the gateway cap 32 (hermes/profiles.yaml).
+      PIPELINE_CONCURRENCY: ${PIPELINE_CONCURRENCY:-3}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
