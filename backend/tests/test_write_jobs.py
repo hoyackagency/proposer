@@ -233,7 +233,7 @@ def test_recover_interrupted_marks_job_and_run_failed(engine, proposal):
     with Session(engine, expire_on_commit=False) as session:
         run = AgentRun(proposal_id=proposal.id, agent_name="proposal_writer", status="running", completed_at=None,
                        created_at=began + timedelta(seconds=1))
-        # A job whose recorded run already settled: the run is left as it is.
+        # A job whose recorded run already completed: the job completes, the run is left as it is.
         settled_run = AgentRun(proposal_id=other.id, agent_name="proposal_writer", status="completed")
         # A run of a proposal whose job died before the writer saved its row: not the job's, never touched.
         stray = AgentRun(proposal_id=fourth.id, agent_name="proposal_writer", status="running", completed_at=None,
@@ -257,7 +257,7 @@ def test_recover_interrupted_marks_job_and_run_failed(engine, proposal):
         run, settled_run, stray = (session.get(AgentRun, item.id) for item in (run, settled_run, stray))
         assert (cut.status, cut.error) == ("failed", INTERRUPTED) and cut.finished_at is not None
         assert (run.status, run.error_message) == ("failed", INTERRUPTED) and run.completed_at is not None
-        assert (known.status, known.error) == ("failed", INTERRUPTED)
+        assert (known.status, known.error) == ("completed", None) and known.finished_at is not None
         assert settled_run.status == "completed" and settled_run.error_message is None
         assert (early.status, early.error, early.agent_run_id) == ("failed", INTERRUPTED, None)
         assert stray.status == "running"  # no recorded run: nothing to fail, and no guessing
@@ -909,3 +909,28 @@ def test_hold_logs_once_on_start_and_end(engine, monkeypatch, caplog):
     ended = [r for r in caplog.records if "hold ended" in r.getMessage()]
     assert [r.levelno for r in held] == [logging.WARNING]
     assert [r.levelno for r in ended] == [logging.INFO]
+
+
+def test_startup_recovery_completes_job_whose_run_completed(engine, proposal):
+    """Startup recovery settles by the recorded run's status, as the reaper does: a completed run completes the job
+    (only settling the job was cut), a failed run fails it with the run's redacted error, and a run still running or
+    none recorded fails the job (and the running run) with INTERRUPTED."""
+    from app.models.write_job import WriteJob
+    from app.services import write_jobs
+
+    done_id, done_run = _running_job(engine, proposal, "completed")
+    failed_id, _ = _running_job(engine, _proposal(engine, "Failed"), "failed")
+    cut_id, cut_run = _running_job(engine, _proposal(engine, "Cut"), "running")
+    early_id, _ = _running_job(engine, _proposal(engine, "Early"))
+
+    assert write_jobs.recover_interrupted(engine) == 4
+    with Session(engine) as session:
+        done, failed, cut, early = (session.get(WriteJob, i) for i in (done_id, failed_id, cut_id, early_id))
+        assert (done.status, done.error, done.agent_run_id) == ("completed", None, done_run)
+        assert done.finished_at is not None
+        assert session.get(AgentRun, done_run).status == "completed"
+        assert (failed.status, failed.error) == ("failed", "Proposal writer failed: boom")
+        assert (cut.status, cut.error) == ("failed", INTERRUPTED)
+        assert (session.get(AgentRun, cut_run).status, session.get(AgentRun, cut_run).error_message) == (
+            "failed", INTERRUPTED)
+        assert (early.status, early.error) == ("failed", INTERRUPTED)

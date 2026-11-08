@@ -6,8 +6,9 @@ job while fewer than ``settings.pipeline_concurrency`` jobs are running and runs
 
 The synchronous routes and the job run the same body: ``prepare`` (the write-from-input notes and request, or the
 write-proposal request) then ``call_writer``; ``run_write`` is the two together. A write survives a client disconnect.
-A backend restart cannot finish a write, so at startup ``recover_interrupted`` marks every running job, and its writer
-run while that is still running, failed with one message asking for the write again. Queued jobs wait for the worker.
+A backend restart cannot finish a write, so at startup ``recover_interrupted`` settles every running job by its
+recorded writer run: completed if the run completed, failed with the run's error if it failed, otherwise failed (with
+the run while that is still running) with one message asking for the write again. Queued jobs wait for the worker.
 
 Every stored error is redacted (hermes_client.redact); payloads, prompts and model output never reach a log line.
 """
@@ -390,35 +391,38 @@ def _execute_logged(engine, job_id: UUID) -> None:
         LOG.exception("write_job.crashed job=%s; the worker fails it once the thread has ended", job_id)
 
 
-def _settle_dead(session: Session, job: WriteJob, now: datetime) -> None:
+def _settle_by_run(session: Session, job: WriteJob, now: datetime, message: str) -> None:
+    """Settle a running job by its recorded writer run: a completed run completes the job (only settling the job was
+    cut), a failed run fails it with the run's redacted error, and a run still running, or none recorded, fails the
+    job (and that run) with ``message``."""
     run = session.get(AgentRun, job.agent_run_id) if job.agent_run_id is not None else None
     if run is not None and run.status == "completed":
         job.status, job.error = "completed", None
     elif run is not None and run.status == "failed":
-        job.status, job.error = "failed", redact(run.error_message) if run.error_message else STOPPED
+        job.status, job.error = "failed", redact(run.error_message) if run.error_message else message
     else:
         if run is not None and run.status == "running":
-            run.status, run.error_message, run.completed_at = "failed", STOPPED, now
+            run.status, run.error_message, run.completed_at = "failed", message, now
             session.add(run)
-        job.status, job.error = "failed", STOPPED
+        job.status, job.error = "failed", message
     job.finished_at = now
     session.add(job)
 
 
+def _settle_dead(session: Session, job: WriteJob, now: datetime) -> None:
+    """The reaper's rule: no restart happened, so a cut job fails with STOPPED."""
+    _settle_by_run(session, job, now, STOPPED)
+
+
 def _fail_interrupted(session: Session, job: WriteJob, now: datetime) -> None:
-    """The job, and its recorded writer run while that still runs, fail with INTERRUPTED. No recorded run: the job
-    ended before the writer saved one, so there is no run to fail."""
-    if job.agent_run_id is not None:
-        run = session.get(AgentRun, job.agent_run_id)
-        if run is not None and run.status == "running":
-            run.status, run.error_message, run.completed_at = "failed", INTERRUPTED, now
-            session.add(run)
-    job.status, job.error, job.finished_at = "failed", INTERRUPTED, now
-    session.add(job)
+    """Startup recovery, by the reaper's rule: a run that completed completes the job, one that failed fails it with
+    its error, and a run still running (failed too) or none recorded fails the job with INTERRUPTED."""
+    _settle_by_run(session, job, now, INTERRUPTED)
 
 
 def recover_interrupted(engine) -> int:
-    """At startup: every running job, and its recorded writer run while that still runs, fails with INTERRUPTED.
+    """At startup: every running job is settled by its recorded writer run (_fail_interrupted): completed when the run
+    completed, failed with the run's error when it failed, else failed with INTERRUPTED (and a running run with it).
     Returns the number of jobs. A run that already settled is left as it is; queued jobs wait for the worker."""
     with Session(engine) as session:
         jobs = list(session.exec(select(WriteJob).where(WriteJob.status == "running")))
