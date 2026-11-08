@@ -50,11 +50,26 @@ def user_message(attempt_id, packet) -> str:
 
 
 class TransportError(RuntimeError):
-    """status is the gateway's HTTP status when the gateway answered with an error, else None."""
+    """status is the gateway's HTTP status when the gateway answered with an error, else None. retry_after is the
+    gateway's Retry-After in whole seconds (at least one) on a 429, else None."""
 
-    def __init__(self, message="", status: int | None = None):
+    def __init__(self, message="", status: int | None = None, retry_after: int | None = None):
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
+
+
+# The most seconds one review call spends waiting out the gateway's concurrent-run cap (HTTP 429, "Too many concurrent
+# runs") before it fails. A 429 means the gateway refused to start the run, so posting the same body again is safe.
+# Kept well inside job_timeout_seconds + 90, the lease a job holds while it waits.
+RATE_LIMIT_WAIT_BUDGET_SECONDS = 300
+
+
+def _retry_after(headers) -> int:
+    try:
+        return max(1, int((headers or {}).get("Retry-After", "")))
+    except (TypeError, ValueError):
+        return 1
 
 
 class UncertainExecution(TransportError):
@@ -96,6 +111,12 @@ class HermesTransport:
                     raise TransportError("Hermes response exceeded the output limit.")
                 return json.loads(data), dict(response.headers)
         except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                raise TransportError(
+                    "Hermes gateway is at its concurrent-run limit (HTTP 429).",
+                    status=429,
+                    retry_after=_retry_after(exc.headers),
+                ) from None
             raise TransportError(
                 f"Hermes reviewer route returned HTTP {exc.code}; check profile routing and gateway authentication.",
                 status=exc.code,
@@ -112,6 +133,23 @@ class HermesTransport:
             raise TransportError(
                 "Hermes returned an invalid transport response."
             ) from None
+
+    def _post_waiting_out_429(self, url, body, headers):
+        """_request for the review POST that waits out the gateway's concurrent-run cap: on a 429 it sleeps
+        Retry-After seconds (doubling on each repeat) and posts the same body with the same Idempotency-Key again.
+        The waits never total more than RATE_LIMIT_WAIT_BUDGET_SECONDS; the 429 that would pass it is raised."""
+        waited = repeats = 0
+        while True:
+            try:
+                return self._request(url, body, headers)
+            except TransportError as exc:
+                if exc.status != 429 or isinstance(exc, UncertainExecution):
+                    raise
+                delay = (exc.retry_after or 1) * 2**repeats
+                if waited + delay > RATE_LIMIT_WAIT_BUDGET_SECONDS:
+                    raise
+                time.sleep(delay)
+                waited, repeats = waited + delay, repeats + 1
 
     def preflight(self, reviewer):
         base = _hermes_base_url(self.settings.hermes_api_base, reviewer.profile)
@@ -205,7 +243,7 @@ class HermesTransport:
         )
         outcome, error = "error", None
         try:
-            response, headers = self._request(
+            response, headers = self._post_waiting_out_429(
                 base + "/chat/completions", body, {"Idempotency-Key": str(attempt_id)}
             )
             handle.http_status = 200

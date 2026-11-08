@@ -306,7 +306,7 @@ Other backend settings (`backend/app/core/config.py`, set as env vars):
 | `HERMES_REVIEW_MANIFEST_FILE` | `/run/hermes-manifest/review-profiles.json` |
 | `ADVERSARIAL_WORKER_ENABLED` | `true` (set `false` for API-only processes) |
 | `WRITE_WORKER_ENABLED` | `true`: the write worker runs background writes (`?background=true`); set `false` for API-only processes |
-| `PIPELINE_CONCURRENCY` | `1`: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). `1` is the old one-at-a-time behaviour. Neither worker starts new work while a model rotation request is queued |
+| `PIPELINE_CONCURRENCY` | `1`: how many background writes, and how many review panels, run at once (each counted separately; an owner-answer pass counts as a panel). `1` is the old one-at-a-time behaviour. Neither worker starts new work while a model rotation request is queued. Each panel runs up to 8 reviewers at once, so the Hermes gateway's `gateway.api_server.max_concurrent_runs` (declared in `hermes/profiles.yaml`, 32) must cover 8 × this value plus writers; a reviewer that meets the cap's HTTP 429 waits up to 300 s before failing |
 | `PLANNING_EFFICIENCY_FACTOR`, `PLANNING_SPRINT_HOURS`, `PLANNING_POC_FLOOR_HOURS`, `PLANNING_MAX_HOURS` | `5.0`, `100`, `16`, `1000` |
 | `GENERATED_DOCUMENTS_DIR`, `CLIENT_ASSETS_DIR`, `CORS_ORIGIN_REGEX` | set by compose |
 
