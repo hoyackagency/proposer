@@ -474,3 +474,11 @@ def test_pricing_called_at_high(spec):
 
     assert get_settings().pricing_reasoning_effort == "high"
     assert spec.profiles["proposal-pricing"].reasoning_effort == "max"
+
+
+def test_gateway_run_cap_covers_three_concurrent_panels(spec):
+    """Live 2026-11-08: the default cap of 10 refused 2nd and 3rd panels' reviewers with HTTP 429. The declared cap must
+    hold three panels' reviewers at once plus room for a writer, revision or layout kit per panel."""
+    live_reviewers_per_panel = 8  # the saved panel config's concurrency on the live machine (schema default is 3)
+    cap = spec.root.config["gateway"]["api_server"]["max_concurrent_runs"]
+    assert cap >= 3 * live_reviewers_per_panel + 3

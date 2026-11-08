@@ -16,6 +16,11 @@ root:
   config:
     gateway:
       multiplex_profiles: true
+      api_server:
+        # The API server refuses a run past this many at once with HTTP 429 (Hermes default 10). One review panel runs
+        # 8 reviewers at once, so PIPELINE_CONCURRENCY=3 needs 3 x 8 reviewers plus writers, revisions, layout kits and
+        # covers; 10 failed live 2026-11-08 (two of three panels lost 9-15 reviewers). Reviewers also wait out a 429.
+        max_concurrent_runs: 32
   # The gateway enables its API server platform when the root .env sets a usable API_SERVER_KEY (Hermes
   # gateway/config_env.py); there is no config.yaml switch. The bootstrap checks the names, never the values.
   api_server:

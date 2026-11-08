@@ -300,12 +300,19 @@ def pass_details(session, panel) -> list[dict]:
     return out
 
 
-def summary(session, panel, owner_needed, read=None):
+def summary(session, panel, owner_needed, read=None, last=None):
     """The status API's answers block. owner_needed_answered counts the owner-needed claims that
-    carry an answer (answered counts every answered claim of the round)."""
-    read = read or state(session, panel)
+    carry an answer (answered counts every answered claim of the round).
+
+    `last` is the latest pass, read before `read` (Postgres READ COMMITTED gives each statement its own snapshot):
+    in that order a pass shown finished is also counted in the claim statuses, never "completed" next to a stale
+    "pending". Without them both are read here, in that order."""
+    if read is None:
+        last = latest_pass(session, panel)
+        read = state(session, panel)
+    elif last is None:
+        last = latest_pass(session, panel)
     statuses = read["statuses"]
-    last = latest_pass(session, panel)
     record = _loads(last.record_json) if last else {}
     authored = pass_authored(last, record) if last else []
     return {
