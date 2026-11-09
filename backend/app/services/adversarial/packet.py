@@ -68,14 +68,19 @@ def engine_offer_evidence(view) -> dict:
     from app.services.engine_pricing_render import hours, money, team
 
     row = view.row
+    effort_hours = {}
+    for percentile in (50, 70, 80):
+        label = f"P{percentile}"
+        if percentile == view.priced_percentile:
+            label = "P70 (priced)" if percentile == 70 else f"P{percentile} (modeled, priced)"
+        effort_hours[label] = hours(view.hours[f"P{percentile}"])
     evidence = {
         "source": "Hoyack estimating engine offer (adopted run)",
         "team": team(row["resources"], row["pace"]),
         "rate_per_hour": money(row["unit"]),
         "billed_hours": hours(row["billed_hours"]),
         "total_price": money(row["fee"]),
-        "estimated_effort_hours": {"P50": hours(view.hours["P50"]), "P70 (priced)": hours(view.hours["P70"]),
-                                   "P80": hours(view.hours["P80"])},
+        "estimated_effort_hours": effort_hours,
         "milestones": [_milestone_evidence(m, row) for m in view.milestones],
         "payment_schedule": [{"milestone": i["milestone"], "advance_at_start": money(i["advance"]),
                               "balance_on_acceptance": money(i["balance"])} for i in row["invoices"]],

@@ -120,7 +120,8 @@ def milestone_table(view, scope) -> str:
     lines = ["| Milestone | Scope | Hours | Amount |", "| --- | --- | ---: | ---: |"]
     for m in view.milestones:
         lines.append(f"| {m['id']} | {_cell(_scope(view, scope, m))} | {hours(m['hours'])} | {money(view.row['milestone_amounts'][m['id']])} |")
-    lines.append(f"| Total | | {hours(view.hours['P70'])} | {money(view.row['fee'])} |")
+    selected = view.hours[f"P{view.priced_percentile}"]
+    lines.append(f"| Total | | {hours(selected)} | {money(view.row['fee'])} |")
     return "\n".join(lines)
 
 
@@ -210,8 +211,13 @@ def alternatives(view) -> str:
 
 def effort_range(view) -> str:
     h = view.hours
-    return (f"Estimated effort: {hours(h['P50'])} hours (50%), {hours(h['P70'])} hours (70%, priced), "
-            f"{hours(h['P80'])} hours (80%). {EFFORT_NOTE}")
+    percentile = view.priced_percentile
+    if percentile == 70:
+        return (f"Estimated effort: {hours(h['P50'])} hours (50%), {hours(h['P70'])} hours (70%, priced), "
+                f"{hours(h['P80'])} hours (80%). {EFFORT_NOTE}")
+    return (f"Estimated effort: {hours(h['P50'])} hours (P50), {hours(h['P70'])} hours (P70), "
+            f"{hours(h['P80'])} hours (P80). The price uses modeled P{percentile} under the run's stated assumptions; "
+            "measured coverage is not assessed.")
 
 
 SCHEDULE_HEADING = "### Schedule and key dates"
