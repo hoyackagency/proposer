@@ -3,6 +3,7 @@ from uuid import UUID
 from typing import Any, Literal
 from app.schemas.gov import BidContext
 from app.schemas.payment_terms import PaymentTerms
+from app.services.planning_documents.catalog import BiddingMethodology, DocumentKind, DocumentProfile
 
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -25,6 +26,10 @@ class ProposalCreate(BaseModel):
     proposal_template: Literal["default", "gov"] = "default"
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False
+    document_profile: DocumentProfile = "general"
+    planning_document_kinds: list[DocumentKind] = Field(default_factory=list)
+    bidding_methodology: BiddingMethodology = "sfp"
+    max_block_hours: int | None = Field(default=None, gt=0)
     msa_template: str = "MSA-2026.md"
     campaign_ids_json: str = "[]"
     pricing_method: str = "auto"
@@ -47,6 +52,10 @@ class ProposalUpdate(BaseModel):
     proposal_template: Literal["default", "gov"] | None = None
     bid_context: BidContext | None = None
     gov_attach_msa: bool | None = None
+    document_profile: DocumentProfile | None = None
+    planning_document_kinds: list[DocumentKind] | None = None
+    bidding_methodology: BiddingMethodology | None = None
+    max_block_hours: int | None = Field(default=None, gt=0)
     msa_template: str | None = None
     campaign_ids_json: str | None = None
     pricing_method: str | None = None
@@ -101,6 +110,10 @@ class ProposalRead(BaseModel):
     proposal_template: Literal["default", "gov"] = "default"
     bid_context: BidContext = Field(default_factory=BidContext)
     gov_attach_msa: bool = False
+    document_profile: DocumentProfile = "general"
+    planning_document_kinds: list[DocumentKind] = Field(default_factory=list)
+    bidding_methodology: BiddingMethodology = "sfp"
+    max_block_hours: int | None = None
     msa_template: str
     campaign_ids_json: str
     pricing_method: str

@@ -19,8 +19,9 @@ router = APIRouter(prefix="/proposals", tags=["proposals"])
 @router.post("", response_model=ProposalRead)
 def create_proposal(payload: ProposalCreate, session: SessionDep) -> Proposal:
     _validate_msa_template(payload.msa_template)
-    proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context"}))
+    proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds"}))
     proposal.bid_context_json = payload.bid_context.model_dump_json()
+    proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
     if "support_annual_percent" not in payload.model_fields_set:
         from app.services.company_profile import get_profile
 
@@ -154,11 +155,17 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     data = payload.model_dump(exclude_unset=True)
-    for key in ("proposal_template", "bid_context", "gov_attach_msa", "include_charts", "include_glance", "include_visuals"):
+    non_nullable = (
+        "proposal_template", "bid_context", "gov_attach_msa", "include_charts", "include_glance", "include_visuals",
+        "document_profile", "planning_document_kinds", "bidding_methodology",
+    )
+    for key in non_nullable:
         if key in data and data[key] is None:
             raise HTTPException(status_code=422, detail=f"{key} cannot be null")
     if "bid_context" in data:
         data["bid_context_json"] = json.dumps(data.pop("bid_context"))
+    if "planning_document_kinds" in data:
+        data["planning_document_kinds_json"] = json.dumps(data.pop("planning_document_kinds"))
     if "experience" in data:
         data["experience_json"] = json.dumps(data.pop("experience") or {})
     if "payment_terms" in data:

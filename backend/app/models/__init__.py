@@ -11,6 +11,7 @@ from app.models.estimate_comparison import EstimateComparison
 from app.models.estimation_evidence import (EngineRunTrace, EstimateAuditEvent, EstimateBaseline, EstimationArtifact,
                                              ImmutablePayloadError)
 from app.models.llm_call import LlmCall
+from app.models.planning_document import PlanningDocument, PlanningDocumentVersion
 from app.models.pricing_model import PricingModel
 from app.models.proposal import Proposal
 from app.models.proposal_source import ProposalDefinitionSnapshot, ProposalSource
@@ -41,6 +42,8 @@ __all__ = [
     "GeneratedDocument",
     "LlmCall",
     "PainChainAnalysis",
+    "PlanningDocument",
+    "PlanningDocumentVersion",
     "PricingModel",
     "Proposal",
     "ProposalDefinitionSnapshot",

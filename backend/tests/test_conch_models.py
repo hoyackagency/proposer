@@ -127,9 +127,9 @@ def test_migration_0009_upgrades_and_downgrades_on_sqlite():
 
     new_tables = ["conchsubmission", "concheventinbox", "proposalsource", "proposaldefinitionsnapshot"]
     engine = db.make_engine("sqlite://", poolclass=StaticPool)
-    # the schema 0008 left: no 0009 tables, no 0011 tables, engine_run without its 0011 columns
+    # the schema 0008 left: no 0009/0011/0015 tables, engine_run without its 0011 columns
     later = new_tables + ["estimate_baseline", "estimation_artifact", "engine_run_trace", "estimate_audit_event",
-                          "engine_run"]
+                          "engine_run", "planning_document", "planning_document_version"]
     SQLModel.metadata.create_all(engine, tables=[t for n, t in SQLModel.metadata.tables.items() if n not in later])
     with engine.begin() as conn:  # no new tables, no source_backed
         conn.exec_driver_sql(

@@ -43,7 +43,10 @@ def proposal_binding(proposal: Proposal) -> dict:
     """Proposal settings that bind a review. The engine offer itself is left out; its effect on the review is
     through the rendered proposal, which carries the bound engine pricing (WS3c), so an offer change that
     changes the client's figures changes the packet hash."""
-    return proposal.model_dump(mode="json", exclude={"updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed"})
+    return proposal.model_dump(mode="json", exclude={
+        "updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals",
+        "source_backed", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours",
+    })
 
 
 def _revision_run(session: Session, revision_id: str) -> AgentRun | None:
