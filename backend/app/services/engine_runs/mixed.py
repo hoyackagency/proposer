@@ -1,26 +1,32 @@
 # backend/app/services/engine_runs/mixed.py
-"""The estimate stage of a run with work packages (Phase 2, MET-01, MET-04).
+"""The estimate stage of a run with work packages (Phase 2, MET-01, MET-04, and Phase 3 AI/risk scenarios).
 
 Writes ``outputs.coverage`` and ``outputs.benchmarks`` as soon as they are known, so a run the ledger or the
 benchmark stops still shows them; then ``outputs.estimate`` (the legacy keys plus ``method: mixed``) and
-``outputs.packages``. The rest of the pipeline (critical path, menu, target, client block) is shared with legacy."""
+``outputs.packages``. Phase 3 adds client-safe AI, risk and uncertainty disclosures. The rest of the pipeline
+(critical path, menu, target, client block) is shared with legacy."""
 
 import logging
 from datetime import date
 from decimal import Decimal
 
+from app.estimation.ai.catalog_loader import load_ai_catalog
 from app.estimation.engine.crosscheck import bottom_up
+from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import EstimateOptions
 from app.estimation.engine.schemas import FunctionList, ItemClassification
-from app.estimation.methods.aggregate import SFP_METHOD, MixedEstimate, assess_mixed_scope, estimate_mixed_scope
+from app.estimation.methods.aggregate import (
+    SFP_METHOD, MixedEstimate, Phase3EstimateInputs, assess_mixed_scope, estimate_mixed_scope,
+)
 from app.estimation.methods.benchmarks import BenchmarkDecision
 from app.estimation.methods.catalog_loader import MethodCatalog
 from app.estimation.methods.economics import ECONOMICS_NOTE, row_economics
 from app.estimation.methods.trace_mixed import build_mixed_trace
 from app.estimation.registry import Registry
+from app.estimation.risk.catalog_loader import RiskPolicy, load_risk_policy
 from app.services.engine_runs.calendar import end_date
 from app.services.engine_runs.critical_path import wait_aware_chain
-from app.services.engine_runs.pipeline import PERCENTILES, PRICED, jsonable, recommend
+from app.services.engine_runs.pipeline import PERCENTILES, jsonable, priced_percentile, recommend
 from app.services.engine_runs.schemas import EngineRunInput
 from app.services.pricing.sliding_rate import Plan, m_role
 
@@ -80,6 +86,66 @@ def mixed_trace(mixed: MixedEstimate, reg: Registry, classes: list[ItemClassific
         return None, f"{type(exc).__name__}: {exc}"
 
 
+CONE_POLICY_LABEL = "Hoyack model policy; not calibrated forecast"
+
+
+def _phase3_requested(inputs: EngineRunInput) -> bool:
+    return any((inputs.ai is not None, inputs.risk_model is not None, bool(inputs.compute),
+                inputs.quote_policy is not None, inputs.scenario is not None))
+
+
+def _phase3_disclosures(inputs: EngineRunInput, mixed: MixedEstimate, policy: RiskPolicy, out: dict) -> None:
+    simulation = mixed.simulation
+    if inputs.ai is None:
+        out["ai"] = None
+    else:
+        out["ai"] = {
+            "adjustments": list(mixed.ai_adjustments),
+            "use_status": "scenario_only" if any(
+                detail["use_status"] == "scenario_only" for detail in mixed.ai_adjustments
+            ) else "committed",
+            "warnings": list(dict.fromkeys(
+                warning for detail in mixed.ai_adjustments for warning in detail["warnings"]
+            )),
+        }
+    if simulation is None:
+        out["risk"] = None
+        label = CONE_POLICY_LABEL
+    else:
+        out["risk"] = {
+            "method": "monte_carlo",
+            "model": jsonable(inputs.risk_model),
+            "algorithm": simulation.algorithm,
+            "quantile_rule": policy.quantile_rule,
+            "allocation_rule": policy.allocation_rule,
+            "trials": simulation.trials,
+            "seed": simulation.seed,
+            "totals": {f"P{p}": str(value) for p, value in simulation.totals.items()},
+            "allocation_weights": {line: str(value) for line, value in simulation.allocation_weights.items()},
+            "converged": simulation.converged,
+            "convergence": {
+                "converged": simulation.converged,
+                "rule": policy.convergence_rule,
+                "threshold": str(policy.convergence_threshold),
+                "batches": {f"P{p}": jsonable(values) for p, values in simulation.batch_statistics.items()},
+            },
+            "use_status": simulation.use_status,
+            "warnings": list(simulation.warnings),
+        }
+        label = policy.uncertainty_display
+    quote_version = inputs.quote_policy.version if inputs.quote_policy is not None else policy.quote_version
+    out["uncertainty"] = {
+        "method": mixed.uncertainty_method,
+        "label": label,
+        "quote_policy": {"version": quote_version, "percentile": mixed.quote_percentile},
+        "modeled_percentile": mixed.quote_percentile,
+        "scenario_range": dict(out["estimate"]["hours"]),
+        "measured_coverage": "not_assessed",
+        "calibration": "not_validated",
+        "use_status": mixed.use_status,
+    }
+
+
 def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: FunctionList, classes: list[ItemClassification],
                          reg: Registry, plan: Plan, catalog: MethodCatalog, out: dict) -> tuple[MixedEstimate, Decimal]:
     options = EstimateOptions(
@@ -95,7 +161,19 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
                                catalog, options)
     out["coverage"] = scope.ledger.as_json()
     out["benchmarks"] = _benchmarks(scope.benchmark)
-    mixed = estimate_mixed_scope(scope, classes, reg, options, dependencies)
+    phase3 = risk_policy = None
+    if _phase3_requested(inputs):
+        risk_policy = load_risk_policy()
+        if inputs.quote_policy is not None and inputs.quote_policy.version != risk_policy.quote_version:
+            raise EstimationError("quote policy version does not match the archived risk policy", status="needs_review")
+        phase3 = Phase3EstimateInputs(
+            ai_input=inputs.ai,
+            ai_catalog=load_ai_catalog() if inputs.ai is not None else None,
+            risk_model=inputs.risk_model,
+            risk_policy=risk_policy,
+            quote_percentile=priced_percentile(inputs),
+        )
+    mixed = estimate_mixed_scope(scope, classes, reg, options, dependencies, phase3=phase3)
     role_mix = m_role(mixed.role_hours, plan)
     out["estimate"] = {
         "method": "mixed",
@@ -110,6 +188,10 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
         "flags": list(mixed.flags),
     }
     out["packages"] = _packages(inputs, mixed, catalog)
+    if phase3 is not None:
+        out["estimate"]["quote_percentile"] = mixed.quote_percentile
+        out["estimate"]["use_status"] = mixed.use_status
+        _phase3_disclosures(inputs, mixed, risk_policy, out)
     return mixed, role_mix
 
 
@@ -125,7 +207,7 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
     in weeks at the fastest pace (the target block's chain end)."""
     cap = inputs.capacity
     holidays = frozenset(cap.holidays)
-    hours = dict(mixed.displayed[PRICED].requirements)
+    hours = dict(mixed.displayed[priced_percentile(inputs)].requirements)
     depends_on = {k: sorted(v) for k, v in mixed.dependencies.items()}
     waits = {pkg.package_id: pkg.wait_weeks for pkg in inputs.packages if pkg.package_id in hours and pkg.wait_weeks > 0}
     total_role_hours = sum(mixed.role_hours.values(), Decimal(0))
@@ -133,6 +215,9 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
         internal["role_capacity_short"] = []
         if not client["priced"]:
             continue
+        if mixed.use_status == "scenario_only":
+            client["selectable"] = False
+            client["advice"] = client["advice"] or NEEDS_REVIEW
         pace = Decimal(client["pace"])
         chain_weeks, _ = wait_aware_chain(hours, waits, depends_on, pace)
         weeks = Decimal(client["weeks"])
@@ -153,6 +238,9 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
     fastest = max(cap.paces)
     chain_weeks, chain = wait_aware_chain(hours, waits, depends_on, fastest)
     out["schedule"] = {"waits": {k: str(w) for k, w in waits.items()}, "chain": chain, "note": SCHEDULE_NOTE}
+    if mixed.uncertainty_method is not None:
+        out["schedule"]["percentile"] = mixed.quote_percentile
+        out["schedule"]["percentile_label"] = f"modeled P{mixed.quote_percentile}"
     return chain_weeks
 
 
@@ -165,8 +253,11 @@ def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: l
         if "engine_fee" not in row:  # an unpriced row
             continue
         sell_unit = max(Decimal(row["engine_unit"]), Decimal(row["loaded_floor"]))
-        rows.append({"row_id": row["row_id"], **row_economics(
-            mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs)})
+        economics = {"row_id": row["row_id"], **row_economics(
+            mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs)}
+        if mixed.uncertainty_method is not None:
+            economics["priced_percentile"] = mixed.quote_percentile
+        rows.append(economics)
     out["internal"]["economics"] = rows
     out["internal"]["economics_note"] = ECONOMICS_NOTE
 

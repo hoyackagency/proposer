@@ -33,6 +33,11 @@ PRICED = 70
 logger = logging.getLogger(__name__)
 
 
+def priced_percentile(inputs: EngineRunInput) -> int:
+    """The run's explicit quote policy, or the historical P70 behavior when it has none."""
+    return inputs.quote_policy.percentile if inputs.quote_policy is not None else PRICED
+
+
 @dataclass
 class RunResult:
     status: str
@@ -183,7 +188,7 @@ def _critical_path(inputs: EngineRunInput, estimate, out: dict, depends_on: dict
                    known: set[str] | None = None) -> Decimal:
     """The heaviest dependency chain over the priced lines. Legacy runs read the requirements' depends_on; a mixed run
     passes its merged line-to-line map and its line keys."""
-    hours = dict(estimate.displayed[PRICED].requirements)
+    hours = dict(estimate.displayed[priced_percentile(inputs)].requirements)
     if depends_on is None:
         depends_on = {item.requirement.r_id: list(item.depends_on) for item in inputs.requirements if item.depends_on}
     if known is None:
@@ -219,7 +224,7 @@ def _row_id(resources: int, pace: Decimal) -> str:
 def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal, plan: Plan, out: dict) -> tuple[list[dict], list[dict]]:
     premium = frozenset(item.requirement.r_id for item in inputs.requirements if item.requirement.premium)
     premium |= frozenset(p.package_id for p in inputs.packages or () if p.premium)  # a premium package line (mixed runs)
-    groups = estimate.displayed_milestone_requirements(PRICED)
+    groups = estimate.displayed_milestone_requirements(priced_percentile(inputs))
     # A plan line is premium when its requirement is: line keys are "R-042" or "R-042 plan+specify+design".
     milestones = milestone_inputs(groups, frozenset(key for _, lines in groups for key, _ in lines if key.partition(" ")[0] in premium))
     cap_in = inputs.capacity
@@ -329,9 +334,10 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
     titles = {item.requirement.r_id: item.title for item in inputs.requirements}
     titles.update({p.package_id: p.title for p in inputs.packages or ()})  # package lines (mixed runs, P3)
     est = out["estimate"]
-    priced_hours = est["requirement_hours"][f"P{PRICED}"]
+    percentile = priced_percentile(inputs)
+    priced_hours = est["requirement_hours"][f"P{percentile}"]
     out["client"] = {
-        "priced_percentile": PRICED,
+        "priced_percentile": percentile,
         "maturity_state": inputs.maturity.state,
         "start_date": inputs.capacity.start_date.isoformat(),
         "target_date": inputs.capacity.target_date.isoformat() if inputs.capacity.target_date else None,
@@ -342,6 +348,10 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
         "menu": client_rows,
         "recommended": next((r["row_id"] for r in client_rows if r.get("recommended")), None),
     }
+    if "uncertainty" in out:
+        out["client"]["percentile_label"] = f"modeled P{percentile}"
+        out["client"]["uncertainty"] = out["uncertainty"]
+        out["client"]["use_status"] = out["uncertainty"]["use_status"]
     if target is not None:
         out["client"]["target"] = target
     if inputs.packages:

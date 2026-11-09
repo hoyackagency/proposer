@@ -1,6 +1,7 @@
 # backend/app/estimation/methods/aggregate.py
 """Mixed-method aggregation (MET-01, MET-04): an SFP package sized against one benchmark plus bottom-up, analogy and
-expert-judgment packages, combined into one base, one cone of uncertainty, one allocation and one milestone set.
+expert-judgment packages, combined into one base, one uncertainty allocation and one milestone set. Phase 2 and no-risk
+Phase 3 runs use the maturity cone; a Phase 3 risk model replaces it with aggregate Monte Carlo trial quantiles.
 
 Pure: no I/O. The order is fixed (spec 6.1, Ruling P-A): scope, size the SFP scope and assess its benchmark, build
 the coverage ledger with that benchmark's coverage, stop on ledger blocks, stop on a non-table benchmark, and only
@@ -10,7 +11,8 @@ ledger; ``build_mixed_estimate`` is the two halves together."""
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from typing import Literal
 
 from app.estimation.ai.adjust import validate_applications
 from app.estimation.ai.catalog_loader import AiCatalog
@@ -32,6 +34,9 @@ from app.estimation.methods.catalog_loader import Cohort, MethodCatalog
 from app.estimation.methods.coverage import CoverageLedger, build_ledger
 from app.estimation.methods.packages import Exclusion, WorkPackageInput
 from app.estimation.registry import Registry
+from app.estimation.risk.catalog_loader import RiskPolicy
+from app.estimation.risk.schemas import RiskModelInput
+from app.estimation.risk.simulation import SIMULATION_CONTEXT, SimulationResult, simulate
 from app.estimation.trace import weakest
 
 SFP_METHOD = "sfp_parametric"
@@ -59,6 +64,15 @@ class MixedScope:
 
 
 @dataclass(frozen=True)
+class Phase3EstimateInputs:
+    ai_input: AiScenarioInput | None = None
+    ai_catalog: AiCatalog | None = None
+    risk_model: RiskModelInput | None = None
+    risk_policy: RiskPolicy | None = None
+    quote_percentile: int = 70
+
+
+@dataclass(frozen=True)
 class MixedEstimate:
     packages: tuple[PackageEstimate, ...]          # input order; the SFP package has method sfp_parametric
     sfp: Estimate | None
@@ -81,6 +95,10 @@ class MixedEstimate:
     size: Decimal | None                           # SFP of the whole in-scope function list, reported for information
     dependencies: dict[str, set[str]]              # line key -> line keys it waits for (requirements and packages)
     ai_adjustments: tuple[dict, ...] = ()
+    simulation: SimulationResult | None = None
+    quote_percentile: int = 70
+    use_status: Literal["committed", "scenario_only"] = "committed"
+    uncertainty_method: Literal["maturity_cone", "monte_carlo"] | None = None
 
     @property
     def flags(self) -> tuple[str, ...]:
@@ -233,9 +251,23 @@ def _scale_package(pkg: WorkPackageInput, factor: Decimal) -> WorkPackageInput:
 
 def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassification], reg: Registry,
                          options: EstimateOptions, depends_on: dict[str, set[str]] | None = None,
-                         ai_input: AiScenarioInput | None = None, ai_catalog: AiCatalog | None = None) -> MixedEstimate:
+                         ai_input: AiScenarioInput | None = None, ai_catalog: AiCatalog | None = None,
+                         phase3: Phase3EstimateInputs | None = None) -> MixedEstimate:
     """Effort, percentiles, allocation, milestones and display for an assessed scope; stops on its blocks first."""
     _require_clear(scope)
+    phase3_active = phase3 is not None or ai_input is not None
+    risk_model = risk_policy = None
+    quote_percentile = 70
+    if phase3 is not None:
+        if ai_input is not None or ai_catalog is not None:
+            raise EstimationError("pass Phase 3 AI inputs either directly or in the bundle, not both", status="needs_review")
+        ai_input, ai_catalog = phase3.ai_input, phase3.ai_catalog
+        risk_model, risk_policy = phase3.risk_model, phase3.risk_policy
+        quote_percentile = phase3.quote_percentile
+    if quote_percentile not in options.percentiles:
+        raise EstimationError(f"quote percentile P{quote_percentile} was not computed", status="needs_review")
+    if risk_model is not None and risk_policy is None:
+        raise EstimationError("Phase 3 Monte Carlo calculation requires its archived risk policy", status="needs_review")
     if ai_input is not None:
         if ai_catalog is None:
             raise EstimationError("Phase 3 AI calculation requires its archived catalog", status="needs_review")
@@ -255,7 +287,7 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
             _scale_package(pkg, package_multipliers[pkg.package_id])
         # Strike and include were applied by _scope; the sub-estimate sees the scoped SFP requirements only.
         sub_options = replace(options, strike=(), include_optional=(), dependencies=None, milestone_groups=None,
-                              milestone_plan=None, legacy_ai=ai_input is None, pdr_multiplier=Decimal(1))
+                              milestone_plan=None, legacy_ai=not phase3_active, pdr_multiplier=Decimal(1))
         sfp_estimate = build_estimate(list(scope.sfp_requirements), scope.sfp_function_list, classifications, reg,
                                       sub_options, pdr_override=scope.benchmark.selection)
         coverage = tuple(f"functional.{a}" for a in scope.sfp_activities)
@@ -279,12 +311,26 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
     cv_class.update({k: _package_cv_class(pkg_by_id[k], req_by_id) for k in line_order[len(sfp_lines):]})
     cv = {k: reg[f"cv.{c}"] for k, c in cv_class.items()}
     base = sum(base_by_line.values(), Decimal(0))
-    mults = {p: multiplier(options.priced_state, p, reg) for p in options.percentiles}
-    totals = {p: base * m for p, m in mults.items()}
-    line_hours = {}
-    for p in options.percentiles:
-        shares = allocate(base_by_line, cv, totals[p] - base) if p != 50 else {k: Decimal(0) for k in line_order}
-        line_hours[p] = {k: base_by_line[k] + shares[k] for k in line_order}
+    simulation = None
+    if risk_model is not None:
+        with localcontext(SIMULATION_CONTEXT):
+            simulation = simulate(base_by_line, line_package, risk_model, risk_policy)
+            totals = dict(simulation.totals)
+            mults = {p: totals[p] / base for p in options.percentiles}
+            line_hours = {
+                p: {
+                    line: base_by_line[line] + simulation.allocation_weights[line] * (totals[p] - base)
+                    for line in line_order
+                }
+                for p in options.percentiles
+            }
+    else:
+        mults = {p: multiplier(options.priced_state, p, reg) for p in options.percentiles}
+        totals = {p: base * m for p, m in mults.items()}
+        line_hours = {}
+        for p in options.percentiles:
+            shares = allocate(base_by_line, cv, totals[p] - base) if p != 50 else {k: Decimal(0) for k in line_order}
+            line_hours[p] = {k: base_by_line[k] + shares[k] for k in line_order}
     dependencies = _line_dependencies(scope, sfp_lines, line_order, depends_on or {})
     groups = group_milestones(epic_order(line_order, dependencies), base_by_line, reg["milestone.cut_hours"])
     ids = milestone_ids(groups)
@@ -294,12 +340,17 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
     displayed = {p: hierarchical_round([(mid, [(k, line_hours[p][k]) for k in g]) for mid, g in zip(ids, groups)], quantum)
                  for p in options.percentiles}
     role_hours = {role: sum((e.role_hours[role] for e in estimates), Decimal(0)) for role in ROLES}
+    scenario_only = any(detail["use_status"] == "scenario_only" for detail in ai_adjustments) or (
+        simulation is not None and simulation.use_status == "scenario_only"
+    )
     return MixedEstimate(
         packages=tuple(estimates), sfp=sfp_estimate, benchmark=scope.benchmark, ledger=scope.ledger,
         line_order=line_order, line_package=line_package, base_by_line=base_by_line, cv_class_by_line=cv_class,
         cv_by_line=cv, state=options.priced_state, multipliers=mults, totals=totals, line_hours=line_hours,
         milestone_groups=groups, milestone_ids=ids, displayed=displayed, role_hours=role_hours, base=base,
-        size=scope.size, dependencies=dependencies, ai_adjustments=ai_adjustments,
+        size=scope.size, dependencies=dependencies, ai_adjustments=ai_adjustments, simulation=simulation,
+        quote_percentile=quote_percentile, use_status="scenario_only" if scenario_only else "committed",
+        uncertainty_method=("monte_carlo" if simulation is not None else "maturity_cone") if phase3_active else None,
     )
 
 
@@ -307,8 +358,9 @@ def build_mixed_estimate(requirements: list[Requirement], function_list: Functio
                          classifications: list[ItemClassification], packages: list[WorkPackageInput],
                          exclusions: list[Exclusion], lane: str, reg: Registry, catalog: MethodCatalog,
                          options: EstimateOptions, depends_on: dict[str, set[str]] | None = None,
-                         ai_input: AiScenarioInput | None = None, ai_catalog: AiCatalog | None = None) -> MixedEstimate:
+                         ai_input: AiScenarioInput | None = None, ai_catalog: AiCatalog | None = None,
+                         phase3: Phase3EstimateInputs | None = None) -> MixedEstimate:
     """Deterministic hours for a run with work packages. Raises EstimationError (with the run status) on a ledger
     block, a non-table benchmark, a dependency cycle or an invalid package."""
     scope = assess_mixed_scope(requirements, function_list, packages, exclusions, lane, reg, catalog, options)
-    return estimate_mixed_scope(scope, classifications, reg, options, depends_on, ai_input, ai_catalog)
+    return estimate_mixed_scope(scope, classifications, reg, options, depends_on, ai_input, ai_catalog, phase3)
