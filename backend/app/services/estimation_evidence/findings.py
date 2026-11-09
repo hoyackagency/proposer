@@ -139,6 +139,102 @@ def _method_findings(session: Session, run: EngineRun) -> list[Finding]:
     return found
 
 
+def _phase3_findings(inputs: EngineRunInput | None, outputs: dict) -> list[Finding]:
+    found: list[Finding] = []
+    ai = outputs.get("ai")
+    if isinstance(ai, dict):
+        adjustments = [item for item in ai.get("adjustments", []) if isinstance(item, dict)]
+        if ai.get("use_status") == "scenario_only":
+            ids = sorted({str(item.get("assumption_id")) for item in adjustments
+                          if item.get("use_status") == "scenario_only" and item.get("assumption_id")})
+            found.append(Finding(
+                "ai_scenario_only", "warn",
+                "AI adjustments are scenario-only; ordinary affected capacity rows need owner review and the existing "
+                "explicit offer exception. Sensitivity comparison runs remain non-offerable.",
+                ids,
+            ))
+        unknown = sorted({str(item.get("assumption_id")) for item in adjustments
+                          if any("Benchmark AI inclusion is unknown" in warning
+                                 for warning in item.get("warnings", [])) and item.get("assumption_id")})
+        if unknown:
+            found.append(Finding(
+                "benchmark_ai_inclusion_unknown", "warn",
+                "The benchmark's AI inclusion is unknown, so the adjustment cannot be treated as an approved "
+                "incremental person-hour saving.",
+                unknown,
+            ))
+    if inputs is not None and inputs.ai is not None:
+        oversight: dict[str, set[str]] = {
+            "source_included": set(), "package": set(), "not_applicable": set(),
+        }
+        for application in inputs.ai.applications:
+            for entry in application.oversight:
+                identifier = entry.package_id if entry.disposition == "package" else f"{application.assumption_id}:{entry.key}"
+                oversight[entry.disposition].add(identifier)
+        messages = {
+            "source_included": "AI oversight is included in the stated source measurement boundary and is not added again.",
+            "package": "AI oversight is owned by the named work packages and counted once.",
+            "not_applicable": "AI oversight is marked not applicable; the rationale remains in the immutable run inputs.",
+        }
+        for disposition, ids in oversight.items():
+            if ids:
+                found.append(Finding(f"ai_oversight_{disposition}", "info", messages[disposition], sorted(ids)))
+
+    risk = outputs.get("risk")
+    if isinstance(risk, dict):
+        if risk.get("converged") is False:
+            convergence = risk.get("convergence") or {}
+            found.append(Finding(
+                "simulation_not_converged", "warn",
+                "Monte Carlo batch quantiles did not meet the provisional convergence threshold "
+                f"{convergence.get('threshold')}; rows remain scenario-only and trials were not increased silently.",
+            ))
+        model = risk.get("model") or {}
+        events = [item for item in model.get("events", []) if isinstance(item, dict)]
+        event_ids = {str(item.get("risk_id")) for item in events if item.get("risk_id")}
+        covered = {str(risk_id) for allowance in model.get("allowances", []) if isinstance(allowance, dict)
+                   for risk_id in allowance.get("risk_ids", [])}
+        duplicates = sorted(event_ids & covered)
+        unknown = sorted({str(item.get("risk_id")) for item in events
+                          if item.get("overlap") == "unknown" and item.get("risk_id")})
+        if duplicates:
+            found.append(Finding(
+                "duplicate_contingency", "block",
+                "A risk event and an allowance cover the same risk; duplicate contingency invalidates the calculation.",
+                duplicates,
+            ))
+        elif unknown:
+            found.append(Finding(
+                "duplicate_contingency", "warn",
+                "Risk overlap with the baseline or allowances is unknown; possible duplicate contingency remains "
+                "scenario-only pending review.",
+                unknown,
+            ))
+
+    incomplete_compute = [budget for budget in (outputs.get("internal") or {}).get("compute", [])
+                          if isinstance(budget, dict) and budget.get("status") == "not_calculated"]
+    if incomplete_compute:
+        reasons = [f"{budget.get('purpose')}: {reason}" for budget in incomplete_compute
+                   for reason in budget.get("reasons", [])]
+        found.append(Finding(
+            "compute_not_calculated", "info",
+            "Compute budget totals are not calculated; missing quantities or prices are not treated as zero. "
+            + ("; ".join(reasons) or "See the internal compute reasons."),
+            sorted({str(budget.get("purpose")) for budget in incomplete_compute}),
+        ))
+
+    scenario = outputs.get("scenario")
+    if isinstance(scenario, dict):
+        comparison_id = scenario.get("comparison_id")
+        found.append(Finding(
+            "sensitivity_scenario_only", "info",
+            "This is an immutable sensitivity scenario. It cannot be adopted or offered, and an owner exception "
+            "cannot waive that isolation.",
+            [str(comparison_id)] if comparison_id else [],
+        ))
+    return found
+
+
 def evidence_findings(session: Session, run: EngineRun, offer: dict | None = None) -> list[Finding]:
     """``offer`` is the offer being set (set_offer); by default the proposal's stored offer is read."""
     found: list[Finding] = []
@@ -207,4 +303,5 @@ def evidence_findings(session: Session, run: EngineRun, offer: dict | None = Non
         found.append(Finding("exception_by_agent", "warn",
                              "The owner-review exception was recorded by an agent over MCP, not confirmed by the owner."))
     found.extend(_method_findings(session, run))
+    found.extend(_phase3_findings(hashed_inputs, run.outputs or {}))
     return found

@@ -82,7 +82,16 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    wording before sending.
 To price from the engines (WS3a), call run_engines with requirements, three identification runs, classifications,
 the maturity state and capacity settings; adopt the complete run and set_engine_offer to the chosen row; quote only
-get_engine_client_view figures.
+get_engine_client_view figures. Phase 3 work-package runs may also supply ai, risk_model, compute and quote_policy;
+read their exact shapes and limits in run_engines. list_ai_assumptions and list_compute_price_catalog expose the live
+catalog versions and limitations; run artifacts identify the archived versions. Never claim AI applicability approval
+or set approved_for_offer from your own judgment: do so only on explicit owner instruction with the owner's rationale
+and reviewer label. Never create an owner exception or write exception_reason yourself: set one only when the owner
+explicitly instructs you to offer that row and quote the owner's reason word for word. Warn and info findings remain
+visible and are not Phase 4 blocks. create_estimate_comparison creates a separate immutable sensitivity run;
+get_estimate_comparison and list_estimate_comparisons read it. Sensitivity runs cannot be adopted or offered, even with
+an owner exception.
+Compute prices, delivery cost, margin, markup, labor and sensitivity cost deltas are internal, never client figures.
 For a fixed-price planning engagement (greenfield build, brownfield takeover, or technical
 audit) pass engagement_kind to write_proposal_from_input; Proposer sizes the scope and prices
 it from the planning catalog. get_planning_catalog and quote_planning_scope price a scope

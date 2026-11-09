@@ -83,7 +83,16 @@ can bind to (`run_engines` accepts `inputs.baseline_id` of a frozen baseline). `
 calculation trace (optionally one `node_id` with its children), `verify_engine_run` checks the stored hashes,
 `replay_engine_run` re-runs the engines over the run's archived inputs and constants, and `list_estimate_audit` lists the
 audit trail. `get_engine_run_findings` lists the evidence findings of any run, and `record_independent_check`,
-`list_independent_checks` and `reconcile_independent_check` manage independent checks of a run's P50. Every request carries `X-Proposer-Channel: mcp` so the audit records the channel.
+`list_independent_checks` and `reconcile_independent_check` manage independent checks of a run's P50.
+`list_ai_assumptions` reads the live AI catalog with original metrics, evidence and transfer limitations;
+`list_compute_price_catalog` reads the internal compute catalog (an empty catalog means no reviewed prices, not zero
+cost). `create_estimate_comparison`, `get_estimate_comparison` and `list_estimate_comparisons` create and read immutable
+sensitivity scenarios with separate effort, schedule, internal-cost and selling-price deltas. Comparison runs cannot be
+adopted or offered, even with an owner exception. `run_engines` documents the Phase 3 `ai`, `risk_model`, `compute` and
+`quote_policy` inputs. Agents must not set `approved_for_offer`, invent a reviewer, or write an offer exception without
+explicit owner instruction; warn/info findings stay visible without becoming Phase 4 blocks. Compute prices, labor,
+delivery cost, margin, markup and comparison cost deltas are internal, not client-safe. Every request carries
+`X-Proposer-Channel: mcp` so the audit records the channel.
 
 Documents: `generate_document`, `list_documents`, `get_document_preview`,
 `get_document_download_url`
