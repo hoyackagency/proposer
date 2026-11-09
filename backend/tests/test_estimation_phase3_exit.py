@@ -675,8 +675,17 @@ def test_synthetic_cached_output_retry_tool_and_all_usage_charges_reconcile():
     assert budgets["proposal"]["display_total"] == "2.50"
     assert budgets["operation"]["display_total"] == "0.72"
 
+    expected_economics = {
+        "R1@30": {"labor": D("76532.66"), "delivery": D("76542.68")},
+        "R2@30": {"labor": D("80359.30"), "delivery": D("80369.31")},
+        "R3@30": {"labor": D("84185.93"), "delivery": D("84195.94")},
+    }
+    assert {row["row_id"] for row in out["internal"]["economics"]} == set(expected_economics)
     for economics in out["internal"]["economics"]:
         assert economics["status"] == "calculated"
+        expected = expected_economics[economics["row_id"]]
+        assert D(economics["labor"]["total"]) == expected["labor"]
+        assert D(economics["delivery_cost"]) == expected["delivery"]
         price = D(economics["price"])
         cost = D(economics["delivery_cost"])
         client_row = next(row for row in out["client"]["menu"] if row["row_id"] == economics["row_id"])
