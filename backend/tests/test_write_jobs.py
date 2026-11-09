@@ -934,3 +934,32 @@ def test_startup_recovery_completes_job_whose_run_completed(engine, proposal):
         assert (session.get(AgentRun, cut_run).status, session.get(AgentRun, cut_run).error_message) == (
             "failed", INTERRUPTED)
         assert (early.status, early.error) == ("failed", INTERRUPTED)
+
+
+def test_planning_documents_is_a_durable_write_kind():
+    from app.models.write_job import WRITE_KINDS
+
+    assert "planning_documents" in WRITE_KINDS
+
+
+def test_startup_fails_orphaned_planning_documents_run(engine, proposal):
+    from app.services import write_jobs
+
+    with Session(engine) as session:
+        run = AgentRun(
+            proposal_id=proposal.id,
+            agent_name="planning_documents",
+            status="running",
+            completed_at=None,
+        )
+        session.add(run)
+        session.commit()
+        run_id = run.id
+        assert write_jobs.writer_running(session, proposal.id)
+
+    assert write_jobs.recover_at_startup(engine) == 0
+    with Session(engine) as session:
+        run = session.get(AgentRun, run_id)
+        assert run.status == "failed" and run.error_message == INTERRUPTED
+        assert run.completed_at is not None
+        assert not write_jobs.writer_running(session, proposal.id)

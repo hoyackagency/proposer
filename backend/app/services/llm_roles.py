@@ -59,6 +59,7 @@ CALLER_ROLES: dict[str, tuple[str, ...]] = {
     "writer.pricing": ("pricing",),
     "planning.sizing": ("sizer",),
     "planning.narrative": ("estimator", "writer"),
+    "planning.documents": ("writer",),
     "thunderstaff.stage_one": ("writer",),
     "gov.narrative": ("gov",),
     "gov.outline": ("gov",),

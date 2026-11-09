@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentKind, DocumentProfile
 
@@ -60,6 +60,19 @@ class PlanningDocumentRead(BaseModel):
     content: dict[str, Any] | None
     source_id: UUID | None
     versions: list[PlanningDocumentVersionRead]
+
+
+class PlanningGenerateRequest(BaseModel):
+    definition_snapshot_id: UUID
+    kinds: list[DocumentKind]
+    hermes_profile: str | None = None
+
+    @field_validator("kinds")
+    @classmethod
+    def unique_kinds(cls, value: list[DocumentKind]) -> list[DocumentKind]:
+        if len(set(value)) != len(value):
+            raise ValueError("Planning document kinds must be unique")
+        return value
 
 
 class PlanningDocumentEdit(BaseModel):

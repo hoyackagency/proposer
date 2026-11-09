@@ -3,10 +3,12 @@ from typing import TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from sqlmodel import Session
 
 from app.api.deps import SessionDep
-from app.models import PlanningDocument
+from app.models import AgentRun, PlanningDocument, WriteJob
+from app.schemas.agent import AgentRunRead, WriteJobRead
 from app.schemas.planning_document import (
     PlanningCatalogItem,
     PlanningCatalogRead,
@@ -15,11 +17,14 @@ from app.schemas.planning_document import (
     PlanningDocumentReview,
     PlanningDocumentSelection,
     PlanningDocumentVersionRead,
+    PlanningGenerateRequest,
     PlanningSettingsRead,
     PlanningSettingsUpdate,
 )
+from app.services import write_jobs
 from app.services.planning_documents import service
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, planning_settings
+from app.services.planning_documents.generate import generate_documents
 from app.services.planning_documents.service import UNSET
 
 router = APIRouter(prefix="/proposals/{proposal_id}/planning-documents", tags=["planning-documents"])
@@ -112,6 +117,36 @@ def update_settings(
         apply_profile=payload.apply_profile,
     )
     return PlanningSettingsRead(**planning_settings(proposal))
+
+
+def _job_read(job: WriteJob) -> WriteJobRead:
+    return WriteJobRead.model_validate(job).model_copy(update={"held": write_jobs.held(job)})
+
+
+@router.post("/generate", response_model=AgentRunRead, responses={202: {"model": WriteJobRead}})
+def generate(
+    proposal_id: UUID,
+    payload: PlanningGenerateRequest,
+    session: SessionDep,
+    background: bool = True,
+) -> AgentRun:
+    _call(session, service._proposal, proposal_id)
+    try:
+        write_jobs.snapshot_definition(session, proposal_id, payload.definition_snapshot_id)
+        if background:
+            job = write_jobs.enqueue(
+                session, proposal_id, "planning_documents", write_jobs.payload_for(payload)
+            )
+            return JSONResponse(status_code=202, content=_job_read(job).model_dump(mode="json"))
+        write_jobs.refuse_sync_write(session, proposal_id)
+        return write_jobs.run_write(
+            session, proposal_id, "planning_documents", payload, writer=generate_documents
+        )
+    except write_jobs.SnapshotNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except write_jobs.WriteBusy as exc:
+        session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.get("/{document_id}", response_model=PlanningDocumentRead)

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 CALLERS = (
     "writer.draft", "writer.pricing", "writer.section", "planning.sizing", "planning.narrative",
+    "planning.documents",
     "thunderstaff.stage_one", "gov.narrative", "gov.outline", "gov.connectors", "gov.cost", "engine.milestones",
     "review.attempt", "review.revision", "review.audit", "review.answers", "layout.kit", "visuals.scenes",
     "visuals.judge",
