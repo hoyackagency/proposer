@@ -384,7 +384,8 @@ def _locators(adopted: FunctionList, snapshot: str, snapshot_id: str | None) -> 
 
 
 def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None,
-                snapshot: str | None = None, snapshot_id: str | None = None, catalog: MethodCatalog | None = None) -> RunResult:
+                snapshot: str | None = None, snapshot_id: str | None = None, catalog: MethodCatalog | None = None,
+                *, ai_catalog=None, risk_policy=None) -> RunResult:
     """A run with work packages takes the mixed estimate stage (with ``catalog``, the live one when None); a run
     without them is the legacy pipeline, byte for byte."""
     reg = reg or registry()
@@ -403,7 +404,8 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
 
             trace_error = MIXED_TRACE_STOPPED  # until the estimate exists
             estimate, role_mix = mixed_estimate_stage(inputs, requirements, adopted, classes, reg, plan,
-                                                      catalog or load_catalog(), out)
+                                                      catalog or load_catalog(), out, ai_catalog=ai_catalog,
+                                                      risk_policy=risk_policy)
             trace, trace_error = mixed_trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
             cp_hours = _critical_path(inputs, estimate, out, {k: sorted(v) for k, v in estimate.dependencies.items()},
                                       set(estimate.line_order))

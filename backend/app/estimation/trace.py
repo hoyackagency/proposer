@@ -87,6 +87,7 @@ class _Builder:
         self.identification = identification
         self.nodes: list[CalculationNode] = []
         self.status: dict[str, str] = {}
+        self.use: dict[str, str] = {}
         self.output: dict[str, str] = {}
 
     # inputs: (NodeInput, evidence status or None for a neutral literal)
@@ -106,14 +107,19 @@ class _Builder:
         return NodeInput(name=name, value=_s(value), unit=unit, assertion_id=assertion), status
 
     def add(self, node_id: str, formula_id: str, inputs: list[tuple[NodeInput, str | None]], value: Decimal, unit: str,
-            *, display: Decimal | None = None, note: str | None = None) -> None:
+            *, display: Decimal | None = None, note: str | None = None,
+            use_status: Literal["committed", "scenario_only"] = "committed") -> None:
         status = weakest(s for _, s in inputs) or "judgment"  # a number resting on nothing rated is a judgment
+        inherited = any(self.use.get(i.from_node) == "scenario_only" for i, _ in inputs if i.from_node is not None)
+        use = "scenario_only" if inherited or use_status == "scenario_only" else "committed"
         node = CalculationNode(
             node_id=node_id, formula_id=formula_id, inputs=[i for i, _ in inputs], output=NodeValue(value=_s(value), unit=unit),
             display=None if display is None else NodeValue(value=_s(display), unit=unit), evidence_status=status, note=note,
+            use_status=use,
         )
         self.nodes.append(node)
         self.status[node_id] = status
+        self.use[node_id] = use
         self.output[node_id] = node.output.value
 
 
@@ -215,10 +221,11 @@ def trace_estimate(
     prefix: str = "",
     totals: bool = True,
     rate: Callable[[_Builder, Estimate], str] | None = None,
+    phase3_ai: dict[tuple[str, str], dict] | None = None,
 ) -> None:
     """Add one estimate's nodes to ``b`` (see build_trace). ``rate`` adds the node the Level 1 effort reads its hours
     per SFP from and returns its id; by default the PDR selection, ``<prefix>pdr.selected``. A mixed run passes the
-    normalized benchmark rate (``benchmark.rate_per_sfp``) instead."""
+    normalized benchmark rate (``benchmark.rate_per_sfp``) instead. Phase 3 details replace only targeted AI leaves."""
     if state_key(maturity_state) != state_key(estimate.state):
         raise ValueError(f"maturity state {maturity_state!r} is not the estimate's {estimate.state!r}")
     reg = b.reg
@@ -250,6 +257,22 @@ def trace_estimate(
             else:
                 b.add(f"{item_prefix}.{a}", "activity_split.ratio.v1", inputs, Decimal(0), "person_hour", note="excluded")
         for a in AI_ACTIVITIES:
+            baseline = item.activity_hours[a] if a in estimate.activities else Decimal(0)
+            if a in item.phase3_ai:
+                detail = (phase3_ai or {})[(item.item_id, a)]
+                metadata = item.phase3_ai[a]
+                adjusted_id = f"{P}ai.item.{item.item_id}.{a}.adjusted"
+                b.add(adjusted_id, metadata.formula,
+                      [b.node("eligible_hours", f"{item_prefix}.{a}", "person_hour"),
+                       b.literal(detail["parameter_type"], Decimal(detail["effect"]), "ratio",
+                                 assertion=metadata.assertion, status=detail["evidence_status"])],
+                      item.base_activity_hours[a], "person_hour", use_status=detail["use_status"],
+                      note=f"{detail['assumption_id']} {detail['assumption_version']}; {detail['original_metric']}")
+                b.add(f"{P}ai.item.{item.item_id}.{a}", "ai.reduction.baseline_minus_adjusted.v1",
+                      [b.node("baseline_hours", f"{item_prefix}.{a}", "person_hour"),
+                       b.node("adjusted_hours", adjusted_id, "person_hour")],
+                      metadata.reduction, "person_hour")
+                continue
             if item.ai_reason == "eligible":
                 r_input = b.const("r", "ai.r.anchor", "fraction", identified=True)
             elif item.ai_reason == "vintage_guard":  # the PDR row is AI-inclusive (or too recent): r = 0 rests on it
@@ -259,7 +282,6 @@ def trace_estimate(
                 r_input = b.literal("r", Decimal(0), "fraction",
                                     assertion=b.identification if item.ai_reason in CLASSIFICATION_REASONS else None,
                                     status="inferred" if item.ai_reason in CLASSIFICATION_REASONS else None)
-            baseline = item.activity_hours[a] if a in estimate.activities else Decimal(0)
             ai_inputs = [b.node("baseline_hours", f"{item_prefix}.{a}", "person_hour"), r_input]
             if item.ai_reason == "vintage_guard":
                 ai_inputs.append(cutoff)

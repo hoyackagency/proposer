@@ -99,6 +99,7 @@ class MixedEstimate:
     quote_percentile: int = 70
     use_status: Literal["committed", "scenario_only"] = "committed"
     uncertainty_method: Literal["maturity_cone", "monte_carlo"] | None = None
+    risk_model: RiskModelInput | None = None
 
     @property
     def flags(self) -> tuple[str, ...]:
@@ -351,6 +352,7 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
         size=scope.size, dependencies=dependencies, ai_adjustments=ai_adjustments, simulation=simulation,
         quote_percentile=quote_percentile, use_status="scenario_only" if scenario_only else "committed",
         uncertainty_method=("monte_carlo" if simulation is not None else "maturity_cone") if phase3_active else None,
+        risk_model=risk_model,
     )
 
 

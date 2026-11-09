@@ -147,7 +147,8 @@ def _phase3_disclosures(inputs: EngineRunInput, mixed: MixedEstimate, policy: Ri
 
 
 def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: FunctionList, classes: list[ItemClassification],
-                         reg: Registry, plan: Plan, catalog: MethodCatalog, out: dict) -> tuple[MixedEstimate, Decimal]:
+                         reg: Registry, plan: Plan, catalog: MethodCatalog, out: dict, *, ai_catalog=None,
+                         risk_policy: RiskPolicy | None = None) -> tuple[MixedEstimate, Decimal]:
     options = EstimateOptions(
         development_type=inputs.estimate.development_type,
         activities_excluded=tuple(inputs.estimate.activities_excluded),
@@ -161,14 +162,14 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
                                catalog, options)
     out["coverage"] = scope.ledger.as_json()
     out["benchmarks"] = _benchmarks(scope.benchmark)
-    phase3 = risk_policy = None
+    phase3 = None
     if _phase3_requested(inputs):
-        risk_policy = load_risk_policy()
+        risk_policy = risk_policy or load_risk_policy()
         if inputs.quote_policy is not None and inputs.quote_policy.version != risk_policy.quote_version:
             raise EstimationError("quote policy version does not match the archived risk policy", status="needs_review")
         phase3 = Phase3EstimateInputs(
             ai_input=inputs.ai,
-            ai_catalog=load_ai_catalog() if inputs.ai is not None else None,
+            ai_catalog=(ai_catalog or load_ai_catalog()) if inputs.ai is not None else None,
             risk_model=inputs.risk_model,
             risk_policy=risk_policy,
             quote_percentile=priced_percentile(inputs),
