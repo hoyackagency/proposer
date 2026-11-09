@@ -17,6 +17,7 @@ from app.services.planning_documents.schemas import (
     JiraRegister,
     JiraRegisterRow,
     JiraTask,
+    MAX_FIXED_POINT_CHARS,
     OpenApiSpecification,
     validate_content,
 )
@@ -332,6 +333,20 @@ def _compact_json(value: Any) -> str:
 
 
 def _decimal_text(value: Decimal) -> str:
+    if not value.is_finite():
+        raise ValueError("cannot render a nonfinite decimal")
+    parts = value.as_tuple()
+    digits = len(parts.digits)
+    exponent = parts.exponent
+    if exponent >= 0:
+        output_length = digits + exponent
+    elif digits + exponent > 0:
+        output_length = digits + 1
+    else:
+        output_length = 2 - exponent
+    output_length += int(parts.sign)
+    if output_length > MAX_FIXED_POINT_CHARS:
+        raise ValueError(f"fixed-point decimal output exceeds {MAX_FIXED_POINT_CHARS} characters")
     return format(value, "f")
 
 

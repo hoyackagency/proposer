@@ -1,9 +1,10 @@
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 from pydantic import ValidationError
 
+from app.estimation.compute.budget import exact_product, exact_sum
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG
 from app.services.planning_documents.schemas import (
     CONTENT_MODELS,
@@ -562,3 +563,297 @@ def test_complexity_missing_state_cannot_invent_a_zero_score() -> None:
 def test_unknown_document_kind_is_rejected() -> None:
     with pytest.raises(ValueError, match="unknown planning document kind"):
         validate_content("custom", {})
+
+
+def test_jira_high_precision_products_and_sums_ignore_ambient_context() -> None:
+    story_points = ["9999999999.9999999999", "0.00000000000000000001"]
+    rates = ["8888888888.8888888888", "10000000000000000001"]
+    with localcontext() as context:
+        context.prec = 4
+        context.Emax = 5
+        context.Emin = -5
+        task_hours = [exact_product(Decimal(points), Decimal(rate)) for points, rate in zip(story_points, rates, strict=True)]
+        expected_points = exact_sum(Decimal(points) for points in story_points)
+        expected_hours = exact_sum(task_hours)
+        value = deepcopy(valid_contents()["jira_plan"])
+        for task, points, rate in zip(value["tasks"], story_points, rates, strict=True):
+            task["story_points"] = points
+            task["hours_per_story_point"] = rate
+        value["delivery_blocks"][0]["story_points"] = str(expected_points)
+        value["delivery_blocks"][0]["hours"] = str(expected_hours)
+
+        plan = validate_content("jira_plan", value)
+        assert [task.hours for task in plan.tasks] == task_hours
+        assert plan.delivery_blocks[0].story_points == expected_points
+        assert plan.delivery_blocks[0].hours == expected_hours
+
+
+@pytest.mark.parametrize(
+    "story_points,rate",
+    [
+        ("1E+1000", "1E+1000"),
+        ("1E-1000", "1E-1000"),
+    ],
+)
+def test_jira_rejects_products_with_unreasonable_result_exponents(story_points: str, rate: str) -> None:
+    task = deepcopy(valid_contents()["jira_plan"]["tasks"][0])
+    task["story_points"] = story_points
+    task["hours_per_story_point"] = rate
+    with pytest.raises(ValidationError, match="decimal size exceeds"):
+        JiraTask(**task)
+
+
+@pytest.mark.parametrize("value", ["1" * 101, "1E+1001", "1E-1001", "0E+1001"])
+def test_jira_rejects_unreasonable_operand_digits_and_exponents(value: str) -> None:
+    if value.startswith("0"):
+        block = deepcopy(valid_contents()["jira_plan"]["delivery_blocks"][0])
+        block["hours"] = value
+        with pytest.raises(ValidationError, match="decimal size exceeds"):
+            DeliveryBlock(**block)
+    else:
+        task = deepcopy(valid_contents()["jira_plan"]["tasks"][0])
+        task["hours_per_story_point"] = value
+        with pytest.raises(ValidationError, match="decimal size exceeds"):
+            JiraTask(**task)
+
+
+@pytest.mark.parametrize("result", [Decimal("Infinity"), Decimal("-Infinity"), Decimal("NaN")])
+def test_jira_rejects_nonfinite_exact_product_results(monkeypatch, result: Decimal) -> None:
+    monkeypatch.setattr("app.services.planning_documents.schemas.exact_product", lambda left, right: result)
+    task = deepcopy(valid_contents()["jira_plan"]["tasks"][0])
+    with pytest.raises(ValidationError, match="product is nonfinite"):
+        JiraTask(**task)
+
+
+def test_jira_rejects_product_underflow_to_zero(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.planning_documents.schemas.exact_product", lambda left, right: Decimal(0))
+    task = deepcopy(valid_contents()["jira_plan"]["tasks"][0])
+    with pytest.raises(ValidationError, match="underflowed to zero"):
+        JiraTask(**task)
+
+
+def test_jira_rejects_nonfinite_exact_sum_results(monkeypatch) -> None:
+    monkeypatch.setattr("app.services.planning_documents.schemas.exact_sum", lambda values: Decimal("Infinity"))
+    with pytest.raises(ValidationError, match="sum is nonfinite"):
+        validate_content("jira_plan", valid_contents()["jira_plan"])
+
+
+def _openapi_with_components() -> dict:
+    value = deepcopy(valid_contents()["openapi"])
+    value["components"].update(
+        {
+            "responses": {
+                "Created": {
+                    "description": "Created",
+                    "headers": {"RateLimit": {"$ref": "#/components/headers/RateLimit"}},
+                    "links": {"Related": {"$ref": "#/components/links/Job"}},
+                }
+            },
+            "parameters": {
+                "JobFilter": {"name": "filter", "in": "query", "schema": {"type": "string"}}
+            },
+            "examples": {"Job": {"summary": "Example payload", "value": {"$ref": "https://example.invalid/payload"}}},
+            "requestBodies": {
+                "JobInput": {
+                    "description": "Job input",
+                    "required": True,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Job"}}},
+                }
+            },
+            "headers": {"RateLimit": {"description": "Remaining calls", "schema": {"type": "integer"}}},
+            "securitySchemes": {"Bearer": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}},
+            "links": {"Job": {"operationId": "listJobs"}},
+            "callbacks": {
+                "JobEvent": {
+                    "{$request.body#/callbackUrl}": {
+                        "post": {"operationId": "jobCallback", "responses": {"200": {"description": "Received"}}}
+                    }
+                }
+            },
+        }
+    )
+    value["paths"]["/jobs"]["post"]["responses"]["201"] = {"$ref": "#/components/responses/Created"}
+    value["paths"]["/jobs"]["post"]["requestBody"] = {"$ref": "#/components/requestBodies/JobInput"}
+    value["paths"]["/jobs"]["get"]["parameters"] = [{"$ref": "#/components/parameters/JobFilter"}]
+    media = value["paths"]["/jobs"]["get"]["responses"]["200"]["content"]["application/json"]
+    media["examples"] = {"Sample": {"$ref": "#/components/examples/Job"}}
+    return value
+
+
+def test_openapi_typed_components_and_expected_reference_kinds_validate() -> None:
+    model = validate_content("openapi", _openapi_with_components())
+    assert model.components.responses["Created"].description == "Created"
+    assert model.components.security_schemes["Bearer"].scheme == "bearer"
+    assert model.components.callbacks["JobEvent"]
+
+
+@pytest.mark.parametrize(
+    "component,value",
+    [
+        ("schemas", "not-a-schema"),
+        ("responses", "created"),
+        ("parameters", {"name": "missing-location"}),
+        ("examples", {"externalValue": 7}),
+        ("requestBodies", {"content": {}}),
+        ("headers", {"schema": 7}),
+        ("securitySchemes", {"type": "http"}),
+        ("links", {"operationId": 7}),
+        ("callbacks", {"onEvent": {"post": {"operationId": "broken", "responses": {}}}}),
+    ],
+)
+def test_openapi_rejects_malformed_component_objects(component: str, value) -> None:
+    content = _openapi_with_components()
+    content["components"][component]["Bad"] = value
+    with pytest.raises(ValidationError):
+        validate_content("openapi", content)
+
+
+def test_openapi_reference_must_match_expected_component_kind_even_if_shape_overlaps() -> None:
+    content = _openapi_with_components()
+    content["paths"]["/jobs"]["post"]["responses"]["201"] = {"$ref": "#/components/requestBodies/JobInput"}
+    with pytest.raises(ValidationError, match="expected OpenAPI response object"):
+        validate_content("openapi", content)
+
+
+def test_openapi_skips_payload_refs_but_validates_real_schema_pointer() -> None:
+    content = _openapi_with_components()
+    content["components"]["schemas"]["Customer"] = {"allOf": [{"type": "object"}]}
+    schema = content["components"]["schemas"]["Job"]
+    schema["properties"]["customer"] = {"$ref": "#/components/schemas/Customer/allOf/0"}
+    schema["example"] = {"$ref": "https://example.invalid/not-a-reference"}
+    schema["examples"] = [{"$ref": "#/components/schemas/Missing"}]
+    schema["default"] = {"$ref": "#/components/schemas/Missing"}
+    schema["enum"] = [{"$ref": "#/components/schemas/Missing"}]
+    schema["const"] = {"$ref": "#/components/schemas/Missing"}
+    validate_content("openapi", content)
+
+
+@pytest.mark.parametrize("index", ["-1", "01", "+1", "-"])
+def test_openapi_rejects_invalid_json_pointer_array_indices(index: str) -> None:
+    content = _openapi_with_components()
+    content["components"]["schemas"]["Customer"] = {"allOf": [{"type": "object"}]}
+    content["components"]["schemas"]["Job"]["properties"]["customer"] = {
+        "$ref": f"#/components/schemas/Customer/allOf/{index}"
+    }
+    with pytest.raises(ValidationError, match="invalid JSON Pointer array index"):
+        validate_content("openapi", content)
+
+
+def test_openapi_rejects_invalid_json_pointer_escape_and_property_named_payload_still_validates() -> None:
+    invalid_escape = _openapi_with_components()
+    invalid_escape["components"]["schemas"]["Job"]["properties"]["customer"] = {
+        "$ref": "#/components/schemas/Customer~2bad"
+    }
+    with pytest.raises(ValidationError, match="invalid JSON Pointer escape"):
+        validate_content("openapi", invalid_escape)
+
+    payload_property = _openapi_with_components()
+    payload_property["components"]["schemas"]["Job"]["properties"]["default"] = {
+        "$ref": "#/components/schemas/Missing"
+    }
+    with pytest.raises(ValidationError, match="unresolved OpenAPI reference"):
+        validate_content("openapi", payload_property)
+
+    payload_definition = _openapi_with_components()
+    payload_definition["components"]["schemas"]["Job"]["$defs"] = {
+        "example": {"$ref": "#/components/schemas/Missing"}
+    }
+    with pytest.raises(ValidationError, match="unresolved OpenAPI reference"):
+        validate_content("openapi", payload_definition)
+
+
+def _composite_database() -> dict:
+    value = deepcopy(valid_contents()["database"])
+    user = value["entities"][0]
+    for attribute in user["attributes"]:
+        attribute["primary_key"] = False
+        attribute["unique"] = False
+    user["keys"] = [
+        {"kind": "primary", "attributes": ["id", "email"]},
+        {"kind": "unique", "attributes": ["email"]},
+    ]
+    job = value["entities"][1]
+    job["attributes"].append(
+        {"name": "user_email", "data_type": "text", "required": True, "references": "User.email"}
+    )
+    job["keys"] = [
+        {
+            "kind": "foreign",
+            "attributes": ["user_id", "user_email"],
+            "references": ["User.id", "User.email"],
+        }
+    ]
+    value["relationships"][0]["from_attributes"] = ["id", "email"]
+    value["relationships"][0]["to_attributes"] = ["user_id", "user_email"]
+    return value
+
+
+def test_database_composite_foreign_declarations_and_relationship_validate() -> None:
+    model = validate_content("database", _composite_database())
+    assert model.entities[0].keys[0].attributes == ["id", "email"]
+    assert model.entities[1].keys[0].references == ["User.id", "User.email"]
+
+
+def test_database_relationship_requires_equal_attribute_arity() -> None:
+    value = _composite_database()
+    value["relationships"][0]["to_attributes"] = ["user_id"]
+    with pytest.raises(ValidationError, match="relationship source and target attributes must have equal arity"):
+        validate_content("database", value)
+
+
+def test_database_foreign_key_requires_composite_target_arity() -> None:
+    value = _composite_database()
+    value["entities"][1]["keys"][0]["references"] = "User.id"
+    with pytest.raises(ValidationError, match="foreign key attributes and target references must have equal arity"):
+        validate_content("database", value)
+
+
+@pytest.mark.parametrize("attribute_name,target", [("user_id", "User.email"), ("user_email", "User.id")])
+def test_database_attribute_and_entity_key_foreign_declarations_must_agree(
+    attribute_name: str, target: str
+) -> None:
+    value = _composite_database()
+    attribute = next(item for item in value["entities"][1]["attributes"] if item["name"] == attribute_name)
+    attribute["references"] = target
+    with pytest.raises(ValidationError, match="foreign declarations disagree"):
+        validate_content("database", value)
+
+
+def test_duplicate_reference_lists_share_validation_across_document_models() -> None:
+    cases = []
+
+    frd = deepcopy(valid_contents()["frd"])
+    frd["requirements"][0]["dependencies"] = ["R-002", "R-002"]
+    cases.append(("frd", frd, "dependencies"))
+
+    nfr = deepcopy(valid_contents()["nfr"])
+    nfr["requirements"][0]["affected_requirement_ids"] = ["R-001", "R-001"]
+    cases.append(("nfr", nfr, "affected_requirement_ids"))
+
+    backend = deepcopy(valid_contents()["backend"])
+    backend["requirement_traceability"][0]["component_ids"] = ["C-JOBS", "C-JOBS"]
+    cases.append(("backend", backend, "component_ids"))
+
+    jira = deepcopy(valid_contents()["jira_plan"])
+    jira["tasks"][0]["requirement_ids"] = ["R-001", "R-001"]
+    cases.append(("jira_plan", jira, "requirement_ids"))
+
+    jira_dependencies = deepcopy(valid_contents()["jira_plan"])
+    jira_dependencies["tasks"][1]["dependencies"] = ["ACME-101", "ACME-101"]
+    cases.append(("jira_plan", jira_dependencies, "dependencies"))
+
+    block_tasks = deepcopy(valid_contents()["jira_plan"])
+    block_tasks["delivery_blocks"][0]["task_ids"] = ["ACME-101", "ACME-101", "ACME-102"]
+    cases.append(("jira_plan", block_tasks, "task_ids"))
+
+    database = deepcopy(valid_contents()["database"])
+    database["indexes"][0]["attributes"] = ["user_id", "user_id"]
+    cases.append(("database", database, "attributes"))
+
+    relationship = _composite_database()
+    relationship["relationships"][0]["from_attributes"] = ["id", "id"]
+    cases.append(("database", relationship, "from_attributes"))
+
+    for kind, value, field in cases:
+        with pytest.raises(ValidationError, match=f"duplicate {field} reference ID"):
+            validate_content(kind, value)

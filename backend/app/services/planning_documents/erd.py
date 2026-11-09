@@ -9,6 +9,7 @@ SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 
 
 def render_erd_svg(content: DatabaseSpecification | dict[str, Any]) -> str:
+    _validate_xml_content(content if isinstance(content, dict) else content.model_dump(mode="python"))
     model = content if isinstance(content, DatabaseSpecification) else validate_content("database", content)
     entities = list(model.entities)
     columns = max(1, math.ceil(math.sqrt(len(entities))))
@@ -17,7 +18,7 @@ def render_erd_svg(content: DatabaseSpecification | dict[str, Any]) -> str:
         max(
             48 + 7 * max(
                 len(entity.name),
-                *(len(_attribute_label(attribute)) for attribute in entity.attributes),
+                *(len(_entity_attribute_label(entity, attribute)) for attribute in entity.attributes),
             )
             for entity in entities
         ),
@@ -116,11 +117,8 @@ def _draw_entity(parent: ET.Element, entity, position: tuple[float, float, float
             "fill": "#0f172a",
         },
     ).text = entity.name
-    primary_attributes = {
-        attribute for key in entity.keys if key.kind == "primary" for attribute in key.attributes
-    }
+    markers = _entity_key_markers(entity)
     for attribute_index, attribute in enumerate(entity.attributes):
-        is_primary = attribute.primary_key or attribute.name in primary_attributes
         ET.SubElement(
             group,
             _tag("text"),
@@ -131,7 +129,7 @@ def _draw_entity(parent: ET.Element, entity, position: tuple[float, float, float
                 "font-size": "13",
                 "fill": "#1e293b",
             },
-        ).text = _attribute_label(attribute, is_primary)
+        ).text = _attribute_label(attribute, **markers[attribute.name])
 
 
 def _draw_relationship(parent: ET.Element, relationship, positions: dict[str, tuple[float, float, float, float]]) -> None:
@@ -183,11 +181,52 @@ def _draw_relationship(parent: ET.Element, relationship, positions: dict[str, tu
     ).text = label
 
 
-def _attribute_label(attribute, primary: bool = False) -> str:
-    key = "PK " if primary or attribute.primary_key else "FK " if attribute.references else ""
+def _entity_key_markers(entity) -> dict[str, dict[str, bool]]:
+    markers = {
+        attribute.name: {
+            "primary": attribute.primary_key,
+            "foreign": bool(attribute.references),
+            "unique": attribute.unique,
+        }
+        for attribute in entity.attributes
+    }
+    for key in entity.keys:
+        for attribute_name in key.attributes:
+            markers[attribute_name][key.kind] = True
+    return markers
+
+
+def _entity_attribute_label(entity, attribute) -> str:
+    return _attribute_label(attribute, **_entity_key_markers(entity)[attribute.name])
+
+
+def _attribute_label(attribute, primary: bool = False, foreign: bool = False, unique: bool = False) -> str:
+    key = ("PK " if primary or attribute.primary_key else "") + (
+        "FK " if foreign or attribute.references else ""
+    )
     required = " required" if attribute.required else ""
-    unique = " unique" if attribute.unique else ""
-    return f"{key}{attribute.name}: {attribute.data_type}{required}{unique}"
+    unique_text = " unique" if unique or attribute.unique else ""
+    return f"{key}{attribute.name}: {attribute.data_type}{required}{unique_text}"
+
+
+def _validate_xml_content(value: Any) -> None:
+    if isinstance(value, str):
+        for character in value:
+            codepoint = ord(character)
+            if not (
+                codepoint in {0x09, 0x0A, 0x0D}
+                or 0x20 <= codepoint <= 0xD7FF
+                or 0xE000 <= codepoint <= 0xFFFD
+                or 0x10000 <= codepoint <= 0x10FFFF
+            ):
+                raise ValueError(f"XML 1.0-invalid character U+{codepoint:04X} in database content")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _validate_xml_content(key)
+            _validate_xml_content(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _validate_xml_content(item)
 
 
 def _tag(name: str) -> str:

@@ -1,23 +1,81 @@
 import math
 import re
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
+from app.estimation.compute.budget import exact_product, exact_sum
 from app.services.planning_documents.catalog import DocumentKind
 
 
 NOT_PROVIDED = "not_provided"
+MAX_DECIMAL_DIGITS = 100
+MAX_DECIMAL_EXPONENT = 1000
+MAX_FIXED_POINT_CHARS = 4096
+REFERENCE_LIST_FIELDS = frozenset(
+    {
+        "affected_requirement_ids",
+        "attributes",
+        "component_ids",
+        "data",
+        "dependencies",
+        "from_attributes",
+        "missing_documents",
+        "requirement_ids",
+        "task_ids",
+        "to_attributes",
+    }
+)
 EvidenceStatus = Literal["measured", "published", "inferred", "judgment", "not_provided"]
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 RequirementId = Annotated[str, Field(pattern=r"^R-\d{3,}$")]
 NfrRequirementId = Annotated[str, Field(pattern=r"^NFR-\d{3,}$")]
 AcceptanceCriterionId = Annotated[str, Field(pattern=r"^AC-\d{3,}$")]
 JiraId = Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9]+-\d+$")]
-FiniteDecimal = Annotated[Decimal, Field(allow_inf_nan=False)]
-PositiveDecimal = Annotated[Decimal, Field(gt=0, allow_inf_nan=False)]
-NonNegativeDecimal = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+
+
+def _decimal_size(value: Decimal) -> Decimal:
+    if not value.is_finite():
+        raise ValueError("decimal values must be finite")
+    parts = value.as_tuple()
+    exponent = parts.exponent
+    if (
+        len(parts.digits) > MAX_DECIMAL_DIGITS
+        or abs(exponent) > MAX_DECIMAL_EXPONENT
+        or abs(value.adjusted()) > MAX_DECIMAL_EXPONENT
+    ):
+        raise ValueError(
+            f"decimal size exceeds {MAX_DECIMAL_DIGITS} digits or exponent magnitude {MAX_DECIMAL_EXPONENT}"
+        )
+    return value
+
+
+FiniteDecimal = Annotated[Decimal, Field(allow_inf_nan=False), AfterValidator(_decimal_size)]
+PositiveDecimal = Annotated[Decimal, Field(gt=0, allow_inf_nan=False), AfterValidator(_decimal_size)]
+NonNegativeDecimal = Annotated[Decimal, Field(ge=0, allow_inf_nan=False), AfterValidator(_decimal_size)]
+
+
+def _exact_product(left: Decimal, right: Decimal) -> Decimal:
+    try:
+        result = exact_product(left, right)
+    except (DecimalException, ValueError, OverflowError) as exc:
+        raise ValueError("exact decimal product failed") from exc
+    if not result.is_finite():
+        raise ValueError("exact decimal product is nonfinite")
+    if left and right and not result:
+        raise ValueError("exact decimal product underflowed to zero")
+    return _decimal_size(result)
+
+
+def _exact_sum(values) -> Decimal:
+    try:
+        result = exact_sum(values)
+    except (DecimalException, ValueError, OverflowError) as exc:
+        raise ValueError("exact decimal sum failed") from exc
+    if not result.is_finite():
+        raise ValueError("exact decimal sum is nonfinite")
+    return _decimal_size(result)
 
 
 class PlanningModel(BaseModel):
@@ -28,6 +86,15 @@ class PlanningModel(BaseModel):
         allow_inf_nan=False,
         validate_default=True,
     )
+
+    @field_validator("*")
+    @classmethod
+    def duplicate_reference_lists(cls, value, info):
+        if info.field_name in REFERENCE_LIST_FIELDS and isinstance(value, list) and all(
+            isinstance(item, str) for item in value
+        ):
+            _unique_values(value, f"{info.field_name} reference")
+        return value
 
 
 class SourceRef(PlanningModel):
@@ -367,18 +434,52 @@ class OpenApiReference(PlanningModel):
     ref: NonEmptyStr = Field(alias="$ref")
 
 
+class OpenApiExample(PlanningModel):
+    summary: NonEmptyStr | None = None
+    description: NonEmptyStr | None = None
+    value: Any = None
+    external_value: NonEmptyStr | None = Field(default=None, alias="externalValue")
+
+
+class OpenApiHeader(PlanningModel):
+    description: NonEmptyStr | None = None
+    required: bool = False
+    deprecated: bool = False
+    schema_: dict[str, Any] | OpenApiReference | None = Field(default=None, alias="schema")
+    example: Any = None
+    examples: dict[str, OpenApiExample | OpenApiReference] = {}
+    content: dict[str, "OpenApiMediaType"] = {}
+
+
+class OpenApiEncoding(PlanningModel):
+    content_type: NonEmptyStr | None = Field(default=None, alias="contentType")
+    headers: dict[str, OpenApiHeader | OpenApiReference] = {}
+    style: NonEmptyStr | None = None
+    explode: bool | None = None
+    allow_reserved: bool | None = Field(default=None, alias="allowReserved")
+
+
 class OpenApiMediaType(PlanningModel):
     schema_: dict[str, Any] | OpenApiReference | None = Field(default=None, alias="schema")
     example: Any = None
-    examples: dict[str, Any] = {}
-    encoding: dict[str, Any] = {}
+    examples: dict[str, OpenApiExample | OpenApiReference] = {}
+    encoding: dict[str, OpenApiEncoding] = {}
+
+
+class OpenApiLink(PlanningModel):
+    operation_ref: NonEmptyStr | None = Field(default=None, alias="operationRef")
+    operation_id: NonEmptyStr | None = Field(default=None, alias="operationId")
+    parameters: dict[str, Any] = {}
+    request_body: Any = Field(default=None, alias="requestBody")
+    description: NonEmptyStr | None = None
+    server: OpenApiServer | None = None
 
 
 class OpenApiResponse(PlanningModel):
     description: NonEmptyStr
-    headers: dict[str, Any] = {}
+    headers: dict[str, OpenApiHeader | OpenApiReference] = {}
     content: dict[str, OpenApiMediaType] = {}
-    links: dict[str, Any] = {}
+    links: dict[str, OpenApiLink | OpenApiReference] = {}
 
 
 class OpenApiParameter(PlanningModel):
@@ -389,6 +490,8 @@ class OpenApiParameter(PlanningModel):
     deprecated: bool = False
     schema_: dict[str, Any] | OpenApiReference | None = Field(default=None, alias="schema")
     example: Any = None
+    examples: dict[str, OpenApiExample | OpenApiReference] = {}
+    content: dict[str, OpenApiMediaType] = {}
 
 
 class OpenApiRequestBody(PlanningModel):
@@ -440,16 +543,53 @@ class OpenApiPathItem(PlanningModel):
         return self
 
 
+class OpenApiOAuthFlow(PlanningModel):
+    authorization_url: NonEmptyStr | None = Field(default=None, alias="authorizationUrl")
+    token_url: NonEmptyStr | None = Field(default=None, alias="tokenUrl")
+    refresh_url: NonEmptyStr | None = Field(default=None, alias="refreshUrl")
+    scopes: dict[str, str]
+
+
+class OpenApiOAuthFlows(PlanningModel):
+    implicit: OpenApiOAuthFlow | None = None
+    password: OpenApiOAuthFlow | None = None
+    client_credentials: OpenApiOAuthFlow | None = Field(default=None, alias="clientCredentials")
+    authorization_code: OpenApiOAuthFlow | None = Field(default=None, alias="authorizationCode")
+
+
+class OpenApiSecurityScheme(PlanningModel):
+    type: Literal["apiKey", "http", "oauth2", "openIdConnect"]
+    description: NonEmptyStr | None = None
+    name: NonEmptyStr | None = None
+    in_: Literal["query", "header", "cookie"] | None = Field(default=None, alias="in")
+    scheme: NonEmptyStr | None = None
+    bearer_format: NonEmptyStr | None = Field(default=None, alias="bearerFormat")
+    flows: OpenApiOAuthFlows | None = None
+    open_id_connect_url: NonEmptyStr | None = Field(default=None, alias="openIdConnectUrl")
+
+    @model_validator(mode="after")
+    def required_fields_for_scheme(self):
+        required = {
+            "apiKey": (self.name, self.in_),
+            "http": (self.scheme,),
+            "oauth2": (self.flows,),
+            "openIdConnect": (self.open_id_connect_url,),
+        }[self.type]
+        if not all(required):
+            raise ValueError(f"OpenAPI {self.type} security scheme is missing required fields")
+        return self
+
+
 class OpenApiComponents(PlanningModel):
-    schemas: dict[str, Any] = {}
-    responses: dict[str, Any] = {}
-    parameters: dict[str, Any] = {}
-    examples: dict[str, Any] = {}
-    request_bodies: dict[str, Any] = Field(default={}, alias="requestBodies")
-    headers: dict[str, Any] = {}
-    security_schemes: dict[str, Any] = Field(default={}, alias="securitySchemes")
-    links: dict[str, Any] = {}
-    callbacks: dict[str, Any] = {}
+    schemas: dict[str, dict[str, Any] | OpenApiReference] = {}
+    responses: dict[str, OpenApiResponse | OpenApiReference] = {}
+    parameters: dict[str, OpenApiParameter | OpenApiReference] = {}
+    examples: dict[str, OpenApiExample | OpenApiReference] = {}
+    request_bodies: dict[str, OpenApiRequestBody | OpenApiReference] = Field(default={}, alias="requestBodies")
+    headers: dict[str, OpenApiHeader | OpenApiReference] = {}
+    security_schemes: dict[str, OpenApiSecurityScheme | OpenApiReference] = Field(default={}, alias="securitySchemes")
+    links: dict[str, OpenApiLink | OpenApiReference] = {}
+    callbacks: dict[str, dict[str, OpenApiPathItem | OpenApiReference] | OpenApiReference] = {}
 
 
 class OpenApiTag(PlanningModel):
@@ -490,8 +630,8 @@ class OpenApiSpecification(PlanningModel):
         python_value = self.model_dump(mode="python", by_alias=True)
         _validate_json_value(python_value)
         raw = self.model_dump(mode="json", by_alias=True)
-        for reference in _local_references(raw):
-            _resolve_local_reference(raw, reference)
+        for reference, expected_kind in _openapi_references(raw):
+            _validate_openapi_reference(raw, reference, expected_kind)
         return self
 
 
@@ -508,14 +648,18 @@ class DatabaseAttribute(PlanningModel):
 class EntityKey(PlanningModel):
     kind: Literal["primary", "unique", "foreign"]
     attributes: list[NonEmptyStr] = Field(min_length=1)
-    references: NonEmptyStr | None = None
+    references: NonEmptyStr | list[NonEmptyStr] | None = None
 
     @model_validator(mode="after")
-    def foreign_key_has_target(self):
+    def foreign_key_has_aligned_targets(self):
         if self.kind == "foreign" and not self.references:
             raise ValueError("a foreign key requires references")
-        if self.kind != "foreign" and self.references:
+        if self.kind != "foreign" and self.references is not None:
             raise ValueError("only a foreign key may have references")
+        if self.kind == "foreign":
+            targets = _foreign_key_targets(self)
+            if len(targets) != len(self.attributes):
+                raise ValueError("foreign key attributes and target references must have equal arity")
         return self
 
 
@@ -528,6 +672,7 @@ class DatabaseEntity(PlanningModel):
     @model_validator(mode="after")
     def attributes_and_keys_are_consistent(self):
         attribute_names = _unique_values((attribute.name for attribute in self.attributes), f"{self.name} attribute")
+        attributes = {attribute.name: attribute for attribute in self.attributes}
         primary_attributes = [attribute.name for attribute in self.attributes if attribute.primary_key]
         primary_keys = [key for key in self.keys if key.kind == "primary"]
         if len(primary_keys) > 1 or (primary_attributes and primary_keys):
@@ -538,6 +683,14 @@ class DatabaseEntity(PlanningModel):
             unknown = set(key.attributes) - attribute_names
             if unknown:
                 raise ValueError(f"{self.name} key references unknown attributes: {sorted(unknown)}")
+            if key.kind == "foreign":
+                for attribute_name, target in zip(key.attributes, _foreign_key_targets(key), strict=True):
+                    attribute_target = attributes[attribute_name].references
+                    if attribute_target and attribute_target != target:
+                        raise ValueError(
+                            f"{self.name}.{attribute_name} foreign declarations disagree: "
+                            f"{attribute_target} != {target}"
+                        )
         return self
 
 
@@ -549,6 +702,12 @@ class DatabaseRelationship(PlanningModel):
     to_attributes: list[NonEmptyStr] = Field(min_length=1)
     cardinality: Literal["one_to_one", "one_to_many", "many_to_one", "many_to_many"]
     description: NonEmptyStr = NOT_PROVIDED
+
+    @model_validator(mode="after")
+    def relationship_arity_matches(self):
+        if len(self.from_attributes) != len(self.to_attributes):
+            raise ValueError("relationship source and target attributes must have equal arity")
+        return self
 
 
 class DatabaseIndex(PlanningModel):
@@ -577,8 +736,9 @@ class DatabaseSpecification(PlanningModel):
                 if attribute.references:
                     _validate_attribute_reference(entities, attribute.references)
             for key in entity.keys:
-                if key.references:
-                    _validate_attribute_reference(entities, key.references)
+                if key.kind == "foreign":
+                    for reference in _foreign_key_targets(key):
+                        _validate_attribute_reference(entities, reference)
         for relationship in self.relationships:
             _validate_relationship_end(entities, relationship.from_entity, relationship.from_attributes)
             _validate_relationship_end(entities, relationship.to_entity, relationship.to_attributes)
@@ -615,14 +775,15 @@ class JiraTask(PlanningModel):
     evidence_basis: EvidenceBasis
 
     @model_validator(mode="after")
-    def estimate_has_evidence(self):
+    def estimate_has_evidence_and_exact_hours(self):
         if self.evidence_basis.status == NOT_PROVIDED:
             raise ValueError(f"{self.id} requires an evidence basis for hours_per_story_point")
+        _exact_product(self.story_points, self.hours_per_story_point)
         return self
 
     @property
     def hours(self) -> Decimal:
-        return self.story_points * self.hours_per_story_point
+        return _exact_product(self.story_points, self.hours_per_story_point)
 
 
 class JiraEpic(PlanningModel):
@@ -702,8 +863,8 @@ class JiraPlan(PlanningModel):
                 if task.epic_id != block.epic_id:
                     raise ValueError(f"{block.id} and {task_id} belong to different epics")
                 tasks.append(task)
-            expected_points = sum((task.story_points for task in tasks), Decimal(0))
-            expected_hours = sum((task.hours for task in tasks), Decimal(0))
+            expected_points = _exact_sum(task.story_points for task in tasks)
+            expected_hours = _exact_sum(task.hours for task in tasks)
             if block.story_points != expected_points or block.hours != expected_hours:
                 raise ValueError(
                     f"{block.id} totals do not reconcile: expected {expected_points} points and {expected_hours} hours"
@@ -836,6 +997,12 @@ def _reject_cycles(dependencies: dict[str, list[str]], label: str) -> None:
         visit(node)
 
 
+def _foreign_key_targets(key: EntityKey) -> list[str]:
+    if isinstance(key.references, str):
+        return [key.references]
+    return list(key.references or [])
+
+
 def _validate_attribute_reference(entities: dict[str, DatabaseEntity], reference: str) -> None:
     entity_name, separator, attribute_name = reference.partition(".")
     if not separator or entity_name not in entities or attribute_name not in {
@@ -879,31 +1046,177 @@ def _validate_json_value(value: Any) -> None:
     raise ValueError(f"OpenAPI content must be JSON-compatible, not {type(value).__name__}")
 
 
-def _local_references(value: Any):
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "$ref":
-                if not isinstance(item, str) or not item.startswith("#/"):
-                    raise ValueError(f"only local OpenAPI references are allowed: {item}")
-                yield item
-            else:
-                yield from _local_references(item)
-    elif isinstance(value, list):
+OPENAPI_COMPONENT_KINDS = {
+    "schemas": "schema",
+    "responses": "response",
+    "parameters": "parameter",
+    "examples": "example",
+    "requestBodies": "requestBody",
+    "headers": "header",
+    "securitySchemes": "securityScheme",
+    "links": "link",
+    "callbacks": "callback",
+}
+OPENAPI_REFERENCE_TYPES = {
+    "schema": dict[str, Any],
+    "response": OpenApiResponse,
+    "parameter": OpenApiParameter,
+    "example": OpenApiExample,
+    "requestBody": OpenApiRequestBody,
+    "header": OpenApiHeader,
+    "securityScheme": OpenApiSecurityScheme,
+    "link": OpenApiLink,
+    "callback": dict[str, OpenApiPathItem | OpenApiReference],
+    "pathItem": OpenApiPathItem,
+}
+SCHEMA_PAYLOAD_KEYS = frozenset({"example", "examples", "default", "enum", "const"})
+SCHEMA_PROPERTY_MAPS = frozenset({"properties", "patternProperties", "dependentSchemas", "$defs", "definitions"})
+
+
+def _openapi_references(document: dict[str, Any]):
+    for component_name, expected_kind in OPENAPI_COMPONENT_KINDS.items():
+        for value in document.get("components", {}).get(component_name, {}).values():
+            yield from _openapi_object_references(value, expected_kind)
+    for path_item in document.get("paths", {}).values():
+        yield from _openapi_path_item_references(path_item)
+
+
+def _openapi_object_references(value: Any, expected_kind: str):
+    if expected_kind == "schema":
+        yield from _openapi_schema_references(value)
+        return
+    if not isinstance(value, dict):
+        return
+    if "$ref" in value:
+        yield _openapi_reference_value(value), expected_kind
+        return
+    if expected_kind in {"response", "parameter", "header", "requestBody"}:
+        if expected_kind == "response":
+            for header in value.get("headers", {}).values():
+                yield from _openapi_object_references(header, "header")
+            for link in value.get("links", {}).values():
+                yield from _openapi_object_references(link, "link")
+        for media_type in value.get("content", {}).values():
+            yield from _openapi_media_type_references(media_type)
+        if expected_kind in {"parameter", "header"}:
+            yield from _openapi_parameter_references(value)
+    elif expected_kind == "callback":
+        for path_item in value.values():
+            yield from _openapi_object_references(path_item, "pathItem")
+    elif expected_kind == "pathItem":
+        yield from _openapi_path_item_references(value)
+
+
+def _openapi_path_item_references(path_item: dict[str, Any]):
+    if "$ref" in path_item:
+        yield _openapi_reference_value(path_item), "pathItem"
+        return
+    for parameter in path_item.get("parameters", []):
+        yield from _openapi_object_references(parameter, "parameter")
+    for method in OPENAPI_METHODS:
+        operation = path_item.get(method)
+        if operation is None:
+            continue
+        for response in operation.get("responses", {}).values():
+            yield from _openapi_object_references(response, "response")
+        for parameter in operation.get("parameters", []):
+            yield from _openapi_object_references(parameter, "parameter")
+        if operation.get("requestBody") is not None:
+            yield from _openapi_object_references(operation["requestBody"], "requestBody")
+        for callback in operation.get("callbacks", {}).values():
+            yield from _openapi_object_references(callback, "callback")
+
+
+def _openapi_parameter_references(parameter: dict[str, Any]):
+    if parameter.get("schema") is not None:
+        yield from _openapi_object_references(parameter["schema"], "schema")
+    for example in parameter.get("examples", {}).values():
+        yield from _openapi_object_references(example, "example")
+
+
+def _openapi_media_type_references(media_type: dict[str, Any]):
+    if media_type.get("schema") is not None:
+        yield from _openapi_object_references(media_type["schema"], "schema")
+    for example in media_type.get("examples", {}).values():
+        yield from _openapi_object_references(example, "example")
+    for encoding in media_type.get("encoding", {}).values():
+        for header in encoding.get("headers", {}).values():
+            yield from _openapi_object_references(header, "header")
+
+
+def _openapi_schema_references(value: Any):
+    if isinstance(value, list):
         for item in value:
-            yield from _local_references(item)
+            yield from _openapi_schema_references(item)
+        return
+    if not isinstance(value, dict):
+        return
+    for key, item in value.items():
+        if key in SCHEMA_PAYLOAD_KEYS:
+            continue
+        if key == "$ref":
+            yield _openapi_reference_value(value), "schema"
+        elif key in SCHEMA_PROPERTY_MAPS and isinstance(item, dict):
+            for schema in item.values():
+                yield from _openapi_schema_references(schema)
+        else:
+            yield from _openapi_schema_references(item)
 
 
-def _resolve_local_reference(document: dict[str, Any], reference: str) -> None:
+def _openapi_reference_value(value: dict[str, Any]) -> str:
+    reference = value.get("$ref")
+    if not isinstance(reference, str) or not reference.startswith("#/"):
+        raise ValueError(f"only local OpenAPI references are allowed: {reference}")
+    return reference
+
+
+def _validate_openapi_reference(document: dict[str, Any], reference: str, expected_kind: str) -> None:
+    seen: set[str] = set()
+    target = document
+    while True:
+        _validate_reference_component_kind(reference, expected_kind)
+        if reference in seen:
+            raise ValueError(f"OpenAPI reference cycle includes {reference}")
+        seen.add(reference)
+        target = _resolve_local_reference(document, reference)
+        if isinstance(target, dict) and "$ref" in target:
+            reference = _openapi_reference_value(target)
+            continue
+        break
+    try:
+        TypeAdapter(OPENAPI_REFERENCE_TYPES[expected_kind]).validate_python(target)
+    except ValueError as exc:
+        raise ValueError(f"{reference} does not resolve to an OpenAPI {expected_kind} object") from exc
+
+
+def _validate_reference_component_kind(reference: str, expected_kind: str) -> None:
+    parts = reference[2:].split("/")
+    if len(parts) >= 2 and parts[0] == "components":
+        actual_kind = OPENAPI_COMPONENT_KINDS.get(parts[1])
+        if actual_kind != expected_kind:
+            raise ValueError(
+                f"{reference} resolves to component kind {parts[1]}, expected OpenAPI {expected_kind} object"
+            )
+
+
+def _resolve_local_reference(document: dict[str, Any], reference: str) -> Any:
     current: Any = document
     for raw_part in reference[2:].split("/"):
+        if not re.fullmatch(r"(?:[^~]|~[01])*", raw_part):
+            raise ValueError(f"invalid JSON Pointer escape in {reference}")
         part = raw_part.replace("~1", "/").replace("~0", "~")
         try:
             if isinstance(current, list):
+                if not re.fullmatch(r"0|[1-9][0-9]*", part):
+                    raise ValueError(f"invalid JSON Pointer array index {part} in {reference}")
                 current = current[int(part)]
-            else:
+            elif isinstance(current, dict):
                 current = current[part]
-        except (KeyError, IndexError, ValueError, TypeError) as exc:
+            else:
+                raise TypeError
+        except (KeyError, IndexError, TypeError) as exc:
             raise ValueError(f"unresolved OpenAPI reference {reference}") from exc
+    return current
 
 
 BrdDocument = BusinessRequirementsDocument

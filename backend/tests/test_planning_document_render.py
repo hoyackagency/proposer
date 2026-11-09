@@ -3,23 +3,25 @@ import io
 import json
 import xml.etree.ElementTree as ET
 from copy import deepcopy
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 import yaml
 from pydantic import ValidationError
 
+from app.estimation.compute.budget import exact_product, exact_sum
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG
 from app.services.planning_documents.erd import render_erd_svg
 from app.services.planning_documents.render import (
     JIRA_CSV_FIELDS,
+    _decimal_text,
     render_jira_csv,
     render_json,
     render_markdown,
     render_openapi_yaml,
 )
-from app.services.planning_documents.schemas import JiraRegister, validate_content
-from test_planning_document_schemas import valid_contents
+from app.services.planning_documents.schemas import JiraRegister, MAX_FIXED_POINT_CHARS, validate_content
+from test_planning_document_schemas import _composite_database, valid_contents
 
 
 def test_markdown_and_json_are_deterministic_views_for_every_kind() -> None:
@@ -160,3 +162,56 @@ def test_renderers_reject_content_for_the_wrong_kind() -> None:
         render_json("jira_plan", {"plan": valid_contents()["jira_plan"]})
     with pytest.raises(ValidationError):
         render_jira_csv({"tasks": []})
+
+
+def test_jira_exports_preserve_exact_high_precision_hours_under_ambient_context() -> None:
+    story_points = ["9999999999.9999999999", "0.00000000000000000001"]
+    rates = ["8888888888.8888888888", "10000000000000000001"]
+    with localcontext() as context:
+        context.prec = 4
+        context.Emax = 5
+        context.Emin = -5
+        expected_task_hours = [
+            exact_product(Decimal(points), Decimal(rate)) for points, rate in zip(story_points, rates, strict=True)
+        ]
+        value = deepcopy(valid_contents()["jira_plan"])
+        for task, points, rate in zip(value["tasks"], story_points, rates, strict=True):
+            task["story_points"] = points
+            task["hours_per_story_point"] = rate
+        value["delivery_blocks"][0]["story_points"] = str(exact_sum(Decimal(points) for points in story_points))
+        value["delivery_blocks"][0]["hours"] = str(exact_sum(expected_task_hours))
+        plan = validate_content("jira_plan", value)
+        rows = list(csv.DictReader(io.StringIO(render_jira_csv(plan))))
+        assert [Decimal(row["hours"]) for row in rows] == expected_task_hours
+        markdown = render_markdown("jira_plan", plan)
+        for hours in expected_task_hours:
+            assert _decimal_text(hours) in markdown
+
+
+def test_fixed_point_output_rejects_excessive_allocation_before_formatting() -> None:
+    with pytest.raises(ValueError, match="fixed-point decimal output exceeds"):
+        _decimal_text(Decimal(f"1E+{MAX_FIXED_POINT_CHARS}"))
+    with pytest.raises(ValueError, match="nonfinite"):
+        _decimal_text(Decimal("NaN"))
+    assert _decimal_text(Decimal("1.25")) == "1.25"
+
+
+@pytest.mark.parametrize("character", ["\x00", "\x0b", "\x1f", "\ud800", "\udfff"])
+def test_erd_rejects_xml_10_invalid_characters(character: str) -> None:
+    content = deepcopy(valid_contents()["database"])
+    content["entities"][0]["description"] = f"Invalid{character}character"
+    with pytest.raises(ValueError, match="XML 1.0-invalid character"):
+        render_erd_svg(content)
+
+
+def test_erd_markers_include_composite_entity_key_declarations() -> None:
+    content = _composite_database()
+    for attribute in content["entities"][1]["attributes"]:
+        if attribute["name"] in {"user_id", "user_email"}:
+            attribute["references"] = None
+    root = ET.fromstring(render_erd_svg(content))
+    text = "\n".join(element.text or "" for element in root.iter())
+    assert "PK id: uuid required" in text
+    assert "PK email: text required unique" in text
+    assert "FK user_id: uuid required" in text
+    assert "FK user_email: text required" in text
