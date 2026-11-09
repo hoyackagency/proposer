@@ -95,7 +95,8 @@ def current_labor_cost(session: Session) -> LaborCostBasis:
 
 
 def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp", *,
-               allow_scenario: bool = False, restamp: bool = True, commit: bool = True) -> EngineRun:
+               allow_scenario: bool = False, restamp: bool = True, commit: bool = True,
+               catalog_bundle: dict | None = None) -> EngineRun:
     proposal = _proposal(session, proposal_id)
     if inputs.scenario is not None and not allow_scenario:
         raise ValueError("scenario metadata is service-stamped; create an estimate comparison instead")
@@ -120,25 +121,32 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
 
     from app.services.engine_runs.mixed import _phase3_requested
 
-    reg = registry()
-    catalog = load_catalog() if stamped.packages else None  # the live catalog; the manifest archives the same files
+    reg = catalog_bundle["reg"] if catalog_bundle is not None else registry()
+    catalog = catalog_bundle["catalog"] if catalog_bundle is not None else (load_catalog() if stamped.packages else None)
     phase3 = bool(stamped.packages) and _phase3_requested(stamped)
     ai_catalog = risk_policy = compute_prices = None
     if phase3:
-        from app.estimation.ai.catalog_loader import load_ai_catalog
-        from app.estimation.compute.catalog_loader import load_compute_prices
-        from app.estimation.risk.catalog_loader import load_risk_policy
+        if catalog_bundle is not None:
+            ai_catalog = catalog_bundle["ai_catalog"]
+            risk_policy = catalog_bundle["risk_policy"]
+            compute_prices = catalog_bundle["compute_prices"]
+        else:
+            from app.estimation.ai.catalog_loader import load_ai_catalog
+            from app.estimation.compute.catalog_loader import load_compute_prices
+            from app.estimation.risk.catalog_loader import load_risk_policy
 
-        ai_catalog, risk_policy, compute_prices = load_ai_catalog(), load_risk_policy(), load_compute_prices()
+            ai_catalog, risk_policy, compute_prices = load_ai_catalog(), load_risk_policy(), load_compute_prices()
     result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog,
                          ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices,
                          economics_currency=economics_currency)
     # Payload columns are write-once (ImmutablePayloadError): compute every one before the first INSERT.
     inputs_json = stamped.model_dump_json()
-    manifest = {**artifact_manifest(session, phase3=phase3), "quote_locators": result.quote_locators}
+    archived = catalog_bundle["manifest"] if catalog_bundle is not None else None
+    manifest = {**artifact_manifest(session, phase3=phase3, archived=archived), "quote_locators": result.quote_locators}
     if result.trace_error is not None:
         manifest["trace_error"] = result.trace_error
-    versions = {"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}
+    constants_sha256 = catalog_bundle["constants_sha256"] if catalog_bundle is not None else constants_hash()
+    versions = {"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_sha256}
     if catalog is not None:
         versions["methods_engine"] = METHODS_ENGINE
         versions["methods_catalog"] = catalog.version

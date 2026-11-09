@@ -33,7 +33,9 @@ function targetOptions(kind: ComparisonDriverKind, run: EngineRun): Array<{ valu
     return ids.map((id) => ({ value: id, label: id }));
   }
   if (kind === "package_hours_multiplier" || kind === "package_wait_weeks") {
-    return (run.outputs.packages ?? []).map((p) => ({ value: p.package_id, label: `${p.package_id} — ${p.title}` }));
+    return (run.outputs.packages ?? [])
+      .filter((p) => p.method !== "sfp_parametric")
+      .map((p) => ({ value: p.package_id, label: `${p.package_id} — ${p.title}` }));
   }
   if (kind === "risk_probability" || kind === "risk_impact_multiplier") {
     return (run.outputs.risk?.model.events ?? []).map((r) => ({ value: r.risk_id, label: `${r.risk_id} — ${r.title}` }));

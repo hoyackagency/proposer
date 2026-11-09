@@ -19,6 +19,7 @@ class OfferView(BaseModel):
     milestones: list[dict]
     hours: dict[str, str]
     priced_percentile: int = 70
+    phase3: bool = False
     start_date: str
     target_date: str | None = None
     uses_premium: bool = False
@@ -167,6 +168,7 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
     return OfferView(
         run_id=str(run.id), row=row, milestones=milestones, hours=client["hours"],
         priced_percentile=client.get("priced_percentile", 70),
+        phase3="uncertainty" in run.outputs,
         start_date=client["start_date"], target_date=client.get("target_date"),
         uses_premium=any(r in premium for m in milestones for r in m["r_ids"]),
         alternatives=_alternatives(client["menu"], row),

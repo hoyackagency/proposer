@@ -1,6 +1,7 @@
 """Immutable sensitivity comparisons, materialized scenario runs and unit-specific deltas (Phase 3)."""
 
 import json
+from dataclasses import replace
 from decimal import Decimal as D
 from uuid import uuid4
 
@@ -21,7 +22,7 @@ from app.services.company_profile import save_profile
 from app.services.engine_pricing import ConflictError
 from app.services.engine_runs import service
 from app.services.engine_runs.schemas import EngineRunInput, QuotePolicy
-from app.services.estimation_evidence import comparisons
+from app.services.estimation_evidence import artifacts, comparisons
 from app.services.estimation_evidence.comparisons import ComparisonInput
 from app.services.estimation_evidence.replay import replay_run
 from tests.test_engine_run_routes import api  # noqa: F401
@@ -366,3 +367,103 @@ def test_scenario_replay_does_not_read_or_require_the_base_run(db):  # noqa: F81
     assert session.get(EstimateComparison, comparison_id) is None
     replayed = replay_run(session, proposal.id, scenario_id)
     assert replayed.status == "reproduced" and replayed.recorded_sha256 == replayed.replayed_sha256
+
+
+
+def _without_comparison_id(run):
+    outputs = json.loads(run.outputs_json)
+    outputs["scenario"]["comparison_id"] = "shared-comparison-id"
+    return outputs
+
+
+def _changed_live_registry(registry):
+    constants = dict(registry._constants)
+    constants["milestone.cut_hours"] = replace(registry.constant("milestone.cut_hours"), value=D(60))
+    return type(registry)(constants)
+
+
+def _spy_live_catalog_loads(monkeypatch, session, base):
+    manifest = json.loads(base.artifacts_json)
+    values = [
+        (service, "registry", artifacts.registry_from_artifacts(session, manifest)),
+        (service, "load_catalog", artifacts.catalog_from_artifacts(session, manifest)),
+        ("app.estimation.ai.catalog_loader", "load_ai_catalog", artifacts.ai_from_artifacts(session, manifest)),
+        ("app.estimation.risk.catalog_loader", "load_risk_policy", artifacts.risk_from_artifacts(session, manifest)),
+        (
+            "app.estimation.compute.catalog_loader",
+            "load_compute_prices",
+            artifacts.compute_prices_from_artifacts(session, manifest),
+        ),
+    ]
+    calls = []
+    for owner, name, value in values:
+        def load(*args, _name=name, _value=value, **kwargs):
+            calls.append(_name)
+            return _value
+
+        target = f"{owner}.{name}" if isinstance(owner, str) else owner
+        if isinstance(owner, str):
+            monkeypatch.setattr(target, load)
+        else:
+            monkeypatch.setattr(target, name, load)
+    for name in ("archive_constants", "archive_catalog"):
+        def live_archive(*args, _name=name, **kwargs):
+            calls.append(_name)
+            raise AssertionError(f"comparison read live {_name}")
+
+        monkeypatch.setattr(artifacts, name, live_archive)
+    registry = values[0][2]
+    monkeypatch.setattr(service, "registry", lambda: calls.append("registry") or _changed_live_registry(registry))
+    return calls
+
+
+def test_phase3_comparison_uses_only_base_archived_catalog_bytes(db, monkeypatch):  # noqa: F811
+    session, proposal = db
+    base, row_id = _base(session, proposal, mixed_input().model_copy(update={"risk_model": risk_model(100)}))
+    driver = {"kind": "pdr_multiplier", "multiplier": "1.2"}
+    control = session.get(EngineRun, _create(session, proposal, base, row_id, driver).scenario_run_id)
+    calls = _spy_live_catalog_loads(monkeypatch, session, base)
+
+    candidate = session.get(EngineRun, _create(session, proposal, base, row_id, driver).scenario_run_id)
+    assert _without_comparison_id(candidate) == _without_comparison_id(control)
+    assert candidate.outputs["client"]["milestones"] == control.outputs["client"]["milestones"]
+    assert calls == []
+
+    base_manifest = json.loads(base.artifacts_json)
+    candidate_manifest = json.loads(candidate.artifacts_json)
+    for key in ("files", "method_files", "ai_files", "risk_files", "compute_price_files"):
+        assert candidate_manifest[key] == base_manifest[key]
+    base_versions = json.loads(base.versions_json)
+    candidate_versions = json.loads(candidate.versions_json)
+    assert candidate_versions["constants_sha256"] == base_versions["constants_sha256"]
+    assert candidate_versions["methods_catalog"] == base_versions["methods_catalog"]
+    assert candidate_versions["scenario_engine"] == service.SCENARIO_ENGINE
+    assert replay_run(session, proposal.id, candidate.id).status == "reproduced"
+
+
+def test_phase2_comparison_archives_old_methods_and_only_new_phase3_catalogs(db, monkeypatch):  # noqa: F811
+    session, proposal = db
+    base, row_id = _base(session, proposal)
+    assert "scenario_engine" not in json.loads(base.versions_json)
+    driver = {"kind": "pdr_multiplier", "multiplier": "1.2"}
+    control = session.get(EngineRun, _create(session, proposal, base, row_id, driver).scenario_run_id)
+    control_manifest = json.loads(control.artifacts_json)
+    calls = _spy_live_catalog_loads(monkeypatch, session, control)
+
+    candidate = session.get(EngineRun, _create(session, proposal, base, row_id, driver).scenario_run_id)
+    assert _without_comparison_id(candidate) == _without_comparison_id(control)
+    assert candidate.outputs["client"]["milestones"] == control.outputs["client"]["milestones"]
+    assert calls == []
+
+    base_manifest = json.loads(base.artifacts_json)
+    candidate_manifest = json.loads(candidate.artifacts_json)
+    assert candidate_manifest["files"] == base_manifest["files"]
+    assert candidate_manifest["method_files"] == base_manifest["method_files"]
+    for key in ("ai_files", "risk_files", "compute_price_files"):
+        assert candidate_manifest[key] == control_manifest[key]
+    base_versions = json.loads(base.versions_json)
+    candidate_versions = json.loads(candidate.versions_json)
+    assert candidate_versions["constants_sha256"] == base_versions["constants_sha256"]
+    assert candidate_versions["methods_catalog"] == base_versions["methods_catalog"]
+    assert candidate_versions["scenario_engine"] == service.SCENARIO_ENGINE
+    assert replay_run(session, proposal.id, candidate.id).status == "reproduced"

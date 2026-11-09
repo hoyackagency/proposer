@@ -369,3 +369,12 @@ it("does not substitute live v2 evidence for an archived v1 assumption", async (
   expect(screen.queryByText("Assumption evidence")).toBeNull();
   expect(screen.queryByText("A hypothesis, not a measured saving")).toBeNull();
 });
+
+it.each(["package_hours_multiplier", "package_wait_weeks"])("excludes SFP packages from %s targets", async (kind) => {
+  setup();
+  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Comparison driver" }), kind);
+  const target = screen.getByRole("combobox", { name: "Comparison target" });
+  expect(within(target).getByRole("option", { name: "WP-002 — Review" })).toBeTruthy();
+  expect(within(target).queryByRole("option", { name: "WP-001 — Core" })).toBeNull();
+  expect(Array.from((target as HTMLSelectElement).options).map((option) => option.value)).toEqual(["WP-002"]);
+});

@@ -66,12 +66,12 @@ def _uv_lock_sha256() -> str | None:
         return None
 
 
-def artifact_manifest(session: Session, phase3: bool = False) -> dict:
+def artifact_manifest(session: Session, phase3: bool = False, archived: dict | None = None) -> dict:
     from app.services.engine_runs.service import ENGINE_VERSION, PLAN_VERSION  # service imports this module
 
     manifest = {
-        "files": archive_constants(session),
-        "method_files": archive_catalog(session),
+        "files": archived["files"] if archived is not None else archive_constants(session),
+        "method_files": archived["method_files"] if archived is not None else archive_catalog(session),
         "engine_version": ENGINE_VERSION,
         "plan_version": PLAN_VERSION,
         "git_commit": os.environ.get("PROPOSER_GIT_COMMIT", "unknown"),
@@ -80,7 +80,10 @@ def artifact_manifest(session: Session, phase3: bool = False) -> dict:
         "precision": dict(PRECISION),
     }
     if phase3:
-        manifest.update(archive_phase3_catalogs(session))
+        if archived is not None:
+            manifest.update({key: archived[key] for key in ("ai_files", "risk_files", "compute_price_files")})
+        else:
+            manifest.update(archive_phase3_catalogs(session))
     return manifest
 
 

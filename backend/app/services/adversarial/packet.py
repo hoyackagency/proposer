@@ -72,7 +72,7 @@ def engine_offer_evidence(view) -> dict:
     for percentile in (50, 70, 80):
         label = f"P{percentile}"
         if percentile == view.priced_percentile:
-            label = "P70 (priced)" if percentile == 70 else f"P{percentile} (modeled, priced)"
+            label = f"P{percentile} (modeled, priced)" if view.phase3 else "P70 (priced)"
         effort_hours[label] = hours(view.hours[f"P{percentile}"])
     evidence = {
         "source": "Hoyack estimating engine offer (adopted run)",
@@ -90,6 +90,12 @@ def engine_offer_evidence(view) -> dict:
         "alternatives": [{"team": team(r["resources"], r["pace"]), "total_price": money(r["fee"]),
                           "estimated_completion": r["end_date"]} for r in view.alternatives],
     }
+    if view.phase3:
+        evidence["uncertainty"] = {
+            "quote": f"modeled P{view.priced_percentile}",
+            "calibration": "not_validated",
+            "measured_coverage": "not_assessed",
+        }
     if view.uses_premium:
         evidence["specialized_items_rate_per_hour"] = money(row["premium_unit"])
     if view.target_date:

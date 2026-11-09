@@ -30,6 +30,7 @@ from app.services.engine_runs.schemas import (
     ScenarioInput,
     SfpSizeMultiplierDriver,
 )
+from app.services.estimation_evidence import artifacts
 from app.services.estimation_evidence.audit import record_event
 from app.services.estimation_evidence.replay import verify_run
 
@@ -256,6 +257,28 @@ def calculate_deltas(session: Session, base: EngineRun, scenario: EngineRun, row
     }
 
 
+def _catalog_bundle(session: Session, base: EngineRun) -> dict:
+    try:
+        versions = json.loads(base.versions_json)
+        base_manifest = json.loads(base.artifacts_json)
+        if "scenario_engine" in versions:
+            phase3_files = {key: base_manifest[key] for key in ("ai_files", "risk_files", "compute_price_files")}
+        else:
+            phase3_files = artifacts.archive_phase3_catalogs(session)
+        manifest = {**base_manifest, **phase3_files}
+        return {
+            "reg": artifacts.registry_from_artifacts(session, manifest),
+            "catalog": artifacts.catalog_from_artifacts(session, manifest),
+            "ai_catalog": artifacts.ai_from_artifacts(session, manifest),
+            "risk_policy": artifacts.risk_from_artifacts(session, manifest),
+            "compute_prices": artifacts.compute_prices_from_artifacts(session, manifest),
+            "manifest": manifest,
+            "constants_sha256": versions["constants_sha256"],
+        }
+    except (LookupError, TypeError, ValueError) as exc:
+        raise ConflictError(f"the base run's archived catalogs cannot be loaded: {exc}") from exc
+
+
 def create_comparison(session: Session, proposal_id: UUID, data: ComparisonInput,
                       channel: str = "ui") -> EstimateComparison:
     base = _base_run(session, proposal_id, data.base_run_id)
@@ -271,6 +294,7 @@ def create_comparison(session: Session, proposal_id: UUID, data: ComparisonInput
             allow_scenario=True,
             restamp=False,
             commit=False,
+            catalog_bundle=_catalog_bundle(session, base),
         )
         if scenario.status != "complete":
             raise ConflictError(f"the comparison scenario did not complete: {scenario.reason or scenario.status}")

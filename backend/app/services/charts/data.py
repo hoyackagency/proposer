@@ -136,12 +136,13 @@ def cone_spec(view, run) -> dict:
             nxt["hours"] = str(Decimal(prev["hours"]) + Decimal("0.1"))
             nxt["date"] = end_date(start, Decimal(nxt["hours"]) / rate, holidays).isoformat()
     p = {pt["p"]: pt for pt in points}
-    if percentile == 70:
+    if not view.phase3 and percentile == 70:
         caption = "The band shows the likely range of total effort; we price at the 70% estimate."
         alt = (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at 50%, {fmt_hours(p[70]['hours'])} hours at 70% (priced), "
                f"{fmt_hours(p[80]['hours'])} hours at 80%, with finish dates {p[50]['date']}, {p[70]['date']} and {p[80]['date']}.")
     else:
-        caption = f"The band shows a modeled scenario range; we price at modeled P{percentile}. Measured coverage is not assessed."
+        caption = (f"The band shows a modeled scenario range; we price at modeled P{percentile}. "
+                   "Calibration is not validated; measured coverage is not assessed.")
         alt = (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at P50, {fmt_hours(p[70]['hours'])} hours at P70, "
                f"{fmt_hours(p[80]['hours'])} hours at P80; modeled P{percentile} is priced. Finish dates are "
                f"{p[50]['date']}, {p[70]['date']} and {p[80]['date']}.")
@@ -189,18 +190,18 @@ def heatmap_spec(view, run) -> dict:
     offer_end = date.fromisoformat(view.row["end_date"])
     end_index = next((i for i, e in enumerate(ends) if e >= offer_end), len(ends) - 1)
     by_target = f" and {round(offer['cells'][target_index] * 100)}% by the target date" if target_index is not None else ""
-    if percentile == 70:
+    if not view.phase3 and percentile == 70:
         title = "Chance of finishing by each month, by team size"
         caption = "Each cell is the estimated chance of finishing by the end of that month. The outlined row is our offer."
         alt = (f"Our offer ({offer['label']}, {offer['price']}) has a {round(offer['cells'][end_index] * 100)}% chance of finishing by "
                f"{ends[end_index]:%B %Y}{by_target}.")
     else:
         title = "Modeled probability of finishing by each month, by team size"
-        caption = ("Each cell is a modeled probability under the run's uncertainty assumptions, not measured coverage. "
-                   "The outlined row is our offer.")
+        caption = ("Each cell is a modeled probability under the run's uncertainty assumptions. "
+                   "Calibration is not validated; measured coverage is not assessed. The outlined row is our offer.")
         alt = (f"Our offer ({offer['label']}, {offer['price']}) uses modeled P{percentile} effort; the modeled probability of "
                f"finishing by {ends[end_index]:%B %Y} is {round(offer['cells'][end_index] * 100)}%{by_target}. "
-               "Measured coverage is not assessed.")
+               "Calibration is not validated; measured coverage is not assessed.")
     return {
         "kind": "heatmap", "title": title, "caption": caption, "alt": alt,
         "source": SOURCE, "width": WIDTH, "height": row_height("heatmap", len(out_rows)),
