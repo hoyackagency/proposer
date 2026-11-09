@@ -91,7 +91,7 @@ function setup(settings = GENERAL, documents: PlanningDocument[] = []) {
   return { catalog, list, client, changed };
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it("keeps a feature-off proposal collapsed until the user opts in", async () => {
   const { list } = setup();
@@ -210,4 +210,30 @@ it("reviews the exact draft before allowing source selection", async () => {
   expect(changed).toHaveBeenCalled();
   await user.click(screen.getByRole("checkbox", { name: "Include reviewed version in proposal" }));
   await waitFor(() => expect(selection).toHaveBeenCalledWith("p", "doc-brd", false));
+});
+
+it("round-trips planning document selections through proposal create, update and read contracts", async () => {
+  const selections: PlanningDocumentKind[] = ["brd", "frd", "openapi"];
+  const fetchMock = vi.fn().mockImplementation(async () => ({
+    ok: true,
+    json: async () => ({ planning_document_kinds: selections }),
+    text: async () => JSON.stringify({ planning_document_kinds: selections }),
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  const created = await api.createProposal({ client_id: "c1", title: "Planned", planning_document_kinds: selections });
+  const updated = await api.updateProposal("p1", { planning_document_kinds: selections });
+  const read = await api.proposal("p1");
+
+  expect(created.planning_document_kinds).toEqual(selections);
+  expect(updated.planning_document_kinds).toEqual(selections);
+  expect(read.planning_document_kinds).toEqual(selections);
+  for (const index of [0, 1]) {
+    const body = JSON.parse(String(fetchMock.mock.calls[index][1]?.body)) as Record<string, unknown>;
+    expect(body.planning_document_kinds).toEqual(selections);
+    expect("planning_document_kinds_json" in body).toBe(false);
+  }
+  expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/proposals");
+  expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/proposals/p1");
+  expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/proposals/p1");
 });
