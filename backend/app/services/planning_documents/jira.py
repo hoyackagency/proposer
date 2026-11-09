@@ -34,6 +34,11 @@ def validate_jira_plan(jira_plan: JiraPlan | dict[str, Any]) -> JiraPlan:
 def build_delivery_blocks(
     jira_plan: JiraPlan | dict[str, Any], cap_hours: int | str | Decimal | None
 ) -> list[DeliveryBlock]:
+    """Package blocks without deriving metadata from dependency order.
+
+    Authored block primary roles are preserved. Derived blocks inherit their only role or the unique role with the
+    greatest exact total task hours; a tie requires an explicitly authored block primary_role.
+    """
     plan = validate_jira_plan(jira_plan)
     cap = _cap_value(cap_hours)
     if cap is not None:
@@ -93,12 +98,13 @@ def _derive_epic_blocks(plan: JiraPlan) -> list[DeliveryBlock]:
         if not tasks:
             continue
         block_number = len(blocks) + 1
+        block_id = f"BLOCK-{block_number:03d}"
         blocks.append(
             DeliveryBlock(
-                id=f"BLOCK-{block_number:03d}",
+                id=block_id,
                 title=epic.title,
                 epic_id=epic.id,
-                primary_role=tasks[0].primary_role,
+                primary_role=_derived_primary_role(tasks, block_id),
                 task_ids=[task.id for task in tasks],
                 acceptance_criteria=[
                     AcceptanceCriterion(
@@ -113,6 +119,21 @@ def _derive_epic_blocks(plan: JiraPlan) -> list[DeliveryBlock]:
             )
         )
     return blocks
+
+
+def _derived_primary_role(tasks: list[JiraTask], block_id: str) -> str:
+    role_hours = {
+        role: _exact_sum(task.hours for task in tasks if task.primary_role == role)
+        for role in dict.fromkeys(task.primary_role for task in tasks)
+    }
+    greatest_hours = max(role_hours.values())
+    leaders = [role for role, hours in role_hours.items() if hours == greatest_hours]
+    if len(leaders) != 1:
+        raise ValueError(
+            f"{block_id} primary-role hours are tied at {greatest_hours} across {sorted(leaders)}; "
+            "an explicitly authored block primary_role is required"
+        )
+    return leaders[0]
 
 
 def _task_block_assignment(blocks: list[DeliveryBlock]) -> dict[str, str]:

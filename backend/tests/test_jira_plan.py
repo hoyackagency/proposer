@@ -60,6 +60,47 @@ def test_fractional_task_products_sum_to_exact_block_hours() -> None:
     assert blocks[0].story_points == Decimal("3.75")
 
 
+def test_derived_primary_role_is_stable_when_task_and_dependency_order_reverses() -> None:
+    original = build_delivery_blocks(_plan_without_blocks(), cap_hours=100)[0]
+    value = _plan_without_blocks()
+    value["tasks"].reverse()
+    value["tasks"][0]["dependencies"] = []
+    value["tasks"][1]["dependencies"] = ["ACME-102"]
+
+    reversed_block = build_delivery_blocks(value, cap_hours=100)[0]
+
+    assert reversed_block.task_ids == ["ACME-102", "ACME-101"]
+    assert reversed_block.hours == original.hours == Decimal("38")
+    assert reversed_block.primary_role == original.primary_role == "senior"
+
+
+def test_single_role_block_inherits_that_role() -> None:
+    value = _plan_without_blocks()
+    for task in value["tasks"]:
+        task["primary_role"] = "engineer_qa"
+
+    blocks = build_delivery_blocks(value, cap_hours=100)
+
+    assert blocks[0].primary_role == "engineer_qa"
+
+
+def test_tied_role_hours_require_and_preserve_an_explicit_authored_role() -> None:
+    value = _plan_without_blocks()
+    value["tasks"][1]["story_points"] = "4"
+    value["tasks"][1]["hours_per_story_point"] = "5"
+
+    with pytest.raises(ValueError, match=r"BLOCK-001 primary-role hours are tied at 20.*explicitly authored"):
+        build_delivery_blocks(value, cap_hours=100)
+
+    value["delivery_blocks"] = deepcopy(valid_contents()["jira_plan"]["delivery_blocks"])
+    value["delivery_blocks"][0]["primary_role"] = "delivery_lead"
+    value["delivery_blocks"][0]["story_points"] = "9"
+    value["delivery_blocks"][0]["hours"] = "40"
+    blocks = build_delivery_blocks(value, cap_hours=100)
+    assert blocks[0].hours == Decimal("40")
+    assert blocks[0].primary_role == "delivery_lead"
+
+
 def test_cross_epic_dependencies_map_to_blocks_and_dependency_order() -> None:
     blocks = build_delivery_blocks(_two_epic_plan(), cap_hours=100)
 
