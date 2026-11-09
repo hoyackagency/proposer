@@ -119,7 +119,7 @@ def test_half_throughput_on_forty_eligible_plus_sixty_unaffected_gives_one_forty
 
 
 def test_time_ratio_slowdown_on_sixty_plus_forty_gives_111_point_4():
-    app = application(parameter_type="time_ratio", effect="1.19")
+    app = application(assumption_id="metr2025.task_time", parameter_type="time_ratio", effect="1.19")
     result = calculate(app, 60, 40)
     assert result.adjusted_eligible == D("71.4")
     assert result.resultant == D("111.4")
@@ -136,6 +136,25 @@ def test_result_preserves_assumption_version_metric_evidence_and_signed_adjustme
     assert result.original_metric == "Hypothetical fixed-output throughput multiplier"
     assert result.evidence_status == "judgment"
     assert result.savings == D(40) and result.added == D(0)
+
+
+def test_same_type_effect_override_has_judgment_evidence_without_changing_offer_behavior():
+    app = application(
+        assumption_id="cui2025.pooled_throughput", parameter_type="throughput_multiplier", effect="1.5",
+        applicability=AiApplicability(status="approved_for_offer", rationale="Synthetic owner applicability approval"),
+    )
+    result = adjust_target(
+        app.targets[0], D(60), D(40), app, load_ai_catalog(), benchmark=benchmark(), baseline_evidence="measured",
+    )
+    assert result.effect == D("1.5")
+    assert result.original_metric == "completed pull requests per week"
+    assert result.evidence_status == "judgment"
+    assert result.use_status == "committed"
+
+
+def test_cross_type_override_is_rejected_instead_of_reusing_mismatched_metric_metadata():
+    app = application(assumption_id="metr2025.task_time", parameter_type="throughput_multiplier", effect="2")
+    needs_review("must match the catalog assumption", effective_parameters, app, load_ai_catalog())
 
 
 @pytest.mark.parametrize("effect", [D(0), D(-1), D("NaN"), D("Infinity"), D("-Infinity")])
@@ -166,8 +185,8 @@ def test_two_and_five_times_hypotheses_remain_scenario_only(assumption_id):
 
 
 def test_effective_parameters_use_a_paired_explicit_override():
-    app = application(parameter_type="time_ratio", effect="0.75")
-    assert effective_parameters(app, load_ai_catalog()) == ("time_ratio", D("0.75"))
+    app = application(parameter_type="throughput_multiplier", effect="3")
+    assert effective_parameters(app, load_ai_catalog()) == ("throughput_multiplier", D(3))
     assert effective_parameters(application(), load_ai_catalog()) == ("throughput_multiplier", D(2))
 
 
@@ -266,3 +285,32 @@ def test_pure_validation_rejects_unknown_assumptions_targets_and_overlap():
                  [application(targets=[target(package_id="WP-999")])], [package()], benchmark(), load_ai_catalog(), [])
     needs_review("overlapping AI target", validate_applications,
                  [application(), application()], [package()], benchmark(), load_ai_catalog(), [])
+
+
+def test_sfp_validation_requires_benchmark_ai_inclusion_metadata():
+    needs_review("benchmark AI-inclusion metadata", validate_applications,
+                 [application()], [package()], None, load_ai_catalog(), [])
+
+
+def test_bottom_up_only_validation_allows_no_benchmark():
+    app = application(targets=[target(
+        package_id="WP-002", coverage_key="ai_oversight.review", r_id=None,
+    )])
+    validate_applications([app], [oversight_package()], None, load_ai_catalog(), [])
+
+
+EXTREME = D("9e999999")
+
+
+@pytest.mark.parametrize("effect", [D(1), EXTREME], ids=["resultant", "baseline"])
+def test_extreme_finite_derived_arithmetic_returns_needs_review(effect):
+    app = application(parameter_type="throughput_multiplier", effect=effect)
+    needs_review("derived AI adjustment arithmetic", lambda: adjust_target(
+        app.targets[0], EXTREME, EXTREME, app, load_ai_catalog(), benchmark=benchmark(),
+    ))
+
+
+def test_baseline_property_guards_extreme_finite_addition():
+    app = application(parameter_type="throughput_multiplier", effect="1")
+    result = replace(calculate(app, 60, 40), baseline_eligible=EXTREME, unaffected=EXTREME)
+    needs_review("baseline hours", lambda: result.baseline)

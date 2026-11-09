@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException, InvalidOperation
 from typing import Literal
@@ -18,6 +18,20 @@ from app.estimation.trace import EvidenceStatus, weakest
 
 SFP_AI_ACTIVITIES = frozenset({"functional.specify", "functional.design", "functional.build"})
 _OUTPUT_RATE = re.compile(r"\bper\s+(?:hour|day|week|month|sprint|iteration)\b", re.IGNORECASE)
+
+
+def _invalid(message: str) -> EstimationError:
+    return EstimationError(message, status="needs_review")
+
+
+def _derived(label: str, operation: Callable[[], Decimal]) -> Decimal:
+    try:
+        result = operation()
+    except DecimalException as exc:
+        raise _invalid(f"derived AI adjustment arithmetic for {label} is outside the supported decimal range") from exc
+    if not result.is_finite():
+        raise _invalid(f"derived AI adjustment arithmetic for {label} produced nonfinite hours")
+    return result
 
 
 @dataclass(frozen=True)
@@ -40,15 +54,11 @@ class AiAdjustmentResult:
 
     @property
     def baseline(self) -> Decimal:
-        return self.baseline_eligible + self.unaffected
+        return _derived("baseline hours", lambda: self.baseline_eligible + self.unaffected)
 
     @property
     def adjustment(self) -> Decimal:
-        return self.adjusted_eligible - self.baseline_eligible
-
-
-def _invalid(message: str) -> EstimationError:
-    return EstimationError(message, status="needs_review")
+        return _derived("signed adjustment hours", lambda: self.adjusted_eligible - self.baseline_eligible)
 
 
 def _decimal(value: Decimal | str | int, label: str) -> Decimal:
@@ -115,6 +125,8 @@ def effective_parameters(application: AiApplication, ai_catalog: AiCatalog) -> t
     parameter_type = application.parameter_type or assumption.parameter_type
     if parameter_type not in ("throughput_multiplier", "time_ratio"):
         raise _invalid(f"unknown AI parameter_type {parameter_type!r}")
+    if application.parameter_type is not None and parameter_type != assumption.parameter_type:
+        raise _invalid("parameter_type override must match the catalog assumption's parameter_type")
     effect = application.effect if application.effect is not None else assumption.effect
     return parameter_type, _effect(effect)
 
@@ -169,10 +181,13 @@ def adjust_target(
     assumption = _assumption(application, ai_catalog)
     parameter_type, effect = effective_parameters(application, ai_catalog)
     adjusted = adjusted_hours(eligible, parameter_type, effect)
-    resultant = adjusted + other
-    if not resultant.is_finite():
-        raise _invalid("AI adjustment produced nonfinite resultant hours")
-    evidence = weakest([baseline_evidence, assumption.evidence_status])
+    resultant = _derived("resultant hours", lambda: adjusted + other)
+    _derived("baseline hours", lambda: eligible + other)
+    savings = _derived("signed savings hours", lambda: eligible - adjusted)
+    adjustment = _derived("signed adjustment hours", lambda: adjusted - eligible)
+    added = max(adjustment, Decimal(0))
+    assumption_evidence = "judgment" if application.effect is not None else assumption.evidence_status
+    evidence = weakest([baseline_evidence, assumption_evidence])
     assert evidence is not None
     return AiAdjustmentResult(
         target=target,
@@ -185,8 +200,8 @@ def adjust_target(
         adjusted_eligible=adjusted,
         unaffected=other,
         resultant=resultant,
-        savings=eligible - adjusted,
-        added=max(adjusted - eligible, Decimal(0)),
+        savings=savings,
+        added=added,
         evidence_status=evidence,
         use_status="scenario_only" if scenario_only(application, benchmark, ai_catalog) else "committed",
         warnings=application_warnings(application, benchmark, ai_catalog),
@@ -279,6 +294,8 @@ def validate_applications(
             if identity in seen:
                 raise _invalid("overlapping AI target: " + ", ".join(part or "" for part in identity))
             seen.add(identity)
+        if has_sfp_target and benchmark is None:
+            raise _invalid("SFP AI validation requires benchmark AI-inclusion metadata")
         if has_sfp_target and inclusion == "included" and not (application.incremental_evidence or "").strip():
             raise _invalid(
                 "benchmark is already AI-inclusive; separate incremental comparative evidence is required"
