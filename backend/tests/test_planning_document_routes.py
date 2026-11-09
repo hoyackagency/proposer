@@ -130,6 +130,61 @@ def test_review_edit_selection_and_definition_routes_enforce_lifecycle(http) -> 
     assert api.post(f"{base}/selection", json={"selected": True}).status_code == 409
 
 
+def test_generic_source_update_cannot_reselect_deselected_planning_document(http) -> None:
+    api, engine, proposal_id = http
+    document_id = add_draft(engine, proposal_id)
+    planning_url = f"/api/v1/proposals/{proposal_id}/planning-documents/{document_id}"
+    reviewed = api.post(f"{planning_url}/review").json()
+    source_url = f"/api/v1/proposals/{proposal_id}/sources/{reviewed['source_id']}"
+    source_text = api.get(f"/api/v1/proposals/{proposal_id}/sources").json()[0]["text"]
+    assert api.post(f"{planning_url}/selection", json={"selected": False}).status_code == 200
+
+    moved = api.patch(source_url, json={"position": 7})
+    assert moved.status_code == 200 and moved.json()["position"] == 7
+    refused = api.patch(source_url, json={"selected": True})
+    assert refused.status_code == 409
+    assert "planning review/selection operations" in refused.json()["detail"]
+    source = api.get(f"/api/v1/proposals/{proposal_id}/sources").json()[0]
+    assert source["selected"] is False and source["position"] == 7
+    assert source_text not in api.get(f"/api/v1/proposals/{proposal_id}/definition").json()["text"]
+
+
+def test_generic_source_update_cannot_unarchive_and_reselect_old_planning_version(http) -> None:
+    api, engine, proposal_id = http
+    document_id = add_draft(engine, proposal_id)
+    planning_url = f"/api/v1/proposals/{proposal_id}/planning-documents/{document_id}"
+    reviewed = api.post(f"{planning_url}/review").json()
+    source_url = f"/api/v1/proposals/{proposal_id}/sources/{reviewed['source_id']}"
+    source_text = api.get(f"/api/v1/proposals/{proposal_id}/sources").json()[0]["text"]
+    content = deepcopy(valid_contents()["lean_canvas"])
+    content["problem"] = ["Version two draft"]
+    assert api.put(planning_url, json={"content": content}).status_code == 200
+
+    refused = api.patch(source_url, json={"archived": False, "selected": True})
+    assert refused.status_code == 409
+    source = api.get(f"/api/v1/proposals/{proposal_id}/sources").json()[0]
+    assert source["archived"] is True and source["selected"] is False
+    definition = api.get(f"/api/v1/proposals/{proposal_id}/definition").json()["text"]
+    assert source_text not in definition and "Version two draft" not in definition
+
+
+def test_generic_source_update_cannot_clear_planning_review_metadata(http) -> None:
+    api, engine, proposal_id = http
+    document_id = add_draft(engine, proposal_id)
+    planning_url = f"/api/v1/proposals/{proposal_id}/planning-documents/{document_id}"
+    reviewed = api.post(f"{planning_url}/review").json()
+    source_url = f"/api/v1/proposals/{proposal_id}/sources/{reviewed['source_id']}"
+    before = api.get(f"/api/v1/proposals/{proposal_id}/sources").json()[0]
+    assert api.post(f"{planning_url}/selection", json={"selected": False}).status_code == 200
+
+    refused = api.patch(source_url, json={"reviewed": False})
+    assert refused.status_code == 409
+    source = api.get(f"/api/v1/proposals/{proposal_id}/sources").json()[0]
+    assert source["reviewed"] is True and source["reviewed_at"] == before["reviewed_at"]
+    assert source["selected"] is False
+    assert before["text"] not in api.get(f"/api/v1/proposals/{proposal_id}/definition").json()["text"]
+
+
 def test_wrong_proposal_document_routes_are_404(http) -> None:
     api, engine, proposal_id = http
     document_id = add_draft(engine, proposal_id)
