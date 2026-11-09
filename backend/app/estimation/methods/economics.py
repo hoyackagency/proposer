@@ -3,8 +3,9 @@
 
 Labor cost splits the row's billed hours across roles by the share of each role in the base role hours, then prices each
 role at Hoyack's own cost rate. Implementation compute joins labor only when its currency exactly matches the run's
-economics currency; there is no FX conversion. External costs and allowances are separate, and other compute purposes
-never join delivery cost. Margin = (price - cost) / price; markup = (price - cost) / cost. Missing cost data gives
+economics currency; a calculated zero without a currency is the sole exception, and there is no FX conversion. External
+costs and allowances are separate, and other compute purposes never join delivery cost. Margin = (price - cost) / price;
+markup = (price - cost) / cost. Missing cost data gives
 ``not_calculated`` and a reason, never an invented margin. Everything here is internal: nothing reaches the client block."""
 
 from decimal import ROUND_HALF_UP, Decimal
@@ -81,7 +82,9 @@ def row_economics(role_hours: dict[str, Decimal], billed_hours: Decimal, engine_
         detail = "; ".join(field("reasons") or ()) or "the implementation purpose total is unknown"
         result["reason"] = f"implementation compute is not calculated: {detail}"
         return result
-    if implementation is not None and compute_currency != currency:
+    currency_less_zero = (implementation is not None and field("status") == "calculated"
+                          and compute_currency is None and compute_total == 0)
+    if implementation is not None and compute_currency != currency and not currency_less_zero:
         result["reason"] = (f"implementation compute currency {compute_currency!r} does not match "
                             f"economics currency {currency!r}")
         return result

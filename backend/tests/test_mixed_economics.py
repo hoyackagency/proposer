@@ -102,6 +102,11 @@ def synthetic_compute(purpose="implementation", *, unknown=False):
             usage_id="unknown-tools", kind="tool_calls", quantity=None, unit="tool_call",
             price_id="synthetic.tool", basis="Tool volume has not been estimated",
         ))
+    if isinstance(unknown, int) and unknown > 1:
+        entries.append(ComputeUsage(
+            usage_id="unknown-calls", kind="calls", quantity=None, unit="call",
+            price_id="synthetic.call", basis="Call volume has not been estimated",
+        ))
     return ComputeBudget(purpose=purpose, usage=entries)
 
 
@@ -165,6 +170,31 @@ def test_unknown_implementation_compute_suppresses_cost_margin_and_markup():
     assert "unknown-tools" in result["reason"]
     assert result["labor"]["total"] == "2875.00" and result["compute_total"] is None
     assert result["delivery_cost"] is None and result["margin"] is None and result["markup"] is None
+
+
+def test_only_currency_less_calculated_zero_compute_is_permitted():
+    from dataclasses import replace
+
+    from app.estimation.compute.schemas import ComputeBudget, ComputeUsage
+
+    zero = priced_compute(ComputeBudget(purpose="implementation"))
+    result = row_economics(HOURS, D(50), D("5000"), D("100"), RATES, COSTS, compute=zero)
+    assert result["status"] == "calculated" and result["reason"] is None
+    assert result["compute_total"] == "0.00" and result["compute_currency"] is None
+    assert result["delivery_cost"] == "3000.00" and result["margin"] == "0.4000" and result["markup"] == "0.6667"
+
+    nonzero = replace(priced_compute(synthetic_compute()), currency=None)
+    mismatch = row_economics(HOURS, D(50), D("5000"), D("100"), RATES, COSTS, compute=nonzero)
+    assert mismatch["status"] == "not_calculated" and "does not match economics currency" in mismatch["reason"]
+    assert mismatch["delivery_cost"] is None and mismatch["margin"] is None and mismatch["markup"] is None
+
+    incomplete = priced_compute(ComputeBudget(purpose="implementation", usage=[ComputeUsage(
+        usage_id="incomplete", kind="calls", quantity=None, unit="call", price_id=None,
+        basis="Quantity and price are both unresolved",
+    )]))
+    unknown = row_economics(HOURS, D(50), D("5000"), D("100"), RATES, COSTS, compute=incomplete)
+    assert unknown["status"] == "not_calculated" and unknown["delivery_cost"] is None
+    assert unknown["margin"] is None and unknown["markup"] is None
 
 
 def test_proposal_and_operation_compute_never_enter_delivery_economics():
@@ -422,3 +452,35 @@ def test_long_digit_compute_pipeline_and_trace_reconcile_exactly():
     assert budget["total"] == raw and budget["display_total"] == "0.00"
     assert all(row["compute_total"] == "0.00" for row in result.outputs["internal"]["economics"])
     assert reconcile(result.trace, result.outputs) == []
+
+
+def test_multiple_unknown_usage_attribution_is_namespaced_and_each_tamper_fails():
+    from app.estimation.trace import reconcile
+
+    result = compute_run(unknown=2)
+    implementation = result.outputs["internal"]["compute"][1]
+    assert [line["usage_id"] for line in implementation["lines"]] == [
+        "implementation-input", "unknown-tools", "unknown-calls",
+    ]
+    assert reconcile(result.trace, result.outputs) == []
+    for index, usage_id in ((1, "unknown-tools"), (2, "unknown-calls")):
+        outputs = json.loads(json.dumps(result.outputs))
+        outputs["internal"]["compute"][1]["lines"][index]["provider"] = "fabricated-provider"
+        problems = reconcile(result.trace, outputs)
+        assert any(usage_id in problem and "provider" in problem for problem in problems), (usage_id, problems)
+
+
+def test_economics_compute_total_and_currency_are_required_and_reconciled():
+    from app.estimation.trace import reconcile
+
+    result = compute_run()
+    for field in ("compute_total", "compute_currency"):
+        outputs = json.loads(json.dumps(result.outputs))
+        del outputs["internal"]["economics"][0][field]
+        problems = reconcile(result.trace, outputs)
+        assert any(field in problem for problem in problems), (field, problems)
+
+    outputs = json.loads(json.dumps(result.outputs))
+    outputs["internal"]["economics"][0]["compute_currency"] = "EUR"
+    problems = reconcile(result.trace, outputs)
+    assert any("compute_currency" in problem for problem in problems), problems

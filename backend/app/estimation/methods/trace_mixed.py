@@ -280,7 +280,8 @@ def _serialized(value) -> str:
 
 def _compute_attribution(line: dict, prefix: str):
     return [
-        _policy_input(f"attribution.{field}", _serialized(line[field]), f"{prefix}.attribution.{field}")
+        _policy_input(f"attribution.{line['usage_id']}.{field}", _serialized(line[field]),
+                      f"{prefix}.attribution.{field}")
         for field in COMPUTE_ATTRIBUTION_FIELDS
     ]
 
@@ -830,7 +831,8 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
             node = found.get(node_id)
             inputs = subtotal_inputs if node is None else {item.name: item.value for item in node.inputs}
             for field in COMPUTE_ATTRIBUTION_FIELDS:
-                if inputs.get(f"attribution.{field}") != _serialized(line[field]):
+                input_name = f"attribution.{line['usage_id']}.{field}"
+                if inputs.get(input_name) != _serialized(line[field]):
                     problems.append(f"{node_id}: {field} does not match serialized archived attribution")
             if line["status"] == "calculated":
                 if line["reason"] is not None or line["amount"] is None or line["display_amount"] is None:
@@ -890,8 +892,10 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
                 problems.append(f"outputs compute {purpose}: exact total check failed: {type(exc).__name__}")
         if purpose == "implementation":
             for row in outputs.get("internal", {}).get("economics", []):
-                if "compute_total" in row and row["compute_total"] != budget["display_total"]:
-                    problems.append(f"economics {row['row_id']}: compute_total does not match implementation display_total")
+                for field, expected in (("compute_total", budget["display_total"]),
+                                        ("compute_currency", budget["currency"])):
+                    if field not in row or row[field] != expected:
+                        problems.append(f"economics {row['row_id']}: {field} is missing or does not match implementation")
 
     estimate = outputs.get("estimate", {})
     use_status = estimate.get("use_status")
