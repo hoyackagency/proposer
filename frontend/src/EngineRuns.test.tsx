@@ -119,3 +119,42 @@ it("renders nothing and does not throw when there are no engine runs", async () 
   await waitFor(() => expect(api.engineRuns).toHaveBeenCalled());
   expect(container.textContent).toBe("");
 });
+
+
+function phase3Integration(scenario = false) {
+  const summary = { id: scenario ? "scenario" : "r3", created_at: "2026-01-03T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: false };
+  vi.spyOn(api, "engineRuns").mockResolvedValue([summary]);
+  vi.spyOn(api, "engineRun").mockResolvedValue({
+    ...summary, proposal_id: "p", versions: { methods_engine: "mm-1", scenario_engine: "airisk-1" },
+    outputs: {
+      packages: [], ai: null, risk: null,
+      uncertainty: {
+        method: "cone", label: "Hoyack model policy; not calibrated forecast", quote_policy: { version: "quote.v1", percentile: 70 },
+        modeled_percentile: 70, scenario_range: { P50: "90", P70: "100", P80: "110" }, measured_coverage: "not_assessed",
+        calibration: "not_validated", use_status: scenario ? "scenario_only" : "committed",
+      },
+      ...(scenario ? { scenario: { base_run_id: "base", comparison_id: "comparison", driver: "no_ai" as const, parameters: {}, use_status: "scenario_only" as const } } : {}),
+    },
+  } as EngineRun);
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "getEngineRunFindings").mockResolvedValue({ run_id: summary.id, offered: false, findings: [] });
+  vi.spyOn(api, "listEngineChecks").mockResolvedValue([]);
+  vi.spyOn(api, "listEstimateComparisons").mockResolvedValue([]);
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
+}
+
+it("opens the Risk & Scenarios workspace for a Phase 3 run", async () => {
+  phase3Integration();
+  expect(await screen.findByTestId("engine-scenarios")).toBeTruthy();
+  expect(screen.getByText(/Quote quote.v1, modeled P70/)).toBeTruthy();
+  expect(api.listEstimateComparisons).toHaveBeenCalledWith("p");
+});
+
+it("shows sensitivity runs as non-offerable instead of presenting Adopt", async () => {
+  phase3Integration(true);
+  expect(await screen.findByText(/this run cannot be adopted or offered/)).toBeTruthy();
+  expect(screen.getAllByText("scenario only").length).toBeGreaterThan(0);
+  expect(screen.queryByRole("button", { name: "Adopt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Run comparison" })).toBeNull();
+});

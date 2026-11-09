@@ -382,6 +382,164 @@ export type EngineMenuRow = {
   row_id: string; resources: number; pace: string; priced: boolean; selectable: boolean; advice: string | null;
   unit?: string; fee?: string; weeks?: string; end_date?: string; meets_target?: boolean; recommended: boolean;
 };
+export type EngineUseStatus = "committed" | "scenario_only";
+export type EngineApplicability = "unreviewed" | "reviewed_scenario" | "approved_for_offer";
+export type EngineAiTarget = { package_id: string; coverage_key: string; r_id: string | null };
+export type EngineAiApplication = {
+  assumption_id: string;
+  parameter_type?: "throughput_multiplier" | "time_ratio" | null;
+  effect?: string | null;
+  targets: EngineAiTarget[];
+  transfer_rationale: string;
+  applicability: { status: EngineApplicability; rationale: string; reviewer: string | null };
+  incremental_evidence?: string | null;
+  oversight: Array<{
+    key: "ai_oversight.orchestration" | "ai_oversight.review" | "ai_oversight.rework";
+    disposition: "source_included" | "package" | "not_applicable";
+    package_id?: string | null;
+    reason: string;
+  }>;
+};
+export type EngineAiAdjustment = {
+  target: EngineAiTarget;
+  application_index: number;
+  item_id?: string;
+  line_index?: number;
+  assumption_id: string;
+  assumption_version: string;
+  parameter_type: "throughput_multiplier" | "time_ratio";
+  effect: string;
+  original_metric: string;
+  baseline_eligible: string;
+  adjusted_eligible: string;
+  unaffected: string;
+  baseline: string;
+  resultant: string;
+  savings: string;
+  added: string;
+  adjustment: string;
+  evidence_status: EvidenceStatus;
+  use_status: EngineUseStatus;
+  warnings: string[];
+  formula: string;
+  assertion: string;
+};
+export type EngineAiOutput = { adjustments: EngineAiAdjustment[]; use_status: EngineUseStatus; warnings: string[] };
+export type EngineRiskBasis = { status: EvidenceStatus; note: string; source_id: string | null; locator: string | null };
+export type EngineRiskAllocation = { package_id: string; share: string };
+export type EnginePackageUncertainty = {
+  package_id: string;
+  distribution: "point_mass" | "split_lognormal";
+  p50: string;
+  p10: string | null;
+  p90: string | null;
+  rationale: string | null;
+  basis: EngineRiskBasis;
+  driver_id: string | null;
+  loading: string;
+};
+export type EngineRiskEvent = {
+  risk_id: string;
+  title: string;
+  driver: string;
+  owner: string;
+  probability: string;
+  low_hours: string;
+  mode_hours: string;
+  high_hours: string;
+  treatment: string;
+  allocations: EngineRiskAllocation[];
+  impact_basis: EngineRiskBasis;
+  overlap: "included_baseline" | "separate" | "unknown";
+};
+export type EngineRiskAllowance = {
+  hours: string;
+  allocations: EngineRiskAllocation[];
+  basis: EngineRiskBasis;
+  risk_ids: string[];
+};
+export type EngineRiskModel = {
+  trials: number | null;
+  seed: number | null;
+  packages: EnginePackageUncertainty[];
+  drivers: Array<{ driver_id: string; title: string }>;
+  events: EngineRiskEvent[];
+  allowances: EngineRiskAllowance[];
+};
+export type EngineRiskOutput = {
+  method: "monte_carlo";
+  model: EngineRiskModel;
+  algorithm: string;
+  quantile_rule: string;
+  allocation_rule: string;
+  trials: number;
+  seed: number;
+  totals: Record<string, string>;
+  allocation_weights: Record<string, string>;
+  converged: boolean;
+  convergence: {
+    converged: boolean;
+    rule: string;
+    threshold: string;
+    batches: Record<string, { batch_quantiles: string[]; relative_spread: string }>;
+  };
+  use_status: EngineUseStatus;
+  warnings: string[];
+};
+export type EngineUncertainty = {
+  method: string;
+  label: string;
+  quote_policy: { version: string; percentile: 50 | 70 | 80 };
+  modeled_percentile: 50 | 70 | 80;
+  scenario_range: Record<string, string>;
+  measured_coverage: "not_assessed";
+  calibration: "not_validated";
+  use_status: EngineUseStatus;
+};
+export type EngineScenario = {
+  base_run_id: string;
+  comparison_id: string;
+  driver: ComparisonDriverKind;
+  parameters: Record<string, string>;
+  preserve_legacy_ai?: boolean;
+  use_status: "scenario_only";
+};
+export type EngineComputeLine = {
+  usage_id: string;
+  kind: string;
+  status: "calculated" | "not_calculated";
+  reason: string | null;
+  quantity: string | null;
+  unit: string;
+  price_id: string | null;
+  price_version: string | null;
+  provider: string | null;
+  model: string | null;
+  price_per_unit: string | null;
+  currency: string | null;
+  effective_from: string | null;
+  effective_to: string | null;
+  price_basis: string | null;
+  billing_role: string | null;
+  bundle_id: string | null;
+  basis: string | null;
+  amount: string | null;
+  display_amount: string | null;
+};
+export type EngineComputeBudget = {
+  purpose: "proposal" | "implementation" | "operation";
+  catalog_version: string;
+  status: "calculated" | "not_calculated";
+  currency: string | null;
+  lines: EngineComputeLine[];
+  known_subtotal: string;
+  display_known_subtotal: string;
+  allowance: string;
+  display_allowance: string;
+  total: string | null;
+  display_total: string | null;
+  reasons: string[];
+};
 export type EngineRun = EngineRunSummary & {
   proposal_id: string;
   baseline_id?: string | null;
@@ -389,6 +547,13 @@ export type EngineRun = EngineRunSummary & {
   legacy_evidence_status?: string | null;
   inputs_sha256?: string | null;
   outputs_sha256?: string | null;
+  artifacts_sha256?: string | null;
+  versions?: Record<string, string>;
+  inputs?: {
+    ai?: { applications: EngineAiApplication[] } | null;
+    capacity?: { role_availability?: Partial<Record<EngineRole, string>> | null };
+    packages?: Array<{ package_id: string; method: string }>;
+  };
   outputs: {
     client?: { hours: Record<string, string>; menu: EngineMenuRow[]; recommended: string | null; target_date: string | null };
     internal?: {
@@ -396,10 +561,15 @@ export type EngineRun = EngineRunSummary & {
       economics?: EngineEconomics[];
       economics_note?: string;
       correlated_diagnostic?: CorrelatedDiagnostic;
+      compute?: EngineComputeBudget[];
     };
     packages?: EnginePackage[];
     coverage?: EngineCoverageOutput;
     benchmarks?: EngineBenchmarks;
+    ai?: EngineAiOutput | null;
+    risk?: EngineRiskOutput | null;
+    uncertainty?: EngineUncertainty;
+    scenario?: EngineScenario;
   };
 };
 
@@ -428,6 +598,88 @@ export type EngineEconomics = {
   price: string; margin: string | null; markup: string | null; note?: string;
 };
 export type CorrelatedDiagnostic = { independence: string; rho: string; mean: string; sigma: string; percentiles: Record<string, string>; note: string };
+export type AiAssumption = {
+  assumption_id: string;
+  version: string;
+  parameter_type: "throughput_multiplier" | "time_ratio";
+  original_metric: string;
+  effect: string;
+  uncertainty: string;
+  source: string;
+  study_dates: string;
+  population: string;
+  tool: string;
+  harness: string;
+  model: string;
+  task_class: string;
+  measurement_boundary: string[];
+  evidence_status: EvidenceStatus;
+  evidence_strength: string;
+  default_applicability: EngineApplicability;
+};
+export type AiAssumptionCatalog = { version: string; assumptions: AiAssumption[] };
+export type ComputePrice = {
+  price_id: string;
+  version: string;
+  provider: string;
+  model: string | null;
+  unit: string;
+  price_per_unit: string;
+  currency: string;
+  effective_from: string;
+  effective_to: string | null;
+  basis: string;
+  billing_role: string;
+  bundle_id: string | null;
+  note: string;
+};
+export type ComputePriceCatalog = { version: string; prices: ComputePrice[] };
+export type EngineRole = "project_management" | "senior" | "engineer_qa" | "devops";
+export type NoAiDriver = { kind: "no_ai" };
+export type AiEffectDriver = { kind: "ai_effect"; assumption_id: string; parameter_type: "throughput_multiplier" | "time_ratio"; effect: string };
+export type SfpSizeMultiplierDriver = { kind: "sfp_size_multiplier"; multiplier: string };
+export type PdrMultiplierDriver = { kind: "pdr_multiplier"; multiplier: string };
+export type PackageHoursMultiplierDriver = { kind: "package_hours_multiplier"; package_id: string; multiplier: string };
+export type RiskProbabilityDriver = { kind: "risk_probability"; risk_id: string; probability: string };
+export type RiskImpactMultiplierDriver = { kind: "risk_impact_multiplier"; risk_id: string; multiplier: string };
+export type RoleAvailabilityDriver = { kind: "role_availability"; role: EngineRole; hours_per_week: string };
+export type PackageWaitWeeksDriver = { kind: "package_wait_weeks"; package_id: string; wait_weeks: string };
+export type ComparisonDriver = NoAiDriver | AiEffectDriver | SfpSizeMultiplierDriver | PdrMultiplierDriver
+  | PackageHoursMultiplierDriver | RiskProbabilityDriver | RiskImpactMultiplierDriver | RoleAvailabilityDriver | PackageWaitWeeksDriver;
+export type ComparisonDriverKind = ComparisonDriver["kind"];
+export type CreateEstimateComparisonInput = { base_run_id: string; row_id: string; driver: ComparisonDriver };
+export type ComparisonMetric = {
+  status: "calculated" | "not_calculated";
+  unit: string;
+  before: string | null;
+  after: string | null;
+  delta: string | null;
+  reason: string | null;
+};
+export type ComparisonDelta = {
+  row_id: string;
+  quote_percentile: 50 | 70 | 80;
+  use_status: "scenario_only";
+  effort: ComparisonMetric;
+  schedule: { elapsed_weeks: ComparisonMetric; end_date: ComparisonMetric };
+  internal_delivery_cost: ComparisonMetric;
+  selling_price: ComparisonMetric;
+};
+export type EstimateComparison = {
+  id: string;
+  proposal_id: string;
+  base_run_id: string;
+  scenario_run_id: string;
+  row_id: string;
+  driver: ComparisonDriver;
+  delta: ComparisonDelta;
+  driver_sha256: string;
+  delta_sha256: string;
+  base_run_sha256: string;
+  scenario_run_sha256: string;
+  channel: string;
+  created_at: string;
+};
 export type EngineCheckReconciliation = { id: string; check_id: string; explanation: string; action: string; channel: string; created_at: string };
 export type EngineCheck = {
   id: string; run_id: string; method: string; author: string; independence: "independent" | "dependent";
@@ -1232,6 +1484,14 @@ export const api = {
   listEngineChecks: (proposalId: string, runId: string) => request<EngineCheck[]>(`/proposals/${proposalId}/engine-runs/${runId}/checks`),
   reconcileEngineCheck: (proposalId: string, checkId: string, body: { explanation: string; action: ReconcileAction }) =>
     request<EngineCheckReconciliation>(`/proposals/${proposalId}/estimate-checks/${checkId}/reconcile`, { method: "POST", body: JSON.stringify(body) }),
+  listAiAssumptions: () => request<AiAssumptionCatalog>("/estimation/ai-assumptions"),
+  listComputePrices: () => request<ComputePriceCatalog>("/estimation/compute-prices"),
+  createEstimateComparison: (proposalId: string, body: CreateEstimateComparisonInput) =>
+    request<EstimateComparison>(`/proposals/${proposalId}/estimate-comparisons`, { method: "POST", body: JSON.stringify(body) }),
+  getEstimateComparison: (proposalId: string, comparisonId: string) =>
+    request<EstimateComparison>(`/proposals/${proposalId}/estimate-comparisons/${comparisonId}`),
+  listEstimateComparisons: (proposalId: string) =>
+    request<EstimateComparison[]>(`/proposals/${proposalId}/estimate-comparisons`),
   clearEngineOffer: (proposalId: string) => request<{ offer: null }>(`/proposals/${proposalId}/engine-offer`, { method: "DELETE" }),
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,

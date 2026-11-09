@@ -6,6 +6,7 @@ import { api, errorDetail, reviewInProgress, type AgentRun } from "./api/client"
 import { EngineCalculations } from "./EngineCalculations";
 import { EngineChecks } from "./EngineChecks";
 import { EngineCoverage } from "./EngineCoverage";
+import { EngineScenarios } from "./EngineScenarios";
 
 // True when an adopted offer prices the draft and is current: the pricing text and its regeneration are then locked.
 export function useEnginePriced(proposalId: string): boolean {
@@ -110,10 +111,13 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
             <Badge colorScheme={STATUS_COLOR[run.status] ?? "gray"}>{run.status}</Badge>
             <Text fontSize="sm">{new Date(run.created_at).toLocaleString()}</Text>
             <Text fontSize="sm">P70 {run.p70_hours ?? "—"} h</Text>
-            {run.adopted ? <Badge colorScheme="blue">adopted</Badge> : run.status === "complete" && (
-              <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending} isDisabled={reviewRunning}
-                title={reviewTitle}>Adopt</Button>
-            )}
+            {run.adopted ? <Badge colorScheme="blue">adopted</Badge>
+              : viewedDetail.data?.id === run.id && viewedDetail.data.outputs.scenario
+                ? <Badge colorScheme="orange">scenario only</Badge>
+                : run.status === "complete" && !(viewed?.id === run.id && viewedDetail.data?.id !== run.id) && (
+                  <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending} isDisabled={reviewRunning}
+                    title={reviewTitle}>Adopt</Button>
+                )}
             {viewed?.id === run.id
               ? <Badge variant="outline">viewing</Badge>
               : <Button size="xs" variant="outline" onClick={() => setPickedId(run.id)}>View</Button>}
@@ -159,6 +163,7 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
             <>
               <EngineCoverage key={`coverage-${viewed.id}`} run={viewedDetail.data} />
               <EngineChecks key={`checks-${viewed.id}`} proposalId={proposalId} run={viewedDetail.data} />
+              <EngineScenarios key={`scenarios-${viewed.id}`} proposalId={proposalId} run={viewedDetail.data} onViewRun={setPickedId} />
             </>
           )}
         </Box>
