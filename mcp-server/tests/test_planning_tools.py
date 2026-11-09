@@ -148,3 +148,108 @@ def test_write_from_input_takes_exactly_one_of_input_text_or_snapshot() -> None:
         else:
             raise AssertionError("expected an error")
     assert len(fake.calls) == 1
+
+
+PLANNING_TOOL_NAMES = {
+    "get_planning_document_catalog",
+    "list_planning_documents",
+    "update_planning_document_settings",
+    "generate_planning_documents",
+    "get_planning_document",
+    "edit_planning_document",
+    "review_planning_document",
+    "set_planning_document_selection",
+    "download_planning_document",
+    "get_write_job",
+}
+
+
+def test_planning_document_operations_are_registered() -> None:
+    assert PLANNING_TOOL_NAMES <= tool_names(build_server(FakeClient()))
+
+
+def test_planning_document_catalog_list_and_read_proxy_routes() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "get_planning_document_catalog", {"proposal_id": "p1"})
+    call(mcp, "list_planning_documents", {"proposal_id": "p1"})
+    call(mcp, "get_planning_document", {"proposal_id": "p1", "document_id": "d1"})
+    assert fake.calls == [
+        ("GET", "/proposals/p1/planning-documents/catalog", None, None),
+        ("GET", "/proposals/p1/planning-documents", None, None),
+        ("GET", "/proposals/p1/planning-documents/d1", None, None),
+    ]
+
+
+def test_profile_application_is_explicit_and_cap_can_be_cleared() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    call(mcp, "update_planning_document_settings", {"proposal_id": "p1", "profile": "software_development"})
+    assert fake.calls[0] == (
+        "PUT", "/proposals/p1/planning-documents/settings", None,
+        {"profile": "software_development", "apply_profile": False},
+    )
+    call(mcp, "update_planning_document_settings", {"proposal_id": "p1", "apply_profile": True})
+    assert fake.calls[1][3] == {"apply_profile": True}
+    call(mcp, "update_planning_document_settings", {"proposal_id": "p1", "clear_max_block_hours": True})
+    assert fake.calls[2][3] == {"apply_profile": False, "max_block_hours": None}
+
+
+def test_generate_planning_documents_queues_job_and_reuses_write_job_polling() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    out = call(mcp, "generate_planning_documents", {
+        "proposal_id": "p1", "definition_snapshot_id": "snap-1", "kinds": ["brd", "frd"],
+    })
+    assert fake.calls[0] == (
+        "POST", "/proposals/p1/planning-documents/generate", {"background": "true"},
+        {"definition_snapshot_id": "snap-1", "kinds": ["brd", "frd"]},
+    )
+    assert fake.timeouts == [None]
+    assert "get_write_job" in str(out) and "draft" in str(out)
+    call(mcp, "get_write_job", {"proposal_id": "p1", "job_id": "job-1"})
+    assert fake.calls[1][:2] == ("GET", "/proposals/p1/agents/write-jobs/job-1")
+
+
+def test_agent_edit_review_and_selection_have_visible_payloads() -> None:
+    fake = FakeClient()
+    mcp = build_server(fake)
+    content = {"business_problem": "Updated"}
+    call(mcp, "edit_planning_document", {
+        "proposal_id": "p1", "document_id": "d1", "content": content, "expected_version": 2,
+    })
+    call(mcp, "review_planning_document", {"proposal_id": "p1", "document_id": "d1"})
+    call(mcp, "set_planning_document_selection", {"proposal_id": "p1", "document_id": "d1", "selected": False})
+    assert fake.calls == [
+        ("PUT", "/proposals/p1/planning-documents/d1", None,
+         {"content": content, "expected_version": 2, "channel": "agent"}),
+        ("POST", "/proposals/p1/planning-documents/d1/review", None, {"channel": "agent"}),
+        ("POST", "/proposals/p1/planning-documents/d1/selection", None, {"selected": False}),
+    ]
+
+
+def test_planning_document_download_passes_format_and_returns_url() -> None:
+    fake = FakeClient()
+    out = call(build_server(fake), "download_planning_document", {
+        "proposal_id": "p1", "document_id": "d1", "format": "yaml",
+    })
+    path = "/proposals/p1/planning-documents/d1/download"
+    assert fake.calls[0] == ("GET", path, {"format": "yaml"}, None)
+    import json
+    content = out[0] if isinstance(out, tuple) else out
+    payload = json.loads(content[0].text)
+    assert payload["url"] == f"http://test/api/v1{path}?format=yaml"
+
+
+def test_planning_document_instructions_require_review_without_owner_approval_claim() -> None:
+    from proposer_mcp.server import INSTRUCTIONS
+
+    mcp = build_server(FakeClient())
+    descriptions = {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(mcp.list_tools())}
+    instructions = " ".join(INSTRUCTIONS.split())
+    assert "Generated content needs review" in instructions
+    assert "not owner approval" in instructions
+    assert "not owner approval" in descriptions["review_planning_document"]
+    assert '"channel": "agent"' not in descriptions["review_planning_document"]
+    assert "apply_profile=true" in descriptions["update_planning_document_settings"]
+    assert "get_write_job" in descriptions["generate_planning_documents"]

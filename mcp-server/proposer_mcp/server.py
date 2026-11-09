@@ -107,6 +107,14 @@ no tool here can upload, start, cancel or retry one. Once transcripts exist: lis
 cut to 2,000 characters; chars is the full length), review_source (reviewed, then selected) after reading each
 transcript, get_definition_preview (the full writer input and its definition_hash), create_definition_snapshot with
 that hash, then write_proposal_from_input(definition_snapshot_id=...) instead of input_text.
+Optional planning documents: get_planning_document_catalog, then update_planning_document_settings with
+apply_profile=true only when deliberately replacing selections, methodology and cap with profile defaults. Generate
+from an immutable definition snapshot with generate_planning_documents and poll get_write_job. Generated content needs
+review: read each exact version with get_planning_document or download_planning_document, then review_planning_document
+and set_planning_document_selection. Agent review is recorded in the visible agent channel and is not owner approval.
+Edits create new drafts and archive old sources; old definition snapshots remain immutable. A failed job can preserve
+earlier successful drafts; inspect its linked planning_documents agent run for per-kind failures and do not resubmit
+paid successes blindly.
 Use list_msa_templates to choose a contract, and manage reusable settings with the
 campaign and agent-config tools.
 """

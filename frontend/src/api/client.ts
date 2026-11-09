@@ -50,6 +50,21 @@ export async function request<T>(path: string, options: RequestInit = {}, timeou
   }
 }
 
+async function requestText(path: string): Promise<string> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${API_BASE}${path}`, { signal: controller.signal });
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new HttpError(response.status, detail || response.statusText);
+    }
+    return response.text();
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 /** Readable message from a failed request: FastAPI returns {"detail": ...} bodies. */
 export function errorDetail(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error ?? "");
@@ -198,6 +213,10 @@ export type Proposal = {
   payment_terms?: PaymentTerms | null;
   experience?: ExperienceSelection;
   source_backed?: boolean;
+  document_profile?: DocumentProfile;
+  planning_document_kinds_json?: string;
+  bidding_methodology?: BiddingMethodology;
+  max_block_hours?: number | null;
 };
 
 export type DateRange = { start: string; end: string; label?: "Freeze" | "Blackout" };
@@ -326,6 +345,89 @@ export type PlanningPricingTable = {
   catalog_version: string;
   implementation_pricing_note: string;
   audit_flags: string[];
+};
+
+export type PlanningDocumentKind =
+  | "lean_canvas"
+  | "brd"
+  | "frd"
+  | "nfr"
+  | "ux"
+  | "backend"
+  | "openapi"
+  | "database"
+  | "jira_register"
+  | "jira_plan";
+export type DocumentProfile = "general" | "software_development" | "planning" | "gov";
+export type BiddingMethodology = "sfp" | "story_points" | "bottom_up" | "mixed";
+export type PlanningDownloadFormat = "markdown" | "json" | "yaml" | "svg" | "csv";
+
+export type PlanningSettings = {
+  profile: DocumentProfile;
+  kinds: PlanningDocumentKind[];
+  methodology: BiddingMethodology;
+  max_block_hours: number | null;
+};
+
+export type PlanningSettingsUpdate = Partial<Omit<PlanningSettings, "max_block_hours">> & {
+  max_block_hours?: number | null;
+  apply_profile?: boolean;
+};
+
+export type PlanningCatalogItem = {
+  kind: PlanningDocumentKind;
+  title: string;
+  order: number;
+  formats: PlanningDownloadFormat[];
+  dependencies: PlanningDocumentKind[];
+};
+
+export type PlanningCatalog = { settings: PlanningSettings; items: PlanningCatalogItem[] };
+
+export type PlanningDocumentVersion = {
+  id: string;
+  version: number;
+  status: "draft" | "reviewed" | string;
+  content_sha256: string;
+  definition_snapshot_id: string | null;
+  agent_run_id: string | null;
+  channel: "owner" | "agent" | string;
+  created_at: string;
+  reviewed_at: string | null;
+};
+
+export type PlanningDocument = {
+  id: string;
+  proposal_id: string;
+  kind: PlanningDocumentKind;
+  title: string;
+  selected: boolean;
+  current_version: number;
+  created_at: string;
+  updated_at: string;
+  formats: PlanningDownloadFormat[];
+  content: Record<string, unknown> | null;
+  source_id: string | null;
+  versions: PlanningDocumentVersion[];
+};
+
+export type WriteJob = {
+  id: string;
+  proposal_id: string;
+  kind: string;
+  status: "queued" | "running" | "completed" | "failed" | string;
+  agent_run_id: string | null;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  held: string | null;
+};
+
+export type PlanningGenerateRequest = {
+  definition_snapshot_id: string;
+  kinds: PlanningDocumentKind[];
+  hermes_profile?: string;
 };
 
 export type GeneratedDocument = {
@@ -1398,10 +1500,10 @@ export const api = {
     return uploadRequest<{ filename: string; text: string }>("/imports/extract-text", body);
   },
   proposals: () => request<Proposal[]>("/proposals"),
-  createProposal: (body: { client_id: string; title: string; proposal_template?: "default" | "gov"; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
+  createProposal: (body: { client_id: string; title: string; proposal_template?: "default" | "gov"; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null; document_profile?: DocumentProfile; planning_document_kinds_json?: string; bidding_methodology?: BiddingMethodology; max_block_hours?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),
   proposal: (id: string) => request<ProposalDetail>(`/proposals/${id}`),
-  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "include_charts" | "include_glance" | "include_visuals" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience">>) =>
+  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "include_charts" | "include_glance" | "include_visuals" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience" | "document_profile" | "planning_document_kinds_json" | "bidding_methodology" | "max_block_hours">>) =>
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   companyProfile: () => request<CompanyProfile>("/company-profile"),
   updateCompanyProfile: (body: CompanyProfile) => request<CompanyProfile>("/company-profile", { method: "PUT", body: JSON.stringify(body) }),
@@ -1463,6 +1565,48 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ scope, billing_rate: billing_rate ?? null }),
     }),
+  planningDocumentCatalog: (proposalId: string) =>
+    request<PlanningCatalog>(`/proposals/${proposalId}/planning-documents/catalog`),
+  planningDocuments: (proposalId: string) =>
+    request<PlanningDocument[]>(`/proposals/${proposalId}/planning-documents`),
+  updatePlanningDocumentSettings: (proposalId: string, body: PlanningSettingsUpdate) =>
+    request<PlanningSettings>(`/proposals/${proposalId}/planning-documents/settings`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  generatePlanningDocuments: (proposalId: string, body: PlanningGenerateRequest) =>
+    request<WriteJob>(`/proposals/${proposalId}/planning-documents/generate?background=true`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  writeJob: (proposalId: string, jobId: string) =>
+    request<WriteJob>(`/proposals/${proposalId}/agents/write-jobs/${jobId}`),
+  planningDocument: (proposalId: string, documentId: string) =>
+    request<PlanningDocument>(`/proposals/${proposalId}/planning-documents/${documentId}`),
+  editPlanningDocument: (
+    proposalId: string,
+    documentId: string,
+    content: Record<string, unknown>,
+    expectedVersion?: number,
+  ) =>
+    request<PlanningDocument>(`/proposals/${proposalId}/planning-documents/${documentId}`, {
+      method: "PUT",
+      body: JSON.stringify({ content, channel: "owner", ...(expectedVersion === undefined ? {} : { expected_version: expectedVersion }) }),
+    }),
+  reviewPlanningDocument: (proposalId: string, documentId: string, channel: "owner" | "agent" = "owner") =>
+    request<PlanningDocument>(`/proposals/${proposalId}/planning-documents/${documentId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ channel }),
+    }),
+  setPlanningDocumentSelection: (proposalId: string, documentId: string, selected: boolean) =>
+    request<PlanningDocument>(`/proposals/${proposalId}/planning-documents/${documentId}/selection`, {
+      method: "POST",
+      body: JSON.stringify({ selected }),
+    }),
+  planningDocumentDownload: (proposalId: string, documentId: string, format: PlanningDownloadFormat) =>
+    requestText(`/proposals/${proposalId}/planning-documents/${documentId}/download?format=${encodeURIComponent(format)}`),
+  planningDocumentDownloadUrl: (proposalId: string, documentId: string, format: PlanningDownloadFormat) =>
+    `${API_BASE}/proposals/${proposalId}/planning-documents/${documentId}/download?format=${encodeURIComponent(format)}`,
   markdown: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/markdown${force ? "?force=true" : ""}`, { method: "POST" }),
   pdf: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/pdf${force ? "?force=true" : ""}`, { method: "POST" }),
   docx: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/docx${force ? "?force=true" : ""}`, { method: "POST" }),
