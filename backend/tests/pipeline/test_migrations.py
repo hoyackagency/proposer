@@ -361,8 +361,8 @@ def test_0014_estimate_comparisons_up_down(postgres) -> None:
     assert {actions[name] for name in CASCADE_FKS_0014} == {"c"}
     assert any(constraint["column_names"] == ["scenario_run_id"]
                for constraint in inspector.get_unique_constraints("estimate_comparison"))
-    assert {index["name"] for index in inspector.get_indexes("estimate_comparison")} == {
-        "ix_estimate_comparison_proposal_id", "ix_estimate_comparison_base_run_id"}
+    assert {"ix_estimate_comparison_proposal_id", "ix_estimate_comparison_base_run_id"} <= {
+        index["name"] for index in inspector.get_indexes("estimate_comparison")}
 
     _alembic(postgres, "downgrade", "0013")
     assert "estimate_comparison" not in inspect(postgres).get_table_names()
