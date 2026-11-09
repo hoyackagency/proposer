@@ -1,0 +1,344 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+from uuid import UUID
+
+from pydantic import BaseModel
+from sqlalchemy import func
+from sqlmodel import Session, select
+
+from app.estimation.canonical import canonical_json
+from app.models import (
+    AgentRun,
+    PlanningDocument,
+    PlanningDocumentVersion,
+    Proposal,
+    ProposalDefinitionSnapshot,
+    ProposalSource,
+)
+from app.services.planning_documents.catalog import (
+    DOCUMENT_CATALOG,
+    BiddingMethodology,
+    DocumentKind,
+    DocumentProfile,
+    profile_defaults,
+)
+from app.services.planning_documents.erd import render_erd_svg
+from app.services.planning_documents.render import (
+    render_jira_csv,
+    render_json,
+    render_markdown,
+    render_openapi_yaml,
+)
+from app.services.planning_documents.schemas import OpenApiSpecification, validate_content
+
+UNSET = object()
+
+
+@dataclass(frozen=True)
+class Download:
+    content: str
+    media_type: str
+    filename: str
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _proposal(session: Session, proposal_id: UUID) -> Proposal:
+    proposal = session.get(Proposal, proposal_id)
+    if proposal is None:
+        raise LookupError("Proposal not found")
+    return proposal
+
+
+def _owned_document(session: Session, proposal_id: UUID, document_id: UUID) -> PlanningDocument:
+    _proposal(session, proposal_id)
+    document = session.get(PlanningDocument, document_id)
+    if document is None or document.proposal_id != proposal_id:
+        raise LookupError("Planning document not found")
+    if document.kind not in DOCUMENT_CATALOG:
+        raise ValueError(f"Unknown planning document kind: {document.kind}")
+    return document
+
+
+def _current_version(document: PlanningDocument) -> PlanningDocumentVersion | None:
+    if document.current_version == 0:
+        return None
+    return next((row for row in document.versions if row.version == document.current_version), None)
+
+
+def _required_current_version(document: PlanningDocument) -> PlanningDocumentVersion:
+    version = _current_version(document)
+    if version is None:
+        raise PermissionError("Planning document has no current version")
+    return version
+
+
+def _version_source_id(source: ProposalSource) -> UUID | None:
+    if source.kind != "planning_document" or not source.bundle_json:
+        return None
+    try:
+        value = json.loads(source.bundle_json).get("planning_document_version_id")
+        return UUID(str(value)) if value else None
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _document_sources(session: Session, document: PlanningDocument) -> list[ProposalSource]:
+    version_ids = {row.id for row in document.versions}
+    rows = session.exec(select(ProposalSource).where(
+        ProposalSource.proposal_id == document.proposal_id,
+        ProposalSource.kind == "planning_document",
+    )).all()
+    return [row for row in rows if _version_source_id(row) in version_ids]
+
+
+def _source_for_version(session: Session, version: PlanningDocumentVersion) -> ProposalSource | None:
+    rows = session.exec(select(ProposalSource).where(
+        ProposalSource.proposal_id == version.document.proposal_id,
+        ProposalSource.kind == "planning_document",
+    )).all()
+    return next((row for row in rows if _version_source_id(row) == version.id), None)
+
+
+def _archive_sources(sources: list[ProposalSource], session: Session) -> None:
+    for source in sources:
+        source.selected = False
+        source.archived = True
+        session.add(source)
+
+
+def canonical_content(kind: DocumentKind, content: BaseModel | dict[str, Any]) -> tuple[str, str]:
+    model = validate_content(kind, content)
+    value = model.model_dump(mode="json", by_alias=True, exclude_none=isinstance(model, OpenApiSpecification))
+    text = canonical_json(value)
+    return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def list_documents(session: Session, proposal_id: UUID) -> list[PlanningDocument]:
+    _proposal(session, proposal_id)
+    rows = list(session.exec(select(PlanningDocument).where(
+        PlanningDocument.proposal_id == proposal_id,
+    )).all())
+    return sorted(rows, key=lambda row: (DOCUMENT_CATALOG.get(row.kind, {}).get("order", 1_000_000), str(row.id)))
+
+
+def get_document(session: Session, proposal_id: UUID, document_id: UUID) -> PlanningDocument:
+    return _owned_document(session, proposal_id, document_id)
+
+
+def update_settings(
+    session: Session,
+    proposal_id: UUID,
+    *,
+    profile: DocumentProfile | None = None,
+    kinds: list[DocumentKind] | None = None,
+    methodology: BiddingMethodology | None = None,
+    max_block_hours: int | None | object = UNSET,
+    apply_profile: bool = False,
+) -> Proposal:
+    proposal = _proposal(session, proposal_id)
+    if max_block_hours is not UNSET and (
+        isinstance(max_block_hours, bool) or
+        (max_block_hours is not None and (not isinstance(max_block_hours, int) or max_block_hours <= 0))
+    ):
+        raise ValueError("max_block_hours must be a positive integer or null")
+    if kinds is not None and len(set(kinds)) != len(kinds):
+        raise ValueError("Planning document kinds must be unique")
+
+    if apply_profile:
+        defaults = profile_defaults(profile or proposal.document_profile)
+        proposal.document_profile = defaults["profile"]
+        proposal.planning_document_kinds_json = json.dumps(defaults["kinds"])
+        proposal.bidding_methodology = defaults["methodology"]
+        proposal.max_block_hours = defaults["max_block_hours"]
+    elif profile is not None:
+        proposal.document_profile = profile
+
+    if kinds is not None:
+        proposal.planning_document_kinds_json = json.dumps(kinds)
+    if methodology is not None:
+        proposal.bidding_methodology = methodology
+    if max_block_hours is not UNSET:
+        proposal.max_block_hours = max_block_hours
+    proposal.updated_at = _now()
+    session.add(proposal)
+    session.commit()
+    session.refresh(proposal)
+    return proposal
+
+
+def edit_document(
+    session: Session,
+    proposal_id: UUID,
+    document_id: UUID,
+    content: BaseModel | dict[str, Any],
+    *,
+    channel: str = "owner",
+    expected_version: int | None = None,
+    definition_snapshot_id: UUID | None = None,
+    agent_run_id: UUID | None = None,
+) -> PlanningDocumentVersion:
+    document = _owned_document(session, proposal_id, document_id)
+    if channel not in {"owner", "agent"}:
+        raise ValueError("Planning document channel must be owner or agent")
+    if expected_version is not None and expected_version != document.current_version:
+        raise PermissionError("Planning document changed; reload before editing")
+    content_json, content_sha256 = canonical_content(document.kind, content)
+    previous = _required_current_version(document) if document.current_version else None
+
+    snapshot_id = definition_snapshot_id or (previous.definition_snapshot_id if previous else None)
+    if snapshot_id is not None:
+        snapshot = session.get(ProposalDefinitionSnapshot, snapshot_id)
+        if snapshot is None or snapshot.proposal_id != proposal_id:
+            raise LookupError("Definition snapshot not found")
+    if agent_run_id is not None:
+        run = session.get(AgentRun, agent_run_id)
+        if run is None or run.proposal_id != proposal_id:
+            raise LookupError("Agent run not found")
+
+    if previous is not None:
+        _archive_sources(_document_sources(session, document), session)
+    version = PlanningDocumentVersion(
+        document_id=document.id,
+        version=document.current_version + 1,
+        status="draft",
+        content_json=content_json,
+        content_sha256=content_sha256,
+        definition_snapshot_id=snapshot_id,
+        agent_run_id=agent_run_id,
+        channel=channel,
+    )
+    document.current_version = version.version
+    document.updated_at = _now()
+    session.add(version)
+    session.add(document)
+    session.commit()
+    session.refresh(version)
+    return version
+
+
+def review_document(
+    session: Session,
+    proposal_id: UUID,
+    document_id: UUID,
+    *,
+    channel: str = "owner",
+) -> PlanningDocumentVersion:
+    document = _owned_document(session, proposal_id, document_id)
+    if channel not in {"owner", "agent"}:
+        raise ValueError("Planning document channel must be owner or agent")
+    version = _required_current_version(document)
+    if version.status == "reviewed":
+        return version
+    if version.status != "draft":
+        raise PermissionError("Only a draft planning document version can be reviewed")
+
+    content_json, content_sha256 = canonical_content(document.kind, version.content)
+    if content_json != version.content_json or content_sha256 != version.content_sha256:
+        raise PermissionError("Planning document content is not canonical; edit it into a new draft")
+    version.status = "reviewed"
+    version.reviewed_at = _now()
+    version.channel = channel
+
+    previous_sources = _document_sources(session, document)
+    previous = next((row for row in previous_sources if not row.archived), None)
+    if previous is None and previous_sources:
+        previous = max(previous_sources, key=lambda row: row.created_at)
+    _archive_sources(previous_sources, session)
+    position = previous.position if previous is not None else session.exec(
+        select(func.max(ProposalSource.position)).where(ProposalSource.proposal_id == proposal_id)
+    ).one() or 0
+    if previous is None:
+        position += 1
+    source = ProposalSource(
+        proposal_id=proposal_id,
+        kind="planning_document",
+        title=document.title,
+        text=render_markdown(document.kind, version.content),
+        revision=version.content_sha256,
+        bundle_json=json.dumps({"planning_document_version_id": str(version.id)}, sort_keys=True),
+        selected=document.selected,
+        position=position,
+        reviewed_at=version.reviewed_at,
+        archived=False,
+        supersedes_id=previous.id if previous is not None else None,
+    )
+    proposal = _proposal(session, proposal_id)
+    proposal.source_backed = True
+    document.updated_at = _now()
+    session.add(version)
+    session.add(source)
+    session.add(proposal)
+    session.add(document)
+    session.commit()
+    session.refresh(version)
+    return version
+
+
+def set_selection(
+    session: Session,
+    proposal_id: UUID,
+    document_id: UUID,
+    selected: bool,
+) -> PlanningDocument:
+    document = _owned_document(session, proposal_id, document_id)
+    version = _current_version(document)
+    if selected and (version is None or version.status != "reviewed"):
+        raise PermissionError("Review the current planning document version before including it")
+
+    document.selected = selected
+    document.updated_at = _now()
+    if version is not None and version.status == "reviewed":
+        source = _source_for_version(session, version)
+        if source is None:
+            raise PermissionError("Reviewed planning document source is missing")
+        if selected:
+            _archive_sources([row for row in _document_sources(session, document) if row.id != source.id], session)
+        source.selected = selected
+        source.archived = False
+        session.add(source)
+    session.add(document)
+    session.commit()
+    session.refresh(document)
+    return document
+
+
+def download(
+    session: Session,
+    proposal_id: UUID,
+    document_id: UUID,
+    export_format: str,
+) -> Download:
+    document = _owned_document(session, proposal_id, document_id)
+    version = _required_current_version(document)
+    kind = document.kind
+    if export_format not in DOCUMENT_CATALOG[kind]["formats"]:
+        raise ValueError(f"{export_format} is not available for {kind}")
+
+    renderers = {
+        "markdown": lambda: render_markdown(kind, version.content),
+        "json": lambda: render_json(kind, version.content),
+        "yaml": lambda: render_openapi_yaml(version.content),
+        "svg": lambda: render_erd_svg(version.content),
+        "csv": lambda: render_jira_csv(version.content),
+    }
+    media_types = {
+        "markdown": "text/markdown; charset=utf-8",
+        "json": "application/json",
+        "yaml": "application/yaml",
+        "svg": "image/svg+xml",
+        "csv": "text/csv; charset=utf-8",
+    }
+    extensions = {"markdown": "md", "json": "json", "yaml": "yaml", "svg": "svg", "csv": "csv"}
+    return Download(
+        content=renderers[export_format](),
+        media_type=media_types[export_format],
+        filename=f"{kind}-v{version.version}.{extensions[export_format]}",
+    )
