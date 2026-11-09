@@ -13,7 +13,7 @@ from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, DocumentKind
-from app.services.planning_documents.schemas import CONTENT_MODELS, NOT_PROVIDED
+from app.services.planning_documents.schemas import CONTENT_MODELS, JiraRegister, NOT_PROVIDED, validate_content
 from app.services.planning_documents.service import edit_document
 from app.services.proposal_definition import DefinitionInput
 
@@ -112,24 +112,29 @@ def generate_documents(
         for kind in kinds:
             try:
                 entry = DOCUMENT_CATALOG[kind]
-                upstream = {
-                    dependency: generated.get(dependency, NOT_PROVIDED)
-                    for dependency in entry["dependencies"]
-                }
-                prompt = json.dumps({
-                    "document_kind": kind,
-                    "document_title": entry["title"],
-                    "definition_snapshot_id": str(definition.snapshot_id),
-                    "frozen_source": definition.text,
-                    "upstream_documents": upstream,
-                }, sort_keys=True)
-                content = hermes_client.chat_json(
-                    str(config["hermes_profile"]),
-                    SYSTEM + json.dumps(CONTENT_MODELS[kind].model_json_schema(), sort_keys=True),
-                    prompt,
-                    CONTENT_MODELS[kind],
-                    timeout=get_settings().hermes_timeout_seconds,
-                )
+                if kind == "jira_register":
+                    if "jira_plan" not in generated:
+                        raise ValueError("jira_register requires jira_plan to be generated in the same job")
+                    content = JiraRegister(plan=validate_content("jira_plan", generated["jira_plan"]))
+                else:
+                    upstream = {
+                        dependency: generated.get(dependency, NOT_PROVIDED)
+                        for dependency in entry["dependencies"]
+                    }
+                    prompt = json.dumps({
+                        "document_kind": kind,
+                        "document_title": entry["title"],
+                        "definition_snapshot_id": str(definition.snapshot_id),
+                        "frozen_source": definition.text,
+                        "upstream_documents": upstream,
+                    }, sort_keys=True)
+                    content = hermes_client.chat_json(
+                        str(config["hermes_profile"]),
+                        SYSTEM + json.dumps(CONTENT_MODELS[kind].model_json_schema(), sort_keys=True),
+                        prompt,
+                        CONTENT_MODELS[kind],
+                        timeout=get_settings().hermes_timeout_seconds,
+                    )
                 document = session.exec(select(PlanningDocument).where(
                     PlanningDocument.proposal_id == proposal_id,
                     PlanningDocument.kind == kind,

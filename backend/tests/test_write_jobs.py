@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, select
 
-from app.models import AgentRun, Client, Proposal
+from app.models import AgentRun, Client, LlmCall, Proposal
 
 INTERRUPTED = "Interrupted by a restart; submit the write again"
 BUSY = "a write is already queued or running for this proposal"
@@ -811,6 +811,21 @@ def _running_job(engine, proposal, run_status=None):
         return job.id, (run.id if run else None)
 
 
+def _ledger_tokens(engine, run_id, *tokens):
+    with Session(engine) as session:
+        for total in tokens:
+            session.add(LlmCall(
+                caller="planning.documents",
+                profile="proposal-writer",
+                requested_model="scripted-model",
+                outcome="ok",
+                total_tokens=total,
+                usage_source="gateway",
+                agent_run_id=run_id,
+            ))
+        session.commit()
+
+
 def test_reaped_job_whose_run_completed_is_completed(engine, proposal):
     """_finish failed after a completed run: the write is done, so the caller is never told to submit it again."""
     from app.services import write_jobs
@@ -833,6 +848,17 @@ def test_reaped_job_whose_run_still_runs_stopped_unexpectedly(engine, proposal):
     with Session(engine) as session:
         run = session.get(AgentRun, run_id)
         assert (run.status, run.error_message) == ("failed", STOPPED) and run.completed_at is not None
+
+
+def test_reaped_running_run_preserves_measured_ledger_tokens(engine, proposal):
+    from app.services import write_jobs
+
+    job_id, run_id = _running_job(engine, proposal, "running")
+    _ledger_tokens(engine, run_id, 5, 7)
+    assert write_jobs.reap_dead(engine, {job_id: _Dead()}) == 1
+    with Session(engine) as session:
+        run = session.get(AgentRun, run_id)
+        assert run.status == "failed" and run.tokens_used == 12
 
 
 def test_reaped_job_without_a_run_stopped_unexpectedly(engine, proposal):
@@ -936,6 +962,20 @@ def test_startup_recovery_completes_job_whose_run_completed(engine, proposal):
         assert (early.status, early.error) == ("failed", INTERRUPTED)
 
 
+def test_startup_interrupted_run_preserves_measured_ledger_tokens(engine, proposal):
+    from app.models.write_job import WriteJob
+    from app.services import write_jobs
+
+    job_id, run_id = _running_job(engine, proposal, "running")
+    _ledger_tokens(engine, run_id, 3, 4, 5)
+    assert write_jobs.recover_interrupted(engine) == 1
+    with Session(engine) as session:
+        job = session.get(WriteJob, job_id)
+        run = session.get(AgentRun, run_id)
+        assert job.status == "failed" and job.error == INTERRUPTED
+        assert run.status == "failed" and run.tokens_used == 12
+
+
 def test_planning_documents_is_a_durable_write_kind():
     from app.models.write_job import WRITE_KINDS
 
@@ -957,9 +997,10 @@ def test_startup_fails_orphaned_planning_documents_run(engine, proposal):
         run_id = run.id
         assert write_jobs.writer_running(session, proposal.id)
 
+    _ledger_tokens(engine, run_id, 8, 6)
     assert write_jobs.recover_at_startup(engine) == 0
     with Session(engine) as session:
         run = session.get(AgentRun, run_id)
         assert run.status == "failed" and run.error_message == INTERRUPTED
-        assert run.completed_at is not None
+        assert run.completed_at is not None and run.tokens_used == 14
         assert not write_jobs.writer_running(session, proposal.id)

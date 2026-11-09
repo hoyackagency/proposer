@@ -35,7 +35,7 @@ from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.models.write_job import ACTIVE, WRITE_KINDS, WriteJob
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
-from app.services import proposal_writer_service
+from app.services import llm_ledger, proposal_writer_service
 from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
 from app.services.proposal_definition import DefinitionInput
@@ -418,6 +418,7 @@ def _settle_by_run(session: Session, job: WriteJob, now: datetime, message: str)
         job.status, job.error = "failed", redact(run.error_message) if run.error_message else message
     else:
         if run is not None and run.status == "running":
+            run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
             run.status, run.error_message, run.completed_at = "failed", message, now
             session.add(run)
         job.status, job.error = "failed", message
@@ -473,6 +474,7 @@ def fail_orphaned_writer_runs(engine) -> int:
         )) if run.id not in owned]
         now = _now()
         for run in runs:
+            run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
             run.status, run.error_message, run.completed_at = "failed", INTERRUPTED, now
             session.add(run)
         session.commit()

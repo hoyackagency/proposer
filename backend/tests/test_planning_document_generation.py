@@ -154,7 +154,9 @@ def test_all_ten_generate_through_durable_job_in_dependency_order(api, engine, s
     polled = api.get(f"/api/v1/proposals/{proposal.id}/agents/write-jobs/{job.id}")
     assert polled.status_code == 200 and polled.json()["status"] == "completed"
 
-    assert [call["kind"] for call in scripted["calls"]] == list(DOCUMENT_CATALOG)
+    model_kinds = list(DOCUMENT_CATALOG)[:-1]
+    assert [call["kind"] for call in scripted["calls"]] == model_kinds
+    assert "jira_register" not in {call["kind"] for call in scripted["calls"]}
     assert {call["profile"] for call in scripted["calls"]} == {"ceo"}
     for call in scripted["calls"]:
         assert call["prompt"]["frozen_source"] == snapshot.text
@@ -175,6 +177,11 @@ def test_all_ten_generate_through_durable_job_in_dependency_order(api, engine, s
     assert all(row.channel == "agent" and row.reviewed_at is None for row in saved)
     assert all(row.definition_snapshot_id == snapshot.id for row in saved)
     assert all(row.agent_run_id == job.agent_run_id for row in saved)
+    by_document = {row.document_id: row for row in saved}
+    by_kind = {row.kind: row for row in rows}
+    register = by_document[by_kind["jira_register"].id]
+    plan = by_document[by_kind["jira_plan"].id]
+    assert register.content == {"plan": plan.content}
     with Session(engine) as session:
         run = session.get(AgentRun, job.agent_run_id)
         assert run.agent_name == "planning_documents" and run.status == "completed"
@@ -224,6 +231,45 @@ def test_only_requested_kinds_exist_and_missing_upstream_is_explicit(engine, scr
     assert frd["upstream_documents"] == {"brd": "not_provided"}
     assert [row.kind for row in documents(engine, proposal.id)] == ["lean_canvas", "frd"]
     assert len(versions(engine, proposal.id)) == 2
+
+
+def test_jira_register_is_derived_without_model_call_or_divergent_plan(engine, monkeypatch):
+    proposal, snapshot = seed(engine)
+    divergent = valid_contents()["jira_register"]
+    divergent["plan"]["tasks"][0]["title"] = "DIVERGENT MODEL-AUTHORED PLAN"
+    calls = []
+
+    def chat_json(_profile, _system, user, model_cls, **_options):
+        kind = json.loads(user)["document_kind"]
+        calls.append(kind)
+        if kind == "jira_register":
+            return model_cls.model_validate(divergent)
+        return model_cls.model_validate(valid_contents()[kind])
+
+    monkeypatch.setattr(hermes_client, "chat_json", chat_json)
+    with Session(engine) as session:
+        missing_plan = write_jobs.run_write(
+            session, proposal.id, "planning_documents", request(snapshot, ["jira_register"])
+        )
+    assert missing_plan.status == "failed"
+    assert "requires jira_plan" in missing_plan.error_message
+    assert calls == [] and documents(engine, proposal.id) == []
+
+    with Session(engine) as session:
+        run = write_jobs.run_write(
+            session,
+            proposal.id,
+            "planning_documents",
+            request(snapshot, ["jira_plan", "jira_register"]),
+        )
+    assert run.status == "completed", run.error_message
+    assert calls == ["jira_plan"]
+    by_kind = {row.kind: row for row in documents(engine, proposal.id)}
+    saved = {row.document_id: row for row in versions(engine, proposal.id)}
+    register = saved[by_kind["jira_register"].id]
+    plan = saved[by_kind["jira_plan"].id]
+    assert register.content == {"plan": plan.content}
+    assert "DIVERGENT MODEL-AUTHORED PLAN" not in register.content_json
 
 
 def test_invalid_first_response_uses_chat_json_correction(gateway, engine):  # noqa: F811
