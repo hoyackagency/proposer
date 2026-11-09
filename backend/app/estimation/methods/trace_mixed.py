@@ -900,7 +900,8 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
     estimate = outputs.get("estimate", {})
     use_status = estimate.get("use_status")
     total_id = f"effort.total.P{estimate.get('quote_percentile', 70)}"
-    if use_status is not None and total_id in found and found[total_id].use_status != use_status:
+    if use_status is not None and total_id in found and found[total_id].use_status != use_status \
+            and outputs.get("scenario", {}).get("use_status") != "scenario_only":
         problems.append(f"{total_id}: use_status does not match outputs estimate")
     return problems
 

@@ -70,6 +70,7 @@ class Phase3EstimateInputs:
     risk_model: RiskModelInput | None = None
     risk_policy: RiskPolicy | None = None
     quote_percentile: int = 70
+    preserve_legacy_ai: bool = False
 
 
 @dataclass(frozen=True)
@@ -288,8 +289,10 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
         if pkg.package_id in package_multipliers:
             _scale_package(pkg, package_multipliers[pkg.package_id])
         # Strike and include were applied by _scope; the sub-estimate sees the scoped SFP requirements only.
-        sub_options = replace(options, strike=(), include_optional=(), dependencies=None, milestone_groups=None,
-                              milestone_plan=None, legacy_ai=not phase3_active, pdr_multiplier=Decimal(1))
+        sub_options = replace(
+            options, strike=(), include_optional=(), dependencies=None, milestone_groups=None, milestone_plan=None,
+            legacy_ai=not phase3_active or (phase3 is not None and phase3.preserve_legacy_ai), pdr_multiplier=Decimal(1),
+        )
         sfp_estimate = build_estimate(list(scope.sfp_requirements), scope.sfp_function_list, classifications, reg,
                                       sub_options, pdr_override=scope.benchmark.selection)
         coverage = tuple(f"functional.{a}" for a in scope.sfp_activities)

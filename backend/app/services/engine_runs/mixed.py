@@ -7,6 +7,7 @@ benchmark stops still shows them; then ``outputs.estimate`` (the legacy keys plu
 economics remain internal. The rest of the pipeline (critical path, menu, target, client block) is shared with legacy."""
 
 import logging
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -161,6 +162,14 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
         include_optional=tuple(inputs.estimate.include_optional),
         strike=tuple(inputs.estimate.strike),
     )
+    if inputs.scenario is not None:
+        driver = inputs.scenario.driver_data()
+        if driver.kind == "sfp_size_multiplier":
+            options = replace(options, scope_multiplier=driver.multiplier)
+        elif driver.kind == "pdr_multiplier":
+            options = replace(options, pdr_multiplier=driver.multiplier)
+        elif driver.kind == "package_hours_multiplier":
+            options = replace(options, package_hours_multipliers={driver.package_id: driver.multiplier})
     dependencies = {item.requirement.r_id: set(item.depends_on) for item in inputs.requirements if item.depends_on}
     scope = assess_mixed_scope(requirements, adopted, inputs.packages, inputs.exclusions, inputs.estimate.lane, reg,
                                catalog, options)
@@ -177,11 +186,15 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
             risk_model=inputs.risk_model,
             risk_policy=risk_policy,
             quote_percentile=priced_percentile(inputs),
+            preserve_legacy_ai=inputs.scenario is not None and inputs.scenario.preserve_legacy_ai,
         )
     if inputs.compute:
         priced_compute = compute_budgets(inputs.compute, compute_prices or load_compute_prices())
         out.setdefault("internal", {})["compute"] = jsonable(priced_compute)
     mixed = estimate_mixed_scope(scope, classes, reg, options, dependencies, phase3=phase3)
+    if inputs.scenario is not None:
+        mixed = replace(mixed, use_status="scenario_only")
+        out["scenario"] = {**inputs.scenario.model_dump(mode="json"), "use_status": "scenario_only"}
     role_mix = m_role(mixed.role_hours, plan)
     out["estimate"] = {
         "method": "mixed",

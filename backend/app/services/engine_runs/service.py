@@ -94,11 +94,15 @@ def current_labor_cost(session: Session) -> LaborCostBasis:
     return LaborCostBasis(rates=None if not rates else {role: Decimal(str(rate)) for role, rate in rates.items()})
 
 
-def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp") -> EngineRun:
+def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp", *,
+               allow_scenario: bool = False, restamp: bool = True, commit: bool = True) -> EngineRun:
     proposal = _proposal(session, proposal_id)
-    # labor cost is service-stamped, never trusted from the caller: only a run with work packages carries it
+    if inputs.scenario is not None and not allow_scenario:
+        raise ValueError("scenario metadata is service-stamped; create an estimate comparison instead")
+    # Public runs never trust caller commercials or labor rates. Comparisons preserve the base's already-stamped values.
     stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal),
-                                        "labor_cost": current_labor_cost(session) if inputs.packages else None})
+                                        "labor_cost": current_labor_cost(session) if inputs.packages else None}) \
+        if restamp else inputs.model_copy(deep=True)
     snapshot_text = snapshot_id = None
     economics_currency = ECONOMICS_CURRENCY
     if inputs.baseline_id is not None:
@@ -161,7 +165,10 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
         session.flush()  # the run row first: the trace's run_id references it; one transaction, one commit
         session.add(EngineRunTrace(run_id=run.id, nodes_json=canonical_json(result.trace), sha256=sha256_of(result.trace),
                                    node_count=len(result.trace)))
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     session.refresh(run)
     return run
 
@@ -170,6 +177,8 @@ def adopt(session: Session, proposal_id: UUID, run_id: UUID, channel: str = "ui"
     proposal = _proposal(session, proposal_id)
     _require_review_settled(session, proposal_id)
     run = get_run(session, proposal_id, run_id)
+    if run.inputs.get("scenario") is not None:
+        raise ValueError("sensitivity comparison runs cannot be adopted or offered")
     if run.status != "complete":
         raise ValueError(f"only a complete run can be adopted; this run is {run.status}")
     for other in session.exec(select(EngineRun).where(EngineRun.proposal_id == proposal_id, EngineRun.adopted == True)).all():  # noqa: E712
@@ -203,6 +212,8 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str, ex
     proposal = _proposal(session, proposal_id)
     _require_review_settled(session, proposal_id)
     run = get_run(session, proposal_id, run_id)
+    if run.inputs.get("scenario") is not None:
+        raise ConflictError("sensitivity comparison runs cannot be adopted or offered")
     if not run.adopted:
         raise ValueError("the offer must come from the adopted run")
     rows = {r["row_id"]: r for r in run.outputs.get("client", {}).get("menu", [])}

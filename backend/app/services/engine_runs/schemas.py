@@ -4,10 +4,10 @@ classifications, maturity) come from an agent over MCP in WS3a; the numbers come
 
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from app.estimation.ai.schemas import AiScenarioInput
 from app.estimation.compute.schemas import ComputeBudget
@@ -159,15 +159,82 @@ class QuotePolicy(_Strict):
     percentile: Literal[50, 70, 80] = 70
 
 
+DriverKind = Literal[
+    "no_ai", "ai_effect", "sfp_size_multiplier", "pdr_multiplier", "package_hours_multiplier",
+    "risk_probability", "risk_impact_multiplier", "role_availability", "package_wait_weeks",
+]
+
+
+class NoAiDriver(_Strict):
+    kind: Literal["no_ai"] = "no_ai"
+
+
+class AiEffectDriver(_Strict):
+    kind: Literal["ai_effect"] = "ai_effect"
+    assumption_id: str = Field(min_length=1, max_length=120)
+    parameter_type: Literal["throughput_multiplier", "time_ratio"]
+    effect: Decimal = Field(allow_inf_nan=False)
+
+
+class SfpSizeMultiplierDriver(_Strict):
+    kind: Literal["sfp_size_multiplier"] = "sfp_size_multiplier"
+    multiplier: Decimal = Field(allow_inf_nan=False)
+
+
+class PdrMultiplierDriver(_Strict):
+    kind: Literal["pdr_multiplier"] = "pdr_multiplier"
+    multiplier: Decimal = Field(allow_inf_nan=False)
+
+
+class PackageHoursMultiplierDriver(_Strict):
+    kind: Literal["package_hours_multiplier"] = "package_hours_multiplier"
+    package_id: str = Field(pattern=r"^WP-\d{3,}$")
+    multiplier: Decimal = Field(allow_inf_nan=False)
+
+
+class RiskProbabilityDriver(_Strict):
+    kind: Literal["risk_probability"] = "risk_probability"
+    risk_id: str = Field(min_length=1, max_length=120)
+    probability: Decimal = Field(allow_inf_nan=False)
+
+
+class RiskImpactMultiplierDriver(_Strict):
+    kind: Literal["risk_impact_multiplier"] = "risk_impact_multiplier"
+    risk_id: str = Field(min_length=1, max_length=120)
+    multiplier: Decimal = Field(allow_inf_nan=False)
+
+
+class RoleAvailabilityDriver(_Strict):
+    kind: Literal["role_availability"] = "role_availability"
+    role: Role
+    hours_per_week: Decimal = Field(allow_inf_nan=False)
+
+
+class PackageWaitWeeksDriver(_Strict):
+    kind: Literal["package_wait_weeks"] = "package_wait_weeks"
+    package_id: str = Field(pattern=r"^WP-\d{3,}$")
+    wait_weeks: Decimal = Field(allow_inf_nan=False)
+
+
+ComparisonDriver = Annotated[
+    NoAiDriver | AiEffectDriver | SfpSizeMultiplierDriver | PdrMultiplierDriver | PackageHoursMultiplierDriver
+    | RiskProbabilityDriver | RiskImpactMultiplierDriver | RoleAvailabilityDriver | PackageWaitWeeksDriver,
+    Field(discriminator="kind"),
+]
+_DRIVER = TypeAdapter(ComparisonDriver)
+
+
 class ScenarioInput(_Strict):
-    """Service-stamped comparison lineage, never caller-controlled scenario metadata."""
+    """Service-stamped comparison lineage and its complete replay override, never caller-controlled metadata."""
 
     base_run_id: UUID
     comparison_id: UUID
-    driver: Literal[
-        "no_ai", "ai_effect", "sfp_size_multiplier", "pdr_multiplier", "package_hours_multiplier",
-        "risk_probability", "risk_impact_multiplier", "role_availability", "package_wait_weeks",
-    ]
+    driver: DriverKind
+    parameters: dict[str, str] = {}
+    preserve_legacy_ai: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    def driver_data(self) -> ComparisonDriver:
+        return _DRIVER.validate_python({"kind": self.driver, **self.parameters})
 
 
 class EngineRunInput(_Strict):
