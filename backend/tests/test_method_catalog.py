@@ -43,7 +43,7 @@ def _edit(folder, name, change):
 def test_catalog_loads():
     catalog = load_catalog()
     assert catalog.policy.version == "methods.v1"
-    assert catalog.version == "methods.v1+coverage.v1+cohorts.v1+conversions.v1"
+    assert catalog.version == "methods.v1+coverage.v1+cohorts.v2+conversions.v1"
     assert len(catalog.keys) == 23
     assert set(catalog.lanes) == {"software_implementation", "modernization_integration"}
     assert catalog.cohorts[0].includes[:2] == ("functional.plan", "functional.specify")

@@ -1,0 +1,83 @@
+# Effects are quoted decimal strings. Research entries preserve the original metric and are not
+# Hoyack measured labor savings. Applicability starts unreviewed for every entry.
+version: ai.v1
+assumptions:
+  - assumption_id: hypothesis.2x
+    version: hypothesis.v1
+    parameter_type: throughput_multiplier
+    original_metric: Hypothetical fixed-output throughput multiplier
+    effect: "2"
+    uncertainty: Explicit judgment hypothesis, not a Hoyack measurement; no calibrated uncertainty interval.
+    source: Hoyack explicit scenario hypothesis; no external efficacy source.
+    study_dates: Not a study; scenario parameter introduced 2026-11-08.
+    population: No measured population; a reviewer must justify transfer to the selected work.
+    tool: Unspecified scenario tool.
+    harness: Unspecified scenario harness.
+    model: Unspecified scenario model.
+    task_class: Scenario-only software work selected explicitly by a reviewer.
+    measurement_boundary: []
+    evidence_status: judgment
+    evidence_strength: Unsupported judgment hypothesis; scenario-only until applicability is approved.
+    default_applicability: unreviewed
+  - assumption_id: hypothesis.5x
+    version: hypothesis.v1
+    parameter_type: throughput_multiplier
+    original_metric: Hypothetical fixed-output throughput multiplier
+    effect: "5"
+    uncertainty: Explicit judgment hypothesis, not a Hoyack measurement; no calibrated uncertainty interval.
+    source: Hoyack explicit scenario hypothesis; no external efficacy source.
+    study_dates: Not a study; scenario parameter introduced 2026-11-08.
+    population: No measured population; a reviewer must justify transfer to the selected work.
+    tool: Unspecified scenario tool.
+    harness: Unspecified scenario harness.
+    model: Unspecified scenario model.
+    task_class: Scenario-only software work selected explicitly by a reviewer.
+    measurement_boundary: []
+    evidence_status: judgment
+    evidence_strength: Unsupported judgment hypothesis; scenario-only until applicability is approved.
+    default_applicability: unreviewed
+  - assumption_id: cui2025.pooled_throughput
+    version: cui2025-02.v1
+    parameter_type: throughput_multiplier
+    original_metric: completed pull requests per week
+    effect: "1.2608"
+    uncertainty: >-
+      10.3% standard error on the throughput scale (pooled weighted IV, Table 2); output-volume
+      result, not a direct measurement of person-hour savings or Hoyack efficacy. Retrieved
+      February 2025 draft; the August 2025 revision was not read.
+    source: >-
+      S07; Cui et al., author-hosted February 2025 draft,
+      https://economics.mit.edu/sites/default/files/inline-files/draft_copilot_experiments.pdf
+    study_dates: February 2025 retrieved draft; experiments at Microsoft, Accenture and another company.
+    population: Developers in the studied company experiments; not Hoyack delivery teams.
+    tool: GitHub Copilot as studied; no claim about other or current tools.
+    harness: Study-specific IDE assistance; no universal harness transfer is asserted.
+    model: No current-model equivalence is asserted by the archived research record.
+    task_class: Weekly completed pull requests in the studied experiments, not total fixed-scope project labor.
+    measurement_boundary: []
+    evidence_status: published
+    evidence_strength: Published field-experiment evidence; indirect for fixed-scope person-hour effort.
+    default_applicability: unreviewed
+  - assumption_id: metr2025.task_time
+    version: metr2025-07.v1
+    parameter_type: time_ratio
+    original_metric: task completion time ratio, AI-assisted time divided by baseline time
+    effect: "1.19"
+    uncertainty: >-
+      Randomized study observed a 19% increase in task time. Selection effects and concurrent-agent
+      measurement limits described in the 2026 update make subsequent results unreliable for current
+      uplift; not a universal contemporary slowdown or speedup.
+    source: >-
+      S08-S09; METR early-2025 study and February 2026 update,
+      https://metr.org/blog/2025-07-10-early-2025-ai-experienced-os-dev-study/ and
+      https://metr.org/blog/2026-02-24-uplift-update/
+    study_dates: Early-2025 randomized study reported 2025-07-10; methodological update 2026-02-24.
+    population: 16 experienced open-source developers completing 246 tasks; not Hoyack delivery teams.
+    tool: AI-assisted development tools in the study; no current Hoyack tool claim.
+    harness: Study-specific harness; concurrent agent work has disclosed measurement limitations.
+    model: No current-model equivalence is asserted by the archived research record.
+    task_class: Experienced developers completing real open-source repository tasks in the study.
+    measurement_boundary: []
+    evidence_status: published
+    evidence_strength: Published randomized study with material population and measurement limitations.
+    default_applicability: unreviewed

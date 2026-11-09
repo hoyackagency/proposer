@@ -1,0 +1,4 @@
+# No provider, model or tool price is asserted until a reviewed entry is supplied.
+# Tests construct clearly synthetic catalogs; an absent price never means zero cost.
+version: compute-prices.v1
+prices: []
