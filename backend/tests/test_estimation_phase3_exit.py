@@ -4,12 +4,15 @@ All pilots, quantities, prices and applicability statements in this file are syn
 real pilot data, measured AI efficacy, calibrated uncertainty or evidence of forecast coverage.
 """
 
+import hashlib
 import json
 import socket
 from dataclasses import replace
-from decimal import Decimal as D
+from datetime import date, datetime
+from decimal import Decimal as D, localcontext
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -17,6 +20,7 @@ from pydantic import ValidationError
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
+import app.estimation.risk.simulation as risk_simulation
 from app.core.db import get_session
 from app.estimation.ai.adjust import adjusted_hours
 from app.estimation.ai.catalog_loader import load_ai_catalog
@@ -31,25 +35,30 @@ from app.estimation.engine.estimate import EstimateOptions
 from app.estimation.methods.aggregate import assess_mixed_scope
 from app.estimation.methods.calculators import package_estimate
 from app.estimation.methods.catalog_loader import load_catalog
-from app.estimation.methods.packages import LaborCostBasis
+from app.estimation.methods.economics import row_economics
+from app.estimation.methods.packages import CostInputs, LaborCostBasis
 from app.estimation.registry import registry
 from app.estimation.risk.catalog_loader import load_risk_policy
-from app.estimation.risk.schemas import PackageUncertainty, RiskAllocation, RiskModelInput
-from app.estimation.risk.simulation import quantile, simulate
+from app.estimation.risk.schemas import PackageUncertainty, RiskAllocation, RiskModelInput, SharedDriver
+from app.estimation.risk.simulation import SIMULATION_CONTEXT, simulate
 from app.main import app
 from app.models import Client, Proposal
+from app.models.engine_run import EngineRun
+from app.models.estimation_evidence import EstimationArtifact
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.schemas.planning import PlanningScopeInputs
 from app.services import engine_pricing_render as render
 from app.services.charts.advisory import specs as advisory_specs
 from app.services.company_profile import get_profile, save_profile
 from app.services.document_profiles import GOV_BY_ID
+from app.services.engine_runs import mixed as mixed_service
+from app.services.engine_runs import pipeline as run_pipeline
 from app.services.engine_runs import service
 from app.services.engine_runs.pipeline import run_engines
 from app.services.estimation_evidence import artifacts
 from app.services.estimation_evidence.comparisons import ComparisonInput, create_comparison
 from app.services.estimation_evidence.findings import evidence_findings
-from app.services.estimation_evidence.replay import replay_run
+from app.services.estimation_evidence.replay import replay_run, verify_run
 from app.services.pricing.planning import price_planning_scope
 from app.services.pricing.thunderstaff import compute_pricing
 from app.services.proposal_definition import definition_digest
@@ -68,6 +77,33 @@ from tests.test_estimation_phase2_exit import LEGACY_SHA256
 from tests.test_mixed_ai import ai_input, application, bottom_up, hand_sfp, target
 
 COMPUTE_FIXTURE = Path(__file__).parent / "fixtures" / "estimation" / "compute" / "prices.yaml"
+HISTORICAL_RUN_FIXTURE = Path(__file__).parent / "fixtures" / "estimation" / "legacy" / "pre_phase3_mixed_run.json"
+PRE_PHASE3_STANDARD = {
+    "row_id": "R2@30",
+    "billed_hours": "1528.905",
+    "fee": "267558.38",
+    "milestone_amounts": {"M1": "100768.50", "M2": "112840.88", "M3": "53949.00"},
+}
+PRE_PHASE3_GOV = [
+    {"Item": "M1", "Description": "Accounts; Ordering", "Period / option": "Base scope",
+     "Quantity / unit": "1 milestone", "Rate / unit price": "$100,768.50", "Amount": "$100,768.50",
+     "Assumptions": "548.4 estimated hours"},
+    {"Item": "M2", "Description": "Catalog; Administration", "Period / option": "Base scope",
+     "Quantity / unit": "1 milestone", "Rate / unit price": "$112,840.88", "Amount": "$112,840.88",
+     "Assumptions": "614.1 estimated hours"},
+    {"Item": "M3", "Description": "Payments", "Period / option": "Base scope",
+     "Quantity / unit": "1 milestone", "Rate / unit price": "$53,949.00", "Amount": "$53,949.00",
+     "Assumptions": "293.6 estimated hours"},
+]
+FORBIDDEN_CLIENT_KEYS = {
+    "internal", "economics", "economics_note", "correlated_diagnostic", "compute", "compute_total",
+    "compute_currency", "labor", "labor_cost", "labor_cost_rates", "cost", "delivery_cost", "external_total",
+    "allowances_total", "sell_unit", "margin", "markup", "rates", "by_role", "price_per_unit", "price_id",
+    "price_version", "provider", "catalog_version", "price_basis", "billing_role", "bundle_id", "usage_id",
+    "known_subtotal", "display_known_subtotal", "allowance", "display_allowance", "display_amount",
+    "display_total", "usage", "model", "effective_from", "effective_to", "reasons",
+    "formulas", "rows", "role_capacity_short", "role_hours",
+}
 PHASE2_SHA256 = {
     "mixed_small_integration": "74dbd20819747973c18481737b5c7d95ddd9e943fe25502864f1b70add21e2c7",
     "mixed_legacy_modernization": "e9eb54ef8c5495cbbb4ecf7569bc0e30d284192e7b07057e713e65a59a62291b",
@@ -141,6 +177,27 @@ def ok(response, status=200):
 def priced_row(run):
     outputs = run.get("outputs", run)
     return next(row for row in outputs["client"]["menu"] if row["priced"])
+
+
+def assert_client_disclosure(value):
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            assert key not in FORBIDDEN_CLIENT_KEYS, f"client disclosure contains {key}"
+            assert_client_disclosure(nested)
+    elif isinstance(value, list):
+        for nested in value:
+            assert_client_disclosure(nested)
+    text = json.dumps(value).lower()
+    for forbidden in ("cost", "margin", "markup", "labor", "economics", "compute", "synthetic-provider",
+                      "price_per_unit", "bundle_id"):
+        assert forbidden not in text
+
+
+def assert_metric(metric, before, after, unit):
+    assert metric["status"] == "calculated" and metric["unit"] == unit
+    assert D(metric["before"]) == D(before)
+    assert D(metric["after"]) == D(after)
+    assert D(metric["delta"]) == D(after) - D(before)
 
 
 def bound_run(env, data=None):
@@ -240,12 +297,17 @@ def test_full_scope_frozen_baseline_run_calculations_findings_replay_and_offer_r
         "run_id": run["id"], "row_id": row["row_id"], "exception_reason": OWNER_EXCEPTION,
     }))
     assert offer["exception"]["channel"] == "mcp" and offer["exception"]["reason"] == OWNER_EXCEPTION
-    client_text = json.dumps(ok(env.http.get(f"{env.base}/engine-runs/{run['id']}/client-view"))).lower()
-    for forbidden in ("delivery_cost", "margin", "markup", "labor", "compute", "synthetic-provider"):
-        assert forbidden not in client_text
+    client_view = ok(env.http.get(f"{env.base}/engine-runs/{run['id']}/client-view"))
+    assert_client_disclosure(client_view)
 
 
 def test_no_uplift_variant_is_the_unadjusted_baseline_before_allowances():
+    scope, baseline, packages = hand_sfp()
+    unadjusted = apply_mixed_ai(scope, baseline, packages, ai_input([]), load_ai_catalog())
+    assert baseline.base == D(100) and baseline.ai_hours == 0
+    assert all(item.ai_r == 0 for item in baseline.items)
+    assert unadjusted.sfp_estimate is baseline and unadjusted.details == ()
+
     no_uplift = calculate(phase3_full_scope("no_uplift"))
     empty = calculate(phase3_full_scope("no_uplift").model_copy(update={"ai": AiScenarioInput()}))
     assert no_uplift.outputs["estimate"]["base_hours"] == empty.outputs["estimate"]["base_hours"]
@@ -318,13 +380,38 @@ def test_exact_three_times_on_sixty_eligible_of_one_hundred_is_sixty_before_allo
 
 
 @pytest.mark.parametrize("variant,assumption_id,effect", [("base", "hypothesis.2x", "2"), ("upside", "hypothesis.5x", "5")])
-def test_two_x_and_five_x_stay_scenarios_distinct_from_modeled_percentiles(variant, assumption_id, effect):
+def test_two_x_and_five_x_exact_adjustments_and_scenario_labels(variant, assumption_id, effect):
+    factor = D(effect)
+    scope, baseline, packages = hand_sfp()
+    pure = apply_mixed_ai(
+        scope,
+        baseline,
+        packages,
+        ai_input([application([target(activity) for activity in ("specify", "design", "build")], effect=factor)]),
+        load_ai_catalog(),
+    )
+    assert pure.sfp_estimate.base == D(40) + D(60) / factor
+    assert pure.sfp_estimate.base - baseline.base == D(60) / factor - D(60)
+    assert pure.sfp_estimate.ai_hours == D(60) - D(60) / factor
+
+    no_uplift = calculate(phase3_full_scope("no_uplift").model_copy(update={"risk_model": None, "compute": []}))
     data = phase3_full_scope(variant).model_copy(update={"risk_model": None, "compute": []})
-    result = calculate(data)
-    out = result.outputs
+    out = calculate(data).outputs
+    for before in no_uplift.outputs["ai"]["adjustments"]:
+        eligible = D(before["baseline_eligible"])
+        adjusted = eligible / factor
+        adjustment = adjusted - eligible
+        actual = next(item for item in out["ai"]["adjustments"]
+                      if item["target"] == before["target"]
+                      and item["baseline_eligible"] == before["baseline_eligible"])
+        assert D(actual["adjusted_eligible"]) == adjusted
+        assert D(actual["adjustment"]) == adjustment
+        assert D(actual["resultant"]) == adjusted + D(before["unaffected"])
+        assert D(actual["savings"]) == -adjustment
+
     application_input = phase3_ai(variant).applications[0]
     assert data.ai.applications[0] == application_input
-    assert (application_input.assumption_id, application_input.effect) == (assumption_id, D(effect))
+    assert (application_input.assumption_id, application_input.effect) == (assumption_id, factor)
     assert out["ai"]["use_status"] == out["client"]["use_status"] == "scenario_only"
     assert out["uncertainty"]["modeled_percentile"] == 70
     assert out["uncertainty"]["scenario_range"] == out["estimate"]["hours"]
@@ -373,15 +460,61 @@ def test_one_shared_event_and_one_allowance_are_not_duplicate_contingency():
         RiskModelInput.model_validate(duplicate)
 
 
-def test_correlated_shared_driver_reconciles_and_aggregate_p80_is_not_package_p80_sum():
-    model = phase3_risk_model(trials=2000)
-    bases = {f"WP-{index:03d}": D(100) for index in range(1, 5)}
-    lines = {package_id: package_id for package_id in bases}
-    result = simulate(bases, lines, model, load_risk_policy())
-    assert covariance(result.line_samples["WP-001"], result.line_samples["WP-002"]) > 0
-    assert result.totals[80] == quantile(sorted(result.total_samples), 80)
-    package_p80_sum = sum((quantile(sorted(samples), 80) for samples in result.line_samples.values()), D(0))
-    assert result.totals[80] != package_p80_sum
+def test_deterministic_correlated_aggregate_has_independent_totals_p80s_weights_and_exact_correlation(monkeypatch):
+    shared = [D(1), D(-1), D(1), D(-1), D(1), D(-1), D(1), D(-1), D(0), D(0)]
+    independent_one = [D(1), D(1), D(-1), D(-1), D(1), D(1), D(-1), D(-1), D(0), D(0)]
+    independent_two = [D("1.4"), D("0.2"), D("0.2"), D("1.4"),
+                       D("-1.4"), D("-0.2"), D("-0.2"), D("-1.4"), D(0), D(0)]
+    normals_one = [D("0.8") * driver + D("0.6") * independent
+                   for driver, independent in zip(shared, independent_one)]
+    normals_two = [D("0.8") * driver + D("0.6") * independent
+                   for driver, independent in zip(shared, independent_two)]
+    assert covariance(normals_one, normals_one) == covariance(normals_two, normals_two) == D("0.8")
+    assert covariance(normals_one, normals_two) == D("0.512")
+    correlation = covariance(normals_one, normals_two) / (
+        covariance(normals_one, normals_one) * covariance(normals_two, normals_two)
+    ).sqrt()
+    assert correlation == D("0.64")
+
+    draws = iter(value for trial in zip(shared, independent_one, independent_two) for value in trial)
+    monkeypatch.setattr(risk_simulation, "inverse_normal_cdf", lambda _uniform: next(draws))
+    monkeypatch.setattr(risk_simulation, "_split_sigmas", lambda _p10, _p90: (D(1), D(1)))
+    basis = phase3_risk_model().packages[0].basis
+    model = RiskModelInput(
+        trials=10,
+        seed=7,
+        packages=[PackageUncertainty(
+            package_id=package_id, distribution="split_lognormal", p10=D("0.8"), p90=D("1.25"),
+            basis=basis, driver_id="shared", loading=D("0.8"),
+        ) for package_id in ("WP-001", "WP-002")],
+        drivers=[SharedDriver(driver_id="shared", title="Controlled latent factor")],
+    )
+    result = simulate(
+        {"WP-001": D(100), "WP-002": D(200)},
+        {"WP-001": "WP-001", "WP-002": "WP-002"},
+        model,
+        load_risk_policy(),
+    )
+
+    def expected_p80(values):
+        ordered = sorted(values)
+        assert len(ordered) == 10
+        return ordered[7] + (ordered[8] - ordered[7]) * D("0.2")
+
+    with localcontext(SIMULATION_CONTEXT):
+        expected_one = [(D(100) * normal.exp()) * D(100) / D(100) for normal in normals_one]
+        expected_two = [(D(200) * normal.exp()) * D(200) / D(200) for normal in normals_two]
+        expected_totals = [one + two for one, two in zip(expected_one, expected_two)]
+        expected_aggregate_p80 = expected_p80(expected_totals)
+        expected_package_p80s = [expected_p80(expected_one), expected_p80(expected_two)]
+        total_variance = covariance(expected_totals, expected_totals)
+        first_weight = covariance(expected_one, expected_totals) / total_variance
+        expected_weights = {"WP-001": first_weight, "WP-002": D(1) - first_weight}
+    assert result.line_samples == {"WP-001": expected_one, "WP-002": expected_two}
+    assert result.total_samples == expected_totals
+    assert result.totals[80] == expected_aggregate_p80
+    assert result.totals[80] != sum(expected_package_p80s, D(0))
+    assert result.allocation_weights == expected_weights
     assert sum(result.allocation_weights.values(), D(0)) == 1
 
 
@@ -447,13 +580,33 @@ def test_sensitivity_route_preserves_base_and_offer_with_typed_deltas_and_non_of
 
     delta = comparison["delta"]
     assert delta["quote_percentile"] == 70 and delta["use_status"] == "scenario_only"
-    assert delta["effort"]["unit"] == "person_hours" and D(delta["effort"]["delta"]) > 0
-    assert delta["schedule"]["elapsed_weeks"]["unit"] == "weeks"
-    assert delta["schedule"]["end_date"]["unit"] == "calendar_days"
-    assert delta["internal_delivery_cost"]["unit"] == "USD" and D(delta["internal_delivery_cost"]["delta"]) > 0
-    assert delta["selling_price"]["unit"] == "USD" and D(delta["selling_price"]["delta"]) > 0
     scenario = ok(env.http.get(f"{env.base}/engine-runs/{scenario_id}"))
     assert scenario["outputs"]["scenario"]["use_status"] == "scenario_only"
+    base_row = next(item for item in unchanged["outputs"]["client"]["menu"] if item["row_id"] == row["row_id"])
+    scenario_row = next(item for item in scenario["outputs"]["client"]["menu"] if item["row_id"] == row["row_id"])
+    base_economics = next(item for item in unchanged["outputs"]["internal"]["economics"]
+                          if item["row_id"] == row["row_id"])
+    scenario_economics = next(item for item in scenario["outputs"]["internal"]["economics"]
+                              if item["row_id"] == row["row_id"])
+    assert_metric(delta["effort"], base_row["billed_hours"], scenario_row["billed_hours"], "person_hours")
+    assert_metric(delta["schedule"]["elapsed_weeks"], base_row["elapsed_weeks"], scenario_row["elapsed_weeks"], "weeks")
+    assert_metric(delta["internal_delivery_cost"], base_economics["delivery_cost"],
+                  scenario_economics["delivery_cost"], "USD")
+    assert_metric(delta["selling_price"], base_row["fee"], scenario_row["fee"], "USD")
+    end_date = delta["schedule"]["end_date"]
+    assert end_date["status"] == "calculated" and end_date["unit"] == "calendar_days"
+    assert end_date["before"] == base_row["end_date"] and end_date["after"] == scenario_row["end_date"]
+    assert D(end_date["delta"]) == (
+        date.fromisoformat(scenario_row["end_date"]) - date.fromisoformat(base_row["end_date"])
+    ).days
+    assert D(delta["effort"]["delta"]) > 0
+    assert D(delta["internal_delivery_cost"]["delta"]) > 0 and D(delta["selling_price"]["delta"]) > 0
+
+    base_packages = {package["package_id"]: package for package in unchanged["outputs"]["packages"]}
+    scenario_packages = {package["package_id"]: package for package in scenario["outputs"]["packages"]}
+    assert D(scenario_packages["WP-002"]["base_hours"]) == D(base_packages["WP-002"]["base_hours"]) * D("1.25")
+    for package_id in ("WP-001", "WP-003", "WP-004"):
+        assert scenario_packages[package_id]["base_hours"] == base_packages[package_id]["base_hours"]
     calculations = ok(env.http.get(f"{env.base}/engine-runs/{scenario_id}/calculations?limit=1"))
     assert calculations["reconciliation"] == []
     findings = ok(env.http.get(f"{env.base}/engine-runs/{scenario_id}/findings"))["findings"]
@@ -526,15 +679,38 @@ def test_synthetic_cached_output_retry_tool_and_all_usage_charges_reconcile():
         assert economics["status"] == "calculated"
         price = D(economics["price"])
         cost = D(economics["delivery_cost"])
+        client_row = next(row for row in out["client"]["menu"] if row["row_id"] == economics["row_id"])
+        assert price == D(client_row["fee"])
+        assert D(economics["sell_unit"]) == (price / D(client_row["billed_hours"])).quantize(D("0.01"))
         assert D(economics["compute_total"]) == D(implementation["display_total"]) == D("10.02")
-        assert abs(cost - D(economics["labor"]["total"]) - D("10.015")) <= D("0.01")
         assert D(economics["margin"]) == ((price - cost) / price).quantize(D("0.0001"))
         assert D(economics["markup"]) == ((price - cost) / cost).quantize(D("0.0001"))
-        assert economics["sell_unit"] != economics["labor"]["total"]
-    client = json.dumps(out["client"]).lower()
-    for forbidden in ("compute", "delivery_cost", "margin", "markup", "labor", "synthetic-provider",
-                      "price_per_unit", "bundle_id"):
-        assert forbidden not in client
+    assert_client_disclosure(out["client"])
+
+
+def test_exact_hand_calculated_internal_economics_reference():
+    economics = row_economics(
+        {"project_management": D(0), "senior": D(10), "engineer_qa": D(30), "devops": D(0)},
+        D(50),
+        D(5000),
+        D(100),
+        {"senior": D(80), "engineer_qa": D(50)},
+        CostInputs.model_validate({"external": [{
+            "label": "Synthetic licences", "amount": "125", "basis": {"status": "judgment", "note": "Synthetic quote"},
+        }]}),
+    )
+    assert economics["labor"] == {
+        "by_role": {
+            "senior": {"hours": "12.50", "rate": "80.00", "cost": "1000.00"},
+            "engineer_qa": {"hours": "37.50", "rate": "50.00", "cost": "1875.00"},
+        },
+        "total": "2875.00",
+    }
+    assert economics["external_total"] == "125.00" and economics["allowances_total"] == "0.00"
+    assert economics["delivery_cost"] == "3000.00"
+    assert economics["price"] == "5000.00" and economics["sell_unit"] == "100.00"
+    assert economics["margin"] == "0.4000" and economics["markup"] == "0.6667"
+    assert economics["status"] == "calculated" and economics["reason"] is None
 
 
 def test_missing_compute_is_unknown_and_never_invents_zero_cost_or_margin(env):
@@ -589,14 +765,75 @@ def test_phase1_phase2_output_hashes_and_historical_p70_replay_are_unchanged(env
     assert replayed.recorded_sha256 == replayed.replayed_sha256 == historical.outputs_sha256
 
 
+def test_static_pre_phase3_run_replays_from_raw_archived_artifacts_only(env, monkeypatch):
+    payload = json.loads(HISTORICAL_RUN_FIXTURE.read_text(encoding="utf-8"))
+    assert payload["captured_from_commit"] == "3ffd375b015f4505c8056bf72507ea592bc75eb4"
+    record = payload["run"]
+    assert record["inputs_sha256"] == "6e46ddbda14f187d181f93600c18363c0540ed32b9a33ebeec84973ebb51e659"
+    assert record["outputs_sha256"] == "1868065682703223d29bab477f8b75cc5ee5e7be388f4fde245c06feedca788d"
+    assert record["artifacts_sha256"] == "478a0d7def4be3cb49c4ba2563f7f25e06be2230f1e9c3dc529d2ef760213a69"
+    assert record["versions"] == {
+        "engine": "ws3a-1", "plan": "v1.4", "constants_sha256":
+            "31a2257c5a5322ed66d77ee3a8f673f2bfd87c4bd0a2d9f8f2dd19bd0f93560b",
+        "methods_engine": "mm-1", "methods_catalog": "methods.v1+coverage.v1+cohorts.v1+conversions.v1",
+    }
+    assert record["outputs"]["client"]["priced_percentile"] == 70
+    assert "scenario_engine" not in record["versions"] and "quote_policy" not in record["inputs"]
+    for artifact in payload["artifacts"]:
+        assert hashlib.sha256(artifact["content"].encode("utf-8")).hexdigest() == artifact["sha256"]
+        env.session.add(EstimationArtifact(
+            sha256=artifact["sha256"], name=artifact["name"], content=artifact["content"].encode("utf-8"),
+        ))
+    run = EngineRun(
+        id=UUID(record["id"]),
+        proposal_id=env.proposal.id,
+        created_at=datetime.fromisoformat(record["created_at"]),
+        created_by=record["created_by"],
+        status=record["status"],
+        reason=record["reason"],
+        inputs_json=json.dumps(record["inputs"], sort_keys=True),
+        outputs_json=json.dumps(record["outputs"], sort_keys=True),
+        versions_json=json.dumps(record["versions"], sort_keys=True),
+        adopted=record["adopted"],
+        baseline_id=record["baseline_id"],
+        schema_version=record["schema_version"],
+        inputs_sha256=record["inputs_sha256"],
+        outputs_sha256=record["outputs_sha256"],
+        artifacts_json=json.dumps(record["artifact_manifest"], sort_keys=True),
+        artifacts_sha256=record["artifacts_sha256"],
+        legacy_evidence_status=record["legacy_evidence_status"],
+    )
+    env.session.add(run)
+    env.session.commit()
+    assert verify_run(run).status == "intact"
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("static historical replay used a current run or live catalog")
+
+    monkeypatch.setattr(service, "create_run", forbidden)
+    monkeypatch.setattr(run_pipeline, "load_catalog", forbidden)
+    for name in ("load_ai_catalog", "load_risk_policy", "load_compute_prices"):
+        monkeypatch.setattr(mixed_service, name, forbidden)
+    for name in ("ai_from_artifacts", "risk_from_artifacts", "compute_prices_from_artifacts"):
+        monkeypatch.setattr(artifacts, name, forbidden)
+    replayed = replay_run(env.session, env.proposal.id, run.id)
+    assert replayed.status == "reproduced", replayed.differences or replayed.reason
+    assert replayed.basis == "archived_artifacts"
+    assert replayed.recorded_sha256 == replayed.replayed_sha256 == record["outputs_sha256"]
+
+
 def test_legacy_standard_gov_planning_advisory_and_subscription_pricing_lanes():
     standard = offer_view()
-    assert sum((D(amount) for amount in standard.row["milestone_amounts"].values()), D(0)) == D(standard.row["fee"])
-    assert f"${D(standard.row['fee']):,.2f}" in render.standard_pricing(standard, {}, "Synthetic terms")
+    assert standard.row["row_id"] == PRE_PHASE3_STANDARD["row_id"]
+    assert standard.row["billed_hours"] == PRE_PHASE3_STANDARD["billed_hours"] == "1528.905"
+    assert standard.row["fee"] == PRE_PHASE3_STANDARD["fee"] == "267558.38"
+    assert standard.row["milestone_amounts"] == PRE_PHASE3_STANDARD["milestone_amounts"]
+    assert D("100768.50") + D("112840.88") + D("53949.00") == D("267558.38")
+    assert "$267,558.38" in render.standard_pricing(standard, {}, "Synthetic terms")
 
     columns = list(GOV_BY_ID["price_cost"].columns)
     gov = render.gov_rows(standard, {}, columns)
-    assert sum((D(row["Amount"].replace("$", "").replace(",", "")) for row in gov), D(0)) == D(standard.row["fee"])
+    assert gov == PRE_PHASE3_GOV
     assert all(list(row) == columns for row in gov)
 
     planning = price_planning_scope(PlanningScopeInputs(

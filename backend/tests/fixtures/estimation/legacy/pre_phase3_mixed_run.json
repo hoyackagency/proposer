@@ -1,0 +1,3758 @@
+{
+  "artifacts": [
+    {
+      "content": "# ISBSG phase-effort ratios in percent (planning-suite spec 6.4.3). Read from pie-chart images (O11).\ndefaults:\n  class: RESEARCH\n  verification: verified_primary\n  open_item: O11\n  client_facing_allowed: false\n  disclosure: client\n  unit: percent\nconstants:\n  - {id: activity.new.plan, value: \"8.1\", source_id: isbsg-productivity-guide-2019-08, locator: \"PDF p.7\"}\n  - {id: activity.new.specify, value: \"11.5\", source_id: isbsg-productivity-guide-2019-08, locator: \"PDF p.7\"}\n  - {id: activity.new.design, value: \"14.2\", source_id: isbsg-productivity-guide-2019-08, locator: \"PDF p.7\"}\n  - {id: activity.new.build, value: \"41.2\", source_id: isbsg-productivity-guide-2019-08, locator: \"PDF p.7\"}\n  - {id: activity.new.test, value: \"16.1\", source_id: isbsg-productivity-guide-2019-08, locator: \"PDF p.7\"}\n  - {id: activity.new.implement, value: \"9.0\", source_id: isbsg-productivity-guide-2019-08, locator: \"PDF p.7\"}\n  - {id: activity.enh.plan, value: \"6.7\", source_id: isbsg-presentation-2021-06-01, locator: \"PDF p.19\"}\n  - {id: activity.enh.specify, value: \"10.7\", source_id: isbsg-presentation-2021-06-01, locator: \"PDF p.19\"}\n  - {id: activity.enh.design, value: \"12.2\", source_id: isbsg-presentation-2021-06-01, locator: \"PDF p.19\"}\n  - {id: activity.enh.build, value: \"30.0\", source_id: isbsg-presentation-2021-06-01, locator: \"PDF p.19\"}\n  - {id: activity.enh.test, value: \"33.2\", source_id: isbsg-presentation-2021-06-01, locator: \"PDF p.19\"}\n  - {id: activity.enh.implement, value: \"7.2\", source_id: isbsg-presentation-2021-06-01, locator: \"PDF p.19\"}\n",
+      "name": "activities.yaml",
+      "sha256": "fa0c9228fc5f4ffe21d70e175e3e68058246f54f977c11c2bc9b1dca9260ad84"
+    },
+    {
+      "content": "# AI adjustment, policy AI-ADJ v1 (planning-suite spec 6.5).\ndefaults:\n  disclosure: client\n  client_facing_allowed: false\nconstants:\n  - {id: ai.r.anchor, formula: \"1 - 1 / 1.2608\", class: DERIVED, verification: verified_primary, open_item: O6, source_id: cui-2026, locator: \"Table 2: +26.08% completed PRs per week\"}\n  - {id: ai.vintage_cutoff_year, value: \"2023\", class: POLICY, verification: unverified, unit: year, locator: \"K-AI-VINTAGE: r only when the PDR data end before this year\"}\n",
+      "name": "ai.yaml",
+      "sha256": "50b8f0a0ea860f08e0619a7f4dd45f46fa20998713fe013f6fc5438c62734542"
+    },
+    {
+      "content": "# Hoyack delivery policies used by the estimate (planning-suite spec 6.9, 9.1).\ndefaults:\n  class: POLICY\n  disclosure: client\nconstants:\n  - {id: milestone.cut_hours, value: \"600\", verification: unverified, client_facing_allowed: false, unit: p50_hours, locator: \"K-MILESTONE, docs/planning-audit-pricing.md 2.1\"}\n  - {id: rounding.hours_quantum, value: \"0.1\", verification: unverified, client_facing_allowed: false, unit: hours, locator: \"6.9\"}\n  - {id: price.percentile, value: \"70\", verification: owner_approved, approved_by: Brandon Cross, approved_on: \"2026-10-11\", plan_version: planning-suite-v2.2, client_facing_allowed: true, locator: \"K-PRICE-P, D3\"}\n",
+      "name": "delivery.yaml",
+      "sha256": "d16288f3e280f6227ec58163edb8d30086e9bfad341bb64fa827a317d44f9e3b"
+    },
+    {
+      "content": "# Project Delivery Rate tables (planning-suite spec 6.4.1-6.4.2), hours per function point.\ndefaults:\n  class: RESEARCH\n  disclosure: client\n  client_facing_allowed: false\n  unit: hours_per_function_point\nconstants:\n  - {id: pdr.t7.team_1_4.p25, value: \"4.9\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 157, vintage_end: 2009}\n  - {id: pdr.t7.team_1_4.p50, value: \"7.4\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 157, vintage_end: 2009}\n  - {id: pdr.t7.team_1_4.p75, value: \"12.4\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 157, vintage_end: 2009}\n  - {id: pdr.t7.team_5_8.p25, value: \"5.9\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 212, vintage_end: 2009}\n  - {id: pdr.t7.team_5_8.p50, value: \"10.3\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 212, vintage_end: 2009}\n  - {id: pdr.t7.team_5_8.p75, value: \"16.9\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 212, vintage_end: 2009}\n  - {id: pdr.t7.team_9_plus.p25, value: \"8.8\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 215, vintage_end: 2009}\n  - {id: pdr.t7.team_9_plus.p50, value: \"16.5\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 215, vintage_end: 2009}\n  - {id: pdr.t7.team_9_plus.p75, value: \"26.9\", verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7, PDF p.12\", n: 215, vintage_end: 2009}\n  - {id: pdr.t7.valid_min, value: \"25\", unit: sfp, verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7 selection, 25-4,200 UFP\"}\n  - {id: pdr.t7.valid_max, value: \"4200\", unit: sfp, verification: verified_primary, open_item: O12, source_id: isbsg-sar-2010-team-size, locator: \"Table 7 selection, 25-4,200 UFP\"}\n  - {id: pdr.enh2022.p25, value: \"6.0\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: \"Figure 3\", n: 341, vintage_end: 2020}\n  - {id: pdr.enh2022.p50, value: \"8.1\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: \"Figure 3\", n: 341, vintage_end: 2020}\n  - {id: pdr.enh2022.p75, value: \"11.2\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: \"Figure 3\", n: 341, vintage_end: 2020}\n  - {id: pdr.enh2022.valid_min, value: \"10\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: \"Figure 3 filters\"}\n  - {id: pdr.enh2022.valid_max, value: \"100\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-short-2022-07, locator: \"Figure 3 filters (exclusive)\"}\n  - {id: pdr.enh2021.p25, value: \"6.8\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-presentation-2021-06-01, locator: \"p.11\", n: 166, vintage_end: 2020}\n  - {id: pdr.enh2021.p50, value: \"7.8\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-presentation-2021-06-01, locator: \"p.11\", n: 166, vintage_end: 2020}\n  - {id: pdr.enh2021.p75, value: \"9.4\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-presentation-2021-06-01, locator: \"p.11\", n: 166, vintage_end: 2020}\n  - {id: pdr.t10.pc.team_1_4.p50, value: \"6.4\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-sar-2010-team-size, locator: \"Table 10\", n: 19, vintage_end: 2009}\n  - {id: pdr.t11.multi.team_1_4.p50, value: \"7.5\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-sar-2010-team-size, locator: \"Table 11\", n: 18, vintage_end: 2009}\n  - {id: pdr.java2021.s.p50, value: \"11.8\", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-05, locator: \"Figure 2 (chart-read)\"}\n  - {id: pdr.java2021.m1.p50, value: \"11.1\", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-05, locator: \"Figure 2 (chart-read)\"}\n  - {id: pdr.java2021.m2.p50, value: \"8.05\", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-05, locator: \"Figure 2 (chart-read)\"}\n  - {id: pdr.java2021.l.p50, value: \"5.0\", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-05, locator: \"Figure 2 (chart-read)\"}\n  - {id: pdr.dotnet2021.s.p50, value: \"13.5\", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-10, locator: \"Figure 2 (chart-read)\"}\n  - {id: pdr.dotnet2021.m1.p50, value: \"9.0\", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-10, locator: \"Figure 2 (chart-read)\"}\n  - {id: pdr.dotnet2021.m2.p50, value: \"6.6\", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-10, locator: \"Figure 2 (chart-read)\"}\n  - {id: pdr.dotnet2021.l.p50, value: \"4.7\", verification: verified_primary, open_item: O11, source_id: isbsg-short-2021-10, locator: \"Figure 2 (chart-read)\"}\n  - {id: band.s.low, value: \"30\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: \"p.2\"}\n  - {id: band.s.high, value: \"100\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: \"p.2\"}\n  - {id: band.m1.low, value: \"100\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: \"p.2\"}\n  - {id: band.m1.high, value: \"300\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: \"p.2\"}\n  - {id: band.m2.low, value: \"300\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: \"p.2\"}\n  - {id: band.m2.high, value: \"1000\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: \"p.2\"}\n  - {id: band.l.low, value: \"1000\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: \"p.2\"}\n  - {id: band.l.high, value: \"3000\", unit: sfp, verification: verified_primary, client_facing_allowed: true, source_id: isbsg-field-descriptions-r2017, locator: \"p.2\"}\n  - {id: pdr.n_min, value: \"10\", verification: verified_primary, client_facing_allowed: true, source_id: isbsg-sar-2010-team-size, locator: \"p.7\", unit: projects}\n  - {id: pdr.team_class_max, value: \"4\", class: POLICY, verification: owner_approved, approved_by: Brandon Cross, approved_on: \"2026-10-11\", plan_version: planning-suite-v2.2, client_facing_allowed: true, unit: resources, locator: \"D22: row held at 1-4\"}\n",
+      "name": "pdr.yaml",
+      "sha256": "204c7cb65bded01ab8f9e17bc7f5de80a05be8240a0097693f3da3aace4da401"
+    },
+    {
+      "content": "# Functional size (planning-suite spec 6.3). Values are quoted strings; floats are rejected.\ndefaults:\n  disclosure: client\n  client_facing_allowed: false\nconstants:\n  - {id: sfp.weight.ep, value: \"4.6\", unit: sfp, class: STANDARD, verification: verified_secondary, secondary_source: \"Abualkishik et al. 2017, IST 86\", open_item: O1, source_id: ifpug-sfp-pm-2.1, locator: \"SFP Practices Manual 2.1\"}\n  - {id: sfp.weight.lf, value: \"7.0\", unit: sfp, class: STANDARD, verification: verified_secondary, secondary_source: \"Abualkishik et al. 2017, IST 86\", open_item: O1, source_id: ifpug-sfp-pm-2.1, locator: \"SFP Practices Manual 2.1\"}\n  - {id: sfp.ufp_factor, value: \"1\", class: POLICY, verification: unverified, source_id: lavazza-2022, locator: \"Tables I-II (evidence)\"}\n  - {id: sfp.ufp_factor.sensitivity, value: \"1.0835\", class: RESEARCH, verification: verified_primary, client_facing_allowed: true, source_id: abualkishik-2017, locator: \"Table 13\"}\n  - {id: hlfpa.weight.ilf, value: \"7\", class: STANDARD, verification: verified_secondary, secondary_source: \"IFPUG uTip #03\", open_item: O3, source_id: iso-24570-2018, locator: \"3.2.2\"}\n  - {id: hlfpa.weight.eif, value: \"5\", class: STANDARD, verification: verified_secondary, secondary_source: \"IFPUG uTip #03\", open_item: O3, source_id: iso-24570-2018, locator: \"3.2.2\"}\n  - {id: hlfpa.weight.ei, value: \"4\", class: STANDARD, verification: verified_secondary, secondary_source: \"IFPUG uTip #03\", open_item: O3, source_id: iso-24570-2018, locator: \"3.2.2\"}\n  - {id: hlfpa.weight.eo, value: \"5\", class: STANDARD, verification: verified_secondary, secondary_source: \"IFPUG uTip #03\", open_item: O3, source_id: iso-24570-2018, locator: \"3.2.2\"}\n  - {id: hlfpa.weight.eq, value: \"4\", class: STANDARD, verification: verified_secondary, secondary_source: \"IFPUG uTip #03\", open_item: O3, source_id: iso-24570-2018, locator: \"3.2.2\"}\n  - {id: hlfpa.correction, value: \"1.08\", class: RESEARCH, verification: verified_primary, client_facing_allowed: true, source_id: lavazza-softeng-2023, locator: \"pp.14-19, III.B\"}\n  - {id: hlfpa.band.low, value: \"0.826\", class: RESEARCH, verification: verified_primary, client_facing_allowed: true, source_id: lavazza-softeng-2023, locator: \"Table II\"}\n  - {id: hlfpa.band.high, value: \"1.220\", class: RESEARCH, verification: verified_primary, client_facing_allowed: true, source_id: lavazza-softeng-2023, locator: \"Table II\"}\n  - {id: hlfpa.flag_min_sfp, value: \"100\", class: POLICY, verification: unverified, locator: \"band derived on 103-4,202 UFP projects\"}\n  - {id: repeat.are_max, value: \"0.1078\", class: RESEARCH, verification: verified_primary, open_item: O4, source_id: kemerer-1993, locator: \"CACM 36(2)\"}\n  - {id: repeat.runs, value: \"3\", class: POLICY, verification: unverified}\n  - {id: repeat.majority, value: \"2\", class: POLICY, verification: unverified}\n  - {id: repeat.name_similarity, value: \"0.9\", class: POLICY, verification: unverified}\n",
+      "name": "sizing.yaml",
+      "sha256": "d6626e865cf8ec84cddf2c4237cdbdfa58295a1de82a659acf709f097632b810"
+    },
+    {
+      "content": "# Cone of uncertainty, percentiles, allocation (planning-suite spec 6.7, 6.8.1).\ndefaults:\n  disclosure: client\n  client_facing_allowed: false\nconstants:\n  - {id: cone.ic.low, value: \"0.25\", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: \"Table 4-1 p.39\"}\n  - {id: cone.ic.high, value: \"4.0\", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: \"Table 4-1 p.39\"}\n  - {id: cone.apd.low, value: \"0.50\", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: \"Table 4-1 p.39\"}\n  - {id: cone.apd.high, value: \"2.0\", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: \"Table 4-1 p.39\"}\n  - {id: cone.rc.low, value: \"0.67\", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: \"Table 4-1 p.39\"}\n  - {id: cone.rc.high, value: \"1.5\", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: \"Table 4-1 p.39\"}\n  - {id: cone.uid.low, value: \"0.80\", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: \"Table 4-1 p.39\"}\n  - {id: cone.uid.high, value: \"1.25\", class: RESEARCH, verification: verified_secondary, open_item: O5, source_id: mcconnell-2006, locator: \"Table 4-1 p.39\"}\n  - {id: z.p70, value: \"0.5244005\", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: \"NORM.S.INV(0.70)\"}\n  - {id: z.p80, value: \"0.8416212\", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: \"NORM.S.INV(0.80)\"}\n  - {id: z.p90, value: \"1.2815516\", class: DERIVED, verification: verified_primary, client_facing_allowed: true, locator: \"NORM.S.INV(0.90)\"}\n  - {id: cv.low, value: \"0.1509\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"Table 2-9\"}\n  - {id: cv.medium, value: \"0.2541\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"Table 2-9\"}\n  - {id: cv.high, value: \"0.3613\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"Table 2-9\"}\n  - {id: cv.extra_high, value: \"0.4743\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"Table 2-9\"}\n  - {id: mf.low, value: \"1.0113\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"Table 2-9\"}\n  - {id: mf.medium, value: \"1.0318\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"Table 2-9\"}\n  - {id: mf.high, value: \"1.0632\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"Table 2-9\"}\n  - {id: mf.extra_high, value: \"1.1067\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"Table 2-9\"}\n  - {id: rho.bottom_up, value: \"0.3\", class: RESEARCH, verification: verified_secondary, open_item: O8, source_id: ja-csruh-2014, locator: \"3.3.2 p.46\"}\n",
+      "name": "uncertainty.yaml",
+      "sha256": "83f4f7a625e26a1bc7fcc39c396704e43c688001b08027a464551ba83826022c"
+    },
+    {
+      "content": "# Hoyack operating plan v1.4 (docs/pricing-engine-spec.md section 4). Rounded values are canonical.\n# Internal constants never appear in client output; they are still client_facing_allowed because every\n# client price is computed from them (planning-suite spec 13.2: allowed governs use, disclosure governs appearance).\ndefaults:\n  class: POLICY\n  verification: owner_approved\n  approved_by: Brandon Cross\n  approved_on: \"2026-10-11\"\n  plan_version: v1.4\n  client_facing_allowed: true\n  source_id: hoyack-rebuild-plan-v1.4\n  locator: Sliding Rate tab\nconstants:\n  - {id: plan.v1_4.F, value: \"50071.84\", disclosure: internal, meaning: \"monthly fixed cost (operating cost less contractor payees), $/month\"}\n  - {id: plan.v1_4.V, value: \"2574.14\", disclosure: internal, meaning: \"monthly variable contractor cost, $/month\"}\n  - {id: plan.v1_4.D_fix, value: \"25644.63\", disclosure: internal, meaning: \"monthly direct fixed cost (gross-margin view only), $/month\"}\n  - {id: plan.v1_4.C, value: \"554.32\", disclosure: internal, meaning: \"billable capacity hours per month\"}\n  - {id: plan.v1_4.u_target, value: \"0.75\", disclosure: client, meaning: \"utilization target\"}\n  - {id: plan.v1_4.u_min, value: \"0.60\", disclosure: client, meaning: \"lowest modeled job utilization\"}\n  - {id: plan.v1_4.u_max, value: \"0.85\", disclosure: client, meaning: \"highest modeled job utilization\"}\n  - {id: plan.v1_4.w_fill, value: \"0.35\", disclosure: client, meaning: \"fill weight\"}\n  - {id: plan.v1_4.w_scale, value: \"0.35\", disclosure: client, meaning: \"scale weight\"}\n  - {id: plan.v1_4.w_term, value: \"0.30\", disclosure: client, meaning: \"term weight\"}\n  - {id: plan.v1_4.fill_full, value: \"30\", disclosure: client, meaning: \"pace (h/resource/week) at which fill is full\"}\n  - {id: plan.v1_4.scale_full, value: \"2.0\", disclosure: client, meaning: \"team load (FTE) at which scale is full\"}\n  - {id: plan.v1_4.fte_hours, value: \"40\", disclosure: client, meaning: \"hours per FTE week\"}\n  - {id: plan.v1_4.term_full, value: \"520\", disclosure: client, meaning: \"committed hours at which term is full\"}\n  - {id: plan.v1_4.none_multiplier, value: \"0.50\", disclosure: client, meaning: \"term factor multiplier for commitment none\"}\n  - {id: plan.v1_4.m_b, value: \"0.18\", disclosure: internal, meaning: \"base margin at or below u_base\"}\n  - {id: plan.v1_4.u_base, value: \"0.75\", disclosure: internal, meaning: \"utilization at and below which margin is held at m_b\"}\n  - {id: plan.v1_4.k, value: \"0.50\", disclosure: internal, meaning: \"absorption retention\"}\n  - {id: plan.v1_4.premium, value: \"1.20\", disclosure: client, meaning: \"premium-tier multiplier\"}\n  - {id: plan.v1_4.hpr_default, value: \"30\", disclosure: client, meaning: \"default pace, h/resource/week\"}\n  - {id: plan.v1_4.hpr_max, value: \"34\", disclosure: client, meaning: \"maximum pace, h/resource/week\"}\n  - {id: plan.v1_4.coordination, value: \"0.05\", disclosure: client, meaning: \"coordination allowance on hours per extra resource\"}\n  - {id: plan.v1_4.surcharge.standard, value: \"0\", disclosure: client, meaning: \"payment-terms surcharge, net 15\"}\n  - {id: plan.v1_4.surcharge.prepaid, value: \"0\", disclosure: client, meaning: \"payment-terms surcharge, prepaid\"}\n  - {id: plan.v1_4.surcharge.net30, value: \"0.01\", disclosure: client, meaning: \"payment-terms surcharge, net 30\"}\n  - {id: plan.v1_4.surcharge.net45, value: \"0.02\", disclosure: client, meaning: \"payment-terms surcharge, net 45\"}\n  - {id: plan.v1_4.surcharge.net60, value: \"0.03\", disclosure: client, meaning: \"payment-terms surcharge, net 60\"}\n  - {id: plan.v1_4.role.project_management, value: \"0\", disclosure: client, meaning: \"role weight\"}\n  - {id: plan.v1_4.role.senior, value: \"0.13\", disclosure: client, meaning: \"role weight\"}\n  - {id: plan.v1_4.role.engineer_qa, value: \"-0.17\", disclosure: client, meaning: \"role weight\"}\n  - {id: plan.v1_4.role.devops, value: \"0.13\", disclosure: client, meaning: \"role weight\"}\n  - {id: plan.v1_4.role_standard.project_management, value: \"0.10\", disclosure: client, meaning: \"standard role mix share\"}\n  - {id: plan.v1_4.role_standard.senior, value: \"0.30\", disclosure: client, meaning: \"standard role mix share\"}\n  - {id: plan.v1_4.role_standard.engineer_qa, value: \"0.40\", disclosure: client, meaning: \"standard role mix share\"}\n  - {id: plan.v1_4.role_standard.devops, value: \"0.20\", disclosure: client, meaning: \"standard role mix share\"}\n  - {id: plan.v1_4.deposit, value: \"0.20\", disclosure: client, meaning: \"deposit share of the fee at signature (D-P3)\"}\n  - {id: plan.v1_4.minimum_fee_units, value: \"10\", disclosure: client, meaning: \"minimum fee in core units, hard contract term (D-P2)\"}\n  - {id: plan.v1_4.block_weeks, value: \"2\", disclosure: client, meaning: \"weeks per cadence block\"}\n  - {id: plan.v1_4.milestone_short_weeks, value: \"4\", disclosure: client, meaning: \"a milestone this long or shorter invoices its balance on acceptance\"}\n  - {id: plan.v1_4.milestone_final_share, value: \"0.25\", disclosure: client, meaning: \"share of a long milestone's balance due on acceptance\"}\n  - {id: plan.v1_4.budget_iterations, value: \"8\", disclosure: client, meaning: \"budget-mode fixed-point iterations\"}\n  - {id: plan.v1_4.stress_haircut, value: \"0.05\", disclosure: internal, meaning: \"advisory stress test, utilization points\"}\n  - {id: plan.v1_4.advisory.survivable_margin, value: \"0.14\", disclosure: internal, meaning: \"advisory flag threshold\"}\n  - {id: plan.v1_4.advisory.stress_margin, value: \"0.10\", disclosure: internal, meaning: \"advisory flag threshold\"}\n  - {id: plan.v1_4.advisory.min_engagement_units, value: \"10\", disclosure: internal, meaning: \"advisory: suggest bundling below this many units\"}\n  - {id: plan.v1_4.advisory.market_slot_low, value: \"100\", disclosure: internal, meaning: \"market slot, $/h\"}\n  - {id: plan.v1_4.advisory.market_slot_high, value: \"199\", disclosure: internal, meaning: \"market slot, $/h\"}\n  - {id: plan.v1_4.advisory.upwork_expert_top, value: \"150\", disclosure: internal, meaning: \"Upwork expert top, $/h\"}\n  - {id: plan.v1_4.advisory.proven_price, value: \"125\", disclosure: internal, meaning: \"Tomball proven price, $/h\"}\n",
+      "name": "v1_4.yaml",
+      "sha256": "c6e15ab139f96f389241efcec4319565059ae62a1d814ca2b7c5e15d676de0f1"
+    },
+    {
+      "content": "# Benchmark cohorts, mirroring select_pdr in app/estimation/engine/pdr.py. The numbers stay in\n# the constants registry; a cohort names them by id. Bounds and numeric fields are quoted strings.\n# `includes` is inferred from the taxonomy note that ISBSG Level 1 includes project\n# management; open item O12.\nversion: cohorts.v1\ncohorts:\n  - cohort_id: isbsg_sar2010_t7_team_1_4\n    source: isbsg_sar2010_t7\n    source_id: isbsg-sar-2010-team-size\n    constants_prefix: pdr.t7.team_1_4\n    size_unit: ufp\n    min_constant: pdr.t7.valid_min\n    min_inclusive: true\n    max_constant: pdr.t7.valid_max\n    max_inclusive: true\n    development_type: new_development\n    effort_level: level_1\n    includes: [\"functional.*\", delivery.project_management]\n    selectable: true\n    not_selectable_reason: null\n    priority: \"1\"\n  - cohort_id: isbsg_enh2022\n    source: isbsg_enh2022\n    source_id: isbsg-short-2022-07\n    constants_prefix: pdr.enh2022\n    size_unit: ufp\n    min_constant: pdr.enh2022.valid_min\n    min_inclusive: true\n    max_constant: pdr.enh2022.valid_max\n    max_inclusive: false\n    development_type: enhancement\n    effort_level: level_1\n    includes: [\"functional.*\", delivery.project_management]\n    selectable: true\n    not_selectable_reason: null\n    priority: \"1\"\n  - cohort_id: isbsg_enh2021\n    source: isbsg_enh2021\n    source_id: isbsg-presentation-2021-06-01\n    constants_prefix: pdr.enh2021\n    size_unit: ufp\n    min_constant: pdr.enh2022.valid_max\n    min_inclusive: true\n    max_constant: pdr.t7.valid_max\n    max_inclusive: true\n    development_type: enhancement\n    effort_level: level_1\n    includes: [\"functional.*\", delivery.project_management]\n    selectable: true\n    not_selectable_reason: null\n    priority: \"2\"\n  - cohort_id: isbsg_sar2010_t7_team_5_8\n    source: isbsg_sar2010_t7\n    source_id: isbsg-sar-2010-team-size\n    constants_prefix: pdr.t7.team_5_8\n    size_unit: ufp\n    min_constant: pdr.t7.valid_min\n    min_inclusive: true\n    max_constant: pdr.t7.valid_max\n    max_inclusive: true\n    development_type: new_development\n    effort_level: level_1\n    includes: [\"functional.*\", delivery.project_management]\n    selectable: false\n    not_selectable_reason: \"D22 holds the row at team 1-4\"\n    priority: \"9\"\n  - cohort_id: isbsg_sar2010_t7_team_9_plus\n    source: isbsg_sar2010_t7\n    source_id: isbsg-sar-2010-team-size\n    constants_prefix: pdr.t7.team_9_plus\n    size_unit: ufp\n    min_constant: pdr.t7.valid_min\n    min_inclusive: true\n    max_constant: pdr.t7.valid_max\n    max_inclusive: true\n    development_type: new_development\n    effort_level: level_1\n    includes: [\"functional.*\", delivery.project_management]\n    selectable: false\n    not_selectable_reason: \"D22 holds the row at team 1-4\"\n    priority: \"9\"\n  - cohort_id: isbsg_java2021\n    source: isbsg_java2021\n    source_id: isbsg-short-2021-05\n    constants_prefix: null\n    size_unit: ufp\n    min_constant: pdr.t7.valid_min\n    min_inclusive: true\n    max_constant: pdr.t7.valid_max\n    max_inclusive: true\n    development_type: new_development\n    effort_level: level_1\n    includes: [\"functional.*\", delivery.project_management]\n    selectable: false\n    not_selectable_reason: \"chart-read band values, open item O11; not used for selection\"\n    priority: \"9\"\n  - cohort_id: isbsg_dotnet2021\n    source: isbsg_dotnet2021\n    source_id: isbsg-short-2021-10\n    constants_prefix: null\n    size_unit: ufp\n    min_constant: pdr.t7.valid_min\n    min_inclusive: true\n    max_constant: pdr.t7.valid_max\n    max_inclusive: true\n    development_type: new_development\n    effort_level: level_1\n    includes: [\"functional.*\", delivery.project_management]\n    selectable: false\n    not_selectable_reason: \"chart-read band values, open item O11; not used for selection\"\n    priority: \"9\"\n",
+      "name": "cohorts.yaml",
+      "sha256": "fddaf9cacbf276911f294c3ec2c60d010ece0ec55f718c1f58bc6e71f607feff"
+    },
+    {
+      "content": "# Size-unit conversions. Same-unit identity needs no entry.\nversion: conversions.v1\nconversions:\n  - from: sfp\n    to: ufp\n    factor_constant: sfp.ufp_factor\n    evidence_status: judgment\n    note: \"nominal factor 1; practitioner review open (D01)\"\n",
+      "name": "conversions.yaml",
+      "sha256": "0d08bbab3e1a0b1b763e151163a7a9d22dd76faa7de9249b0821ace0d4a85a65"
+    },
+    {
+      "content": "# Coverage taxonomy (docs/estimation/phase0/coverage-taxonomy.md): the package keys a ledger\n# must cover, and the keys each engagement lane requires.\n# provisional (decision log D03); owner may change required keys.\nversion: coverage.v1\nkeys:\n  - {key: functional.plan, class: functional, label: \"Plan\"}\n  - {key: functional.specify, class: functional, label: \"Specify\"}\n  - {key: functional.design, class: functional, label: \"Design\"}\n  - {key: functional.build, class: functional, label: \"Build\"}\n  - {key: functional.test, class: functional, label: \"Test\"}\n  - {key: functional.implement, class: functional, label: \"Implement\"}\n  - {key: nfr.security, class: nfr, label: \"Security\"}\n  - {key: nfr.performance, class: nfr, label: \"Performance\"}\n  - {key: nfr.availability, class: nfr, label: \"Availability\"}\n  - {key: nfr.accessibility, class: nfr, label: \"Accessibility\"}\n  - {key: nfr.usability, class: nfr, label: \"Usability\"}\n  - {key: nfr.compliance, class: nfr, label: \"Compliance\"}\n  - {key: delivery.project_management, class: delivery, label: \"Project management\"}\n  - {key: delivery.environments, class: delivery, label: \"Environments\"}\n  - {key: delivery.ci_cd, class: delivery, label: \"CI/CD\"}\n  - {key: delivery.data_migration, class: delivery, label: \"Data migration\"}\n  - {key: delivery.training, class: delivery, label: \"Training\"}\n  - {key: delivery.handoff, class: delivery, label: \"Hand-off\"}\n  - {key: delivery.discovery, class: delivery, label: \"Discovery\"}\n  - {key: delivery.warranty, class: delivery, label: \"Warranty\"}\n  - {key: ai_oversight.orchestration, class: ai_oversight, label: \"Orchestration of AI work\"}\n  - {key: ai_oversight.review, class: ai_oversight, label: \"Review of AI output\"}\n  - {key: ai_oversight.rework, class: ai_oversight, label: \"Rework of AI output\"}\nlanes:\n  - name: software_implementation\n    required:\n      - delivery.project_management\n      - delivery.environments\n      - delivery.ci_cd\n      - delivery.handoff\n      - nfr.security\n  - name: modernization_integration\n    required:\n      - delivery.project_management\n      - delivery.environments\n      - delivery.ci_cd\n      - delivery.handoff\n      - nfr.security\n      - delivery.data_migration\n      - delivery.discovery\n",
+      "name": "coverage.yaml",
+      "sha256": "48e2765e228e0d08db103a9a4e442ea3da729791a32d1ad5bffbe6fe900aa439"
+    },
+    {
+      "content": "# Mixed-method policy decisions, all provisional (plan decisions P2, P6, P7).\nversion: methods.v1\ndecisions:\n  - id: package_cv_class\n    value: max_linked_flag_class_else_low\n    status: provisional\n    rationale: \"P6: the CV class of a package is the highest flag class among its linked requirements, or low when it links none.\"\n  - id: check_divergence_threshold\n    value: \"0.15\"\n    status: provisional\n    rationale: \"An independent check that differs from the primary estimate by more than this fraction needs a reconciliation.\"\n  - id: single_sfp_package\n    value: \"true\"\n    status: provisional\n    rationale: \"P2: at most one sfp_parametric package per run.\"\n  - id: analogy_formula\n    value: mean_of_adjusted_actuals\n    status: provisional\n    rationale: \"An analogy package averages the adjusted actuals of its comparables.\"\n  - id: milestone_plan_with_packages\n    value: unsupported\n    status: provisional\n    rationale: \"P7: estimate.milestone_plan with work packages is rejected.\"\n  - id: counting_edition\n    value: \"IFPUG Simple Function Points as implemented (ifpug-sfp-pm-2.1)\"\n    status: provisional\n    rationale: \"Copied from the Phase 1 policy so a mixed run archives the edition it recorded: keep the existing SFP engine; the manual itself was not read, so the edition is what the code implements, not a conformity claim.\"\n    open_item: \"Spec 17.4: a measurement practitioner has not yet reviewed method/version, boundary rules or SFP-to-UFP benchmark compatibility.\"\n",
+      "name": "policy.yaml",
+      "sha256": "a3d440f9b92d1e48446d07e398f0c03591987a60a5d85c2140aa6b4d0f37438c"
+    }
+  ],
+  "captured_from_commit": "3ffd375b015f4505c8056bf72507ea592bc75eb4",
+  "run": {
+    "adopted": false,
+    "artifact_manifest": {
+      "engine_version": "ws3a-1",
+      "files": [
+        {
+          "name": "activities.yaml",
+          "sha256": "fa0c9228fc5f4ffe21d70e175e3e68058246f54f977c11c2bc9b1dca9260ad84"
+        },
+        {
+          "name": "ai.yaml",
+          "sha256": "50b8f0a0ea860f08e0619a7f4dd45f46fa20998713fe013f6fc5438c62734542"
+        },
+        {
+          "name": "delivery.yaml",
+          "sha256": "d16288f3e280f6227ec58163edb8d30086e9bfad341bb64fa827a317d44f9e3b"
+        },
+        {
+          "name": "pdr.yaml",
+          "sha256": "204c7cb65bded01ab8f9e17bc7f5de80a05be8240a0097693f3da3aace4da401"
+        },
+        {
+          "name": "sizing.yaml",
+          "sha256": "d6626e865cf8ec84cddf2c4237cdbdfa58295a1de82a659acf709f097632b810"
+        },
+        {
+          "name": "uncertainty.yaml",
+          "sha256": "83f4f7a625e26a1bc7fcc39c396704e43c688001b08027a464551ba83826022c"
+        },
+        {
+          "name": "v1_4.yaml",
+          "sha256": "c6e15ab139f96f389241efcec4319565059ae62a1d814ca2b7c5e15d676de0f1"
+        }
+      ],
+      "git_commit": "unknown",
+      "method_files": [
+        {
+          "name": "cohorts.yaml",
+          "sha256": "fddaf9cacbf276911f294c3ec2c60d010ece0ec55f718c1f58bc6e71f607feff"
+        },
+        {
+          "name": "conversions.yaml",
+          "sha256": "0d08bbab3e1a0b1b763e151163a7a9d22dd76faa7de9249b0821ace0d4a85a65"
+        },
+        {
+          "name": "coverage.yaml",
+          "sha256": "48e2765e228e0d08db103a9a4e442ea3da729791a32d1ad5bffbe6fe900aa439"
+        },
+        {
+          "name": "policy.yaml",
+          "sha256": "a3d440f9b92d1e48446d07e398f0c03591987a60a5d85c2140aa6b4d0f37438c"
+        }
+      ],
+      "plan_version": "v1.4",
+      "precision": {
+        "formula": 50,
+        "result": 28,
+        "rounding": "ROUND_HALF_EVEN"
+      },
+      "python": "3.13.13",
+      "quote_locators": {},
+      "uv_lock_sha256": "d06903e0fa5322c381fba1f86d671f50e350223e945696318fc2d2cec0d3ef8a"
+    },
+    "artifacts_sha256": "478a0d7def4be3cb49c4ba2563f7f25e06be2230f1e9c3dc529d2ef760213a69",
+    "baseline_id": null,
+    "created_at": "2026-11-09T11:49:26.809244+00:00",
+    "created_by": "mcp",
+    "id": "086323da-dc38-4b9d-98f4-98b88adc7aad",
+    "inputs": {
+      "adopt": "majority",
+      "baseline_id": null,
+      "capacity": {
+        "commitment": "term",
+        "holidays": [],
+        "paces": [
+          "30"
+        ],
+        "payment_terms": "standard",
+        "resources_max": 3,
+        "resources_min": 1,
+        "role_availability": null,
+        "start_date": "2026-11-02",
+        "target_date": null
+      },
+      "classifications": [
+        [
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-001-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-001-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-6",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-7",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-8",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-002-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-002-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-6",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-7",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-003-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          }
+        ],
+        [
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-001-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-001-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-6",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-7",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-8",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-002-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-002-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-6",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-7",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-003-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          }
+        ],
+        [
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-001-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-001-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-6",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-7",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-001-8",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-002-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-002-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-6",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-002-7",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "LF-R-003-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-1",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-2",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-3",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-4",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          },
+          {
+            "ai_activity_class": "feature_code",
+            "ai_component": false,
+            "build_role": null,
+            "complexity": "nominal",
+            "item_id": "EP-R-003-5",
+            "overrides": {
+              "large_legacy_codebase": false,
+              "low_popularity_language": false,
+              "stack_new_to_hoyack": false
+            }
+          }
+        ]
+      ],
+      "commercial": {
+        "advance_percent": "20",
+        "rate_floor": "175",
+        "upwork_fee_percent": "10",
+        "upwork_safe": false
+      },
+      "costs": null,
+      "estimate": {
+        "activities_excluded": [],
+        "development_type": "new_development",
+        "include_optional": [],
+        "lane": "software_implementation",
+        "milestone_plan": null,
+        "strike": []
+      },
+      "exclusions": [],
+      "labor_cost": {
+        "rates": null
+      },
+      "maturity": {
+        "evidence": "Synthetic acceptance fixture scope.",
+        "sources": [
+          "pilot"
+        ],
+        "state": "apd"
+      },
+      "packages": [
+        {
+          "alternatives_rejected": [
+            {
+              "method": "bottom_up",
+              "reason": "the functions are not yet broken into tasks"
+            }
+          ],
+          "boundary": "The web application and its database.",
+          "cohort_id": null,
+          "comparables": [],
+          "covers": [],
+          "depends_on": [],
+          "incremental_over": [],
+          "judgment": null,
+          "lines": [],
+          "method": "sfp_parametric",
+          "package_class": "functional",
+          "package_id": "WP-001",
+          "premium": false,
+          "r_ids": [
+            "R-001",
+            "R-002",
+            "R-003"
+          ],
+          "rationale": "The scope is countable user functions with a published benchmark.",
+          "role_split": null,
+          "title": "Application features",
+          "wait_weeks": "0"
+        },
+        {
+          "alternatives_rejected": [
+            {
+              "method": "analogy",
+              "reason": "no comparable project on record"
+            }
+          ],
+          "boundary": null,
+          "cohort_id": null,
+          "comparables": [],
+          "covers": [
+            "delivery.environments",
+            "delivery.ci_cd",
+            "delivery.handoff"
+          ],
+          "depends_on": [],
+          "incremental_over": [],
+          "judgment": null,
+          "lines": [
+            {
+              "basis": {
+                "locator": null,
+                "note": "estimator experience on similar synthetic work",
+                "source_id": null,
+                "status": "judgment"
+              },
+              "coverage_key": "delivery.environments",
+              "hours_per_unit": "8",
+              "quantity": "2",
+              "role": "devops",
+              "unit": "environment"
+            },
+            {
+              "basis": {
+                "locator": null,
+                "note": "estimator experience on similar synthetic work",
+                "source_id": null,
+                "status": "judgment"
+              },
+              "coverage_key": "delivery.ci_cd",
+              "hours_per_unit": "16",
+              "quantity": "1",
+              "role": "devops",
+              "unit": "pipeline"
+            },
+            {
+              "basis": {
+                "locator": null,
+                "note": "estimator experience on similar synthetic work",
+                "source_id": null,
+                "status": "judgment"
+              },
+              "coverage_key": "delivery.handoff",
+              "hours_per_unit": "8",
+              "quantity": "1",
+              "role": "senior",
+              "unit": "session"
+            }
+          ],
+          "method": "bottom_up",
+          "package_class": "delivery",
+          "package_id": "WP-002",
+          "premium": false,
+          "r_ids": [],
+          "rationale": "Known delivery tasks with known effort.",
+          "role_split": null,
+          "title": "Delivery setup",
+          "wait_weeks": "0"
+        },
+        {
+          "alternatives_rejected": [
+            {
+              "method": "analogy",
+              "reason": "no comparable project on record"
+            }
+          ],
+          "boundary": null,
+          "cohort_id": null,
+          "comparables": [],
+          "covers": [
+            "nfr.security"
+          ],
+          "depends_on": [],
+          "incremental_over": [],
+          "judgment": {
+            "assumptions": [
+              "one review round"
+            ],
+            "estimator": "Lead engineer",
+            "high_hours": "40",
+            "likely_hours": "24",
+            "low_hours": "16",
+            "validation_action": "Compare with the next security review."
+          },
+          "lines": [],
+          "method": "expert_judgment",
+          "package_class": "nfr",
+          "package_id": "WP-003",
+          "premium": false,
+          "r_ids": [],
+          "rationale": "No benchmark covers this review.",
+          "role_split": {
+            "senior": "1"
+          },
+          "title": "Security review",
+          "wait_weeks": "0"
+        },
+        {
+          "alternatives_rejected": [
+            {
+              "method": "analogy",
+              "reason": "no comparable project on record"
+            }
+          ],
+          "boundary": null,
+          "cohort_id": null,
+          "comparables": [],
+          "covers": [
+            "ai_oversight.review"
+          ],
+          "depends_on": [],
+          "incremental_over": [],
+          "judgment": null,
+          "lines": [
+            {
+              "basis": {
+                "locator": null,
+                "note": "estimator experience on similar synthetic work",
+                "source_id": null,
+                "status": "judgment"
+              },
+              "coverage_key": "ai_oversight.review",
+              "hours_per_unit": "4",
+              "quantity": "3",
+              "role": "senior",
+              "unit": "requirement"
+            }
+          ],
+          "method": "bottom_up",
+          "package_class": "ai_oversight",
+          "package_id": "WP-004",
+          "premium": false,
+          "r_ids": [],
+          "rationale": "Each requirement's generated code is reviewed once by a senior engineer.",
+          "role_split": null,
+          "title": "Review of AI output",
+          "wait_weeks": "0"
+        }
+      ],
+      "requirements": [
+        {
+          "depends_on": [],
+          "requirement": {
+            "flags": {
+              "derived": false,
+              "new_technology": false,
+              "no_acceptance_criterion": false,
+              "undocumented_external": false
+            },
+            "premium": false,
+            "provenance": "client_stated",
+            "r_id": "R-001",
+            "withdrawn": false
+          },
+          "title": "Accounts"
+        },
+        {
+          "depends_on": [],
+          "requirement": {
+            "flags": {
+              "derived": false,
+              "new_technology": false,
+              "no_acceptance_criterion": false,
+              "undocumented_external": false
+            },
+            "premium": false,
+            "provenance": "client_stated",
+            "r_id": "R-002",
+            "withdrawn": false
+          },
+          "title": "Subscriptions"
+        },
+        {
+          "depends_on": [],
+          "requirement": {
+            "flags": {
+              "derived": false,
+              "new_technology": false,
+              "no_acceptance_criterion": false,
+              "undocumented_external": false
+            },
+            "premium": false,
+            "provenance": "client_stated",
+            "r_id": "R-003",
+            "withdrawn": false
+          },
+          "title": "Notifications"
+        }
+      ],
+      "runs": [
+        {
+          "elementary_processes": [
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-1"
+              ],
+              "name": "Accounts alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the alpha EI function 1 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-2"
+              ],
+              "name": "Accounts bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the bravo EI function 2 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-1"
+              ],
+              "name": "Accounts charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the charlie EI function 3 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-4",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-2"
+              ],
+              "name": "Accounts delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the delta EI function 4 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-001-5",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The accounts output 5 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the echo EO function 5 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-001-6",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The accounts output 6 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts foxtrot 6",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the foxtrot EO function 6 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-2"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-7",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts golf 7",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the golf EQ function 7 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-1"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-8",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts hotel 8",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the hotel EQ function 8 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-2"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-1"
+              ],
+              "name": "Subscriptions alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the alpha EI function 1 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-2"
+              ],
+              "name": "Subscriptions bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the bravo EI function 2 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-1"
+              ],
+              "name": "Subscriptions charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the charlie EI function 3 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-4",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-2"
+              ],
+              "name": "Subscriptions delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the delta EI function 4 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-002-5",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The subscriptions output 5 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the echo EO function 5 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-6",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions foxtrot 6",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the foxtrot EQ function 6 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-2"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-7",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions golf 7",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the golf EQ function 7 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-1"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the alpha EI function 1 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the bravo EI function 2 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the charlie EI function 3 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-003-4",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The notifications output 4 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Notifications delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the delta EO function 4 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [
+                "LF-R-003-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-5",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Notifications echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the echo EQ function 5 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [
+                "LF-R-003-1"
+              ],
+              "subtype": "EQ"
+            }
+          ],
+          "logical_files": [
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-001-1",
+              "name": "Accounts records alpha",
+              "provenance": "client_stated",
+              "quote": "The accounts system keeps alpha records for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-001-2",
+              "name": "Accounts records bravo",
+              "provenance": "client_stated",
+              "quote": "The accounts system keeps bravo records for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-002-1",
+              "name": "Subscriptions records alpha",
+              "provenance": "client_stated",
+              "quote": "The subscriptions system keeps alpha records for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-002-2",
+              "name": "Subscriptions records bravo",
+              "provenance": "client_stated",
+              "quote": "The subscriptions system keeps bravo records for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-003-1",
+              "name": "Notifications records alpha",
+              "provenance": "client_stated",
+              "quote": "The notifications system keeps alpha records for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "source_entities": []
+            }
+          ]
+        },
+        {
+          "elementary_processes": [
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-1"
+              ],
+              "name": "Accounts alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the alpha EI function 1 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-2"
+              ],
+              "name": "Accounts bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the bravo EI function 2 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-1"
+              ],
+              "name": "Accounts charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the charlie EI function 3 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-4",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-2"
+              ],
+              "name": "Accounts delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the delta EI function 4 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-001-5",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The accounts output 5 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the echo EO function 5 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-001-6",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The accounts output 6 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts foxtrot 6",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the foxtrot EO function 6 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-2"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-7",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts golf 7",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the golf EQ function 7 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-1"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-8",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts hotel 8",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the hotel EQ function 8 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-2"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-1"
+              ],
+              "name": "Subscriptions alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the alpha EI function 1 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-2"
+              ],
+              "name": "Subscriptions bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the bravo EI function 2 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-1"
+              ],
+              "name": "Subscriptions charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the charlie EI function 3 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-4",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-2"
+              ],
+              "name": "Subscriptions delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the delta EI function 4 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-002-5",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The subscriptions output 5 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the echo EO function 5 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-6",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions foxtrot 6",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the foxtrot EQ function 6 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-2"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-7",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions golf 7",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the golf EQ function 7 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-1"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the alpha EI function 1 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the bravo EI function 2 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the charlie EI function 3 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-003-4",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The notifications output 4 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Notifications delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the delta EO function 4 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [
+                "LF-R-003-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-5",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Notifications echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the echo EQ function 5 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [
+                "LF-R-003-1"
+              ],
+              "subtype": "EQ"
+            }
+          ],
+          "logical_files": [
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-001-1",
+              "name": "Accounts records alpha",
+              "provenance": "client_stated",
+              "quote": "The accounts system keeps alpha records for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-001-2",
+              "name": "Accounts records bravo",
+              "provenance": "client_stated",
+              "quote": "The accounts system keeps bravo records for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-002-1",
+              "name": "Subscriptions records alpha",
+              "provenance": "client_stated",
+              "quote": "The subscriptions system keeps alpha records for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-002-2",
+              "name": "Subscriptions records bravo",
+              "provenance": "client_stated",
+              "quote": "The subscriptions system keeps bravo records for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-003-1",
+              "name": "Notifications records alpha",
+              "provenance": "client_stated",
+              "quote": "The notifications system keeps alpha records for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "source_entities": []
+            }
+          ]
+        },
+        {
+          "elementary_processes": [
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-1"
+              ],
+              "name": "Accounts alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the alpha EI function 1 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-2"
+              ],
+              "name": "Accounts bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the bravo EI function 2 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-1"
+              ],
+              "name": "Accounts charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the charlie EI function 3 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-4",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-001-2"
+              ],
+              "name": "Accounts delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the delta EI function 4 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-001-5",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The accounts output 5 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the echo EO function 5 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-001-6",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The accounts output 6 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts foxtrot 6",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the foxtrot EO function 6 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-2"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-7",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts golf 7",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the golf EQ function 7 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-1"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-001-8",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Accounts hotel 8",
+              "provenance": "client_stated",
+              "quote": "Users of accounts can perform the hotel EQ function 8 for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "reads": [
+                "LF-R-001-2"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-1"
+              ],
+              "name": "Subscriptions alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the alpha EI function 1 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-2"
+              ],
+              "name": "Subscriptions bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the bravo EI function 2 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-1"
+              ],
+              "name": "Subscriptions charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the charlie EI function 3 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-4",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-002-2"
+              ],
+              "name": "Subscriptions delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the delta EI function 4 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-002-5",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The subscriptions output 5 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the echo EO function 5 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-6",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions foxtrot 6",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the foxtrot EQ function 6 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-2"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-002-7",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Subscriptions golf 7",
+              "provenance": "client_stated",
+              "quote": "Users of subscriptions can perform the golf EQ function 7 for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "reads": [
+                "LF-R-002-1"
+              ],
+              "subtype": "EQ"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-1",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications alpha 1",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the alpha EI function 1 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-2",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications bravo 2",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the bravo EI function 2 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-3",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [
+                "LF-R-003-1"
+              ],
+              "name": "Notifications charlie 3",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the charlie EI function 3 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [],
+              "subtype": "EI"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": true,
+              "ep_id": "EP-R-003-4",
+              "evidence": [],
+              "flag_quotes": {
+                "derives_data": "The notifications output 4 is calculated from stored values."
+              },
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Notifications delta 4",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the delta EO function 4 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [
+                "LF-R-003-1"
+              ],
+              "subtype": "EO"
+            },
+            {
+              "alters_behaviour": false,
+              "change_type": null,
+              "derives_data": false,
+              "ep_id": "EP-R-003-5",
+              "evidence": [],
+              "flag_quotes": {},
+              "is_control_input": false,
+              "maintains": [],
+              "name": "Notifications echo 5",
+              "provenance": "client_stated",
+              "quote": "Users of notifications can perform the echo EQ function 5 for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "reads": [
+                "LF-R-003-1"
+              ],
+              "subtype": "EQ"
+            }
+          ],
+          "logical_files": [
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-001-1",
+              "name": "Accounts records alpha",
+              "provenance": "client_stated",
+              "quote": "The accounts system keeps alpha records for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-001-2",
+              "name": "Accounts records bravo",
+              "provenance": "client_stated",
+              "quote": "The accounts system keeps bravo records for R-001.",
+              "r_ids": [
+                "R-001"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-002-1",
+              "name": "Subscriptions records alpha",
+              "provenance": "client_stated",
+              "quote": "The subscriptions system keeps alpha records for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-002-2",
+              "name": "Subscriptions records bravo",
+              "provenance": "client_stated",
+              "quote": "The subscriptions system keeps bravo records for R-002.",
+              "r_ids": [
+                "R-002"
+              ],
+              "source_entities": []
+            },
+            {
+              "change_type": null,
+              "kind": "ILF",
+              "lf_id": "LF-R-003-1",
+              "name": "Notifications records alpha",
+              "provenance": "client_stated",
+              "quote": "The notifications system keeps alpha records for R-003.",
+              "r_ids": [
+                "R-003"
+              ],
+              "source_entities": []
+            }
+          ]
+        }
+      ]
+    },
+    "inputs_sha256": "6e46ddbda14f187d181f93600c18363c0540ed32b9a33ebeec84973ebb51e659",
+    "legacy_evidence_status": "assessed",
+    "outputs": {
+      "benchmarks": {
+        "assessments": [
+          {
+            "cohort_id": "isbsg_sar2010_t7_team_1_4",
+            "eligible": true,
+            "normalized_size": "127.0",
+            "reasons": [],
+            "size_unit": "ufp"
+          },
+          {
+            "cohort_id": "isbsg_enh2022",
+            "eligible": false,
+            "normalized_size": "127.0",
+            "reasons": [
+              "development type new_development does not match the cohort's enhancement",
+              "size 127.0 ufp is outside the valid range 10 to 100 ufp"
+            ],
+            "size_unit": "ufp"
+          },
+          {
+            "cohort_id": "isbsg_enh2021",
+            "eligible": false,
+            "normalized_size": "127.0",
+            "reasons": [
+              "development type new_development does not match the cohort's enhancement"
+            ],
+            "size_unit": "ufp"
+          },
+          {
+            "cohort_id": "isbsg_sar2010_t7_team_5_8",
+            "eligible": false,
+            "normalized_size": "127.0",
+            "reasons": [
+              "D22 holds the row at team 1-4"
+            ],
+            "size_unit": "ufp"
+          },
+          {
+            "cohort_id": "isbsg_sar2010_t7_team_9_plus",
+            "eligible": false,
+            "normalized_size": "127.0",
+            "reasons": [
+              "D22 holds the row at team 1-4"
+            ],
+            "size_unit": "ufp"
+          },
+          {
+            "cohort_id": "isbsg_java2021",
+            "eligible": false,
+            "normalized_size": "127.0",
+            "reasons": [
+              "chart-read band values, open item O11; not used for selection"
+            ],
+            "size_unit": "ufp"
+          },
+          {
+            "cohort_id": "isbsg_dotnet2021",
+            "eligible": false,
+            "normalized_size": "127.0",
+            "reasons": [
+              "chart-read band values, open item O11; not used for selection"
+            ],
+            "size_unit": "ufp"
+          }
+        ],
+        "decision": {
+          "normalization": {
+            "evidence_status": "judgment",
+            "factor": "1",
+            "factor_constant": "sfp.ufp_factor",
+            "from_unit": "sfp",
+            "to_unit": "ufp"
+          },
+          "reason": "isbsg_sar2010_t7_team_1_4 applies to 127.0 SFP (new_development)",
+          "selected": "isbsg_sar2010_t7_team_1_4",
+          "status": "table"
+        }
+      },
+      "classify": {
+        "items": 25,
+        "missing": []
+      },
+      "client": {
+        "critical_path": {
+          "hours": "430.2",
+          "r_ids": [
+            "R-001"
+          ],
+          "titles": [
+            "Accounts"
+          ]
+        },
+        "hours": {
+          "P50": "885.9",
+          "P70": "1176.4",
+          "P80": "1396.6"
+        },
+        "maturity_state": "apd",
+        "menu": [
+          {
+            "advice": null,
+            "billed_hours": "1176.400",
+            "elapsed_weeks": "39.21",
+            "end_date": "2027-08-03",
+            "fee": "205870.00",
+            "invoices": [
+              {
+                "advance": "15057.00",
+                "balance": "60228.00",
+                "milestone": "M1"
+              },
+              {
+                "advance": "26117.00",
+                "balance": "104468.00",
+                "milestone": "M2"
+              }
+            ],
+            "meets_target": false,
+            "milestone_amounts": {
+              "M1": "75285.00",
+              "M2": "130585.00"
+            },
+            "pace": "30",
+            "premium_unit": "210.00",
+            "priced": true,
+            "recommended": false,
+            "resources": 1,
+            "row_id": "R1@30",
+            "selectable": true,
+            "unit": "175.00",
+            "waits_extend": false,
+            "weeks": "39.21"
+          },
+          {
+            "advice": null,
+            "billed_hours": "1235.220",
+            "elapsed_weeks": "20.59",
+            "end_date": "2027-03-24",
+            "fee": "216163.50",
+            "invoices": [
+              {
+                "advance": "15809.85",
+                "balance": "63239.40",
+                "milestone": "M1"
+              },
+              {
+                "advance": "27422.85",
+                "balance": "109691.40",
+                "milestone": "M2"
+              }
+            ],
+            "meets_target": false,
+            "milestone_amounts": {
+              "M1": "79049.25",
+              "M2": "137114.25"
+            },
+            "pace": "30",
+            "premium_unit": "210.00",
+            "priced": true,
+            "recommended": false,
+            "resources": 2,
+            "row_id": "R2@30",
+            "selectable": true,
+            "unit": "175.00",
+            "waits_extend": false,
+            "weeks": "20.59"
+          },
+          {
+            "advice": null,
+            "billed_hours": "1294.040",
+            "elapsed_weeks": "14.38",
+            "end_date": "2027-02-09",
+            "fee": "226457.00",
+            "invoices": [
+              {
+                "advance": "16562.70",
+                "balance": "66250.80",
+                "milestone": "M1"
+              },
+              {
+                "advance": "28728.70",
+                "balance": "114914.80",
+                "milestone": "M2"
+              }
+            ],
+            "meets_target": false,
+            "milestone_amounts": {
+              "M1": "82813.50",
+              "M2": "143643.50"
+            },
+            "pace": "30",
+            "premium_unit": "210.00",
+            "priced": true,
+            "recommended": false,
+            "resources": 3,
+            "row_id": "R3@30",
+            "selectable": true,
+            "unit": "175.00",
+            "waits_extend": false,
+            "weeks": "14.38"
+          }
+        ],
+        "milestones": [
+          {
+            "hours": "430.2",
+            "id": "M1",
+            "r_ids": [
+              "R-001"
+            ],
+            "titles": [
+              "Accounts"
+            ]
+          },
+          {
+            "hours": "746.2",
+            "id": "M2",
+            "r_ids": [
+              "R-002",
+              "R-003",
+              "WP-002",
+              "WP-003",
+              "WP-004"
+            ],
+            "titles": [
+              "Subscriptions",
+              "Notifications",
+              "Delivery setup",
+              "Security review",
+              "Review of AI output"
+            ]
+          }
+        ],
+        "packages": [
+          {
+            "method": "sfp_parametric",
+            "package_class": "functional",
+            "package_id": "WP-001",
+            "title": "Application features"
+          },
+          {
+            "method": "bottom_up",
+            "package_class": "delivery",
+            "package_id": "WP-002",
+            "title": "Delivery setup"
+          },
+          {
+            "method": "expert_judgment",
+            "package_class": "nfr",
+            "package_id": "WP-003",
+            "title": "Security review"
+          },
+          {
+            "method": "bottom_up",
+            "package_class": "ai_oversight",
+            "package_id": "WP-004",
+            "title": "Review of AI output"
+          }
+        ],
+        "priced_percentile": 70,
+        "recommended": null,
+        "requirements": [
+          {
+            "hours": "430.2",
+            "r_id": "R-001",
+            "title": "Accounts"
+          },
+          {
+            "hours": "391.2",
+            "r_id": "R-002",
+            "title": "Subscriptions"
+          },
+          {
+            "hours": "254.1",
+            "r_id": "R-003",
+            "title": "Notifications"
+          },
+          {
+            "hours": "53.1",
+            "r_id": "WP-002",
+            "title": "Delivery setup"
+          },
+          {
+            "hours": "31.9",
+            "r_id": "WP-003",
+            "title": "Security review"
+          },
+          {
+            "hours": "15.9",
+            "r_id": "WP-004",
+            "title": "Review of AI output"
+          }
+        ],
+        "start_date": "2026-11-02",
+        "target_date": null
+      },
+      "coverage": {
+        "cells": [
+          {
+            "coverage_key": "functional.plan",
+            "owner": "WP-001",
+            "scope": "R-001",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.plan",
+            "owner": "WP-001",
+            "scope": "R-002",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.plan",
+            "owner": "WP-001",
+            "scope": "R-003",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.specify",
+            "owner": "WP-001",
+            "scope": "R-001",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.specify",
+            "owner": "WP-001",
+            "scope": "R-002",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.specify",
+            "owner": "WP-001",
+            "scope": "R-003",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.design",
+            "owner": "WP-001",
+            "scope": "R-001",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.design",
+            "owner": "WP-001",
+            "scope": "R-002",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.design",
+            "owner": "WP-001",
+            "scope": "R-003",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.build",
+            "owner": "WP-001",
+            "scope": "R-001",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.build",
+            "owner": "WP-001",
+            "scope": "R-002",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.build",
+            "owner": "WP-001",
+            "scope": "R-003",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.test",
+            "owner": "WP-001",
+            "scope": "R-001",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.test",
+            "owner": "WP-001",
+            "scope": "R-002",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.test",
+            "owner": "WP-001",
+            "scope": "R-003",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.implement",
+            "owner": "WP-001",
+            "scope": "R-001",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.implement",
+            "owner": "WP-001",
+            "scope": "R-002",
+            "source": "package"
+          },
+          {
+            "coverage_key": "functional.implement",
+            "owner": "WP-001",
+            "scope": "R-003",
+            "source": "package"
+          },
+          {
+            "coverage_key": "delivery.project_management",
+            "owner": "WP-001",
+            "scope": "*",
+            "source": "benchmark"
+          },
+          {
+            "coverage_key": "delivery.environments",
+            "owner": "WP-002",
+            "scope": "*",
+            "source": "package"
+          },
+          {
+            "coverage_key": "delivery.ci_cd",
+            "owner": "WP-002",
+            "scope": "*",
+            "source": "package"
+          },
+          {
+            "coverage_key": "delivery.handoff",
+            "owner": "WP-002",
+            "scope": "*",
+            "source": "package"
+          },
+          {
+            "coverage_key": "nfr.security",
+            "owner": "WP-003",
+            "scope": "*",
+            "source": "package"
+          },
+          {
+            "coverage_key": "ai_oversight.review",
+            "owner": "WP-004",
+            "scope": "*",
+            "source": "package"
+          }
+        ],
+        "issues": [],
+        "lane": "software_implementation"
+      },
+      "critical_path": {
+        "hours": "430.2",
+        "r_ids": [
+          "R-001"
+        ]
+      },
+      "estimate": {
+        "base_hours": "885.8761540489966885905972202",
+        "flags": [],
+        "hours": {
+          "P50": "885.9",
+          "P70": "1176.4",
+          "P80": "1396.6"
+        },
+        "m_role": "0.9666548643199064470260322687",
+        "method": "mixed",
+        "milestones": [
+          {
+            "id": "M1",
+            "r_ids": [
+              "R-001"
+            ]
+          },
+          {
+            "id": "M2",
+            "r_ids": [
+              "R-002",
+              "R-003",
+              "WP-002",
+              "WP-003",
+              "WP-004"
+            ]
+          }
+        ],
+        "pdr": {
+          "ai_applicable": true,
+          "constant_ids": [
+            "pdr.t7.team_1_4.p25",
+            "pdr.t7.team_1_4.p50",
+            "pdr.t7.team_1_4.p75"
+          ],
+          "flags": [],
+          "p25": "4.9",
+          "p50": "7.4",
+          "p75": "12.4",
+          "reason": "",
+          "reference_hours": null,
+          "selection_log": [
+            "benchmark isbsg_sar2010_t7_team_1_4: isbsg_sar2010_t7, priority 1"
+          ],
+          "source": "isbsg_sar2010_t7",
+          "status": "table",
+          "vintage_end": 2009
+        },
+        "requirement_hours": {
+          "P50": {
+            "R-001": "324.0",
+            "R-002": "294.6",
+            "R-003": "191.3",
+            "WP-002": "40.0",
+            "WP-003": "24.0",
+            "WP-004": "12.0"
+          },
+          "P70": {
+            "R-001": "430.2",
+            "R-002": "391.2",
+            "R-003": "254.1",
+            "WP-002": "53.1",
+            "WP-003": "31.9",
+            "WP-004": "15.9"
+          },
+          "P80": {
+            "R-001": "510.7",
+            "R-002": "464.5",
+            "R-003": "301.6",
+            "WP-002": "63.1",
+            "WP-003": "37.8",
+            "WP-004": "18.9"
+          }
+        },
+        "role_hours": {
+          "devops": "116.4975024975024975024975025",
+          "engineer_qa": "457.9545408905814997185555550",
+          "project_management": "76.04775224775224775224775217",
+          "senior": "235.3763584131604436172964088"
+        },
+        "size_sfp": "127.0"
+      },
+      "gate": {
+        "adopted": "majority",
+        "adopted_sfp": "127.0",
+        "are_max": "0.1078",
+        "identical_runs": true,
+        "max_are": "0",
+        "minority": [],
+        "passed": true,
+        "run_sfp": [
+          "127.0",
+          "127.0",
+          "127.0"
+        ]
+      },
+      "internal": {
+        "correlated_diagnostic": {
+          "independence": "correlated_diagnostic",
+          "mean": "895.8865545897503511716709687",
+          "note": "derived from this run's own base hours (bottom_up(), JA CSRUH); repeatability-style diagnostic, not an independent check",
+          "percentiles": {
+            "P50": "890.7720783953939100454385061",
+            "P70": "942.1861635525437133069614250",
+            "P80": "974.7173922410154712711535976"
+          },
+          "rho": "0.3",
+          "sigma": "96.14081406681491868082859687"
+        },
+        "economics": [
+          {
+            "allowances_total": "0.00",
+            "delivery_cost": null,
+            "external_total": "0.00",
+            "formulas": {
+              "delivery_cost": "delivery_cost.sum.v1",
+              "labor_cost": "labor_cost.billed_hours_by_role_share.v1",
+              "margin": "margin.price_minus_cost_over_price.v1",
+              "markup": "markup.price_minus_cost_over_cost.v1"
+            },
+            "labor": {
+              "by_role": {
+                "devops": {
+                  "cost": null,
+                  "hours": "154.70",
+                  "rate": null
+                },
+                "engineer_qa": {
+                  "cost": null,
+                  "hours": "608.14",
+                  "rate": null
+                },
+                "project_management": {
+                  "cost": null,
+                  "hours": "100.99",
+                  "rate": null
+                },
+                "senior": {
+                  "cost": null,
+                  "hours": "312.57",
+                  "rate": null
+                }
+              },
+              "total": null
+            },
+            "margin": null,
+            "markup": null,
+            "note": "price is the engine fee before the Upwork platform gross-up, which is a platform fee and not Hoyack revenue; sell_unit is the engine or floor unit before that gross-up",
+            "price": "205870.00",
+            "reason": "no labor cost rates on the company profile",
+            "row_id": "R1@30",
+            "sell_unit": "175.00",
+            "status": "not_calculated"
+          },
+          {
+            "allowances_total": "0.00",
+            "delivery_cost": null,
+            "external_total": "0.00",
+            "formulas": {
+              "delivery_cost": "delivery_cost.sum.v1",
+              "labor_cost": "labor_cost.billed_hours_by_role_share.v1",
+              "margin": "margin.price_minus_cost_over_price.v1",
+              "markup": "markup.price_minus_cost_over_cost.v1"
+            },
+            "labor": {
+              "by_role": {
+                "devops": {
+                  "cost": null,
+                  "hours": "162.44",
+                  "rate": null
+                },
+                "engineer_qa": {
+                  "cost": null,
+                  "hours": "638.55",
+                  "rate": null
+                },
+                "project_management": {
+                  "cost": null,
+                  "hours": "106.04",
+                  "rate": null
+                },
+                "senior": {
+                  "cost": null,
+                  "hours": "328.20",
+                  "rate": null
+                }
+              },
+              "total": null
+            },
+            "margin": null,
+            "markup": null,
+            "note": "price is the engine fee before the Upwork platform gross-up, which is a platform fee and not Hoyack revenue; sell_unit is the engine or floor unit before that gross-up",
+            "price": "216163.50",
+            "reason": "no labor cost rates on the company profile",
+            "row_id": "R2@30",
+            "sell_unit": "175.00",
+            "status": "not_calculated"
+          },
+          {
+            "allowances_total": "0.00",
+            "delivery_cost": null,
+            "external_total": "0.00",
+            "formulas": {
+              "delivery_cost": "delivery_cost.sum.v1",
+              "labor_cost": "labor_cost.billed_hours_by_role_share.v1",
+              "margin": "margin.price_minus_cost_over_price.v1",
+              "markup": "markup.price_minus_cost_over_cost.v1"
+            },
+            "labor": {
+              "by_role": {
+                "devops": {
+                  "cost": null,
+                  "hours": "170.17",
+                  "rate": null
+                },
+                "engineer_qa": {
+                  "cost": null,
+                  "hours": "668.96",
+                  "rate": null
+                },
+                "project_management": {
+                  "cost": null,
+                  "hours": "111.09",
+                  "rate": null
+                },
+                "senior": {
+                  "cost": null,
+                  "hours": "343.83",
+                  "rate": null
+                }
+              },
+              "total": null
+            },
+            "margin": null,
+            "markup": null,
+            "note": "price is the engine fee before the Upwork platform gross-up, which is a platform fee and not Hoyack revenue; sell_unit is the engine or floor unit before that gross-up",
+            "price": "226457.00",
+            "reason": "no labor cost rates on the company profile",
+            "row_id": "R3@30",
+            "sell_unit": "175.00",
+            "status": "not_calculated"
+          }
+        ],
+        "economics_note": "price is the engine fee before the Upwork platform gross-up, which is a platform fee and not Hoyack revenue; sell_unit is the engine or floor unit before that gross-up",
+        "gate": {
+          "adopted": "majority",
+          "adopted_sfp": "127.0",
+          "are_max": "0.1078",
+          "identical_runs": true,
+          "max_are": "0",
+          "meaning": "agreement between repeated identification runs is repeatability, not independent validation",
+          "minority": [],
+          "passed": true,
+          "run_sfp": [
+            "127.0",
+            "127.0",
+            "127.0"
+          ]
+        },
+        "m_role": "0.9666548643199064470260322687",
+        "pdr": {
+          "ai_applicable": true,
+          "constant_ids": [
+            "pdr.t7.team_1_4.p25",
+            "pdr.t7.team_1_4.p50",
+            "pdr.t7.team_1_4.p75"
+          ],
+          "flags": [],
+          "p25": "4.9",
+          "p50": "7.4",
+          "p75": "12.4",
+          "reason": "",
+          "reference_hours": null,
+          "selection_log": [
+            "benchmark isbsg_sar2010_t7_team_1_4: isbsg_sar2010_t7, priority 1"
+          ],
+          "source": "isbsg_sar2010_t7",
+          "status": "table",
+          "vintage_end": 2009
+        },
+        "rows": [
+          {
+            "advice": null,
+            "billed_hours": "1176.400",
+            "capacity_weeks": "39.21333333333333333333333333",
+            "engine_fee": "205870.00",
+            "engine_unit": "146",
+            "flags": [],
+            "floor_bound": true,
+            "floor_weeks": "14.34",
+            "gross_up": "0.00",
+            "loaded_floor": "175",
+            "role_capacity_short": [],
+            "row_id": "R1@30",
+            "utilization": {
+              "fill": "1",
+              "scale": "0.3750000000000000000000000",
+              "term": "1",
+              "u": "0.7953125000000000000000000000"
+            },
+            "vs_standard_pct": "-5.8"
+          },
+          {
+            "advice": null,
+            "billed_hours": "1235.220",
+            "capacity_weeks": "20.587",
+            "engine_fee": "216163.50",
+            "engine_unit": "144",
+            "flags": [],
+            "floor_bound": true,
+            "floor_weeks": "14.34",
+            "gross_up": "0.00",
+            "loaded_floor": "175",
+            "role_capacity_short": [],
+            "row_id": "R2@30",
+            "utilization": {
+              "fill": "1",
+              "scale": "0.75",
+              "term": "1",
+              "u": "0.828125"
+            },
+            "vs_standard_pct": "-7.1"
+          },
+          {
+            "advice": null,
+            "billed_hours": "1294.040",
+            "capacity_weeks": "14.37822222222222222222222222",
+            "engine_fee": "226457.00",
+            "engine_unit": "143",
+            "flags": [],
+            "floor_bound": true,
+            "floor_weeks": "14.34",
+            "gross_up": "0.00",
+            "loaded_floor": "175",
+            "role_capacity_short": [],
+            "row_id": "R3@30",
+            "utilization": {
+              "fill": "1",
+              "scale": "1",
+              "term": "1",
+              "u": "0.8500"
+            },
+            "vs_standard_pct": "-7.7"
+          }
+        ]
+      },
+      "menu": {
+        "rows": 3
+      },
+      "packages": [
+        {
+          "alternatives_rejected": [
+            {
+              "method": "bottom_up",
+              "reason": "the functions are not yet broken into tasks"
+            }
+          ],
+          "base_hours": "809.8761540489966885905972202",
+          "cohort_id": "isbsg_sar2010_t7_team_1_4",
+          "comparables": [],
+          "counting": {
+            "boundary": "The web application and its database.",
+            "edition": "IFPUG Simple Function Points as implemented (ifpug-sfp-pm-2.1)",
+            "method": "ifpug_sfp"
+          },
+          "coverage": [
+            "functional.plan",
+            "functional.specify",
+            "functional.design",
+            "functional.build",
+            "functional.test",
+            "functional.implement"
+          ],
+          "evidence_status": "judgment",
+          "judgment_range": null,
+          "lines": [],
+          "method": "sfp_parametric",
+          "package_class": "functional",
+          "package_id": "WP-001",
+          "r_ids": [
+            "R-001",
+            "R-002",
+            "R-003"
+          ],
+          "rationale": "The scope is countable user functions with a published benchmark.",
+          "role_hours": {
+            "devops": "84.49750249750249750249750250",
+            "engineer_qa": "457.9545408905814997185555550",
+            "project_management": "76.04775224775224775224775217",
+            "senior": "191.3763584131604436172964088"
+          },
+          "size_sfp": "127.0",
+          "title": "Application features",
+          "warnings": []
+        },
+        {
+          "alternatives_rejected": [
+            {
+              "method": "analogy",
+              "reason": "no comparable project on record"
+            }
+          ],
+          "base_hours": "40",
+          "comparables": [],
+          "coverage": [
+            "delivery.environments",
+            "delivery.ci_cd",
+            "delivery.handoff"
+          ],
+          "evidence_status": "judgment",
+          "judgment_range": null,
+          "lines": [
+            {
+              "coverage_key": "delivery.environments",
+              "evidence_status": "judgment",
+              "hours": "16",
+              "hours_per_unit": "8",
+              "index": 0,
+              "quantity": "2",
+              "role": "devops",
+              "unit": "environment"
+            },
+            {
+              "coverage_key": "delivery.ci_cd",
+              "evidence_status": "judgment",
+              "hours": "16",
+              "hours_per_unit": "16",
+              "index": 1,
+              "quantity": "1",
+              "role": "devops",
+              "unit": "pipeline"
+            },
+            {
+              "coverage_key": "delivery.handoff",
+              "evidence_status": "judgment",
+              "hours": "8",
+              "hours_per_unit": "8",
+              "index": 2,
+              "quantity": "1",
+              "role": "senior",
+              "unit": "session"
+            }
+          ],
+          "method": "bottom_up",
+          "package_class": "delivery",
+          "package_id": "WP-002",
+          "r_ids": [],
+          "rationale": "Known delivery tasks with known effort.",
+          "role_hours": {
+            "devops": "32",
+            "engineer_qa": "0",
+            "project_management": "0",
+            "senior": "8"
+          },
+          "title": "Delivery setup",
+          "warnings": []
+        },
+        {
+          "alternatives_rejected": [
+            {
+              "method": "analogy",
+              "reason": "no comparable project on record"
+            }
+          ],
+          "base_hours": "24",
+          "comparables": [],
+          "coverage": [
+            "nfr.security"
+          ],
+          "evidence_status": "judgment",
+          "judgment_range": [
+            "16",
+            "24",
+            "40"
+          ],
+          "lines": [],
+          "method": "expert_judgment",
+          "package_class": "nfr",
+          "package_id": "WP-003",
+          "r_ids": [],
+          "rationale": "No benchmark covers this review.",
+          "role_hours": {
+            "devops": "0",
+            "engineer_qa": "0",
+            "project_management": "0",
+            "senior": "24"
+          },
+          "title": "Security review",
+          "warnings": []
+        },
+        {
+          "alternatives_rejected": [
+            {
+              "method": "analogy",
+              "reason": "no comparable project on record"
+            }
+          ],
+          "base_hours": "12",
+          "comparables": [],
+          "coverage": [
+            "ai_oversight.review"
+          ],
+          "evidence_status": "judgment",
+          "judgment_range": null,
+          "lines": [
+            {
+              "coverage_key": "ai_oversight.review",
+              "evidence_status": "judgment",
+              "hours": "12",
+              "hours_per_unit": "4",
+              "index": 0,
+              "quantity": "3",
+              "role": "senior",
+              "unit": "requirement"
+            }
+          ],
+          "method": "bottom_up",
+          "package_class": "ai_oversight",
+          "package_id": "WP-004",
+          "r_ids": [],
+          "rationale": "Each requirement's generated code is reviewed once by a senior engineer.",
+          "role_hours": {
+            "devops": "0",
+            "engineer_qa": "0",
+            "project_management": "0",
+            "senior": "12"
+          },
+          "title": "Review of AI output",
+          "warnings": []
+        }
+      ],
+      "schedule": {
+        "chain": [
+          "R-001"
+        ],
+        "note": "elapsed time only; effort hours are unchanged by waits, availability or target dates",
+        "waits": {}
+      },
+      "validate": [
+        {
+          "blocking": [],
+          "run": 1,
+          "sfp": "127.0",
+          "warnings": []
+        },
+        {
+          "blocking": [],
+          "run": 2,
+          "sfp": "127.0",
+          "warnings": []
+        },
+        {
+          "blocking": [],
+          "run": 3,
+          "sfp": "127.0",
+          "warnings": []
+        }
+      ]
+    },
+    "outputs_sha256": "1868065682703223d29bab477f8b75cc5ee5e7be388f4fde245c06feedca788d",
+    "proposal_id": "8ed076eb-255b-4f75-8895-968920cb5719",
+    "reason": null,
+    "schema_version": 2,
+    "status": "complete",
+    "versions": {
+      "constants_sha256": "31a2257c5a5322ed66d77ee3a8f673f2bfd87c4bd0a2d9f8f2dd19bd0f93560b",
+      "engine": "ws3a-1",
+      "methods_catalog": "methods.v1+coverage.v1+cohorts.v1+conversions.v1",
+      "methods_engine": "mm-1",
+      "plan": "v1.4"
+    }
+  }
+}
