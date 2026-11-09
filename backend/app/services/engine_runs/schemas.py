@@ -9,9 +9,12 @@ from uuid import UUID
 
 from pydantic import Field, field_validator, model_validator
 
+from app.estimation.ai.schemas import AiScenarioInput
+from app.estimation.compute.schemas import ComputeBudget
 from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement
 from app.estimation.methods.packages import CostInputs, Exclusion, LaborCostBasis, Role, WorkPackageInput
 from app.estimation.methods.plain import FIGURES, Strict as _Strict, plain_text as _plain_text  # noqa: F401  (re-exported)
+from app.estimation.risk.schemas import RiskModelInput
 
 
 class RequirementInput(_Strict):
@@ -151,6 +154,22 @@ class Commercial(_Strict):
     advance_percent: Decimal = Decimal("20")
 
 
+class QuotePolicy(_Strict):
+    version: Literal["quote.v1"] = "quote.v1"
+    percentile: Literal[50, 70, 80] = 70
+
+
+class ScenarioInput(_Strict):
+    """Service-stamped comparison lineage, never caller-controlled scenario metadata."""
+
+    base_run_id: UUID
+    comparison_id: UUID
+    driver: Literal[
+        "no_ai", "ai_effect", "sfp_size_multiplier", "pdr_multiplier", "package_hours_multiplier",
+        "risk_probability", "risk_impact_multiplier", "role_availability", "package_wait_weeks",
+    ]
+
+
 class EngineRunInput(_Strict):
     requirements: list[RequirementInput] = Field(min_length=1)
     runs: list[FunctionList] = Field(min_length=3, max_length=3)
@@ -165,6 +184,11 @@ class EngineRunInput(_Strict):
     exclusions: list[Exclusion] = []
     costs: CostInputs | None = None
     labor_cost: LaborCostBasis | None = None  # stamped by the service
+    ai: AiScenarioInput | None = Field(default=None, exclude_if=lambda value: value is None)
+    risk_model: RiskModelInput | None = Field(default=None, exclude_if=lambda value: value is None)
+    compute: list[ComputeBudget] = Field(default_factory=list, exclude_if=lambda value: not value)
+    quote_policy: QuotePolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    scenario: ScenarioInput | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def work_packages(self) -> "EngineRunInput":
@@ -175,6 +199,9 @@ class EngineRunInput(_Strict):
                 raise ValueError("capacity.role_availability needs work packages")
             if self.estimate.lane != EstimateSettings.model_fields["lane"].default:
                 raise ValueError("estimate.lane needs work packages")
+            if self.ai is not None or self.risk_model is not None or self.compute \
+                    or self.quote_policy is not None or self.scenario is not None:
+                raise ValueError("ai, risk_model, compute, quote_policy and scenario require work packages")
             return self
         if self.estimate.milestone_plan is not None:
             raise ValueError("estimate.milestone_plan is not supported with work packages yet")
@@ -196,7 +223,54 @@ class EngineRunInput(_Strict):
             unknown = [r for r in exclusion.r_ids if r not in r_ids]
             if unknown:
                 raise ValueError(f"exclusion {exclusion.coverage_key} names unknown requirements: {', '.join(unknown)}")
+        self._validate_phase3(set(ids))
         return self
+
+    def _validate_phase3(self, package_ids: set[str]) -> None:
+        packages = {package.package_id: package for package in self.packages or []}
+        if self.risk_model is not None:
+            uncertainty_ids = {entry.package_id for entry in self.risk_model.packages}
+            missing = sorted(package_ids - uncertainty_ids)
+            unknown = sorted(uncertainty_ids - package_ids)
+            if missing:
+                raise ValueError(f"missing package uncertainty: {', '.join(missing)}")
+            if unknown:
+                raise ValueError(f"unknown package uncertainty: {', '.join(unknown)}")
+        purposes = [budget.purpose for budget in self.compute]
+        if len(set(purposes)) != len(purposes):
+            raise ValueError("duplicate compute purpose")
+        usage_ids = [entry.usage_id for budget in self.compute for entry in budget.usage]
+        if len(set(usage_ids)) != len(usage_ids):
+            raise ValueError("duplicate compute usage")
+        if self.ai is None:
+            return
+        for application in self.ai.applications:
+            for target in application.targets:
+                if target.package_id not in packages:
+                    raise ValueError(f"unknown AI target package: {target.package_id}")
+                package = packages[target.package_id]
+                if package.method not in ("sfp_parametric", "bottom_up"):
+                    raise ValueError("AI targeting requires sfp_parametric or bottom_up package decomposition")
+                if package.method == "sfp_parametric":
+                    if target.coverage_key not in ("functional.specify", "functional.design", "functional.build"):
+                        raise ValueError("SFP AI coverage_key must be functional.specify, functional.design or functional.build")
+                    if target.r_id is None:
+                        raise ValueError("SFP AI target requires r_id")
+                    if target.r_id not in package.r_ids:
+                        raise ValueError(f"SFP AI target names unknown requirement: {target.r_id}")
+                else:
+                    if target.r_id is not None:
+                        raise ValueError("non-SFP AI target takes no r_id")
+                    if target.coverage_key not in {line.coverage_key for line in package.lines}:
+                        raise ValueError(f"AI target coverage_key has no bottom_up line in {package.package_id}: {target.coverage_key}")
+            for disposition in application.oversight:
+                if disposition.package_id is None:
+                    continue
+                if disposition.package_id not in packages:
+                    raise ValueError(f"unknown oversight package: {disposition.package_id}")
+                package = packages[disposition.package_id]
+                if package.package_class != "ai_oversight" or disposition.key not in package.covers:
+                    raise ValueError(f"{disposition.package_id} does not cover {disposition.key}")
 
     @model_validator(mode="after")
     def unique_requirements(self) -> "EngineRunInput":
