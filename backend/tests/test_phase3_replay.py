@@ -170,3 +170,28 @@ def test_archived_phase2_cohort_without_ai_metadata_still_replays(db, monkeypatc
     result = replay_run(session, proposal.id, run.id)
     assert result.status == "reproduced"
     assert result.replayed_sha256 == run.outputs_sha256
+
+
+@pytest.mark.parametrize("key", ["files", "method_files", "ai_files", "risk_files", "compute_price_files"])
+def test_replay_rejects_tampered_archived_bytes_before_parsing(db, key):  # noqa: F811
+    session, proposal = db
+    run = service.create_run(session, proposal.id, phase3_input())
+    entry = json.loads(run.artifacts_json)[key][0]
+    artifact = session.get(EstimationArtifact, entry["sha256"])
+    content = artifact.content
+    if key == "risk_files":
+        old = b'convergence_threshold: "0.05"'
+        assert old in content
+        content = content.replace(old, b'convergence_threshold: "1"', 1)  # would flip this run's convergence output
+        assert yaml.safe_load(content)["convergence_threshold"] == "1"
+    elif key == "compute_price_files":
+        content = content.replace(b"version: compute-prices.v1", b"version: compute-prices.tampered", 1)
+        assert yaml.safe_load(content)["version"] == "compute-prices.tampered"  # valid but unused by Task 7 pricing
+    else:
+        content += b"\n# tampered archived bytes\n"
+    raw_update(session, "UPDATE estimation_artifact SET content = :content WHERE sha256 = :sha",
+               content=content, sha=entry["sha256"])
+    result = replay_run(session, proposal.id, run.id)
+    assert result.status == "not_replayable"
+    assert entry["name"] in result.reason
+    assert "content hash does not match the manifest" in result.reason

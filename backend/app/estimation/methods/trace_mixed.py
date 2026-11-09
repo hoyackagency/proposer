@@ -14,14 +14,18 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Callable, Iterable
 
+from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import ROLES, Estimate
 from app.estimation.engine.schemas import ItemClassification
 from app.estimation.methods.aggregate import SFP_METHOD, MixedEstimate
 from app.estimation.methods.calculators import PackageEstimate
 from app.estimation.registry import Registry
+from app.estimation.risk.catalog_loader import RiskPolicy
+from app.estimation.risk.schemas import RiskModelInput
+from app.estimation.risk.simulation import simulate
 from app.estimation.trace import (
-    ALLOCATION_NOTE, P50_NOTE, CalculationNode, NodeInput, _Builder, _close, multiplier_node, reconcile_core,
-    trace_estimate, trace_nodes, weakest,
+    ALLOCATION_NOTE, EVIDENCE_ORDER, P50_NOTE, CalculationNode, NodeInput, _Builder, _close, multiplier_node,
+    reconcile_core, trace_estimate, trace_nodes, weakest,
 )
 
 RATE_NODE = "benchmark.rate_per_sfp"
@@ -158,12 +162,28 @@ def _policy_input(name: str, value: str, assertion: str, status: str = "judgment
     return NodeInput(name=name, value=value, unit="policy", assertion_id=assertion), status
 
 
+def _basis_inputs(basis, prefix: str):
+    inputs = [_policy_input("basis_note", basis.note, f"{prefix}.basis.note", basis.status)]
+    for name in ("source_id", "locator"):
+        value = getattr(basis, name)
+        if value is not None:
+            inputs.append(_policy_input(name, value, f"{prefix}.basis.{name}", basis.status))
+    return inputs
+
+
 def _risk_trace(b: _Builder, mixed: MixedEstimate) -> None:
     """Persist model parameters and simulation summaries, never the per-trial samples."""
     simulation = mixed.simulation
     model = mixed.risk_model
-    assert simulation is not None and model is not None
+    policy = mixed.risk_policy
+    assert simulation is not None and model is not None and policy is not None
     parameters = []
+    for driver in model.drivers:
+        node_id = f"risk.driver.{driver.driver_id}"
+        b.add(node_id, "risk.shared_driver.v1",
+              [_policy_input("driver_id", driver.driver_id, f"{node_id}.id"),
+               _policy_input("title", driver.title, f"{node_id}.title")], Decimal(0), "ratio")
+        parameters.append(b.node("driver", node_id, "ratio"))
     for entry in model.packages:
         node_id = f"risk.package.{entry.package_id}.distribution"
         inputs = [b.literal("p50", entry.p50, "ratio", assertion=f"{node_id}.p50", status=entry.basis.status)]
@@ -176,6 +196,7 @@ def _risk_trace(b: _Builder, mixed: MixedEstimate) -> None:
             if entry.driver_id is not None:
                 inputs.append(_policy_input("shared_driver", entry.driver_id, f"risk.driver.{entry.driver_id}",
                                             entry.basis.status))
+        inputs += _basis_inputs(entry.basis, node_id)
         b.add(node_id, f"risk.{entry.distribution}.parameters.v1", inputs, entry.p50, "ratio", note=entry.rationale)
         parameters.append(b.node("distribution", node_id, "ratio"))
     for event in model.events:
@@ -189,9 +210,15 @@ def _risk_trace(b: _Builder, mixed: MixedEstimate) -> None:
                       status=event.impact_basis.status),
             b.literal("high_hours", event.high_hours, "person_hour", assertion=f"{node_id}.high",
                       status=event.impact_basis.status),
+            _policy_input("title", event.title, f"{node_id}.title", event.impact_basis.status),
+            _policy_input("driver", event.driver, f"{node_id}.driver", event.impact_basis.status),
+            _policy_input("owner", event.owner, f"{node_id}.owner", event.impact_basis.status),
+            _policy_input("treatment", event.treatment, f"{node_id}.treatment", event.impact_basis.status),
+            _policy_input("overlap", event.overlap, f"{node_id}.overlap", event.impact_basis.status),
         ]
         inputs += [b.literal(f"share.{a.package_id}", a.share, "fraction", assertion=f"{node_id}.share.{a.package_id}",
                              status=event.impact_basis.status) for a in event.allocations]
+        inputs += _basis_inputs(event.impact_basis, node_id)
         b.add(node_id, "risk.triangular.parameters.v1", inputs, event.mode_hours, "person_hour",
               note=f"{event.treatment}; overlap={event.overlap}")
         parameters.append(b.node("event", node_id, "person_hour"))
@@ -201,13 +228,24 @@ def _risk_trace(b: _Builder, mixed: MixedEstimate) -> None:
                             status=allowance.basis.status)]
         inputs += [b.literal(f"share.{a.package_id}", a.share, "fraction", assertion=f"{node_id}.share.{a.package_id}",
                              status=allowance.basis.status) for a in allowance.allocations]
+        inputs.append(_policy_input("covered_risks", ",".join(allowance.risk_ids), f"{node_id}.risk_ids",
+                                    allowance.basis.status))
+        inputs += _basis_inputs(allowance.basis, node_id)
         b.add(node_id, "risk.deterministic_allowance.v1", inputs, allowance.hours, "person_hour")
         parameters.append(b.node("allowance", node_id, "person_hour"))
     b.add("risk.simulation", "monte_carlo.splitmix64_acklam.summary.v1",
           [b.node("adjusted_base", "effort.base_total", "person_hour"), *parameters,
            b.literal("seed", Decimal(simulation.seed), "count", assertion="risk.seed", status="judgment"),
            b.literal("trials", Decimal(simulation.trials), "count", assertion="risk.trials", status="judgment"),
-           _policy_input("algorithm", simulation.algorithm, "risk.policy.algorithm")],
+           _policy_input("algorithm", simulation.algorithm, "risk.policy.algorithm"),
+           _policy_input("policy_version", policy.version, "risk.policy.version"),
+           _policy_input("quantile_rule", policy.quantile_rule, "risk.policy.quantile_rule"),
+           _policy_input("allocation_rule", policy.allocation_rule, "risk.policy.allocation_rule"),
+           _policy_input("convergence_rule", policy.convergence_rule, "risk.policy.convergence_rule"),
+           b.literal("convergence_threshold", policy.convergence_threshold, "fraction",
+                     assertion="risk.policy.convergence_threshold", status="judgment"),
+           b.literal("convergence_batches", Decimal(policy.convergence_batches), "count",
+                     assertion="risk.policy.convergence_batches", status="judgment")],
           mixed.base, "person_hour", use_status=simulation.use_status,
           note=f"{simulation.trials} trials; seed {simulation.seed}; no per-trial nodes persisted")
     for percentile, total in simulation.totals.items():
@@ -230,7 +268,7 @@ def _risk_trace(b: _Builder, mixed: MixedEstimate) -> None:
 def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, ItemClassification], state: str,
                       adopted: str) -> list[CalculationNode]:
     """The calculation nodes of a mixed estimate, upstream first. ``adopted`` is as in build_trace."""
-    b = _Builder(reg, f"identification.{adopted}")
+    b = _Builder(reg, f"identification.{adopted}", record_input_evidence=mixed.uncertainty_method is not None)
     line_source: dict[str, str] = {}
     role_sources: dict[str, list[str]] = {role: [] for role in ROLES}
     sfp_lines: set[str] = set()
@@ -298,12 +336,238 @@ def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, It
     return b.nodes
 
 
+def _same_input(actual: str, expected) -> bool:
+    if isinstance(expected, (Decimal, int)) and not isinstance(expected, bool):
+        try:
+            return Decimal(actual) == Decimal(expected)
+        except (ArithmeticError, ValueError):
+            return False
+    return actual == expected
+
+
+def _expected_basis(basis) -> dict:
+    expected = {"basis_note": basis.note}
+    for name in ("source_id", "locator"):
+        value = getattr(basis, name)
+        if value is not None:
+            expected[name] = value
+    return expected
+
+
+def _check_risk_node(problems: list[str], found: dict[str, CalculationNode], node_id: str, formula: str,
+                     inputs: dict, *, output: Decimal | None = None, evidence: str | None = None,
+                     note: str | None = None, check_note: bool = False) -> None:
+    node = found.get(node_id)
+    if node is None:
+        problems.append(f"{node_id}: node missing")
+        return
+    if node.formula_id != formula:
+        problems.append(f"{node_id}: formula {node.formula_id} does not match outputs risk model {formula}")
+    actual = {item.name: item.value for item in node.inputs}
+    if set(actual) != set(inputs):
+        problems.append(f"{node_id}: input names {sorted(actual)} do not match outputs risk model {sorted(inputs)}")
+    for name, expected in inputs.items():
+        if name in actual and not _same_input(actual[name], expected):
+            problems.append(f"{node_id}: input {name} = {actual[name]} does not match outputs risk model {expected}")
+    if output is not None and Decimal(node.output.value) != output:
+        problems.append(f"{node_id}: output {node.output.value} does not match outputs risk model {output}")
+    if evidence is not None and node.evidence_status != evidence:
+        problems.append(f"{node_id}: evidence {node.evidence_status} does not match outputs risk model {evidence}")
+    if (check_note or note is not None) and node.note != note:
+        problems.append(f"{node_id}: note does not match outputs risk model")
+
+
+def _check_risk_model_trace(found: dict[str, CalculationNode], model: RiskModelInput, risk: dict) -> list[str]:
+    problems: list[str] = []
+    for driver in model.drivers:
+        _check_risk_node(problems, found, f"risk.driver.{driver.driver_id}", "risk.shared_driver.v1",
+                         {"driver_id": driver.driver_id, "title": driver.title}, output=Decimal(0))
+    for entry in model.packages:
+        inputs = {"p50": entry.p50, **_expected_basis(entry.basis)}
+        if entry.distribution == "split_lognormal":
+            inputs.update(p10=entry.p10, p90=entry.p90, loading=entry.loading)
+            if entry.driver_id is not None:
+                inputs["shared_driver"] = entry.driver_id
+        _check_risk_node(problems, found, f"risk.package.{entry.package_id}.distribution",
+                         f"risk.{entry.distribution}.parameters.v1", inputs, output=entry.p50,
+                         evidence=entry.basis.status, note=entry.rationale, check_note=True)
+    for event in model.events:
+        node_id = f"risk.event.{event.risk_id}.impact"
+        inputs = {
+            "probability": event.probability, "low_hours": event.low_hours, "mode_hours": event.mode_hours,
+            "high_hours": event.high_hours, "title": event.title, "driver": event.driver, "owner": event.owner,
+            "treatment": event.treatment, "overlap": event.overlap, **_expected_basis(event.impact_basis),
+            **{f"share.{a.package_id}": a.share for a in event.allocations},
+        }
+        _check_risk_node(problems, found, node_id, "risk.triangular.parameters.v1", inputs,
+                         output=event.mode_hours, evidence=event.impact_basis.status,
+                         note=f"{event.treatment}; overlap={event.overlap}")
+    for index, allowance in enumerate(model.allowances):
+        inputs = {
+            "hours": allowance.hours, "covered_risks": ",".join(allowance.risk_ids),
+            **_expected_basis(allowance.basis),
+            **{f"share.{a.package_id}": a.share for a in allowance.allocations},
+        }
+        _check_risk_node(problems, found, f"risk.allowance.{index}", "risk.deterministic_allowance.v1", inputs,
+                         output=allowance.hours, evidence=allowance.basis.status)
+    summary = found.get("risk.simulation")
+    if summary is not None:
+        inputs = {item.name: item.value for item in summary.inputs}
+        batches = risk["convergence"]["batches"]["P50"]["batch_quantiles"]
+        expected = {
+            "algorithm": risk["algorithm"], "seed": risk["seed"], "trials": risk["trials"],
+            "quantile_rule": risk["quantile_rule"], "allocation_rule": risk["allocation_rule"],
+            "convergence_rule": risk["convergence"]["rule"],
+            "convergence_threshold": Decimal(risk["convergence"]["threshold"]),
+            "convergence_batches": len(batches),
+        }
+        for name, value in expected.items():
+            if name not in inputs or not _same_input(inputs[name], value):
+                problems.append(f"risk.simulation: input {name} does not match outputs risk policy")
+        if "policy_version" not in inputs:
+            problems.append("risk.simulation: archived risk policy version is missing")
+    quantile_formulas = {"sorted_linear.v1": "simulation.quantile.sorted_linear.v1"}
+    allocation_formulas = {"variance_contribution.v1": "simulation.variance_contribution.v1"}
+    convergence_formulas = {"ten_batch_relative_spread.v1": "simulation.ten_batch_relative_spread.v1"}
+    for label in risk["totals"]:
+        node = found.get(f"risk.quantile.{label}")
+        if node is not None:
+            expected_formula = quantile_formulas.get(risk["quantile_rule"])
+            if node.formula_id != expected_formula:
+                problems.append(f"risk.quantile.{label}: formula does not match outputs risk quantile_rule")
+            percentile = next((item for item in node.inputs if item.name == "percentile"), None)
+            if percentile is None or percentile.value != str(int(label[1:])):
+                problems.append(f"risk.quantile.{label}: percentile input does not match its node ID")
+        convergence = found.get(f"risk.convergence.{label}")
+        if convergence is not None and convergence.formula_id != convergence_formulas.get(risk["convergence"]["rule"]):
+            problems.append(f"risk.convergence.{label}: formula does not match outputs risk convergence rule")
+    for line in risk["allocation_weights"]:
+        node = found.get(f"risk.allocation.{line}")
+        if node is not None and node.formula_id != allocation_formulas.get(risk["allocation_rule"]):
+            problems.append(f"risk.allocation.{line}: formula does not match outputs risk allocation_rule")
+    return problems
+
+
+def _simulation_policy(risk: dict, outputs: dict) -> RiskPolicy:
+    trials = int(risk["trials"])
+    batches = len(risk["convergence"]["batches"]["P50"]["batch_quantiles"])
+    uncertainty = outputs["uncertainty"]
+    return RiskPolicy(
+        version="stored-run-policy", algorithm=risk["algorithm"], default_trials=trials, max_trials=trials,
+        quantile_rule=risk["quantile_rule"], convergence_batches=batches,
+        convergence_rule=risk["convergence"]["rule"],
+        convergence_threshold=Decimal(risk["convergence"]["threshold"]), allocation_rule=risk["allocation_rule"],
+        quote_version=uncertainty["quote_policy"]["version"],
+        default_quote_percentile=uncertainty["quote_policy"]["percentile"],
+        uncertainty_display=uncertainty["label"],
+    )
+
+
+def _simulation_bases(found: dict[str, CalculationNode], outputs: dict) -> tuple[dict[str, Decimal], dict[str, str]]:
+    prefix, suffix = "effort.line.", ".base"
+    bases = {node_id[len(prefix):-len(suffix)]: Decimal(node.output.value)
+             for node_id, node in found.items() if node_id.startswith(prefix) and node_id.endswith(suffix)}
+    owners = {}
+    for package in outputs.get("packages", []):
+        package_id = package["package_id"]
+        if package.get("method") == SFP_METHOD:
+            for r_id in package.get("r_ids", []):
+                if r_id in bases:
+                    owners[r_id] = package_id
+        elif package_id in bases:
+            owners[package_id] = package_id
+    return bases, owners
+
+
+def _reconcile_simulation(found: dict[str, CalculationNode], outputs: dict, model: RiskModelInput) -> list[str]:
+    risk = outputs["risk"]
+    problems: list[str] = []
+    bases, line_package = _simulation_bases(found, outputs)
+    if set(bases) != set(line_package):
+        return [f"risk.simulation: line-package mapping {sorted(line_package)} does not cover {sorted(bases)}"]
+    try:
+        expected = simulate(bases, line_package, model, _simulation_policy(risk, outputs))
+    except (EstimationError, ArithmeticError, ValueError, TypeError) as exc:
+        return [f"risk.simulation: deterministic recomputation failed: {type(exc).__name__}: {exc}"]
+
+    def numeric(label: str, actual, wanted: Decimal) -> None:
+        try:
+            matches = Decimal(str(actual)) == wanted
+        except (ArithmeticError, ValueError):
+            matches = False
+        if not matches:
+            problems.append(f"{label}: {actual} does not match deterministic simulation {wanted}")
+
+    if risk["algorithm"] != expected.algorithm:
+        problems.append("outputs risk algorithm does not match deterministic simulation")
+    numeric("risk.seed", risk["seed"], Decimal(expected.seed))
+    numeric("risk.trials", risk["trials"], Decimal(expected.trials))
+    for percentile, wanted in expected.totals.items():
+        label = f"P{percentile}"
+        numeric(f"outputs risk totals.{label}", risk["totals"].get(label), wanted)
+        node = found.get(f"risk.quantile.{label}")
+        if node is None:
+            problems.append(f"risk.quantile.{label}: node missing")
+        else:
+            numeric(f"risk.quantile.{label}", node.output.value, wanted)
+        statistics = expected.batch_statistics[percentile]
+        recorded = risk["convergence"]["batches"].get(label, {})
+        actual_batches = recorded.get("batch_quantiles", [])
+        wanted_batches = statistics["batch_quantiles"]
+        if len(actual_batches) != len(wanted_batches) or any(
+            Decimal(str(actual)) != wanted for actual, wanted in zip(actual_batches, wanted_batches)
+        ):
+            problems.append(f"outputs risk convergence.{label}.batch_quantiles: deterministic simulation mismatch")
+        numeric(f"outputs risk convergence.{label}.relative_spread", recorded.get("relative_spread"),
+                statistics["relative_spread"])
+        convergence = found.get(f"risk.convergence.{label}")
+        if convergence is not None:
+            numeric(f"risk.convergence.{label}", convergence.output.value, statistics["relative_spread"])
+    if risk["converged"] != expected.converged or risk["convergence"]["converged"] != expected.converged:
+        problems.append("outputs risk convergence: converged flag does not match deterministic simulation")
+    if risk["use_status"] != expected.use_status or list(risk["warnings"]) != list(expected.warnings):
+        problems.append("outputs risk use_status/warnings do not match deterministic simulation")
+    if set(risk["allocation_weights"]) != set(expected.allocation_weights):
+        problems.append("outputs risk allocation_weights: line keys do not match deterministic simulation")
+    for line, wanted in expected.allocation_weights.items():
+        numeric(f"outputs risk allocation_weights.{line}", risk["allocation_weights"].get(line), wanted)
+        node = found.get(f"risk.allocation.{line}")
+        if node is None:
+            problems.append(f"risk.allocation.{line}: node missing")
+        else:
+            numeric(f"risk.allocation.{line}", node.output.value, wanted)
+    return problems
+
+
+def _ai_identity_problems(detail: dict) -> list[str]:
+    eligible = Decimal(detail["baseline_eligible"])
+    adjusted = Decimal(detail["adjusted_eligible"])
+    unaffected = Decimal(detail["unaffected"])
+    expected = {
+        "baseline": eligible + unaffected,
+        "resultant": adjusted + unaffected,
+        "adjustment": adjusted - eligible,
+        "savings": eligible - adjusted,
+        "added": max(adjusted - eligible, Decimal(0)),
+    }
+    problems = []
+    for name, wanted in expected.items():
+        actual = Decimal(detail[name])
+        if actual != wanted:
+            problems.append(f"outputs AI {name}: {actual} does not satisfy AI identity {wanted}")
+    if Decimal(detail["savings"]) != -Decimal(detail["adjustment"]):
+        problems.append("outputs AI savings/adjustment: signed identities contradict each other")
+    return problems
+
+
 def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[str]:
     problems: list[str] = []
+    phase3 = "uncertainty" in outputs
 
-    def check(node: CalculationNode, calculated: Decimal) -> None:
+    def check(node: CalculationNode, calculated: Decimal, *, terms: int | None = None) -> None:
         expected = Decimal(node.output.value)
-        if not _close(calculated, expected, max(len(node.inputs), 1)):
+        tolerance = max(len(node.inputs), 1) if terms is None else terms
+        if not _close(calculated, expected, tolerance):
             problems.append(f"{node.node_id}: leaf arithmetic = {calculated} but node = {expected}")
 
     def external(node_id: str, value, label: str) -> None:
@@ -316,8 +580,11 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
     for node in found.values():
         values: dict[str, Decimal] = {}
         linked: list[Decimal] = []
+        evidence: list[str] = []
         for item in node.inputs:
             if item.from_node is None:
+                if item.evidence_status is not None:
+                    evidence.append(item.evidence_status)
                 try:
                     values[item.name] = Decimal(item.value)
                 except (ArithmeticError, ValueError):
@@ -327,6 +594,7 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
             if parent is None:
                 problems.append(f"{node.node_id}: parent {item.from_node} is missing")
                 continue
+            evidence.append(item.evidence_status or parent.evidence_status)
             value = Decimal(parent.output.value)
             values[item.name] = value
             linked.append(value)
@@ -334,9 +602,27 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
                 problems.append(f"{node.node_id}: input {item.name} = {item.value} but {item.from_node} = {value}")
             if parent.use_status == "scenario_only" and node.use_status != "scenario_only":
                 problems.append(f"{node.node_id}: scenario-only parent {item.from_node} did not propagate")
+        if phase3 or evidence:
+            expected_evidence = weakest(evidence) or "judgment"
+            if phase3 and node.evidence_status != expected_evidence:
+                problems.append(f"{node.node_id}: evidence {node.evidence_status} does not match weakest input "
+                                f"{expected_evidence}")
+            elif EVIDENCE_ORDER.index(node.evidence_status) < EVIDENCE_ORDER.index(expected_evidence):
+                problems.append(f"{node.node_id}: evidence {node.evidence_status} is stronger than parent evidence "
+                                f"{expected_evidence}")
         formula = node.formula_id
-        if formula == "sum.v1":
+        if formula in ("sum.v1", "sfp.sum.v1"):
             check(node, sum(linked, Decimal(0)))
+        elif formula == "sfp.item_weight.v1":
+            check(node, values["weight"])
+        elif formula == "effort.level1.size_times_pdr.v1":
+            check(node, values["size"] * values["pdr_p50"])
+        elif formula == "activity_split.ratio.v1":
+            check(node, Decimal(0) if node.note == "excluded" else values["level1"] * values["ratio"] / values["ratio_sum"])
+        elif formula == "unit_conversion.factor.v1":
+            check(node, values["size"] * values["factor"])
+        elif formula == "unit_conversion.rate_per_size.v1":
+            check(node, values["pdr_p50"] * values["factor"])
         elif formula in ("effort.item_base.sum_minus_ai.v1", "roles.k_role_map.v1"):
             terms = [(-value if item.name.endswith(".ai_reduction") else value)
                      for item, value in zip((i for i in node.inputs if i.from_node), linked)]
@@ -344,6 +630,10 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
             check(node, calculated)
         elif formula == "bottom_up.quantity_times_rate.v1":
             check(node, values["quantity"] * values["hours_per_unit"])
+        elif formula == "bottom_up.apply_ai_adjustment.v1":
+            check(node, values["unadjusted_hours"] - values["signed_reduction"], terms=4)
+        elif formula == "ai.reduce_by_r.v1":
+            check(node, values["baseline_hours"] * values["r"])
         elif formula == "ai.reduction.baseline_minus_adjusted.v1":
             first, second = linked
             check(node, first - second)
@@ -383,20 +673,35 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
     ai = outputs.get("ai")
     if ai is not None:
         for detail in ai.get("adjustments", []):
+            problems.extend(_ai_identity_problems(detail))
             target = detail["target"]
             activity = target["coverage_key"].removeprefix("functional.")
             if "item_id" in detail:
                 stem = f"pkg.{target['package_id']}.ai.item.{detail['item_id']}.{activity}"
                 adjusted_id, reduction_id = f"{stem}.adjusted", stem
+                baseline_id = f"pkg.{target['package_id']}.effort.item.{detail['item_id']}.{activity}"
             else:
                 stem = f"package.{target['package_id']}.line.{detail['line_index']}"
                 adjusted_id, reduction_id = f"{stem}.ai", f"{stem}.ai_reduction"
+                baseline_id = f"{stem}.unadjusted"
+            external(baseline_id, detail["baseline_eligible"], "outputs AI baseline_eligible")
             external(adjusted_id, detail["adjusted_eligible"], "outputs AI adjusted_eligible")
             external(reduction_id, detail["savings"], "outputs AI signed savings")
             node = found.get(adjusted_id)
-            if node is not None and (node.evidence_status != detail["evidence_status"]
-                                     or node.use_status != detail["use_status"]):
-                problems.append(f"{adjusted_id}: evidence/use status does not match outputs AI adjustment")
+            if node is not None:
+                if node.formula_id != detail["formula"]:
+                    problems.append(f"{adjusted_id}: formula does not match outputs AI adjustment")
+                expected_note = f"{detail['assumption_id']} {detail['assumption_version']}; {detail['original_metric']}"
+                if node.note != expected_note:
+                    problems.append(f"{adjusted_id}: assumption/version/metric does not match outputs AI adjustment")
+                parameter = next((item for item in node.inputs if item.name == detail["parameter_type"]), None)
+                if parameter is None or not _same_input(parameter.value, Decimal(detail["effect"])):
+                    problems.append(f"{adjusted_id}: parameter/effect does not match outputs AI adjustment")
+                elif parameter.assertion_id != detail["assertion"]:
+                    problems.append(f"{adjusted_id}: application assertion does not match outputs AI adjustment")
+                if (node.evidence_status != detail["evidence_status"]
+                        or node.use_status != detail["use_status"]):
+                    problems.append(f"{adjusted_id}: evidence/use status does not match outputs AI adjustment")
 
     risk = outputs.get("risk")
     if risk is not None and risk.get("method") == "monte_carlo":
@@ -418,6 +723,13 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
             inputs = {item.name: item.value for item in summary.inputs}
             if inputs.get("seed") != str(risk["seed"]) or inputs.get("trials") != str(risk["trials"]):
                 problems.append("risk.simulation: seed/trials do not match outputs risk")
+        try:
+            model = RiskModelInput.model_validate(risk["model"])
+        except (ValueError, TypeError) as exc:
+            problems.append(f"outputs risk model is invalid: {type(exc).__name__}: {exc}")
+        else:
+            problems.extend(_check_risk_model_trace(found, model, risk))
+            problems.extend(_reconcile_simulation(found, outputs, model))
     estimate = outputs.get("estimate", {})
     use_status = estimate.get("use_status")
     total_id = f"effort.total.P{estimate.get('quote_percentile', 70)}"

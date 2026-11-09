@@ -157,3 +157,110 @@ def test_failed_convergence_propagates_scenario_only_through_risk_and_effort():
         assert nodes[node_id]["use_status"] == "scenario_only"
     assert nodes["roles.senior"]["use_status"] == "committed"  # base roles do not depend on simulated allowances
     assert reconcile(result.trace, result.outputs) == []
+
+
+def test_shared_driver_event_and_allowance_model_recomputes_exactly():
+    from app.estimation.risk.schemas import SharedDriver
+    from tests.test_risk_simulation import allowance, event
+
+    model = risk_model(100)
+    packages = list(model.packages)
+    packages[0] = packages[0].model_copy(update={"driver_id": "market", "loading": D("0.8")})
+    packages[1] = packages[1].model_copy(update={"driver_id": "market", "loading": D("0.4")})
+    model = model.model_copy(update={
+        "packages": packages,
+        "drivers": [SharedDriver(driver_id="market", title="Shared market")],
+        "events": [event()],
+        "allowances": [allowance()],
+    })
+    result = run_engines(mixed_input().model_copy(update={"risk_model": model}))
+    assert result.status == "complete", result.reason
+    assert result.outputs["risk"]["model"]["events"] and result.outputs["risk"]["model"]["allowances"]
+    assert reconcile(result.trace, result.outputs) == []
+
+
+@pytest.mark.parametrize("node_id,input_name,value", [
+    ("risk.package.WP-001.distribution", "p90", "1.5"),
+    ("risk.quantile.P70", "percentile", "50"),
+    ("risk.simulation", "algorithm", "tampered-algorithm"),
+])
+def test_risk_trace_parameter_and_policy_tampering_is_detected(phase3, node_id, input_name, value):
+    broken = json.loads(json.dumps(phase3.trace))
+    node = next(node for node in broken if node["node_id"] == node_id)
+    item = next(item for item in node["inputs"] if item["name"] == input_name)
+    item["value"] = value
+    problems = reconcile(broken, phase3.outputs)
+    assert any(node_id in problem for problem in problems), problems
+
+
+def test_risk_output_distribution_tampering_changes_recomputed_summary(phase3):
+    outputs = json.loads(json.dumps(phase3.outputs))
+    outputs["risk"]["model"]["packages"][0]["p90"] = "1.5"
+    problems = reconcile(phase3.trace, outputs)
+    assert any("risk.package.WP-001.distribution" in problem for problem in problems), problems
+    assert any("deterministic simulation" in problem for problem in problems), problems
+
+
+def test_all_p70_batch_quantile_tampering_is_detected(phase3):
+    outputs = json.loads(json.dumps(phase3.outputs))
+    batch = outputs["risk"]["convergence"]["batches"]["P70"]
+    batch["batch_quantiles"] = [str(D(value) + 1) for value in batch["batch_quantiles"]]
+    problems = reconcile(phase3.trace, outputs)
+    assert any("P70.batch_quantiles" in problem and "deterministic simulation" in problem
+               for problem in problems), problems
+
+
+@pytest.mark.parametrize("kind", ["phase2", "phase3"])
+def test_strengthened_total_evidence_is_detected(phase3, kind):
+    result = run_engines(mixed_input()) if kind == "phase2" else phase3
+    broken = json.loads(json.dumps(result.trace))
+    node = next(node for node in broken if node["node_id"] == "effort.total.P70")
+    assert node["evidence_status"] == "judgment"
+    node["evidence_status"] = "measured"
+    problems = reconcile(broken, result.outputs)
+    assert any("effort.total.P70: evidence measured" in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize("kind", ["phase2", "phase3"])
+@pytest.mark.parametrize("leaf", ["size_item", "size_total", "level1", "activity"])
+def test_sfp_size_level1_and_activity_arithmetic_tampering_is_detected(phase3, kind, leaf):
+    result = run_engines(mixed_input()) if kind == "phase2" else phase3
+
+    def match(node_id):
+        if leaf == "size_item":
+            return node_id.startswith("pkg.WP-001.size.item.")
+        if leaf == "size_total":
+            return node_id == "pkg.WP-001.size.total"
+        if leaf == "level1":
+            return node_id.startswith("pkg.WP-001.effort.item.") and node_id.endswith(".level1")
+        return (node_id.startswith("pkg.WP-001.effort.item.") and node_id.endswith(".design")
+                and ".ai.item." not in node_id)
+
+    node_id = next(node["node_id"] for node in result.trace if match(node["node_id"]))
+    problems = reconcile(tamper(result, node_id), result.outputs)
+    assert any(node_id in problem and "leaf arithmetic" in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize("field", ["baseline", "resultant", "adjustment", "savings", "added"])
+def test_contradictory_ai_output_identities_are_detected(phase3, field):
+    outputs = json.loads(json.dumps(phase3.outputs))
+    detail = outputs["ai"]["adjustments"][0]
+    detail[field] = str(D(detail[field]) + 1)
+    problems = reconcile(phase3.trace, outputs)
+    assert any(f"outputs AI {field}" in problem or "savings/adjustment" in problem for problem in problems), problems
+
+
+def test_ai_assumption_parameter_metadata_tampering_is_detected(phase3):
+    broken = json.loads(json.dumps(phase3.trace))
+    node = next(node for node in broken if node["node_id"] == "package.WP-002.line.0.ai")
+    node["note"] = node["note"].replace("hypothesis.2x", "hypothesis.5x")
+    parameter = next(item for item in node["inputs"] if item["name"] == "throughput_multiplier")
+    parameter["value"] = "4"
+    problems = reconcile(broken, phase3.outputs)
+    assert any("assumption/version/metric" in problem for problem in problems), problems
+    assert any("parameter/effect" in problem for problem in problems), problems
+
+
+def test_bottom_up_unadjusted_minus_signed_reduction_is_checked(phase3):
+    problems = reconcile(tamper(phase3, "package.WP-002.line.0"), phase3.outputs)
+    assert any("package.WP-002.line.0: leaf arithmetic" in problem for problem in problems), problems

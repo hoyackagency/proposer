@@ -16,6 +16,7 @@ from app.estimation.registry import registry
 from app.models.engine_run import EngineRun
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import EngineRunInput
+from app.services.estimation_evidence.artifacts import ArtifactIntegrityError
 from app.services.pricing.sliding_rate import load_plan
 
 MAX_DIFFERENCES = 50
@@ -114,6 +115,8 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             reg, basis = registry_from_artifacts(session, manifest), "archived_artifacts"
         except (KeyError, TypeError):  # KeyError is a LookupError: catch it first
             return _not_replayable("the run's archived artifact manifest is missing or malformed")
+        except ArtifactIntegrityError as exc:
+            return _not_replayable(str(exc))
         except LookupError as exc:
             return _not_replayable(str(exc))
         except (RegistryError, yaml.YAMLError, ValueError) as exc:
@@ -134,6 +137,8 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             catalog = catalog_from_artifacts(session, manifest)
         except (KeyError, TypeError):  # KeyError is a LookupError: catch it first
             return _not_replayable("the run's archived artifact manifest is missing or malformed")
+        except ArtifactIntegrityError as exc:
+            return _not_replayable(str(exc))
         except LookupError as exc:
             return _not_replayable(str(exc))
         except (yaml.YAMLError, ValueError) as exc:  # CatalogError is a ValueError
@@ -156,6 +161,8 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             compute_prices_from_artifacts(session, manifest)  # required archive even before compute pricing is calculated
         except (KeyError, TypeError):
             return _not_replayable("the run's archived Phase 3 artifact manifest is missing or malformed")
+        except ArtifactIntegrityError as exc:
+            return _not_replayable(str(exc))
         except LookupError as exc:
             return _not_replayable(str(exc))
         except (yaml.YAMLError, ValueError) as exc:

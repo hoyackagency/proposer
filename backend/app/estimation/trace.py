@@ -13,7 +13,7 @@ from __future__ import annotations
 from decimal import Decimal, getcontext
 from typing import Any, Callable, Iterable, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.estimation.engine.activities import ACTIVITIES, AI_ACTIVITIES, ratio_constant_ids
 from app.estimation.engine.ai import HIGH_COMPLEXITY
@@ -56,6 +56,7 @@ class NodeInput(_Frozen):
     from_node: str | None = None
     constant_id: str | None = None
     assertion_id: str | None = None
+    evidence_status: EvidenceStatus | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CalculationNode(_Frozen):
@@ -82,9 +83,10 @@ def _s(value: Decimal) -> str:
 
 
 class _Builder:
-    def __init__(self, reg: Registry, identification: str) -> None:
+    def __init__(self, reg: Registry, identification: str, *, record_input_evidence: bool = False) -> None:
         self.reg = reg
         self.identification = identification
+        self.record_input_evidence = record_input_evidence
         self.nodes: list[CalculationNode] = []
         self.status: dict[str, str] = {}
         self.use: dict[str, str] = {}
@@ -112,8 +114,10 @@ class _Builder:
         status = weakest(s for _, s in inputs) or "judgment"  # a number resting on nothing rated is a judgment
         inherited = any(self.use.get(i.from_node) == "scenario_only" for i, _ in inputs if i.from_node is not None)
         use = "scenario_only" if inherited or use_status == "scenario_only" else "committed"
+        stored_inputs = [i.model_copy(update={"evidence_status": s})
+                         if self.record_input_evidence and s is not None else i for i, s in inputs]
         node = CalculationNode(
-            node_id=node_id, formula_id=formula_id, inputs=[i for i, _ in inputs], output=NodeValue(value=_s(value), unit=unit),
+            node_id=node_id, formula_id=formula_id, inputs=stored_inputs, output=NodeValue(value=_s(value), unit=unit),
             display=None if display is None else NodeValue(value=_s(display), unit=unit), evidence_status=status, note=note,
             use_status=use,
         )

@@ -84,6 +84,10 @@ def artifact_manifest(session: Session, phase3: bool = False) -> dict:
     return manifest
 
 
+class ArtifactIntegrityError(ValueError):
+    """Archived bytes do not match the content hash recorded in the run manifest."""
+
+
 class _ArchivedFile:
     """The two members of a Path the registry loader uses."""
 
@@ -99,34 +103,30 @@ class _ArchivedFile:
         return self.name
 
 
-def registry_from_artifacts(session: Session, manifest: dict[str, Any]) -> Registry:
+def _verified_paths(session: Session, entries, kind: str) -> list[_ArchivedFile]:
     paths = []
-    for entry in manifest["files"]:
+    for entry in entries:
         row = session.get(EstimationArtifact, entry["sha256"])
         if row is None:
-            raise LookupError(f"archived constants file {entry['name']} ({entry['sha256']}) is missing")
+            raise LookupError(f"archived {kind} file {entry['name']} ({entry['sha256']}) is missing")
+        if hashlib.sha256(row.content).hexdigest() != entry["sha256"]:
+            raise ArtifactIntegrityError(
+                f"archived {kind} file {entry['name']} ({entry['sha256']}) content hash does not match the manifest"
+            )
         paths.append(_ArchivedFile(entry["name"], row.content))
-    return load_registry(paths)
+    return paths
+
+
+def registry_from_artifacts(session: Session, manifest: dict[str, Any]) -> Registry:
+    return load_registry(_verified_paths(session, manifest["files"], "constants"))
 
 
 def catalog_from_artifacts(session: Session, manifest: dict[str, Any]) -> MethodCatalog:
-    paths = []
-    for entry in manifest["method_files"]:
-        row = session.get(EstimationArtifact, entry["sha256"])
-        if row is None:
-            raise LookupError(f"archived catalog file {entry['name']} ({entry['sha256']}) is missing")
-        paths.append(_ArchivedFile(entry["name"], row.content))
-    return load_catalog(paths)
+    return load_catalog(_verified_paths(session, manifest["method_files"], "catalog"))
 
 
 def _phase3_from_artifacts(session: Session, manifest: dict[str, Any], key: str, loader):
-    paths = []
-    for entry in manifest[key]:
-        row = session.get(EstimationArtifact, entry["sha256"])
-        if row is None:
-            raise LookupError(f"archived Phase 3 catalog file {entry['name']} ({entry['sha256']}) is missing")
-        paths.append(_ArchivedFile(entry["name"], row.content))
-    return loader(paths)
+    return loader(_verified_paths(session, manifest[key], "Phase 3 catalog"))
 
 
 def ai_from_artifacts(session: Session, manifest: dict[str, Any]) -> AiCatalog:
