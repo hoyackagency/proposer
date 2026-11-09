@@ -353,6 +353,10 @@ def test_allowance_risk_coverage_is_unique_within_and_across_allowances():
     ]))
 
 
+def test_event_and_allowance_covering_same_risk_is_duplicate_contingency():
+    rejects(RiskModelInput, "duplicate contingency", **risk(allowances=[allowance(risk_ids=["RSK-001"])]))
+
+
 def test_engine_requires_exactly_one_uncertainty_for_every_work_package():
     with pytest.raises(ValidationError, match="missing package uncertainty: WP-003"):
         phase3_run(risk_model=risk(packages=[uncertainty(), uncertainty("WP-002")]))

@@ -144,4 +144,7 @@ class RiskModelInput(Strict):
             if duplicate:
                 raise ValueError(f"risk covered by multiple allowances: {', '.join(duplicate)}")
             covered.update(allowance.risk_ids)
+        duplicate_contingency = sorted(known_risks & covered)
+        if duplicate_contingency:
+            raise ValueError(f"duplicate contingency: {', '.join(duplicate_contingency)}")
         return self
