@@ -62,16 +62,21 @@ def _split(base: Decimal, role_split: dict[str, Decimal]) -> dict[str, Decimal]:
     return {role: base * role_split.get(role, Decimal(0)) for role in ROLES}
 
 
-def _bottom_up(pkg: WorkPackageInput) -> PackageEstimate:
-    lines = tuple(LineResult(i, ln.coverage_key, ln.role, ln.quantity, ln.unit, ln.hours_per_unit,
-                             exact_product(ln.quantity, ln.hours_per_unit), ln.basis.status)
-                  for i, ln in enumerate(pkg.lines))
-    role_hours = {
-        role: exact_sum(line.hours for line in lines if line.role == role)
-        for role in ROLES
-    }
-    return PackageEstimate(pkg.package_id, pkg.method, pkg.package_class,
-                           exact_sum(line.hours for line in lines), role_hours, tuple(pkg.covers),
+def _bottom_up(pkg: WorkPackageInput, *, exact: bool = False) -> PackageEstimate:
+    lines = tuple(LineResult(
+        i, ln.coverage_key, ln.role, ln.quantity, ln.unit, ln.hours_per_unit,
+        exact_product(ln.quantity, ln.hours_per_unit) if exact else ln.quantity * ln.hours_per_unit,
+        ln.basis.status,
+    ) for i, ln in enumerate(pkg.lines))
+    if exact:
+        role_hours = {role: exact_sum(line.hours for line in lines if line.role == role) for role in ROLES}
+        base_hours = exact_sum(line.hours for line in lines)
+    else:
+        role_hours = {role: Decimal(0) for role in ROLES}
+        for ln in lines:
+            role_hours[ln.role] += ln.hours
+        base_hours = sum((ln.hours for ln in lines), Decimal(0))
+    return PackageEstimate(pkg.package_id, pkg.method, pkg.package_class, base_hours, role_hours, tuple(pkg.covers),
                            weakest(ln.evidence_status for ln in lines), lines=lines)
 
 
@@ -107,9 +112,9 @@ def _judgment(pkg: WorkPackageInput) -> PackageEstimate:
                            judgment_range=(j.low_hours, j.likely_hours, j.high_hours), role_split=dict(pkg.role_split))
 
 
-def package_estimate(pkg: WorkPackageInput) -> PackageEstimate:
+def package_estimate(pkg: WorkPackageInput, *, exact: bool = False) -> PackageEstimate:
     if pkg.method == "bottom_up":
-        return _bottom_up(pkg)
+        return _bottom_up(pkg, exact=exact)
     if pkg.method == "analogy":
         return _analogy(pkg)
     if pkg.method == "expert_judgment":

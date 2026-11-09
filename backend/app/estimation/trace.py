@@ -356,7 +356,9 @@ def reconcile(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) 
     if (outputs.get("estimate") or {}).get("method") == "mixed":
         from app.estimation.methods.trace_mixed import reconcile_mixed  # the mixed module builds on this one
 
-        return reconcile_mixed(nodes, outputs)
+        return reconcile_mixed(
+            nodes, outputs, exact=outputs.get("client", {}).get("bidding_methodology") == "story_points"
+        )
     found = trace_nodes(nodes)
     return reconcile_core(found, outputs, base_prefix="effort.item.", alloc_prefix="effort.requirement.",
                           noun="requirement", role_terms=lambda roles, base_parts: roles + base_parts)

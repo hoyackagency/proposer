@@ -11,6 +11,7 @@ from app.estimation.ai.catalog_loader import AiCatalog
 from app.estimation.ai.schemas import AiApplication, AiScenarioInput, AiTarget
 from app.estimation.engine.activities import ACTIVITIES
 from app.estimation.engine.estimate import Estimate, ItemEstimate, Phase3ActivityAi, ROLES, plan_line_hours, role_hours
+from app.estimation.compute.budget import exact_sum
 from app.estimation.engine.rounding import hierarchical_round
 from app.estimation.engine.uncertainty import allocate
 from app.estimation.methods.calculators import PackageEstimate
@@ -180,6 +181,8 @@ def _apply_bottom_up(
     applications: list[AiApplication],
     catalog: AiCatalog,
     details: list[dict],
+    *,
+    exact: bool = False,
 ) -> PackageEstimate:
     targeted = False
     lines = list(package.lines)
@@ -192,7 +195,7 @@ def _apply_bottom_up(
                 targeted = True
                 result = adjust_target(
                     target, original.hours, Decimal(0), application, catalog,
-                    baseline_evidence=original.evidence_status,
+                    baseline_evidence=original.evidence_status, exact=exact,
                 )
                 lines[line_index] = replace(
                     original, hours=result.resultant, evidence_status=result.evidence_status,
@@ -201,12 +204,17 @@ def _apply_bottom_up(
                 details.append(_detail(result, application_index, line_index=line_index))
     if not targeted:
         return package
-    roles = {role: Decimal(0) for role in ROLES}
-    for line in lines:
-        roles[line.role] += line.hours
+    if exact:
+        roles = {role: exact_sum(line.hours for line in lines if line.role == role) for role in ROLES}
+        base_hours = exact_sum(line.hours for line in lines)
+    else:
+        roles = {role: Decimal(0) for role in ROLES}
+        for line in lines:
+            roles[line.role] += line.hours
+        base_hours = sum((line.hours for line in lines), Decimal(0))
     return replace(
         package,
-        base_hours=sum((line.hours for line in lines), Decimal(0)),
+        base_hours=base_hours,
         role_hours=roles,
         evidence_status=weakest(line.evidence_status for line in lines),
         lines=tuple(lines),
@@ -220,11 +228,17 @@ def apply_mixed_ai(
     package_estimates: tuple[PackageEstimate, ...] | list[PackageEstimate],
     ai_input: AiScenarioInput,
     ai_catalog: AiCatalog,
+    *,
+    exact: bool = False,
 ) -> AiMixedResult:
     applications = list(ai_input.applications)
     validate_applications(applications, scope.packages, scope.benchmark_cohort, ai_catalog, scope.ledger.cells)
     if not applications:
-        roles = {role: sum((package.role_hours[role] for package in package_estimates), Decimal(0)) for role in ROLES}
+        roles = {
+            role: exact_sum(package.role_hours[role] for package in package_estimates) if exact
+            else sum((package.role_hours[role] for package in package_estimates), Decimal(0))
+            for role in ROLES
+        }
         return AiMixedResult(sfp_estimate, tuple(package_estimates), roles, ())
 
     details: list[dict] = []
@@ -237,8 +251,12 @@ def apply_mixed_ai(
             )
             adjusted_packages.append(adjusted_package)
         elif package.method == "bottom_up":
-            adjusted_packages.append(_apply_bottom_up(package, applications, ai_catalog, details))
+            adjusted_packages.append(_apply_bottom_up(package, applications, ai_catalog, details, exact=exact))
         else:
             adjusted_packages.append(package)
-    roles = {role: sum((package.role_hours[role] for package in adjusted_packages), Decimal(0)) for role in ROLES}
+    roles = {
+        role: exact_sum(package.role_hours[role] for package in adjusted_packages) if exact
+        else sum((package.role_hours[role] for package in adjusted_packages), Decimal(0))
+        for role in ROLES
+    }
     return AiMixedResult(adjusted_sfp, tuple(adjusted_packages), roles, tuple(details))

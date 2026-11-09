@@ -78,12 +78,12 @@ def _milestones(mixed: MixedEstimate) -> list[dict]:
 
 
 def mixed_trace(mixed: MixedEstimate, reg: Registry, classes: list[ItemClassification], state: str,
-                adopted: str, compute: list[dict] | None = None) -> tuple[list[dict] | None, str | None]:
+                adopted: str, compute: list[dict] | None = None, *, exact: bool = False) -> tuple[list[dict] | None, str | None]:
     """The mixed calculation trace as JSON-ready nodes, or why it could not be built. Never raises: the trace explains
     a run, it must not change one."""
     try:
         nodes = build_mixed_trace(mixed, reg, {c.item_id: c for c in classes}, state, adopted.replace(" ", "-"),
-                                  compute=compute)
+                                  compute=compute, exact=exact)
         return [node.model_dump(mode="json") for node in nodes], None
     except Exception as exc:  # noqa: BLE001 - any failure is recorded as a run warning
         logger.exception("mixed calculation trace failed")

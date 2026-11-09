@@ -67,7 +67,7 @@ def _benchmark_rate(mixed: MixedEstimate, sfp_prefix: str) -> Callable[[_Builder
 
 
 def _bottom_up(b: _Builder, pid: str, est: PackageEstimate,
-               ai_details: dict[int, dict] | None = None) -> tuple[str, dict[str, str]]:
+               ai_details: dict[int, dict] | None = None, *, exact: bool = False) -> tuple[str, dict[str, str]]:
     by_role: dict[str, list] = {}
     for ln in est.lines:
         lid = f"{pid}.line.{ln.index}"
@@ -80,8 +80,10 @@ def _bottom_up(b: _Builder, pid: str, est: PackageEstimate,
             b.add(lid, "bottom_up.quantity_times_rate.v1", [quantity, rate], ln.hours, "person_hour", note=note)
         else:
             unadjusted_id = f"{lid}.unadjusted"
+            unadjusted_hours = exact_product(ln.quantity, ln.hours_per_unit) if exact \
+                else ln.quantity * ln.hours_per_unit
             b.add(unadjusted_id, "bottom_up.quantity_times_rate.v1", [quantity, rate],
-                  exact_product(ln.quantity, ln.hours_per_unit), "person_hour", note=note)
+                  unadjusted_hours, "person_hour", note=note)
             adjusted_id = f"{lid}.ai"
             b.add(adjusted_id, detail["formula"],
                   [b.node("eligible_hours", unadjusted_id, "person_hour"),
@@ -151,11 +153,11 @@ def _split_roles(b: _Builder, pid: str, base_id: str, est: PackageEstimate) -> d
 
 
 def _package(b: _Builder, est: PackageEstimate,
-             ai_details: dict[int, dict] | None = None) -> tuple[str, dict[str, str]]:
+             ai_details: dict[int, dict] | None = None, *, exact: bool = False) -> tuple[str, dict[str, str]]:
     """A non-SFP package's nodes: its base node id and its role node ids."""
     pid = f"package.{est.package_id}"
     if est.method == "bottom_up":
-        return _bottom_up(b, pid, est, ai_details)
+        return _bottom_up(b, pid, est, ai_details, exact=exact)
     base_id = _analogy(b, pid, est) if est.method == "analogy" else _judgment(b, pid, est)
     return base_id, _split_roles(b, pid, base_id, est)
 
@@ -332,7 +334,7 @@ def _compute_trace(b: _Builder, budgets: list[dict]) -> None:
 
 
 def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, ItemClassification], state: str,
-                      adopted: str, compute: list[dict] | None = None) -> list[CalculationNode]:
+                      adopted: str, compute: list[dict] | None = None, *, exact: bool = False) -> list[CalculationNode]:
     """The calculation nodes of a mixed estimate, upstream first. ``adopted`` is as in build_trace."""
     b = _Builder(reg, f"identification.{adopted}", record_input_evidence=mixed.uncertainty_method is not None,
                  scenario_only=mixed.sensitivity)
@@ -355,7 +357,7 @@ def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, It
             for role in ROLES:
                 role_sources[role].append(f"{prefix}roles.{role}")
         else:
-            line_source[est.package_id], roles = _package(b, est, bottom_up_ai.get(est.package_id))
+            line_source[est.package_id], roles = _package(b, est, bottom_up_ai.get(est.package_id), exact=exact)
             for role, node_id in roles.items():
                 role_sources[role].append(node_id)
 
@@ -610,17 +612,26 @@ def _reconcile_simulation(found: dict[str, CalculationNode], outputs: dict, mode
     return problems
 
 
-def _ai_identity_problems(detail: dict) -> list[str]:
+def _ai_identity_problems(detail: dict, *, exact: bool = False) -> list[str]:
     eligible = Decimal(detail["baseline_eligible"])
     adjusted = Decimal(detail["adjusted_eligible"])
     unaffected = Decimal(detail["unaffected"])
-    expected = {
-        "baseline": eligible + unaffected,
-        "resultant": adjusted + unaffected,
-        "adjustment": adjusted - eligible,
-        "savings": eligible - adjusted,
-        "added": max(adjusted - eligible, Decimal(0)),
-    }
+    if exact:
+        expected = {
+            "baseline": exact_sum((eligible, unaffected)),
+            "resultant": exact_sum((adjusted, unaffected)),
+            "adjustment": exact_sum((adjusted, eligible.copy_negate())),
+            "savings": exact_sum((eligible, adjusted.copy_negate())),
+            "added": max(exact_sum((adjusted, eligible.copy_negate())), Decimal(0)),
+        }
+    else:
+        expected = {
+            "baseline": eligible + unaffected,
+            "resultant": adjusted + unaffected,
+            "adjustment": adjusted - eligible,
+            "savings": eligible - adjusted,
+            "added": max(adjusted - eligible, Decimal(0)),
+        }
     problems = []
     for name, wanted in expected.items():
         actual = Decimal(detail[name])
@@ -631,7 +642,7 @@ def _ai_identity_problems(detail: dict) -> list[str]:
     return problems
 
 
-def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[str]:
+def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict, *, exact: bool = False) -> list[str]:
     problems: list[str] = []
     phase3 = "uncertainty" in outputs
 
@@ -683,7 +694,7 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
                                 f"{expected_evidence}")
         formula = node.formula_id
         if formula in ("sum.v1", "sfp.sum.v1"):
-            check(node, exact_sum(linked))
+            check(node, exact_sum(linked) if exact else sum(linked, Decimal(0)))
         elif formula == "sfp.item_weight.v1":
             check(node, values["weight"])
         elif formula == "effort.level1.size_times_pdr.v1":
@@ -700,18 +711,28 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
             calculated = sum(terms, Decimal(0))
             check(node, calculated)
         elif formula == "bottom_up.quantity_times_rate.v1":
-            check(node, exact_product(values["quantity"], values["hours_per_unit"]))
+            calculated = exact_product(values["quantity"], values["hours_per_unit"]) if exact \
+                else values["quantity"] * values["hours_per_unit"]
+            check(node, calculated)
         elif formula == "bottom_up.apply_ai_adjustment.v1":
-            check(node, values["unadjusted_hours"] - values["signed_reduction"], terms=4)
+            calculated = exact_sum((values["unadjusted_hours"], values["signed_reduction"].copy_negate())) if exact \
+                else values["unadjusted_hours"] - values["signed_reduction"]
+            check(node, calculated, terms=4)
         elif formula == "ai.reduce_by_r.v1":
             check(node, values["baseline_hours"] * values["r"])
         elif formula == "ai.reduction.baseline_minus_adjusted.v1":
             first, second = linked
-            check(node, first - second)
+            check(node, exact_sum((first, second.copy_negate())) if exact else first - second)
         elif formula in ("eligible_hours.divide_throughput_multiplier.v1", "eligible_hours.multiply_time_ratio.v1"):
             parameter = "throughput_multiplier" if formula.startswith("eligible_hours.divide") else "time_ratio"
             eligible, factor = values["eligible_hours"], values[parameter]
-            check(node, eligible / factor if parameter == "throughput_multiplier" else eligible * factor)
+            if factor == 1:
+                calculated = eligible
+            elif parameter == "throughput_multiplier":
+                calculated = eligible / factor
+            else:
+                calculated = exact_product(eligible, factor) if exact else eligible * factor
+            check(node, calculated)
         elif formula == "allocation.role_split.v1":
             check(node, values["base"] * values["share"])
         elif formula == "simulation.aggregate_quantile.v1":
@@ -750,7 +771,7 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
     ai = outputs.get("ai")
     if ai is not None:
         for detail in ai.get("adjustments", []):
-            problems.extend(_ai_identity_problems(detail))
+            problems.extend(_ai_identity_problems(detail, exact=exact))
             target = detail["target"]
             activity = target["coverage_key"].removeprefix("functional.")
             if "item_id" in detail:
@@ -908,12 +929,16 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
     return problems
 
 
-def reconcile_mixed(nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict) -> list[str]:
+def reconcile_mixed(
+    nodes: Iterable[CalculationNode | dict[str, Any]], outputs: dict, *, exact: bool | None = None
+) -> list[str]:
     """Differences between a mixed trace and the run outputs; empty when they agree (rules as in reconcile)."""
+    if exact is None:
+        exact = outputs.get("client", {}).get("bidding_methodology") == "story_points"
     found = trace_nodes(nodes)
     # each role sums package role nodes, which sum item activity hours or lines: bound the rounding by all those terms
     leaves = sum(1 for nid in found if (nid.startswith("pkg.") and nid.endswith(".base")) or ".roles." in nid)
     problems = reconcile_core(found, outputs, base_prefix="effort.line.", alloc_prefix="effort.line.", noun="line",
                               role_terms=lambda roles, lines: roles + lines + leaves,
                               empty_base="effort.line.*: no line nodes")
-    return problems + _reconcile_leaves(found, outputs)
+    return problems + _reconcile_leaves(found, outputs, exact=exact)

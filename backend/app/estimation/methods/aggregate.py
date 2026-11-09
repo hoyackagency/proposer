@@ -286,7 +286,9 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
     estimates: list[PackageEstimate] = []
     for pkg in scope.packages:
         if pkg.method != SFP_METHOD:
-            estimates.append(package_estimate(_scale_package(pkg, package_multipliers.get(pkg.package_id, Decimal(1)))))
+            estimates.append(package_estimate(
+                _scale_package(pkg, package_multipliers.get(pkg.package_id, Decimal(1))), exact=options.story_points
+            ))
             continue
         if pkg.package_id in package_multipliers:
             _scale_package(pkg, package_multipliers[pkg.package_id])
@@ -303,7 +305,7 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
                                          weakest([*SFP_BASE_EVIDENCE, scope.benchmark.normalization.evidence_status])))
     ai_adjustments: tuple[dict, ...] = ()
     if ai_input is not None:
-        adjusted = apply_mixed_ai(scope, sfp_estimate, estimates, ai_input, ai_catalog)
+        adjusted = apply_mixed_ai(scope, sfp_estimate, estimates, ai_input, ai_catalog, exact=options.story_points)
         sfp_estimate, estimates, ai_adjustments = adjusted.sfp_estimate, list(adjusted.package_estimates), adjusted.details
     if options.delivery_block_cap_hours is not None:
         cap = options.delivery_block_cap_hours

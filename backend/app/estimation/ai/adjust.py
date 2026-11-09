@@ -10,6 +10,7 @@ from typing import Literal
 
 from app.estimation.ai.catalog_loader import AiAssumption, AiCatalog
 from app.estimation.ai.schemas import OVERSIGHT_KEYS, AiApplication, AiScenarioInput, AiTarget
+from app.estimation.compute.budget import exact_product, exact_sum
 from app.estimation.engine.errors import EstimationError
 from app.estimation.methods.catalog_loader import Cohort
 from app.estimation.methods.coverage import CoverageCell
@@ -51,14 +52,25 @@ class AiAdjustmentResult:
     evidence_status: EvidenceStatus
     use_status: Literal["committed", "scenario_only"]
     warnings: tuple[str, ...] = ()
+    exact: bool = False
 
     @property
     def baseline(self) -> Decimal:
-        return _derived("baseline hours", lambda: self.baseline_eligible + self.unaffected)
+        return _derived(
+            "baseline hours",
+            lambda: exact_sum((self.baseline_eligible, self.unaffected)) if self.exact
+            else self.baseline_eligible + self.unaffected,
+        )
 
     @property
     def adjustment(self) -> Decimal:
-        return _derived("signed adjustment hours", lambda: self.adjusted_eligible - self.baseline_eligible)
+        if self.adjusted_eligible == self.baseline_eligible:
+            return Decimal(0)
+        return _derived(
+            "signed adjustment hours",
+            lambda: exact_sum((self.adjusted_eligible, self.baseline_eligible.copy_negate())) if self.exact
+            else self.adjusted_eligible - self.baseline_eligible,
+        )
 
 
 def _decimal(value: Decimal | str | int, label: str) -> Decimal:
@@ -94,16 +106,18 @@ def _effect(value: Decimal | str | int) -> Decimal:
     return result
 
 
-def adjusted_hours(baseline: Decimal, parameter_type: str, effect: Decimal) -> Decimal:
+def adjusted_hours(baseline: Decimal, parameter_type: str, effect: Decimal, *, exact: bool = False) -> Decimal:
     eligible = _nonnegative(baseline, "baseline eligible hours")
     factor = _effect(effect)
+    if parameter_type not in ("throughput_multiplier", "time_ratio"):
+        raise _invalid(f"unknown AI parameter_type {parameter_type!r}")
+    if factor == 1:
+        return eligible
     try:
         if parameter_type == "throughput_multiplier":
             result = eligible / factor
-        elif parameter_type == "time_ratio":
-            result = eligible * factor
         else:
-            raise _invalid(f"unknown AI parameter_type {parameter_type!r}")
+            result = exact_product(eligible, factor) if exact else eligible * factor
     except DecimalException as exc:
         raise _invalid("AI adjustment arithmetic is outside the supported decimal range") from exc
     if not result.is_finite():
@@ -175,16 +189,28 @@ def adjust_target(
     *,
     benchmark: Cohort | None = None,
     baseline_evidence: EvidenceStatus | None = None,
+    exact: bool = False,
 ) -> AiAdjustmentResult:
     eligible = _nonnegative(baseline_eligible, "baseline eligible hours")
     other = _nonnegative(unaffected, "unaffected hours")
     assumption = _assumption(application, ai_catalog)
     parameter_type, effect = effective_parameters(application, ai_catalog)
-    adjusted = adjusted_hours(eligible, parameter_type, effect)
-    resultant = _derived("resultant hours", lambda: adjusted + other)
-    _derived("baseline hours", lambda: eligible + other)
-    savings = _derived("signed savings hours", lambda: eligible - adjusted)
-    adjustment = _derived("signed adjustment hours", lambda: adjusted - eligible)
+    adjusted = adjusted_hours(eligible, parameter_type, effect, exact=exact)
+    resultant = _derived(
+        "resultant hours", lambda: exact_sum((adjusted, other)) if exact else adjusted + other
+    )
+    _derived("baseline hours", lambda: exact_sum((eligible, other)) if exact else eligible + other)
+    if adjusted == eligible:
+        savings = adjustment = Decimal(0)
+    else:
+        savings = _derived(
+            "signed savings hours",
+            lambda: exact_sum((eligible, adjusted.copy_negate())) if exact else eligible - adjusted,
+        )
+        adjustment = _derived(
+            "signed adjustment hours",
+            lambda: exact_sum((adjusted, eligible.copy_negate())) if exact else adjusted - eligible,
+        )
     added = max(adjustment, Decimal(0))
     assumption_evidence = "judgment" if application.effect is not None else assumption.evidence_status
     evidence = weakest([baseline_evidence, assumption_evidence])
@@ -205,6 +231,7 @@ def adjust_target(
         evidence_status=evidence,
         use_status="scenario_only" if scenario_only(application, benchmark, ai_catalog) else "committed",
         warnings=application_warnings(application, benchmark, ai_catalog),
+        exact=exact,
     )
 
 

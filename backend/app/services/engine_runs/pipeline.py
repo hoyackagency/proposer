@@ -424,7 +424,8 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
                                                       catalog or load_catalog(), out, ai_catalog=ai_catalog,
                                                       risk_policy=risk_policy, compute_prices=compute_prices)
             trace, trace_error = mixed_trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"],
-                                             compute=out.get("internal", {}).get("compute"))
+                                             compute=out.get("internal", {}).get("compute"),
+                                             exact=inputs.bidding_methodology == "story_points")
             cp_hours = _critical_path(inputs, estimate, out, {k: sorted(v) for k, v in estimate.dependencies.items()},
                                       set(estimate.line_order))
         else:
