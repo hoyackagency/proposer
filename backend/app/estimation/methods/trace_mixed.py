@@ -334,7 +334,8 @@ def _compute_trace(b: _Builder, budgets: list[dict]) -> None:
 def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, ItemClassification], state: str,
                       adopted: str, compute: list[dict] | None = None) -> list[CalculationNode]:
     """The calculation nodes of a mixed estimate, upstream first. ``adopted`` is as in build_trace."""
-    b = _Builder(reg, f"identification.{adopted}", record_input_evidence=mixed.uncertainty_method is not None)
+    b = _Builder(reg, f"identification.{adopted}", record_input_evidence=mixed.uncertainty_method is not None,
+                 scenario_only=mixed.sensitivity)
     line_source: dict[str, str] = {}
     role_sources: dict[str, list[str]] = {role: [] for role in ROLES}
     sfp_lines: set[str] = set()
@@ -593,7 +594,9 @@ def _reconcile_simulation(found: dict[str, CalculationNode], outputs: dict, mode
             numeric(f"risk.convergence.{label}", convergence.output.value, statistics["relative_spread"])
     if risk["converged"] != expected.converged or risk["convergence"]["converged"] != expected.converged:
         problems.append("outputs risk convergence: converged flag does not match deterministic simulation")
-    if risk["use_status"] != expected.use_status or list(risk["warnings"]) != list(expected.warnings):
+    expected_use = "scenario_only" if outputs.get("scenario", {}).get("use_status") == "scenario_only" \
+        else expected.use_status
+    if risk["use_status"] != expected_use or list(risk["warnings"]) != list(expected.warnings):
         problems.append("outputs risk use_status/warnings do not match deterministic simulation")
     if set(risk["allocation_weights"]) != set(expected.allocation_weights):
         problems.append("outputs risk allocation_weights: line keys do not match deterministic simulation")
@@ -900,8 +903,7 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
     estimate = outputs.get("estimate", {})
     use_status = estimate.get("use_status")
     total_id = f"effort.total.P{estimate.get('quote_percentile', 70)}"
-    if use_status is not None and total_id in found and found[total_id].use_status != use_status \
-            and outputs.get("scenario", {}).get("use_status") != "scenario_only":
+    if use_status is not None and total_id in found and found[total_id].use_status != use_status:
         problems.append(f"{total_id}: use_status does not match outputs estimate")
     return problems
 

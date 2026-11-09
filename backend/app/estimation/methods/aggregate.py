@@ -102,6 +102,7 @@ class MixedEstimate:
     uncertainty_method: Literal["maturity_cone", "monte_carlo"] | None = None
     risk_model: RiskModelInput | None = None
     risk_policy: RiskPolicy | None = None
+    sensitivity: bool = False
 
     @property
     def flags(self) -> tuple[str, ...]:

@@ -55,6 +55,8 @@ def _base_run(session: Session, proposal_id: UUID, run_id: UUID) -> EngineRun:
     integrity = verify_run(run)
     if integrity.status != "intact":
         raise ConflictError("the base run must have intact input, output and artifact hashes")
+    if run.inputs.get("scenario") is not None:
+        raise ConflictError("a comparison scenario run cannot be used as a base run")
     if not run.inputs.get("packages"):
         raise ConflictError("sensitivity comparisons require a work-package base run")
     return run

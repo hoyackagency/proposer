@@ -193,7 +193,13 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
         out.setdefault("internal", {})["compute"] = jsonable(priced_compute)
     mixed = estimate_mixed_scope(scope, classes, reg, options, dependencies, phase3=phase3)
     if inputs.scenario is not None:
-        mixed = replace(mixed, use_status="scenario_only")
+        mixed = replace(
+            mixed,
+            use_status="scenario_only",
+            sensitivity=True,
+            ai_adjustments=tuple({**detail, "use_status": "scenario_only"} for detail in mixed.ai_adjustments),
+            simulation=None if mixed.simulation is None else replace(mixed.simulation, use_status="scenario_only"),
+        )
         out["scenario"] = {**inputs.scenario.model_dump(mode="json"), "use_status": "scenario_only"}
     role_mix = m_role(mixed.role_hours, plan)
     out["estimate"] = {
@@ -220,12 +226,23 @@ SCHEDULE_NOTE = "elapsed time only; effort hours are unchanged by waits, availab
 NEEDS_REVIEW = "Needs owner review before signature"
 
 
+def _availability_floor(client: dict, mixed: MixedEstimate, cap, total_role_hours: Decimal) -> Decimal:
+    """Weeks needed by the most constrained stated role, using this row's selected-percentile billed hours."""
+    if mixed.uncertainty_method is None or not cap.role_availability or total_role_hours <= 0 or not client["priced"]:
+        return Decimal(0)
+    billed = Decimal(client["billed_hours"])
+    return max(
+        (billed * hours / total_role_hours / available
+         for role, available in cap.role_availability.items()
+         for hours in (mixed.role_hours.get(role, Decimal(0)),) if hours > 0),
+        default=Decimal(0),
+    )
+
+
 def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: list[dict], internal_rows: list[dict],
                    out: dict) -> Decimal:
-    """Schedule foundations (SCH-01) on the priced menu of a mixed run: package waits extend the elapsed time of a row,
-    a weekly role demand above the stated availability makes a row need owner review, and the target verdict and the
-    recommended row are rebuilt from the result. Pricing, hours and invoices never change. Returns the wait-aware chain
-    in weeks at the fastest pace (the target block's chain end)."""
+    """Package waits and, in Phase 3, role-availability floors extend elapsed time without changing effort or price.
+    Owner-review shortages and Phase 2 output remain unchanged. Returns the fastest wait/availability-aware chain."""
     cap = inputs.capacity
     holidays = frozenset(cap.holidays)
     hours = dict(mixed.displayed[priced_percentile(inputs)].requirements)
@@ -242,10 +259,11 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
         pace = Decimal(client["pace"])
         chain_weeks, _ = wait_aware_chain(hours, waits, depends_on, pace)
         weeks = Decimal(client["weeks"])
+        availability = _availability_floor(client, mixed, cap, total_role_hours).quantize(Decimal("0.01"))
         # compared at the row's own 2-decimal precision, so rounding alone never reads as a wait
         client["waits_extend"] = chain_weeks.quantize(Decimal("0.01")) > weeks
-        client["elapsed_weeks"] = str(max(weeks, chain_weeks.quantize(Decimal("0.01"))))
-        if client["waits_extend"]:
+        client["elapsed_weeks"] = str(max(weeks, chain_weeks.quantize(Decimal("0.01")), availability))
+        if client["waits_extend"] or availability > weeks:
             client["end_date"] = end_date(cap.start_date, Decimal(client["elapsed_weeks"]), holidays).isoformat()
             client["meets_target"] = cap.target_date is not None and date.fromisoformat(client["end_date"]) <= cap.target_date
         if cap.role_availability and total_role_hours > 0:
@@ -258,6 +276,11 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
     recommend(client_rows)
     fastest = max(cap.paces)
     chain_weeks, chain = wait_aware_chain(hours, waits, depends_on, fastest)
+    if mixed.uncertainty_method is not None and cap.role_availability:
+        constrained = [max(chain_weeks, _availability_floor(client, mixed, cap, total_role_hours))
+                       for client in client_rows if client["priced"] and Decimal(client["pace"]) == fastest]
+        if constrained:
+            chain_weeks = min(constrained)
     out["schedule"] = {"waits": {k: str(w) for k, w in waits.items()}, "chain": chain, "note": SCHEDULE_NOTE}
     if mixed.uncertainty_method is not None:
         out["schedule"]["percentile"] = mixed.quote_percentile

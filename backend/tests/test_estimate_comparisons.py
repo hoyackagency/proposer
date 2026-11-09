@@ -70,6 +70,18 @@ def _delta(comparison):
     return json.loads(comparison.delta_json)
 
 
+def _assert_scenario_trace(session, scenario):
+    from app.estimation.trace import reconcile
+    from app.models.estimation_evidence import EngineRunTrace
+
+    nodes = json.loads(session.get(EngineRunTrace, scenario.id).nodes_json)
+    assert nodes and all(node["use_status"] == "scenario_only" for node in nodes)
+    total = next(node for node in nodes
+                 if node["node_id"] == f"effort.total.P{scenario.outputs['estimate']['quote_percentile']}")
+    assert total["use_status"] == scenario.outputs["estimate"]["use_status"] == "scenario_only"
+    assert reconcile(nodes, scenario.outputs) == []
+
+
 def test_no_ai_preserves_base_and_offer_and_scenario_is_immutable_and_non_offerable(db):  # noqa: F811
     session, proposal = db
     save_profile(session, CompanyProfile(labor_cost_rates={
@@ -115,11 +127,7 @@ def test_no_ai_preserves_base_and_offer_and_scenario_is_immutable_and_non_offera
     session.refresh(proposal)
     assert proposal.engine_offer == offer
     assert replay_run(session, proposal.id, scenario.id).status == "reproduced"
-    from app.estimation.trace import reconcile
-    from app.models.estimation_evidence import EngineRunTrace
-
-    trace = session.get(EngineRunTrace, scenario.id)
-    assert reconcile(json.loads(trace.nodes_json), scenario.outputs) == []
+    _assert_scenario_trace(session, scenario)
 
 
 def test_api_crud_and_public_create_run_rejects_scenario_metadata(api):  # noqa: F811
@@ -147,6 +155,20 @@ def test_api_crud_and_public_create_run_rejects_scenario_metadata(api):  # noqa:
     forged["scenario"] = {"base_run_id": base["id"], "comparison_id": str(uuid4()), "driver": "no_ai", "parameters": {}}
     rejected = http.post(f"{root}/engine-runs", json=forged)
     assert rejected.status_code == 409 and "service-stamped" in rejected.json()["detail"]
+
+
+def test_pdr_scenario_cannot_be_chained_into_a_role_comparison(db):  # noqa: F811
+    session, proposal = db
+    base, row_id = _base(session, proposal)
+    first = _create(session, proposal, base, row_id, {"kind": "pdr_multiplier", "multiplier": "1.2"})
+    scenario = session.get(EngineRun, first.scenario_run_id)
+    before = scenario.inputs_json
+    with pytest.raises(ConflictError, match="cannot be used as a base run"):
+        _create(session, proposal, scenario, row_id, {
+            "kind": "role_availability", "role": "devops", "hours_per_week": "1",
+        })
+    assert scenario.inputs_json == before
+    assert session.exec(select(EstimateComparison).where(EstimateComparison.proposal_id == proposal.id)).all() == [first]
 
 
 def test_wrong_proposal_incomplete_and_altered_bases_are_refused(db):  # noqa: F811
@@ -226,7 +248,9 @@ def test_ai_effect_override_is_materialized_and_reduces_effort(db):  # noqa: F81
     application_output = scenario.inputs["ai"]["applications"][0]
     assert application_output["parameter_type"] == "throughput_multiplier" and application_output["effect"] == "4"
     assert D(_delta(comparison)["effort"]["delta"]) < 0
+    assert scenario.outputs["ai"]["use_status"] == "scenario_only"
     assert replay_run(session, proposal.id, scenario.id).status == "reproduced"
+    _assert_scenario_trace(session, scenario)
 
 
 @pytest.mark.parametrize("kind,field,value", [
@@ -244,10 +268,12 @@ def test_risk_drivers_change_event_inputs_and_effort(db, kind, field, value):  #
     else:
         assert (event["low_hours"], event["mode_hours"], event["high_hours"]) == ("8", "16", "24")
     assert D(_delta(comparison)["effort"]["delta"]) > 0
+    assert scenario.outputs["risk"]["use_status"] == "scenario_only"
     assert replay_run(session, proposal.id, scenario.id).status == "reproduced"
+    _assert_scenario_trace(session, scenario)
 
 
-def test_role_availability_changes_no_effort_or_price(db):  # noqa: F811
+def test_role_availability_extends_schedule_without_changing_effort_or_price(db):  # noqa: F811
     session, proposal = db
     base, row_id = _base(session, proposal)
     comparison = _create(session, proposal, base, row_id, {
@@ -257,7 +283,10 @@ def test_role_availability_changes_no_effort_or_price(db):  # noqa: F811
     assert scenario.inputs["capacity"]["role_availability"] == {"devops": "1"}
     delta = _delta(comparison)
     assert D(delta["effort"]["delta"]) == 0 and D(delta["selling_price"]["delta"]) == 0
-    assert D(delta["schedule"]["elapsed_weeks"]["delta"]) == 0
+    assert D(delta["schedule"]["elapsed_weeks"]["delta"]) > 0
+    assert D(delta["schedule"]["end_date"]["delta"]) > 0
+    internal = next(row for row in scenario.outputs["internal"]["rows"] if row["row_id"] == row_id)
+    assert internal["role_capacity_short"] == ["devops"]
 
 
 def test_package_wait_changes_schedule_not_effort_or_price(db):  # noqa: F811

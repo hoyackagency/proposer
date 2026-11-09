@@ -83,10 +83,12 @@ def _s(value: Decimal) -> str:
 
 
 class _Builder:
-    def __init__(self, reg: Registry, identification: str, *, record_input_evidence: bool = False) -> None:
+    def __init__(self, reg: Registry, identification: str, *, record_input_evidence: bool = False,
+                 scenario_only: bool = False) -> None:
         self.reg = reg
         self.identification = identification
         self.record_input_evidence = record_input_evidence
+        self.scenario_only = scenario_only
         self.nodes: list[CalculationNode] = []
         self.status: dict[str, str] = {}
         self.use: dict[str, str] = {}
@@ -113,7 +115,7 @@ class _Builder:
             use_status: Literal["committed", "scenario_only"] = "committed") -> None:
         status = weakest(s for _, s in inputs) or "judgment"  # a number resting on nothing rated is a judgment
         inherited = any(self.use.get(i.from_node) == "scenario_only" for i, _ in inputs if i.from_node is not None)
-        use = "scenario_only" if inherited or use_status == "scenario_only" else "committed"
+        use = "scenario_only" if self.scenario_only or inherited or use_status == "scenario_only" else "committed"
         stored_inputs = [i.model_copy(update={"evidence_status": s})
                          if self.record_input_evidence and s is not None else i for i, s in inputs]
         node = CalculationNode(
