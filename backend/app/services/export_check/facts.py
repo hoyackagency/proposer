@@ -66,8 +66,22 @@ def _msa_gaps(proposal, client, draft) -> tuple[list[str], list[str]]:
     return fill_msa(template, values)[1], [key for key in gaps if key in used]
 
 
+def priced_delivery_block_facts(session, proposal, draft) -> dict:
+    if proposal.max_block_hours is None:
+        return {}
+    from app.services.engine_pricing import engine_offer_view, offer_applies
+
+    if not offer_applies(session, proposal, draft):
+        return {}
+    view = engine_offer_view(session, proposal)
+    if view is None or not view.delivery_blocks:
+        return {}
+    return {"delivery_block_cap_hours": proposal.max_block_hours, "delivery_blocks": view.delivery_blocks}
+
+
 def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile, engine_stale: str | None = None,
-                   engine_run_changed: bool = False, chart_omissions=(), visual_pending=(), visual_ready=None) -> ExportFacts:
+                   engine_run_changed: bool = False, chart_omissions=(), visual_pending=(), visual_ready=None,
+                   delivery_block_cap_hours=None, delivery_blocks=()) -> ExportFacts:
     from app.services import proposal_writer_service as pws
 
     model = getattr(draft, "pricing_model", None)
@@ -86,6 +100,8 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
         engine_stale=engine_stale,
         engine_run_changed=engine_run_changed,
         chart_omissions=list(chart_omissions),
+        delivery_block_cap_hours=delivery_block_cap_hours,
+        delivery_blocks=list(delivery_blocks),
         visual_pending=list(visual_pending),
         visual_ready=dict(visual_ready or {}),
     )
@@ -93,8 +109,9 @@ def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyP
 
 def gov_facts(proposal, client, fmt: str, pricing_total: float | None = None, engine_stale: str | None = None,
               payment_terms: PaymentTerms | None = None, engine_run_changed: bool = False, chart_omissions=(),
-              msa_placeholders=()) -> ExportFacts:
+              msa_placeholders=(), delivery_block_cap_hours=None, delivery_blocks=()) -> ExportFacts:
     return ExportFacts(format=fmt, upwork_safe=bool(proposal.upwork_safe), is_gov=True, pricing_total=pricing_total,
                        payment_terms=payment_terms, advance_wording_wide=payment_terms is not None, client_address=client.address if client else None,
                        engine_stale=engine_stale, engine_run_changed=engine_run_changed, chart_omissions=list(chart_omissions),
-                       msa_placeholders=list(msa_placeholders))
+                       msa_placeholders=list(msa_placeholders), delivery_block_cap_hours=delivery_block_cap_hours,
+                       delivery_blocks=list(delivery_blocks))

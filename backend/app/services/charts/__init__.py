@@ -13,6 +13,7 @@ MAX_CHARTS = 5  # kinds_for's truncation only; the layout pass's budget (Limits.
 BUILDERS = {"heatmap": lambda view, run, schedule: data.heatmap_spec(view, run),
             "timeline": lambda view, run, schedule: data.timeline_spec(view),
             "cone": lambda view, run, schedule: data.cone_spec(view, run),
+            "story_points": lambda view, run, schedule: data.story_points_spec(view),
             "phases": lambda view, run, schedule: data.phases_spec(schedule),
             "hours": lambda view, run, schedule: data.hours_spec(schedule),
             # It prints only on the glance page (engagement_binding): drawn at the glance height, never scaled by CSS.
@@ -27,7 +28,8 @@ _KIT_BUILDERS = {"pricing_bar": lambda c, schedule: data.stacked_spec(schedule),
                  "phase_gate": lambda c, schedule: data.phase_gate_spec(c.rows or [])}
 STRETCH_BUILDERS = {"pricing_bar": lambda schedule, height: data.stacked_spec(schedule, height=height)}
 _NEEDS_SCHEDULE = ("pricing_bar", "milestone", *data.SCHEDULE_KINDS)
-_MASKED_ROWS = ("parts", "bars", "points", "phases", "rows")
+_RESOLVE_ENGINE_KINDS = (*data.ENGINE_KINDS, "story_points")
+_MASKED_ROWS = ("parts", "bars", "points", "phases", "rows", "blocks")
 
 
 def _masked(spec: dict, mask) -> dict:
@@ -93,13 +95,13 @@ def resolve(view=None, run=None, *, schedule=None, kinds: tuple[str, ...] = data
         schedule_reason = str(exc.args[0]) if exc.args else "unavailable"
     for kind in kinds:
         try:
-            if kind in data.ENGINE_KINDS and view_reason is not None:
+            if kind in _RESOLVE_ENGINE_KINDS and view_reason is not None:
                 raise data.ChartOmitted(view_reason)
             if kind in data.SCHEDULE_KINDS and schedule_reason is not None:
                 raise data.ChartOmitted(schedule_reason)
             if kind in data.SCHEDULE_KINDS and schedule is None:
                 raise data.ChartOmitted("the engagement schedule is unavailable")
-            if kind in data.ENGINE_KINDS and (view is None or run is None):
+            if kind in _RESOLVE_ENGINE_KINDS and (view is None or run is None):
                 raise data.ChartOmitted("the engine offer is unavailable")
             images[kind] = render.render_chart(_masked(BUILDERS[kind](view, run, schedule), mask))
         except data.ChartOmitted as exc:
@@ -123,11 +125,11 @@ def resolve_kit(candidates, schedule, *, cache_dir=None, mask=None) -> dict:
         schedule_reason = str(exc.args[0]) if exc.args else "unavailable"
     for candidate in candidates:
         kind = candidate.kind
-        if kind in seen or not (kind in _KIT_BUILDERS or kind in data.SCHEDULE_KINDS or kind in data.ENGINE_KINDS):
+        if kind in seen or not (kind in _KIT_BUILDERS or kind in data.SCHEDULE_KINDS or kind in _RESOLVE_ENGINE_KINDS):
             continue
         seen.add(kind)
         try:
-            if kind in data.ENGINE_KINDS:
+            if kind in _RESOLVE_ENGINE_KINDS:
                 raise data.ChartOmitted("engine charts print only with an adopted offer")
             if kind in _NEEDS_SCHEDULE and schedule_reason is not None:
                 raise data.ChartOmitted(schedule_reason)

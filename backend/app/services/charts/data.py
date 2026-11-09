@@ -25,7 +25,7 @@ CONE_PERCENTILES = (10, 20, 30, 50, 70, 80, 90)
 MONTE_CARLO_CONE_OMISSION = "Monte Carlo uncertainty does not use the legacy maturity cone"
 MAX_ROWS = 8
 MAX_MONTHS = 24
-# The layout kit's kinds (the catalog page's ids, also the script file names); KINDS stays the six marker kinds.
+# The layout kit's kinds (the catalog page's ids, also the script file names); KINDS stays the original six marker kinds.
 KIT_KINDS = ("pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone")
 # A row chart draws head + per * rows pixels high. layout.registry computes a chart's share of the page from these same
 # numbers (P26), so the height it tests and the height a spec draws cannot drift apart.
@@ -234,6 +234,32 @@ def timeline_spec(view) -> dict:
         "source": SOURCE, "width": WIDTH, "height": row_height("timeline", len(bars)),
         "start": view.start_date, "bars": bars, "final": view.row["end_date"], "target": target,
     }
+
+
+def story_points_spec(view) -> dict:
+    if view.bidding_methodology != "story_points":
+        raise ChartOmitted("only story-point offers have a story-point chart")
+    if not view.delivery_blocks:
+        raise ChartOmitted("the story-point offer has no delivery blocks")
+    blocks = []
+    for block in view.delivery_blocks:
+        points = float(Decimal(str(block["story_points"])))
+        effort = float(Decimal(str(block["hours"])))
+        blocks.append({
+            "id": block["id"], "label": f"{block['id']} {block['title']}",
+            "story_points": points, "hours": effort,
+            "story_points_label": f"{_num(points)} SP", "hours_label": f"{_num(effort)} h",
+        })
+    return {
+        "kind": "story_points", "title": "Story points and hours by delivery block",
+        "caption": "Each delivery block shows its story-point estimate and the hours derived from its task-specific rates.",
+        "alt": "; ".join(f"{block['id']}: {block['story_points_label']}, {block['hours_label']}" for block in blocks) + ".",
+        "source": SOURCE, "width": WIDTH, "height": 82 + 42 * len(blocks), "blocks": blocks,
+    }
+
+
+def engine_kinds_for(view) -> tuple[str, ...]:
+    return ENGINE_KINDS + (("story_points",) if view.bidding_methodology == "story_points" else ())
 
 
 def _num(value: float) -> str:

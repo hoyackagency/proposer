@@ -107,11 +107,45 @@ def _with_note(text: str, milestone: dict) -> str:
     return f"{end_sentence(text)} {note}"
 
 
+def _story_points(value) -> str:
+    number = Decimal(str(value))
+    return f"{number.normalize():f}"
+
+
+def _acceptance_detail(criteria: list[dict]) -> str:
+    return " ".join(
+        f"{criterion['id']}: {criterion['statement']} Verification: {criterion['verification']}."
+        for criterion in criteria
+    )
+
+
+def _jira_scope(view, milestone: dict) -> str | None:
+    package_ids = set(milestone["r_ids"])
+    blocks = [block for block in view.delivery_blocks or [] if block["package_id"] in package_ids]
+    if not blocks:
+        return None
+    detail = []
+    for block in blocks:
+        tasks = []
+        for task in block["tasks"]:
+            tasks.append(
+                f"{task['id']} {task['title']} ({_story_points(task['story_points'])} story points, "
+                f"{hours(task['hours'])} hours). Acceptance: {_acceptance_detail(task['acceptance_criteria'])}"
+            )
+        detail.append(
+            f"{block['id']} {block['title']} ({_story_points(block['story_points'])} story points, "
+            f"{hours(block['hours'])} hours). Block acceptance: {_acceptance_detail(block['acceptance_criteria'])} "
+            f"Tasks: {' '.join(tasks)}"
+        )
+    return " ".join(detail)
+
+
 def _scope(view, scope: dict, milestone: dict) -> str:
     text = ((scope or {}).get(milestone["id"]) or "").strip()
     if not text:
-        text = milestone_summary(milestone)
-        if milestone.get("parts"):  # a plan summary can start in lower case ("build, testing and implementation of ...")
+        jira_scope = _jira_scope(view, milestone)
+        text = jira_scope or milestone_summary(milestone)
+        if milestone.get("parts") and not jira_scope:
             text = text[:1].upper() + text[1:]
     return _with_note(text, milestone)
 
@@ -233,8 +267,8 @@ def chart_marker(kind: str) -> str:
 def standard_pricing(view, scope, terms_text, charts=()) -> str:
     def mark(kind):
         return chart_marker(kind) if kind in charts else ""
-    parts = [milestone_table(view, scope), pricing_summary(view, terms_text), payment_schedule(view), alternatives(view),
-             mark("heatmap"), SCHEDULE_HEADING, key_dates(view), mark("timeline"), effort_range(view), mark("cone")]
+    parts = [milestone_table(view, scope), mark("story_points"), pricing_summary(view, terms_text), payment_schedule(view),
+             alternatives(view), mark("heatmap"), SCHEDULE_HEADING, key_dates(view), mark("timeline"), effort_range(view), mark("cone")]
     return "\n\n".join(p for p in parts if p)
 
 
@@ -249,8 +283,8 @@ def contract_schedule(view) -> str:
 def gov_content(view, terms_text, charts=()) -> str:
     def mark(kind):
         return chart_marker(kind) if kind in charts else ""
-    parts = [pricing_summary(view, terms_text), payment_schedule(view), SCHEDULE_HEADING, key_dates(view), mark("timeline"),
-             alternatives(view), mark("heatmap"), effort_range(view), mark("cone")]
+    parts = [mark("story_points"), pricing_summary(view, terms_text), payment_schedule(view), SCHEDULE_HEADING, key_dates(view),
+             mark("timeline"), alternatives(view), mark("heatmap"), effort_range(view), mark("cone")]
     return "\n\n".join(p for p in parts if p)
 
 

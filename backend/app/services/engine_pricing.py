@@ -4,9 +4,10 @@ import json
 import logging
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.models.engine_run import EngineRun
 from app.services.engine_runs.calendar import end_date
@@ -26,6 +27,8 @@ class OfferView(BaseModel):
     alternatives: list[dict] = []
     milestone_dates: list[dict] = []
     target: dict | None = None  # WS6: {"date", "verdict", "chain_end"} when the run has a target date
+    bidding_methodology: Literal["story_points"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    delivery_blocks: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConflictError(ValueError):
@@ -175,6 +178,7 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
         milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row.get("elapsed_weeks", row["weeks"])), milestones,
                                          holidays, date.fromisoformat(row["end_date"])),
         target=client.get("target"),
+        bidding_methodology=client.get("bidding_methodology"), delivery_blocks=client.get("delivery_blocks"),
     )
 
 
@@ -192,7 +196,8 @@ def _resolve_charts(session, proposal, draft, view, mask=None):
 
     if not chart_service.wanted(session, proposal, draft):
         return None
-    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)), kinds=chart_service.data.ENGINE_KINDS, mask=mask)
+    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)),
+                                 kinds=chart_service.data.engine_kinds_for(view), mask=mask)
 
 
 def bind_standard(session, proposal, draft, *, charts: bool = False, mask=None):

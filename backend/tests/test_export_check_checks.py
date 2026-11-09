@@ -20,10 +20,26 @@ def ids(report) -> list[str]:
 
 def test_registry_ids_and_defaults() -> None:
     assert list(REGISTRY) == ["placeholder", "msa_missing", "msa_placeholder", "upwork_leak", "raw_markdown", "total_mismatch",
-                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "budget_unstated", "internal_wording", "engine_run_changed", "chart_missing",
+                              "payment_conflict", "warranty_language", "stray_dollars", "internal_leak", "layout_overflow", "engine_stale", "delivery_block_too_large", "budget_unstated", "internal_wording", "engine_run_changed", "chart_missing",
                               "visual_unapproved"]
     warn = {k for k, c in REGISTRY.items() if c.default == "warn"}
     assert warn == {"budget_unstated", "internal_wording", "msa_placeholder", "warranty_language", "stray_dollars", "layout_overflow", "engine_run_changed", "chart_missing", "visual_unapproved"}
+
+
+def test_delivery_block_cap_blocks_only_oversized_priced_blocks() -> None:
+    blocks = [{"id": "BLOCK-A", "hours": "60"}, {"id": "BLOCK-B", "hours": "40"}]
+    facts = ExportFacts(format="pdf", delivery_block_cap_hours=50, delivery_blocks=blocks)
+    report = run(doc(("Pricing", "Block detail")), facts)
+    assert ids(report) == ["delivery_block_too_large"]
+    assert report.findings[0].severity == "block" and report.findings[0].excerpt == "BLOCK-A"
+    assert "60 hours exceeds the proposal's 50-hour delivery-block cap" in report.findings[0].message
+
+    assert ids(run(doc(("Pricing", "Block detail")), ExportFacts(format="pdf", delivery_blocks=blocks))) == []
+    assert ids(run(doc(("Pricing", "Block detail")), ExportFacts(format="pdf", delivery_block_cap_hours=60,
+                                                                  delivery_blocks=blocks))) == []
+    warning = run(doc(("Pricing", "Block detail")), facts, {"delivery_block_too_large": "warn"})
+    assert warning.findings[0].severity == "warn" and not warning.blocking
+    assert ids(run(doc(("Pricing", "Block detail")), facts, {"delivery_block_too_large": "off"})) == []
 
 
 @pytest.mark.parametrize("snippet", ["{{client_entity_type}}", "[[owner]]", "TBD", "TODO", "XXX", "<insert date>", "[input needed: CAGE code]"])
