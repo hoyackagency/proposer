@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
 from sqlmodel import Session
 
+from app.api.channel import ChannelDep
 from app.api.deps import SessionDep
 from app.models import AgentRun, PlanningDocument, WriteJob
 from app.schemas.agent import AgentRunRead, WriteJobRead
@@ -147,6 +148,20 @@ def generate(
     except write_jobs.WriteBusy as exc:
         session.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.post("/{document_id}/versions/{version_id}/engine-run", status_code=201)
+def create_jira_engine_run(
+    proposal_id: UUID,
+    document_id: UUID,
+    version_id: UUID,
+    session: SessionDep,
+    channel: ChannelDep,
+) -> dict:
+    from app.api.routes.engine_runs import _full
+
+    run = _call(session, service.create_run_from_jira, proposal_id, document_id, version_id, created_by=channel)
+    return _full(run)
 
 
 @router.get("/{document_id}", response_model=PlanningDocumentRead)

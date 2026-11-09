@@ -10,11 +10,13 @@ from uuid import UUID
 from pydantic import Field, TypeAdapter, field_validator, model_validator
 
 from app.estimation.ai.schemas import AiScenarioInput
+from app.estimation.compute.budget import exact_product, exact_sum
 from app.estimation.compute.schemas import ComputeBudget
 from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement
 from app.estimation.methods.packages import CostInputs, Exclusion, LaborCostBasis, Role, WorkPackageInput
 from app.estimation.methods.plain import FIGURES, Strict as _Strict, plain_text as _plain_text  # noqa: F401  (re-exported)
 from app.estimation.risk.schemas import RiskModelInput
+from app.services.planning_documents.schemas import AcceptanceCriterion, EvidenceBasis
 
 
 class RequirementInput(_Strict):
@@ -237,10 +239,55 @@ class ScenarioInput(_Strict):
         return _DRIVER.validate_python({"kind": self.driver, **self.parameters})
 
 
+class StoryPointTaskInput(_Strict):
+    id: str = Field(min_length=1)
+    requirement_ids: list[str] = []
+    title: str = Field(min_length=1)
+    primary_role: Role
+    coverage_key: str = Field(min_length=1)
+    story_points: Decimal = Field(gt=0, allow_inf_nan=False)
+    hours_per_story_point: Decimal = Field(gt=0, allow_inf_nan=False)
+    hours: Decimal = Field(gt=0, allow_inf_nan=False)
+    acceptance_criteria: list[AcceptanceCriterion] = Field(min_length=1)
+    dependencies: list[str] = []
+    evidence_basis: EvidenceBasis
+
+    @model_validator(mode="after")
+    def exact_rate_and_evidence(self) -> "StoryPointTaskInput":
+        if self.evidence_basis.status == "not_provided":
+            raise ValueError(f"{self.id} requires evidence for hours_per_story_point")
+        if self.hours != exact_product(self.story_points, self.hours_per_story_point):
+            raise ValueError(f"{self.id} hours must equal story_points x hours_per_story_point")
+        return self
+
+
+class StoryPointDeliveryBlockInput(_Strict):
+    id: str = Field(min_length=1)
+    package_id: str = Field(pattern=r"^WP-\d{3,}$")
+    title: str = Field(min_length=1)
+    epic_id: str = Field(min_length=1)
+    primary_role: Role
+    acceptance_criteria: list[AcceptanceCriterion] = Field(min_length=1)
+    dependencies: list[str] = []
+    story_points: Decimal = Field(gt=0, allow_inf_nan=False)
+    hours: Decimal = Field(gt=0, allow_inf_nan=False)
+    tasks: list[StoryPointTaskInput] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def exact_totals(self) -> "StoryPointDeliveryBlockInput":
+        task_ids = [task.id for task in self.tasks]
+        if len(set(task_ids)) != len(task_ids):
+            raise ValueError(f"{self.id} repeats a Jira task")
+        if self.story_points != exact_sum(task.story_points for task in self.tasks) \
+                or self.hours != exact_sum(task.hours for task in self.tasks):
+            raise ValueError(f"{self.id} story-point and hour totals must equal its task totals")
+        return self
+
+
 class EngineRunInput(_Strict):
     requirements: list[RequirementInput] = Field(min_length=1)
-    runs: list[FunctionList] = Field(min_length=3, max_length=3)
-    classifications: list[list[ItemClassification]] = Field(min_length=3, max_length=3)
+    runs: list[FunctionList] = []
+    classifications: list[list[ItemClassification]] = []
     adopt: Literal["majority"] | AdoptRun = "majority"
     maturity: Maturity
     estimate: EstimateSettings = EstimateSettings()
@@ -256,6 +303,13 @@ class EngineRunInput(_Strict):
     compute: list[ComputeBudget] = Field(default_factory=list, exclude_if=lambda value: not value)
     quote_policy: QuotePolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     scenario: ScenarioInput | None = Field(default=None, exclude_if=lambda value: value is None)
+    bidding_methodology: Literal["story_points"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    delivery_block_cap_hours: Decimal | None = Field(
+        default=None, gt=0, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
+    delivery_blocks: list[StoryPointDeliveryBlockInput] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def work_packages(self) -> "EngineRunInput":
@@ -345,4 +399,86 @@ class EngineRunInput(_Strict):
         duplicates = sorted({r for r in ids if ids.count(r) > 1})
         if duplicates:
             raise ValueError(f"duplicate requirement ids: {', '.join(duplicates)}")
+        return self
+
+    @model_validator(mode="after")
+    def identification_and_story_points(self) -> "EngineRunInput":
+        if self.bidding_methodology != "story_points":
+            if len(self.runs) != 3 or len(self.classifications) != 3:
+                raise ValueError("non-story-point runs require exactly three identification runs and classifications")
+            if self.delivery_block_cap_hours is not None or self.delivery_blocks is not None:
+                raise ValueError("delivery-block fields require bidding_methodology=story_points")
+            return self
+        if self.runs or self.classifications or self.adopt != "majority":
+            raise ValueError("story-point runs take empty SFP identification inputs and no adoption override")
+        if not self.packages or not self.delivery_blocks:
+            raise ValueError("story-point runs require bottom-up packages and delivery blocks")
+        if any(package.method == "sfp_parametric" for package in self.packages):
+            raise ValueError("story-point runs cannot be mixed with SFP packages")
+        if any(package.method != "bottom_up" for package in self.packages):
+            raise ValueError("story-point runs use only bottom_up packages")
+
+        packages = {package.package_id: package for package in self.packages}
+        blocks = {block.id: block for block in self.delivery_blocks}
+        if len(blocks) != len(self.delivery_blocks):
+            raise ValueError("duplicate delivery block ids")
+        if set(packages) != {block.package_id for block in self.delivery_blocks}:
+            raise ValueError("every story-point delivery block must have exactly one bottom-up package")
+        task_map = {task.id: task for block in self.delivery_blocks for task in block.tasks}
+        if len(task_map) != sum(len(block.tasks) for block in self.delivery_blocks):
+            raise ValueError("a Jira task cannot appear in more than one delivery block")
+
+        for block in self.delivery_blocks:
+            unknown = set(block.dependencies) - blocks.keys()
+            if unknown or block.id in block.dependencies:
+                raise ValueError(f"{block.id} has invalid delivery-block dependencies: {sorted(unknown)}")
+            if self.delivery_block_cap_hours is not None:
+                if block.hours > self.delivery_block_cap_hours:
+                    raise ValueError(f"{block.id} exceeds the delivery-block cap; decompose it explicitly")
+                oversized = [task.id for task in block.tasks if task.hours > self.delivery_block_cap_hours]
+                if oversized:
+                    raise ValueError(f"tasks exceed the delivery-block cap; decompose explicitly: {', '.join(oversized)}")
+            package = packages[block.package_id]
+            requirement_ids = list(dict.fromkeys(r_id for task in block.tasks for r_id in task.requirement_ids))
+            if set(package.r_ids) != set(requirement_ids) or len(package.r_ids) != len(requirement_ids):
+                raise ValueError(f"{package.package_id} requirements do not match {block.id} tasks")
+            if set(package.covers) != {task.coverage_key for task in block.tasks}:
+                raise ValueError(f"{package.package_id} coverage does not match {block.id} tasks")
+            expected_dependencies = [blocks[dependency].package_id for dependency in block.dependencies]
+            if package.depends_on != expected_dependencies:
+                raise ValueError(f"{package.package_id} dependencies do not match {block.id}")
+            if len(package.lines) != len(block.tasks):
+                raise ValueError(f"{package.package_id} lines do not match {block.id} tasks")
+            for task, line in zip(block.tasks, package.lines, strict=True):
+                matches = (
+                    line.coverage_key == task.coverage_key,
+                    line.role == task.primary_role,
+                    line.quantity == task.story_points,
+                    line.unit == "story_point",
+                    line.hours_per_unit == task.hours_per_story_point,
+                    line.basis.status == task.evidence_basis.status,
+                    line.basis.note == task.evidence_basis.note,
+                )
+                if not all(matches):
+                    raise ValueError(f"{package.package_id} line for {task.id} does not match its reviewed Jira task")
+
+        for task in task_map.values():
+            unknown = set(task.dependencies) - task_map.keys()
+            if unknown or task.id in task.dependencies:
+                raise ValueError(f"{task.id} has invalid Jira dependencies: {sorted(unknown)}")
+        remaining = set(task_map)
+        completed: set[str] = set()
+        while remaining:
+            ready = [task_id for task_id in remaining if set(task_map[task_id].dependencies) <= completed]
+            if not ready:
+                raise ValueError("Jira task dependency cycle prevents story-point estimation")
+            completed.update(ready)
+            remaining.difference_update(ready)
+
+        for requirement in self.requirements:
+            r_id = requirement.requirement.r_id
+            owners = [block.id for block in self.delivery_blocks
+                      if any(r_id in task.requirement_ids for task in block.tasks)]
+            if len(owners) != 1:
+                raise ValueError(f"requirement {r_id} must have exactly one functional owner; found {owners}")
         return self

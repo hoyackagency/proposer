@@ -304,6 +304,20 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
     if ai_input is not None:
         adjusted = apply_mixed_ai(scope, sfp_estimate, estimates, ai_input, ai_catalog)
         sfp_estimate, estimates, ai_adjustments = adjusted.sfp_estimate, list(adjusted.package_estimates), adjusted.details
+    if options.delivery_block_cap_hours is not None:
+        cap = options.delivery_block_cap_hours
+        for estimate in estimates:
+            if estimate.base_hours > cap:
+                raise EstimationError(
+                    f"{estimate.package_id} has {estimate.base_hours} hours, exceeding the {cap}-hour delivery-block cap; "
+                    "decompose it explicitly", status="needs_review",
+                )
+            oversized_lines = [line for line in estimate.lines if line.hours > cap]
+            if oversized_lines:
+                raise EstimationError(
+                    f"{estimate.package_id} has a task over the {cap}-hour delivery-block cap; decompose it explicitly",
+                    status="needs_review",
+                )
     sfp_lines = list(sfp_estimate.base_by_requirement) if sfp_estimate is not None else []
     line_order = [*sfp_lines, *(e.package_id for e in estimates if e.method != SFP_METHOD)]
     line_package = {r: scope.sfp_package.package_id for r in sfp_lines}
@@ -338,7 +352,8 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
             shares = allocate(base_by_line, cv, totals[p] - base) if p != 50 else {k: Decimal(0) for k in line_order}
             line_hours[p] = {k: base_by_line[k] + shares[k] for k in line_order}
     dependencies = _line_dependencies(scope, sfp_lines, line_order, depends_on or {})
-    groups = group_milestones(epic_order(line_order, dependencies), base_by_line, reg["milestone.cut_hours"])
+    milestone_cap = options.delivery_block_cap_hours or reg["milestone.cut_hours"]
+    groups = group_milestones(epic_order(line_order, dependencies), base_by_line, milestone_cap)
     ids = milestone_ids(groups)
     position = {k: i for i, k in enumerate(line_order)}
     groups = [sorted(g, key=position.__getitem__) for g in groups]

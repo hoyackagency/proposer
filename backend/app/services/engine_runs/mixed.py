@@ -161,6 +161,7 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
         percentiles=PERCENTILES,
         include_optional=tuple(inputs.estimate.include_optional),
         strike=tuple(inputs.estimate.strike),
+        delivery_block_cap_hours=inputs.delivery_block_cap_hours,
     )
     if inputs.scenario is not None:
         driver = inputs.scenario.driver_data()

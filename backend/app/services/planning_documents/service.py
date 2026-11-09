@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 from uuid import UUID
 
@@ -12,6 +12,8 @@ from sqlalchemy import func
 from sqlmodel import Session, select
 
 from app.estimation.canonical import canonical_json
+from app.estimation.engine.schemas import Requirement
+from app.estimation.methods.packages import Basis, BottomUpLine, RejectedMethod, WorkPackageInput
 from app.models import (
     AgentRun,
     PlanningDocument,
@@ -19,6 +21,14 @@ from app.models import (
     Proposal,
     ProposalDefinitionSnapshot,
     ProposalSource,
+)
+from app.services.engine_runs.schemas import (
+    CapacitySettings,
+    EngineRunInput,
+    Maturity,
+    RequirementInput,
+    StoryPointDeliveryBlockInput,
+    StoryPointTaskInput,
 )
 from app.services.planning_documents.catalog import (
     DOCUMENT_CATALOG,
@@ -28,6 +38,7 @@ from app.services.planning_documents.catalog import (
     profile_defaults,
 )
 from app.services.planning_documents.erd import render_erd_svg
+from app.services.planning_documents.jira import build_delivery_blocks
 from app.services.planning_documents.render import (
     render_jira_csv,
     render_json,
@@ -342,3 +353,130 @@ def download(
         media_type=media_types[export_format],
         filename=f"{kind}-v{version.version}.{extensions[export_format]}",
     )
+
+
+def engine_input_from_jira(proposal: Proposal, jira_version: PlanningDocumentVersion) -> EngineRunInput:
+    if jira_version.document.proposal_id != proposal.id or jira_version.document.kind != "jira_plan":
+        raise ValueError("Engine input requires a Jira plan version from this proposal")
+    if jira_version.status != "reviewed":
+        raise PermissionError("Only a reviewed Jira plan version can create an engine run")
+    if proposal.bidding_methodology != "story_points":
+        raise ValueError("Jira engine conversion requires proposal bidding_methodology=story_points")
+
+    plan = validate_content("jira_plan", jira_version.content)
+    blocks = build_delivery_blocks(plan, proposal.max_block_hours)
+    package_ids = {block.id: f"WP-{index:03d}" for index, block in enumerate(blocks, start=1)}
+    task_map = {task.id: task for task in plan.tasks}
+    packages: list[WorkPackageInput] = []
+    delivery_blocks: list[StoryPointDeliveryBlockInput] = []
+    for block in blocks:
+        tasks = [task_map[task_id] for task_id in block.task_ids]
+        package_id = package_ids[block.id]
+        story_tasks = [
+            StoryPointTaskInput(
+                id=task.id,
+                requirement_ids=list(task.requirement_ids),
+                title=task.title,
+                primary_role=task.primary_role,
+                coverage_key=task.coverage_key,
+                story_points=task.story_points,
+                hours_per_story_point=task.hours_per_story_point,
+                hours=task.hours,
+                acceptance_criteria=list(task.acceptance_criteria),
+                dependencies=list(task.dependencies),
+                evidence_basis=task.evidence_basis,
+            )
+            for task in tasks
+        ]
+        delivery_blocks.append(StoryPointDeliveryBlockInput(
+            id=block.id,
+            package_id=package_id,
+            title=block.title,
+            epic_id=block.epic_id,
+            primary_role=block.primary_role,
+            acceptance_criteria=list(block.acceptance_criteria),
+            dependencies=list(block.dependencies),
+            story_points=block.story_points,
+            hours=block.hours,
+            tasks=story_tasks,
+        ))
+        requirement_ids = list(dict.fromkeys(r_id for task in tasks for r_id in task.requirement_ids))
+        coverage_keys = list(dict.fromkeys(task.coverage_key for task in tasks))
+        if requirement_ids:
+            package_class = "functional"
+        elif all(key.startswith("nfr.") for key in coverage_keys):
+            package_class = "nfr"
+        elif all(key.startswith("ai_oversight.") for key in coverage_keys):
+            package_class = "ai_oversight"
+        else:
+            package_class = "delivery"
+        lines = []
+        for task in tasks:
+            evidence = task.evidence_basis
+            source = evidence.sources[0] if evidence.sources else None
+            lines.append(BottomUpLine(
+                coverage_key=task.coverage_key,
+                role=task.primary_role,
+                quantity=task.story_points,
+                unit="story_point",
+                hours_per_unit=task.hours_per_story_point,
+                basis=Basis(
+                    status=evidence.status,
+                    note=evidence.note,
+                    source_id=source.source_id if source is not None else str(jira_version.id),
+                    locator=source.locator if source is not None else f"reviewed Jira task {task.id}",
+                ),
+            ))
+        packages.append(WorkPackageInput(
+            package_id=package_id,
+            title=block.title,
+            package_class=package_class,
+            method="bottom_up",
+            rationale=f"Reviewed Jira delivery block {block.id} with task-level story-point rates.",
+            alternatives_rejected=[RejectedMethod(
+                method="sfp_parametric",
+                reason="Story-point tasks carry their own rates; no SFP conversion is used.",
+            )],
+            r_ids=requirement_ids,
+            covers=coverage_keys,
+            depends_on=[package_ids[dependency] for dependency in block.dependencies],
+            lines=lines,
+        ))
+
+    return EngineRunInput(
+        requirements=[RequirementInput(
+            requirement=Requirement(r_id=requirement.id, provenance="client_stated"),
+            title=requirement.title,
+        ) for requirement in plan.functional_requirements],
+        runs=[],
+        classifications=[],
+        maturity=Maturity(
+            state="rc",
+            evidence=f"Reviewed Jira plan version {jira_version.version} ({jira_version.content_sha256}).",
+            sources=[str(jira_version.id)],
+        ),
+        capacity=CapacitySettings(start_date=date.today()),
+        packages=packages,
+        bidding_methodology="story_points",
+        delivery_block_cap_hours=proposal.max_block_hours,
+        delivery_blocks=delivery_blocks,
+    )
+
+
+def create_run_from_jira(
+    session: Session,
+    proposal_id: UUID,
+    document_id: UUID,
+    version_id: UUID,
+    *,
+    created_by: str = "ui",
+):
+    proposal = _proposal(session, proposal_id)
+    _owned_document(session, proposal_id, document_id)
+    version = session.get(PlanningDocumentVersion, version_id)
+    if version is None or version.document_id != document_id:
+        raise LookupError("Jira plan version not found")
+    inputs = engine_input_from_jira(proposal, version)
+    from app.services.engine_runs.service import create_run
+
+    return create_run(session, proposal_id, inputs, created_by)

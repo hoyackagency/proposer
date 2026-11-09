@@ -73,6 +73,9 @@ def jsonable(value):
 
 
 def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict, snapshot: str | None = None) -> None:
+    if inputs.bidding_methodology == "story_points":
+        out["validate"] = {"status": "not_applicable", "reason": "story-point bottom-up lines do not use SFP identification"}
+        return
     block = []
     for index, run in enumerate(inputs.runs, start=1):
         issues = validate_function_list(run, requirements, reg, snapshot=snapshot)
@@ -89,6 +92,14 @@ def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict, sn
 
 
 def _gate_and_classify(inputs: EngineRunInput, reg: Registry, out: dict) -> tuple[FunctionList, list[ItemClassification]]:
+    if inputs.bidding_methodology == "story_points":
+        out["gate"] = {
+            "status": "not_applicable",
+            "adopted": "not_applicable",
+            "reason": "story-point bottom-up lines do not use SFP repeatability or classification",
+        }
+        out["classify"] = {"status": "not_applicable", "items": 0, "missing": []}
+        return FunctionList(), []
     result = majority_list(inputs.runs, reg)
     gate = {
         "run_sfp": [str(x) for x in result.run_sfp],
@@ -349,6 +360,9 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
         "menu": client_rows,
         "recommended": next((r["row_id"] for r in client_rows if r.get("recommended")), None),
     }
+    if inputs.bidding_methodology == "story_points":
+        out["client"]["bidding_methodology"] = "story_points"
+        out["client"]["delivery_blocks"] = jsonable(inputs.delivery_blocks)
     if "uncertainty" in out:
         out["client"]["percentile_label"] = f"modeled P{percentile}"
         out["client"]["uncertainty"] = out["uncertainty"]
