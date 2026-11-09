@@ -116,14 +116,15 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     reg = registry()
     catalog = load_catalog() if stamped.packages else None  # the live catalog; the manifest archives the same files
     phase3 = bool(stamped.packages) and _phase3_requested(stamped)
-    ai_catalog = risk_policy = None
+    ai_catalog = risk_policy = compute_prices = None
     if phase3:
         from app.estimation.ai.catalog_loader import load_ai_catalog
+        from app.estimation.compute.catalog_loader import load_compute_prices
         from app.estimation.risk.catalog_loader import load_risk_policy
 
-        ai_catalog, risk_policy = load_ai_catalog(), load_risk_policy()
+        ai_catalog, risk_policy, compute_prices = load_ai_catalog(), load_risk_policy(), load_compute_prices()
     result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog,
-                         ai_catalog=ai_catalog, risk_policy=risk_policy)
+                         ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices)
     # Payload columns are write-once (ImmutablePayloadError): compute every one before the first INSERT.
     inputs_json = stamped.model_dump_json()
     manifest = {**artifact_manifest(session, phase3=phase3), "quote_locators": result.quote_locators}

@@ -3,14 +3,16 @@
 
 Writes ``outputs.coverage`` and ``outputs.benchmarks`` as soon as they are known, so a run the ledger or the
 benchmark stops still shows them; then ``outputs.estimate`` (the legacy keys plus ``method: mixed``) and
-``outputs.packages``. Phase 3 adds client-safe AI, risk and uncertainty disclosures. The rest of the pipeline
-(critical path, menu, target, client block) is shared with legacy."""
+``outputs.packages``. Phase 3 adds client-safe AI, risk and uncertainty disclosures; compute budgets and delivery
+economics remain internal. The rest of the pipeline (critical path, menu, target, client block) is shared with legacy."""
 
 import logging
 from datetime import date
 from decimal import Decimal
 
 from app.estimation.ai.catalog_loader import load_ai_catalog
+from app.estimation.compute.budget import compute_budgets
+from app.estimation.compute.catalog_loader import ComputePriceCatalog, load_compute_prices
 from app.estimation.engine.crosscheck import bottom_up
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import EstimateOptions
@@ -75,11 +77,12 @@ def _milestones(mixed: MixedEstimate) -> list[dict]:
 
 
 def mixed_trace(mixed: MixedEstimate, reg: Registry, classes: list[ItemClassification], state: str,
-                adopted: str) -> tuple[list[dict] | None, str | None]:
+                adopted: str, compute: list[dict] | None = None) -> tuple[list[dict] | None, str | None]:
     """The mixed calculation trace as JSON-ready nodes, or why it could not be built. Never raises: the trace explains
     a run, it must not change one."""
     try:
-        nodes = build_mixed_trace(mixed, reg, {c.item_id: c for c in classes}, state, adopted.replace(" ", "-"))
+        nodes = build_mixed_trace(mixed, reg, {c.item_id: c for c in classes}, state, adopted.replace(" ", "-"),
+                                  compute=compute)
         return [node.model_dump(mode="json") for node in nodes], None
     except Exception as exc:  # noqa: BLE001 - any failure is recorded as a run warning
         logger.exception("mixed calculation trace failed")
@@ -148,7 +151,8 @@ def _phase3_disclosures(inputs: EngineRunInput, mixed: MixedEstimate, policy: Ri
 
 def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: FunctionList, classes: list[ItemClassification],
                          reg: Registry, plan: Plan, catalog: MethodCatalog, out: dict, *, ai_catalog=None,
-                         risk_policy: RiskPolicy | None = None) -> tuple[MixedEstimate, Decimal]:
+                         risk_policy: RiskPolicy | None = None,
+                         compute_prices: ComputePriceCatalog | None = None) -> tuple[MixedEstimate, Decimal]:
     options = EstimateOptions(
         development_type=inputs.estimate.development_type,
         activities_excluded=tuple(inputs.estimate.activities_excluded),
@@ -174,6 +178,9 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
             risk_policy=risk_policy,
             quote_percentile=priced_percentile(inputs),
         )
+    if inputs.compute:
+        priced_compute = compute_budgets(inputs.compute, compute_prices or load_compute_prices())
+        out.setdefault("internal", {})["compute"] = jsonable(priced_compute)
     mixed = estimate_mixed_scope(scope, classes, reg, options, dependencies, phase3=phase3)
     role_mix = m_role(mixed.role_hours, plan)
     out["estimate"] = {
@@ -249,13 +256,16 @@ def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: l
     """Internal economics (ECO-01) per priced menu row, under ``outputs.internal`` only. The sell unit is the engine or
     floor unit before the Upwork gross-up, and the price is the engine fee before it."""
     rates = inputs.labor_cost.rates if inputs.labor_cost is not None else None
+    implementation = next((entry for entry in out["internal"].get("compute", [])
+                           if entry["purpose"] == "implementation"), None)
     rows = []
     for row in internal_rows:
         if "engine_fee" not in row:  # an unpriced row
             continue
         sell_unit = max(Decimal(row["engine_unit"]), Decimal(row["loaded_floor"]))
         economics = {"row_id": row["row_id"], **row_economics(
-            mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs)}
+            mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs,
+            compute=implementation)}
         if mixed.uncertainty_method is not None:
             economics["priced_percentile"] = mixed.quote_percentile
         rows.append(economics)

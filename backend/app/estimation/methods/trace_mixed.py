@@ -6,6 +6,7 @@ normalized benchmark rate ``benchmark.rate_per_sfp``. Bottom-up lines, analogy c
 ``package.<WP>.*`` nodes whose inputs are assertions rated by their stated basis. The run level adds one line node
 per priced line (``effort.line.<key>.*``), base hours, totals and roles. Phase 3 adds AI formulas and signed reductions;
 Monte Carlo runs replace cone allocation with model assertions, summary quantiles and variance-contribution weights.
+Compute adds priced usage leaves, known subtotals, allowances and purpose totals without numeric unknown leaves.
 
 Pure: no I/O. Trace construction records the engine's values; reconciliation independently checks their leaf arithmetic."""
 
@@ -265,8 +266,51 @@ def _risk_trace(b: _Builder, mixed: MixedEstimate) -> None:
               weight, "ratio", note="Cov(line, total) / Var(total); weights sum to one")
 
 
+def _compute_trace(b: _Builder, budgets: list[dict]) -> None:
+    """Trace calculable compute leaves and purpose totals; unknowns remain assertions, never zero-valued leaves."""
+    for budget in budgets:
+        purpose = budget["purpose"]
+        prefix = f"compute.{purpose}"
+        known_lines = []
+        unknown_inputs = []
+        for line in budget["lines"]:
+            if line["status"] == "calculated":
+                node_id = f"{prefix}.usage.{line['usage_id']}"
+                inputs = [
+                    b.literal("quantity", Decimal(line["quantity"]), "count",
+                              assertion=f"{node_id}.quantity", status="judgment"),
+                    b.literal("price_per_unit", Decimal(line["price_per_unit"]), "money_per_unit",
+                              assertion=f"{node_id}.price", status="judgment"),
+                    _policy_input("usage_unit", line["unit"], f"{node_id}.unit"),
+                    _policy_input("price_id", line["price_id"], f"{node_id}.price_id"),
+                    _policy_input("price_version", line["price_version"], f"{node_id}.price_version"),
+                    _policy_input("currency", line["currency"], f"{node_id}.currency"),
+                ]
+                b.add(node_id, "compute.quantity_times_price.v1", inputs, Decimal(line["amount"]), "money",
+                      display=Decimal(line["display_amount"]),
+                      note=f"archived catalog {budget['catalog_version']}; {line['kind']}")
+                known_lines.append(b.node(line["usage_id"], node_id, "money"))
+            else:
+                unknown_inputs.append(_policy_input(
+                    f"unknown.{line['usage_id']}", line["reason"], f"{prefix}.usage.{line['usage_id']}.unknown",
+                ))
+        subtotal_id = f"{prefix}.known_subtotal"
+        b.add(subtotal_id, "compute.known_subtotal.v1", [*known_lines, *unknown_inputs],
+              Decimal(budget["known_subtotal"]), "money", display=Decimal(budget["display_known_subtotal"]),
+              note="known full-precision usage charges only; unknown charges are not zero")
+        allowance_id = f"{prefix}.allowance"
+        b.add(allowance_id, "compute.forecast_allowance.v1", [
+            b.literal("allowance", Decimal(budget["allowance"]), "money",
+                      assertion=f"{allowance_id}.forecast", status="judgment"),
+        ], Decimal(budget["allowance"]), "money", display=Decimal(budget["display_allowance"]))
+        if budget["total"] is not None:
+            b.add(f"{prefix}.total", "compute.total.known_subtotal_plus_allowance.v1", [
+                b.node("known_subtotal", subtotal_id, "money"), b.node("allowance", allowance_id, "money"),
+            ], Decimal(budget["total"]), "money", display=Decimal(budget["display_total"]))
+
+
 def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, ItemClassification], state: str,
-                      adopted: str) -> list[CalculationNode]:
+                      adopted: str, compute: list[dict] | None = None) -> list[CalculationNode]:
     """The calculation nodes of a mixed estimate, upstream first. ``adopted`` is as in build_trace."""
     b = _Builder(reg, f"identification.{adopted}", record_input_evidence=mixed.uncertainty_method is not None)
     line_source: dict[str, str] = {}
@@ -333,6 +377,8 @@ def build_mixed_trace(mixed: MixedEstimate, reg: Registry, classes: dict[str, It
     for role in ROLES:
         b.add(f"roles.{role}", "sum.v1", [b.node(node_id, node_id, "person_hour") for node_id in role_sources[role]],
               mixed.role_hours[role], "person_hour")
+    if compute:
+        _compute_trace(b, compute)
     return b.nodes
 
 
@@ -647,6 +693,12 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
             check(node, linked[0])
         elif formula == "simulation.allocate_aggregate_quantile.v1":
             check(node, values["line_base"] + values["allocation_weight"] * (values["total"] - values["base_total"]))
+        elif formula == "compute.quantity_times_price.v1":
+            check(node, values["quantity"] * values["price_per_unit"])
+        elif formula in ("compute.known_subtotal.v1", "compute.total.known_subtotal_plus_allowance.v1"):
+            check(node, sum(linked, Decimal(0)))
+        elif formula == "compute.forecast_allowance.v1":
+            check(node, values["allowance"])
 
     for package in outputs.get("packages", []):
         package_id = package["package_id"]
@@ -730,6 +782,64 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
         else:
             problems.extend(_check_risk_model_trace(found, model, risk))
             problems.extend(_reconcile_simulation(found, outputs, model))
+
+    for budget in outputs.get("internal", {}).get("compute", []):
+        purpose = budget["purpose"]
+        prefix = f"compute.{purpose}"
+        subtotal = found.get(f"{prefix}.known_subtotal")
+        unknown_assertions = {} if subtotal is None else {
+            item.name: item.value for item in subtotal.inputs if item.name.startswith("unknown.")
+        }
+        for line in budget["lines"]:
+            node_id = f"{prefix}.usage.{line['usage_id']}"
+            if line["status"] == "calculated":
+                external(node_id, line["amount"], f"outputs compute {purpose} usage {line['usage_id']}")
+                node = found.get(node_id)
+                if node is not None:
+                    if node.display is None or Decimal(node.display.value) != Decimal(line["display_amount"]):
+                        problems.append(f"{node_id}: display does not match outputs compute charge")
+                    inputs = {item.name: item.value for item in node.inputs}
+                    expected = {
+                        "usage_unit": line["unit"], "price_id": line["price_id"],
+                        "price_version": line["price_version"], "currency": line["currency"],
+                    }
+                    for name, value in expected.items():
+                        if inputs.get(name) != value:
+                            problems.append(f"{node_id}: {name} does not match archived price attribution")
+                    for name in ("quantity", "price_per_unit"):
+                        if name not in inputs or not _same_input(inputs[name], Decimal(line[name])):
+                            problems.append(f"{node_id}: {name} does not match outputs compute usage/price")
+            else:
+                if node_id in found:
+                    problems.append(f"{node_id}: unknown compute must not have a zero/numeric charge node")
+                if unknown_assertions.get(f"unknown.{line['usage_id']}") != line["reason"]:
+                    problems.append(f"{prefix}.known_subtotal: unknown reason for {line['usage_id']} is missing or altered")
+        external(f"{prefix}.known_subtotal", budget["known_subtotal"], f"outputs compute {purpose} known_subtotal")
+        external(f"{prefix}.allowance", budget["allowance"], f"outputs compute {purpose} allowance")
+        for suffix, field in (("known_subtotal", "display_known_subtotal"), ("allowance", "display_allowance")):
+            node = found.get(f"{prefix}.{suffix}")
+            if node is not None and (node.display is None or Decimal(node.display.value) != Decimal(budget[field])):
+                problems.append(f"{prefix}.{suffix}: display does not match outputs compute {field}")
+        total_id = f"{prefix}.total"
+        if budget["total"] is None:
+            if total_id in found:
+                problems.append(f"{total_id}: an incomplete purpose must not have a numeric total")
+            if budget["status"] != "not_calculated" or not budget["reasons"]:
+                problems.append(f"outputs compute {purpose}: incomplete total lacks not_calculated reasons")
+        else:
+            external(total_id, budget["total"], f"outputs compute {purpose} total")
+            total_node = found.get(total_id)
+            if total_node is not None and (
+                total_node.display is None or Decimal(total_node.display.value) != Decimal(budget["display_total"])
+            ):
+                problems.append(f"{total_id}: display does not match outputs compute display_total")
+            if budget["status"] != "calculated" or budget["reasons"]:
+                problems.append(f"outputs compute {purpose}: complete total has contradictory status/reasons")
+        if purpose == "implementation":
+            for row in outputs.get("internal", {}).get("economics", []):
+                if "compute_total" in row and row["compute_total"] != budget["display_total"]:
+                    problems.append(f"economics {row['row_id']}: compute_total does not match implementation display_total")
+
     estimate = outputs.get("estimate", {})
     use_status = estimate.get("use_status")
     total_id = f"effort.total.P{estimate.get('quote_percentile', 70)}"

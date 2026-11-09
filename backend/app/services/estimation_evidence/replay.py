@@ -143,7 +143,7 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             return _not_replayable(str(exc))
         except (yaml.YAMLError, ValueError) as exc:  # CatalogError is a ValueError
             return _not_replayable(f"the run's archived method catalog does not load: {type(exc).__name__}")
-    ai_catalog = risk_policy = None
+    ai_catalog = risk_policy = compute_prices = None
     if "scenario_engine" in versions:
         if versions["scenario_engine"] != SCENARIO_ENGINE:
             commit = manifest.get("git_commit", "unknown")
@@ -158,7 +158,7 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
         try:
             ai_catalog = ai_from_artifacts(session, manifest)
             risk_policy = risk_from_artifacts(session, manifest)
-            compute_prices_from_artifacts(session, manifest)  # required archive even before compute pricing is calculated
+            compute_prices = compute_prices_from_artifacts(session, manifest)
         except (KeyError, TypeError):
             return _not_replayable("the run's archived Phase 3 artifact manifest is missing or malformed")
         except ArtifactIntegrityError as exc:
@@ -188,7 +188,7 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             return _not_replayable(str(exc))
         snapshot_text, snapshot_id = snap.text, str(snap.id)
     result = run_engines(inputs, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog,
-                         ai_catalog=ai_catalog, risk_policy=risk_policy)
+                         ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices)
     recorded_sha, replayed_sha = sha256_of(recorded), sha256_of(result.outputs)
     if canonical_json(recorded) == canonical_json(result.outputs):
         return ReplayResult("reproduced", basis=basis, recorded_sha256=recorded_sha, replayed_sha256=replayed_sha)

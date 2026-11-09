@@ -23,7 +23,7 @@ from app.estimation.engine.uncertainty import _state as state_key
 from app.estimation.registry import Registry
 
 Unit = Literal["sfp", "person_hour", "person_hour_per_sfp", "ratio", "fraction", "year", "policy",
-               "ufp", "person_hour_per_ufp", "count", "person_hour_per_unit"]  # the last four: mixed runs (Phase 2)
+               "ufp", "person_hour_per_ufp", "count", "person_hour_per_unit", "money", "money_per_unit"]
 EvidenceStatus = Literal["measured", "published", "inferred", "judgment"]
 
 EVIDENCE_ORDER: tuple[str, ...] = ("measured", "published", "inferred", "judgment")  # strongest first
