@@ -1,12 +1,13 @@
 from copy import deepcopy
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 from sqlalchemy.orm import object_session
 
+from app.estimation.compute.budget import exact_product, exact_sum
 from app.estimation.engine.schemas import FunctionList
 from app.estimation.trace import reconcile
 from app.models import PlanningDocument, PlanningDocumentVersion, Proposal
@@ -163,9 +164,10 @@ def reconcile_block_totals(content: dict) -> None:
     tasks = {task["id"]: task for task in content["tasks"]}
     for block in content["delivery_blocks"]:
         owned = [tasks[task_id] for task_id in block["task_ids"]]
-        block["story_points"] = str(sum((Decimal(task["story_points"]) for task in owned), Decimal(0)))
-        block["hours"] = str(sum(
-            (Decimal(task["story_points"]) * Decimal(task["hours_per_story_point"]) for task in owned), Decimal(0)
+        block["story_points"] = str(exact_sum(Decimal(task["story_points"]) for task in owned))
+        block["hours"] = str(exact_sum(
+            exact_product(Decimal(task["story_points"]), Decimal(task["hours_per_story_point"]))
+            for task in owned
         ))
 
 
@@ -337,6 +339,96 @@ def test_bottom_up_line_must_match_reviewed_task_rate() -> None:
 
     with pytest.raises(ValidationError, match="does not match its reviewed Jira task"):
         EngineRunInput.model_validate(data)
+
+
+def test_direct_nfr_delivery_block_cannot_share_another_blocks_package() -> None:
+    data = story_input().model_dump(mode="json")
+    data["requirements"] = data["requirements"][:1]
+    data["delivery_blocks"] = data["delivery_blocks"][:2]
+    data["packages"] = data["packages"][:1]
+    nfr_block = data["delivery_blocks"][1]
+    nfr_block["package_id"] = "WP-001"
+    nfr_block["tasks"][0]["requirement_ids"] = []
+    nfr_block["tasks"][0]["coverage_key"] = "nfr.security"
+
+    with pytest.raises(ValidationError, match="duplicate delivery block package ids"):
+        EngineRunInput.model_validate(data)
+
+
+@pytest.mark.parametrize("problem", ["missing", "contradictory"])
+def test_direct_block_dependencies_must_equal_edges_derived_from_task_ownership(problem: str) -> None:
+    data = story_input().model_dump(mode="json")
+    if problem == "missing":
+        data["delivery_blocks"][1]["dependencies"] = []
+        data["packages"][1]["depends_on"] = []
+    else:
+        data["delivery_blocks"][2]["dependencies"] = ["BLOCK-B", "BLOCK-A"]
+        data["packages"][2]["depends_on"] = ["WP-002", "WP-001"]
+
+    with pytest.raises(ValidationError, match="dependencies do not match task dependencies"):
+        EngineRunInput.model_validate(data)
+
+
+def test_reviewed_jira_conversion_repackages_only_task_derived_dependencies() -> None:
+    content = jira_plan()
+    content["delivery_blocks"][1]["dependencies"] = []
+    proposal, version = reviewed_jira_version(content)
+
+    with pytest.raises(ValueError, match=r"BLOCK-B dependencies do not match task dependencies.*BLOCK-A"):
+        engine_input_from_jira(proposal, version)
+
+
+def test_high_precision_reviewed_jira_run_reconciles_all_totals_and_cap_grouping() -> None:
+    content = jira_plan()
+    precise = {
+        0: ("10.00000000000000000000000000000001", "4"),
+        1: ("5.00000000000000000000000000000001", "4"),
+        2: ("10.00000000000000000000000000000001", "6.00000000000000000000000000000002"),
+        3: ("5.00000000000000000000000000000001", "8"),
+    }
+    for index, (points, rate) in precise.items():
+        content["tasks"][index]["story_points"] = points
+        content["tasks"][index]["hours_per_story_point"] = rate
+    reconcile_block_totals(content)
+    proposal, version = reviewed_jira_version(content)
+    expected_tasks = {
+        task["id"]: exact_product(Decimal(task["story_points"]), Decimal(task["hours_per_story_point"]))
+        for task in content["tasks"]
+    }
+    expected_blocks = {
+        block["id"]: exact_sum(expected_tasks[task_id] for task_id in block["task_ids"])
+        for block in content["delivery_blocks"]
+    }
+    assert exact_sum((expected_blocks["BLOCK-B"], expected_blocks["BLOCK-C"])) > 100
+
+    with localcontext() as context:
+        context.prec = 20
+        result = run_engines(engine_input_from_jira(proposal, version))
+        assert result.status == "complete", result.reason
+        assert result.trace and result.trace_error is None
+        assert reconcile(result.trace, result.outputs) == []
+
+    out = result.outputs
+    assert [milestone["r_ids"] for milestone in out["estimate"]["milestones"]] == [
+        ["WP-001"], ["WP-002"], ["WP-003"]
+    ]
+    for block in out["client"]["delivery_blocks"]:
+        assert Decimal(block["hours"]) == expected_blocks[block["id"]]
+        for task in block["tasks"]:
+            assert Decimal(task["hours"]) == expected_tasks[task["id"]]
+    for block, package in zip(content["delivery_blocks"], out["packages"], strict=True):
+        assert Decimal(package["base_hours"]) == expected_blocks[block["id"]]
+        for task_id, line in zip(block["task_ids"], package["lines"], strict=True):
+            assert Decimal(line["hours"]) == expected_tasks[task_id]
+    expected_roles = {
+        "project_management": Decimal(0),
+        "senior": exact_sum((expected_tasks["JIRA-1"], expected_tasks["JIRA-3"])),
+        "engineer_qa": expected_tasks["JIRA-2"],
+        "devops": expected_tasks["JIRA-4"],
+    }
+    assert {role: Decimal(hours) for role, hours in out["estimate"]["role_hours"].items()} == expected_roles
+    assert Decimal(out["estimate"]["base_hours"]) == exact_sum(expected_tasks.values())
+    assert Decimal(out["estimate"]["hours"]["P50"]) == Decimal(out["estimate"]["base_hours"]).quantize(Decimal("0.1"))
 
 
 def persist_jira_version(proposal: Proposal, content: dict, *, status: str = "reviewed") -> PlanningDocumentVersion:

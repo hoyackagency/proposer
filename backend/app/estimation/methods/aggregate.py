@@ -18,6 +18,7 @@ from app.estimation.ai.adjust import validate_applications
 from app.estimation.ai.catalog_loader import AiCatalog
 from app.estimation.ai.mixed import apply_mixed_ai
 from app.estimation.ai.schemas import AiScenarioInput
+from app.estimation.compute.budget import exact_sum
 from app.estimation.engine.activities import activities_in_scope
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import (
@@ -330,7 +331,7 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
     cv_class = {r: sfp_estimate.cv_class_by_requirement[r] for r in sfp_lines}
     cv_class.update({k: _package_cv_class(pkg_by_id[k], req_by_id) for k in line_order[len(sfp_lines):]})
     cv = {k: reg[f"cv.{c}"] for k, c in cv_class.items()}
-    base = sum(base_by_line.values(), Decimal(0))
+    base = exact_sum(base_by_line.values()) if options.story_points else sum(base_by_line.values(), Decimal(0))
     simulation = None
     if risk_model is not None:
         with localcontext(SIMULATION_CONTEXT):
@@ -346,21 +347,30 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
             }
     else:
         mults = {p: multiplier(options.priced_state, p, reg) for p in options.percentiles}
-        totals = {p: base * m for p, m in mults.items()}
+        totals = {p: base if options.story_points and p == 50 else base * m for p, m in mults.items()}
         line_hours = {}
         for p in options.percentiles:
+            if options.story_points and p == 50:
+                line_hours[p] = dict(base_by_line)
+                continue
             shares = allocate(base_by_line, cv, totals[p] - base) if p != 50 else {k: Decimal(0) for k in line_order}
             line_hours[p] = {k: base_by_line[k] + shares[k] for k in line_order}
     dependencies = _line_dependencies(scope, sfp_lines, line_order, depends_on or {})
     milestone_cap = options.delivery_block_cap_hours or reg["milestone.cut_hours"]
-    groups = group_milestones(epic_order(line_order, dependencies), base_by_line, milestone_cap)
+    groups = group_milestones(
+        epic_order(line_order, dependencies), base_by_line, milestone_cap, exact=options.story_points
+    )
     ids = milestone_ids(groups)
     position = {k: i for i, k in enumerate(line_order)}
     groups = [sorted(g, key=position.__getitem__) for g in groups]
     quantum = reg["rounding.hours_quantum"]
     displayed = {p: hierarchical_round([(mid, [(k, line_hours[p][k]) for k in g]) for mid, g in zip(ids, groups)], quantum)
                  for p in options.percentiles}
-    role_hours = {role: sum((e.role_hours[role] for e in estimates), Decimal(0)) for role in ROLES}
+    role_hours = {
+        role: exact_sum(e.role_hours[role] for e in estimates) if options.story_points
+        else sum((e.role_hours[role] for e in estimates), Decimal(0))
+        for role in ROLES
+    }
     scenario_only = any(detail["use_status"] == "scenario_only" for detail in ai_adjustments) or (
         simulation is not None and simulation.use_status == "scenario_only"
     )

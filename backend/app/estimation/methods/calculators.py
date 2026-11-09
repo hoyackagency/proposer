@@ -6,6 +6,7 @@ Full precision throughout; displayed rounding is left to aggregation. The SFP me
 from dataclasses import dataclass
 from decimal import Decimal
 
+from app.estimation.compute.budget import exact_product, exact_sum
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import ROLES
 from app.estimation.methods.packages import WorkPackageInput
@@ -63,12 +64,15 @@ def _split(base: Decimal, role_split: dict[str, Decimal]) -> dict[str, Decimal]:
 
 def _bottom_up(pkg: WorkPackageInput) -> PackageEstimate:
     lines = tuple(LineResult(i, ln.coverage_key, ln.role, ln.quantity, ln.unit, ln.hours_per_unit,
-                             ln.quantity * ln.hours_per_unit, ln.basis.status) for i, ln in enumerate(pkg.lines))
-    role_hours = {role: Decimal(0) for role in ROLES}
-    for ln in lines:
-        role_hours[ln.role] += ln.hours
-    return PackageEstimate(pkg.package_id, pkg.method, pkg.package_class, sum((ln.hours for ln in lines), Decimal(0)),
-                           role_hours, tuple(pkg.covers), weakest(ln.evidence_status for ln in lines), lines=lines)
+                             exact_product(ln.quantity, ln.hours_per_unit), ln.basis.status)
+                  for i, ln in enumerate(pkg.lines))
+    role_hours = {
+        role: exact_sum(line.hours for line in lines if line.role == role)
+        for role in ROLES
+    }
+    return PackageEstimate(pkg.package_id, pkg.method, pkg.package_class,
+                           exact_sum(line.hours for line in lines), role_hours, tuple(pkg.covers),
+                           weakest(ln.evidence_status for ln in lines), lines=lines)
 
 
 def _analogy(pkg: WorkPackageInput) -> PackageEstimate:

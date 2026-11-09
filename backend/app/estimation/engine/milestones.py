@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 
+from app.estimation.compute.budget import exact_sum
 from app.estimation.engine.activities import ACTIVITIES
 from app.estimation.engine.errors import EstimationError
 
@@ -25,7 +26,9 @@ def epic_order(r_ids: list[str], dependencies: dict[str, set[str]] | None = None
     return order
 
 
-def group_milestones(order: list[str], p50_by_requirement: dict[str, Decimal], cut_hours: Decimal) -> list[list[str]]:
+def group_milestones(
+    order: list[str], p50_by_requirement: dict[str, Decimal], cut_hours: Decimal, *, exact: bool = False
+) -> list[list[str]]:
     """Walk the order accumulating P50 hours; cut before an epic that would push the running
     total past ``cut_hours``. An epic larger than the cut is its own milestone."""
     groups: list[list[str]] = []
@@ -33,11 +36,13 @@ def group_milestones(order: list[str], p50_by_requirement: dict[str, Decimal], c
     running = Decimal(0)
     for r_id in order:
         hours = p50_by_requirement[r_id]
-        if current and running + hours > cut_hours:
+        candidate = exact_sum((running, hours)) if exact else running + hours
+        if current and candidate > cut_hours:
             groups.append(current)
             current, running = [], Decimal(0)
+            candidate = hours
         current.append(r_id)
-        running += hours
+        running = candidate
     if current:
         groups.append(current)
     return groups

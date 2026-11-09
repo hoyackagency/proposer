@@ -41,6 +41,7 @@ class EstimateOptions:
     pdr_multiplier: Decimal = Decimal(1)
     package_hours_multipliers: dict[str, Decimal] = field(default_factory=dict)
     delivery_block_cap_hours: Decimal | None = None
+    story_points: bool = False
 
 
 @dataclass(frozen=True)

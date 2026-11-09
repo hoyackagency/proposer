@@ -81,7 +81,7 @@ def _bottom_up(b: _Builder, pid: str, est: PackageEstimate,
         else:
             unadjusted_id = f"{lid}.unadjusted"
             b.add(unadjusted_id, "bottom_up.quantity_times_rate.v1", [quantity, rate],
-                  ln.quantity * ln.hours_per_unit, "person_hour", note=note)
+                  exact_product(ln.quantity, ln.hours_per_unit), "person_hour", note=note)
             adjusted_id = f"{lid}.ai"
             b.add(adjusted_id, detail["formula"],
                   [b.node("eligible_hours", unadjusted_id, "person_hour"),
@@ -683,7 +683,7 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
                                 f"{expected_evidence}")
         formula = node.formula_id
         if formula in ("sum.v1", "sfp.sum.v1"):
-            check(node, sum(linked, Decimal(0)))
+            check(node, exact_sum(linked))
         elif formula == "sfp.item_weight.v1":
             check(node, values["weight"])
         elif formula == "effort.level1.size_times_pdr.v1":
@@ -700,7 +700,7 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
             calculated = sum(terms, Decimal(0))
             check(node, calculated)
         elif formula == "bottom_up.quantity_times_rate.v1":
-            check(node, values["quantity"] * values["hours_per_unit"])
+            check(node, exact_product(values["quantity"], values["hours_per_unit"]))
         elif formula == "bottom_up.apply_ai_adjustment.v1":
             check(node, values["unadjusted_hours"] - values["signed_reduction"], terms=4)
         elif formula == "ai.reduce_by_r.v1":

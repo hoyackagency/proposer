@@ -422,16 +422,38 @@ class EngineRunInput(_Strict):
         blocks = {block.id: block for block in self.delivery_blocks}
         if len(blocks) != len(self.delivery_blocks):
             raise ValueError("duplicate delivery block ids")
-        if set(packages) != {block.package_id for block in self.delivery_blocks}:
+        block_package_ids = [block.package_id for block in self.delivery_blocks]
+        if len(set(block_package_ids)) != len(block_package_ids):
+            raise ValueError("duplicate delivery block package ids")
+        if len(packages) != len(self.delivery_blocks) or set(packages) != set(block_package_ids):
             raise ValueError("every story-point delivery block must have exactly one bottom-up package")
         task_map = {task.id: task for block in self.delivery_blocks for task in block.tasks}
         if len(task_map) != sum(len(block.tasks) for block in self.delivery_blocks):
             raise ValueError("a Jira task cannot appear in more than one delivery block")
+        task_blocks = {task.id: block.id for block in self.delivery_blocks for task in block.tasks}
+        for task in task_map.values():
+            unknown = set(task.dependencies) - task_map.keys()
+            if unknown or task.id in task.dependencies:
+                raise ValueError(f"{task.id} has invalid Jira dependencies: {sorted(unknown)}")
+        derived_dependencies = {block.id: [] for block in self.delivery_blocks}
+        for block in self.delivery_blocks:
+            for task in block.tasks:
+                for dependency in task.dependencies:
+                    source = task_blocks[dependency]
+                    if source != block.id and source not in derived_dependencies[block.id]:
+                        derived_dependencies[block.id].append(source)
 
         for block in self.delivery_blocks:
             unknown = set(block.dependencies) - blocks.keys()
             if unknown or block.id in block.dependencies:
                 raise ValueError(f"{block.id} has invalid delivery-block dependencies: {sorted(unknown)}")
+            expected_dependencies = derived_dependencies[block.id]
+            if len(block.dependencies) != len(set(block.dependencies)) \
+                    or set(block.dependencies) != set(expected_dependencies):
+                raise ValueError(
+                    f"{block.id} dependencies do not match task dependencies: "
+                    f"expected {expected_dependencies}, got {block.dependencies}"
+                )
             if self.delivery_block_cap_hours is not None:
                 if block.hours > self.delivery_block_cap_hours:
                     raise ValueError(f"{block.id} exceeds the delivery-block cap; decompose it explicitly")
@@ -444,9 +466,10 @@ class EngineRunInput(_Strict):
                 raise ValueError(f"{package.package_id} requirements do not match {block.id} tasks")
             if set(package.covers) != {task.coverage_key for task in block.tasks}:
                 raise ValueError(f"{package.package_id} coverage does not match {block.id} tasks")
-            expected_dependencies = [blocks[dependency].package_id for dependency in block.dependencies]
-            if package.depends_on != expected_dependencies:
-                raise ValueError(f"{package.package_id} dependencies do not match {block.id}")
+            expected_package_dependencies = {blocks[dependency].package_id for dependency in expected_dependencies}
+            if len(package.depends_on) != len(set(package.depends_on)) \
+                    or set(package.depends_on) != expected_package_dependencies:
+                raise ValueError(f"{package.package_id} dependencies do not match {block.id} task dependencies")
             if len(package.lines) != len(block.tasks):
                 raise ValueError(f"{package.package_id} lines do not match {block.id} tasks")
             for task, line in zip(block.tasks, package.lines, strict=True):
@@ -462,10 +485,6 @@ class EngineRunInput(_Strict):
                 if not all(matches):
                     raise ValueError(f"{package.package_id} line for {task.id} does not match its reviewed Jira task")
 
-        for task in task_map.values():
-            unknown = set(task.dependencies) - task_map.keys()
-            if unknown or task.id in task.dependencies:
-                raise ValueError(f"{task.id} has invalid Jira dependencies: {sorted(unknown)}")
         remaining = set(task_map)
         completed: set[str] = set()
         while remaining:
