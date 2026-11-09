@@ -12,9 +12,15 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
+from app.estimation.ai.adjust import validate_applications
+from app.estimation.ai.catalog_loader import AiCatalog
+from app.estimation.ai.mixed import apply_mixed_ai
+from app.estimation.ai.schemas import AiScenarioInput
 from app.estimation.engine.activities import activities_in_scope
 from app.estimation.engine.errors import EstimationError
-from app.estimation.engine.estimate import ROLES, Estimate, EstimateOptions, _scope, build_estimate, require_percentile
+from app.estimation.engine.estimate import (
+    ROLES, Estimate, EstimateOptions, _scope, build_estimate, positive_multiplier, require_percentile, scale_pdr,
+)
 from app.estimation.engine.milestones import epic_order, group_milestones, milestone_ids
 from app.estimation.engine.rounding import DisplayedHours, hierarchical_round
 from app.estimation.engine.schemas import FunctionList, ItemClassification, Requirement
@@ -22,7 +28,7 @@ from app.estimation.engine.sizing import base_function_list, sfp
 from app.estimation.engine.uncertainty import FLAG_CLASSES, allocate, flag_class, multiplier
 from app.estimation.methods.benchmarks import BenchmarkDecision, assess_benchmarks
 from app.estimation.methods.calculators import PackageEstimate, package_estimate
-from app.estimation.methods.catalog_loader import MethodCatalog
+from app.estimation.methods.catalog_loader import Cohort, MethodCatalog
 from app.estimation.methods.coverage import CoverageLedger, build_ledger
 from app.estimation.methods.packages import Exclusion, WorkPackageInput
 from app.estimation.registry import Registry
@@ -47,6 +53,7 @@ class MixedScope:
     sfp_activities: tuple[str, ...]
     size: Decimal | None
     benchmark: BenchmarkDecision | None
+    benchmark_cohort: Cohort | None
     ledger: CoverageLedger
     packages: tuple[WorkPackageInput, ...]
 
@@ -73,6 +80,7 @@ class MixedEstimate:
     base: Decimal
     size: Decimal | None                           # SFP of the whole in-scope function list, reported for information
     dependencies: dict[str, set[str]]              # line key -> line keys it waits for (requirements and packages)
+    ai_adjustments: tuple[dict, ...] = ()
 
     @property
     def flags(self) -> tuple[str, ...]:
@@ -113,10 +121,12 @@ def assess_mixed_scope(requirements: list[Requirement], function_list: FunctionL
     scoped = _scope(requirements, options)
     in_scope = tuple(r.r_id for r in scoped if r.provenance != "optional" and not r.withdrawn)
     base_list = base_function_list(function_list, scoped)
-    size = sfp(base_list, reg) if base_list.items() else None
+    scope_multiplier = positive_multiplier(options.scope_multiplier, "scope multiplier")
+    size = sfp(base_list, reg) * scope_multiplier if base_list.items() else None
     sfp_package = next((p for p in packages if p.method == SFP_METHOD), None)
     sfp_requirements: tuple[Requirement, ...] = ()
     sfp_function_list = sfp_size = decision = None
+    benchmark_cohort = None
     sfp_activities: tuple[str, ...] = ()
     includes: tuple[str, ...] = ()
     unsized: dict[str, str] = {}
@@ -127,16 +137,19 @@ def assess_mixed_scope(requirements: list[Requirement], function_list: FunctionL
         sfp_base = base_function_list(sfp_function_list, list(sfp_requirements))
         sized = {item.primary_r_id for item in sfp_base.items()}
         unsized = {r: sfp_package.package_id for r in dict.fromkeys(sfp_package.r_ids) if r in in_scope and r not in sized}
-        sfp_size = sfp(sfp_base, reg)
+        sfp_size = sfp(sfp_base, reg) * scope_multiplier
         decision = assess_benchmarks(sfp_size, options.development_type, options.resources, catalog, reg,
                                      requested=sfp_package.cohort_id)
+        if decision.selection is not None:
+            decision = replace(decision, selection=scale_pdr(decision.selection, options.pdr_multiplier))
         sfp_activities = activities_in_scope(options.activities_excluded)
         if decision.selected is not None:
-            includes = next(c.includes for c in catalog.cohorts if c.cohort_id == decision.selected)
+            benchmark_cohort = next(c for c in catalog.cohorts if c.cohort_id == decision.selected)
+            includes = benchmark_cohort.includes
     ledger = build_ledger(list(packages), list(in_scope), sfp_activities, includes, list(exclusions), lane, catalog,
                           out_of_scope_reasons=_out_of_scope_reasons(requirements, options), unsized=unsized)
     return MixedScope(tuple(scoped), in_scope, sfp_package, sfp_requirements, sfp_function_list, sfp_size,
-                      sfp_activities, size, decision, ledger, tuple(packages))
+                      sfp_activities, size, decision, benchmark_cohort, ledger, tuple(packages))
 
 
 def _require_clear(scope: MixedScope) -> None:
@@ -190,25 +203,69 @@ def _line_dependencies(scope: MixedScope, sfp_lines: list[str], line_order: list
     return edges
 
 
+def _scale_package(pkg: WorkPackageInput, factor: Decimal) -> WorkPackageInput:
+    factor = positive_multiplier(factor, f"package hours multiplier for {pkg.package_id}")
+    if factor == 1:
+        return pkg
+    if pkg.method == SFP_METHOD:
+        raise EstimationError("SFP package hours multipliers are not supported; use scope or PDR multipliers",
+                              status="needs_review")
+    if pkg.method == "bottom_up":
+        lines = [line.model_copy(update={"hours_per_unit": line.hours_per_unit * factor}) for line in pkg.lines]
+        return pkg.model_copy(update={"lines": lines})
+    if pkg.method == "analogy":
+        comparables = []
+        for comparable in pkg.comparables:
+            adjustments = [adjustment.model_copy(update={"delta_hours": adjustment.delta_hours * factor})
+                           for adjustment in comparable.adjustments]
+            comparables.append(comparable.model_copy(update={
+                "actual_hours": None if comparable.actual_hours is None else comparable.actual_hours * factor,
+                "adjustments": adjustments,
+            }))
+        return pkg.model_copy(update={"comparables": comparables})
+    judgment = pkg.judgment.model_copy(update={
+        "low_hours": pkg.judgment.low_hours * factor,
+        "likely_hours": pkg.judgment.likely_hours * factor,
+        "high_hours": pkg.judgment.high_hours * factor,
+    })
+    return pkg.model_copy(update={"judgment": judgment})
+
+
 def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassification], reg: Registry,
-                         options: EstimateOptions, depends_on: dict[str, set[str]] | None = None) -> MixedEstimate:
+                         options: EstimateOptions, depends_on: dict[str, set[str]] | None = None,
+                         ai_input: AiScenarioInput | None = None, ai_catalog: AiCatalog | None = None) -> MixedEstimate:
     """Effort, percentiles, allocation, milestones and display for an assessed scope; stops on its blocks first."""
     _require_clear(scope)
+    if ai_input is not None:
+        if ai_catalog is None:
+            raise EstimationError("Phase 3 AI calculation requires its archived catalog", status="needs_review")
+        validate_applications(ai_input.applications, scope.packages, scope.benchmark_cohort, ai_catalog, scope.ledger.cells)
+    package_multipliers = options.package_hours_multipliers
+    unknown_multipliers = set(package_multipliers) - {pkg.package_id for pkg in scope.packages}
+    if unknown_multipliers:
+        raise EstimationError("unknown package hours multiplier target: " + ", ".join(sorted(unknown_multipliers)),
+                              status="needs_review")
     sfp_estimate: Estimate | None = None
     estimates: list[PackageEstimate] = []
     for pkg in scope.packages:
         if pkg.method != SFP_METHOD:
-            estimates.append(package_estimate(pkg))
+            estimates.append(package_estimate(_scale_package(pkg, package_multipliers.get(pkg.package_id, Decimal(1)))))
             continue
+        if pkg.package_id in package_multipliers:
+            _scale_package(pkg, package_multipliers[pkg.package_id])
         # Strike and include were applied by _scope; the sub-estimate sees the scoped SFP requirements only.
         sub_options = replace(options, strike=(), include_optional=(), dependencies=None, milestone_groups=None,
-                              milestone_plan=None)
+                              milestone_plan=None, legacy_ai=ai_input is None, pdr_multiplier=Decimal(1))
         sfp_estimate = build_estimate(list(scope.sfp_requirements), scope.sfp_function_list, classifications, reg,
                                       sub_options, pdr_override=scope.benchmark.selection)
         coverage = tuple(f"functional.{a}" for a in scope.sfp_activities)
         estimates.append(PackageEstimate(pkg.package_id, SFP_METHOD, pkg.package_class, sfp_estimate.base,
                                          dict(sfp_estimate.role_hours), coverage,
                                          weakest([*SFP_BASE_EVIDENCE, scope.benchmark.normalization.evidence_status])))
+    ai_adjustments: tuple[dict, ...] = ()
+    if ai_input is not None:
+        adjusted = apply_mixed_ai(scope, sfp_estimate, estimates, ai_input, ai_catalog)
+        sfp_estimate, estimates, ai_adjustments = adjusted.sfp_estimate, list(adjusted.package_estimates), adjusted.details
     sfp_lines = list(sfp_estimate.base_by_requirement) if sfp_estimate is not None else []
     line_order = [*sfp_lines, *(e.package_id for e in estimates if e.method != SFP_METHOD)]
     line_package = {r: scope.sfp_package.package_id for r in sfp_lines}
@@ -242,15 +299,16 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
         line_order=line_order, line_package=line_package, base_by_line=base_by_line, cv_class_by_line=cv_class,
         cv_by_line=cv, state=options.priced_state, multipliers=mults, totals=totals, line_hours=line_hours,
         milestone_groups=groups, milestone_ids=ids, displayed=displayed, role_hours=role_hours, base=base,
-        size=scope.size, dependencies=dependencies,
+        size=scope.size, dependencies=dependencies, ai_adjustments=ai_adjustments,
     )
 
 
 def build_mixed_estimate(requirements: list[Requirement], function_list: FunctionList,
                          classifications: list[ItemClassification], packages: list[WorkPackageInput],
                          exclusions: list[Exclusion], lane: str, reg: Registry, catalog: MethodCatalog,
-                         options: EstimateOptions, depends_on: dict[str, set[str]] | None = None) -> MixedEstimate:
+                         options: EstimateOptions, depends_on: dict[str, set[str]] | None = None,
+                         ai_input: AiScenarioInput | None = None, ai_catalog: AiCatalog | None = None) -> MixedEstimate:
     """Deterministic hours for a run with work packages. Raises EstimationError (with the run status) on a ledger
     block, a non-table benchmark, a dependency cycle or an invalid package."""
     scope = assess_mixed_scope(requirements, function_list, packages, exclusions, lane, reg, catalog, options)
-    return estimate_mixed_scope(scope, classifications, reg, options, depends_on)
+    return estimate_mixed_scope(scope, classifications, reg, options, depends_on, ai_input, ai_catalog)

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Iterable
 
 from app.estimation.engine.activities import AI_ACTIVITIES, ACTIVITIES, activities_in_scope, activity_split, phase_ratios
-from app.estimation.engine.ai import HIGH_COMPLEXITY, item_ai_r
+from app.estimation.engine.ai import HIGH_COMPLEXITY, AiDecision, item_ai_r
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.milestones import (
     PlanLine, PlanMilestoneSpec, PlanRuleSpec, ResolvedMilestone, epic_order, group_milestones, milestone_ids, resolve_plan,
@@ -36,6 +36,17 @@ class EstimateOptions:
     milestone_plan: tuple[PlanMilestoneSpec | PlanRuleSpec, ...] | None = None  # WS6: owner plan with activity carve-outs
     dependencies: dict[str, set[str]] | None = None
     measured: MeasuredPdr | None = None
+    legacy_ai: bool = True
+    scope_multiplier: Decimal = Decimal(1)
+    pdr_multiplier: Decimal = Decimal(1)
+    package_hours_multipliers: dict[str, Decimal] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Phase3ActivityAi:
+    reduction: Decimal
+    formula: str
+    assertion: str
 
 
 @dataclass(frozen=True)
@@ -51,6 +62,8 @@ class ItemEstimate:
     base: Decimal                       # in-scope hours minus the AI adjustment (T_i)
     base_activity_hours: dict[str, Decimal]
     weight_id: str = ""                 # the registry id of the item's SFP weight (for the calculation trace)
+    build_role: str = ""
+    phase3_ai: dict[str, Phase3ActivityAi] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -81,6 +94,7 @@ class Estimate:
     plan_displayed: dict[int, DisplayedHours] | None = None  # its hours, rounded milestone -> line
     development_type: str = "new_development"                # read by the calculation trace (activity ratio ids)
     cv_class_by_requirement: dict[str, str] = field(default_factory=dict)  # K-FLAGMAP class behind each CV
+    rounding_quantum: Decimal = Decimal("0.1")
 
     def displayed_milestone_requirements(self, percentile: int) -> list[tuple[str, list[tuple[str, Decimal]]]]:
         """(milestone id, [(R-id or plan line key, displayed hours)]) in the order pricing reads them."""
@@ -132,25 +146,50 @@ def _scope(requirements: list[Requirement], options: EstimateOptions) -> list[Re
     return scoped
 
 
-def role_hours(items: list[ItemEstimate], classes: dict[str, ItemClassification]) -> dict[str, Decimal]:
+def item_build_role(cls: ItemClassification) -> str:
+    if cls.build_role == "cloud_infra_cicd":
+        return "devops"
+    if cls.complexity in HIGH_COMPLEXITY:
+        return "senior"
+    return "engineer_qa"
+
+
+def role_hours(items: list[ItemEstimate], classes: dict[str, ItemClassification] | None = None) -> dict[str, Decimal]:
     """K-ROLE-MAP over base (P50) activity hours: Plan -> PM; Specify, Design -> senior;
     Build -> engineer, senior when CPLX High or above, DevOps when cloud/infra/CI-CD;
     Test -> engineer/QA; Implement -> DevOps."""
     out = {role: Decimal(0) for role in ROLES}
     for item in items:
         h = item.base_activity_hours
-        cls = classes[item.item_id]
+        build_role = item_build_role(classes[item.item_id]) if classes is not None else item.build_role
+        if build_role not in ROLES:
+            raise ValueError(f"item {item.item_id} has no frozen build role")
         out["project_management"] += h["plan"]
         out["senior"] += h["specify"] + h["design"]
-        if cls.build_role == "cloud_infra_cicd":
-            out["devops"] += h["build"]
-        elif cls.complexity in HIGH_COMPLEXITY:
-            out["senior"] += h["build"]
-        else:
-            out["engineer_qa"] += h["build"]
+        out[build_role] += h["build"]
         out["engineer_qa"] += h["test"]
         out["devops"] += h["implement"]
     return out
+
+
+def positive_multiplier(value: Decimal, label: str) -> Decimal:
+    if not isinstance(value, Decimal) or not value.is_finite() or value <= 0:
+        raise EstimationError(f"{label} must be finite and greater than zero", status="needs_review")
+    return value
+
+
+def scale_pdr(selection: PdrSelection, factor: Decimal) -> PdrSelection:
+    factor = positive_multiplier(factor, "PDR multiplier")
+    if factor == 1:
+        return selection
+    return replace(
+        selection,
+        p25=None if selection.p25 is None else selection.p25 * factor,
+        p50=None if selection.p50 is None else selection.p50 * factor,
+        p75=None if selection.p75 is None else selection.p75 * factor,
+        reference_hours=None if selection.reference_hours is None else selection.reference_hours * factor,
+        selection_log=(*selection.selection_log, f"scenario-only PDR multiplier: {factor}"),
+    )
 
 
 def plan_line_hours(items: list[ItemEstimate], hours: dict[str, Decimal], line: PlanLine) -> Decimal:
@@ -177,8 +216,10 @@ def build_estimate(
     when the size is outside every table (owner judgment or needs_review)."""
     scoped = _scope(requirements, options)
     base_list = base_function_list(function_list, scoped)
-    size = sfp(base_list, reg)
+    scope_multiplier = positive_multiplier(options.scope_multiplier, "scope multiplier")
+    size = sfp(base_list, reg) * scope_multiplier
     selection = pdr_override or select_pdr(size, options.development_type, options.resources, reg, options.measured)
+    selection = scale_pdr(selection, options.pdr_multiplier)
     if selection.status != "table":
         raise EstimationError(selection.reason, status=selection.status)
     in_scope_acts = activities_in_scope(options.activities_excluded)
@@ -189,10 +230,10 @@ def build_estimate(
         cls = classes.get(item.item_id)
         if cls is None:
             raise EstimationError(f"item {item.item_id} has no frozen classification", status="needs_review")
-        size_i = item_sfp(item, reg)
+        size_i = item_sfp(item, reg) * scope_multiplier
         level1 = size_i * selection.p50
         split = activity_split(level1, ratios)
-        decision = item_ai_r(cls, selection.ai_applicable, reg)
+        decision = item_ai_r(cls, selection.ai_applicable, reg) if options.legacy_ai else AiDecision(Decimal(0), "phase3")
         base_acts = {a: (split[a] if a in in_scope_acts else Decimal(0)) for a in ACTIVITIES}
         ai_hours = Decimal(0)
         for a in AI_ACTIVITIES:
@@ -201,7 +242,7 @@ def build_estimate(
             base_acts[a] -= cut
         base_i = sum(base_acts.values(), Decimal(0))
         items.append(ItemEstimate(item.item_id, item.primary_r_id, size_i, level1, split, decision.r, decision.reason, ai_hours, base_i, base_acts,
-                                  item_weight_id(item)))
+                                  item_weight_id(item), item_build_role(cls)))
     r_order = [r.r_id for r in scoped if any(i.primary_r_id == r.r_id for i in items)]
     base_by_r = {r: sum((i.base for i in items if i.primary_r_id == r), Decimal(0)) for r in r_order}
     req_by_id = {r.r_id: r for r in scoped}
@@ -286,4 +327,5 @@ def build_estimate(
         plan_displayed=plan_displayed,
         development_type=options.development_type,
         cv_class_by_requirement=cv_class_by_r,
+        rounding_quantum=quantum,
     )
