@@ -18,6 +18,7 @@ from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.engine.sizing import _normalise_ws, sfp, validate_function_list
 from app.estimation.methods.catalog_loader import MethodCatalog, load_catalog
+from app.estimation.methods.economics import ECONOMICS_CURRENCY
 from app.estimation.registry import Registry, registry
 from app.estimation.trace import build_trace
 from app.services.engine_runs.calendar import end_date, working_weeks
@@ -386,7 +387,8 @@ def _locators(adopted: FunctionList, snapshot: str, snapshot_id: str | None) -> 
 
 def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None,
                 snapshot: str | None = None, snapshot_id: str | None = None, catalog: MethodCatalog | None = None,
-                *, ai_catalog=None, risk_policy=None, compute_prices=None) -> RunResult:
+                *, ai_catalog=None, risk_policy=None, compute_prices=None,
+                economics_currency: str = ECONOMICS_CURRENCY) -> RunResult:
     """A run with work packages takes the mixed estimate stage (with ``catalog``, the live one when None); a run
     without them is the legacy pipeline, byte for byte."""
     reg = reg or registry()
@@ -430,7 +432,7 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
         if inputs.packages:
             from app.services.engine_runs.mixed import add_correlated_diagnostic, add_economics  # mixed imports this module
 
-            add_economics(inputs, estimate, internal_rows, out)
+            add_economics(inputs, estimate, internal_rows, out, currency=economics_currency)
             add_correlated_diagnostic(estimate, reg, out)
     except _Stop as stop:
         return RunResult(stop.status, stop.reason, out, trace, locators, trace_error)

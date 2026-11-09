@@ -130,17 +130,35 @@ def test_empty_budget_is_known_zero_but_unpriced_known_quantity_is_not(catalog):
     assert unpriced.status == "not_calculated" and unpriced.total is None
 
 
-def test_extreme_finite_compute_arithmetic_stops_instead_of_escaping_or_inventing_a_total(catalog):
+@pytest.mark.parametrize("raw,display", [
+    ("0.004" + "9" * 60, "0.00"),
+    ("0.005", "0.01"),
+    ("0.005" + "0" * 60 + "1", "0.01"),
+])
+def test_long_digit_line_multiplication_is_exact_before_half_up_cent_rounding(catalog, raw, display):
     from dataclasses import replace
 
-    huge_quantity = usage("huge", "input_tokens", "1e100", "input_token", "synthetic.input")
-    with pytest.raises(EstimationError, match="cent rounding failed") as caught:
-        price_usage(huge_quantity, catalog)
-    assert caught.value.status == "needs_review"
+    price = replace(catalog.prices["synthetic.input"], price_per_unit=D(raw))
+    altered = replace(catalog, prices={**catalog.prices, price.price_id: price})
+    line = price_usage(usage("boundary", "input_tokens", "1", "input_token", "synthetic.input"), altered)
+    assert line.amount == D(raw)
+    assert line.display_amount == D(display)
 
-    price = replace(catalog.prices["synthetic.input"], price_per_unit=D("1e999999"))
-    extreme = replace(catalog, prices={**catalog.prices, price.price_id: price})
-    huge_product = usage("overflow", "input_tokens", "1e999999", "input_token", "synthetic.input")
-    with pytest.raises(EstimationError, match="charge arithmetic failed") as caught:
-        price_usage(huge_product, extreme)
-    assert caught.value.status == "needs_review"
+
+@pytest.mark.parametrize("raw,expected,display", [
+    ("0.004" + "9" * 60, "0.014" + "9" * 59 + "7", "0.01"),
+    ("0.005", "0.015", "0.02"),
+    ("0.005" + "0" * 60 + "1", "0.015" + "0" * 60 + "3", "0.02"),
+])
+def test_long_digit_purpose_sum_is_exact_before_half_up_cent_rounding(catalog, raw, expected, display):
+    from dataclasses import replace
+
+    price = replace(catalog.prices["synthetic.input"], price_per_unit=D(raw))
+    altered = replace(catalog, prices={**catalog.prices, price.price_id: price})
+    entries = [usage(f"boundary-{index}", "input_tokens", "1", "input_token", "synthetic.input")
+               for index in range(3)]
+    result = compute_budgets([ComputeBudget(purpose="implementation", usage=entries)], altered)[0]
+    assert result.known_subtotal == D(expected)
+    assert result.total == D(expected)
+    assert result.display_known_subtotal == D(display)
+    assert result.display_total == D(display)

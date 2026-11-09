@@ -12,6 +12,7 @@ import yaml
 from sqlmodel import Session
 
 from app.estimation.canonical import canonical_json, sha256_of
+from app.estimation.methods.economics import ECONOMICS_CURRENCY
 from app.estimation.registry import registry
 from app.models.engine_run import EngineRun
 from app.services.engine_runs.pipeline import run_engines
@@ -172,6 +173,7 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
     except ValueError:
         return _not_replayable("the run's stored inputs no longer validate")
     snapshot_text = snapshot_id = None
+    economics_currency = ECONOMICS_CURRENCY
     # The hashed inputs are authoritative: run.baseline_id is SET NULL when a baseline is deleted.
     if inputs.baseline_id is not None or run.baseline_id is not None:
         from app.services.estimation_evidence.baselines import bound_snapshot, get_baseline
@@ -187,8 +189,10 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
         except ValueError as exc:
             return _not_replayable(str(exc))
         snapshot_text, snapshot_id = snap.text, str(snap.id)
+        economics_currency = baseline.currency
     result = run_engines(inputs, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog,
-                         ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices)
+                         ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices,
+                         economics_currency=economics_currency)
     recorded_sha, replayed_sha = sha256_of(recorded), sha256_of(result.outputs)
     if canonical_json(recorded) == canonical_json(result.outputs):
         return ReplayResult("reproduced", basis=basis, recorded_sha256=recorded_sha, replayed_sha256=replayed_sha)

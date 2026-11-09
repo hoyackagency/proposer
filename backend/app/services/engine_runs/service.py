@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 from app.estimation.methods.packages import LaborCostBasis
 from app.estimation.canonical import canonical_json, sha256_of
 from app.estimation.methods.catalog_loader import load_catalog
+from app.estimation.methods.economics import ECONOMICS_CURRENCY
 from app.estimation.registry import default_paths, registry
 from app.models import Proposal
 from app.models.engine_run import EngineRun
@@ -99,6 +100,7 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal),
                                         "labor_cost": current_labor_cost(session) if inputs.packages else None})
     snapshot_text = snapshot_id = None
+    economics_currency = ECONOMICS_CURRENCY
     if inputs.baseline_id is not None:
         from app.services.estimation_evidence.baselines import bound_snapshot, get_baseline  # engine_pricing imports this module
 
@@ -109,6 +111,7 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
             raise ValueError(f"the run's requirements differ from baseline revision {baseline.revision}")
         snapshot = bound_snapshot(session, baseline)  # re-hashes the stored baseline and snapshot (ValueError -> 409)
         snapshot_text, snapshot_id = snapshot.text, str(snapshot.id)
+        economics_currency = baseline.currency
     from app.services.estimation_evidence.artifacts import artifact_manifest  # it reads ENGINE_VERSION from here
 
     from app.services.engine_runs.mixed import _phase3_requested
@@ -124,7 +127,8 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
 
         ai_catalog, risk_policy, compute_prices = load_ai_catalog(), load_risk_policy(), load_compute_prices()
     result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog,
-                         ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices)
+                         ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices,
+                         economics_currency=economics_currency)
     # Payload columns are write-once (ImmutablePayloadError): compute every one before the first INSERT.
     inputs_json = stamped.model_dump_json()
     manifest = {**artifact_manifest(session, phase3=phase3), "quote_locators": result.quote_locators}

@@ -51,11 +51,11 @@ def _snapshot(session, proposal, text):
     return snap
 
 
-def _baseline(session, proposal, data, snapshot_text, freeze=True):
+def _baseline(session, proposal, data, snapshot_text, freeze=True, currency="USD"):
     snap = _snapshot(session, proposal, snapshot_text)
     b = create_baseline(session, proposal.id, BaselineInput(
         purpose="budget", maturity="apd", validity_conditions="90 days", owner="Brandon", boundary="Web app",
-        definition_snapshot_id=snap.id, requirements=data.requirements), "mcp")
+        currency=currency, definition_snapshot_id=snap.id, requirements=data.requirements), "mcp")
     if freeze:
         b = freeze_baseline(session, proposal.id, b.id, preview_hash(b), "mcp")
     return b, snap

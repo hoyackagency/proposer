@@ -15,6 +15,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any, Callable, Iterable
 
+from app.estimation.compute.budget import exact_product, exact_sum
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import ROLES, Estimate
 from app.estimation.engine.schemas import ItemClassification
@@ -266,6 +267,24 @@ def _risk_trace(b: _Builder, mixed: MixedEstimate) -> None:
               weight, "ratio", note="Cov(line, total) / Var(total); weights sum to one")
 
 
+COMPUTE_ATTRIBUTION_FIELDS = (
+    "usage_id", "kind", "status", "reason", "quantity", "unit", "price_id", "price_version",
+    "provider", "model", "price_per_unit", "currency", "effective_from", "effective_to",
+    "price_basis", "billing_role", "bundle_id", "basis",
+)
+
+
+def _serialized(value) -> str:
+    return "null" if value is None else str(value)
+
+
+def _compute_attribution(line: dict, prefix: str):
+    return [
+        _policy_input(f"attribution.{field}", _serialized(line[field]), f"{prefix}.attribution.{field}")
+        for field in COMPUTE_ATTRIBUTION_FIELDS
+    ]
+
+
 def _compute_trace(b: _Builder, budgets: list[dict]) -> None:
     """Trace calculable compute leaves and purpose totals; unknowns remain assertions, never zero-valued leaves."""
     for budget in budgets:
@@ -274,17 +293,14 @@ def _compute_trace(b: _Builder, budgets: list[dict]) -> None:
         known_lines = []
         unknown_inputs = []
         for line in budget["lines"]:
+            node_id = f"{prefix}.usage.{line['usage_id']}"
             if line["status"] == "calculated":
-                node_id = f"{prefix}.usage.{line['usage_id']}"
                 inputs = [
                     b.literal("quantity", Decimal(line["quantity"]), "count",
                               assertion=f"{node_id}.quantity", status="judgment"),
                     b.literal("price_per_unit", Decimal(line["price_per_unit"]), "money_per_unit",
                               assertion=f"{node_id}.price", status="judgment"),
-                    _policy_input("usage_unit", line["unit"], f"{node_id}.unit"),
-                    _policy_input("price_id", line["price_id"], f"{node_id}.price_id"),
-                    _policy_input("price_version", line["price_version"], f"{node_id}.price_version"),
-                    _policy_input("currency", line["currency"], f"{node_id}.currency"),
+                    *_compute_attribution(line, node_id),
                 ]
                 b.add(node_id, "compute.quantity_times_price.v1", inputs, Decimal(line["amount"]), "money",
                       display=Decimal(line["display_amount"]),
@@ -294,8 +310,13 @@ def _compute_trace(b: _Builder, budgets: list[dict]) -> None:
                 unknown_inputs.append(_policy_input(
                     f"unknown.{line['usage_id']}", line["reason"], f"{prefix}.usage.{line['usage_id']}.unknown",
                 ))
+                unknown_inputs.extend(_compute_attribution(line, node_id))
         subtotal_id = f"{prefix}.known_subtotal"
-        b.add(subtotal_id, "compute.known_subtotal.v1", [*known_lines, *unknown_inputs],
+        purpose_inputs = [
+            _policy_input("catalog_version", budget["catalog_version"], f"{subtotal_id}.catalog_version"),
+            _policy_input("purpose_currency", _serialized(budget["currency"]), f"{subtotal_id}.currency"),
+        ]
+        b.add(subtotal_id, "compute.known_subtotal.v1", [*known_lines, *unknown_inputs, *purpose_inputs],
               Decimal(budget["known_subtotal"]), "money", display=Decimal(budget["display_known_subtotal"]),
               note="known full-precision usage charges only; unknown charges are not zero")
         allowance_id = f"{prefix}.allowance"
@@ -694,9 +715,9 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
         elif formula == "simulation.allocate_aggregate_quantile.v1":
             check(node, values["line_base"] + values["allocation_weight"] * (values["total"] - values["base_total"]))
         elif formula == "compute.quantity_times_price.v1":
-            check(node, values["quantity"] * values["price_per_unit"])
+            check(node, exact_product(values["quantity"], values["price_per_unit"]))
         elif formula in ("compute.known_subtotal.v1", "compute.total.known_subtotal_plus_allowance.v1"):
-            check(node, sum(linked, Decimal(0)))
+            check(node, exact_sum(linked))
         elif formula == "compute.forecast_allowance.v1":
             check(node, values["allowance"])
 
@@ -787,35 +808,61 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
         purpose = budget["purpose"]
         prefix = f"compute.{purpose}"
         subtotal = found.get(f"{prefix}.known_subtotal")
-        unknown_assertions = {} if subtotal is None else {
-            item.name: item.value for item in subtotal.inputs if item.name.startswith("unknown.")
-        }
+        subtotal_inputs = {} if subtotal is None else {item.name: item.value for item in subtotal.inputs}
+        expected_reasons = [f"{line['usage_id']}: {line['reason']}" for line in budget["lines"]
+                            if line["reason"] is not None]
+        if list(budget["reasons"]) != expected_reasons:
+            problems.append(f"outputs compute {purpose}: reason list does not match the exact line-derived reasons")
+        expected_status = "not_calculated" if expected_reasons else "calculated"
+        if budget["status"] != expected_status:
+            problems.append(f"outputs compute {purpose}: status does not match the exact line-derived reasons")
+        if subtotal_inputs.get("catalog_version") != budget["catalog_version"]:
+            problems.append(f"{prefix}.known_subtotal: catalog_version does not match archived attribution")
+        expected_currency = next((line["currency"] for line in budget["lines"] if line["amount"] is not None), None)
+        if budget["currency"] != expected_currency:
+            problems.append(f"outputs compute {purpose}: purpose currency does not match its priced lines")
+        if subtotal_inputs.get("purpose_currency") != _serialized(budget["currency"]):
+            problems.append(f"{prefix}.known_subtotal: purpose currency does not match outputs")
         for line in budget["lines"]:
+            if line["amount"] is not None and line["currency"] != expected_currency:
+                problems.append(f"{prefix}.usage.{line['usage_id']}: line currency contradicts purpose currency")
             node_id = f"{prefix}.usage.{line['usage_id']}"
+            node = found.get(node_id)
+            inputs = subtotal_inputs if node is None else {item.name: item.value for item in node.inputs}
+            for field in COMPUTE_ATTRIBUTION_FIELDS:
+                if inputs.get(f"attribution.{field}") != _serialized(line[field]):
+                    problems.append(f"{node_id}: {field} does not match serialized archived attribution")
             if line["status"] == "calculated":
+                if line["reason"] is not None or line["amount"] is None or line["display_amount"] is None:
+                    problems.append(f"{node_id}: calculated status contradicts reason/charge fields")
+                    continue
                 external(node_id, line["amount"], f"outputs compute {purpose} usage {line['usage_id']}")
-                node = found.get(node_id)
                 if node is not None:
                     if node.display is None or Decimal(node.display.value) != Decimal(line["display_amount"]):
                         problems.append(f"{node_id}: display does not match outputs compute charge")
-                    inputs = {item.name: item.value for item in node.inputs}
-                    expected = {
-                        "usage_unit": line["unit"], "price_id": line["price_id"],
-                        "price_version": line["price_version"], "currency": line["currency"],
-                    }
-                    for name, value in expected.items():
-                        if inputs.get(name) != value:
-                            problems.append(f"{node_id}: {name} does not match archived price attribution")
                     for name in ("quantity", "price_per_unit"):
-                        if name not in inputs or not _same_input(inputs[name], Decimal(line[name])):
+                        try:
+                            matches = name in inputs and _same_input(inputs[name], Decimal(line[name]))
+                        except (ArithmeticError, ValueError, TypeError):
+                            matches = False
+                        if not matches:
                             problems.append(f"{node_id}: {name} does not match outputs compute usage/price")
             else:
                 if node_id in found:
                     problems.append(f"{node_id}: unknown compute must not have a zero/numeric charge node")
-                if unknown_assertions.get(f"unknown.{line['usage_id']}") != line["reason"]:
+                if line["amount"] is not None or line["display_amount"] is not None or line["reason"] is None:
+                    problems.append(f"{node_id}: not_calculated status contradicts reason/charge fields")
+                if subtotal_inputs.get(f"unknown.{line['usage_id']}") != line["reason"]:
                     problems.append(f"{prefix}.known_subtotal: unknown reason for {line['usage_id']} is missing or altered")
         external(f"{prefix}.known_subtotal", budget["known_subtotal"], f"outputs compute {purpose} known_subtotal")
         external(f"{prefix}.allowance", budget["allowance"], f"outputs compute {purpose} allowance")
+        try:
+            expected_subtotal = exact_sum(Decimal(line["amount"]) for line in budget["lines"]
+                                          if line["amount"] is not None)
+            if Decimal(budget["known_subtotal"]) != expected_subtotal:
+                problems.append(f"outputs compute {purpose}: known_subtotal does not equal the exact line sum")
+        except (ArithmeticError, ValueError, TypeError) as exc:
+            problems.append(f"outputs compute {purpose}: exact line sum failed: {type(exc).__name__}")
         for suffix, field in (("known_subtotal", "display_known_subtotal"), ("allowance", "display_allowance")):
             node = found.get(f"{prefix}.{suffix}")
             if node is not None and (node.display is None or Decimal(node.display.value) != Decimal(budget[field])):
@@ -824,17 +871,23 @@ def _reconcile_leaves(found: dict[str, CalculationNode], outputs: dict) -> list[
         if budget["total"] is None:
             if total_id in found:
                 problems.append(f"{total_id}: an incomplete purpose must not have a numeric total")
-            if budget["status"] != "not_calculated" or not budget["reasons"]:
-                problems.append(f"outputs compute {purpose}: incomplete total lacks not_calculated reasons")
+            if not expected_reasons:
+                problems.append(f"outputs compute {purpose}: complete lines are missing their numeric total")
         else:
+            if expected_reasons:
+                problems.append(f"outputs compute {purpose}: incomplete lines have a fabricated numeric total")
             external(total_id, budget["total"], f"outputs compute {purpose} total")
             total_node = found.get(total_id)
             if total_node is not None and (
                 total_node.display is None or Decimal(total_node.display.value) != Decimal(budget["display_total"])
             ):
                 problems.append(f"{total_id}: display does not match outputs compute display_total")
-            if budget["status"] != "calculated" or budget["reasons"]:
-                problems.append(f"outputs compute {purpose}: complete total has contradictory status/reasons")
+            try:
+                expected_total = exact_sum((Decimal(budget["known_subtotal"]), Decimal(budget["allowance"])))
+                if Decimal(budget["total"]) != expected_total:
+                    problems.append(f"outputs compute {purpose}: total does not equal subtotal plus allowance")
+            except (ArithmeticError, ValueError, TypeError) as exc:
+                problems.append(f"outputs compute {purpose}: exact total check failed: {type(exc).__name__}")
         if purpose == "implementation":
             for row in outputs.get("internal", {}).get("economics", []):
                 if "compute_total" in row and row["compute_total"] != budget["display_total"]:

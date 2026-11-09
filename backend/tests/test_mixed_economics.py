@@ -105,20 +105,25 @@ def synthetic_compute(purpose="implementation", *, unknown=False):
     return ComputeBudget(purpose=purpose, usage=entries)
 
 
-def synthetic_catalog():
+def synthetic_catalog(currency=None):
+    from dataclasses import replace
     from pathlib import Path
 
     from app.estimation.compute.catalog_loader import load_compute_prices
 
-    return load_compute_prices([
+    catalog = load_compute_prices([
         Path(__file__).parent / "fixtures" / "estimation" / "compute" / "prices.yaml",
     ])
+    if currency is not None:
+        prices = {price_id: replace(price, currency=currency) for price_id, price in catalog.prices.items()}
+        catalog = replace(catalog, prices=prices)
+    return catalog
 
 
-def priced_compute(budget):
+def priced_compute(budget, currency=None):
     from app.estimation.compute.budget import compute_budgets
 
-    return compute_budgets([budget], synthetic_catalog())[0]
+    return compute_budgets([budget], synthetic_catalog(currency))[0]
 
 
 def test_known_implementation_compute_changes_delivery_cost_margin_and_markup():
@@ -132,6 +137,24 @@ def test_known_implementation_compute_changes_delivery_cost_margin_and_markup():
     assert result["compute_total"] == "1000.00" and result["delivery_cost"] == "4000.00"
     assert result["margin"] == "0.2000" and result["markup"] == "0.2500"
     assert result["status"] == "calculated" and result["reason"] is None
+
+
+def test_eur_implementation_against_usd_suppresses_delivery_cost_margin_and_markup():
+    compute = priced_compute(synthetic_compute(), "EUR")
+    result = row_economics(HOURS, D(50), D("5000"), D("100"), RATES, COSTS, compute=compute)
+    assert result["status"] == "not_calculated"
+    assert result["reason"] == "implementation compute currency 'EUR' does not match economics currency 'USD'"
+    assert result["compute_currency"] == "EUR" and result["compute_total"] == "1000.00"
+    assert result["labor"]["total"] == "2875.00"
+    assert result["delivery_cost"] is None and result["margin"] is None and result["markup"] is None
+
+
+def test_matching_non_usd_implementation_currency_is_calculated_without_fx_conversion():
+    result = row_economics(HOURS, D(50), D("5000"), D("100"), RATES, COSTS,
+                           compute=priced_compute(synthetic_compute(), "EUR"), currency="EUR")
+    assert result["status"] == "calculated" and result["reason"] is None
+    assert result["compute_currency"] == "EUR" and result["delivery_cost"] == "4000.00"
+    assert result["margin"] == "0.2000" and result["markup"] == "0.2500"
 
 
 def test_unknown_implementation_compute_suppresses_cost_margin_and_markup():
@@ -248,6 +271,43 @@ def test_unknown_compute_reason_tampering_is_detected():
     assert any("unknown reason" in problem for problem in problems), problems
 
 
+def test_fabricated_purpose_reason_list_and_currency_are_detected():
+    from app.estimation.trace import reconcile
+
+    unknown = compute_run(unknown=True)
+    outputs = json.loads(json.dumps(unknown.outputs))
+    outputs["internal"]["compute"][1]["reasons"] = ["fabricated reason"]
+    problems = reconcile(unknown.trace, outputs)
+    assert any("reason list" in problem for problem in problems), problems
+
+    known = compute_run()
+    outputs = json.loads(json.dumps(known.outputs))
+    outputs["internal"]["compute"][1]["currency"] = "EUR"
+    problems = reconcile(known.trace, outputs)
+    assert any("purpose currency" in problem for problem in problems), problems
+
+
+def test_all_serialized_archived_compute_attribution_tampering_is_detected():
+    from app.estimation.trace import reconcile
+
+    result = compute_run()
+    outputs = json.loads(json.dumps(result.outputs))
+    outputs["internal"]["compute"][1]["catalog_version"] = "fabricated-catalog"
+    problems = reconcile(result.trace, outputs)
+    assert any("catalog_version" in problem for problem in problems), problems
+
+    fields = (
+        "usage_id", "kind", "status", "reason", "quantity", "unit", "price_id", "price_version",
+        "provider", "model", "price_per_unit", "currency", "effective_from", "effective_to",
+        "price_basis", "billing_role", "bundle_id", "basis",
+    )
+    for field in fields:
+        outputs = json.loads(json.dumps(result.outputs))
+        outputs["internal"]["compute"][1]["lines"][0][field] = "fabricated"
+        problems = reconcile(result.trace, outputs)
+        assert problems, field
+
+
 def test_pipeline_rejects_bundled_and_included_compute_before_estimating():
     from app.estimation.compute.schemas import ComputeBudget, ComputeUsage
 
@@ -295,3 +355,70 @@ def test_synthetic_compute_replays_from_archived_prices_only(db, monkeypatch):  
     replayed = replay_run(session, proposal.id, run.id)
     assert replayed.status == "reproduced", replayed.differences
     assert replayed.recorded_sha256 == replayed.replayed_sha256 == run.outputs_sha256
+
+
+def test_frozen_baseline_currency_is_authoritative_for_compute_and_replay(db, monkeypatch, tmp_path):  # noqa: F811
+    from pathlib import Path
+
+    import yaml
+
+    from app.estimation.compute import catalog_loader
+    from app.services.estimation_evidence import artifacts
+    from app.services.estimation_evidence.replay import replay_run
+    from tests.test_engine_run_baseline_binding import _baseline, snapshot_for
+
+    session, proposal = db
+    save_profile(session, CompanyProfile(labor_cost_rates={
+        "senior": 80, "engineer_qa": 50, "project_management": 60, "devops": 70,
+    }))
+    data = mixed_input()
+    baseline, _ = _baseline(session, proposal, data, snapshot_for(data), currency="EUR")
+    fixture = Path(__file__).parent / "fixtures" / "estimation" / "compute" / "prices.yaml"
+    content = yaml.safe_load(fixture.read_text(encoding="utf-8"))
+    for price in content["prices"]:
+        price["currency"] = "EUR"
+    archived = tmp_path / "prices.yaml"
+    archived.write_text(yaml.safe_dump(content, sort_keys=False), encoding="utf-8")
+    real_loader = catalog_loader.load_compute_prices
+    monkeypatch.setattr(
+        catalog_loader, "load_compute_prices",
+        lambda paths=None: synthetic_catalog("EUR") if paths is None else real_loader(paths),
+    )
+    monkeypatch.setattr(artifacts, "compute_catalog_paths", lambda: [archived])
+    run = service.create_run(session, proposal.id, data.model_copy(update={
+        "baseline_id": baseline.id, "compute": [synthetic_compute()],
+    }))
+    assert run.status == "complete", run.reason
+    economics = json.loads(run.outputs_json)["internal"]["economics"]
+    assert economics and all(row["status"] == "calculated" and row["compute_currency"] == "EUR"
+                             for row in economics)
+    replayed = replay_run(session, proposal.id, run.id)
+    assert replayed.status == "reproduced", replayed.differences
+
+
+def test_long_digit_compute_pipeline_and_trace_reconcile_exactly():
+    from dataclasses import replace
+
+    from app.estimation.compute.schemas import ComputeBudget, ComputeUsage
+    from app.estimation.trace import reconcile
+
+    raw = "0.004" + "9" * 60
+    catalog = synthetic_catalog()
+    price = replace(catalog.prices["synthetic.input"], price_per_unit=D(raw))
+    catalog = replace(catalog, prices={**catalog.prices, price.price_id: price})
+    usage = ComputeUsage(
+        usage_id="long-boundary", kind="input_tokens", quantity=D(1), unit="input_token",
+        price_id="synthetic.input", basis="Synthetic long-digit rounding boundary",
+    )
+    data = mixed_input().model_copy(update={
+        "compute": [ComputeBudget(purpose="implementation", usage=[usage])],
+        "labor_cost": LaborCostBasis(rates={
+            "project_management": D(60), "senior": D(80), "engineer_qa": D(50), "devops": D(70),
+        }),
+    })
+    result = run_engines(data, compute_prices=catalog)
+    assert result.status == "complete", result.reason
+    budget = result.outputs["internal"]["compute"][0]
+    assert budget["total"] == raw and budget["display_total"] == "0.00"
+    assert all(row["compute_total"] == "0.00" for row in result.outputs["internal"]["economics"])
+    assert reconcile(result.trace, result.outputs) == []

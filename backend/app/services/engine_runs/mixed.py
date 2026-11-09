@@ -22,7 +22,7 @@ from app.estimation.methods.aggregate import (
 )
 from app.estimation.methods.benchmarks import BenchmarkDecision
 from app.estimation.methods.catalog_loader import MethodCatalog
-from app.estimation.methods.economics import ECONOMICS_NOTE, row_economics
+from app.estimation.methods.economics import ECONOMICS_CURRENCY, ECONOMICS_NOTE, row_economics
 from app.estimation.methods.trace_mixed import build_mixed_trace
 from app.estimation.registry import Registry
 from app.estimation.risk.catalog_loader import RiskPolicy, load_risk_policy
@@ -252,7 +252,8 @@ def apply_schedule(inputs: EngineRunInput, mixed: MixedEstimate, client_rows: li
     return chain_weeks
 
 
-def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: list[dict], out: dict) -> None:
+def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: list[dict], out: dict,
+                  currency: str = ECONOMICS_CURRENCY) -> None:
     """Internal economics (ECO-01) per priced menu row, under ``outputs.internal`` only. The sell unit is the engine or
     floor unit before the Upwork gross-up, and the price is the engine fee before it."""
     rates = inputs.labor_cost.rates if inputs.labor_cost is not None else None
@@ -265,7 +266,7 @@ def add_economics(inputs: EngineRunInput, mixed: MixedEstimate, internal_rows: l
         sell_unit = max(Decimal(row["engine_unit"]), Decimal(row["loaded_floor"]))
         economics = {"row_id": row["row_id"], **row_economics(
             mixed.role_hours, Decimal(row["billed_hours"]), Decimal(row["engine_fee"]), sell_unit, rates, inputs.costs,
-            compute=implementation)}
+            compute=implementation, currency=currency)}
         if mixed.uncertainty_method is not None:
             economics["priced_percentile"] = mixed.quote_percentile
         rows.append(economics)
