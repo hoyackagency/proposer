@@ -21,8 +21,31 @@ from app.estimation.engine.schemas import (
     LogicalFile,
     Requirement,
 )
-from app.estimation.methods.packages import CostInputs, Exclusion, WorkPackageInput
-from app.services.engine_runs.schemas import CapacitySettings, EngineRunInput, EstimateSettings, Maturity, RequirementInput
+from app.estimation.ai.schemas import (
+    AiApplicability,
+    AiApplication,
+    AiScenarioInput,
+    AiTarget,
+    OversightDisposition,
+)
+from app.estimation.compute.schemas import ComputeBudget, ComputeUsage
+from app.estimation.methods.packages import Basis, CostInputs, Exclusion, WorkPackageInput
+from app.estimation.risk.schemas import (
+    PackageUncertainty,
+    RiskAllocation,
+    RiskEvent,
+    RiskModelInput,
+    ScenarioAllowance,
+    SharedDriver,
+)
+from app.services.engine_runs.schemas import (
+    CapacitySettings,
+    EngineRunInput,
+    EstimateSettings,
+    Maturity,
+    QuotePolicy,
+    RequirementInput,
+)
 
 # (r_id, title, ILF count, EI, EO, EQ)
 SMALL_INTEGRATION = [
@@ -380,6 +403,146 @@ def full_modernization() -> EngineRunInput:
 
 
 FULL_SCOPE = {"full_software_implementation": full_software_implementation, "full_modernization": full_modernization}
+
+
+# --- Phase 3: one explicitly synthetic full-scope AI/risk/compute pilot ------------------------------------------
+
+PHASE3_BASIS = Basis(status="judgment", note="Synthetic Phase 3 acceptance fixture; not measured pilot data")
+PHASE3_AI_VARIANTS = {"no_uplift": ("hypothesis.2x", Decimal(1)),
+                      "base": ("hypothesis.2x", Decimal(2)),
+                      "upside": ("hypothesis.5x", Decimal(5))}
+
+
+def phase3_ai(variant: str = "base") -> AiScenarioInput:
+    """The three AI cases are hypotheses over the same activity boundaries, never efficacy measurements."""
+    assumption_id, effect = PHASE3_AI_VARIANTS[variant]
+    return AiScenarioInput(applications=[AiApplication(
+        assumption_id=assumption_id,
+        parameter_type="throughput_multiplier",
+        effect=effect,
+        targets=[
+            AiTarget(package_id="WP-001", coverage_key="functional.build", r_id="R-001"),
+            AiTarget(package_id="WP-002", coverage_key="delivery.environments"),
+        ],
+        transfer_rationale="Synthetic fixed-output hypothesis over explicitly selected SFP and bottom-up activities.",
+        applicability=AiApplicability(
+            status="reviewed_scenario",
+            rationale="Synthetic applicability review for acceptance arithmetic only; not an offer approval.",
+        ),
+        oversight=[OversightDisposition(
+            key=key,
+            disposition="package",
+            package_id="WP-004",
+            reason="WP-004 owns this oversight activity once in the synthetic coverage ledger.",
+        ) for key in ("ai_oversight.orchestration", "ai_oversight.review", "ai_oversight.rework")],
+    )])
+
+
+def phase3_risk_model(*, trials: int = 10000, seed: int = 20261108) -> RiskModelInput:
+    """Correlated package uncertainty, one shared event and one separate deterministic allowance."""
+    packages = []
+    for index in range(1, 5):
+        shared = index in (1, 2)
+        packages.append(PackageUncertainty(
+            package_id=f"WP-{index:03d}",
+            distribution="split_lognormal",
+            p10=Decimal("0.8"),
+            p90=Decimal("1.25"),
+            basis=PHASE3_BASIS,
+            driver_id="delivery-market" if shared else None,
+            loading=Decimal("0.8") if shared else Decimal(0),
+        ))
+    return RiskModelInput(
+        trials=trials,
+        seed=seed,
+        packages=packages,
+        drivers=[SharedDriver(driver_id="delivery-market", title="Synthetic shared delivery conditions")],
+        events=[RiskEvent(
+            risk_id="RSK-SHARED-001",
+            title="Synthetic interface disruption",
+            driver="One external interface event affects build and delivery setup.",
+            owner="Synthetic delivery owner",
+            probability=Decimal("0.35"),
+            low_hours=Decimal(8),
+            mode_hours=Decimal(12),
+            high_hours=Decimal(20),
+            treatment="Confirm the synthetic interface before implementation.",
+            allocations=[RiskAllocation(package_id="WP-001", share=Decimal("0.25")),
+                         RiskAllocation(package_id="WP-002", share=Decimal("0.75"))],
+            impact_basis=PHASE3_BASIS,
+            overlap="separate",
+        )],
+        allowances=[ScenarioAllowance(
+            hours=Decimal(6),
+            allocations=[RiskAllocation(package_id="WP-003", share=Decimal("0.5")),
+                         RiskAllocation(package_id="WP-004", share=Decimal("0.5"))],
+            basis=PHASE3_BASIS,
+            risk_ids=[],
+        )],
+    )
+
+
+def _phase3_usage(purpose: str, usage_id: str, kind: str, quantity: str, unit: str, price_id: str) -> ComputeUsage:
+    return ComputeUsage(
+        usage_id=f"{purpose}.{usage_id}",
+        kind=kind,
+        quantity=Decimal(quantity),
+        unit=unit,
+        price_id=price_id,
+        basis="Synthetic usage forecast; quantities and prices are invented acceptance inputs.",
+    )
+
+
+def phase3_compute() -> list[ComputeBudget]:
+    """All purposes, with hand-checkable cached/output/retry/tool and infrastructure charges."""
+    implementation = [
+        ("input", "input_tokens", "2000000", "input_token", "synthetic.input"),
+        ("output", "output_tokens", "125000", "output_token", "synthetic.output"),
+        ("cached", "cached_input_tokens", "4000000", "cached_input_token", "synthetic.cached"),
+        ("calls", "calls", "250", "call", "synthetic.call"),
+        ("retries", "retries", "25", "retry", "synthetic.retry"),
+        ("tools", "tool_calls", "40", "tool_call", "synthetic.tool"),
+        ("gpu", "gpu_runtime", "3.5", "gpu_hour", "synthetic.gpu"),
+        ("storage", "storage", "12", "gb_month", "synthetic.storage"),
+        ("egress", "egress", "8", "gib", "synthetic.egress"),
+    ]
+    return [
+        ComputeBudget(purpose="proposal", usage=[
+            _phase3_usage("proposal", "input", "input_tokens", "2000000", "input_token", "synthetic.input"),
+        ]),
+        ComputeBudget(
+            purpose="implementation",
+            usage=[_phase3_usage("implementation", *entry) for entry in implementation],
+            allowance=Decimal("1.005"),
+        ),
+        ComputeBudget(purpose="operation", usage=[
+            _phase3_usage("operation", "egress", "egress", "8", "gib", "synthetic.egress"),
+        ]),
+    ]
+
+
+def phase3_full_scope(ai_variant: str = "base", *, quote_percentile: int = 70) -> EngineRunInput:
+    """Synthetic full-scope Phase 3 pilot: SFP, bottom-up delivery/security and all oversight activities.
+
+    Every requirement, quote, hour, risk, price and applicability statement is invented for acceptance testing.
+    This is not real pilot data and supplies no measured coverage or calibrated AI/risk evidence.
+    """
+    data = mixed_feature_implementation()
+    oversight = _bottom_up("WP-004", "Oversight of AI work", "ai_oversight", [
+        _line("ai_oversight.orchestration", "senior", "3", "requirement", "2"),
+        _line("ai_oversight.review", "senior", "3", "requirement", "4"),
+        _line("ai_oversight.rework", "engineer_qa", "3", "requirement", "3"),
+    ], "Each synthetic requirement receives orchestration, review and rework exactly once.")
+    packages = [package if package.package_id != "WP-004" else oversight for package in data.packages]
+    capacity = data.capacity.model_copy(update={"target_date": date(2027, 12, 31)})
+    return data.model_copy(update={
+        "packages": packages,
+        "capacity": capacity,
+        "ai": phase3_ai(ai_variant),
+        "risk_model": phase3_risk_model(),
+        "compute": phase3_compute(),
+        "quote_policy": QuotePolicy(percentile=quote_percentile),
+    })
 
 
 def independent_check(p50: Decimal, factor: str = "1.05", **over) -> dict:
