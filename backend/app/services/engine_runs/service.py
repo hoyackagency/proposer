@@ -268,4 +268,5 @@ def client_view(run: EngineRun) -> dict:
 def summary(run: EngineRun) -> dict:
     hours = run.outputs.get("estimate", {}).get("hours", {})
     return {"id": str(run.id), "created_at": run.created_at.isoformat(), "created_by": run.created_by, "status": run.status,
-            "reason": run.reason, "p70_hours": hours.get("P70"), "adopted": run.adopted}
+            "reason": run.reason, "p70_hours": hours.get("P70"), "adopted": run.adopted,
+            "scenario_only": run.inputs.get("scenario") is not None}

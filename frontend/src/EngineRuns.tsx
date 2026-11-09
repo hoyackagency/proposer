@@ -112,7 +112,7 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
             <Text fontSize="sm">{new Date(run.created_at).toLocaleString()}</Text>
             <Text fontSize="sm">P70 {run.p70_hours ?? "—"} h</Text>
             {run.adopted ? <Badge colorScheme="blue">adopted</Badge>
-              : viewedDetail.data?.id === run.id && viewedDetail.data.outputs.scenario
+              : run.scenario_only
                 ? <Badge colorScheme="orange">scenario only</Badge>
                 : run.status === "complete" && !(viewed?.id === run.id && viewedDetail.data?.id !== run.id) && (
                   <Button size="xs" onClick={() => adopt.mutate(run.id)} isLoading={adopt.isPending} isDisabled={reviewRunning}

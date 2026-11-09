@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -10,7 +10,7 @@ import { api, type EngineRun } from "./api/client";
 const row = (id: string, over = {}) => ({ row_id: id, resources: 1, pace: "std", priced: true, selectable: true, advice: null, recommended: false, ...over });
 
 function setup(over: { offer?: unknown; exception?: unknown; reject?: boolean } = {}) {
-  const adopted = { id: "r", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true };
+  const adopted = { id: "r", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true, scenario_only: false };
   vi.spyOn(api, "engineRuns").mockResolvedValue([adopted]);
   vi.spyOn(api, "engineRun").mockResolvedValue({
     ...adopted, proposal_id: "p",
@@ -76,7 +76,7 @@ it("shows the stored offer exception", async () => {
 });
 
 function twoRuns() {
-  const mk = (id: string, adopted: boolean, created: string) => ({ id, created_at: created, created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted });
+  const mk = (id: string, adopted: boolean, created: string) => ({ id, created_at: created, created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted, scenario_only: false });
   const check = { id: "c1", run_id: "r", method: "analogy", author: "a", independence: "independent", shared_inputs: [], total_hours: "90",
     primary_p50_hours: "100", divergence: "0.3", threshold: "0.2", status: "divergent", state: "divergent_unreconciled", channel: "ui",
     created_at: "2026-01-01T00:00:00Z", latest_reconciliation: null };
@@ -122,7 +122,10 @@ it("renders nothing and does not throw when there are no engine runs", async () 
 
 
 function phase3Integration(scenario = false) {
-  const summary = { id: scenario ? "scenario" : "r3", created_at: "2026-01-03T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: false };
+  const summary = {
+    id: scenario ? "scenario" : "r3", created_at: "2026-01-03T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "100", adopted: false, scenario_only: scenario,
+  };
   vi.spyOn(api, "engineRuns").mockResolvedValue([summary]);
   vi.spyOn(api, "engineRun").mockResolvedValue({
     ...summary, proposal_id: "p", versions: { methods_engine: "mm-1", scenario_engine: "airisk-1" },
@@ -157,4 +160,33 @@ it("shows sensitivity runs as non-offerable instead of presenting Adopt", async 
   expect(screen.getAllByText("scenario only").length).toBeGreaterThan(0);
   expect(screen.queryByRole("button", { name: "Adopt" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Run comparison" })).toBeNull();
+});
+
+
+it("uses summary lineage to hide Adopt for an unopened scenario while viewing the base", async () => {
+  const base = {
+    id: "base", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "100", adopted: true, scenario_only: false,
+  };
+  const scenario = {
+    id: "scenario", created_at: "2026-01-02T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "110", adopted: false, scenario_only: true,
+  };
+  vi.spyOn(api, "engineRuns").mockResolvedValue([base, scenario]);
+  const detail = vi.spyOn(api, "engineRun").mockImplementation(async (_p, id) => {
+    if (id !== "base") throw new Error("scenario detail must not be opened");
+    return { ...base, proposal_id: "p", outputs: { packages: [] } } as EngineRun;
+  });
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "getEngineRunFindings").mockResolvedValue({ run_id: "base", offered: false, findings: [] });
+  vi.spyOn(api, "listEngineChecks").mockResolvedValue([]);
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
+
+  const badge = await screen.findByText("scenario only");
+  const scenarioRow = badge.parentElement!;
+  expect(within(scenarioRow).getByRole("button", { name: "View" })).toBeTruthy();
+  expect(within(scenarioRow).queryByRole("button", { name: "Adopt" })).toBeNull();
+  expect(detail).toHaveBeenCalledWith("p", "base");
+  expect(detail).not.toHaveBeenCalledWith("p", "scenario");
 });

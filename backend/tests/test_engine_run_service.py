@@ -95,6 +95,7 @@ def test_client_view_and_summary(db) -> None:
     assert view["priced_percentile"] == 70 and "rows" not in view
     summary = service.summary(run)
     assert summary["status"] == "complete" and Decimal(summary["p70_hours"]) > 0 and summary["adopted"] is False
+    assert summary["scenario_only"] is False
 
 
 def test_unknown_proposal_or_run(db) -> None:

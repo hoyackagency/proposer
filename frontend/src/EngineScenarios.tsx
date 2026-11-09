@@ -260,7 +260,7 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
   const options = targetOptions(kind, run);
   const needsValue = kind !== "no_ai";
   const canCompare = run.status === "complete" && !scenario && Boolean(rowId);
-  const assumptions = new Map((aiCatalog.data?.assumptions ?? []).map((a) => [a.assumption_id, a]));
+  const assumptions = new Map((aiCatalog.data?.assumptions ?? []).map((a) => [`${a.assumption_id}@${a.version}`, a]));
 
   const submit = (driver: ComparisonDriver) => {
     if (!canCompare) return;
@@ -274,9 +274,16 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
       setValidation(error instanceof Error ? error.message : String(error));
     }
   };
+  const selectTarget = (nextTarget: string, driverKind = kind) => {
+    setTarget(nextTarget);
+    if (driverKind === "ai_effect") {
+      const adjustment = ai?.adjustments.find((a) => a.assumption_id === nextTarget);
+      setParameterType(adjustment?.parameter_type ?? "throughput_multiplier");
+    }
+  };
   const changeKind = (next: ComparisonDriverKind) => {
     setKind(next);
-    setTarget(targetOptions(next, run)[0]?.value ?? "");
+    selectTarget(targetOptions(next, run)[0]?.value ?? "", next);
     setValue(defaultValue(next));
     setValidation(null);
     create.reset();
@@ -306,7 +313,7 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
               <Tbody>{ai.adjustments.map((a, index) => {
                 const application = run.inputs?.ai?.applications[a.application_index];
                 const applicability = application?.applicability;
-                const assumption = assumptions.get(a.assumption_id);
+                const assumption = assumptions.get(`${a.assumption_id}@${a.assumption_version}`);
                 return (
                   <Tr key={`${a.application_index}-${a.target.package_id}-${a.target.coverage_key}-${a.target.r_id ?? a.line_index ?? a.item_id ?? index}`}>
                     <Td>
@@ -314,12 +321,14 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
                       <Text fontSize="xs" color="gray.600">{a.assumption_id} ({a.assumption_version}); {label(a.parameter_type)} {a.effect}; {a.original_metric}</Text>
                       <Text fontSize="xs" color="gray.600">Adjusted eligible {a.adjusted_eligible} h; unaffected {a.unaffected} h; savings {a.savings} h; added {a.added} h</Text>
                       {a.warnings.map((warning) => <Text key={warning} fontSize="xs" color="orange.700">{warning}</Text>)}
-                      {assumption && (
+                      {assumption ? (
                         <details><summary><Text as="span" fontSize="xs">Assumption evidence</Text></summary>
                           <Text fontSize="xs" color="gray.600">{assumption.source}; {assumption.study_dates}; {assumption.evidence_status}; {assumption.evidence_strength}</Text>
                           <Text fontSize="xs" color="gray.600">{assumption.uncertainty}</Text>
                           <Text fontSize="xs" color="gray.600">Measurement boundary: {assumption.measurement_boundary.join(", ")}</Text>
                         </details>
+                      ) : aiCatalog.data && (
+                        <Text fontSize="xs" color="orange.700">Evidence unavailable for archived version {a.assumption_version}; the live catalog was not substituted.</Text>
                       )}
                     </Td>
                     <Td>
@@ -367,11 +376,9 @@ export function EngineScenarios({ proposalId, run, onViewRun }: {
                   </Select>
                 </FormControl>
                 {options.length > 0 && <FormControl maxW="280px"><FormLabel fontSize="xs">Target</FormLabel>
-                  <Select size="sm" aria-label="Comparison target" value={target} onChange={(e) => {
-                    setTarget(e.target.value);
-                    const adjustment = ai?.adjustments.find((a) => a.assumption_id === e.target.value);
-                    if (kind === "ai_effect" && adjustment) setParameterType(adjustment.parameter_type);
-                  }}>{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</Select>
+                  <Select size="sm" aria-label="Comparison target" value={target} onChange={(e) => selectTarget(e.target.value)}>
+                    {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </Select>
                 </FormControl>}
                 {kind === "ai_effect" && <FormControl maxW="240px"><FormLabel fontSize="xs">Parameter</FormLabel>
                   <Select size="sm" aria-label="AI parameter type" value={parameterType} onChange={(e) => setParameterType(e.target.value as typeof parameterType)}>

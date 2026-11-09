@@ -110,6 +110,8 @@ def test_no_ai_preserves_base_and_offer_and_scenario_is_immutable_and_non_offera
         "base_run_id": str(base.id), "comparison_id": str(comparison.id), "driver": "no_ai", "parameters": {},
     }
     assert scenario.outputs["scenario"]["use_status"] == "scenario_only"
+    assert service.summary(base)["scenario_only"] is False
+    assert service.summary(scenario)["scenario_only"] is True
     assert scenario.outputs["client"]["use_status"] == "scenario_only"
     assert all(not row["selectable"] for row in scenario.outputs["client"]["menu"] if row["priced"])
     assert comparison.driver_sha256 == sha256_of(json.loads(comparison.driver_json))
@@ -143,6 +145,8 @@ def test_api_crud_and_public_create_run_rejects_scenario_metadata(api):  # noqa:
     assert response.status_code == 201, response.text
     comparison = response.json()
     assert comparison["channel"] == "mcp" and comparison["delta"]["quote_percentile"] == 70
+    listed = http.get(f"{root}/engine-runs").json()
+    assert {row["id"]: row["scenario_only"] for row in listed} == {base["id"]: False, comparison["scenario_run_id"]: True}
     assert http.get(f"{root}/estimate-comparisons").json() == [comparison]
     assert http.get(f"{root}/estimate-comparisons/{comparison['id']}").json() == comparison
     assert http.get(f"{root}/estimate-comparisons/{uuid4()}").status_code == 404

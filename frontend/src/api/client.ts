@@ -377,7 +377,10 @@ export class ExportBlockedError extends Error {
   }
 }
 
-export type EngineRunSummary = { id: string; created_at: string; created_by: string; status: string; reason: string | null; p70_hours: string | null; adopted: boolean };
+export type EngineRunSummary = {
+  id: string; created_at: string; created_by: string; status: string; reason: string | null; p70_hours: string | null;
+  adopted: boolean; scenario_only: boolean;
+};
 export type EngineMenuRow = {
   row_id: string; resources: number; pace: string; priced: boolean; selectable: boolean; advice: string | null;
   unit?: string; fee?: string; weeks?: string; end_date?: string; meets_target?: boolean; recommended: boolean;

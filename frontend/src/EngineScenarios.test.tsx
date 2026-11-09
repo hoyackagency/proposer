@@ -45,6 +45,7 @@ const budget = (purpose: EngineComputeBudget["purpose"], amount: string): Engine
 
 const makeRun = (id = "r"): EngineRun => ({
   id, created_at: "2026-01-01T00:00:00Z", created_by: "owner", status: "complete", reason: null, p70_hours: "100", adopted: false,
+  scenario_only: false,
   proposal_id: "p", versions: { methods_engine: "mm-1", scenario_engine: "airisk-1" },
   inputs: {
     ai: { applications: [{
@@ -137,12 +138,12 @@ function panel(client: QueryClient, run: EngineRun, onViewRun?: (id: string) => 
   return <ChakraProvider><QueryClientProvider client={client}><EngineScenarios proposalId="p" run={run} onViewRun={onViewRun} /></QueryClientProvider></ChakraProvider>;
 }
 
-function setup(opts: { run?: EngineRun; comparisons?: EstimateComparison[]; onViewRun?: (id: string) => void } = {}) {
+function setup(opts: { run?: EngineRun; comparisons?: EstimateComparison[]; onViewRun?: (id: string) => void; assumptionVersion?: string } = {}) {
   vi.spyOn(api, "listEstimateComparisons").mockResolvedValue(opts.comparisons ?? []);
   vi.spyOn(api, "listAiAssumptions").mockResolvedValue({
     version: "ai-test.v1",
     assumptions: [{
-      assumption_id: "hypothesis.3x", version: "hypothesis.v1", parameter_type: "throughput_multiplier",
+      assumption_id: "hypothesis.3x", version: opts.assumptionVersion ?? "hypothesis.v1", parameter_type: "throughput_multiplier",
       original_metric: "explicit throughput hypothesis", effect: "3", uncertainty: "A hypothesis, not a measured saving",
       source: "Synthetic test", study_dates: "2026", population: "none", tool: "none", harness: "none", model: "none",
       task_class: "build", measurement_boundary: ["functional.build"], evidence_status: "judgment", evidence_strength: "hypothesis",
@@ -343,4 +344,28 @@ it("calls every comparison and catalog API with the complete route and payload",
   ]);
   expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toEqual({ base_run_id: "r", row_id: "row-1", driver: { kind: "no_ai" } });
   expect(fetchMock.mock.calls[4][1].method).toBe("POST");
+});
+
+
+it("initializes AI effect from a sole time_ratio assumption without target or parameter changes", async () => {
+  const run = makeRun();
+  run.outputs.ai!.adjustments[0].parameter_type = "time_ratio";
+  run.outputs.ai!.adjustments[0].effect = "1.19";
+  const { create } = setup({ run });
+  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Comparison driver" }), "ai_effect");
+  const input = screen.getByRole("textbox", { name: "Comparison value" });
+  await userEvent.clear(input);
+  await userEvent.type(input, "1.19");
+  await userEvent.click(screen.getByRole("button", { name: "Run comparison" }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith("p", {
+    base_run_id: "r", row_id: "row-1",
+    driver: { kind: "ai_effect", assumption_id: "hypothesis.3x", parameter_type: "time_ratio", effect: "1.19" },
+  }));
+});
+
+it("does not substitute live v2 evidence for an archived v1 assumption", async () => {
+  setup({ assumptionVersion: "hypothesis.v2" });
+  expect(await screen.findByText("Evidence unavailable for archived version hypothesis.v1; the live catalog was not substituted.")).toBeTruthy();
+  expect(screen.queryByText("Assumption evidence")).toBeNull();
+  expect(screen.queryByText("A hypothesis, not a measured saving")).toBeNull();
 });
