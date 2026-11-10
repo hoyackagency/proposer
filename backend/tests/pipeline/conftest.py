@@ -1,4 +1,4 @@
-"""The pipeline fixture: the real app with both worker threads, a scripted gateway, a fake Comfy, a temp database."""
+"""The pipeline fixture: the real app with its worker threads, a scripted gateway, a fake Comfy, a temp database."""
 
 from __future__ import annotations
 
@@ -101,7 +101,8 @@ def pipeline(pipeline_tmp, monkeypatch):
     for name, value in dict(hermes_api_base=gateway.base,
                             hermes_review_manifest_file=str(flow.write_manifest(tmp, REVIEWER_MODELS)),
                             generated_documents_dir=str(documents), client_assets_dir=str(tmp / "assets"),
-                            adversarial_worker_enabled=True, visuals_worker_enabled=True, comfy_cloud_api_key="fake").items():
+                            adversarial_worker_enabled=True, visuals_worker_enabled=True, write_worker_enabled=True,
+                            comfy_cloud_api_key="fake").items():
         for settings in targets:
             monkeypatch.setattr(settings, name, value)
 

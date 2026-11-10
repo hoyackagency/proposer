@@ -1,9 +1,9 @@
 """A scripted Hermes gateway for the pipeline tests: every model call except the writer's draft sequence crosses real
 HTTP to it. It serves any profile name.
 
-Routing: a reviewer profile → "review"; the art-director profile → "scenes"; otherwise the JSON-schema title the
-backend appends to a structured call's prompt ("...\nJSON schema:\n{...}") → one of the kinds below. Unknown kinds
-answer 500 with the prompt head, so a new structured call fails loudly instead of hanging a worker.
+Routing: a reviewer profile → "review"; the art-director profile → "scenes"; a planning request's explicit
+document_kind → its planning kind; otherwise the JSON-schema title in a structured call's messages → one of the kinds
+below. Unknown kinds answer 500 with the prompt head, so a new structured call fails loudly instead of hanging a worker.
 """
 
 from __future__ import annotations
@@ -24,6 +24,16 @@ SCHEMA_KINDS = {
     "PricingCostModel": "pricing_cost_model",
     "Selection": "selection",
     "LayoutKit": "layout_kit",
+    "LeanCanvas": "planning_lean_canvas",
+    "BusinessRequirementsDocument": "planning_brd",
+    "FunctionalRequirementsDocument": "planning_frd",
+    "NonfunctionalRequirementsDocument": "planning_nfr",
+    "UserExperienceDocument": "planning_ux",
+    "BackendSpecification": "planning_backend",
+    "OpenApiSpecification": "planning_openapi",
+    "DatabaseSpecification": "planning_database",
+    "JiraPlan": "planning_jira_plan",
+    "JiraRegister": "planning_jira_register",
 }
 ART_PROFILES = {"art-director"}
 SCHEMA_MARKER = "\nJSON schema:\n"
@@ -59,7 +69,23 @@ def kind_of(profile: str, body: dict, reviewer_models: dict[str, str]) -> str:
         return "review"
     if profile in ART_PROFILES:
         return "scenes"
-    return SCHEMA_KINDS.get(schema_title(last_user_text(body)) or "", "unknown")
+    user_text = last_user_text(body)
+    try:
+        document_kind = json.loads(user_text).get("document_kind")
+    except (ValueError, AttributeError):
+        document_kind = None
+    planning_kind = f"planning_{document_kind}" if document_kind else ""
+    if planning_kind in SCHEMA_KINDS.values():
+        return planning_kind
+    return SCHEMA_KINDS.get(schema_title(user_text) or "", "unknown")
+
+
+def body_schema_title(body: dict) -> str | None:
+    for message in body.get("messages", []):
+        title = schema_title(message.get("content") or "")
+        if title:
+            return title
+    return None
 
 
 def completion(content: str, model: str, tokens: int = 100) -> dict:
@@ -106,7 +132,7 @@ class ScriptedGateway:
                 profile = self.path.split("/p/")[1].split("/")[0] if "/p/" in self.path else "default"
                 kind = kind_of(profile, body, gateway.reviewer_models)
                 user_text = last_user_text(body)
-                call = Call(profile, kind, body, {k.lower(): v for k, v in self.headers.items()}, user_text, schema_title(user_text))
+                call = Call(profile, kind, body, {k.lower(): v for k, v in self.headers.items()}, user_text, body_schema_title(body))
                 with gateway.lock:
                     gateway.calls.append(call)
                 handler = gateway.script.get(kind)

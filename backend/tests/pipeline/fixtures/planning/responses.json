@@ -1,0 +1,251 @@
+{
+  "lean_canvas": {
+    "problem": ["Generated draft canvas marker: duplicate job entry causes schedule errors."],
+    "customer_segments": ["Field service dispatch teams"],
+    "unique_value_proposition": ["One validated job record drives scheduling."],
+    "solution": ["Job creation and notification workflow"],
+    "channels": ["Direct sales"],
+    "revenue_streams": [],
+    "cost_structure": ["Implementation and support"],
+    "key_metrics": ["Duplicate entries per job"],
+    "unfair_advantage": [],
+    "assumptions": [{"statement": "Dispatchers will use one shared queue.", "evidence": {"status": "inferred", "note": "Synthetic discovery describes one shared record.", "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraphs 1-2", "excerpt": "One validated job record drives scheduling."}]}}],
+    "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraphs 1-2", "excerpt": "Dispatchers enter job details twice."}]
+  },
+  "brd": {
+    "business_problem": "Duplicate job entry causes schedule errors.",
+    "objectives": ["Capture each job once."],
+    "stakeholders": [{"name": "Operations lead", "role": "Owner", "interest": "Reliable scheduling"}],
+    "current_state": "Spreadsheet and calendar re-entry.",
+    "future_state": "One job record feeds the schedule.",
+    "scope": ["Job creation and customer notification"],
+    "exclusions": ["Accounting migration"],
+    "constraints": ["Existing notification provider"],
+    "success_measures": [{"name": "Duplicate entry", "metric": "Entries per job", "target": "One", "evidence": {"status": "inferred", "note": "Synthetic target for acceptance.", "sources": []}}],
+    "acceptance_authority": "Operations lead",
+    "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraphs 1-2", "excerpt": "Capture each job once."}]
+  },
+  "frd": {
+    "actors": [{"name": "Dispatcher", "description": "Schedules field work."}],
+    "data_definitions": [{"name": "Job", "data_type": "object", "description": "A scheduled job.", "required": true}],
+    "requirements": [
+      {
+        "id": "R-001",
+        "title": "Create a job",
+        "actor": "Dispatcher",
+        "workflow": ["Enter customer and site details.", "Save the job."],
+        "business_rules": ["Every job has one customer."],
+        "data": ["Job"],
+        "acceptance_criteria": [{"id": "AC-001", "statement": "A saved job receives a unique ID.", "verification": "API test"}],
+        "dependencies": [],
+        "priority": "must",
+        "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 3", "excerpt": "Create a job with a customer and site."}]
+      },
+      {
+        "id": "R-002",
+        "title": "Notify the customer",
+        "actor": "Dispatcher",
+        "workflow": ["Open the job.", "Send the schedule notification."],
+        "business_rules": [],
+        "data": ["Job"],
+        "acceptance_criteria": [{"id": "AC-002", "statement": "The customer receives the scheduled time.", "verification": "End-to-end test"}],
+        "dependencies": ["R-001"],
+        "priority": "must",
+        "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 3", "excerpt": "Send the scheduled time to the customer."}]
+      }
+    ],
+    "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 3", "excerpt": "Job creation and notification requirements."}]
+  },
+  "nfr": {
+    "functional_requirements": [{"id": "R-001", "title": "Create a job"}, {"id": "R-002", "title": "Notify the customer"}],
+    "requirements": [{
+      "id": "NFR-001",
+      "category": "availability",
+      "requirement": "Job creation remains available during business hours.",
+      "metric": "Successful requests",
+      "target": "TBD",
+      "verification": "Availability test; target requires owner review.",
+      "affected_requirement_ids": ["R-001"],
+      "severity": "high",
+      "evidence": {"status": "not_provided", "note": "No uptime history was provided.", "sources": []}
+    }],
+    "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 6", "excerpt": "No uptime target was supplied."}]
+  },
+  "ux": {
+    "functional_requirements": [{"id": "R-001", "title": "Create a job"}, {"id": "R-002", "title": "Notify the customer"}],
+    "personas": [{"name": "Dispatcher", "description": "Coordinates daily work.", "goals": ["Avoid re-entry"], "pain_points": ["Conflicting calendars"], "sources": []}],
+    "journeys": [{"name": "Schedule a job", "persona": "Dispatcher", "steps": [{"name": "Save", "actor_action": "Submits job details.", "system_response": "Confirms the job."}], "requirement_ids": ["R-001"]}],
+    "views": [{"id": "VIEW-JOB", "name": "Job editor", "purpose": "Create and confirm a job.", "states": [{"name": "empty", "behavior": "Shows required fields.", "content": ["Customer", "Site"]}], "content": ["Save job", "Send notification"], "requirement_ids": ["R-001", "R-002"]}],
+    "accessibility": ["Keyboard-operable workflow"],
+    "responsive_behavior": ["Single column below 768 pixels"],
+    "prototype_notes": "not_provided",
+    "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 4", "excerpt": "Keyboard and phone behavior."}]
+  },
+  "backend": {
+    "functional_requirements": [{"id": "R-001", "title": "Create a job"}, {"id": "R-002", "title": "Notify the customer"}],
+    "components": [
+      {"id": "C-JOBS", "name": "Job service", "responsibilities": ["Validate and store jobs."], "requirement_ids": ["R-001"]},
+      {"id": "C-NOTIFY", "name": "Notification service", "responsibilities": ["Send confirmations."], "requirement_ids": ["R-002"]}
+    ],
+    "integrations": [{"name": "Notification provider", "direction": "outbound", "protocol": "HTTPS", "authentication": "API key", "error_handling": "Retry with backoff", "requirement_ids": ["R-002"]}],
+    "jobs": [{"name": "Notification retry", "trigger": "Queue message", "responsibility": "Retry failed sends.", "idempotency": "Provider idempotency key", "requirement_ids": ["R-002"]}],
+    "controls": [{"name": "Job authorization", "description": "Only dispatchers can edit jobs.", "requirement_ids": ["R-001"]}],
+    "error_handling": ["Return field-level validation errors."],
+    "observability": ["Structured job and notification logs"],
+    "deployment": ["Run database migrations before application rollout."],
+    "requirement_traceability": [{"requirement_id": "R-001", "component_ids": ["C-JOBS"]}, {"requirement_id": "R-002", "component_ids": ["C-NOTIFY"]}],
+    "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraphs 3-4", "excerpt": "Existing provider and dispatcher authorization."}]
+  },
+  "openapi": {
+    "openapi": "3.1.0",
+    "info": {"title": "Jobs API", "version": "1.0.0", "description": "Job coordination endpoints."},
+    "paths": {
+      "/jobs": {
+        "get": {
+          "operationId": "listJobs",
+          "summary": "List jobs",
+          "responses": {
+            "200": {"description": "Jobs returned", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Job"}}}},
+            "default": {"description": "Error", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+          }
+        },
+        "post": {
+          "operationId": "createJob",
+          "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Job"}}}},
+          "responses": {"201": {"description": "Job created"}}
+        }
+      }
+    },
+    "components": {
+      "schemas": {
+        "Job": {"type": "object", "required": ["customer"], "properties": {"customer": {"type": "string"}, "site": {"type": "string"}}},
+        "Error": {"type": "object", "properties": {"message": {"type": "string"}}}
+      }
+    }
+  },
+  "database": {
+    "entities": [
+      {
+        "name": "User",
+        "description": "A dispatcher account.",
+        "attributes": [
+          {"name": "id", "data_type": "uuid", "required": true, "primary_key": true},
+          {"name": "email", "data_type": "text", "required": true, "unique": true}
+        ]
+      },
+      {
+        "name": "Job",
+        "description": "A scheduled unit of work.",
+        "attributes": [
+          {"name": "id", "data_type": "uuid", "required": true, "primary_key": true},
+          {"name": "user_id", "data_type": "uuid", "required": true, "references": "User.id"},
+          {"name": "customer", "data_type": "text", "required": true}
+        ],
+        "keys": [{"kind": "foreign", "attributes": ["user_id"], "references": "User.id"}]
+      }
+    ],
+    "relationships": [{"name": "user_jobs", "from_entity": "User", "from_attributes": ["id"], "to_entity": "Job", "to_attributes": ["user_id"], "cardinality": "one_to_many", "description": "A dispatcher owns jobs."}],
+    "indexes": [{"name": "job_user_idx", "entity": "Job", "attributes": ["user_id"]}],
+    "retention": "Retain job history for seven years.",
+    "migration_notes": "Backfill existing jobs before requiring user_id.",
+    "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 5", "excerpt": "Dispatcher accounts and jobs."}]
+  },
+  "jira_plan": {
+    "functional_requirements": [{"id": "R-001", "title": "Create a job"}, {"id": "R-002", "title": "Notify the customer"}],
+    "epics": [{"id": "EPIC-1", "title": "Job coordination", "outcome": "One shared job record.", "requirement_ids": ["R-001", "R-002"]}],
+    "tasks": [
+      {
+        "id": "ACME-101",
+        "epic_id": "EPIC-1",
+        "requirement_ids": ["R-001"],
+        "title": "Implement job creation",
+        "prd_description": "Build the validated job creation workflow and persistence.",
+        "acceptance_criteria": [{"id": "AC-101", "statement": "A dispatcher can save a valid job.", "verification": "End-to-end test"}],
+        "dependencies": [],
+        "primary_role": "senior",
+        "coverage_key": "functional.build",
+        "story_points": "5",
+        "hours_per_story_point": "4",
+        "evidence_basis": {"status": "judgment", "note": "Synthetic comparable build tasks support four hours per point for this task.", "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 6", "excerpt": "Story-point rates are planning judgments."}]}
+      },
+      {
+        "id": "ACME-102",
+        "epic_id": "EPIC-1",
+        "requirement_ids": ["R-002"],
+        "title": "Implement customer notification",
+        "prd_description": "Send the confirmed schedule through the configured notification provider.",
+        "acceptance_criteria": [{"id": "AC-102", "statement": "A confirmed job sends one notification.", "verification": "Provider contract test"}],
+        "dependencies": ["ACME-101"],
+        "primary_role": "engineer_qa",
+        "coverage_key": "functional.test",
+        "story_points": "3",
+        "hours_per_story_point": "6",
+        "evidence_basis": {"status": "judgment", "note": "Synthetic provider integration tasks support six hours per point for this task.", "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 6", "excerpt": "Story-point rates are planning judgments."}]}
+      }
+    ],
+    "delivery_blocks": [{
+      "id": "BLOCK-1",
+      "title": "Coordinated job record",
+      "epic_id": "EPIC-1",
+      "primary_role": "senior",
+      "task_ids": ["ACME-101", "ACME-102"],
+      "acceptance_criteria": [{"id": "AC-201", "statement": "A saved job notifies its customer.", "verification": "End-to-end demonstration"}],
+      "dependencies": [],
+      "story_points": "8",
+      "hours": "38"
+    }],
+    "complexity_drivers": [{"name": "External notification provider", "description": "Delivery semantics need a contract test.", "evidence": {"status": "inferred", "note": "Provider contract test is required.", "sources": []}}],
+    "methodology": {"name": "story_points", "assumptions": ["Rates are per task; no universal conversion is used."], "calibration_status": "not_calibrated", "sources": []},
+    "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 6", "excerpt": "Task-specific story-point judgment."}]
+  },
+  "jira_register": {
+    "plan": {
+      "functional_requirements": [{"id": "R-001", "title": "Create a job"}, {"id": "R-002", "title": "Notify the customer"}],
+      "epics": [{"id": "EPIC-1", "title": "Job coordination", "outcome": "One shared job record.", "requirement_ids": ["R-001", "R-002"]}],
+      "tasks": [
+        {
+          "id": "ACME-101",
+          "epic_id": "EPIC-1",
+          "requirement_ids": ["R-001"],
+          "title": "Implement job creation",
+          "prd_description": "Build the validated job creation workflow and persistence.",
+          "acceptance_criteria": [{"id": "AC-101", "statement": "A dispatcher can save a valid job.", "verification": "End-to-end test"}],
+          "dependencies": [],
+          "primary_role": "senior",
+          "coverage_key": "functional.build",
+          "story_points": "5",
+          "hours_per_story_point": "4",
+          "evidence_basis": {"status": "judgment", "note": "Synthetic comparable build tasks support four hours per point for this task.", "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 6", "excerpt": "Story-point rates are planning judgments."}]}
+        },
+        {
+          "id": "ACME-102",
+          "epic_id": "EPIC-1",
+          "requirement_ids": ["R-002"],
+          "title": "Implement customer notification",
+          "prd_description": "Send the confirmed schedule through the configured notification provider.",
+          "acceptance_criteria": [{"id": "AC-102", "statement": "A confirmed job sends one notification.", "verification": "Provider contract test"}],
+          "dependencies": ["ACME-101"],
+          "primary_role": "engineer_qa",
+          "coverage_key": "functional.test",
+          "story_points": "3",
+          "hours_per_story_point": "6",
+          "evidence_basis": {"status": "judgment", "note": "Synthetic provider integration tasks support six hours per point for this task.", "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 6", "excerpt": "Story-point rates are planning judgments."}]}
+        }
+      ],
+      "delivery_blocks": [{
+        "id": "BLOCK-1",
+        "title": "Coordinated job record",
+        "epic_id": "EPIC-1",
+        "primary_role": "senior",
+        "task_ids": ["ACME-101", "ACME-102"],
+        "acceptance_criteria": [{"id": "AC-201", "statement": "A saved job notifies its customer.", "verification": "End-to-end demonstration"}],
+        "dependencies": [],
+        "story_points": "8",
+        "hours": "38"
+      }],
+      "complexity_drivers": [{"name": "External notification provider", "description": "Delivery semantics need a contract test.", "evidence": {"status": "inferred", "note": "Provider contract test is required.", "sources": []}}],
+      "methodology": {"name": "story_points", "assumptions": ["Rates are per task; no universal conversion is used."], "calibration_status": "not_calibrated", "sources": []},
+      "sources": [{"source_id": "synthetic-discovery", "title": "Synthetic software-development discovery", "locator": "paragraph 6", "excerpt": "Task-specific story-point judgment."}]
+    }
+  }
+}
