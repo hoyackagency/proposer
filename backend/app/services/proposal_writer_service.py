@@ -2898,7 +2898,10 @@ def _proposal_campaigns(proposal: Proposal) -> list[Campaign]:
         return []
     campaigns: list[Campaign] = []
     for campaign_id in ids:
-        campaign = session.get(Campaign, campaign_id)
+        try:
+            campaign = session.get(Campaign, UUID(str(campaign_id)))  # the stored ids are strings; SQLite binds only UUIDs
+        except ValueError:
+            continue
         if campaign:
             campaigns.append(campaign)
     return campaigns
