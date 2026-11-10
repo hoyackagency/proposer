@@ -103,7 +103,7 @@ def test_the_gov_outline_script_answers_the_plan_of_the_acme_fixture() -> None:
     assert {i for w in outline.work_packages for i in w.requirement_ids} <= known
 
 
-def test_loopback_guard_allows_scripted_gateway_and_rejects_every_external_connect(monkeypatch) -> None:
+def test_loopback_guard_allows_scripted_gateway_and_rejects_unapproved_external_connect(monkeypatch) -> None:
     gateway = ScriptedGateway({}, REVIEWERS)
     attempts = install_loopback_guard(monkeypatch)
     try:
@@ -121,3 +121,45 @@ def test_loopback_guard_allows_scripted_gateway_and_rejects_every_external_conne
         ]
     finally:
         gateway.close()
+
+
+def test_loopback_guard_allows_only_the_docker_test_postgres_socket(monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://proposer:test@db-test:5432/proposer_test")
+    monkeypatch.setenv("PIPELINE_DATABASE_URL", "postgresql+psycopg://proposer:test@db-test:5432/proposer_test")
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.30.0.2", port)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fd00::2", port, 0, 0)),
+    ] if (host, port) == ("db-test", 5432) else [])
+    connected: list[tuple[str, object]] = []
+    monkeypatch.setattr(socket.socket, "connect", lambda _socket, address: connected.append(("connect", address)))
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda _socket, address: connected.append(("connect_ex", address)) or 0)
+    attempts = install_loopback_guard(monkeypatch)
+
+    for address in (("db-test", 5432), ("172.30.0.2", 5432), ("fd00::2", 5432, 0, 0), ("127.0.0.1", 5433)):
+        with socket.socket(socket.AF_INET6 if ":" in address[0] else socket.AF_INET) as connected_socket:
+            connected_socket.connect(address)
+
+    for method, address in (
+        ("connect", ("db-test", 5433)),
+        ("connect_ex", ("other-host", 5432)),
+        ("connect", ("203.0.113.10", 5432)),
+        ("connect", ("172.30.0.3", 5432)),
+        ("connect", ("172.30.0.2", 5433)),
+    ):
+        with socket.socket(socket.AF_INET) as connected_socket:
+            with pytest.raises(ExternalNetworkError, match="non-loopback connection refused"):
+                getattr(connected_socket, method)(address)
+    assert [address for _family, address in attempts] == [
+        ("db-test", 5433), ("other-host", 5432), ("203.0.113.10", 5432),
+        ("172.30.0.3", 5432), ("172.30.0.2", 5433),
+    ]
+
+
+def test_loopback_guard_requires_a_postgresql_url_for_the_db_test_exception(monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "http://db-test:5432/proposer_test")
+    monkeypatch.delenv("PIPELINE_DATABASE_URL", raising=False)
+    attempts = install_loopback_guard(monkeypatch)
+    with socket.socket(socket.AF_INET) as connected_socket:
+        with pytest.raises(ExternalNetworkError, match="non-loopback connection refused"):
+            connected_socket.connect(("db-test", 5432))
+    assert [address for _family, address in attempts] == [("db-test", 5432)]

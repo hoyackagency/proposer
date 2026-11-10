@@ -12,9 +12,11 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+import os
 import socket
 import threading
 from typing import Callable
+from urllib.parse import urlparse
 
 SCHEMA_KINDS = {
     "MasterRevision": "master_revision",
@@ -181,15 +183,50 @@ def _loopback_address(family: int, address: object) -> bool:
         return False
 
 
+def _docker_test_postgres_configured() -> bool:
+    for name in ("DATABASE_URL", "PIPELINE_DATABASE_URL"):
+        value = os.environ.get(name)
+        if not value:
+            continue
+        try:
+            parsed = urlparse(value)
+            if (
+                parsed.scheme in {"postgresql", "postgresql+psycopg"}
+                and parsed.hostname == "db-test"
+                and parsed.port == 5432
+            ):
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 def install_loopback_guard(monkeypatch) -> list[tuple[int, object]]:
     attempts: list[tuple[int, object]] = []
     real_connect = socket.socket.connect
     real_connect_ex = socket.socket.connect_ex
+    postgres_configured = _docker_test_postgres_configured()
+    postgres_addresses: set[tuple[int, str]] = set()
+    if postgres_configured:
+        try:
+            resolved = socket.getaddrinfo("db-test", 5432, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            resolved = []
+        postgres_addresses = {
+            (family, address[0])
+            for family, _type, _protocol, _canonical_name, address in resolved
+            if family in (socket.AF_INET, socket.AF_INET6) and address
+        }
 
     def check(connected_socket: socket.socket, address: object) -> None:
-        if not _loopback_address(connected_socket.family, address):
-            attempts.append((connected_socket.family, address))
-            raise ExternalNetworkError(f"non-loopback connection refused by pipeline guard: {address!r}")
+        if _loopback_address(connected_socket.family, address):
+            return
+        if postgres_configured and isinstance(address, tuple) and len(address) >= 2 and address[1] == 5432:
+            host = address[0].decode("ascii", errors="ignore") if isinstance(address[0], bytes) else address[0]
+            if host == "db-test" or (connected_socket.family, host) in postgres_addresses:
+                return
+        attempts.append((connected_socket.family, address))
+        raise ExternalNetworkError(f"non-loopback connection refused by pipeline guard: {address!r}")
 
     def connect(connected_socket: socket.socket, address: object) -> None:
         check(connected_socket, address)
