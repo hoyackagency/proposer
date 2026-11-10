@@ -76,10 +76,27 @@ def priced_delivery_block_facts(session, proposal, draft) -> dict:
     view = engine_offer_view(session, proposal)
     if view is None:
         return {}
-    blocks = view.delivery_blocks if view.delivery_blocks is not None else view.milestones
+    blocks = view.delivery_blocks if view.delivery_blocks is not None else _milestone_blocks(session, view)
     if not blocks:
         return {}
     return {"delivery_block_cap_hours": proposal.max_block_hours, "delivery_blocks": blocks}
+
+
+def _milestone_blocks(session, view) -> list[dict]:
+    """A non-story run's milestones on the hours basis the engine enforces the cap on: base hours, read from the run's
+    internal estimate milestones. The client milestones carry priced (P70) hours, which can exceed a cap the engine
+    accepted. A run recorded before base hours were stored (or without a cap) keeps the priced hours: stricter, never
+    silent, and re-running the engines records base hours."""
+    from uuid import UUID
+
+    from app.models.engine_run import EngineRun
+
+    run = session.get(EngineRun, UUID(view.run_id))
+    stored = ((run.outputs.get("estimate") or {}).get("milestones") or []) if run is not None else []
+    base = {m.get("id"): m.get("base_hours") for m in stored}
+    if not view.milestones or any(base.get(m["id"]) is None for m in view.milestones):
+        return view.milestones
+    return [{"id": m["id"], "hours": base[m["id"]]} for m in view.milestones]
 
 
 def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile, engine_stale: str | None = None,

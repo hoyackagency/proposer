@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from app.estimation.compute.budget import exact_sum
 from app.estimation.engine.errors import EstimationError
-from app.estimation.engine.estimate import EstimateOptions, build_estimate
+from app.estimation.engine.estimate import EstimateOptions, build_estimate, plan_line_hours
 from app.estimation.engine.milestones import PlanLineSpec, PlanMilestoneSpec, PlanRuleSpec
 from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
@@ -155,18 +155,29 @@ def _plan_specs(entries) -> tuple | None:
     return tuple(specs)
 
 
-def _estimate_milestones(estimate) -> list[dict]:
-    """The estimate's milestones for the run outputs: today's {id, r_ids}, or the plan's labelled lines with P70 hours."""
+def _estimate_milestones(estimate, capped: bool = False) -> list[dict]:
+    """The estimate's milestones for the run outputs: today's {id, r_ids}, or the plan's labelled lines with P70 hours.
+    A capped run also records each milestone's base hours, the basis the engine enforces the delivery-block cap on, so
+    the export check compares the same hours (internal only: client milestones are built field by field)."""
     if estimate.plan is None:
-        return [{"id": mid, "r_ids": list(group)} for mid, group in zip(estimate.milestone_ids, estimate.milestone_groups)]
+        out = [{"id": mid, "r_ids": list(group)} for mid, group in zip(estimate.milestone_ids, estimate.milestone_groups)]
+        if capped:
+            for entry, group in zip(out, estimate.milestone_groups, strict=True):
+                entry["base_hours"] = str(sum((estimate.base_by_requirement[r] for r in group), Decimal(0)))
+        return out
     shown = estimate.plan_displayed[PRICED]
-    return [
+    out = [
         {"id": m.milestone_id, "label": m.label, "note": m.note,
          "r_ids": list(dict.fromkeys(line.r_id for line in m.lines)), "hours": str(shown.milestones[m.milestone_id]),
          "lines": [{"key": line.key, "r_id": line.r_id, "activities": list(line.activities),
                     "hours": str(shown.requirements[line.key])} for line in m.lines]}
         for m in estimate.plan
     ]
+    if capped:
+        for entry, m in zip(out, estimate.plan, strict=True):
+            entry["base_hours"] = str(sum((plan_line_hours(estimate.items, estimate.item_hours[50], line) for line in m.lines),
+                                          Decimal(0)))
+    return out
 
 
 def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Registry, plan: Plan, out: dict):
@@ -192,7 +203,7 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
         "requirement_hours": {f"P{p}": {r: str(h) for r, h in estimate.displayed[p].requirements.items()} for p in PERCENTILES},
         "role_hours": jsonable(estimate.role_hours),
         "m_role": str(role_mix),
-        "milestones": _estimate_milestones(estimate),
+        "milestones": _estimate_milestones(estimate, capped=inputs.delivery_block_cap_hours is not None),
         "flags": list(estimate.flags),
     }
     return estimate, role_mix

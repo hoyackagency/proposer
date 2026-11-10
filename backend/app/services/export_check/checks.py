@@ -366,6 +366,15 @@ def check_layout_overflow(text: ExportText, facts: ExportFacts) -> list[Hit]:
     return hits
 
 
+def _block_hours_text(hours) -> str:
+    """Block hours for the finding text: exact base hours are shown to one decimal, rounded up so a block over the cap
+    never reads as at or under it; short values print as given."""
+    from decimal import ROUND_CEILING, Decimal
+
+    value = Decimal(str(hours))
+    return str(value.quantize(Decimal("0.1"), rounding=ROUND_CEILING)) if value.as_tuple().exponent < -1 else str(hours)
+
+
 def check_delivery_block_too_large(text: ExportText, facts: ExportFacts) -> list[Hit]:
     from decimal import Decimal
 
@@ -373,7 +382,7 @@ def check_delivery_block_too_large(text: ExportText, facts: ExportFacts) -> list
         return []
     cap = Decimal(str(facts.delivery_block_cap_hours))
     return [
-        Hit("Pricing", f"Priced delivery block {block['id']} at {block['hours']} hours exceeds the proposal's "
+        Hit("Pricing", f"Priced delivery block {block['id']} at {_block_hours_text(block['hours'])} hours exceeds the proposal's "
                        f"{cap}-hour delivery-block cap; decompose it explicitly before export.", block["id"])
         for block in facts.delivery_blocks
         if Decimal(str(block["hours"])) > cap

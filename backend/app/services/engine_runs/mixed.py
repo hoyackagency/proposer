@@ -73,8 +73,14 @@ def _packages(inputs: EngineRunInput, mixed: MixedEstimate, catalog: MethodCatal
     return entries
 
 
-def _milestones(mixed: MixedEstimate) -> list[dict]:
-    return [{"id": mid, "r_ids": list(group)} for mid, group in zip(mixed.milestone_ids, mixed.milestone_groups)]
+def _milestones(mixed: MixedEstimate, capped: bool = False) -> list[dict]:
+    """{id, r_ids} per milestone; a capped non-story run also records the base hours the engine enforced the
+    delivery-block cap on (internal only: the export check reads them, client milestones never carry them)."""
+    out = [{"id": mid, "r_ids": list(group)} for mid, group in zip(mixed.milestone_ids, mixed.milestone_groups)]
+    if capped:
+        for entry, group in zip(out, mixed.milestone_groups, strict=True):
+            entry["base_hours"] = str(sum((mixed.base_by_line[key] for key in group), Decimal(0)))
+    return out
 
 
 def mixed_trace(mixed: MixedEstimate, reg: Registry, classes: list[ItemClassification], state: str,
@@ -213,7 +219,8 @@ def mixed_estimate_stage(inputs: EngineRunInput, requirements, adopted: Function
         "requirement_hours": {f"P{p}": {k: str(h) for k, h in mixed.displayed[p].requirements.items()} for p in PERCENTILES},
         "role_hours": jsonable(mixed.role_hours),
         "m_role": str(role_mix),
-        "milestones": _milestones(mixed),
+        "milestones": _milestones(mixed, capped=inputs.delivery_block_cap_hours is not None
+                                 and inputs.bidding_methodology != "story_points"),
         "flags": list(mixed.flags),
     }
     out["packages"] = _packages(inputs, mixed, catalog)
