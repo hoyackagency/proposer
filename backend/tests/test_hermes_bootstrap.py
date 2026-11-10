@@ -536,7 +536,8 @@ def test_units_render_with_this_machines_python_and_paths(env):
             f"--hermes {root}/hermes-agent/.hermes/bin/hermes\n") in failover
     assert f'Environment="HERMES_HOME={root}"' in failover and "Type=oneshot" in failover
     failover_timer = units["proposer-codex-failover.timer"]
-    assert "OnUnitActiveSec=5min\n" in failover_timer and "WantedBy=timers.target" in failover_timer
+    assert "OnCalendar=*:0/5\n" in failover_timer and "OnUnitActiveSec" not in failover_timer
+    assert "WantedBy=timers.target" in failover_timer
 
 
 def test_apply_creates_the_rotation_state_folders_private_to_the_host_user(env):
