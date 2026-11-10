@@ -9,10 +9,10 @@ import { api, type EngineRun } from "./api/client";
 
 const row = (id: string, over = {}) => ({ row_id: id, resources: 1, pace: "std", priced: true, selectable: true, advice: null, recommended: false, ...over });
 
-function setup(over: { offer?: unknown; exception?: unknown; reject?: boolean } = {}) {
+function setup(over: { offer?: unknown; exception?: unknown; reject?: boolean; run?: EngineRun } = {}) {
   const adopted = { id: "r", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true, scenario_only: false };
   vi.spyOn(api, "engineRuns").mockResolvedValue([adopted]);
-  vi.spyOn(api, "engineRun").mockResolvedValue({
+  vi.spyOn(api, "engineRun").mockResolvedValue(over.run ?? {
     ...adopted, proposal_id: "p",
     outputs: { client: { hours: { P70: "100" }, menu: [row("ok"), row("risky", { selectable: false })], recommended: null, target_date: null } },
   } as EngineRun);
@@ -189,4 +189,38 @@ it("uses summary lineage to hide Adopt for an unopened scenario while viewing th
   expect(within(scenarioRow).queryByRole("button", { name: "Adopt" })).toBeNull();
   expect(detail).toHaveBeenCalledWith("p", "base");
   expect(detail).not.toHaveBeenCalledWith("p", "scenario");
+});
+
+it("shows story-point methodology and task-level delivery-block pricing detail", async () => {
+  const run = {
+    id: "r", proposal_id: "p", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "60", adopted: true, scenario_only: false,
+    inputs: { bidding_methodology: "story_points", delivery_block_cap_hours: "100" },
+    outputs: {
+      client: {
+        hours: { P70: "60" }, menu: [row("story")], recommended: "story", target_date: null, bidding_methodology: "story_points",
+        delivery_blocks: [{
+          id: "BLOCK-A", package_id: "WP-001", title: "Coherent outcome A", epic_id: "EPIC-A", primary_role: "senior",
+          acceptance_criteria: [{ id: "AC-201", statement: "Outcome A is accepted end to end.", verification: "Outcome demonstration" }],
+          dependencies: [], story_points: "10", hours: "60",
+          tasks: [{
+            id: "JIRA-1", requirement_ids: ["R-001"], title: "Reviewed task 1", primary_role: "senior", coverage_key: "functional.build",
+            story_points: "10", hours_per_story_point: "6", hours: "60", dependencies: [],
+            acceptance_criteria: [{ id: "AC-101", statement: "Task 1 satisfies its reviewed outcome.", verification: "Reviewed acceptance test" }],
+            evidence_basis: { status: "judgment", note: "Task-specific rate reviewed with actual delivery evidence.", sources: [] },
+          }],
+        }],
+      },
+    },
+  } as EngineRun;
+  setup({ run });
+
+  expect(await screen.findByText("Methodology")).toBeTruthy();
+  expect(screen.getByText("Story points", { selector: "span" })).toBeTruthy();
+  const pricing = await screen.findByTestId("story-point-pricing");
+  expect(within(pricing).getByText("BLOCK-A — Coherent outcome A")).toBeTruthy();
+  expect(within(pricing).getByText("JIRA-1 — Reviewed task 1")).toBeTruthy();
+  expect(within(pricing).getByText("Within 100-hour cap")).toBeTruthy();
+  expect(within(pricing).getByText(/AC-101: Task 1 satisfies its reviewed outcome/)).toBeTruthy();
+  expect(within(pricing).getByText(/Task-specific rate reviewed with actual delivery evidence/)).toBeTruthy();
 });

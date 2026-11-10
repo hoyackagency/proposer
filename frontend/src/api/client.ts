@@ -430,6 +430,97 @@ export type PlanningGenerateRequest = {
   hermes_profile?: string;
 };
 
+export type PlanningSourceRef = {
+  source_id: string;
+  title: string;
+  locator: string;
+  excerpt: string;
+};
+export type PlanningEvidenceBasis = {
+  status: EvidenceStatus | "not_provided" | string;
+  note: string;
+  sources: PlanningSourceRef[];
+};
+export type AcceptanceCriterion = {
+  id: string;
+  statement: string;
+  verification: string;
+};
+export type RequirementTrace = { id: string; title: string };
+export type ComplexityDriver = {
+  name: string;
+  description: string;
+  evidence: PlanningEvidenceBasis;
+};
+export type StoryPointMethodology = {
+  name: "story_points";
+  assumptions: string[];
+  calibration_status: "not_calibrated";
+  sources: PlanningSourceRef[];
+};
+export type JiraTask = {
+  id: string;
+  epic_id: string;
+  requirement_ids: string[];
+  title: string;
+  prd_description: string;
+  acceptance_criteria: AcceptanceCriterion[];
+  dependencies: string[];
+  primary_role: string;
+  coverage_key: string;
+  story_points: string;
+  hours_per_story_point: string;
+  evidence_basis: PlanningEvidenceBasis;
+};
+export type JiraEpic = {
+  id: string;
+  title: string;
+  outcome: string;
+  requirement_ids: string[];
+};
+export type DeliveryBlock = {
+  id: string;
+  title: string;
+  epic_id: string;
+  primary_role: string;
+  task_ids: string[];
+  acceptance_criteria: AcceptanceCriterion[];
+  dependencies: string[];
+  story_points: string;
+  hours: string;
+};
+export type JiraPlan = {
+  functional_requirements: RequirementTrace[];
+  epics: JiraEpic[];
+  tasks: JiraTask[];
+  delivery_blocks: DeliveryBlock[];
+  complexity_drivers: ComplexityDriver[];
+  methodology: StoryPointMethodology;
+  sources: PlanningSourceRef[];
+};
+export type JiraRegisterRow = JiraTask & { hours: string; delivery_block_id: string };
+export type JiraRegister = { plan: JiraPlan };
+export type ComplexityFactor = {
+  name: string;
+  document_kind: PlanningDocumentKind;
+  weight: string;
+  score: string | null;
+  status: "provided" | "not_provided";
+  evidence: PlanningEvidenceBasis;
+  calibration_status: "not_calibrated";
+};
+export type ComplexityAnalysis = {
+  factors: ComplexityFactor[];
+  missing_documents: PlanningDocumentKind[];
+  calibration_status: "not_calibrated";
+  notes: string[];
+};
+export type StoryPointTask = Omit<JiraTask, "epic_id" | "prd_description"> & { hours: string };
+export type StoryPointDeliveryBlock = Omit<DeliveryBlock, "task_ids"> & {
+  package_id: string;
+  tasks: StoryPointTask[];
+};
+
 export type GeneratedDocument = {
   id: string;
   proposal_id: string;
@@ -658,9 +749,19 @@ export type EngineRun = EngineRunSummary & {
     ai?: { applications: EngineAiApplication[] } | null;
     capacity?: { role_availability?: Partial<Record<EngineRole, string>> | null };
     packages?: Array<{ package_id: string; method: string }>;
+    bidding_methodology?: "story_points";
+    delivery_block_cap_hours?: string;
+    delivery_blocks?: StoryPointDeliveryBlock[];
   };
   outputs: {
-    client?: { hours: Record<string, string>; menu: EngineMenuRow[]; recommended: string | null; target_date: string | null };
+    client?: {
+      hours: Record<string, string>;
+      menu: EngineMenuRow[];
+      recommended: string | null;
+      target_date: string | null;
+      bidding_methodology?: BiddingMethodology;
+      delivery_blocks?: StoryPointDeliveryBlock[];
+    };
     internal?: {
       rows: Array<Record<string, unknown>>;
       economics?: EngineEconomics[];
@@ -1607,6 +1708,8 @@ export const api = {
     requestText(`/proposals/${proposalId}/planning-documents/${documentId}/download?format=${encodeURIComponent(format)}`),
   planningDocumentDownloadUrl: (proposalId: string, documentId: string, format: PlanningDownloadFormat) =>
     `${API_BASE}/proposals/${proposalId}/planning-documents/${documentId}/download?format=${encodeURIComponent(format)}`,
+  createJiraEngineRun: (proposalId: string, documentId: string, versionId: string) =>
+    request<EngineRun>(`/proposals/${proposalId}/planning-documents/${documentId}/versions/${versionId}/engine-run`, { method: "POST" }),
   markdown: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/markdown${force ? "?force=true" : ""}`, { method: "POST" }),
   pdf: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/pdf${force ? "?force=true" : ""}`, { method: "POST" }),
   docx: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/docx${force ? "?force=true" : ""}`, { method: "POST" }),

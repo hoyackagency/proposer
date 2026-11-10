@@ -7,6 +7,7 @@ import { EngineCalculations } from "./EngineCalculations";
 import { EngineChecks } from "./EngineChecks";
 import { EngineCoverage } from "./EngineCoverage";
 import { EngineScenarios } from "./EngineScenarios";
+import { StoryPointPricing } from "./StoryPointPricing";
 
 // True when an adopted offer prices the draft and is current: the pricing text and its regeneration are then locked.
 export function useEnginePriced(proposalId: string): boolean {
@@ -164,6 +165,18 @@ export function EngineRuns({ proposalId, offer, template = "default", milestoneS
               <EngineCoverage key={`coverage-${viewed.id}`} run={viewedDetail.data} />
               <EngineChecks key={`checks-${viewed.id}`} proposalId={proposalId} run={viewedDetail.data} />
               <EngineScenarios key={`scenarios-${viewed.id}`} proposalId={proposalId} run={viewedDetail.data} onViewRun={setPickedId} />
+              {viewedDetail.data.outputs.client?.bidding_methodology && (
+                <HStack mt={3}>
+                  <Text fontSize="sm" fontWeight="600">Methodology</Text>
+                  <Badge colorScheme="purple">{viewedDetail.data.outputs.client.bidding_methodology === "story_points" ? "Story points" : viewedDetail.data.outputs.client.bidding_methodology}</Badge>
+                </HStack>
+              )}
+              <Box mt={4}>
+                <StoryPointPricing
+                  blocks={viewedDetail.data.outputs.client?.delivery_blocks}
+                  capHours={viewedDetail.data.inputs?.delivery_block_cap_hours}
+                />
+              </Box>
             </>
           )}
         </Box>

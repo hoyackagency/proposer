@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -8,6 +8,8 @@ import { PlanningDocuments } from "./PlanningDocuments";
 import {
   api,
   type AgentRun,
+  type EngineRun,
+  type JiraPlan,
   type PlanningCatalog,
   type PlanningDocument,
   type PlanningDocumentKind,
@@ -67,6 +69,49 @@ function document(kind: PlanningDocumentKind, status = "draft", selected = true)
   };
 }
 
+const JIRA_PLAN: JiraPlan = {
+  functional_requirements: [{ id: "R-001", title: "Reviewed requirement" }],
+  epics: [{ id: "EPIC-A", title: "Coherent outcome A", outcome: "Outcome A is accepted end to end.", requirement_ids: ["R-001"] }],
+  tasks: [{
+    id: "JIRA-1", epic_id: "EPIC-A", requirement_ids: ["R-001"], title: "Reviewed task 1",
+    prd_description: "Deliver the reviewed outcome for task 1.",
+    acceptance_criteria: [{ id: "AC-101", statement: "Task 1 satisfies its reviewed outcome.", verification: "Reviewed acceptance test" }],
+    dependencies: [], primary_role: "senior", coverage_key: "functional.build", story_points: "10", hours_per_story_point: "4",
+    evidence_basis: {
+      status: "judgment", note: "Reviewed task-specific rate evidence for JIRA-1.",
+      sources: [{ source_id: "reviewed-jira-plan", title: "Reviewed Jira plan", locator: "tasks/JIRA-1", excerpt: "Task rate and basis reviewed together." }],
+    },
+  }, {
+    id: "JIRA-2", epic_id: "EPIC-A", requirement_ids: ["R-001"], title: "Reviewed task 2",
+    prd_description: "Test the reviewed outcome for task 2.",
+    acceptance_criteria: [{ id: "AC-102", statement: "Task 2 satisfies its reviewed outcome.", verification: "Reviewed integration test" }],
+    dependencies: ["JIRA-1"], primary_role: "engineer_qa", coverage_key: "functional.test", story_points: "5", hours_per_story_point: "12",
+    evidence_basis: { status: "judgment", note: "QA rate reviewed with the supporting effort.", sources: [] },
+  }],
+  delivery_blocks: [{
+    id: "BLOCK-A", title: "Coherent outcome A", epic_id: "EPIC-A", primary_role: "senior", task_ids: ["JIRA-1", "JIRA-2"],
+    acceptance_criteria: [{ id: "AC-201", statement: "Outcome A is accepted end to end.", verification: "Reviewed outcome demonstration" }],
+    dependencies: [], story_points: "15", hours: "100",
+  }],
+  complexity_drivers: [],
+  methodology: { name: "story_points", assumptions: ["Every task uses its own reviewed hours-per-point rate."], calibration_status: "not_calibrated", sources: [] },
+  sources: [],
+};
+
+function jiraDocument(status = "reviewed", content: JiraPlan = JIRA_PLAN): PlanningDocument {
+  return { ...document("jira_plan", status), content: content as unknown as Record<string, unknown> };
+}
+
+function engineRun(status: string): EngineRun {
+  return {
+    id: "engine-run-jira", proposal_id: "p", created_at: "2026-11-09T00:02:00Z", created_by: "ui", status,
+    reason: status === "gate_failed" ? "Delivery block cap failed" : null, p70_hours: status === "complete" ? "100" : null,
+    adopted: false, scenario_only: false,
+    inputs: { bidding_methodology: "story_points", delivery_block_cap_hours: "100" },
+    outputs: { client: { hours: status === "complete" ? { P70: "100" } : {}, menu: [], recommended: null, target_date: null, bidding_methodology: "story_points" } },
+  };
+}
+
 function job(status: string): WriteJob {
   return {
     id: "job-1", proposal_id: "p", kind: "planning_documents", status,
@@ -89,6 +134,14 @@ function setup(settings = GENERAL, documents: PlanningDocument[] = []) {
     </ChakraProvider>,
   );
   return { catalog, list, client, changed };
+}
+
+async function openJiraWorkspace() {
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /^Jira plan/ }));
+  await user.click(screen.getByRole("tab", { name: "Jira workspace" }));
+  expect(await screen.findByTestId("jira-workspace")).toBeTruthy();
+  return user;
 }
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -236,4 +289,83 @@ it("round-trips planning document selections through proposal create, update and
   expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/proposals");
   expect(fetchMock.mock.calls[1][0]).toBe("/api/v1/proposals/p1");
   expect(fetchMock.mock.calls[2][0]).toBe("/api/v1/proposals/p1");
+});
+
+it("shows deterministic complexity missing states, Jira detail, rate evidence and exact block totals", async () => {
+  setup(SOFTWARE, [jiraDocument()]);
+  await openJiraWorkspace();
+
+  const frd = screen.getByTestId("complexity-frd");
+  expect(within(frd).getByText("not_provided")).toBeTruthy();
+  expect(within(frd).getByText("—")).toBeTruthy();
+  expect(within(frd).getByText(/no complexity score was inferred/)).toBeTruthy();
+  const jira = screen.getByTestId("complexity-jira_plan");
+  expect(within(jira).getByText("3")).toBeTruthy();
+  expect(within(jira).getByText(/2 Jira tasks \+ 1 task dependencies = 3/)).toBeTruthy();
+  expect(screen.getAllByText("not_calibrated").length).toBeGreaterThan(0);
+
+  expect(screen.getByText("EPIC-A — Coherent outcome A")).toBeTruthy();
+  expect(screen.getByText("10 story points × 4 hours/point = 40 hours")).toBeTruthy();
+  expect(screen.getByText("5 story points × 12 hours/point = 60 hours")).toBeTruthy();
+  expect(screen.getByText(/Reviewed task-specific rate evidence for JIRA-1/)).toBeTruthy();
+  expect(screen.getByText(/AC-101: Task 1 satisfies its reviewed outcome/)).toBeTruthy();
+  expect(screen.getByText("15 story points · 100 hours")).toBeTruthy();
+  expect(screen.getByText("Within 100-hour cap")).toBeTruthy();
+});
+
+it("requires the exact Jira version to be reviewed before creating an engine run", async () => {
+  const create = vi.spyOn(api, "createJiraEngineRun");
+  setup(SOFTWARE, [jiraDocument("draft")]);
+  await openJiraWorkspace();
+
+  const button = screen.getByRole("button", { name: "Generate Engine Run" }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  expect(screen.getByText(/Review this exact Jira version before generating/)).toBeTruthy();
+  expect(create).not.toHaveBeenCalled();
+});
+
+it("creates a run from the reviewed Jira version, polls it and shows engine results", async () => {
+  const create = vi.spyOn(api, "createJiraEngineRun").mockResolvedValue(engineRun("running"));
+  const poll = vi.spyOn(api, "engineRun")
+    .mockResolvedValueOnce(engineRun("running"))
+    .mockResolvedValueOnce(engineRun("complete"));
+  setup(SOFTWARE, [jiraDocument()]);
+  const user = await openJiraWorkspace();
+
+  await user.click(screen.getByRole("button", { name: "Generate Engine Run" }));
+  await waitFor(() => expect(create).toHaveBeenCalledWith("p", "doc-jira_plan", "version-jira_plan-1"));
+  await waitFor(() => expect(poll).toHaveBeenCalledTimes(2), { timeout: 4000 });
+  expect(await screen.findByText("Engine run complete", {}, { timeout: 4000 })).toBeTruthy();
+  expect(screen.getByText("P70: 100 hours")).toBeTruthy();
+  expect(screen.getByText(/Results are available in Engine Runs below/)).toBeTruthy();
+});
+
+it("shows oversized block errors and keeps the run uncreated", async () => {
+  const oversized = JSON.parse(JSON.stringify(JIRA_PLAN)) as JiraPlan;
+  oversized.delivery_blocks[0].hours = "101";
+  const message = "BLOCK-A has 101 hours, exceeding the 100-hour cap; provide an explicit coherent decomposition instead of splitting the block arbitrarily";
+  const create = vi.spyOn(api, "createJiraEngineRun").mockRejectedValue(new Error(JSON.stringify({ detail: message })));
+  setup(SOFTWARE, [jiraDocument("reviewed", oversized)]);
+  const user = await openJiraWorkspace();
+
+  expect(screen.getByText("Over 100-hour cap")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Generate Engine Run" }));
+  expect(await screen.findByText(message)).toBeTruthy();
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("jira-engine-run-result")).toBeNull();
+});
+
+it("derives unauthored epic blocks and distinguishes a provided zero from a missing document", async () => {
+  const unblocked = { ...JIRA_PLAN, delivery_blocks: [] };
+  const frd = { ...document("frd", "reviewed"), content: { requirements: [], sources: [] } };
+  setup(SOFTWARE, [jiraDocument("reviewed", unblocked), frd]);
+  await openJiraWorkspace();
+
+  const block = screen.getByTestId("jira-block-BLOCK-001");
+  expect(within(block).getByText("15 story points · 100 hours")).toBeTruthy();
+  expect(within(block).getByText(/AC-103: Outcome A is accepted end to end/)).toBeTruthy();
+  const factor = screen.getByTestId("complexity-frd");
+  expect(within(factor).getByText("provided")).toBeTruthy();
+  expect(within(factor).getByText("0")).toBeTruthy();
+  expect(within(factor).queryByText("not_provided")).toBeNull();
 });
