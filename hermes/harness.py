@@ -356,6 +356,9 @@ def render_config(spec: ProfileSpec, existing: dict | None) -> dict:
     cfg.pop("mcp_servers", None)
     for section in (cfg, model, agent):
         _strip_fallbacks(section)
+    # Explicitly none, not merely absent: an absent key inherits the Hermes root config's chain, which other users of
+    # the same Hermes (Updraft's cron jobs) may set. An explicit [] disables fallback whatever the root holds.
+    cfg["fallback_providers"] = []
     return cfg
 
 

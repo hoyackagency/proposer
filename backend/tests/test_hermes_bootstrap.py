@@ -148,6 +148,9 @@ def test_apply_creates_hardened_profiles(env):
     assert cfg["agent"]["max_turns"] == 4 and cfg["agent"]["disabled_toolsets"] == ["x_search"]
     assert cfg["platform_toolsets"] == {"cli": [], "api_server": []}
     assert cfg["memory"] == {"memory_enabled": False, "user_profile_enabled": False}
+    # Explicitly no fallback, so a chain in the Hermes root config (Updraft's cron jobs) is never inherited.
+    assert cfg["fallback_providers"] == [] and not any(k.startswith("fallback_") and k != "fallback_providers"
+                                                       for k in cfg)
     assert (dest / "SOUL.md").read_text() == "You are beta.\n"
     assert read_env(dest / ".env") == {"API_SERVER_KEY": API_KEY, "OLLAMA_API_KEY": OLLAMA_FROM_SECRETS}
     assert (dest / ".env").stat().st_mode & 0o777 == 0o600
