@@ -339,6 +339,21 @@ CONTEXT_LABEL = "\n\nWRITER CONTEXT (the boundary of what Hoyack offers):\n"
 DRAFT_LABEL = "\n\nCURRENT DRAFT (JSON):\n"
 FINDINGS_LABEL = "\n\nCLAIMS (clustered from the one-time review, material first):\n"
 ANSWERS_LABEL = "\n\nCLAIMS (answered by Hoyack's owner, each with owner_answer):\n"
+# Updraft 16.2 (D-WB7): a revision must not drop the short summary's letter moves. The block sits in the
+# instructions, never in the writer context, so it licenses no figure and is no fact about the offer.
+STRUCTURE_NOTE = (
+    "\n\nExecutive summary structure: when you edit executive_summary, keep its moves in the order the letter "
+    "structure below lists them and cite only its sourced past-work facts. The structure shapes the summary; it is "
+    "never evidence, never an offer and never licenses a figure.\n"
+)
+
+
+def structure_text(request) -> str:
+    """STRUCTURE_NOTE plus the writer's letter structure block, or "" when the request carries none."""
+    from app.services import proposal_writer_service as pws
+
+    block = pws.letter_structure_instruction(request) if request is not None else ""
+    return f"{STRUCTURE_NOTE}{block}" if block else ""
 
 
 @dataclass
@@ -392,10 +407,12 @@ def _draft_view(raw: dict, context=None) -> dict:
 
 
 def _head(
-    ctx: WriterContext, raw: dict, allowed, instructions=INSTRUCTIONS, label=FINDINGS_LABEL
+    ctx: WriterContext, raw: dict, allowed, instructions=INSTRUCTIONS, label=FINDINGS_LABEL, structure=""
 ) -> str:
+    # `structure` (structure_text) is appended after format(): exemplar text may hold braces.
     return (
         instructions.format(allowed=", ".join(sorted(allowed)))
+        + structure
         + CONTEXT_LABEL
         + ctx.text
         + DRAFT_LABEL
@@ -427,7 +444,7 @@ def fit_context(build, raw: dict, compact: list[dict], allowed, cap=None, **head
     return ctx
 
 
-def compose_prompt(context, raw: dict, compact: list[dict], allowed, cap=None):
+def compose_prompt(context, raw: dict, compact: list[dict], allowed, cap=None, structure=""):
     """Return (prompt, sent, not_sent).
 
     The writer context (a WriterContext from fit_context, or plain text) is sent as given.
@@ -435,7 +452,7 @@ def compose_prompt(context, raw: dict, compact: list[dict], allowed, cap=None):
     the space left in order, and the first that does not fit ends the fill."""
     cap = PROMPT_CAP_BYTES if cap is None else cap
     sizes, mandatory, _ = _finding_budget(compact)
-    head = _head(_as_context(context), raw, allowed)
+    head = _head(_as_context(context), raw, allowed, structure=structure)
     size = len(head.encode()) + 2
     sent = []
     for i, item in enumerate(compact):
@@ -608,8 +625,9 @@ def prepare(session, panel, round, report) -> RevisionInput:
             world.origin, excerpt_chars=limit,
         )
 
-    context = fit_context(build, raw, compact, allowed)
-    prompt, sent, not_sent = compose_prompt(context, raw, compact, allowed)
+    structure = structure_text(world.request)  # "" unless the stored request carries a letter structure
+    context = fit_context(build, raw, compact, allowed, structure=structure)
+    prompt, sent, not_sent = compose_prompt(context, raw, compact, allowed, structure=structure)
     engine_raw = _engine_raw(session, world.proposal, world.request, raw)
     return RevisionInput(
         engine_raw=engine_raw,
@@ -663,7 +681,7 @@ def prepare_answers(session, answer_pass, cap=None) -> RevisionInput:
         ),
         key=lambda c: (-SEVERITY_RANK.get(c.get("severity"), 0), -c["reviewers"], c["cluster_key"]),
     )
-    head = {"instructions": ANSWERS_INSTRUCTIONS, "label": ANSWERS_LABEL}
+    head = {"instructions": ANSWERS_INSTRUCTIONS, "label": ANSWERS_LABEL, "structure": structure_text(world.request)}
 
     def build(limit):
         return writer_context(
