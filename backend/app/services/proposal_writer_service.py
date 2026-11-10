@@ -214,13 +214,29 @@ BUDGET_WITHIN = "This price is within your stated budget of {budget}."
 MONTHLY_WITHIN = "This monthly {noun} ({amount}) is within your stated monthly budget of {budget}."
 MONTHLY_BAND = "Your stated monthly budget is up to {budget}/month."
 RC3_REQUEST_FIELDS = ("target_monthly_budget", "start_date", "target_date", "target_milestone", "blackouts",
-                      "weekly_hours", "engagement_term", "short_bid", "short_upwork_summary")
+                      "weekly_hours", "engagement_term", "short_bid", "short_upwork_summary",
+                      # Updraft 16.2: stored in input_json, so redrafts and the master revision keep the structure.
+                      "letter_structure", "style_exemplars")
+# Request fields whose text never enters a log line: the log carries their move ids and a count instead.
+LOG_REDACTED_REQUEST_FIELDS = ("letter_structure", "style_exemplars")
 
 
 def _rc3_request_fields(request: ProposalWriterRequest) -> dict:
     data = request.model_dump(mode="json", include=set(RC3_REQUEST_FIELDS), exclude_none=True)
     if not data.get("blackouts"):
         data.pop("blackouts", None)
+    return data
+
+
+def _rc3_log_fields(request: ProposalWriterRequest) -> dict:
+    """_rc3_request_fields for a log line: the letter structure as its move ids, the exemplars as a count."""
+    data = _rc3_request_fields(request)
+    for key in LOG_REDACTED_REQUEST_FIELDS:
+        data.pop(key, None)
+    if request.letter_structure is not None:
+        data["letter_structure_moves"] = [move.id for move in request.letter_structure.moves]
+    if request.style_exemplars is not None:
+        data["style_exemplars_count"] = len(request.style_exemplars)
     return data
 
 
@@ -970,7 +986,7 @@ def _json_safe_log_record(event: str, payload: dict[str, object]) -> dict:
     if isinstance(request, ProposalWriterRequest):
         record["request"] = {
             "target_budget": request.target_budget,
-            **_rc3_request_fields(request),
+            **_rc3_log_fields(request),
             "adversarial_constraints_chars": len(request.adversarial_constraints or ""),
             "allow_research_plan": request.allow_research_plan,
             **({"include_exhibits": True} if request.include_exhibits else {}),

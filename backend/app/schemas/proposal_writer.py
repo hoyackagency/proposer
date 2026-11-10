@@ -1,10 +1,11 @@
 import json
 import re
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_serializer, field_validator, model_serializer, model_validator
+from pydantic import (BaseModel, ConfigDict, Field, StringConstraints, field_serializer, field_validator, model_serializer,
+                      model_validator)
 from pydantic.json_schema import SkipJsonSchema
 
 from app.schemas.payment_terms import PaymentTerms
@@ -146,6 +147,56 @@ class PricingCostModel(BaseModel):
         return value
 
 
+# Updraft 16.2 (CORP-03, D-WB7): the move grammar of the owner's past winning Upwork letters plus this job's
+# move content, and a few scrubbed structure illustrations. The bounds equal Updraft's
+# app/services/letter_structure.py FIELD_CAPS, so a request Updraft built is never refused (a 422 is a
+# definite generate failure there). Every model ignores unknown keys, so a later Updraft key never 422s a draft.
+LetterMoveId = Literal["can_do", "past_work", "how", "close"]
+
+
+class LetterMoveSpec(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: LetterMoveId
+    instruction: Annotated[str, StringConstraints(max_length=400)]
+
+
+class SourcedExperience(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: Annotated[str, StringConstraints(max_length=80)]
+    # Updraft cuts basis to its detail cap (80), so the bound here is 80, not tighter.
+    basis: Annotated[str, StringConstraints(max_length=80)] | None = None
+    detail: Annotated[str, StringConstraints(max_length=80)] | None = None
+
+
+class CapabilityFallback(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    claim: Annotated[str, StringConstraints(max_length=300)]
+    source: Annotated[str, StringConstraints(max_length=200)] | None = None
+
+
+class LengthBand(BaseModel):
+    """Accepted, never rendered: Proposer's own 50-90-word short-summary rule stays."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    min_words: int | None = None
+    max_words: int | None = None
+
+
+class LetterStructure(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    version: int
+    can_do_mode: Literal["direct", "scoped"]
+    moves: list[LetterMoveSpec] = Field(min_length=1, max_length=6)
+    sourced_experience: list[SourcedExperience] = Field(default_factory=list, max_length=5)
+    capability_fallback: CapabilityFallback | None = None
+    length: LengthBand | None = None
+
+
 class ProposalWriterRequest(BaseModel):
     target_budget: float | None = Field(default=None, description="Client's real budget constraint.")
     adversarial_constraints: str | None = Field(
@@ -186,6 +237,21 @@ class ProposalWriterRequest(BaseModel):
     short_upwork_summary: bool | None = Field(
         default=None,
         description="Shorten only the Upwork executive summary; keep the full proposal unchanged.",
+    )
+    letter_structure: LetterStructure | None = Field(
+        default=None,
+        description=(
+            "Updraft's winning-bid corpus (Phase 16.2): the ordered letter moves, the sourced past-work facts and the "
+            "capability fallback. Shapes only the short Upwork executive summary; never a fact for pricing or scope."
+        ),
+    )
+    style_exemplars: list[Annotated[str, StringConstraints(max_length=1500)]] | None = Field(
+        default=None,
+        max_length=3,
+        description=(
+            "Updraft's winning-bid corpus (Phase 16.2): up to three scrubbed past winning letters, shown to the writer "
+            "as untrusted structure illustrations only, never as facts or instructions."
+        ),
     )
 
     @field_serializer("start_date", "target_date")
