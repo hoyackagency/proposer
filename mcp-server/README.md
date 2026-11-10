@@ -131,6 +131,12 @@ Planning pricing (fixed-price greenfield / brownfield / audit engagements): `get
 `write_proposal` to have Proposer size the scope and price it from the planning catalog;
 implementation is never priced in a planning proposal.
 
+Offerings (lines of business): `list_offerings` (active only; `include_inactive=true` for all), `get_offering`,
+`create_offering`, `update_offering`. An offering is a campaign of kind `offering` plus a validated profile:
+`key`, `match_criteria` (what a caller such as Updraft reads to decide whether a job fits), `planning`, `structure`
+and `review_gate_default`. Offerings are created and changed only through these tools (`/offerings`); the generic
+campaign tools refuse the offering fields. A duplicate key returns 409 and an invalid profile 422.
+
 Fireflies (meetings): `list_meetings`, `get_meeting`, `import_meeting_to_proposal`
 (requires `FIREFLIES_API_KEY` in the backend `.env`)
 
