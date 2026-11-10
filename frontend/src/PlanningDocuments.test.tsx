@@ -247,6 +247,13 @@ it("validates JSON locally and saves a structured edit as a new draft", async ()
   await waitFor(() => expect(edit).toHaveBeenCalledWith("p", "doc-brd", { business_problem: "Updated" }, 1));
 });
 
+it("keeps the derived Jira register read-only and directs edits to the plan", async () => {
+  setup(SOFTWARE, [document("jira_register")]);
+  expect(await screen.findByText(/derived from the current Jira plan/)).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: "Structured JSON" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save JSON as new draft" })).toBeNull();
+});
+
 it("reviews the exact draft before allowing source selection", async () => {
   const draft = document("brd", "draft", true);
   const reviewed = document("brd", "reviewed", true);

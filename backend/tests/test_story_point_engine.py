@@ -372,10 +372,9 @@ def test_direct_block_dependencies_must_equal_edges_derived_from_task_ownership(
 def test_reviewed_jira_conversion_repackages_only_task_derived_dependencies() -> None:
     content = jira_plan()
     content["delivery_blocks"][1]["dependencies"] = []
-    proposal, version = reviewed_jira_version(content)
 
     with pytest.raises(ValueError, match=r"BLOCK-B dependencies do not match task dependencies.*BLOCK-A"):
-        engine_input_from_jira(proposal, version)
+        reviewed_jira_version(content)
 
 
 def test_high_precision_reviewed_jira_run_reconciles_all_totals_and_cap_grouping() -> None:

@@ -857,3 +857,30 @@ def test_duplicate_reference_lists_share_validation_across_document_models() -> 
     for kind, value, field in cases:
         with pytest.raises(ValidationError, match=f"duplicate {field} reference ID"):
             validate_content(kind, value)
+
+
+def callback_path(operation_id: str) -> dict:
+    return {
+        "{$request.body#/callbackUrl}": {
+            "post": {
+                "operationId": operation_id,
+                "responses": {"200": {"description": "Callback received"}},
+            },
+        },
+    }
+
+
+def test_openapi_rejects_duplicate_operation_id_between_path_and_callback() -> None:
+    value = deepcopy(valid_contents()["openapi"])
+    value["paths"]["/jobs"]["post"]["callbacks"] = {"jobEvent": callback_path("listJobs")}
+    with pytest.raises(ValidationError, match="duplicate OpenAPI operationId listJobs"):
+        validate_content("openapi", value)
+
+
+def test_openapi_rejects_duplicate_operation_id_between_callbacks() -> None:
+    value = deepcopy(valid_contents()["openapi"])
+    callbacks = value["components"].setdefault("callbacks", {})
+    callbacks["FirstEvent"] = callback_path("sharedCallback")
+    callbacks["SecondEvent"] = callback_path("sharedCallback")
+    with pytest.raises(ValidationError, match="duplicate OpenAPI operationId sharedCallback"):
+        validate_content("openapi", value)

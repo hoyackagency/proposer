@@ -2,6 +2,7 @@ import math
 import re
 from decimal import Decimal, DecimalException
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 
@@ -618,18 +619,14 @@ class OpenApiSpecification(PlanningModel):
 
     @model_validator(mode="after")
     def operation_ids_and_references_are_valid(self):
+        raw = self.model_dump(mode="json", by_alias=True)
         operation_ids: set[str] = set()
-        for path_item in self.paths.values():
-            for method in OPENAPI_METHODS:
-                operation = getattr(path_item, method)
-                if operation is None:
-                    continue
-                if operation.operation_id in operation_ids:
-                    raise ValueError(f"duplicate OpenAPI operationId {operation.operation_id}")
-                operation_ids.add(operation.operation_id)
+        for operation_id in _openapi_operation_ids(raw):
+            if operation_id in operation_ids:
+                raise ValueError(f"duplicate OpenAPI operationId {operation_id}")
+            operation_ids.add(operation_id)
         python_value = self.model_dump(mode="python", by_alias=True)
         _validate_json_value(python_value)
-        raw = self.model_dump(mode="json", by_alias=True)
         for reference, expected_kind in _openapi_references(raw):
             _validate_openapi_reference(raw, reference, expected_kind)
         return self
@@ -894,8 +891,14 @@ class JiraRegisterRow(PlanningModel):
     delivery_block_id: NonEmptyStr = NOT_PROVIDED
 
 
+class JiraPlanReference(PlanningModel):
+    version_id: UUID
+    content_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class JiraRegister(PlanningModel):
     plan: JiraPlan
+    plan_reference: JiraPlanReference | None = None
 
     @property
     def rows(self) -> list[JiraRegisterRow]:
@@ -1071,6 +1074,31 @@ OPENAPI_REFERENCE_TYPES = {
 }
 SCHEMA_PAYLOAD_KEYS = frozenset({"example", "examples", "default", "enum", "const"})
 SCHEMA_PROPERTY_MAPS = frozenset({"properties", "patternProperties", "dependentSchemas", "$defs", "definitions"})
+
+
+def _openapi_operation_ids(document: dict[str, Any]):
+    for path_item in document.get("paths", {}).values():
+        yield from _openapi_path_item_operation_ids(path_item)
+    for callback in document.get("components", {}).get("callbacks", {}).values():
+        if not isinstance(callback, dict) or "$ref" in callback:
+            continue
+        for path_item in callback.values():
+            yield from _openapi_path_item_operation_ids(path_item)
+
+
+def _openapi_path_item_operation_ids(path_item: dict[str, Any]):
+    if not isinstance(path_item, dict) or "$ref" in path_item:
+        return
+    for method in OPENAPI_METHODS:
+        operation = path_item.get(method)
+        if operation is None:
+            continue
+        yield operation["operationId"]
+        for callback in operation.get("callbacks", {}).values():
+            if not isinstance(callback, dict) or "$ref" in callback:
+                continue
+            for nested_path_item in callback.values():
+                yield from _openapi_path_item_operation_ids(nested_path_item)
 
 
 def _openapi_references(document: dict[str, Any]):

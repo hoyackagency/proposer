@@ -268,6 +268,8 @@ def build_estimate(
     }
     if options.milestone_plan is not None and options.milestone_groups is not None:
         raise EstimationError("use either milestone_groups or milestone_plan, not both", status="needs_review")
+    cap = options.delivery_block_cap_hours
+    milestone_cap = cap or reg["milestone.cut_hours"]
     if options.milestone_groups is not None:
         groups = [list(g) for g in options.milestone_groups]
         if not all(groups):
@@ -275,8 +277,24 @@ def build_estimate(
         if sorted(r for g in groups for r in g) != sorted(r_order):
             raise EstimationError("owner milestone grouping must cover every priced R-id exactly once", status="needs_review")
     else:
-        groups = group_milestones(epic_order(r_order, options.dependencies), base_by_r, reg["milestone.cut_hours"])
+        groups = group_milestones(epic_order(r_order, options.dependencies), base_by_r, milestone_cap)
     ids = milestone_ids(groups)
+    if cap is not None:
+        oversized = [r for r in r_order if base_by_r[r] > cap]
+        if oversized:
+            raise EstimationError(
+                f"requirements exceed the {cap}-hour delivery-block cap; decompose them explicitly: "
+                + ", ".join(oversized),
+                status="needs_review",
+            )
+        for milestone_id, group in zip(ids, groups, strict=True):
+            hours = sum((base_by_r[r] for r in group), Decimal(0))
+            if hours > cap:
+                raise EstimationError(
+                    f"{milestone_id} has {hours} hours, exceeding the {cap}-hour delivery-block cap; "
+                    "decompose it explicitly",
+                    status="needs_review",
+                )
     quantum = reg["rounding.hours_quantum"]
     # Inside a milestone, requirements are rounded in R-id order: ties go to the lower R-id (6.9).
     displayed = {
@@ -290,7 +308,19 @@ def build_estimate(
             for a in ACTIVITIES:
                 p50_activities[item.primary_r_id][a] += item.base_activity_hours[a]
         plan = tuple(resolve_plan(options.milestone_plan, {r.r_id: r.withdrawn for r in requirements}, r_order, in_scope_acts,
-                                  p50_activities, options.dependencies, reg["milestone.cut_hours"]))
+                                  p50_activities, options.dependencies, milestone_cap))
+        if cap is not None:
+            for milestone in plan:
+                hours = sum(
+                    (plan_line_hours(items, item_hours[50], line) for line in milestone.lines),
+                    Decimal(0),
+                )
+                if hours > cap:
+                    raise EstimationError(
+                        f"{milestone.milestone_id} has {hours} hours, exceeding the {cap}-hour delivery-block cap; "
+                        "decompose it explicitly",
+                        status="needs_review",
+                    )
         plan_displayed = {}
         for p in options.percentiles:
             shown = hierarchical_round(

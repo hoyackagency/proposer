@@ -38,14 +38,19 @@ from app.services.planning_documents.catalog import (
     profile_defaults,
 )
 from app.services.planning_documents.erd import render_erd_svg
-from app.services.planning_documents.jira import build_delivery_blocks
+from app.services.planning_documents.jira import build_delivery_blocks, validate_jira_plan
 from app.services.planning_documents.render import (
     render_jira_csv,
     render_json,
     render_markdown,
     render_openapi_yaml,
 )
-from app.services.planning_documents.schemas import OpenApiSpecification, validate_content
+from app.services.planning_documents.schemas import (
+    JiraPlanReference,
+    JiraRegister,
+    OpenApiSpecification,
+    validate_content,
+)
 
 UNSET = object()
 
@@ -127,6 +132,12 @@ def _archive_sources(sources: list[ProposalSource], session: Session) -> None:
 
 def canonical_content(kind: DocumentKind, content: BaseModel | dict[str, Any]) -> tuple[str, str]:
     model = validate_content(kind, content)
+    if kind == "jira_plan":
+        validate_jira_plan(model)
+    elif kind == "jira_register":
+        if not isinstance(model, JiraRegister):
+            raise TypeError("Jira register validation returned the wrong content type")
+        validate_jira_plan(model.plan)
     value = model.model_dump(mode="json", by_alias=True, exclude_none=isinstance(model, OpenApiSpecification))
     text = canonical_json(value)
     return text, hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -185,18 +196,16 @@ def update_settings(
     return proposal
 
 
-def edit_document(
+def _insert_draft(
     session: Session,
-    proposal_id: UUID,
-    document_id: UUID,
+    document: PlanningDocument,
     content: BaseModel | dict[str, Any],
     *,
-    channel: str = "owner",
-    expected_version: int | None = None,
-    definition_snapshot_id: UUID | None = None,
-    agent_run_id: UUID | None = None,
+    channel: str,
+    expected_version: int | None,
+    definition_snapshot_id: UUID | None,
+    agent_run_id: UUID | None,
 ) -> PlanningDocumentVersion:
-    document = _owned_document(session, proposal_id, document_id)
     if channel not in {"owner", "agent"}:
         raise ValueError("Planning document channel must be owner or agent")
     if expected_version is not None and expected_version != document.current_version:
@@ -207,11 +216,11 @@ def edit_document(
     snapshot_id = definition_snapshot_id or (previous.definition_snapshot_id if previous else None)
     if snapshot_id is not None:
         snapshot = session.get(ProposalDefinitionSnapshot, snapshot_id)
-        if snapshot is None or snapshot.proposal_id != proposal_id:
+        if snapshot is None or snapshot.proposal_id != document.proposal_id:
             raise LookupError("Definition snapshot not found")
     if agent_run_id is not None:
         run = session.get(AgentRun, agent_run_id)
-        if run is None or run.proposal_id != proposal_id:
+        if run is None or run.proposal_id != document.proposal_id:
             raise LookupError("Agent run not found")
 
     if previous is not None:
@@ -235,6 +244,101 @@ def edit_document(
     return version
 
 
+def _derive_register(session: Session, plan_version: PlanningDocumentVersion) -> PlanningDocumentVersion:
+    plan_document = plan_version.document
+    register = session.exec(select(PlanningDocument).where(
+        PlanningDocument.proposal_id == plan_document.proposal_id,
+        PlanningDocument.kind == "jira_register",
+    )).first()
+    if register is None:
+        register = PlanningDocument(
+            proposal_id=plan_document.proposal_id,
+            kind="jira_register",
+            title=DOCUMENT_CATALOG["jira_register"]["title"],
+            selected=True,
+        )
+        session.add(register)
+        session.commit()
+        session.refresh(register)
+    content = JiraRegister(
+        plan=validate_jira_plan(plan_version.content),
+        plan_reference=JiraPlanReference(
+            version_id=plan_version.id,
+            content_sha256=plan_version.content_sha256,
+        ),
+    )
+    return _insert_draft(
+        session,
+        register,
+        content,
+        channel=plan_version.channel,
+        expected_version=None,
+        definition_snapshot_id=plan_version.definition_snapshot_id,
+        agent_run_id=plan_version.agent_run_id,
+    )
+
+
+def edit_document(
+    session: Session,
+    proposal_id: UUID,
+    document_id: UUID,
+    content: BaseModel | dict[str, Any],
+    *,
+    channel: str = "owner",
+    expected_version: int | None = None,
+    definition_snapshot_id: UUID | None = None,
+    agent_run_id: UUID | None = None,
+) -> PlanningDocumentVersion:
+    document = _owned_document(session, proposal_id, document_id)
+    if document.kind == "jira_register":
+        raise PermissionError("Jira register is derived from the Jira plan; edit the plan instead")
+    version = _insert_draft(
+        session,
+        document,
+        content,
+        channel=channel,
+        expected_version=expected_version,
+        definition_snapshot_id=definition_snapshot_id,
+        agent_run_id=agent_run_id,
+    )
+    if document.kind == "jira_plan":
+        _derive_register(session, version)
+    return version
+
+
+def _verify_register_link(
+    session: Session,
+    document: PlanningDocument,
+    version: PlanningDocumentVersion,
+) -> None:
+    register = validate_content("jira_register", version.content)
+    if not isinstance(register, JiraRegister) or register.plan_reference is None:
+        raise PermissionError("Jira register review/download requires an exact Jira plan version reference")
+    reference = register.plan_reference
+    plan_document = session.exec(select(PlanningDocument).where(
+        PlanningDocument.proposal_id == document.proposal_id,
+        PlanningDocument.kind == "jira_plan",
+    )).first()
+    plan_version = session.get(PlanningDocumentVersion, reference.version_id)
+    if (
+        plan_document is None
+        or plan_version is None
+        or plan_version.document_id != plan_document.id
+        or plan_document.current_version != plan_version.version
+    ):
+        raise PermissionError("Jira register does not reference the current Jira plan version")
+    plan_json, plan_hash = canonical_content("jira_plan", plan_version.content)
+    if (
+        plan_version.content_sha256 != reference.content_sha256
+        or plan_hash != reference.content_sha256
+        or plan_version.content_json != plan_json
+    ):
+        raise PermissionError("Jira register plan reference hash does not match the current Jira plan")
+    _, register_plan_hash = canonical_content("jira_plan", register.plan)
+    if register_plan_hash != reference.content_sha256:
+        raise PermissionError("Jira register content diverges from its referenced Jira plan")
+
+
 def review_document(
     session: Session,
     proposal_id: UUID,
@@ -246,6 +350,8 @@ def review_document(
     if channel not in {"owner", "agent"}:
         raise ValueError("Planning document channel must be owner or agent")
     version = _required_current_version(document)
+    if document.kind == "jira_register":
+        _verify_register_link(session, document, version)
     if version.status == "reviewed":
         return version
     if version.status != "draft":
@@ -330,6 +436,8 @@ def download(
     document = _owned_document(session, proposal_id, document_id)
     version = _required_current_version(document)
     kind = document.kind
+    if kind == "jira_register":
+        _verify_register_link(session, document, version)
     if export_format not in DOCUMENT_CATALOG[kind]["formats"]:
         raise ValueError(f"{export_format} is not available for {kind}")
 
@@ -348,8 +456,11 @@ def download(
         "csv": "text/csv; charset=utf-8",
     }
     extensions = {"markdown": "md", "json": "json", "yaml": "yaml", "svg": "svg", "csv": "csv"}
+    content = renderers[export_format]()
+    if export_format == "markdown" and version.status == "draft":
+        content = "# Draft synthesis\n\n" + content
     return Download(
-        content=renderers[export_format](),
+        content=content,
         media_type=media_types[export_format],
         filename=f"{kind}-v{version.version}.{extensions[export_format]}",
     )

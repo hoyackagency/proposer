@@ -74,9 +74,12 @@ def priced_delivery_block_facts(session, proposal, draft) -> dict:
     if not offer_applies(session, proposal, draft):
         return {}
     view = engine_offer_view(session, proposal)
-    if view is None or not view.delivery_blocks:
+    if view is None:
         return {}
-    return {"delivery_block_cap_hours": proposal.max_block_hours, "delivery_blocks": view.delivery_blocks}
+    blocks = view.delivery_blocks if view.delivery_blocks is not None else view.milestones
+    if not blocks:
+        return {}
+    return {"delivery_block_cap_hours": proposal.max_block_hours, "delivery_blocks": blocks}
 
 
 def standard_facts(proposal, client, pricing, draft, fmt: str, profile: CompanyProfile, engine_stale: str | None = None,

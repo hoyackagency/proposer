@@ -177,6 +177,8 @@ def seed_fixtures(payload: dict) -> None:
     proposal_id = UUID(payload["proposal_id"])
     with Session(engine) as session:
         for kind, content in payload.get("documents", {}).items():
+            if kind == "jira_register":
+                continue
             document = PlanningDocument(
                 proposal_id=proposal_id,
                 kind=kind,

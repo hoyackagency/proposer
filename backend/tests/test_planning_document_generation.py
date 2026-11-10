@@ -181,7 +181,11 @@ def test_all_ten_generate_through_durable_job_in_dependency_order(api, engine, s
     by_kind = {row.kind: row for row in rows}
     register = by_document[by_kind["jira_register"].id]
     plan = by_document[by_kind["jira_plan"].id]
-    assert register.content == {"plan": plan.content}
+    assert register.content["plan"] == plan.content
+    assert register.content["plan_reference"] == {
+        "version_id": str(plan.id),
+        "content_sha256": plan.content_sha256,
+    }
     with Session(engine) as session:
         run = session.get(AgentRun, job.agent_run_id)
         assert run.agent_name == "planning_documents" and run.status == "completed"
@@ -268,7 +272,11 @@ def test_jira_register_is_derived_without_model_call_or_divergent_plan(engine, m
     saved = {row.document_id: row for row in versions(engine, proposal.id)}
     register = saved[by_kind["jira_register"].id]
     plan = saved[by_kind["jira_plan"].id]
-    assert register.content == {"plan": plan.content}
+    assert register.content["plan"] == plan.content
+    assert register.content["plan_reference"] == {
+        "version_id": str(plan.id),
+        "content_sha256": plan.content_sha256,
+    }
     assert "DIVERGENT MODEL-AUTHORED PLAN" not in register.content_json
 
 

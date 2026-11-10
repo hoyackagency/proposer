@@ -101,9 +101,13 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
     if inputs.scenario is not None and not allow_scenario:
         raise ValueError("scenario metadata is service-stamped; create an estimate comparison instead")
     # Public runs never trust caller commercials or labor rates. Comparisons preserve the base's already-stamped values.
-    stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal),
-                                        "labor_cost": current_labor_cost(session) if inputs.packages else None}) \
-        if restamp else inputs.model_copy(deep=True)
+    stamped = inputs.model_copy(update={
+        "commercial": current_commercial(session, proposal),
+        "labor_cost": current_labor_cost(session) if inputs.packages else None,
+        "delivery_block_cap_hours": (
+            Decimal(proposal.max_block_hours) if proposal.max_block_hours is not None else inputs.delivery_block_cap_hours
+        ),
+    }) if restamp else inputs.model_copy(deep=True)
     snapshot_text = snapshot_id = None
     economics_currency = ECONOMICS_CURRENCY
     if inputs.baseline_id is not None:

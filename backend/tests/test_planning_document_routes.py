@@ -44,6 +44,24 @@ def http():
 
 def add_draft(engine, proposal_id, kind="lean_canvas", *, selected=True):
     with Session(engine) as session:
+        if kind == "jira_register":
+            from sqlmodel import select
+
+            from app.services.planning_documents.service import edit_document
+
+            plan = PlanningDocument(
+                proposal_id=proposal_id,
+                kind="jira_plan",
+                title=DOCUMENT_CATALOG["jira_plan"]["title"],
+            )
+            session.add(plan)
+            session.commit()
+            session.refresh(plan)
+            edit_document(session, proposal_id, plan.id, valid_contents()["jira_plan"], channel="agent")
+            return session.exec(select(PlanningDocument).where(
+                PlanningDocument.proposal_id == proposal_id,
+                PlanningDocument.kind == "jira_register",
+            )).one().id
         document = PlanningDocument(
             proposal_id=proposal_id,
             kind=kind,
@@ -248,4 +266,4 @@ def test_download_media_types_filenames_and_payloads(http, kind, export_format, 
     elif export_format == "csv":
         assert "ACME-101" in response.text
     else:
-        assert response.text.startswith("# Lean canvas")
+        assert response.text.startswith("# Draft synthesis\n\n# Lean canvas")

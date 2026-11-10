@@ -309,6 +309,16 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
         sfp_estimate, estimates, ai_adjustments = adjusted.sfp_estimate, list(adjusted.package_estimates), adjusted.details
     if options.delivery_block_cap_hours is not None:
         cap = options.delivery_block_cap_hours
+        if sfp_estimate is not None:
+            oversized_requirements = [
+                r_id for r_id, hours in sfp_estimate.base_by_requirement.items() if hours > cap
+            ]
+            if oversized_requirements:
+                raise EstimationError(
+                    f"requirements exceed the {cap}-hour delivery-block cap; decompose them explicitly: "
+                    + ", ".join(oversized_requirements),
+                    status="needs_review",
+                )
         for estimate in estimates:
             if estimate.base_hours > cap:
                 raise EstimationError(
@@ -365,6 +375,18 @@ def estimate_mixed_scope(scope: MixedScope, classifications: list[ItemClassifica
     ids = milestone_ids(groups)
     position = {k: i for i, k in enumerate(line_order)}
     groups = [sorted(g, key=position.__getitem__) for g in groups]
+    if options.delivery_block_cap_hours is not None:
+        cap = options.delivery_block_cap_hours
+        for milestone_id, group in zip(ids, groups, strict=True):
+            hours = exact_sum(base_by_line[key] for key in group) if options.story_points else sum(
+                (base_by_line[key] for key in group), Decimal(0)
+            )
+            if hours > cap:
+                raise EstimationError(
+                    f"{milestone_id} has {hours} hours, exceeding the {cap}-hour delivery-block cap; "
+                    "decompose it explicitly",
+                    status="needs_review",
+                )
     quantum = reg["rounding.hours_quantum"]
     displayed = {p: hierarchical_round([(mid, [(k, line_hours[p][k]) for k in g]) for mid, g in zip(ids, groups)], quantum)
                  for p in options.percentiles}

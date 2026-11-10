@@ -165,7 +165,11 @@ def prepare_planning_offer(p: flow.Pipeline, proposal_id: str, scenario: flow.Sc
     assert flow._ok(http.get(f"{base}/definition"))["text"] == original["text"]
     assert flow._ok(http.get(f"{base}/sources"))[0]["kind"] == "notes"
     by_kind = {document["kind"]: document for document in documents}
-    assert by_kind["jira_register"]["content"] == {"plan": by_kind["jira_plan"]["content"]}
+    assert by_kind["jira_register"]["content"]["plan"] == by_kind["jira_plan"]["content"]
+    assert by_kind["jira_register"]["content"]["plan_reference"] == {
+        "version_id": by_kind["jira_plan"]["versions"][0]["id"],
+        "content_sha256": by_kind["jira_plan"]["versions"][0]["content_sha256"],
+    }
     state["downloads"] = assert_downloads(http, proposal_id, documents)
 
     for document in documents:

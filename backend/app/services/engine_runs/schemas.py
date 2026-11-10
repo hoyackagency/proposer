@@ -406,8 +406,8 @@ class EngineRunInput(_Strict):
         if self.bidding_methodology != "story_points":
             if len(self.runs) != 3 or len(self.classifications) != 3:
                 raise ValueError("non-story-point runs require exactly three identification runs and classifications")
-            if self.delivery_block_cap_hours is not None or self.delivery_blocks is not None:
-                raise ValueError("delivery-block fields require bidding_methodology=story_points")
+            if self.delivery_blocks is not None:
+                raise ValueError("delivery_blocks require bidding_methodology=story_points")
             return self
         if self.runs or self.classifications or self.adopt != "majority":
             raise ValueError("story-point runs take empty SFP identification inputs and no adoption override")

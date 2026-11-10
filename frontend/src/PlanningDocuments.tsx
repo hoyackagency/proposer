@@ -749,23 +749,31 @@ export function PlanningDocuments({ proposalId, onChanged }: Props) {
                                 </Box>
                               )}
                             </Box>
-                            <FormControl isInvalid={Boolean(jsonError)}>
-                              <FormLabel htmlFor="planning-json-editor">Structured JSON</FormLabel>
-                              <Textarea
-                                id="planning-json-editor"
-                                aria-label="Structured JSON"
-                                value={jsonText}
-                                onChange={(event) => setJsonText(event.target.value)}
-                                minH="360px"
-                                fontFamily="mono"
-                                fontSize="sm"
-                                isDisabled={documentBusy}
-                              />
-                              {jsonError && <Text color="red.600" fontSize="sm" mt={1}>{jsonError}</Text>}
-                            </FormControl>
-                            <Button alignSelf="flex-start" colorScheme="blue" onClick={saveJson} isLoading={edit.isPending} isDisabled={documentBusy}>
-                              Save JSON as new draft
-                            </Button>
+                            {selectedDocument.kind === "jira_register" ? (
+                              <Text fontSize="sm" color="gray.600">
+                                This register is derived from the current Jira plan. Edit the plan to create a new linked register draft.
+                              </Text>
+                            ) : (
+                              <>
+                                <FormControl isInvalid={Boolean(jsonError)}>
+                                  <FormLabel htmlFor="planning-json-editor">Structured JSON</FormLabel>
+                                  <Textarea
+                                    id="planning-json-editor"
+                                    aria-label="Structured JSON"
+                                    value={jsonText}
+                                    onChange={(event) => setJsonText(event.target.value)}
+                                    minH="360px"
+                                    fontFamily="mono"
+                                    fontSize="sm"
+                                    isDisabled={documentBusy}
+                                  />
+                                  {jsonError && <Text color="red.600" fontSize="sm" mt={1}>{jsonError}</Text>}
+                                </FormControl>
+                                <Button alignSelf="flex-start" colorScheme="blue" onClick={saveJson} isLoading={edit.isPending} isDisabled={documentBusy}>
+                                  Save JSON as new draft
+                                </Button>
+                              </>
+                            )}
                           </Stack>
                         </TabPanel>
                         {jiraPlan && (

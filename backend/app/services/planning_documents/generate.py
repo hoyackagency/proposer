@@ -13,8 +13,12 @@ from app.schemas.planning_document import PlanningGenerateRequest
 from app.services import hermes_client, llm_ledger
 from app.services import proposal_writer_service as pws
 from app.services.planning_documents.catalog import DOCUMENT_CATALOG, DocumentKind
-from app.services.planning_documents.schemas import CONTENT_MODELS, JiraRegister, NOT_PROVIDED, validate_content
-from app.services.planning_documents.service import edit_document
+from app.services.planning_documents.schemas import CONTENT_MODELS, NOT_PROVIDED
+from app.services.planning_documents.service import (
+    _required_current_version,
+    _verify_register_link,
+    edit_document,
+)
 from app.services.proposal_definition import DefinitionInput
 
 SYSTEM = """You write one structured planning document from the supplied frozen client definition.
@@ -115,7 +119,6 @@ def generate_documents(
                 if kind == "jira_register":
                     if "jira_plan" not in generated:
                         raise ValueError("jira_register requires jira_plan to be generated in the same job")
-                    content = JiraRegister(plan=validate_content("jira_plan", generated["jira_plan"]))
                 else:
                     upstream = {
                         dependency: generated.get(dependency, NOT_PROVIDED)
@@ -139,6 +142,8 @@ def generate_documents(
                     PlanningDocument.proposal_id == proposal_id,
                     PlanningDocument.kind == kind,
                 )).first()
+                if document is None and kind == "jira_register":
+                    raise ValueError("jira_plan edit did not create its derived jira_register draft")
                 if document is None:
                     document = PlanningDocument(
                         proposal_id=proposal_id,
@@ -149,15 +154,19 @@ def generate_documents(
                     session.add(document)
                     session.commit()
                     session.refresh(document)
-                version = edit_document(
-                    session,
-                    proposal_id,
-                    document.id,
-                    content,
-                    channel="agent",
-                    definition_snapshot_id=definition.snapshot_id,
-                    agent_run_id=run.id,
-                )
+                if kind == "jira_register":
+                    version = _required_current_version(document)
+                    _verify_register_link(session, document, version)
+                else:
+                    version = edit_document(
+                        session,
+                        proposal_id,
+                        document.id,
+                        content,
+                        channel="agent",
+                        definition_snapshot_id=definition.snapshot_id,
+                        agent_run_id=run.id,
+                    )
                 generated[kind] = version.content
                 output = _output(run)
                 output["versions"][kind] = {

@@ -234,3 +234,86 @@ def test_list_uses_catalog_order_and_download_formats_match_content(
 
     with pytest.raises(ValueError, match="not available"):
         download(db_session, proposal.id, lean.id, "yaml")
+
+
+def test_canonical_jira_content_rejects_missing_and_extra_block_dependencies() -> None:
+    from tests.test_story_point_engine import jira_plan
+
+    for problem in ("missing", "extra"):
+        content = jira_plan()
+        if problem == "missing":
+            content["delivery_blocks"][1]["dependencies"] = []
+        else:
+            content["delivery_blocks"][2]["dependencies"] = ["BLOCK-B", "BLOCK-A"]
+        for kind, value in (("jira_plan", content), ("jira_register", {"plan": content})):
+            with pytest.raises(ValueError, match="dependencies do not match task dependencies"):
+                canonical_content(kind, value)
+
+
+def test_register_is_derived_linked_and_refreshed_by_plan_edits(
+    db_session: Session,
+    proposal: Proposal,
+) -> None:
+    plan = PlanningDocument(
+        proposal_id=proposal.id,
+        kind="jira_plan",
+        title=DOCUMENT_CATALOG["jira_plan"]["title"],
+    )
+    db_session.add(plan)
+    db_session.commit()
+    db_session.refresh(plan)
+    edit_document(db_session, proposal.id, plan.id, valid_contents()["jira_plan"], channel="agent")
+    register = next(row for row in list_documents(db_session, proposal.id) if row.kind == "jira_register")
+    first_plan_version = plan.versions[0]
+    first_register_version = register.versions[0]
+    assert first_register_version.content["plan_reference"] == {
+        "version_id": str(first_plan_version.id),
+        "content_sha256": first_plan_version.content_sha256,
+    }
+
+    with pytest.raises(PermissionError, match="edit the plan instead"):
+        edit_document(db_session, proposal.id, register.id, first_register_version.content)
+    draft_download = download(db_session, proposal.id, register.id, "markdown")
+    assert draft_download.content.startswith("# Draft synthesis\n\n# Jira register")
+
+    review_document(db_session, proposal.id, plan.id)
+    review_document(db_session, proposal.id, register.id)
+    old_source = current_source(db_session, first_register_version)
+    reviewed_download = download(db_session, proposal.id, register.id, "markdown")
+    assert reviewed_download.content.startswith("# Jira register")
+    assert "Draft synthesis" not in reviewed_download.content
+
+    changed = deepcopy(valid_contents()["jira_plan"])
+    changed["tasks"][0]["title"] = "Edited plan task"
+    second_plan_version = edit_document(db_session, proposal.id, plan.id, changed)
+    db_session.refresh(register)
+    second_register_version = next(version for version in register.versions if version.version == 2)
+    assert second_register_version.status == "draft"
+    assert second_register_version.content["plan_reference"] == {
+        "version_id": str(second_plan_version.id),
+        "content_sha256": second_plan_version.content_sha256,
+    }
+    assert second_register_version.content["plan"]["tasks"][0]["title"] == "Edited plan task"
+    db_session.refresh(old_source)
+    assert old_source.archived is True and old_source.selected is False
+
+    divergent = deepcopy(second_register_version.content)
+    divergent["plan"]["tasks"][0]["title"] = "DIVERGENT REGISTER PLAN"
+    content_json, content_sha256 = canonical_content("jira_register", divergent)
+    second_register_version.content_json = content_json
+    second_register_version.content_sha256 = content_sha256
+    db_session.add(second_register_version)
+    db_session.commit()
+    with pytest.raises(PermissionError, match="diverges from its referenced Jira plan"):
+        download(db_session, proposal.id, register.id, "markdown")
+
+
+def test_unlinked_register_cannot_be_reviewed_or_downloaded(
+    db_session: Session,
+    proposal: Proposal,
+) -> None:
+    register = add_document(db_session, proposal, "jira_register")
+    with pytest.raises(PermissionError, match="exact Jira plan version reference"):
+        review_document(db_session, proposal.id, register.id)
+    with pytest.raises(PermissionError, match="exact Jira plan version reference"):
+        download(db_session, proposal.id, register.id, "markdown")

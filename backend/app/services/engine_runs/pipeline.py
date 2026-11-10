@@ -11,6 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import BaseModel
 
+from app.estimation.compute.budget import exact_sum
 from app.estimation.engine.errors import EstimationError
 from app.estimation.engine.estimate import EstimateOptions, build_estimate
 from app.estimation.engine.milestones import PlanLineSpec, PlanMilestoneSpec, PlanRuleSpec
@@ -179,6 +180,7 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
         strike=tuple(inputs.estimate.strike),
         dependencies=dependencies or None,
         milestone_plan=_plan_specs(inputs.estimate.milestone_plan),
+        delivery_block_cap_hours=inputs.delivery_block_cap_hours,
     )
     estimate = build_estimate(requirements, adopted, classes, reg, options)
     role_mix = m_role(estimate.role_hours, plan)
@@ -342,7 +344,28 @@ def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict], 
     return {"date": cap.target_date.isoformat(), "verdict": verdict, "chain_end": chain_end.isoformat()}
 
 
-def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict, target: dict | None = None) -> None:
+def _adjusted_story_blocks(inputs: EngineRunInput, estimate) -> list:
+    packages = {package.package_id: package for package in estimate.packages}
+    adjusted = []
+    for block in inputs.delivery_blocks or []:
+        package = packages[block.package_id]
+        tasks = [
+            task.model_copy(update={"hours": line.hours})
+            for task, line in zip(block.tasks, package.lines, strict=True)
+        ]
+        hours = exact_sum(task.hours for task in tasks)
+        if inputs.delivery_block_cap_hours is not None and hours > inputs.delivery_block_cap_hours:
+            raise EstimationError(
+                f"{block.id} has {hours} adjusted hours, exceeding the "
+                f"{inputs.delivery_block_cap_hours}-hour delivery-block cap; decompose it explicitly",
+                status="needs_review",
+            )
+        adjusted.append(block.model_copy(update={"tasks": tasks, "hours": hours}))
+    return adjusted
+
+
+def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict,
+              estimate, target: dict | None = None) -> None:
     titles = {item.requirement.r_id: item.title for item in inputs.requirements}
     titles.update({p.package_id: p.title for p in inputs.packages or ()})  # package lines (mixed runs, P3)
     est = out["estimate"]
@@ -362,7 +385,7 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
     }
     if inputs.bidding_methodology == "story_points":
         out["client"]["bidding_methodology"] = "story_points"
-        out["client"]["delivery_blocks"] = jsonable(inputs.delivery_blocks)
+        out["client"]["delivery_blocks"] = jsonable(_adjusted_story_blocks(inputs, estimate))
     if "uncertainty" in out:
         out["client"]["percentile_label"] = f"modeled P{percentile}"
         out["client"]["uncertainty"] = out["uncertainty"]
@@ -443,7 +466,7 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
                 raise _Stop("needs_review", str(exc)) from exc
         target = _target(inputs, cp_hours, client_rows, chain_weeks)
         out["menu"] = {"rows": len(client_rows)}
-        _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
+        _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, estimate, target)
         if inputs.packages:
             from app.services.engine_runs.mixed import add_correlated_diagnostic, add_economics  # mixed imports this module
 
