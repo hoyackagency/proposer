@@ -1,0 +1,337 @@
+"""The unattended planning chain a write-from-input runs for an offering with planning enabled (Task 5).
+
+Planning generation goes through the scripted gateway (hermes_client.chat_json patched); the story-point engine runs for
+real on the scripted Jira plan. The chain never raises and never blocks the writer.
+"""
+
+from __future__ import annotations
+
+import json
+from uuid import UUID
+
+import pytest
+from sqlmodel import Session, SQLModel, select
+
+from app.models import AgentRun, Campaign, Client, EngineRun, PlanningDocument, Proposal, ProposalSource
+from app.models.write_job import WriteJob
+from app.services import hermes_client, write_jobs
+from app.services import proposal_writer_service as pws
+from app.services.engine_runs import mixed, pipeline
+from app.services.offering_planning_chain import ChainResult, run_planning_chain
+from app.services.planning_documents.catalog import DOCUMENT_CATALOG
+from test_planning_document_schemas import valid_contents
+from tests.test_story_point_engine import jira_plan
+
+STORY_KINDS = ["lean_canvas", "brd", "frd", "jira_plan", "jira_register"]
+
+
+@pytest.fixture
+def engine(tmp_path, monkeypatch):
+    import app.core.db as db
+
+    item = db.make_engine(f"sqlite:///{tmp_path / 'chain.db'}")
+    SQLModel.metadata.create_all(item)
+    monkeypatch.setattr(db, "engine", item)
+    monkeypatch.setattr(pws, "_prepare_hermes", lambda _config: None)
+    yield item
+    item.dispose()
+
+
+@pytest.fixture
+def scripted(monkeypatch):
+    state = {"calls": [], "fail_kind": None}
+
+    def chat_json(profile, system, user, model_cls, **options):
+        kind = json.loads(user)["document_kind"]
+        state["calls"].append(kind)
+        if state["fail_kind"] == kind:
+            raise RuntimeError("Error code: 500 - gateway down")
+        content = jira_plan() if kind == "jira_plan" else valid_contents()[kind]
+        return model_cls.model_validate(content)
+
+    monkeypatch.setattr(hermes_client, "chat_json", chat_json)
+    return state
+
+
+@pytest.fixture(autouse=True)
+def target_date(monkeypatch):
+    """A delivery target on the Jira-derived run, so the engine can recommend a row (it flags only rows that meet a
+    target; engine_input_from_jira itself sets none)."""
+    from datetime import date, timedelta
+
+    from app.services.planning_documents import service as planning
+
+    real = planning.engine_input_from_jira
+
+    def with_target(proposal, version):
+        inputs = real(proposal, version)
+        capacity = inputs.capacity.model_copy(update={"target_date": date.today() + timedelta(days=3 * 365)})
+        return inputs.model_copy(update={"capacity": capacity})
+
+    monkeypatch.setattr(planning, "engine_input_from_jira", with_target)
+
+
+@pytest.fixture
+def writer(monkeypatch):
+    """The proposal writer replaced by one that records its request and definition and saves a completed run."""
+    seen = []
+
+    def write(session, proposal_id, request, *, definition=None, on_run_created=None):
+        seen.append({"request": request, "definition": definition})
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="running",
+                       input_json=json.dumps({"offering_key": "x"}))
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        if on_run_created is not None:
+            on_run_created(run)
+        run.status = "completed"
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        return run
+
+    monkeypatch.setattr(pws, "run_proposal_writer", write)
+    return seen
+
+
+def seed(engine, *, key="greenfield", kinds=STORY_KINDS, methodology="story_points", gate=False, enabled=True,
+         generate="before_write", offering=True):
+    with Session(engine, expire_on_commit=False) as session:
+        owner = Client(company_name="Acme")
+        session.add(owner)
+        session.commit()
+        campaign_id = None
+        if offering:
+            planning = {"enabled": enabled, "document_profile": "software_development", "kinds": kinds,
+                        "methodology": methodology, "max_block_hours": 100, "generate": generate}
+            campaign = Campaign(name=key.title(), kind="offering", offering_key=key, planning_json=json.dumps(planning),
+                                review_gate_default=gate)
+            session.add(campaign)
+            session.commit()
+            campaign_id = campaign.id
+        proposal = Proposal(client_id=owner.id, title="Portal", offering_id=campaign_id,
+                            document_profile="software_development", planning_document_kinds_json=json.dumps(kinds),
+                            bidding_methodology=methodology, max_block_hours=100)
+        session.add(proposal)
+        session.commit()
+        write_jobs.upsert_input_record(session, proposal.id, "Client wants a scheduling portal.")
+        return proposal
+
+
+def chain(engine, proposal, **kwargs) -> ChainResult:
+    with Session(engine) as session:
+        return run_planning_chain(session, proposal.id, budget_seconds=kwargs.pop("budget_seconds", 900), **kwargs)
+
+
+def docs(engine, proposal_id):
+    with Session(engine) as session:
+        rows = session.exec(select(PlanningDocument).where(PlanningDocument.proposal_id == proposal_id)).all()
+        return {row.kind: max(row.versions, key=lambda v: v.version).status for row in rows}
+
+
+def engine_runs(engine, proposal_id):
+    with Session(engine) as session:
+        return list(session.exec(select(EngineRun).where(EngineRun.proposal_id == proposal_id)).all())
+
+
+def test_chain_priced_sets_recommended_offer(engine, scripted):
+    proposal = seed(engine)
+    result = chain(engine, proposal)
+
+    assert result.status == "priced", result
+    assert result.reason is None
+    assert result.documents == STORY_KINDS
+    assert scripted["calls"] == ["lean_canvas", "brd", "frd", "jira_plan"]
+    assert set(docs(engine, proposal.id).values()) == {"reviewed"}
+    [run] = engine_runs(engine, proposal.id)
+    assert run.adopted and run.created_by == "offering_chain" and run.status == "complete"
+    recommended = run.outputs["client"]["recommended"]
+    assert recommended and result.offer_row_id == recommended and result.engine_run_id == run.id
+    with Session(engine) as session:
+        offer = session.get(Proposal, proposal.id).engine_offer
+    assert offer == {"run_id": str(run.id), "row_id": recommended}
+    dumped = result.model_dump(mode="json")
+    assert dumped["engine_run_id"] == str(run.id) and json.dumps(dumped)
+
+
+def test_chain_reviews_in_catalog_order(engine, scripted, monkeypatch):
+    from app.services import offering_planning_chain as module
+
+    order = []
+    real = module.review_document
+
+    def spy(session, proposal_id, document_id, *, channel):
+        assert channel == "agent"
+        order.append(session.get(PlanningDocument, document_id).kind)
+        return real(session, proposal_id, document_id, channel=channel)
+
+    monkeypatch.setattr(module, "review_document", spy)
+    chain(engine, seed(engine))
+    assert order == sorted(STORY_KINDS, key=lambda kind: DOCUMENT_CATALOG[kind]["order"])
+    assert order.index("jira_plan") < order.index("jira_register")
+
+
+def test_chain_gated_leaves_drafts_unreviewed_and_no_run(engine, scripted):
+    proposal = seed(engine, gate=True)
+    result = chain(engine, proposal)
+
+    assert result.status == "gated"
+    assert result.documents == STORY_KINDS
+    assert set(docs(engine, proposal.id).values()) == {"draft"}
+    assert engine_runs(engine, proposal.id) == []
+    with Session(engine) as session:
+        assert session.get(Proposal, proposal.id).engine_offer is None
+        assert session.exec(select(ProposalSource).where(ProposalSource.proposal_id == proposal.id)).all() == []
+
+
+def test_proposal_gate_overrides_offering_default(engine, scripted):
+    proposal = seed(engine, gate=True)
+    with Session(engine) as session:
+        row = session.get(Proposal, proposal.id)
+        row.review_gate = False
+        session.add(row)
+        session.commit()
+    assert chain(engine, proposal).status == "priced"
+
+
+def test_chain_failure_mid_generation_never_blocks_write(engine, scripted, writer):
+    proposal = seed(engine)
+    scripted["fail_kind"] = "frd"  # the third kind
+    with Session(engine) as session:
+        run = write_jobs.run_write(session, proposal.id, "write_from_input", {"input_text": "Scheduling portal notes."})
+        assert run.status == "completed"
+    assert len(writer) == 1
+    with Session(engine) as session:
+        recorded = json.loads(session.get(AgentRun, run.id).input_json)["planning_chain"]
+    assert recorded["status"] == "failed"
+    assert "frd" in recorded["reason"] and "generate" in recorded["reason"]
+    assert engine_runs(engine, proposal.id) == []
+
+
+def test_chain_exception_is_caught_and_reported(engine, scripted, monkeypatch):
+    from app.services import offering_planning_chain as module
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("engine exploded")
+
+    monkeypatch.setattr(module, "create_run_from_jira", boom)
+    result = chain(engine, seed(engine))
+    assert result.status == "failed" and "engine_run" in result.reason and "engine exploded" in result.reason
+
+
+def test_chain_timeout_between_steps(engine, scripted):
+    proposal = seed(engine)
+    ticks = iter([0.0, 1000.0])
+    result = chain(engine, proposal, budget_seconds=900, now=lambda: next(ticks, 2000.0))
+
+    assert result.status == "timeout"
+    assert "generate" in result.reason
+    assert set(docs(engine, proposal.id).values()) == {"draft"}
+    assert engine_runs(engine, proposal.id) == []
+
+
+def test_no_recommended_row(engine, scripted, monkeypatch):
+    def recommend_none(rows):
+        for row in rows:
+            row["recommended"] = False
+
+    monkeypatch.setattr(pipeline, "recommend", recommend_none)
+    monkeypatch.setattr(mixed, "recommend", recommend_none)
+    proposal = seed(engine)
+    result = chain(engine, proposal)
+
+    assert result.status == "no_recommended_row"
+    [run] = engine_runs(engine, proposal.id)
+    assert run.adopted and result.engine_run_id == run.id and result.offer_row_id is None
+    with Session(engine) as session:
+        assert session.get(Proposal, proposal.id).engine_offer is None
+
+
+def test_ai_governance_fallback_reviews_docs_without_engine_run(engine, scripted):
+    proposal = seed(engine, key="ai_governance", kinds=["lean_canvas", "brd"], methodology="bottom_up")
+    result = chain(engine, proposal)
+
+    assert result.status == "fallback"
+    assert "bottom_up" in result.reason
+    assert docs(engine, proposal.id) == {"lean_canvas": "reviewed", "brd": "reviewed"}
+    assert engine_runs(engine, proposal.id) == []
+    with Session(engine) as session:
+        sources = session.exec(select(ProposalSource).where(ProposalSource.proposal_id == proposal.id,
+                                                            ProposalSource.kind == "planning_document")).all()
+    assert len(sources) == 2 and all(source.selected and not source.archived for source in sources)
+
+
+@pytest.mark.parametrize("options,reason", [
+    ({"offering": False}, "no_offering"),
+    ({"enabled": False}, "planning_disabled"),
+    ({"generate": "off"}, "generate_off"),
+])
+def test_skipped_without_offering(engine, scripted, options, reason):
+    proposal = seed(engine, **options)
+    result = chain(engine, proposal)
+    assert (result.status, result.reason) == ("skipped", reason)
+    assert scripted["calls"] == [] and docs(engine, proposal.id) == {}
+
+
+def test_write_job_records_chain_result_on_run(engine, scripted, writer):
+    proposal = seed(engine)
+    with Session(engine) as session:
+        job = write_jobs.enqueue(session, proposal.id, "write_from_input", {"input_text": "Scheduling portal notes."})
+    assert write_jobs.claim_next(engine, 1) == job.id
+    write_jobs.execute(engine, job.id)
+
+    with Session(engine) as session:
+        settled = session.get(WriteJob, job.id)
+        assert settled.status == "completed", settled.error
+        data = json.loads(session.get(AgentRun, settled.agent_run_id).input_json)
+    assert data["planning_chain"]["status"] == "priced"
+    assert data["planning_chain"]["engine_run_id"] == str(engine_runs(engine, proposal.id)[0].id)
+    assert data["offering_key"] == "x"  # the writer's own input is kept
+
+
+def test_writer_sees_auto_reviewed_planning_sources(engine, scripted, writer):
+    proposal = seed(engine, key="ai_governance", kinds=["lean_canvas", "brd"], methodology="bottom_up")
+    with Session(engine) as session:
+        write_jobs.run_write(session, proposal.id, "write_from_input", {"input_text": "Scheduling portal notes."})
+
+    [call] = writer
+    definition = call["definition"]
+    assert definition is not None
+    assert "Scheduling portal notes." in definition.text
+    for kind in ("lean_canvas", "brd"):
+        assert f"Supporting Document: {DOCUMENT_CATALOG[kind]['title']}" in definition.text
+    from app.models.proposal_source import ProposalDefinitionSnapshot
+
+    with Session(engine) as session:
+        snapshot = session.get(ProposalDefinitionSnapshot, definition.snapshot_id)
+        manifest = json.loads(snapshot.manifest_json)
+    assert sum(1 for item in manifest if item.get("kind") == "planning_document") == 2
+
+
+def test_gated_or_skipped_write_keeps_legacy_writer_input(engine, scripted, writer):
+    proposal = seed(engine, gate=True)
+    with Session(engine) as session:
+        run = write_jobs.run_write(session, proposal.id, "write_from_input", {"input_text": "Notes."})
+        assert json.loads(session.get(AgentRun, run.id).input_json)["planning_chain"]["status"] == "gated"
+    assert writer[0]["definition"] is None
+
+
+def test_supplied_snapshot_skips_chain(engine, scripted, writer):
+    from app.services.proposal_definition import compose_definition, create_snapshot
+
+    proposal = seed(engine)
+    with Session(engine) as session:
+        from app.models import QARecord
+
+        session.add(QARecord(proposal_id=proposal.id, section="discovery", question_key="goal", question="Goal",
+                             answer="A scheduling portal"))
+        session.commit()
+        snapshot = create_snapshot(session, proposal.id, compose_definition(session, proposal.id).definition_hash)
+        run = write_jobs.run_write(session, proposal.id, "write_from_input",
+                                   {"definition_snapshot_id": str(snapshot.id)})
+        recorded = json.loads(session.get(AgentRun, run.id).input_json)["planning_chain"]
+        snapshot_id = snapshot.id
+    assert (recorded["status"], recorded["reason"]) == ("skipped", "definition_snapshot_supplied")
+    assert scripted["calls"] == []
+    assert writer[0]["definition"].snapshot_id == snapshot_id
