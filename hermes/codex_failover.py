@@ -258,6 +258,23 @@ def run_once(args: argparse.Namespace, now: float | None = None) -> dict:
     return report
 
 
+def keep(repo: str) -> dict:
+    """Make the failover the owner's own choice: forget it, so the next run treats codex-outage (if in place) as chosen
+    by hand and never puts the previous preset back. Switch away later from Models & review."""
+    path = Path(repo) / "hermes" / "state" / STATE_NAME
+    state = load_state(path)
+    if not state:
+        return {"ok": True, "action": "keep", "reason": "no automatic failover to keep; nothing to do"}
+    save_state(path, {})
+    return {"ok": True, "action": "keep", "reason": f"kept; {state.get('previous_preset')} will not be restored",
+            "forgot": state}
+
+
+def status(repo: str) -> dict:
+    state = load_state(Path(repo) / "hermes" / "state" / STATE_NAME)
+    return {"ok": True, "action": "status", "failover": state or None}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--repo", default=str(Path(__file__).resolve().parent.parent))
@@ -268,6 +285,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-dwell-minutes", type=float, default=30.0,
                         help="stay on Grok at least this long before switching back (default 30)")
     parser.add_argument("--dry-run", action="store_true", help="decide and print; apply nothing, save nothing")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--keep", action="store_true",
+                      help="stay on the current preset: forget the automatic failover so it is never undone")
+    mode.add_argument("--status", action="store_true", help="print the saved failover state and exit")
     # Synthetic runs (R7): fixed inputs instead of the live hermes reads.
     parser.add_argument("--usage-json", help=argparse.SUPPRESS)
     parser.add_argument("--pool-text", help=argparse.SUPPRESS)
@@ -275,7 +296,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    report = run_once(build_parser().parse_args(argv))
+    args = build_parser().parse_args(argv)
+    report = keep(args.repo) if args.keep else status(args.repo) if args.status else run_once(args)
     print(json.dumps(report, sort_keys=True))
     return 0 if report.get("ok") else 1
 

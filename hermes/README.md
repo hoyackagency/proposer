@@ -451,6 +451,12 @@ credential Hermes resolves first; the others are known only by their marks).
 - The API's and the host watcher's in-flight checks still apply: a `409` waits for the next run. Anything it cannot
   read (hermes, the API) changes nothing.
 
+Manual control. Switch to Grok at any time: Models & review -> preset "Codex outage (Grok)", or
+`curl -X POST http://127.0.0.1:8000/api/v1/llm/model-presets/apply -H 'Content-Type: application/json' -d '{"preset":"codex-outage"}'`;
+a hand choice is never undone by the watcher. Switch back the same way with your usual preset (`low-cost`,
+`standard`). To stay on Grok after an automatic failover (the watcher would otherwise restore the previous preset after
+the reset): `python hermes/codex_failover.py --keep`. `--status` prints the saved failover.
+
 One JSON line per run goes to the journal: `journalctl --user -u proposer-codex-failover.service`. A decision without
 side effects: `python hermes/codex_failover.py --dry-run`. Stop it with
 `systemctl --user disable --now proposer-codex-failover.timer`.

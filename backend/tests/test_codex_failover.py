@@ -287,3 +287,20 @@ def test_a_missing_state_folder_changes_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(cf, "_http", FakeAPI("standard"))
     report = cf.run_once(args(tmp_path), now=NOW)
     assert report["ok"] is False and "not a real directory" in report["reason"]
+
+
+def test_keep_forgets_the_failover_so_the_outage_preset_stays(repo, monkeypatch):
+    api = FakeAPI("low-cost")
+    monkeypatch.setattr(cf, "_http", api)
+    cf.run_once(args(repo), now=NOW)
+    api.active = cf.OUTAGE_PRESET
+    assert cf.status(str(repo))["failover"]["previous_preset"] == "low-cost"
+    kept = cf.keep(str(repo))
+    assert kept["forgot"]["previous_preset"] == "low-cost" and cf.status(str(repo))["failover"] is None
+    recovered = {"usage_json": SPENT_USAGE.replace("100.0", "0.0"), "pool_text": POOL_FREE}
+    assert cf.run_once(args(repo, **recovered), now=NOW + 7200)["action"] == "none"
+    assert api.posts == [{"preset": cf.OUTAGE_PRESET}]  # never restored
+
+
+def test_keep_without_a_failover_changes_nothing(repo):
+    assert "nothing to do" in cf.keep(str(repo))["reason"]
