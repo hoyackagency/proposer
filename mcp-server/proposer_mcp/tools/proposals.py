@@ -37,8 +37,14 @@ def register(mcp: Any, client: ProposerClient) -> None:
         proposal_template: str = "default",
         bid_context: dict | None = None,
         gov_attach_msa: bool = False,
+        offering_key: str | None = None,
+        review_gate: bool | None = None,
     ) -> dict:
         """Create a proposal for a client.
+
+        offering_key: bind the proposal to an offering (a line of business, see list_offerings): its planning
+        settings apply to the fields you do not send, and it is attached to the proposal. Unknown or inactive keys
+        are refused. review_gate overrides the offering's review gate (omit to follow the offering default).
 
         campaign_ids: ids of campaigns to attach (their voice, themes, deliverables, and pricing
         assumptions drive the writer). pricing_method: auto, t_and_m, fixed_price, value_pricing,
@@ -65,6 +71,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
             gov_attach_msa=gov_attach_msa,
             notes=notes,
             input_mode=input_mode,
+            offering_key=offering_key,
+            review_gate=review_gate,
         )
         return client.post("/proposals", json=body)
 
@@ -91,8 +99,13 @@ def register(mcp: Any, client: ProposerClient) -> None:
         support_annual_percent: float | None = None,
         payment_terms: dict | None = None,
         experience: dict | None = None,
+        offering_key: str | None = None,
+        review_gate: bool | None = None,
     ) -> dict:
         """Update a proposal. Only provided fields change.
+
+        offering_key binds the proposal to an offering (planning settings apply only while the proposal still has
+        the default ones). review_gate overrides the offering's review gate for this proposal.
 
         status must be one of: draft, sent, pending, accepted, declined.
         campaign_ids replaces the attached campaign set.
@@ -136,6 +149,8 @@ def register(mcp: Any, client: ProposerClient) -> None:
             support_annual_percent=support_annual_percent,
             payment_terms=payment_terms,
             experience=experience,
+            offering_key=offering_key,
+            review_gate=review_gate,
         )
         return client.patch(f"/proposals/{proposal_id}", json=body)
 

@@ -11,15 +11,18 @@ from app.schemas.proposal import ProposalCreate, ProposalImportRequest, Proposal
 from app.schemas.qa import QARecordCreate, QARecordRead
 from app.services.document_storage import files_to_remove, remove
 from app.services.msa_template_service import resolve_msa_path
+from app.services.offering_binding import bind_offering, read_with_offering, resolve_offering
 from app.services.proposal_service import proposal_detail
 
 router = APIRouter(prefix="/proposals", tags=["proposals"])
 
 
 @router.post("", response_model=ProposalRead)
-def create_proposal(payload: ProposalCreate, session: SessionDep) -> Proposal:
+def create_proposal(payload: ProposalCreate, session: SessionDep) -> ProposalRead:
     _validate_msa_template(payload.msa_template)
-    proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds"}))
+    if payload.offering_key is not None:
+        _resolve_offering_or_422(session, payload.offering_key)  # before anything is written
+    proposal = Proposal.model_validate(payload.model_dump(exclude={"bid_context", "planning_document_kinds", "offering_key"}))
     proposal.bid_context_json = payload.bid_context.model_dump_json()
     proposal.planning_document_kinds_json = json.dumps(payload.planning_document_kinds)
     if "support_annual_percent" not in payload.model_fields_set:
@@ -29,7 +32,9 @@ def create_proposal(payload: ProposalCreate, session: SessionDep) -> Proposal:
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
-    return proposal
+    if payload.offering_key is not None:
+        proposal = bind_offering(session, proposal, payload.offering_key, explicit=_explicit(payload.model_fields_set))
+    return read_with_offering(session, proposal)
 
 
 @router.post("/import", response_model=ProposalRead)
@@ -104,11 +109,11 @@ def import_proposal(payload: ProposalImportRequest, session: SessionDep) -> Prop
 
 
 @router.get("", response_model=list[ProposalRead])
-def list_proposals(session: SessionDep, client_id: UUID | None = Query(None)) -> list[Proposal]:
+def list_proposals(session: SessionDep, client_id: UUID | None = Query(None)) -> list[ProposalRead]:
     statement = select(Proposal).order_by(Proposal.created_at.desc())
     if client_id is not None:
         statement = statement.where(Proposal.client_id == client_id)
-    return list(session.exec(statement).all())
+    return [read_with_offering(session, proposal) for proposal in session.exec(statement).all()]
 
 
 @router.get("/{proposal_id}")
@@ -116,7 +121,9 @@ def get_proposal(proposal_id: UUID, session: SessionDep) -> dict:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    return proposal_detail(session, proposal)
+    detail = proposal_detail(session, proposal)
+    extra = read_with_offering(session, proposal)
+    return {**detail, "offering_key": extra.offering_key, "effective_review_gate": extra.effective_review_gate}
 
 
 @router.get("/{proposal_id}/msa-fields")
@@ -150,11 +157,14 @@ def get_msa_fields(proposal_id: UUID, session: SessionDep) -> dict:
 
 
 @router.patch("/{proposal_id}", response_model=ProposalRead)
-def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: SessionDep) -> Proposal:
+def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: SessionDep) -> ProposalRead:
     proposal = session.get(Proposal, proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     data = payload.model_dump(exclude_unset=True)
+    offering_key = data.pop("offering_key", None)
+    if offering_key is not None:
+        _resolve_offering_or_422(session, offering_key)
     non_nullable = (
         "proposal_template", "bid_context", "gov_attach_msa", "include_charts", "include_glance", "include_visuals",
         "document_profile", "planning_document_kinds", "bidding_methodology",
@@ -181,7 +191,9 @@ def update_proposal(proposal_id: UUID, payload: ProposalUpdate, session: Session
     session.add(proposal)
     session.commit()
     session.refresh(proposal)
-    return proposal
+    if offering_key is not None:
+        proposal = bind_offering(session, proposal, offering_key, explicit=_explicit(payload.model_fields_set))
+    return read_with_offering(session, proposal)
 
 
 @router.delete("/{proposal_id}")
@@ -224,6 +236,18 @@ def create_qa_record(proposal_id: UUID, payload: QARecordCreate, session: Sessio
 @router.get("/{proposal_id}/qa", response_model=list[QARecordRead])
 def list_qa_records(proposal_id: UUID, session: SessionDep) -> list[QARecord]:
     return list(session.exec(select(QARecord).where(QARecord.proposal_id == proposal_id)).all())
+
+
+def _explicit(fields_set: set[str]) -> set[str]:
+    """The planning fields the caller sent in this request; they win over the offering."""
+    return fields_set & {"document_profile", "planning_document_kinds", "bidding_methodology", "max_block_hours"}
+
+
+def _resolve_offering_or_422(session: Session, key: str) -> None:
+    try:
+        resolve_offering(session, key)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _validate_msa_template(filename: str | None) -> None:

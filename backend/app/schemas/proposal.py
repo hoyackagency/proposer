@@ -40,6 +40,8 @@ class ProposalCreate(BaseModel):
     include_visuals: bool = True
     hide_scope_limitations: bool = False
     support_annual_percent: float | None = Field(default=15.0, ge=0, le=100)
+    offering_key: str | None = None
+    review_gate: bool | None = None
 
 
 class ProposalUpdate(BaseModel):
@@ -69,6 +71,8 @@ class ProposalUpdate(BaseModel):
     support_annual_percent: float | None = Field(default=None, ge=0, le=100)
     payment_terms: PaymentTerms | None = None
     experience: ExperienceSelection | None = None
+    offering_key: str | None = None
+    review_gate: bool | None = None
 
     @field_validator("msa_fields")
     @classmethod
@@ -129,6 +133,10 @@ class ProposalRead(BaseModel):
     experience: ExperienceSelection = Field(default_factory=lambda: ExperienceSelection())
     engine_offer: dict | None = None
     source_backed: bool = False
+    offering_id: UUID | None = None
+    offering_key: str | None = None
+    review_gate: bool | None = None
+    effective_review_gate: bool = False
     created_at: datetime
     updated_at: datetime
 

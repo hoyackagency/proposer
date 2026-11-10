@@ -20,7 +20,7 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
     campaign_ids = _loads(proposal.campaign_ids_json) if proposal.campaign_ids_json else []
     campaigns = []
     for campaign_id in campaign_ids if isinstance(campaign_ids, list) else []:
-        campaign = session.get(Campaign, campaign_id)
+        campaign = session.get(Campaign, UUID(str(campaign_id)))
         if campaign:
             campaigns.append(campaign.model_dump(mode="json"))
     return {
