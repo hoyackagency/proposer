@@ -44,6 +44,8 @@ LIVE_REVIEWER = {
     "memory": {"memory_enabled": False, "user_profile_enabled": False},
     "terminal": {"cwd": "/home/hoyack/adversarial-proposals"},
     "display": {"interface": "cli"},
+    # Explicitly no fallback, so the Hermes root config's chain (Updraft's cron jobs) is never inherited.
+    "fallback_providers": [],
 }
 
 
@@ -112,7 +114,8 @@ def test_render_keeps_unknown_keys_and_hardens(spec):
     assert cfg["terminal"] == {"cwd": "/somewhere"}
     assert cfg["custom"] == {"kept": True}
     assert cfg["providers"] == {"openai-codex": {"models": {"gpt-6-astra": {"stale_timeout_seconds": 1500}}}}
-    assert list(cfg) == [*existing, "providers"]  # key order follows the existing file; the budget appends providers
+    # Key order follows the existing file; the budget appends providers, then the explicit empty fallback chain.
+    assert list(cfg) == [*existing, "providers", "fallback_providers"]
 
 
 def test_render_without_existing_builds_a_hardened_minimal_config(spec):
@@ -124,6 +127,7 @@ def test_render_without_existing_builds_a_hardened_minimal_config(spec):
         "memory": {"memory_enabled": False, "user_profile_enabled": False},
         "display": {"interface": "cli"},
         "providers": {"openai-codex": {"models": {"gpt-6-astra": {"stale_timeout_seconds": 1500}}}},
+        "fallback_providers": [],
     }
 
 
@@ -137,8 +141,11 @@ def test_render_strips_mcp_and_fallback(spec):
     }
     cfg = harness.render_config(spec.profiles["commitment-auditor"], existing)
     assert "mcp_servers" not in cfg
-    for section in (cfg, cfg["model"], cfg["agent"]):
+    for section in (cfg["model"], cfg["agent"]):
         assert not [key for key in section if key.startswith("fallback_")]
+    # Top level: every inherited or stale chain is gone, replaced by an explicit empty one.
+    assert [key for key in cfg if key.startswith("fallback_")] == ["fallback_providers"]
+    assert cfg["fallback_providers"] == []
 
 
 def test_reviewer_render_matches_live_shape(spec):
