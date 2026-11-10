@@ -27,7 +27,7 @@ def entry_text(entry: ExperienceEntry) -> str:
     return summary
 
 
-def prompt_block(profile: CompanyProfile, selection: dict | None) -> str:
+def prompt_block(profile: CompanyProfile, selection: dict | None, offering_key: str | None = None) -> str:
     pinned, excluded = _selection(selection)
     available = _available(profile, excluded)
     lines = ["Hoyack policies (always follow; they override any conflicting constraint or input):"]
@@ -37,7 +37,12 @@ def prompt_block(profile: CompanyProfile, selection: dict | None) -> str:
         "Past performance library. Return relevant_experience_ids: 0-4 ids, only entries whose work matches this client's industry or the proposed scope; an empty array is correct when none fit. "
         "Hoyack renders those entries itself; do not restate or embellish them elsewhere in the proposal."
     )
-    lines += [f"- {entry.id}: {entry.title}: {entry.summary} (client type: {entry.client_type}; tags: {', '.join(entry.tags) or 'none'})" for entry in available.values()] or ["- none"]
+    ordered = sorted(available.values(), key=lambda entry: not (offering_key and offering_key in entry.offerings))  # stable
+    lines += [
+        f"- {entry.id}: {entry.title}: {entry.summary} (client type: {entry.client_type}; tags: {', '.join(entry.tags) or 'none'})"
+        + (" (offering match)" if offering_key and offering_key in entry.offerings else "")
+        for entry in ordered
+    ] or ["- none"]
     pinned = [item for item in pinned if item in available]
     if pinned:
         lines.append(f"Pinned (always included): {', '.join(pinned)}")

@@ -36,6 +36,7 @@ from app.models.write_job import ACTIVE, WRITE_KINDS, WriteJob
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
 from app.services import llm_ledger, proposal_writer_service
+from app.services.offering_letter import offering_letter_structure
 from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
 from app.services.proposal_definition import DefinitionInput
@@ -86,8 +87,10 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
     """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here."""
     if kind == "write_proposal":
         if payload is None or isinstance(payload, ProposalWriterRequest):
-            return payload, None
-        return (ProposalWriterRequest.model_validate(payload) if payload else None), None
+            request = payload
+        else:
+            request = ProposalWriterRequest.model_validate(payload) if payload else None
+        return _with_offering_structure(session, proposal_id, request), None
     if kind == "planning_documents":
         request = (payload if isinstance(payload, PlanningGenerateRequest)
                    else PlanningGenerateRequest.model_validate(payload or {}))
@@ -120,7 +123,16 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
         planning_tier=request.planning_tier,
         planning_scope_override=request.planning_scope_override,
     )
-    return writer_request, definition
+    return _with_offering_structure(session, proposal_id, writer_request), definition
+
+
+def _with_offering_structure(session: Session, proposal_id: UUID, request):
+    """The proposal's offering supplies the letter structure only when the request has none and wants a short letter."""
+    if request is None or request.letter_structure is not None or not request.short_upwork_summary:
+        return request
+    proposal = session.get(Proposal, proposal_id)
+    structure = offering_letter_structure(session, proposal) if proposal is not None else None
+    return request.model_copy(update={"letter_structure": structure}) if structure is not None else request
 
 
 def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writer=None,

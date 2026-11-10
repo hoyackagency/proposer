@@ -895,7 +895,8 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         session.add(proposal)
 
     run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status,
-                                                          definition_snapshot_id=definition_snapshot_id))
+                                                          definition_snapshot_id=definition_snapshot_id,
+                                                          offering_key=_proposal_offering_key(session, proposal)))
     run.output_json = draft.model_dump_json()
     run.model_used = model_used
     run.status = status
@@ -968,6 +969,11 @@ def _create_running_writer_run(
     return run
 
 
+def _proposal_offering_key(session: Session, proposal: Proposal) -> str | None:
+    campaign = session.get(Campaign, proposal.offering_id) if proposal.offering_id else None
+    return campaign.offering_key if campaign is not None else None
+
+
 def _writer_run_input_payload(
     request: ProposalWriterRequest,
     proposal: Proposal,
@@ -976,9 +982,11 @@ def _writer_run_input_payload(
     status: str,
     *,
     definition_snapshot_id: UUID | None = None,
+    offering_key: str | None = None,
 ) -> dict:
     payload = {
         "target_budget": request.target_budget,
+        "offering_key": offering_key,
         **_rc3_request_fields(request),
         "adversarial_constraints": request.adversarial_constraints,
         "allow_research_plan": request.allow_research_plan,
@@ -2172,7 +2180,7 @@ def _proposal_context(
         short=bool(request.short_bid),
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
-    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience) if standard_path else ""
+    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience, _proposal_offering_key(session, proposal)) if standard_path else ""
     planning_suffix = ""
     planning_rules = ""
     if _is_planning_request(request):
