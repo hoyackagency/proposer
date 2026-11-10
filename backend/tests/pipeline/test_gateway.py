@@ -1,11 +1,20 @@
 import json
+import socket
 
 import httpx
+import pytest
 
 from app.schemas.adversarial import PanelConfig
 from app.schemas.gov import GovNarrative, GovOutline
 from app.services.gov_writer_service import section_tail
-from tests.pipeline.gateway import Call, ScriptedGateway, completion, kind_of
+from tests.pipeline.gateway import (
+    Call,
+    ExternalNetworkError,
+    ScriptedGateway,
+    completion,
+    install_loopback_guard,
+    kind_of,
+)
 from tests.pipeline.scripts import gov_narrative, gov_outline
 from tests.test_gov import acme_context, acme_narrative
 
@@ -93,3 +102,22 @@ def test_the_gov_outline_script_answers_the_plan_of_the_acme_fixture() -> None:
     assert {i for d in outline.deliverables for i in d.requirement_ids} == known
     assert {i for w in outline.work_packages for i in w.requirement_ids} <= known
 
+
+def test_loopback_guard_allows_scripted_gateway_and_rejects_every_external_connect(monkeypatch) -> None:
+    gateway = ScriptedGateway({}, REVIEWERS)
+    attempts = install_loopback_guard(monkeypatch)
+    try:
+        assert httpx.get(f"{gateway.base}/p/anything/v1/models").status_code == 200
+        for method, address in (
+            ("connect", ("203.0.113.10", 443)),
+            ("connect_ex", ("2001:db8::10", 443)),
+            ("connect", ("gateway.test", 8643)),
+        ):
+            with socket.socket(socket.AF_INET6 if ":" in address[0] else socket.AF_INET) as connected:
+                with pytest.raises(ExternalNetworkError, match="non-loopback connection refused"):
+                    getattr(connected, method)(address)
+        assert [address for _family, address in attempts] == [
+            ("203.0.113.10", 443), ("2001:db8::10", 443), ("gateway.test", 8643),
+        ]
+    finally:
+        gateway.close()

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
+import socket
 import threading
 from typing import Callable
 
@@ -157,3 +159,46 @@ class ScriptedGateway:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+
+
+class ExternalNetworkError(RuntimeError):
+    pass
+
+
+def _loopback_address(family: int, address: object) -> bool:
+    if family not in (socket.AF_INET, socket.AF_INET6):
+        return True
+    if not isinstance(address, tuple) or not address:
+        return False
+    host = address[0]
+    if isinstance(host, bytes):
+        host = host.decode("ascii", errors="ignore")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def install_loopback_guard(monkeypatch) -> list[tuple[int, object]]:
+    attempts: list[tuple[int, object]] = []
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def check(connected_socket: socket.socket, address: object) -> None:
+        if not _loopback_address(connected_socket.family, address):
+            attempts.append((connected_socket.family, address))
+            raise ExternalNetworkError(f"non-loopback connection refused by pipeline guard: {address!r}")
+
+    def connect(connected_socket: socket.socket, address: object) -> None:
+        check(connected_socket, address)
+        return real_connect(connected_socket, address)
+
+    def connect_ex(connected_socket: socket.socket, address: object) -> int:
+        check(connected_socket, address)
+        return real_connect_ex(connected_socket, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    return attempts

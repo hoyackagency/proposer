@@ -36,6 +36,18 @@ DRAFT = {
     "pricing": "",
 }
 MODEL_KINDS = [kind for kind in DOCUMENT_CATALOG if kind != "jira_register"]
+EXPECTED_DOWNLOAD_PAIRS = {
+    ("lean_canvas", "markdown"), ("lean_canvas", "json"),
+    ("brd", "markdown"), ("brd", "json"),
+    ("frd", "markdown"), ("frd", "json"),
+    ("nfr", "markdown"), ("nfr", "json"),
+    ("ux", "markdown"), ("ux", "json"),
+    ("backend", "markdown"), ("backend", "json"),
+    ("openapi", "markdown"), ("openapi", "json"), ("openapi", "yaml"),
+    ("database", "markdown"), ("database", "json"), ("database", "svg"),
+    ("jira_plan", "markdown"), ("jira_plan", "json"), ("jira_plan", "csv"),
+    ("jira_register", "markdown"), ("jira_register", "json"), ("jira_register", "csv"),
+}
 OLD_CANVAS_MARKER = "Generated draft canvas marker"
 NEW_CANVAS_MARKER = "Owner edited canvas marker: one validated dispatch record."
 
@@ -63,6 +75,9 @@ def snapshot(http, proposal_id: str) -> dict:
 
 
 def assert_downloads(http, proposal_id: str, documents: list[dict]) -> dict[tuple[str, str], bytes]:
+    offered_pairs = {(document["kind"], export_format) for document in documents for export_format in document["formats"]}
+    assert offered_pairs == EXPECTED_DOWNLOAD_PAIRS
+    assert len(offered_pairs) == len(EXPECTED_DOWNLOAD_PAIRS) == 24
     downloads: dict[tuple[str, str], bytes] = {}
     suffixes = {"markdown": "md", "json": "json", "yaml": "yaml", "svg": "svg", "csv": "csv"}
     for document in documents:
@@ -259,6 +274,8 @@ def test_planning_documents_run_through_priced_reviewed_exports(pipeline) -> Non
     assert len(RESPONSES) == 10
 
     assert result.review["status"] == "completed" and result.review["valid_reviews"] == 16
+    assert result.review["revision_status"] == "applied"
+    assert scripts.FIXED_SUMMARY in result.markdown and scripts.GUARANTEE not in result.markdown
     review_calls = pipeline.gateway.calls_of("review")
     assert len(review_calls) == 16
     assert all(NEW_CANVAS_MARKER in call.user_text for call in review_calls)

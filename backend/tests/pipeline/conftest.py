@@ -24,7 +24,7 @@ import app.services.proposal_writer_service as pws
 import app.services.visuals.service as visuals_service
 import app.services.visuals.worker as visuals_worker
 from tests.pipeline import flow, scripts
-from tests.pipeline.gateway import ScriptedGateway
+from tests.pipeline.gateway import ScriptedGateway, install_loopback_guard
 from tests.visual_fixtures import FakeComfy, gradient_png
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -87,6 +87,7 @@ def bare_engine(tmp_path):
 @pytest.fixture
 def pipeline(pipeline_tmp, monkeypatch):
     tmp = pipeline_tmp
+    external_connections = install_loopback_guard(monkeypatch)
     engine, teardown = _engine(tmp)
     # No create_all here: the lifespan's init_db() builds the schema, by migration on Postgres (the revisions do not
     # apply over a schema create_all has already built) and by create_all on SQLite.
@@ -140,3 +141,4 @@ def pipeline(pipeline_tmp, monkeypatch):
     finally:
         gateway.close()
         teardown()
+        assert external_connections == [], external_connections
