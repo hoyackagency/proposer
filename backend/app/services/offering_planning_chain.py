@@ -2,7 +2,8 @@
 
 generate the proposal's planning documents -> (review gate: stop, drafts wait for a human) -> review them as the agent in
 catalog order (each becomes a proposal source) -> for story points: an engine run from the reviewed Jira plan, adopted,
-with the engine's recommended row set as the offer. Other methodologies stop after review ("fallback").
+with the engine's recommended row set as the offer (no capacity target: the cheapest priced, selectable row, reason
+"no_target_cheapest_row"). Other methodologies stop after review ("fallback"). Only background writes run the chain.
 
 The chain never raises and never blocks the bid: every step runs in a session of its own (rolled back on failure), the
 time budget is checked between steps, and the outcome is a ChainResult the writer run records.
@@ -14,6 +15,7 @@ import hashlib
 import json
 import logging
 import time
+from decimal import Decimal
 from collections.abc import Callable
 from typing import Literal
 from uuid import UUID
@@ -118,6 +120,12 @@ def _kinds(session: Session, proposal: Proposal) -> list[str]:
     return sorted(set(kinds), key=lambda kind: DOCUMENT_CATALOG[kind]["order"])
 
 
+def cheapest_row(menu: list[dict]) -> str | None:
+    """The cheapest priced, selectable menu row: engine_runs.pipeline.recommend's rule minus meets_target."""
+    eligible = [row for row in menu if row.get("priced") and row.get("selectable")]
+    return min(eligible, key=lambda row: Decimal(str(row["fee"])))["row_id"] if eligible else None
+
+
 def _error(exc: BaseException) -> str:
     return redact(f"{type(exc).__name__}: {exc}")
 
@@ -202,9 +210,11 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
         def engine_run(own: Session):
             created = create_run_from_jira(own, proposal_id, UUID(plan["document_id"]), UUID(plan["version_id"]),
                                            created_by=CREATED_BY)
-            return created.id, created.status, (created.outputs.get("client") or {}).get("recommended")
+            client = created.outputs.get("client") or {}
+            has_target = bool((created.inputs.get("capacity") or {}).get("target_date"))
+            return created.id, created.status, client.get("recommended"), has_target, list(client.get("menu") or [])
 
-        run_id, run_status, recommended = step("engine_run", engine_run)
+        run_id, run_status, recommended, has_target, menu = step("engine_run", engine_run)
         state["engine_run_id"] = run_id
         if run_status != "complete":
             raise _StepFailed(f"engine_run: the run is {run_status}")
@@ -216,8 +226,15 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
             engine_runs.adopt(own, proposal_id, run_id, channel="agent")
 
         step("adopt", adopt)
+        reason = None
+        if not recommended and not has_target:
+            # No capacity target, so no row can meet one and recommend() flags none: the cheapest priced, selectable
+            # row (recommend()'s rule without meets_target). The engine's own outputs are left as they are.
+            recommended = cheapest_row(menu)
+            reason = "no_target_cheapest_row"
         if not recommended:
-            return result("no_recommended_row", "the engine recommended no row")
+            return result("no_recommended_row", "the engine recommended no row" if has_target
+                          else "no priced, selectable row")
         check_budget("adopt")
 
         def offer(own: Session) -> None:
@@ -226,7 +243,7 @@ def run_planning_chain(session: Session, proposal_id: UUID, *, budget_seconds: f
             engine_runs.set_offer(own, proposal_id, run_id, recommended, channel="agent")
 
         step("offer", offer)
-        return result("priced", offer_row_id=recommended)
+        return result("priced", reason, offer_row_id=recommended)
     except _Timeout as exc:
         outcome = result("timeout", str(exc))
     except _StepFailed as exc:

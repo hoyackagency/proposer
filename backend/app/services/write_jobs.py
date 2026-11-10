@@ -5,12 +5,12 @@ Proposal writes and planning-document generation queue a WriteJob and answer 202
 ``settings.pipeline_concurrency`` jobs are running and runs each in a daemon thread of its own.
 
 The synchronous routes and the job run the same body: ``prepare`` (the kind-specific request and immutable snapshot,
-saving write-from-input notes only for that legacy kind, then running the offering's unattended planning chain, see
-app.services.offering_planning_chain) then ``call_writer``; ``run_write`` is the two together. A
-write survives a client disconnect. A backend restart cannot finish a write, so at startup ``recover_interrupted``
-settles every running job by its recorded writer run: completed if the run completed, failed with the run's error if
-it failed, otherwise failed (with the run while that is still running) with one message asking for the write again.
-Queued jobs wait for the worker.
+saving write-from-input notes only for that legacy kind, then, on the background path only, running the offering's
+unattended planning chain, see app.services.offering_planning_chain) then ``call_writer``; ``run_write`` is the two
+together. A write survives a client disconnect. A backend restart cannot finish a write, so at startup
+``recover_interrupted`` settles every running job by its recorded writer run: completed if the run completed, failed
+with the run's error if it failed, otherwise failed (with the run while that is still running) with one message asking
+for the write again. Queued jobs wait for the worker.
 
 Every stored error is redacted (hermes_client.redact); payloads, prompts and model output never reach a log line.
 """
@@ -95,8 +95,10 @@ def snapshot_definition(session: Session, proposal_id: UUID, snapshot_id: UUID) 
     return DefinitionInput(snapshot.id, snapshot.text)
 
 
-def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayload) -> Prepared:
-    """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here."""
+def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayload, *,
+            background: bool = False) -> Prepared:
+    """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here, and on the
+    background (queued) path only runs the offering's planning chain; a synchronous request skips it ("sync_request")."""
     if kind == "write_proposal":
         if payload is None or isinstance(payload, ProposalWriterRequest):
             request = payload
@@ -121,8 +123,11 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
     else:
         upsert_input_record(session, proposal_id, request.input_text)
         LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
-        chain = _planning_chain(session, proposal_id)
-        definition = _post_chain_definition(session, proposal_id, chain)
+        if background:
+            chain = _planning_chain(session, proposal_id)
+            definition = _post_chain_definition(session, proposal_id, chain)
+        else:
+            chain = ChainResult(status="skipped", reason="sync_request")
     from app.services.proposal_writer_service import RC3_REQUEST_FIELDS
 
     writer_request = ProposalWriterRequest(
@@ -247,10 +252,12 @@ def _record_chain_safely(bind, run_id: UUID, chain) -> None:
 
 
 def run_write(session: Session, proposal_id: UUID, kind: str, payload: WritePayload,
-              *, writer=None, on_run_created: Callable[[AgentRun], None] | None = None) -> AgentRun:
-    """One write, exactly as the synchronous route runs it (the route calls the same two steps)."""
-    return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload), writer=writer,
-                       on_run_created=on_run_created)
+              *, writer=None, on_run_created: Callable[[AgentRun], None] | None = None,
+              background: bool = False) -> AgentRun:
+    """One write, exactly as the synchronous route runs it (the route calls the same two steps). ``background`` is the
+    queued job's call: only it runs the offering planning chain."""
+    return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload, background=background),
+                       writer=writer, on_run_created=on_run_created)
 
 
 def upsert_input_record(session: Session, proposal_id: UUID, input_text: str) -> QARecord:
@@ -432,7 +439,7 @@ def execute(engine, job_id: UUID) -> None:
         try:
             if session.get(Proposal, proposal_id) is None:
                 raise ValueError("Proposal not found")
-            run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"),
+            run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"), background=True,
                             on_run_created=lambda created: _record_run(engine, job_id, created.id))
         except Exception as exc:
             session.rollback()

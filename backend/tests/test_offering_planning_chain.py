@@ -7,6 +7,7 @@ real on the scripted Jira plan. The chain never raises and never blocks the writ
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
@@ -53,7 +54,7 @@ def scripted(monkeypatch):
     return state
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def target_date(monkeypatch):
     """A delivery target on the Jira-derived run, so the engine can recommend a row (it flags only rows that meet a
     target; engine_input_from_jira itself sets none)."""
@@ -119,6 +120,21 @@ def seed(engine, *, key="greenfield", kinds=STORY_KINDS, methodology="story_poin
         return proposal
 
 
+def background_write(engine, proposal_id, payload) -> UUID:
+    """One write-from-input through the queue (the only path that runs the chain); the writer run's id."""
+    with Session(engine) as session:
+        job_id = write_jobs.enqueue(session, proposal_id, "write_from_input", payload).id
+    assert write_jobs.claim_next(engine, 1) == job_id
+    write_jobs.execute(engine, job_id)
+    with Session(engine) as session:
+        return session.get(WriteJob, job_id).agent_run_id
+
+
+def recorded_chain(engine, run_id) -> dict:
+    with Session(engine) as session:
+        return json.loads(session.get(AgentRun, run_id).input_json)["planning_chain"]
+
+
 def chain(engine, proposal, **kwargs) -> ChainResult:
     with Session(engine) as session:
         return run_planning_chain(session, proposal.id, budget_seconds=kwargs.pop("budget_seconds", 900), **kwargs)
@@ -135,7 +151,7 @@ def engine_runs(engine, proposal_id):
         return list(session.exec(select(EngineRun).where(EngineRun.proposal_id == proposal_id)).all())
 
 
-def test_chain_priced_sets_recommended_offer(engine, scripted):
+def test_chain_priced_sets_recommended_offer(engine, scripted, target_date):
     proposal = seed(engine)
     result = chain(engine, proposal)
 
@@ -198,12 +214,11 @@ def test_proposal_gate_overrides_offering_default(engine, scripted):
 def test_chain_failure_mid_generation_never_blocks_write(engine, scripted, writer):
     proposal = seed(engine)
     scripted["fail_kind"] = "frd"  # the third kind
+    run_id = background_write(engine, proposal.id, {"input_text": "Scheduling portal notes."})
     with Session(engine) as session:
-        run = write_jobs.run_write(session, proposal.id, "write_from_input", {"input_text": "Scheduling portal notes."})
-        assert run.status == "completed"
+        assert session.get(AgentRun, run_id).status == "completed"
     assert len(writer) == 1
-    with Session(engine) as session:
-        recorded = json.loads(session.get(AgentRun, run.id).input_json)["planning_chain"]
+    recorded = recorded_chain(engine, run_id)
     assert recorded["status"] == "failed"
     assert "frd" in recorded["reason"] and "generate" in recorded["reason"]
     assert engine_runs(engine, proposal.id) == []
@@ -231,7 +246,7 @@ def test_chain_timeout_between_steps(engine, scripted):
     assert engine_runs(engine, proposal.id) == []
 
 
-def test_no_recommended_row(engine, scripted, monkeypatch):
+def test_no_recommended_row(engine, scripted, monkeypatch, target_date):
     def recommend_none(rows):
         for row in rows:
             row["recommended"] = False
@@ -292,8 +307,7 @@ def test_write_job_records_chain_result_on_run(engine, scripted, writer):
 
 def test_writer_sees_auto_reviewed_planning_sources(engine, scripted, writer):
     proposal = seed(engine, key="ai_governance", kinds=["lean_canvas", "brd"], methodology="bottom_up")
-    with Session(engine) as session:
-        write_jobs.run_write(session, proposal.id, "write_from_input", {"input_text": "Scheduling portal notes."})
+    background_write(engine, proposal.id, {"input_text": "Scheduling portal notes."})
 
     [call] = writer
     definition = call["definition"]
@@ -311,9 +325,8 @@ def test_writer_sees_auto_reviewed_planning_sources(engine, scripted, writer):
 
 def test_gated_or_skipped_write_keeps_legacy_writer_input(engine, scripted, writer):
     proposal = seed(engine, gate=True)
-    with Session(engine) as session:
-        run = write_jobs.run_write(session, proposal.id, "write_from_input", {"input_text": "Notes."})
-        assert json.loads(session.get(AgentRun, run.id).input_json)["planning_chain"]["status"] == "gated"
+    run_id = background_write(engine, proposal.id, {"input_text": "Notes."})
+    assert recorded_chain(engine, run_id)["status"] == "gated"
     assert writer[0]["definition"] is None
 
 
@@ -328,10 +341,87 @@ def test_supplied_snapshot_skips_chain(engine, scripted, writer):
                              answer="A scheduling portal"))
         session.commit()
         snapshot = create_snapshot(session, proposal.id, compose_definition(session, proposal.id).definition_hash)
-        run = write_jobs.run_write(session, proposal.id, "write_from_input",
-                                   {"definition_snapshot_id": str(snapshot.id)})
-        recorded = json.loads(session.get(AgentRun, run.id).input_json)["planning_chain"]
         snapshot_id = snapshot.id
+    recorded = recorded_chain(engine, background_write(engine, proposal.id, {"definition_snapshot_id": str(snapshot_id)}))
     assert (recorded["status"], recorded["reason"]) == ("skipped", "definition_snapshot_supplied")
     assert scripted["calls"] == []
     assert writer[0]["definition"].snapshot_id == snapshot_id
+
+
+def test_chain_prices_cheapest_row_when_no_target(engine, scripted):
+    """Production-shaped: engine_input_from_jira sets no target date, so the engine recommends no row (R4)."""
+    proposal = seed(engine)
+    result = chain(engine, proposal)
+
+    assert (result.status, result.reason) == ("priced", "no_target_cheapest_row")
+    [run] = engine_runs(engine, proposal.id)
+    assert run.inputs["capacity"]["target_date"] is None
+    assert run.outputs["client"]["recommended"] is None  # the engine's outputs are untouched
+    eligible = [row for row in run.outputs["client"]["menu"] if row["priced"] and row["selectable"]]
+    assert eligible
+    cheapest = min(eligible, key=lambda row: Decimal(row["fee"]))["row_id"]
+    assert result.offer_row_id == cheapest and result.engine_run_id == run.id and run.adopted
+    with Session(engine) as session:
+        assert session.get(Proposal, proposal.id).engine_offer == {"run_id": str(run.id), "row_id": cheapest}
+
+
+def test_recommended_row_wins_over_cheapest_when_target_present(engine, scripted, target_date):
+    proposal = seed(engine)
+    result = chain(engine, proposal)
+    [run] = engine_runs(engine, proposal.id)
+    assert (result.status, result.reason) == ("priced", None)
+    assert result.offer_row_id == run.outputs["client"]["recommended"]
+
+
+def test_sync_write_skips_chain_and_records_reason(engine, scripted, writer):
+    proposal = seed(engine)
+    with Session(engine) as session:
+        run = write_jobs.run_write(session, proposal.id, "write_from_input", {"input_text": "Scheduling portal notes."})
+        run_id = run.id
+    assert recorded_chain(engine, run_id) == ChainResult(status="skipped", reason="sync_request").model_dump(mode="json")
+    assert scripted["calls"] == [] and docs(engine, proposal.id) == {}
+    assert writer[0]["definition"] is None
+
+
+def test_sync_route_skips_chain(engine, scripted, writer, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.api.deps import get_session
+    from app.api.routes import agents
+    from app.main import app
+
+    def session():
+        with Session(engine) as item:
+            yield item
+
+    monkeypatch.setattr(agents, "run_proposal_writer", pws.run_proposal_writer)  # the route's own name: the stub
+    app.dependency_overrides[get_session] = session
+    try:
+        response = TestClient(app).post(f"/api/v1/proposals/{seed(engine).id}/agents/write-from-input",
+                                        json={"input_text": "Notes."})
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+    assert response.status_code == 200, response.text
+    assert recorded_chain(engine, UUID(response.json()["id"]))["reason"] == "sync_request"
+    assert scripted["calls"] == []
+
+
+def test_background_writer_failure_still_records_chain(engine, scripted, monkeypatch):
+    def failing(session, proposal_id, request, *, definition=None, on_run_created=None):
+        run = AgentRun(proposal_id=proposal_id, agent_name="proposal_writer", status="running", input_json="{}")
+        session.add(run)
+        session.commit()
+        session.refresh(run)
+        on_run_created(run)
+        run.status, run.error_message = "failed", "writer broke"
+        session.add(run)
+        session.commit()
+        raise RuntimeError("writer broke")
+
+    monkeypatch.setattr(pws, "run_proposal_writer", failing)
+    proposal = seed(engine, key="ai_governance", kinds=["lean_canvas", "brd"], methodology="bottom_up")
+    run_id = background_write(engine, proposal.id, {"input_text": "Notes."})
+    assert run_id is not None
+    with Session(engine) as session:
+        assert session.exec(select(WriteJob)).first().status == "failed"
+    assert recorded_chain(engine, run_id)["status"] == "fallback"
