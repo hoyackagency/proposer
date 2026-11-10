@@ -22,6 +22,12 @@ class CampaignCreate(BaseModel):
     variant: str = "hoyack_consultative"
     thunderstaff_defaults_json: str = "{}"
     is_active: bool = True
+    kind: str = "campaign"
+    offering_key: str | None = None
+    match_criteria_json: str = "{}"
+    planning_json: str = "{}"
+    structure_json: str = "{}"
+    review_gate_default: bool = False
 
 
 class CampaignUpdate(BaseModel):
@@ -42,6 +48,12 @@ class CampaignUpdate(BaseModel):
     variant: str | None = None
     thunderstaff_defaults_json: str | None = None
     is_active: bool | None = None
+    kind: str | None = None
+    offering_key: str | None = None
+    match_criteria_json: str | None = None
+    planning_json: str | None = None
+    structure_json: str | None = None
+    review_gate_default: bool | None = None
 
 
 class CampaignRead(CampaignCreate):
