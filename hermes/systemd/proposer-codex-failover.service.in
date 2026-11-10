@@ -1,0 +1,12 @@
+[Unit]
+Description=Move Proposer's Codex profiles onto Grok while the Codex account is spent, and back after the reset
+After=hermes-gateway.service
+
+[Service]
+Type=oneshot
+# Two hermes reads (90 s each at most) and two API calls (20 s each); the rotation itself runs in
+# proposer-model-rotation.service, not here.
+TimeoutStartSec=300
+WorkingDirectory=@REPO@
+Environment="HERMES_HOME=@HERMES_ROOT@"
+ExecStart=@PYTHON@ @REPO@/hermes/codex_failover.py --repo @REPO@ --hermes @HERMES_ROOT@/hermes-agent/.hermes/bin/hermes

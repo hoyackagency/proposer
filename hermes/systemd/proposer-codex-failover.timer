@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Codex account every 5 minutes and fail Proposer over to Grok when it is spent
+
+[Timer]
+# Wall-clock, not OnUnitActiveSec: a monotonic timer that is disabled and enabled again never re-arms (NEXT n/a).
+OnCalendar=*:0/5
+Persistent=true
+
+[Install]
+WantedBy=timers.target

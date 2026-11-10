@@ -408,7 +408,10 @@ def test_list_presets_active_and_changes(client, declaration):
     body = client.get("/api/v1/llm/model-presets").json()
     assert body["active"] == "standard" and body["closest"] == "standard"
     by_name = {preset["name"]: preset for preset in body["presets"]}
-    assert set(by_name) == {"standard", "low-cost"}
+    assert set(by_name) == {"standard", "low-cost", "codex-outage"}
+    outage = by_name["codex-outage"]["changes"]
+    assert outage and all(change["from"]["provider"] == "openai-codex" for change in outage)
+    assert all(change["to"]["model"] == "grok-4.7" and change["to"]["provider"] == "xai-oauth" for change in outage)
     assert by_name["standard"]["label"] == "Standard" and by_name["standard"]["changes"] == []
     low = by_name["low-cost"]
     assert low["label"] == "Low-cost bidding" and low["description"]

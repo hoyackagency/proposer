@@ -432,3 +432,35 @@ until you fix or remove it.
 - **Provider calls fail after everything attests.** The sign-in expired or is missing: `hermes auth list`, then
   `hermes auth add <provider> --type oauth` again. For ollama-cloud, check `OLLAMA_API_KEY` in the secrets file and
   re-run `--apply`.
+
+### Codex outage failover
+
+`proposer-codex-failover.timer` (every 5 minutes, installed and started by `bootstrap.py --apply`) runs
+`hermes/codex_failover.py`. It reads the Codex account limits with `hermes usage --provider openai-codex --json` (an
+account read, never a model call) and the pool marks with `hermes auth list openai-codex`. Codex counts as spent when a
+usage window is at 100% and at most one Codex credential is not marked rate-limited (the usage read covers the
+credential Hermes resolves first; the others are known only by their marks).
+
+- Spent, and `codex-outage` is not in place: it applies the `codex-outage` preset (every `openai-codex` slot onto
+  `grok-4.7` via `xai-oauth`, effort high) through `POST /api/v1/llm/model-presets/apply`, and remembers the preset in
+  place (or the closest one, for custom bindings) in `hermes/state/codex-failover.json`.
+- Recovered (every window below 90% used, at least 30 minutes after the switch) and `codex-outage` still in place: it
+  applies the remembered preset. A spent banked reset (`/usage reset`) counts as recovery too.
+- A preset changed by hand during a failover or a restore is kept: the watcher forgets its failover and changes nothing.
+  A `codex-outage` chosen by hand is never undone by the watcher.
+- The API's and the host watcher's in-flight checks still apply: a `409` waits for the next run. Anything it cannot
+  read (hermes, the API) changes nothing.
+
+Manual control. Switch to Grok at any time: Models & review -> preset "Codex outage (Grok)", or
+`curl -X POST http://127.0.0.1:8000/api/v1/llm/model-presets/apply -H 'Content-Type: application/json' -d '{"preset":"codex-outage"}'`;
+a hand choice is never undone by the watcher. Switch back the same way with your usual preset (`low-cost`,
+`standard`). To stay on Grok after an automatic failover (the watcher would otherwise restore the previous preset after
+the reset): `python hermes/codex_failover.py --keep`. `--status` prints the saved failover.
+
+One JSON line per run goes to the journal: `journalctl --user -u proposer-codex-failover.service`. A decision without
+side effects: `python hermes/codex_failover.py --dry-run`. Stop it with
+`systemctl --user disable --now proposer-codex-failover.timer`.
+
+This is Proposer's only automatic model change, and it is explicit: one recorded rotation each way. The profiles
+themselves still carry no `fallback_*` chain (harness.py strips it), so an outage without this watcher still fails
+loudly.

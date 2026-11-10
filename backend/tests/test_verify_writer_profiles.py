@@ -157,6 +157,23 @@ def test_a_reviewer_on_another_model_stops_the_manifest(hermes_root):
         vap.verify(hermes_root)
 
 
+ROOT_CHAIN = "fallback_providers:\n  - {provider: xai-oauth, model: grok-4.7, base_url: https://api.x.ai/v1}\n"
+
+
+def test_a_root_fallback_chain_is_inherited_by_a_profile_that_does_not_opt_out(hermes_root):
+    (hermes_root / "config.yaml").write_text(ROOT_CHAIN)
+    with pytest.raises(ValueError, match="isolation is not accepted"):
+        vap.verify(hermes_root)
+
+
+def test_an_explicit_empty_chain_opts_out_of_the_root_chain(hermes_root):
+    # What the harness renders (fallback_providers: []): Updraft's root chain no longer reaches a Proposer profile.
+    (hermes_root / "config.yaml").write_text(ROOT_CHAIN)
+    for name in REVIEWERS:
+        with_config(lambda cfg: cfg.__setitem__("fallback_providers", []))(hermes_root / "profiles" / name)
+    assert set(vap.verify(hermes_root)["profiles"]) >= set(REVIEWERS)
+
+
 def test_spec_option_attests_another_declaration(hermes_root, monkeypatch, tmp_path_factory, capsys):
     decl = tmp_path_factory.mktemp("decl")
     reviewers = "".join(

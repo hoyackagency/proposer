@@ -18,7 +18,8 @@ Steps, each planned first and applied only when nothing is blocked:
   3. The message-cap patch: MAX_NORMALIZED_TEXT_LENGTH in the api_server.py the gateway imports, 65_536 -> 1 MiB.
      Idempotent; a changed upstream line blocks. --gateway-source names that file when it is not found under the
      root (a container image's install tree).
-  4. systemd user units (hermes/systemd/): the gateway, and the manifest service and timer. Skipped with
+  4. systemd user units (hermes/systemd/): the gateway, the manifest service and timer, the rotation watcher and
+     the Codex failover timer. Skipped with
      --no-systemd. The gateway restarts only when a profile, the root config, the patch or a unit changed; with
      --no-systemd (a container, whose gateway starts after the bootstrap) nothing is restarted.
   5. The manifest: verify_adversarial_profiles.py attests every declared profile (after the restart).
@@ -518,6 +519,8 @@ UNITS = {
     "proposer-review-manifest.timer": "proposer-review-manifest.timer",
     "proposer-model-rotation.service": "proposer-model-rotation.service.in",
     "proposer-model-rotation.path": "proposer-model-rotation.path.in",
+    "proposer-codex-failover.service": "proposer-codex-failover.service.in",
+    "proposer-codex-failover.timer": "proposer-codex-failover.timer",
 }
 _UNIT_PATH = re.compile(r'^Environment="PATH=([^"]*)"$', re.MULTILINE)
 _UNIT_ENV = re.compile(r'^(Environment="?[A-Za-z_][A-Za-z0-9_]*=)[^\n]*$', re.MULTILINE)
@@ -556,7 +559,8 @@ def render_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) -> 
 
 
 def install_units(root: Path, unit_dir: Path, python: str, repo: Path = REPO) -> Change:
-    """The gateway, the manifest timer, and the model-rotation watcher (planned; apply_units writes)."""
+    """The gateway, the manifest timer, the model-rotation watcher and the Codex failover timer (planned; apply_units
+    writes)."""
     unit_dir = Path(unit_dir)
     files, diff, created = {}, "", 0
     for name, text in render_units(root, unit_dir, python, repo).items():
@@ -583,6 +587,11 @@ def apply_units(changes: list[Change]) -> None:
         # An active path unit does not re-arm on enable, so an upgraded watcher would keep its old PathModified watch.
         if any(path.name.startswith("proposer-model-rotation.") for change in changes for path in change.files):
             _systemctl("restart", "proposer-model-rotation.path")
+        # Reads only (hermes usage, auth list, GET presets); it applies a preset through the API like the screen.
+        _systemctl("enable", "--now", "proposer-codex-failover.timer")
+        # Like the watcher: an active timer keeps its old schedule after daemon-reload until restarted (NEXT n/a).
+        if any(path.name.startswith("proposer-codex-failover.") for change in changes for path in change.files):
+            _systemctl("restart", "proposer-codex-failover.timer")
 
 
 STATE_QUEUE_DIRS = ("requests", "results")

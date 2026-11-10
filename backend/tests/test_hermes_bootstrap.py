@@ -148,6 +148,9 @@ def test_apply_creates_hardened_profiles(env):
     assert cfg["agent"]["max_turns"] == 4 and cfg["agent"]["disabled_toolsets"] == ["x_search"]
     assert cfg["platform_toolsets"] == {"cli": [], "api_server": []}
     assert cfg["memory"] == {"memory_enabled": False, "user_profile_enabled": False}
+    # Explicitly no fallback, so a chain in the Hermes root config (Updraft's cron jobs) is never inherited.
+    assert cfg["fallback_providers"] == [] and not any(k.startswith("fallback_") and k != "fallback_providers"
+                                                       for k in cfg)
     assert (dest / "SOUL.md").read_text() == "You are beta.\n"
     assert read_env(dest / ".env") == {"API_SERVER_KEY": API_KEY, "OLLAMA_API_KEY": OLLAMA_FROM_SECRETS}
     assert (dest / ".env").stat().st_mode & 0o777 == 0o600
@@ -505,6 +508,7 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert set(units) == {
         "hermes-gateway.service", "proposer-review-manifest.service", "proposer-review-manifest.timer",
         "proposer-model-rotation.service", "proposer-model-rotation.path",
+        "proposer-codex-failover.service", "proposer-codex-failover.timer",
     }
     assert not any("@" in text.replace("$MAINPID", "") for text in units.values())
     root = env["root"]
@@ -527,6 +531,13 @@ def test_units_render_with_this_machines_python_and_paths(env):
     assert "PathModified" not in watcher
     assert "TimeoutStartSec=1500\n" in rotation
     assert "Unit=proposer-model-rotation.service\n" in watcher
+    failover = units["proposer-codex-failover.service"]
+    assert ("ExecStart=/opt/py/bin/python /srv/proposer/hermes/codex_failover.py --repo /srv/proposer "
+            f"--hermes {root}/hermes-agent/.hermes/bin/hermes\n") in failover
+    assert f'Environment="HERMES_HOME={root}"' in failover and "Type=oneshot" in failover
+    failover_timer = units["proposer-codex-failover.timer"]
+    assert "OnCalendar=*:0/5\n" in failover_timer and "OnUnitActiveSec=" not in failover_timer
+    assert "WantedBy=timers.target" in failover_timer
 
 
 def test_apply_creates_the_rotation_state_folders_private_to_the_host_user(env):
@@ -581,6 +592,20 @@ def test_the_rotation_watcher_restarts_only_when_its_units_changed(env, runner):
     assert runner.systemctl() == []
 
 
+def test_the_failover_timer_restarts_only_when_its_units_changed(env, runner):
+    timer = ["restart", "proposer-codex-failover.timer"]
+    assert run(env, "--apply", systemd=True) == 0
+    assert timer in runner.systemctl()
+    (env["units"] / "proposer-review-manifest.timer").write_text("[Timer]\n")  # another unit: no timer restart
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert ["daemon-reload"] in runner.systemctl() and timer not in runner.systemctl()
+    (env["units"] / "proposer-codex-failover.timer").write_text("[Timer]\n")  # a changed schedule: re-armed
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert timer in runner.systemctl()
+
+
 def test_an_installed_gateway_unit_keeps_its_path(env):
     env["units"].mkdir()
     (env["units"] / "hermes-gateway.service").write_text('[Service]\nEnvironment="PATH=/machine/bin:/usr/bin"\n')
@@ -596,6 +621,8 @@ def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
                                   ["enable", "proposer-review-manifest.timer"],
                                   ["enable", "--now", "proposer-model-rotation.path"],
                                   ["restart", "proposer-model-rotation.path"],
+                                  ["enable", "--now", "proposer-codex-failover.timer"],
+                                  ["restart", "proposer-codex-failover.timer"],
                                   ["restart", "hermes-gateway.service"], ["start", "proposer-review-manifest.timer"]]
     verify_at = next(i for i, call in enumerate(runner.calls) if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)])
     start_at = runner.calls.index(["systemctl", "--user", "start", "proposer-review-manifest.timer"])
