@@ -26,8 +26,8 @@ def test_planning_rejects_story_points_without_jira_plan():
     assert OfferingPlanning(enabled=True, kinds=["jira_plan"], methodology="story_points")
 
 
-@pytest.mark.parametrize("key,ok", [("Greenfield", False), ("a", False), ("data_pipelines", True),
-                                    ("ai_governance", True), ("1abc", False), ("a" * 41, False)])
+@pytest.mark.parametrize("key,ok", [("Greenfield", False), ("a", False), ("ab", True), ("data_pipelines", True),
+                                    ("1abc", False), ("a" * 64, True), ("a" * 65, False)])
 def test_offering_key_pattern(key, ok):
     if ok:
         assert OfferingProfile(key=key).key == key

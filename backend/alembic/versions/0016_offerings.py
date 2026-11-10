@@ -37,8 +37,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Dropping offering_id takes its foreign key with it, on Postgres and in SQLite's batch rebuild alike.
     with op.batch_alter_table("proposal") as batch:
-        batch.drop_constraint("proposal_offering_id_fkey", type_="foreignkey")
         batch.drop_column("review_gate")
         batch.drop_column("offering_id")
 

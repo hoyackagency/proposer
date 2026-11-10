@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.proposal_writer import CapabilityFallback, LengthBand, LetterMoveSpec
 from app.services.planning_documents.catalog import BiddingMethodology, DocumentKind, DocumentProfile
 
-OFFERING_KEY_PATTERN = r"^[a-z][a-z0-9_]{2,39}$"
+OFFERING_KEY_PATTERN = r"^[a-z][a-z0-9_]{1,63}$"
 
 
 class OfferingMatchCriteria(BaseModel):

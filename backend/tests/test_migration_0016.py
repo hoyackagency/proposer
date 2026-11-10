@@ -1,12 +1,16 @@
-"""Migration 0016: offering columns on campaign and proposal on SQLite (Postgres head-equals-models is covered by tests/pipeline/test_migrations.py)."""
+"""Migration 0016 on SQLite against the real tables (Alembic's chain itself is Postgres-only: the baseline refuses
+SQLite, see tests/pipeline/test_migrations.py::test_0016_offerings_up_down for the chain on Postgres)."""
 
 import importlib.util
 from pathlib import Path
 
-import pytest
 from alembic.operations import Operations
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import inspect, text
+from sqlmodel import SQLModel
+
+import app.core.db as db
+import app.models  # noqa: F401
 
 CAMPAIGN_NEW = {"kind", "offering_key", "match_criteria_json", "planning_json", "structure_json",
                 "review_gate_default"}
@@ -21,9 +25,11 @@ def _load():
     return migration
 
 
-def _exercise(engine):
+def test_0016_downgrade_then_upgrade_on_real_tables_sqlite(tmp_path):
     migration = _load()
     assert migration.revision == "0016" and migration.down_revision == "0015"
+    engine = db.make_engine(f"sqlite:///{tmp_path / 't.db'}")
+    SQLModel.metadata.create_all(engine)  # the real tables at head, 0016 columns included
 
     def migrate(step):
         with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
@@ -32,34 +38,27 @@ def _exercise(engine):
     def columns(table):
         return {c["name"] for c in inspect(engine).get_columns(table)}
 
-    with engine.begin() as conn:  # the schema 0015 left, with one existing campaign
-        conn.execute(text("CREATE TABLE campaign (id VARCHAR(36) PRIMARY KEY, name VARCHAR NOT NULL)"))
-        conn.execute(text("CREATE TABLE proposal (id VARCHAR(36) PRIMARY KEY, title VARCHAR NOT NULL)"))
-        conn.execute(text("INSERT INTO campaign (id, name) VALUES ('c1', 'Old')"))
+    assert CAMPAIGN_NEW <= columns("campaign") and PROPOSAL_NEW <= columns("proposal")
+    migrate(migration.downgrade)  # to the 0015 shape
     assert not CAMPAIGN_NEW & columns("campaign") and not PROPOSAL_NEW & columns("proposal")
+    assert "client_id" in columns("proposal")  # the batch rebuild kept the rest
 
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO campaign (id, name, variant, is_active, default_pricing_method, "
+                          "default_billing_rate, tools_json, workflow_schema_json, pricing_schema_json, "
+                          "win_themes_json, default_deliverables_json, default_exclusions_json, "
+                          "default_pricing_table_json, thunderstaff_defaults_json, created_at, updated_at) "
+                          "VALUES ('c1', 'Old', 'v', 1, 'auto', 125, '[]', '{}', '{}', '[]', '[]', '[]', '[]', '{}', "
+                          "'2026-01-01', '2026-01-01')"))
     migrate(migration.upgrade)
     assert CAMPAIGN_NEW <= columns("campaign") and PROPOSAL_NEW <= columns("proposal")
     with engine.begin() as conn:
-        row = conn.execute(text(
-            "SELECT kind, offering_key, match_criteria_json, planning_json, structure_json, review_gate_default "
-            "FROM campaign WHERE id = 'c1'")).one()
+        row = conn.execute(text("SELECT kind, offering_key, match_criteria_json, planning_json, structure_json, "
+                                "review_gate_default FROM campaign WHERE id = 'c1'")).one()
         assert tuple(row)[:5] == ("campaign", None, "{}", "{}", "{}") and not row[5]
-        conn.execute(text("INSERT INTO campaign (id, name, offering_key) VALUES ('c2', 'A', 'k')"))
-    with pytest.raises(Exception):  # offering_key is unique
-        with engine.begin() as conn:
-            conn.execute(text("INSERT INTO campaign (id, name, offering_key) VALUES ('c3', 'B', 'k')"))
-    assert "ix_campaign_offering_key" in {i["name"] for i in inspect(engine).get_indexes("campaign")}
-
-    with engine.begin() as conn:  # the unique index blocks the downgrade only through leftover data; clear it
-        conn.execute(text("DELETE FROM campaign WHERE id = 'c2'"))
-    migrate(migration.downgrade)
-    assert not CAMPAIGN_NEW & columns("campaign") and not PROPOSAL_NEW & columns("proposal")
-
-
-def test_0016_upgrade_downgrade_sqlite():
-    engine = create_engine("sqlite://")
-    try:
-        _exercise(engine)
-    finally:
-        engine.dispose()
+    inspector = inspect(engine)
+    fks = [f for f in inspector.get_foreign_keys("proposal") if f["constrained_columns"] == ["offering_id"]]
+    assert fks and fks[0]["referred_table"] == "campaign" and fks[0]["options"].get("ondelete") == "SET NULL"
+    index = {i["name"]: i for i in inspector.get_indexes("campaign")}
+    assert index["ix_campaign_offering_key"]["unique"] and "ix_campaign_kind" in index
+    engine.dispose()
