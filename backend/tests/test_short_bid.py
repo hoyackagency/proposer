@@ -883,3 +883,14 @@ def test_the_cta_is_still_restored_when_the_request_carries_a_structure():
         applied=[{"section": "executive_summary", "cluster_keys": []}], dropped=[],
     )
     assert revision_module.conclude(prepared, screened, None, None).candidate["executive_summary"].endswith(cta)
+
+
+def test_a_technology_count_never_reaches_the_prompt_as_a_bare_number(session, monkeypatch):
+    # Updraft 16.2-02 sends technology-compendium entries as basis repository_implementation with the
+    # repository count as detail; a bare count would invite an unsourced quantity in the letter.
+    experience = [{"name": "LS-Python", "basis": "repository_implementation", "detail": "12"},
+                  {"name": "LS-Twilio", "basis": "first_party_confirmation", "detail": "LS-DETAIL SMS reminders"}]
+    block = pws.letter_structure_instruction(_ls_request(letter_structure=_letter_structure(sourced_experience=experience)))
+    assert "LS-Python (implemented in my own code repositories)" in block
+    assert "(12)" not in block and "LS-Python (12" not in block
+    assert "LS-Twilio (LS-DETAIL SMS reminders)" in block
