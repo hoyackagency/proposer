@@ -200,6 +200,12 @@ def update_source(session: Session, proposal_id: UUID, source_id: UUID, *, selec
                   archived: bool | None = None) -> ProposalSource:
     _proposal(session, proposal_id)
     source = _owned_source(session, proposal_id, source_id)
+    if source.kind == "planning_document" and any(
+        value is not None for value in (selected, reviewed, archived)
+    ):
+        raise PermissionError(
+            "Use planning review/selection operations to change planning document sources"
+        )
     if selected is True:  # judge the request against the state it asks for, before changing anything
         will_be_archived = source.archived if archived is None else archived
         will_be_reviewed = source.reviewed_at is not None if reviewed is None else reviewed

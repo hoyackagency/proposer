@@ -1,0 +1,15 @@
+# Provisional Hoyack model policy, not calibrated forecast accuracy. Numeric values are quoted.
+version: risk.v1
+algorithm: splitmix64-acklam-v1
+default_trials: "10000"
+max_trials: "50000"
+quantile_rule: sorted_linear.v1
+convergence_batches: "10"
+convergence_rule: ten_batch_relative_spread.v1
+convergence_threshold: "0.05"
+allocation_rule: variance_contribution.v1
+quote_version: quote.v1
+default_quote_percentile: "70"
+uncertainty_display: >-
+  Modeled percentiles under stated assumptions; provisional Hoyack model policy, not calibrated
+  forecast accuracy; measured coverage not assessed.

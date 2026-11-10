@@ -33,15 +33,24 @@ class Proposal(SQLModel, table=True):
     input_mode: str = "interactive"
     notes: str | None = None
     proposal_template: str = "default"
-    # TEXT, not the VARCHAR a str field maps to, for the five JSON columns the pre-Alembic ALTERs added as TEXT: the
-    # model states the type the database has (alembic/versions/0001_baseline.py).
+    # TEXT, not the VARCHAR a str field maps to, for the JSON columns the pre-Alembic ALTERs added as TEXT: the model
+    # states the type the database has (alembic/versions/0001_baseline.py).
     bid_context_json: str = Field(default="{}", sa_type=Text)
     gov_attach_msa: bool = False
+    document_profile: str = "general"
+    planning_document_kinds_json: str = Field(default="[]", sa_type=Text)
+    bidding_methodology: str = "sfp"
+    max_block_hours: int | None = None
 
     @property
     def bid_context(self) -> dict:
         import json
         return json.loads(self.bid_context_json or "{}")
+
+    @property
+    def planning_document_kinds(self) -> list[str]:
+        import json
+        return json.loads(self.planning_document_kinds_json or "[]")
 
     @property
     def experience(self) -> dict:

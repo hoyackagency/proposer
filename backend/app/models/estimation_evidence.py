@@ -79,7 +79,7 @@ class EstimateAuditEvent(SQLModel, table=True):
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     proposal_id: UUID = Field(foreign_key="proposal.id", ondelete="CASCADE", index=True)
-    entity: str  # baseline | run | offer
+    entity: str  # baseline | run | offer | check | comparison
     entity_id: str
     action: str
     channel: str = "system"  # ui | mcp | system

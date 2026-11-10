@@ -7,9 +7,11 @@ from app.models.conch import ConchEventInbox, ConchSubmission
 from app.models.document import GeneratedDocument
 from app.models.engine_run import EngineRun
 from app.models.estimate_check import EstimateCheck, EstimateCheckReconciliation
+from app.models.estimate_comparison import EstimateComparison
 from app.models.estimation_evidence import (EngineRunTrace, EstimateAuditEvent, EstimateBaseline, EstimationArtifact,
                                              ImmutablePayloadError)
 from app.models.llm_call import LlmCall
+from app.models.planning_document import PlanningDocument, PlanningDocumentVersion
 from app.models.pricing_model import PricingModel
 from app.models.proposal import Proposal
 from app.models.proposal_source import ProposalDefinitionSnapshot, ProposalSource
@@ -34,11 +36,14 @@ __all__ = [
     "EstimateBaseline",
     "EstimateCheck",
     "EstimateCheckReconciliation",
+    "EstimateComparison",
     "EstimationArtifact",
     "ImmutablePayloadError",
     "GeneratedDocument",
     "LlmCall",
     "PainChainAnalysis",
+    "PlanningDocument",
+    "PlanningDocumentVersion",
     "PricingModel",
     "Proposal",
     "ProposalDefinitionSnapshot",

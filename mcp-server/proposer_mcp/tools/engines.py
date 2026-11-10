@@ -41,14 +41,67 @@ def register(mcp: Any, client: ProposerClient) -> None:
           "exclusions": [{"coverage_key": "...", "r_ids": [], "responsibility": "client"|"third_party"|
                           "out_of_scope"|"not_applicable", "reason": "..."}],
           "costs": {"external": [{"label": "...", "amount": "125", "basis": {...}}], "allowances": [...]},
-          "estimate.lane": "software_implementation" | "modernization_integration"   # inside "estimate"; a lane
-                                                                        # other than software_implementation needs packages
+          "estimate.lane": "software_implementation" | "modernization_integration",  # inside "estimate"; non-default
+                                                                        # lanes need packages
+          # Optional Phase 3 fields; every one requires packages and opts into archived AI/risk/compute catalogs:
+          "ai": null | {"applications": [{
+              "assumption_id": "hypothesis.2x",                    # read list_ai_assumptions for IDs and limitations
+              "parameter_type": null | "throughput_multiplier" | "time_ratio",  # override requires effect too
+              "effect": null | "positive decimal",                 # override evidence is judgment, not measured savings
+              "targets": [{"package_id": "WP-001", "coverage_key": "functional.build", "r_id": "R-001"}],
+              "transfer_rationale": "why this source and metric transfer to these exact activities",
+              "applicability": {"status": "unreviewed"|"reviewed_scenario"|"approved_for_offer",
+                                "rationale": "...", "reviewer": null | "owner-supplied label"},
+              "incremental_evidence": null | "separate comparative evidence when the benchmark already includes AI",
+              "oversight": [                                      # all three keys exactly once, no double counting
+                {"key": "ai_oversight.orchestration", "disposition": "source_included"|"package"|"not_applicable",
+                 "package_id": null | "WP-003", "reason": "..."},
+                {"key": "ai_oversight.review", ...}, {"key": "ai_oversight.rework", ...}]
+          }]},
+          "risk_model": null | {
+              "trials": null | 10000, "seed": null | 0,           # policy default 10000; divisible by 10; max 50000
+              "packages": [{"package_id": "WP-001", "distribution": "point_mass"|"split_lognormal",
+                            "p50": "1", "p10": null | "0.8", "p90": null | "1.3", "rationale": null | "...",
+                            "basis": {"status": "measured"|"published"|"inferred"|"judgment", "note": "..."},
+                            "driver_id": null | "shared.1", "loading": "-1..1"}],
+              "drivers": [{"driver_id": "shared.1", "title": "..."}],
+              "events": [{"risk_id": "RSK-001", "title": "...", "driver": "...", "owner": "...",
+                          "probability": "0..1", "low_hours": "0", "mode_hours": "5", "high_hours": "12",
+                          "treatment": "...", "allocations": [{"package_id": "WP-001", "share": "1"}],
+                          "impact_basis": {"status": "judgment", "note": "..."},
+                          "overlap": "included_baseline"|"separate"|"unknown"}],
+              "allowances": [{"hours": "5", "allocations": [{"package_id": "WP-001", "share": "1"}],
+                              "basis": {"status": "judgment", "note": "..."}, "risk_ids": []}]
+          },
+          "compute": [{"purpose": "proposal"|"implementation"|"operation",  # each purpose at most once
+                       "usage": [{"usage_id": "tokens.input", "kind": "input_tokens"|"output_tokens"|
+                                  "cached_input_tokens"|"calls"|"retries"|"tool_calls"|"gpu_runtime"|"storage"|"egress",
+                                  "quantity": null | "non-negative decimal", "unit": "million_tokens",
+                                  "price_id": null | "catalog price ID", "basis": null | "required when quantity unknown"}],
+                       "allowance": null | "non-negative decimal"}],
+          "quote_policy": null | {"version": "quote.v1", "percentile": 50|70|80},  # default 70
+          # Never send "scenario": it is service-stamped only by create_estimate_comparison.
         }
         A bottom_up line's coverage_key must be one of its package's covers. With packages, a duplicate coverage claim,
         an unowned requirement, a package R-id that is struck, withdrawn or an optional not included, or an SFP R-id
         with no identified functions stops the run needs_review; a coverage gap
         or a judgment-only package is a warn finding (get_engine_run_findings). Never send labor_cost: the server
         stamps it from the company profile.
+        AI targets are non-overlapping SFP functional.specify/design/build activities with r_id, or bottom-up coverage
+        lines without r_id. Throughput divides eligible hours by the multiplier; time_ratio multiplies them. Unknown
+        benchmark AI inclusion, unapproved applicability and output-volume transfer without offer approval remain
+        scenario_only. An included benchmark needs separate incremental_evidence. source_included oversight must be
+        inside the catalog measurement
+        boundary; package oversight names the one owning package; invalid or duplicate oversight stops calculation.
+        Never claim approved_for_offer or invent a reviewer from your own judgment: use that status only when owner
+        explicitly instructs you and supplies the rationale. Scenario-only capacity rows need set_engine_offer's
+        exception_reason; send that only on explicit owner instruction, quoting the owner's reason word for word.
+        Risk packages must each declare uncertainty; allocation shares sum to 1. One shared event is sampled once, never
+        once per package. An event plus an allowance covering its risk_id is duplicate contingency and stops the run;
+        unknown overlap and failed convergence warn and remain scenario_only. Percentiles are modeled, not measured
+        coverage or guarantees. Compute prices come from list_compute_price_catalog; unknown quantity, unit or price is
+        not_calculated, never zero. Only implementation compute affects internal delivery cost. Compute, internal price
+        catalogs, labor, cost, margin, markup and comparison cost deltas are never client-safe.
         Upwork-safe, the fee gross-up, the rate floor and the advance % are taken from the proposal and company
         profile, never from inputs. status is complete, gate_failed or needs_review (reason says why; fix the inputs
         and run again: runs are immutable). Then adopt_engine_run and set_engine_offer; documents read only the

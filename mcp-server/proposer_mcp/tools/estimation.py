@@ -85,7 +85,9 @@ def register(mcp: Any, client: ProposerClient) -> None:
         """The evidence findings of any engine run (not only the offered one): {"run_id", "offered", "findings":
         [{"code", "severity": "block"|"warn"|"info", "message", "ids"}]}. Covers integrity, constants, coverage gaps and
         overlaps, judgment-only packages, unreviewed analogy actuals, missing or divergent independent checks and
-        labor cost not calculated. Only block findings stop an offer; warn findings are shown, not enforced yet."""
+        labor cost not calculated. Phase 3 adds AI applicability/inclusion/oversight, simulation convergence, duplicate
+        contingency, compute and sensitivity findings. Only block findings stop an offer; warn findings are shown, not
+        enforced yet. Sensitivity runs remain non-offerable independently of their informational finding."""
         return client.get(f"/proposals/{proposal_id}/engine-runs/{run_id}/findings")
 
     @mcp.tool()
@@ -114,3 +116,52 @@ def register(mcp: Any, client: ProposerClient) -> None:
         (check_reconciled_by_agent) as not confirmed by the owner: send it only on an explicit owner instruction."""
         return client.post(f"/proposals/{proposal_id}/estimate-checks/{check_id}/reconcile",
                            json={"explanation": explanation, "action": action})
+
+
+    @mcp.tool()
+    def list_ai_assumptions() -> dict:
+        """List the live versioned AI-assumption catalog, including original metrics, limitations and applicability.
+
+        Catalog entries are not Hoyack measured savings and default to unreviewed. This reads the live catalog; a run's
+        immutable inputs, artifacts and calculation trace identify the exact archived version used by that run."""
+        return client.get("/estimation/ai-assumptions")
+
+    @mcp.tool()
+    def list_compute_price_catalog() -> dict:
+        """List the live versioned internal compute-price catalog with units, currencies, dates and billing roles.
+
+        This is owner/internal information, never client-safe text. An empty catalog means no reviewed prices are
+        asserted, not zero cost. Missing quantities or matching prices leave budgets not_calculated."""
+        return client.get("/estimation/compute-prices")
+
+    @mcp.tool()
+    def create_estimate_comparison(proposal_id: str, base_run_id: str, row_id: str, driver: dict) -> dict:
+        """Create an immutable sensitivity scenario and typed deltas from a complete work-package base run.
+
+        driver is exactly one of:
+        {"kind":"no_ai"};
+        {"kind":"ai_effect","assumption_id":"...","parameter_type":"throughput_multiplier"|"time_ratio",
+         "effect":"positive decimal"};
+        {"kind":"sfp_size_multiplier","multiplier":"positive decimal"};
+        {"kind":"pdr_multiplier","multiplier":"positive decimal"};
+        {"kind":"package_hours_multiplier","package_id":"WP-001","multiplier":"positive decimal"};
+        {"kind":"risk_probability","risk_id":"...","probability":"0..1"};
+        {"kind":"risk_impact_multiplier","risk_id":"...","multiplier":"positive decimal"};
+        {"kind":"role_availability","role":"...","hours_per_week":"positive decimal"};
+        {"kind":"package_wait_weeks","package_id":"WP-001","wait_weeks":"non-negative decimal"}.
+        The base run and offer do not change. The returned scenario run cannot be adopted or offered, even with an
+        owner exception. Effort, schedule, internal delivery cost and selling price deltas retain separate units and
+        not_calculated reasons; do not expose internal delivery cost to a client."""
+        return client.post(f"/proposals/{proposal_id}/estimate-comparisons", json={
+            "base_run_id": base_run_id, "row_id": row_id, "driver": driver,
+        })
+
+    @mcp.tool()
+    def get_estimate_comparison(proposal_id: str, comparison_id: str) -> dict:
+        """Read one immutable sensitivity comparison, its driver, hashes and unit-specific deltas."""
+        return client.get(f"/proposals/{proposal_id}/estimate-comparisons/{comparison_id}")
+
+    @mcp.tool()
+    def list_estimate_comparisons(proposal_id: str) -> list:
+        """List a proposal's immutable sensitivity comparisons oldest first, with scenario run IDs and deltas."""
+        return client.get(f"/proposals/{proposal_id}/estimate-comparisons")

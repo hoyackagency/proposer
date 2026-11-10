@@ -1,0 +1,8 @@
+{
+  "standard_markdown_sha256": "5327ab7b01831325d161c98060092b140822ce3e4624383cc420ada9d4ffc818",
+  "baseline": {
+    "commit": "4c8dade4d76f0cc9ea69348503ef74e756317a7e",
+    "provenance": "Identical feature-off scenario recomputed in a disposable git archive of the Phase 3 base; one pipeline test passed and the digest matched.",
+    "command": "PYTHONPATH=$PWD /home/hoyack/anaconda3/envs/proposer/bin/python -m pytest -q -p no:cacheprovider --tb=short --show-capture=no tests/pipeline/test_feature_off_baseline.py"
+  }
+}

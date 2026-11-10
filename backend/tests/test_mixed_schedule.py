@@ -1,5 +1,5 @@
 """Schedule foundations on mixed runs (SCH-01): package waits, role availability and target-date honesty."""
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal as D
 
 from app.services.engine_runs.critical_path import wait_aware_chain
@@ -82,6 +82,54 @@ def test_role_availability_ok_row_unchanged():
     roomy = run_engines(with_capacity(base, role_availability={"devops": D(1000), "senior": D(1000)})).outputs
     assert roomy["client"] == plain["client"]
     assert all(r["role_capacity_short"] == [] for r in roomy["internal"]["rows"])
+
+
+def test_phase3_role_availability_floor_extends_dates_and_target_without_changing_effort_or_price():
+    from app.services.engine_runs.calendar import end_date
+    from app.services.engine_runs.schemas import QuotePolicy
+
+    base = with_capacity(mixed_input(), resources_min=1, resources_max=1)
+    plain = run_engines(base.model_copy(update={"quote_policy": QuotePolicy(percentile=80)}))
+    constrained_input = with_capacity(base, role_availability={"devops": D(1)}).model_copy(
+        update={"quote_policy": QuotePolicy(percentile=80)})
+    constrained = run_engines(constrained_input)
+    assert constrained.status == "complete", constrained.reason
+    before, row = priced(plain.outputs)[0], priced(constrained.outputs)[0]
+    role_hours = {role: D(hours) for role, hours in constrained.outputs["estimate"]["role_hours"].items()}
+    total_role_hours = sum(role_hours.values())
+    floor = D(row["billed_hours"]) * role_hours["devops"] / total_role_hours
+    assert floor > D(before["elapsed_weeks"])
+    assert D(row["elapsed_weeks"]) == floor.quantize(D("0.01"))
+    assert row["end_date"] == end_date(constrained_input.capacity.start_date, D(row["elapsed_weeks"])).isoformat()
+    assert row["billed_hours"] == before["billed_hours"] and row["fee"] == before["fee"]
+    assert constrained.outputs["estimate"]["hours"] == plain.outputs["estimate"]["hours"]
+    internal = next(item for item in constrained.outputs["internal"]["rows"] if item["row_id"] == row["row_id"])
+    assert internal["role_capacity_short"] == ["devops"] and not row["selectable"]
+    assert constrained.outputs["client"]["recommended"] is None
+
+    targeted_input = with_capacity(
+        constrained_input, target_date=date.fromisoformat(row["end_date"]) - timedelta(days=1),
+    )
+    targeted = run_engines(targeted_input)
+    targeted_row = priced(targeted.outputs)[0]
+    assert targeted_row["end_date"] == row["end_date"] and not targeted_row["meets_target"]
+    assert targeted.outputs["client"]["target"] == {
+        "date": targeted_input.capacity.target_date.isoformat(),
+        "verdict": "not_achievable",
+        "chain_end": targeted_row["end_date"],
+    }
+
+
+def test_phase2_role_availability_output_bytes_are_unchanged():
+    import hashlib
+
+    from app.estimation.canonical import canonical_json
+
+    result = run_engines(with_capacity(mixed_input(), role_availability={"devops": D(2)}))
+    assert result.status == "complete", result.reason
+    assert hashlib.sha256(canonical_json(result.outputs).encode()).hexdigest() == (
+        "89423dee8174e505c0574b34c1e4fbe08e8f63b0b082275c374dbfc26b622bdc"
+    )
 
 
 def test_legacy_rows_unchanged():

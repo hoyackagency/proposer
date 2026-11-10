@@ -6,6 +6,7 @@ import { EngineRuns, ENGINE_PRICING_NOTE, useEnginePriced } from "./EngineRuns";
 import { VisualsPanel } from "./VisualsPanel";
 import { MeetingRecordings } from "./MeetingRecordings";
 import { ProposalSources } from "./ProposalSources";
+import { PlanningDocuments } from "./PlanningDocuments";
 import React, { useEffect, useMemo, useState } from "react";
 import ReactDOM from "react-dom/client";
 import {
@@ -2466,6 +2467,7 @@ function ProposalWorkspace({ proposalId }: { proposalId: string }) {
         </Stack>
       </Panel>
       <AdversarialReview proposalId={proposalId} currentRunId={visibleRun?.id} onSelected={run => { setLatestRun(run); setLatestDocument(null); refresh(); }} />
+      <PlanningDocuments proposalId={proposalId} onChanged={refresh} />
       <EngineRuns proposalId={proposalId} offer={proposal.data?.engine_offer ?? null} template={proposal.data?.proposal_template ?? "default"} milestoneScope={(outputDraft?.milestone_scope as Record<string, string> | undefined) ?? undefined}
         onSaved={(run) => { setLatestRun(run); setLatestDocument(null); refresh(); }}
         onOfferChanged={() => { setLatestDocument(null); setPreviewRevision(Date.now().toString()); refresh(); }} />

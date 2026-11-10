@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ChakraProvider } from "@chakra-ui/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,10 +9,10 @@ import { api, type EngineRun } from "./api/client";
 
 const row = (id: string, over = {}) => ({ row_id: id, resources: 1, pace: "std", priced: true, selectable: true, advice: null, recommended: false, ...over });
 
-function setup(over: { offer?: unknown; exception?: unknown; reject?: boolean } = {}) {
-  const adopted = { id: "r", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true };
+function setup(over: { offer?: unknown; exception?: unknown; reject?: boolean; run?: EngineRun } = {}) {
+  const adopted = { id: "r", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted: true, scenario_only: false };
   vi.spyOn(api, "engineRuns").mockResolvedValue([adopted]);
-  vi.spyOn(api, "engineRun").mockResolvedValue({
+  vi.spyOn(api, "engineRun").mockResolvedValue(over.run ?? {
     ...adopted, proposal_id: "p",
     outputs: { client: { hours: { P70: "100" }, menu: [row("ok"), row("risky", { selectable: false })], recommended: null, target_date: null } },
   } as EngineRun);
@@ -76,7 +76,7 @@ it("shows the stored offer exception", async () => {
 });
 
 function twoRuns() {
-  const mk = (id: string, adopted: boolean, created: string) => ({ id, created_at: created, created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted });
+  const mk = (id: string, adopted: boolean, created: string) => ({ id, created_at: created, created_by: "u", status: "complete", reason: null, p70_hours: "100", adopted, scenario_only: false });
   const check = { id: "c1", run_id: "r", method: "analogy", author: "a", independence: "independent", shared_inputs: [], total_hours: "90",
     primary_p50_hours: "100", divergence: "0.3", threshold: "0.2", status: "divergent", state: "divergent_unreconciled", channel: "ui",
     created_at: "2026-01-01T00:00:00Z", latest_reconciliation: null };
@@ -118,4 +118,109 @@ it("renders nothing and does not throw when there are no engine runs", async () 
   const { container } = render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
   await waitFor(() => expect(api.engineRuns).toHaveBeenCalled());
   expect(container.textContent).toBe("");
+});
+
+
+function phase3Integration(scenario = false) {
+  const summary = {
+    id: scenario ? "scenario" : "r3", created_at: "2026-01-03T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "100", adopted: false, scenario_only: scenario,
+  };
+  vi.spyOn(api, "engineRuns").mockResolvedValue([summary]);
+  vi.spyOn(api, "engineRun").mockResolvedValue({
+    ...summary, proposal_id: "p", versions: { methods_engine: "mm-1", scenario_engine: "airisk-1" },
+    outputs: {
+      packages: [], ai: null, risk: null,
+      uncertainty: {
+        method: "cone", label: "Hoyack model policy; not calibrated forecast", quote_policy: { version: "quote.v1", percentile: 70 },
+        modeled_percentile: 70, scenario_range: { P50: "90", P70: "100", P80: "110" }, measured_coverage: "not_assessed",
+        calibration: "not_validated", use_status: scenario ? "scenario_only" : "committed",
+      },
+      ...(scenario ? { scenario: { base_run_id: "base", comparison_id: "comparison", driver: "no_ai" as const, parameters: {}, use_status: "scenario_only" as const } } : {}),
+    },
+  } as EngineRun);
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "getEngineRunFindings").mockResolvedValue({ run_id: summary.id, offered: false, findings: [] });
+  vi.spyOn(api, "listEngineChecks").mockResolvedValue([]);
+  vi.spyOn(api, "listEstimateComparisons").mockResolvedValue([]);
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
+}
+
+it("opens the Risk & Scenarios workspace for a Phase 3 run", async () => {
+  phase3Integration();
+  expect(await screen.findByTestId("engine-scenarios")).toBeTruthy();
+  expect(screen.getByText(/Quote quote.v1, modeled P70/)).toBeTruthy();
+  expect(api.listEstimateComparisons).toHaveBeenCalledWith("p");
+});
+
+it("shows sensitivity runs as non-offerable instead of presenting Adopt", async () => {
+  phase3Integration(true);
+  expect(await screen.findByText(/this run cannot be adopted or offered/)).toBeTruthy();
+  expect(screen.getAllByText("scenario only").length).toBeGreaterThan(0);
+  expect(screen.queryByRole("button", { name: "Adopt" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Run comparison" })).toBeNull();
+});
+
+
+it("uses summary lineage to hide Adopt for an unopened scenario while viewing the base", async () => {
+  const base = {
+    id: "base", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "100", adopted: true, scenario_only: false,
+  };
+  const scenario = {
+    id: "scenario", created_at: "2026-01-02T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "110", adopted: false, scenario_only: true,
+  };
+  vi.spyOn(api, "engineRuns").mockResolvedValue([base, scenario]);
+  const detail = vi.spyOn(api, "engineRun").mockImplementation(async (_p, id) => {
+    if (id !== "base") throw new Error("scenario detail must not be opened");
+    return { ...base, proposal_id: "p", outputs: { packages: [] } } as EngineRun;
+  });
+  vi.spyOn(api, "engineOfferStatus").mockResolvedValue({ offer: null, stale_reason: null, applies: true, draft_run_mismatch: false, milestones: [] });
+  vi.spyOn(api, "getEngineRunFindings").mockResolvedValue({ run_id: "base", offered: false, findings: [] });
+  vi.spyOn(api, "listEngineChecks").mockResolvedValue([]);
+  vi.spyOn(api, "automaticReview").mockResolvedValue(null as never);
+  render(<ChakraProvider><QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><EngineRuns proposalId="p" /></QueryClientProvider></ChakraProvider>);
+
+  const badge = await screen.findByText("scenario only");
+  const scenarioRow = badge.parentElement!;
+  expect(within(scenarioRow).getByRole("button", { name: "View" })).toBeTruthy();
+  expect(within(scenarioRow).queryByRole("button", { name: "Adopt" })).toBeNull();
+  expect(detail).toHaveBeenCalledWith("p", "base");
+  expect(detail).not.toHaveBeenCalledWith("p", "scenario");
+});
+
+it("shows story-point methodology and task-level delivery-block pricing detail", async () => {
+  const run = {
+    id: "r", proposal_id: "p", created_at: "2026-01-01T00:00:00Z", created_by: "u", status: "complete", reason: null,
+    p70_hours: "60", adopted: true, scenario_only: false,
+    inputs: { bidding_methodology: "story_points", delivery_block_cap_hours: "100" },
+    outputs: {
+      client: {
+        hours: { P70: "60" }, menu: [row("story")], recommended: "story", target_date: null, bidding_methodology: "story_points",
+        delivery_blocks: [{
+          id: "BLOCK-A", package_id: "WP-001", title: "Coherent outcome A", epic_id: "EPIC-A", primary_role: "senior",
+          acceptance_criteria: [{ id: "AC-201", statement: "Outcome A is accepted end to end.", verification: "Outcome demonstration" }],
+          dependencies: [], story_points: "10", hours: "60",
+          tasks: [{
+            id: "JIRA-1", requirement_ids: ["R-001"], title: "Reviewed task 1", primary_role: "senior", coverage_key: "functional.build",
+            story_points: "10", hours_per_story_point: "6", hours: "60", dependencies: [],
+            acceptance_criteria: [{ id: "AC-101", statement: "Task 1 satisfies its reviewed outcome.", verification: "Reviewed acceptance test" }],
+            evidence_basis: { status: "judgment", note: "Task-specific rate reviewed with actual delivery evidence.", sources: [] },
+          }],
+        }],
+      },
+    },
+  } as EngineRun;
+  setup({ run });
+
+  expect(await screen.findByText("Methodology")).toBeTruthy();
+  expect(screen.getByText("Story points", { selector: "span" })).toBeTruthy();
+  const pricing = await screen.findByTestId("story-point-pricing");
+  expect(within(pricing).getByText("BLOCK-A — Coherent outcome A")).toBeTruthy();
+  expect(within(pricing).getByText("JIRA-1 — Reviewed task 1")).toBeTruthy();
+  expect(within(pricing).getByText("Within 100-hour cap")).toBeTruthy();
+  expect(within(pricing).getByText(/AC-101: Task 1 satisfies its reviewed outcome/)).toBeTruthy();
+  expect(within(pricing).getByText(/Task-specific rate reviewed with actual delivery evidence/)).toBeTruthy();
 });

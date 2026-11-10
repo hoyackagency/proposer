@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Add the defensible-estimation tools to the proposer MCP tool allowlist of a Hermes profile's config.yaml.
 
-The names are TOOLS below: the baseline tools, explain_engine_calculation, verify_engine_run, replay_engine_run,
-list_estimate_audit and the four findings/independent-check tools. Same behavior as ceo_allow_cover_tools.py (whose list parser it reuses): timestamped backup next
-to the config, textual insert after the last entry of mcp_servers.proposer.tools.include, unified diff, idempotent.
+The names are TOOLS below: the baseline, calculation, audit, findings, independent-check, AI/compute catalog and
+sensitivity-comparison tools. Same behavior as ceo_allow_cover_tools.py (whose list parser it reuses): timestamped
+backup next to the config, textual insert after the last entry of mcp_servers.proposer.tools.include, unified diff,
+idempotent.
 
 Usage: python3 backend/scripts/ceo_allow_estimation_tools.py ~/.hermes/profiles/ceo/config.yaml
 
@@ -24,7 +25,9 @@ from ceo_allow_cover_tools import ITEM, _include_block  # noqa: E402
 TOOLS = ("create_estimate_baseline", "list_estimate_baselines", "get_estimate_baseline", "review_estimate_baseline",
          "freeze_estimate_baseline", "supersede_estimate_baseline", "explain_engine_calculation",
          "verify_engine_run", "replay_engine_run", "list_estimate_audit", "get_engine_run_findings",
-         "record_independent_check", "list_independent_checks", "reconcile_independent_check")
+         "record_independent_check", "list_independent_checks", "reconcile_independent_check",
+         "list_ai_assumptions", "list_compute_price_catalog", "create_estimate_comparison",
+         "get_estimate_comparison", "list_estimate_comparisons")
 
 
 def main(argv: list[str]) -> int:

@@ -1,14 +1,15 @@
 """Background writes and the pipeline cap (spec B1).
 
-``POST …/agents/write-from-input`` and ``…/write-proposal`` take ``?background=true``: the route queues a WriteJob and
-answers 202 at once, and the caller polls ``GET …/agents/write-jobs/{id}``. The write worker claims the oldest queued
-job while fewer than ``settings.pipeline_concurrency`` jobs are running and runs each in a daemon thread of its own.
+Proposal writes and planning-document generation queue a WriteJob and answer 202 at once; the caller polls
+``GET …/agents/write-jobs/{id}``. The write worker claims the oldest queued job while fewer than
+``settings.pipeline_concurrency`` jobs are running and runs each in a daemon thread of its own.
 
-The synchronous routes and the job run the same body: ``prepare`` (the write-from-input notes and request, or the
-write-proposal request) then ``call_writer``; ``run_write`` is the two together. A write survives a client disconnect.
-A backend restart cannot finish a write, so at startup ``recover_interrupted`` settles every running job by its
-recorded writer run: completed if the run completed, failed with the run's error if it failed, otherwise failed (with
-the run while that is still running) with one message asking for the write again. Queued jobs wait for the worker.
+The synchronous routes and the job run the same body: ``prepare`` (the kind-specific request and immutable snapshot,
+saving write-from-input notes only for that legacy kind) then ``call_writer``; ``run_write`` is the two together. A
+write survives a client disconnect. A backend restart cannot finish a write, so at startup ``recover_interrupted``
+settles every running job by its recorded writer run: completed if the run completed, failed with the run's error if
+it failed, otherwise failed (with the run while that is still running) with one message asking for the write again.
+Queued jobs wait for the worker.
 
 Every stored error is redacted (hermes_client.redact); payloads, prompts and model output never reach a log line.
 """
@@ -32,8 +33,9 @@ from sqlmodel import Session, select
 from app.models import AgentRun, Proposal, QARecord
 from app.models.proposal_source import ProposalDefinitionSnapshot
 from app.models.write_job import ACTIVE, WRITE_KINDS, WriteJob
+from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
-from app.services import proposal_writer_service
+from app.services import llm_ledger, proposal_writer_service
 from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
 from app.services.proposal_definition import DefinitionInput
@@ -69,16 +71,27 @@ def _now() -> datetime:
 
 # --- the shared body ----------------------------------------------------------------------------------------------
 
-Prepared = tuple[ProposalWriterRequest | None, DefinitionInput | None]
+Prepared = tuple[ProposalWriterRequest | PlanningGenerateRequest | None, DefinitionInput | None]
+WritePayload = dict | ProposalWriterRequest | PlanningGenerateRequest | None
 
 
-def prepare(session: Session, proposal_id: UUID, kind: str,
-            payload: dict | ProposalWriterRequest | None) -> Prepared:
+def snapshot_definition(session: Session, proposal_id: UUID, snapshot_id: UUID) -> DefinitionInput:
+    snapshot = session.get(ProposalDefinitionSnapshot, snapshot_id)
+    if snapshot is None or snapshot.proposal_id != proposal_id:
+        raise SnapshotNotFound()
+    return DefinitionInput(snapshot.id, snapshot.text)
+
+
+def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayload) -> Prepared:
     """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here."""
     if kind == "write_proposal":
         if payload is None or isinstance(payload, ProposalWriterRequest):
             return payload, None
         return (ProposalWriterRequest.model_validate(payload) if payload else None), None
+    if kind == "planning_documents":
+        request = (payload if isinstance(payload, PlanningGenerateRequest)
+                   else PlanningGenerateRequest.model_validate(payload or {}))
+        return request, snapshot_definition(session, proposal_id, request.definition_snapshot_id)
     if kind != "write_from_input":
         raise ValueError(f"unknown write kind {kind!r}")
     request = (payload if isinstance(payload, ProposalWriterInputRequest)
@@ -86,10 +99,7 @@ def prepare(session: Session, proposal_id: UUID, kind: str,
     definition = None
     if request.definition_snapshot_id is not None:
         # Source-backed Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not written.
-        snapshot = session.get(ProposalDefinitionSnapshot, request.definition_snapshot_id)
-        if snapshot is None or snapshot.proposal_id != proposal_id:
-            raise SnapshotNotFound()
-        definition = DefinitionInput(snapshot.id, snapshot.text)
+        definition = snapshot_definition(session, proposal_id, request.definition_snapshot_id)
     else:
         upsert_input_record(session, proposal_id, request.input_text)
         LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
@@ -117,16 +127,20 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
                 on_run_created: Callable[[AgentRun], None] | None = None) -> AgentRun:
     """Run the writer on a prepared request. ``writer`` is the route's own name for it, so a patch there applies.
     ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved."""
-    writer = writer or proposal_writer_service.run_proposal_writer
     request, definition = prepared
-    # The legacy call is unchanged; only a source-backed Generate passes the snapshot.
+    if isinstance(request, PlanningGenerateRequest):
+        from app.services.planning_documents.generate import generate_documents
+
+        writer = writer or generate_documents
+    else:
+        writer = writer or proposal_writer_service.run_proposal_writer
     kwargs = {"definition": definition} if definition else {}
     if on_run_created is not None:
         kwargs["on_run_created"] = on_run_created
     return writer(session, proposal_id, request, **kwargs)
 
 
-def run_write(session: Session, proposal_id: UUID, kind: str, payload: dict | ProposalWriterRequest | None,
+def run_write(session: Session, proposal_id: UUID, kind: str, payload: WritePayload,
               *, writer=None, on_run_created: Callable[[AgentRun], None] | None = None) -> AgentRun:
     """One write, exactly as the synchronous route runs it (the route calls the same two steps)."""
     return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload), writer=writer,
@@ -185,10 +199,12 @@ def job_active(session: Session, proposal_id: UUID) -> bool:
 
 
 def writer_running(session: Session, proposal_id: UUID) -> bool:
-    """Whether a proposal_writer run for the proposal is running (a synchronous write, or a job's own run)."""
-    return session.exec(select(AgentRun.id).where(AgentRun.proposal_id == proposal_id,
-                                                  AgentRun.agent_name == "proposal_writer",
-                                                  AgentRun.status == "running")).first() is not None
+    """Whether a proposal or planning-document writer run is active for the proposal."""
+    return session.exec(select(AgentRun.id).where(
+        AgentRun.proposal_id == proposal_id,
+        AgentRun.agent_name.in_(("proposal_writer", "planning_documents")),
+        AgentRun.status == "running",
+    )).first() is not None
 
 
 def refuse_sync_write(session: Session, proposal_id: UUID) -> None:
@@ -300,7 +316,7 @@ def execute(engine, job_id: UUID) -> None:
     """Run one claimed job in a session of its own and record its writer run, status and redacted error.
 
     The writer run id is recorded on the job the moment the writer saves its running row (on_run_created), so a
-    restart or a failure settles exactly that run and never another proposal_writer run of the same proposal."""
+    restart or a failure settles exactly that run and never another run of the same proposal."""
     with Session(engine, expire_on_commit=False) as session:
         job = session.get(WriteJob, job_id)
         if job is None or job.status != "running":
@@ -402,6 +418,7 @@ def _settle_by_run(session: Session, job: WriteJob, now: datetime, message: str)
         job.status, job.error = "failed", redact(run.error_message) if run.error_message else message
     else:
         if run is not None and run.status == "running":
+            run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
             run.status, run.error_message, run.completed_at = "failed", message, now
             session.add(run)
         job.status, job.error = "failed", message
@@ -447,17 +464,17 @@ def recover_at_startup(engine) -> int:
 
 
 def fail_orphaned_writer_runs(engine) -> int:
-    """At startup: every proposal_writer run still running that is not the recorded run of a queued or running job fails
-    with INTERRUPTED. One backend process runs every write, so at startup such a run (a synchronous write a restart cut)
-    is dead; left running it would block background writes for its proposal (enqueue's writer_running) for good."""
+    """Fail proposal and planning-document runs cut by a restart unless an active job owns their recovery."""
     with Session(engine) as session:
         owned = set(session.exec(select(WriteJob.agent_run_id).where(WriteJob.status.in_(ACTIVE),
                                                                      WriteJob.agent_run_id.is_not(None))).all())
-        runs = [run for run in session.exec(select(AgentRun).where(AgentRun.agent_name == "proposal_writer",
-                                                                   AgentRun.status == "running"))
-                if run.id not in owned]
+        runs = [run for run in session.exec(select(AgentRun).where(
+            AgentRun.agent_name.in_(("proposal_writer", "planning_documents")),
+            AgentRun.status == "running",
+        )) if run.id not in owned]
         now = _now()
         for run in runs:
+            run.tokens_used = llm_ledger.total_tokens(agent_run_id=run.id)[0]
             run.status, run.error_message, run.completed_at = "failed", INTERRUPTED, now
             session.add(run)
         session.commit()

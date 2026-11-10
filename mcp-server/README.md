@@ -77,13 +77,39 @@ Recordings and sources (read and review only; upload and Start transcription are
 `list_recordings`, `list_sources`, `review_source`, `get_definition_preview`, `create_definition_snapshot`, then
 `write_proposal_from_input(definition_snapshot_id=...)`.
 
+Planning documents (optional, versioned drafts): `get_planning_document_catalog`,
+`list_planning_documents`, `update_planning_document_settings`, `generate_planning_documents`,
+`get_planning_document`, `edit_planning_document`, `review_planning_document`,
+`set_planning_document_selection`, and `download_planning_document`. Apply a profile only with
+`apply_profile=true`; otherwise settings updates change only the fields supplied, and
+`clear_max_block_hours=true` explicitly removes the cap. Generation starts from an immutable definition
+snapshot and returns immediately with a background job: poll the existing `get_write_job` until `completed`
+or `failed`. A failed job can retain earlier successful drafts; inspect its linked `planning_documents`
+agent run for per-kind errors before deciding what to regenerate.
+
+Generated planning content needs review. Read the exact current version before calling
+`review_planning_document`; that operation records a visible **agent** review, not owner approval. Only a
+reviewed version can be selected as a proposal source. Editing creates a new draft and archives previous
+sources without changing old definition snapshots. Downloads render the same structured JSON as Markdown
+and JSON for every kind, plus OpenAPI YAML, database ERD SVG, and Jira CSV where available. The download
+tool returns content and a direct URL; it does not write local files or synchronize with Jira.
+
 Defensible estimation: `create_estimate_baseline`, `list_estimate_baselines`, `get_estimate_baseline`,
 `review_estimate_baseline`, `freeze_estimate_baseline`, `supersede_estimate_baseline` manage the baseline an engine run
 can bind to (`run_engines` accepts `inputs.baseline_id` of a frozen baseline). `explain_engine_calculation` reads a run's
 calculation trace (optionally one `node_id` with its children), `verify_engine_run` checks the stored hashes,
 `replay_engine_run` re-runs the engines over the run's archived inputs and constants, and `list_estimate_audit` lists the
 audit trail. `get_engine_run_findings` lists the evidence findings of any run, and `record_independent_check`,
-`list_independent_checks` and `reconcile_independent_check` manage independent checks of a run's P50. Every request carries `X-Proposer-Channel: mcp` so the audit records the channel.
+`list_independent_checks` and `reconcile_independent_check` manage independent checks of a run's P50.
+`list_ai_assumptions` reads the live AI catalog with original metrics, evidence and transfer limitations;
+`list_compute_price_catalog` reads the internal compute catalog (an empty catalog means no reviewed prices, not zero
+cost). `create_estimate_comparison`, `get_estimate_comparison` and `list_estimate_comparisons` create and read immutable
+sensitivity scenarios with separate effort, schedule, internal-cost and selling-price deltas. Comparison runs cannot be
+adopted or offered, even with an owner exception. `run_engines` documents the Phase 3 `ai`, `risk_model`, `compute` and
+`quote_policy` inputs. Agents must not set `approved_for_offer`, invent a reviewer, or write an offer exception without
+explicit owner instruction; warn/info findings stay visible without becoming Phase 4 blocks. Compute prices, labor,
+delivery cost, margin, markup and comparison cost deltas are internal, not client-safe. Every request carries
+`X-Proposer-Channel: mcp` so the audit records the channel.
 
 Documents: `generate_document`, `list_documents`, `get_document_preview`,
 `get_document_download_url`

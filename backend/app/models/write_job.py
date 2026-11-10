@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Index, Text, text
 from sqlmodel import Column, Field, SQLModel
 
-WRITE_KINDS = ("write_from_input", "write_proposal")
+WRITE_KINDS = ("write_from_input", "write_proposal", "planning_documents")
 ACTIVE = ("queued", "running")
 _ACTIVE_SQL = text("status IN ('queued', 'running')")
 
@@ -29,7 +29,7 @@ class WriteJob(SQLModel, table=True):
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     proposal_id: UUID = Field(foreign_key="proposal.id", ondelete="CASCADE", index=True)
-    kind: str  # write_from_input | write_proposal
+    kind: str  # write_from_input | write_proposal | planning_documents
     payload_json: str = Field(default="{}", sa_column=Column(Text, nullable=False))
     status: str = Field(default="queued", index=True)  # queued | running | completed | failed
     agent_run_id: UUID | None = None

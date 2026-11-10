@@ -58,6 +58,13 @@ CASCADE_FKS_0012 = ("estimate_check_proposal_id_fkey", "estimate_check_run_id_fk
                     "estimate_check_reconciliation_check_id_fkey")
 # 0013_write_jobs: a background write goes with its proposal.
 CASCADE_FKS_0013 = ("write_job_proposal_id_fkey",)
+# 0014_estimate_comparisons: comparisons go with their proposal and either linked run.
+CASCADE_FKS_0014 = ("estimate_comparison_proposal_id_fkey", "estimate_comparison_base_run_id_fkey",
+                    "estimate_comparison_scenario_run_id_fkey")
+# 0015_planning_documents: documents go with their proposal and versions go with their document.
+CASCADE_FKS_0015 = ("planning_document_proposal_id_fkey", "planning_document_version_document_id_fkey")
+SET_NULL_FKS_0015 = ("planning_document_version_definition_snapshot_id_fkey",
+                     "planning_document_version_agent_run_id_fkey")
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -224,8 +231,11 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 39
-    assert actions == {**{name: "c" for name in CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 + CASCADE_FKS_0013}, **{name: "n" for name in SET_NULL_FKS + SET_NULL_FKS_0011}, RESTRICT_FK: "r"}
+    assert len(actions) == 46
+    cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
+                CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015)
+    set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015
+    assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
     with postgres.connect() as connection:
@@ -344,6 +354,64 @@ def test_0013_write_jobs_up_down(postgres) -> None:
 
     _alembic(postgres, "downgrade", "0012")
     assert "write_job" not in inspect(postgres).get_table_names()
+
+
+def test_0014_estimate_comparisons_up_down(postgres) -> None:
+    """0014: comparisons match the model, cascade from proposal/base/scenario and uniquely own their scenario run."""
+    _alembic(postgres, "upgrade", "0013")
+    assert "estimate_comparison" not in inspect(postgres).get_table_names()
+    _alembic(postgres, "upgrade", "0014")
+    inspector = inspect(postgres)
+    assert {c["name"] for c in inspector.get_columns("estimate_comparison")} == {
+        c.name for c in SQLModel.metadata.tables["estimate_comparison"].columns}
+    actions = _delete_actions(postgres)
+    assert {actions[name] for name in CASCADE_FKS_0014} == {"c"}
+    assert any(constraint["column_names"] == ["scenario_run_id"]
+               for constraint in inspector.get_unique_constraints("estimate_comparison"))
+    assert {"ix_estimate_comparison_proposal_id", "ix_estimate_comparison_base_run_id"} <= {
+        index["name"] for index in inspector.get_indexes("estimate_comparison")}
+
+    _alembic(postgres, "downgrade", "0013")
+    assert "estimate_comparison" not in inspect(postgres).get_table_names()
+
+
+def test_0015_planning_documents_up_down(postgres) -> None:
+    """0015 preserves legacy proposal defaults and adds the document/version tables and foreign keys."""
+    _alembic(postgres, "upgrade", "0001")
+    with postgres.begin() as connection:
+        ids = live_shaped_rows(connection)
+    _alembic(postgres, "upgrade", "0014")
+    assert not {"planning_document", "planning_document_version"} & set(inspect(postgres).get_table_names())
+
+    _alembic(postgres, "upgrade", "0015")
+    assert _head() == _revision(postgres) == "0015"
+    with postgres.connect() as connection:
+        settings = connection.execute(text(
+            "SELECT document_profile, planning_document_kinds_json, bidding_methodology, max_block_hours "
+            "FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]}).one()
+    assert tuple(settings) == ("general", "[]", "sfp", None)
+
+    inspector = inspect(postgres)
+    for name in ("planning_document", "planning_document_version"):
+        assert {c["name"] for c in inspector.get_columns(name)} == {
+            c.name for c in SQLModel.metadata.tables[name].columns}
+    actions = _delete_actions(postgres)
+    assert {actions[name] for name in CASCADE_FKS_0015} == {"c"}
+    assert {actions[name] for name in SET_NULL_FKS_0015} == {"n"}
+    assert any(constraint["column_names"] == ["proposal_id", "kind"]
+               for constraint in inspector.get_unique_constraints("planning_document"))
+    assert any(constraint["column_names"] == ["document_id", "version"]
+               for constraint in inspector.get_unique_constraints("planning_document_version"))
+    assert {"ix_planning_document_proposal_id"} <= {
+        index["name"] for index in inspector.get_indexes("planning_document")}
+    assert {"ix_planning_document_version_document_id"} <= {
+        index["name"] for index in inspector.get_indexes("planning_document_version")}
+
+    _alembic(postgres, "downgrade", "0014")
+    inspector = inspect(postgres)
+    assert not {"planning_document", "planning_document_version"} & set(inspector.get_table_names())
+    assert not {"document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours"} & {
+        c["name"] for c in inspector.get_columns("proposal")}
 
 
 def test_cascade_delete_on_postgres(postgres) -> None:

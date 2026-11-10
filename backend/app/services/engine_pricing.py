@@ -4,9 +4,10 @@ import json
 import logging
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.models.engine_run import EngineRun
 from app.services.engine_runs.calendar import end_date
@@ -18,12 +19,16 @@ class OfferView(BaseModel):
     row: dict
     milestones: list[dict]
     hours: dict[str, str]
+    priced_percentile: int = 70
+    phase3: bool = False
     start_date: str
     target_date: str | None = None
     uses_premium: bool = False
     alternatives: list[dict] = []
     milestone_dates: list[dict] = []
     target: dict | None = None  # WS6: {"date", "verdict", "chain_end"} when the run has a target date
+    bidding_methodology: Literal["story_points"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    delivery_blocks: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConflictError(ValueError):
@@ -165,12 +170,15 @@ def _view(run: EngineRun, row: dict, client: dict) -> OfferView:
     holidays = frozenset(date.fromisoformat(d) for d in inputs.get("capacity", {}).get("holidays", []))
     return OfferView(
         run_id=str(run.id), row=row, milestones=milestones, hours=client["hours"],
+        priced_percentile=client.get("priced_percentile", 70),
+        phase3="uncertainty" in run.outputs,
         start_date=client["start_date"], target_date=client.get("target_date"),
         uses_premium=any(r in premium for m in milestones for r in m["r_ids"]),
         alternatives=_alternatives(client["menu"], row),
         milestone_dates=_milestone_dates(date.fromisoformat(client["start_date"]), Decimal(row.get("elapsed_weeks", row["weeks"])), milestones,
                                          holidays, date.fromisoformat(row["end_date"])),
         target=client.get("target"),
+        bidding_methodology=client.get("bidding_methodology"), delivery_blocks=client.get("delivery_blocks"),
     )
 
 
@@ -188,7 +196,8 @@ def _resolve_charts(session, proposal, draft, view, mask=None):
 
     if not chart_service.wanted(session, proposal, draft):
         return None
-    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)), kinds=chart_service.data.ENGINE_KINDS, mask=mask)
+    return chart_service.resolve(view, session.get(EngineRun, UUID(view.run_id)),
+                                 kinds=chart_service.data.engine_kinds_for(view), mask=mask)
 
 
 def bind_standard(session, proposal, draft, *, charts: bool = False, mask=None):
@@ -209,7 +218,8 @@ def bind_standard(session, proposal, draft, *, charts: bool = False, mask=None):
     scope = draft.milestone_scope
     amounts = view.row["milestone_amounts"]
     model = PricingCostModel(
-        billing_rate=float(view.row["unit"]), total_hours=float(view.hours["P70"]), total_budget=float(view.row["fee"]),
+        billing_rate=float(view.row["unit"]), total_hours=float(view.hours[f"P{view.priced_percentile}"]),
+        total_budget=float(view.row["fee"]),
         milestones=[{"milestone": m["id"], "scope": render._scope(view, scope, m), "hours": float(m["hours"]),
                      "estimate": float(amounts[m["id"]])} for m in view.milestones],
     )

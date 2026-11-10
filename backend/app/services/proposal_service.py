@@ -24,7 +24,11 @@ def proposal_detail(session: Session, proposal: Proposal) -> dict:
         if campaign:
             campaigns.append(campaign.model_dump(mode="json"))
     return {
-        **proposal.model_dump(exclude={"bid_context_json", "msa_fields_json", "payment_terms_json", "experience_json", "engine_offer_json"}),
+        **proposal.model_dump(exclude={
+            "bid_context_json", "msa_fields_json", "payment_terms_json", "experience_json", "engine_offer_json",
+            "planning_document_kinds_json",
+        }),
+        "planning_document_kinds": proposal.planning_document_kinds,
         "experience": proposal.experience,
         "engine_offer": proposal.engine_offer,
         "payment_terms": proposal.payment_terms,

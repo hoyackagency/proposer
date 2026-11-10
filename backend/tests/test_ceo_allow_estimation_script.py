@@ -12,7 +12,9 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ceo_allow_estimation
 NAMES = ["create_estimate_baseline", "list_estimate_baselines", "get_estimate_baseline", "review_estimate_baseline",
          "freeze_estimate_baseline", "supersede_estimate_baseline", "explain_engine_calculation",
          "verify_engine_run", "replay_engine_run", "list_estimate_audit", "get_engine_run_findings",
-         "record_independent_check", "list_independent_checks", "reconcile_independent_check"]
+         "record_independent_check", "list_independent_checks", "reconcile_independent_check",
+         "list_ai_assumptions", "list_compute_price_catalog", "create_estimate_comparison",
+         "get_estimate_comparison", "list_estimate_comparisons"]
 
 
 def run(path: Path) -> subprocess.CompletedProcess:

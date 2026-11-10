@@ -50,6 +50,21 @@ export async function request<T>(path: string, options: RequestInit = {}, timeou
   }
 }
 
+async function requestText(path: string): Promise<string> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${API_BASE}${path}`, { signal: controller.signal });
+    if (!response.ok) {
+      const detail = await response.text();
+      throw new HttpError(response.status, detail || response.statusText);
+    }
+    return response.text();
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 /** Readable message from a failed request: FastAPI returns {"detail": ...} bodies. */
 export function errorDetail(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error ?? "");
@@ -198,6 +213,10 @@ export type Proposal = {
   payment_terms?: PaymentTerms | null;
   experience?: ExperienceSelection;
   source_backed?: boolean;
+  document_profile?: DocumentProfile;
+  planning_document_kinds?: PlanningDocumentKind[];
+  bidding_methodology?: BiddingMethodology;
+  max_block_hours?: number | null;
 };
 
 export type DateRange = { start: string; end: string; label?: "Freeze" | "Blackout" };
@@ -328,6 +347,180 @@ export type PlanningPricingTable = {
   audit_flags: string[];
 };
 
+export type PlanningDocumentKind =
+  | "lean_canvas"
+  | "brd"
+  | "frd"
+  | "nfr"
+  | "ux"
+  | "backend"
+  | "openapi"
+  | "database"
+  | "jira_register"
+  | "jira_plan";
+export type DocumentProfile = "general" | "software_development" | "planning" | "gov";
+export type BiddingMethodology = "sfp" | "story_points" | "bottom_up" | "mixed";
+export type PlanningDownloadFormat = "markdown" | "json" | "yaml" | "svg" | "csv";
+
+export type PlanningSettings = {
+  profile: DocumentProfile;
+  kinds: PlanningDocumentKind[];
+  methodology: BiddingMethodology;
+  max_block_hours: number | null;
+};
+
+export type PlanningSettingsUpdate = Partial<Omit<PlanningSettings, "max_block_hours">> & {
+  max_block_hours?: number | null;
+  apply_profile?: boolean;
+};
+
+export type PlanningCatalogItem = {
+  kind: PlanningDocumentKind;
+  title: string;
+  order: number;
+  formats: PlanningDownloadFormat[];
+  dependencies: PlanningDocumentKind[];
+};
+
+export type PlanningCatalog = { settings: PlanningSettings; items: PlanningCatalogItem[] };
+
+export type PlanningDocumentVersion = {
+  id: string;
+  version: number;
+  status: "draft" | "reviewed" | string;
+  content_sha256: string;
+  definition_snapshot_id: string | null;
+  agent_run_id: string | null;
+  channel: "owner" | "agent" | string;
+  created_at: string;
+  reviewed_at: string | null;
+};
+
+export type PlanningDocument = {
+  id: string;
+  proposal_id: string;
+  kind: PlanningDocumentKind;
+  title: string;
+  selected: boolean;
+  current_version: number;
+  created_at: string;
+  updated_at: string;
+  formats: PlanningDownloadFormat[];
+  content: Record<string, unknown> | null;
+  source_id: string | null;
+  versions: PlanningDocumentVersion[];
+};
+
+export type WriteJob = {
+  id: string;
+  proposal_id: string;
+  kind: string;
+  status: "queued" | "running" | "completed" | "failed" | string;
+  agent_run_id: string | null;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  held: string | null;
+};
+
+export type PlanningGenerateRequest = {
+  definition_snapshot_id: string;
+  kinds: PlanningDocumentKind[];
+  hermes_profile?: string;
+};
+
+export type PlanningSourceRef = {
+  source_id: string;
+  title: string;
+  locator: string;
+  excerpt: string;
+};
+export type PlanningEvidenceBasis = {
+  status: EvidenceStatus | "not_provided" | string;
+  note: string;
+  sources: PlanningSourceRef[];
+};
+export type AcceptanceCriterion = {
+  id: string;
+  statement: string;
+  verification: string;
+};
+export type RequirementTrace = { id: string; title: string };
+export type ComplexityDriver = {
+  name: string;
+  description: string;
+  evidence: PlanningEvidenceBasis;
+};
+export type StoryPointMethodology = {
+  name: "story_points";
+  assumptions: string[];
+  calibration_status: "not_calibrated";
+  sources: PlanningSourceRef[];
+};
+export type JiraTask = {
+  id: string;
+  epic_id: string;
+  requirement_ids: string[];
+  title: string;
+  prd_description: string;
+  acceptance_criteria: AcceptanceCriterion[];
+  dependencies: string[];
+  primary_role: string;
+  coverage_key: string;
+  story_points: string;
+  hours_per_story_point: string;
+  evidence_basis: PlanningEvidenceBasis;
+};
+export type JiraEpic = {
+  id: string;
+  title: string;
+  outcome: string;
+  requirement_ids: string[];
+};
+export type DeliveryBlock = {
+  id: string;
+  title: string;
+  epic_id: string;
+  primary_role: string;
+  task_ids: string[];
+  acceptance_criteria: AcceptanceCriterion[];
+  dependencies: string[];
+  story_points: string;
+  hours: string;
+};
+export type JiraPlan = {
+  functional_requirements: RequirementTrace[];
+  epics: JiraEpic[];
+  tasks: JiraTask[];
+  delivery_blocks: DeliveryBlock[];
+  complexity_drivers: ComplexityDriver[];
+  methodology: StoryPointMethodology;
+  sources: PlanningSourceRef[];
+};
+export type JiraRegisterRow = JiraTask & { hours: string; delivery_block_id: string };
+export type JiraRegister = { plan: JiraPlan };
+export type ComplexityFactor = {
+  name: string;
+  document_kind: PlanningDocumentKind;
+  weight: string;
+  score: string | null;
+  status: "provided" | "not_provided";
+  evidence: PlanningEvidenceBasis;
+  calibration_status: "not_calibrated";
+};
+export type ComplexityAnalysis = {
+  factors: ComplexityFactor[];
+  missing_documents: PlanningDocumentKind[];
+  calibration_status: "not_calibrated";
+  notes: string[];
+};
+export type StoryPointTask = Omit<JiraTask, "epic_id" | "prd_description"> & { hours: string };
+export type StoryPointDeliveryBlock = Omit<DeliveryBlock, "task_ids"> & {
+  package_id: string;
+  tasks: StoryPointTask[];
+};
+
 export type GeneratedDocument = {
   id: string;
   proposal_id: string;
@@ -377,10 +570,171 @@ export class ExportBlockedError extends Error {
   }
 }
 
-export type EngineRunSummary = { id: string; created_at: string; created_by: string; status: string; reason: string | null; p70_hours: string | null; adopted: boolean };
+export type EngineRunSummary = {
+  id: string; created_at: string; created_by: string; status: string; reason: string | null; p70_hours: string | null;
+  adopted: boolean; scenario_only: boolean;
+};
 export type EngineMenuRow = {
   row_id: string; resources: number; pace: string; priced: boolean; selectable: boolean; advice: string | null;
   unit?: string; fee?: string; weeks?: string; end_date?: string; meets_target?: boolean; recommended: boolean;
+};
+export type EngineUseStatus = "committed" | "scenario_only";
+export type EngineApplicability = "unreviewed" | "reviewed_scenario" | "approved_for_offer";
+export type EngineAiTarget = { package_id: string; coverage_key: string; r_id: string | null };
+export type EngineAiApplication = {
+  assumption_id: string;
+  parameter_type?: "throughput_multiplier" | "time_ratio" | null;
+  effect?: string | null;
+  targets: EngineAiTarget[];
+  transfer_rationale: string;
+  applicability: { status: EngineApplicability; rationale: string; reviewer: string | null };
+  incremental_evidence?: string | null;
+  oversight: Array<{
+    key: "ai_oversight.orchestration" | "ai_oversight.review" | "ai_oversight.rework";
+    disposition: "source_included" | "package" | "not_applicable";
+    package_id?: string | null;
+    reason: string;
+  }>;
+};
+export type EngineAiAdjustment = {
+  target: EngineAiTarget;
+  application_index: number;
+  item_id?: string;
+  line_index?: number;
+  assumption_id: string;
+  assumption_version: string;
+  parameter_type: "throughput_multiplier" | "time_ratio";
+  effect: string;
+  original_metric: string;
+  baseline_eligible: string;
+  adjusted_eligible: string;
+  unaffected: string;
+  baseline: string;
+  resultant: string;
+  savings: string;
+  added: string;
+  adjustment: string;
+  evidence_status: EvidenceStatus;
+  use_status: EngineUseStatus;
+  warnings: string[];
+  formula: string;
+  assertion: string;
+};
+export type EngineAiOutput = { adjustments: EngineAiAdjustment[]; use_status: EngineUseStatus; warnings: string[] };
+export type EngineRiskBasis = { status: EvidenceStatus; note: string; source_id: string | null; locator: string | null };
+export type EngineRiskAllocation = { package_id: string; share: string };
+export type EnginePackageUncertainty = {
+  package_id: string;
+  distribution: "point_mass" | "split_lognormal";
+  p50: string;
+  p10: string | null;
+  p90: string | null;
+  rationale: string | null;
+  basis: EngineRiskBasis;
+  driver_id: string | null;
+  loading: string;
+};
+export type EngineRiskEvent = {
+  risk_id: string;
+  title: string;
+  driver: string;
+  owner: string;
+  probability: string;
+  low_hours: string;
+  mode_hours: string;
+  high_hours: string;
+  treatment: string;
+  allocations: EngineRiskAllocation[];
+  impact_basis: EngineRiskBasis;
+  overlap: "included_baseline" | "separate" | "unknown";
+};
+export type EngineRiskAllowance = {
+  hours: string;
+  allocations: EngineRiskAllocation[];
+  basis: EngineRiskBasis;
+  risk_ids: string[];
+};
+export type EngineRiskModel = {
+  trials: number | null;
+  seed: number | null;
+  packages: EnginePackageUncertainty[];
+  drivers: Array<{ driver_id: string; title: string }>;
+  events: EngineRiskEvent[];
+  allowances: EngineRiskAllowance[];
+};
+export type EngineRiskOutput = {
+  method: "monte_carlo";
+  model: EngineRiskModel;
+  algorithm: string;
+  quantile_rule: string;
+  allocation_rule: string;
+  trials: number;
+  seed: number;
+  totals: Record<string, string>;
+  allocation_weights: Record<string, string>;
+  converged: boolean;
+  convergence: {
+    converged: boolean;
+    rule: string;
+    threshold: string;
+    batches: Record<string, { batch_quantiles: string[]; relative_spread: string }>;
+  };
+  use_status: EngineUseStatus;
+  warnings: string[];
+};
+export type EngineUncertainty = {
+  method: string;
+  label: string;
+  quote_policy: { version: string; percentile: 50 | 70 | 80 };
+  modeled_percentile: 50 | 70 | 80;
+  scenario_range: Record<string, string>;
+  measured_coverage: "not_assessed";
+  calibration: "not_validated";
+  use_status: EngineUseStatus;
+};
+export type EngineScenario = {
+  base_run_id: string;
+  comparison_id: string;
+  driver: ComparisonDriverKind;
+  parameters: Record<string, string>;
+  preserve_legacy_ai?: boolean;
+  use_status: "scenario_only";
+};
+export type EngineComputeLine = {
+  usage_id: string;
+  kind: string;
+  status: "calculated" | "not_calculated";
+  reason: string | null;
+  quantity: string | null;
+  unit: string;
+  price_id: string | null;
+  price_version: string | null;
+  provider: string | null;
+  model: string | null;
+  price_per_unit: string | null;
+  currency: string | null;
+  effective_from: string | null;
+  effective_to: string | null;
+  price_basis: string | null;
+  billing_role: string | null;
+  bundle_id: string | null;
+  basis: string | null;
+  amount: string | null;
+  display_amount: string | null;
+};
+export type EngineComputeBudget = {
+  purpose: "proposal" | "implementation" | "operation";
+  catalog_version: string;
+  status: "calculated" | "not_calculated";
+  currency: string | null;
+  lines: EngineComputeLine[];
+  known_subtotal: string;
+  display_known_subtotal: string;
+  allowance: string;
+  display_allowance: string;
+  total: string | null;
+  display_total: string | null;
+  reasons: string[];
 };
 export type EngineRun = EngineRunSummary & {
   proposal_id: string;
@@ -389,17 +743,39 @@ export type EngineRun = EngineRunSummary & {
   legacy_evidence_status?: string | null;
   inputs_sha256?: string | null;
   outputs_sha256?: string | null;
+  artifacts_sha256?: string | null;
+  versions?: Record<string, string>;
+  inputs?: {
+    ai?: { applications: EngineAiApplication[] } | null;
+    capacity?: { role_availability?: Partial<Record<EngineRole, string>> | null };
+    packages?: Array<{ package_id: string; method: string }>;
+    bidding_methodology?: "story_points";
+    delivery_block_cap_hours?: string;
+    delivery_blocks?: StoryPointDeliveryBlock[];
+  };
   outputs: {
-    client?: { hours: Record<string, string>; menu: EngineMenuRow[]; recommended: string | null; target_date: string | null };
+    client?: {
+      hours: Record<string, string>;
+      menu: EngineMenuRow[];
+      recommended: string | null;
+      target_date: string | null;
+      bidding_methodology?: BiddingMethodology;
+      delivery_blocks?: StoryPointDeliveryBlock[];
+    };
     internal?: {
       rows: Array<Record<string, unknown>>;
       economics?: EngineEconomics[];
       economics_note?: string;
       correlated_diagnostic?: CorrelatedDiagnostic;
+      compute?: EngineComputeBudget[];
     };
     packages?: EnginePackage[];
     coverage?: EngineCoverageOutput;
     benchmarks?: EngineBenchmarks;
+    ai?: EngineAiOutput | null;
+    risk?: EngineRiskOutput | null;
+    uncertainty?: EngineUncertainty;
+    scenario?: EngineScenario;
   };
 };
 
@@ -428,6 +804,88 @@ export type EngineEconomics = {
   price: string; margin: string | null; markup: string | null; note?: string;
 };
 export type CorrelatedDiagnostic = { independence: string; rho: string; mean: string; sigma: string; percentiles: Record<string, string>; note: string };
+export type AiAssumption = {
+  assumption_id: string;
+  version: string;
+  parameter_type: "throughput_multiplier" | "time_ratio";
+  original_metric: string;
+  effect: string;
+  uncertainty: string;
+  source: string;
+  study_dates: string;
+  population: string;
+  tool: string;
+  harness: string;
+  model: string;
+  task_class: string;
+  measurement_boundary: string[];
+  evidence_status: EvidenceStatus;
+  evidence_strength: string;
+  default_applicability: EngineApplicability;
+};
+export type AiAssumptionCatalog = { version: string; assumptions: AiAssumption[] };
+export type ComputePrice = {
+  price_id: string;
+  version: string;
+  provider: string;
+  model: string | null;
+  unit: string;
+  price_per_unit: string;
+  currency: string;
+  effective_from: string;
+  effective_to: string | null;
+  basis: string;
+  billing_role: string;
+  bundle_id: string | null;
+  note: string;
+};
+export type ComputePriceCatalog = { version: string; prices: ComputePrice[] };
+export type EngineRole = "project_management" | "senior" | "engineer_qa" | "devops";
+export type NoAiDriver = { kind: "no_ai" };
+export type AiEffectDriver = { kind: "ai_effect"; assumption_id: string; parameter_type: "throughput_multiplier" | "time_ratio"; effect: string };
+export type SfpSizeMultiplierDriver = { kind: "sfp_size_multiplier"; multiplier: string };
+export type PdrMultiplierDriver = { kind: "pdr_multiplier"; multiplier: string };
+export type PackageHoursMultiplierDriver = { kind: "package_hours_multiplier"; package_id: string; multiplier: string };
+export type RiskProbabilityDriver = { kind: "risk_probability"; risk_id: string; probability: string };
+export type RiskImpactMultiplierDriver = { kind: "risk_impact_multiplier"; risk_id: string; multiplier: string };
+export type RoleAvailabilityDriver = { kind: "role_availability"; role: EngineRole; hours_per_week: string };
+export type PackageWaitWeeksDriver = { kind: "package_wait_weeks"; package_id: string; wait_weeks: string };
+export type ComparisonDriver = NoAiDriver | AiEffectDriver | SfpSizeMultiplierDriver | PdrMultiplierDriver
+  | PackageHoursMultiplierDriver | RiskProbabilityDriver | RiskImpactMultiplierDriver | RoleAvailabilityDriver | PackageWaitWeeksDriver;
+export type ComparisonDriverKind = ComparisonDriver["kind"];
+export type CreateEstimateComparisonInput = { base_run_id: string; row_id: string; driver: ComparisonDriver };
+export type ComparisonMetric = {
+  status: "calculated" | "not_calculated";
+  unit: string;
+  before: string | null;
+  after: string | null;
+  delta: string | null;
+  reason: string | null;
+};
+export type ComparisonDelta = {
+  row_id: string;
+  quote_percentile: 50 | 70 | 80;
+  use_status: "scenario_only";
+  effort: ComparisonMetric;
+  schedule: { elapsed_weeks: ComparisonMetric; end_date: ComparisonMetric };
+  internal_delivery_cost: ComparisonMetric;
+  selling_price: ComparisonMetric;
+};
+export type EstimateComparison = {
+  id: string;
+  proposal_id: string;
+  base_run_id: string;
+  scenario_run_id: string;
+  row_id: string;
+  driver: ComparisonDriver;
+  delta: ComparisonDelta;
+  driver_sha256: string;
+  delta_sha256: string;
+  base_run_sha256: string;
+  scenario_run_sha256: string;
+  channel: string;
+  created_at: string;
+};
 export type EngineCheckReconciliation = { id: string; check_id: string; explanation: string; action: string; channel: string; created_at: string };
 export type EngineCheck = {
   id: string; run_id: string; method: string; author: string; independence: "independent" | "dependent";
@@ -1143,10 +1601,10 @@ export const api = {
     return uploadRequest<{ filename: string; text: string }>("/imports/extract-text", body);
   },
   proposals: () => request<Proposal[]>("/proposals"),
-  createProposal: (body: { client_id: string; title: string; proposal_template?: "default" | "gov"; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null }) =>
+  createProposal: (body: { client_id: string; title: string; proposal_template?: "default" | "gov"; project_name?: string; campaign_ids_json?: string; pricing_method?: string; billing_rate_override?: number | null; document_profile?: DocumentProfile; planning_document_kinds?: PlanningDocumentKind[]; bidding_methodology?: BiddingMethodology; max_block_hours?: number | null }) =>
     request<Proposal>("/proposals", { method: "POST", body: JSON.stringify(body) }),
   proposal: (id: string) => request<ProposalDetail>(`/proposals/${id}`),
-  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "include_charts" | "include_glance" | "include_visuals" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience">>) =>
+  updateProposal: (id: string, body: Partial<Pick<Proposal, "proposal_template" | "bid_context" | "gov_attach_msa" | "title" | "project_name" | "status" | "version" | "input_mode" | "notes" | "msa_template" | "campaign_ids_json" | "pricing_method" | "billing_rate_override" | "upwork_safe" | "include_charts" | "include_glance" | "include_visuals" | "hide_scope_limitations" | "msa_fields" | "support_annual_percent" | "payment_terms" | "experience" | "document_profile" | "planning_document_kinds" | "bidding_methodology" | "max_block_hours">>) =>
     request<Proposal>(`/proposals/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   companyProfile: () => request<CompanyProfile>("/company-profile"),
   updateCompanyProfile: (body: CompanyProfile) => request<CompanyProfile>("/company-profile", { method: "PUT", body: JSON.stringify(body) }),
@@ -1208,6 +1666,50 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ scope, billing_rate: billing_rate ?? null }),
     }),
+  planningDocumentCatalog: (proposalId: string) =>
+    request<PlanningCatalog>(`/proposals/${proposalId}/planning-documents/catalog`),
+  planningDocuments: (proposalId: string) =>
+    request<PlanningDocument[]>(`/proposals/${proposalId}/planning-documents`),
+  updatePlanningDocumentSettings: (proposalId: string, body: PlanningSettingsUpdate) =>
+    request<PlanningSettings>(`/proposals/${proposalId}/planning-documents/settings`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  generatePlanningDocuments: (proposalId: string, body: PlanningGenerateRequest) =>
+    request<WriteJob>(`/proposals/${proposalId}/planning-documents/generate?background=true`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  writeJob: (proposalId: string, jobId: string) =>
+    request<WriteJob>(`/proposals/${proposalId}/agents/write-jobs/${jobId}`),
+  planningDocument: (proposalId: string, documentId: string) =>
+    request<PlanningDocument>(`/proposals/${proposalId}/planning-documents/${documentId}`),
+  editPlanningDocument: (
+    proposalId: string,
+    documentId: string,
+    content: Record<string, unknown>,
+    expectedVersion?: number,
+  ) =>
+    request<PlanningDocument>(`/proposals/${proposalId}/planning-documents/${documentId}`, {
+      method: "PUT",
+      body: JSON.stringify({ content, channel: "owner", ...(expectedVersion === undefined ? {} : { expected_version: expectedVersion }) }),
+    }),
+  reviewPlanningDocument: (proposalId: string, documentId: string, channel: "owner" | "agent" = "owner") =>
+    request<PlanningDocument>(`/proposals/${proposalId}/planning-documents/${documentId}/review`, {
+      method: "POST",
+      body: JSON.stringify({ channel }),
+    }),
+  setPlanningDocumentSelection: (proposalId: string, documentId: string, selected: boolean) =>
+    request<PlanningDocument>(`/proposals/${proposalId}/planning-documents/${documentId}/selection`, {
+      method: "POST",
+      body: JSON.stringify({ selected }),
+    }),
+  planningDocumentDownload: (proposalId: string, documentId: string, format: PlanningDownloadFormat) =>
+    requestText(`/proposals/${proposalId}/planning-documents/${documentId}/download?format=${encodeURIComponent(format)}`),
+  planningDocumentDownloadUrl: (proposalId: string, documentId: string, format: PlanningDownloadFormat) =>
+    `${API_BASE}/proposals/${proposalId}/planning-documents/${documentId}/download?format=${encodeURIComponent(format)}`,
+  createJiraEngineRun: (proposalId: string, documentId: string, versionId: string) =>
+    request<EngineRun>(`/proposals/${proposalId}/planning-documents/${documentId}/versions/${versionId}/engine-run`, { method: "POST" }),
   markdown: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/markdown${force ? "?force=true" : ""}`, { method: "POST" }),
   pdf: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/pdf${force ? "?force=true" : ""}`, { method: "POST" }),
   docx: (id: string, force = false) => request<GeneratedDocument>(`/proposals/${id}/documents/docx${force ? "?force=true" : ""}`, { method: "POST" }),
@@ -1232,6 +1734,14 @@ export const api = {
   listEngineChecks: (proposalId: string, runId: string) => request<EngineCheck[]>(`/proposals/${proposalId}/engine-runs/${runId}/checks`),
   reconcileEngineCheck: (proposalId: string, checkId: string, body: { explanation: string; action: ReconcileAction }) =>
     request<EngineCheckReconciliation>(`/proposals/${proposalId}/estimate-checks/${checkId}/reconcile`, { method: "POST", body: JSON.stringify(body) }),
+  listAiAssumptions: () => request<AiAssumptionCatalog>("/estimation/ai-assumptions"),
+  listComputePrices: () => request<ComputePriceCatalog>("/estimation/compute-prices"),
+  createEstimateComparison: (proposalId: string, body: CreateEstimateComparisonInput) =>
+    request<EstimateComparison>(`/proposals/${proposalId}/estimate-comparisons`, { method: "POST", body: JSON.stringify(body) }),
+  getEstimateComparison: (proposalId: string, comparisonId: string) =>
+    request<EstimateComparison>(`/proposals/${proposalId}/estimate-comparisons/${comparisonId}`),
+  listEstimateComparisons: (proposalId: string) =>
+    request<EstimateComparison[]>(`/proposals/${proposalId}/estimate-comparisons`),
   clearEngineOffer: (proposalId: string) => request<{ offer: null }>(`/proposals/${proposalId}/engine-offer`, { method: "DELETE" }),
   previewUrl: (proposalId: string, revision = "") =>
     `${API_BASE}/proposals/${proposalId}/documents/preview${revision ? `?revision=${encodeURIComponent(revision)}` : ""}`,

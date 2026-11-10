@@ -4,7 +4,8 @@ size-unit conversions and method policy.
 The four YAML files live beside this module, never in the constants registry, and a run archives
 them under ``manifest["method_files"]``. The loader is as strict as the constants registry:
 unknown or missing keys raise, numeric fields are quoted strings (a float or int is refused), and
-every key an ``includes`` or lane list names must exist in the coverage taxonomy. Constant ids a
+every key an ``includes`` or lane list names must exist in the coverage taxonomy. A Phase 2 archive
+may omit both cohort AI-inclusion keys, which then receive their documented unknown defaults. Constant ids a
 cohort or conversion names are resolved against the registry by the caller (tests, the engine).
 """
 
@@ -12,7 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from importlib import resources
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 import yaml
 
@@ -26,8 +27,9 @@ DEVELOPMENT_TYPES = ("new_development", "enhancement")
 _COHORT_KEYS = {
     "cohort_id", "source", "source_id", "constants_prefix", "size_unit", "min_constant", "min_inclusive",
     "max_constant", "max_inclusive", "development_type", "effort_level", "includes", "selectable",
-    "not_selectable_reason", "priority",
+    "not_selectable_reason", "priority", "ai_inclusion", "ai_inclusion_basis",
 }
+_COHORT_AI_KEYS = {"ai_inclusion", "ai_inclusion_basis"}
 _BOOL_KEYS = ("min_inclusive", "max_inclusive", "selectable")
 
 
@@ -65,6 +67,8 @@ class Cohort:
     not_selectable_reason: str | None
     priority: int
     source_id: str
+    ai_inclusion: Literal["included", "excluded", "unknown"] = "unknown"
+    ai_inclusion_basis: str = "not assessed"
 
 
 @dataclass(frozen=True)
@@ -186,7 +190,10 @@ def _cohorts(data: dict[str, Any], keys: dict[str, CoverageKey]) -> tuple[Cohort
         raise CatalogError("cohorts.yaml: cohorts must be a list")
     cohorts: list[Cohort] = []
     for raw in data["cohorts"]:
-        entry = _entry(raw, _COHORT_KEYS, "cohorts.yaml cohort")
+        entry = _entry(raw, _COHORT_KEYS, "cohorts.yaml cohort", required=_COHORT_KEYS - _COHORT_AI_KEYS)
+        present_ai_keys = _COHORT_AI_KEYS & set(entry)
+        if len(present_ai_keys) == 1:
+            raise CatalogError("cohorts.yaml cohort: ai_inclusion and ai_inclusion_basis must appear together")
         cid = _text(entry["cohort_id"], "cohorts.yaml: cohort_id")
         label = f"cohorts.yaml: cohort {cid}"
         if any(c.cohort_id == cid for c in cohorts):
@@ -199,6 +206,9 @@ def _cohorts(data: dict[str, Any], keys: dict[str, CoverageKey]) -> tuple[Cohort
             raise CatalogError(f"{label}: priority must be a quoted whole number, got {priority!r}")
         if entry["development_type"] not in DEVELOPMENT_TYPES:
             raise CatalogError(f"{label}: unknown development_type {entry['development_type']!r}")
+        ai_inclusion = entry.get("ai_inclusion", "unknown")
+        if ai_inclusion not in ("included", "excluded", "unknown"):
+            raise CatalogError(f"{label}: unknown ai_inclusion {ai_inclusion!r}")
         reason = _text(entry["not_selectable_reason"], f"{label}: not_selectable_reason", allow_none=True)
         if entry["selectable"] == (reason is not None):
             raise CatalogError(f"{label}: a cohort has a not_selectable_reason exactly when it is not selectable")
@@ -218,6 +228,8 @@ def _cohorts(data: dict[str, Any], keys: dict[str, CoverageKey]) -> tuple[Cohort
             not_selectable_reason=reason,
             priority=int(priority),
             source_id=_text(entry["source_id"], f"{label}: source_id"),
+            ai_inclusion=ai_inclusion,
+            ai_inclusion_basis=_text(entry.get("ai_inclusion_basis", "not assessed"), f"{label}: ai_inclusion_basis"),
         ))
     return tuple(cohorts)
 

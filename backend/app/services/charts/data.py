@@ -22,9 +22,10 @@ KINDS = ENGINE_KINDS + SCHEDULE_KINDS
 WIDTH = 624
 SOURCE = "Hoyack estimate"
 CONE_PERCENTILES = (10, 20, 30, 50, 70, 80, 90)
+MONTE_CARLO_CONE_OMISSION = "Monte Carlo uncertainty does not use the legacy maturity cone"
 MAX_ROWS = 8
 MAX_MONTHS = 24
-# The layout kit's kinds (the catalog page's ids, also the script file names); KINDS stays the six marker kinds.
+# The layout kit's kinds (the catalog page's ids, also the script file names); KINDS stays the original six marker kinds.
 KIT_KINDS = ("pricing_bar", "kpi_before_after", "risk_heatmap", "phase_gate", "milestone")
 # A row chart draws head + per * rows pixels high. layout.registry computes a chart's share of the page from these same
 # numbers (P26), so the height it tests and the height a spec draws cannot drift apart.
@@ -75,11 +76,17 @@ def _holidays(run) -> frozenset[date]:
     return frozenset(date.fromisoformat(d) for d in run.inputs.get("capacity", {}).get("holidays", []))
 
 
-def _rate(row: dict, p70: Decimal) -> Decimal:
+def _reject_monte_carlo_cone(run) -> None:
+    uncertainty = run.outputs.get("uncertainty") or {}
+    if uncertainty.get("method") == "monte_carlo":
+        raise ChartOmitted(MONTE_CARLO_CONE_OMISSION)
+
+
+def _rate(row: dict, priced_hours: Decimal) -> Decimal:
     weeks = Decimal(str(row.get("elapsed_weeks", row["weeks"])))  # a mixed row's waits lengthen its elapsed time
     if weeks <= 0:
         raise ChartOmitted("a team size has no duration")
-    return p70 / weeks
+    return priced_hours / weeks
 
 
 def effort_cdf(hours: Decimal, base: Decimal, state: str, reg) -> Decimal:
@@ -109,12 +116,14 @@ def _months(start: date, last: date) -> list[date]:
 
 
 def cone_spec(view, run) -> dict:
+    _reject_monte_carlo_cone(run)
     reg = registry()
-    base, p70 = Decimal(view.hours["P50"]), Decimal(view.hours["P70"])
-    if base <= 0 or p70 <= 0:
+    percentile = view.priced_percentile
+    base, selected = Decimal(view.hours["P50"]), Decimal(view.hours[f"P{percentile}"])
+    if base <= 0 or selected <= 0:
         raise ChartOmitted("the estimate has no hours")
     state, start, holidays = _state(run), date.fromisoformat(view.start_date), _holidays(run)
-    rate = _rate(view.row, p70)
+    rate = _rate(view.row, selected)
     points = []
     for p in CONE_PERCENTILES:
         h = Decimal(view.hours[f"P{p}"]) if p in (50, 70, 80) else (base * multiplier(state, p, reg)).quantize(Decimal("0.1"))
@@ -127,12 +136,20 @@ def cone_spec(view, run) -> dict:
             nxt["hours"] = str(Decimal(prev["hours"]) + Decimal("0.1"))
             nxt["date"] = end_date(start, Decimal(nxt["hours"]) / rate, holidays).isoformat()
     p = {pt["p"]: pt for pt in points}
+    if not view.phase3 and percentile == 70:
+        caption = "The band shows the likely range of total effort; we price at the 70% estimate."
+        alt = (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at 50%, {fmt_hours(p[70]['hours'])} hours at 70% (priced), "
+               f"{fmt_hours(p[80]['hours'])} hours at 80%, with finish dates {p[50]['date']}, {p[70]['date']} and {p[80]['date']}.")
+    else:
+        caption = (f"The band shows a modeled scenario range; we price at modeled P{percentile}. "
+                   "Calibration is not validated; measured coverage is not assessed.")
+        alt = (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at P50, {fmt_hours(p[70]['hours'])} hours at P70, "
+               f"{fmt_hours(p[80]['hours'])} hours at P80; modeled P{percentile} is priced. Finish dates are "
+               f"{p[50]['date']}, {p[70]['date']} and {p[80]['date']}.")
     return {
         "kind": "cone", "title": "Estimated effort and finish date",
-        "caption": "The band shows the likely range of total effort; we price at the 70% estimate.",
-        "alt": (f"Estimated effort: {fmt_hours(p[50]['hours'])} hours at 50%, {fmt_hours(p[70]['hours'])} hours at 70% (priced), "
-                f"{fmt_hours(p[80]['hours'])} hours at 80%, with finish dates {p[50]['date']}, {p[70]['date']} and {p[80]['date']}."),
-        "source": SOURCE, "width": WIDTH, "height": CONE_HEIGHT, "priced": 70, "points": points,
+        "caption": caption, "alt": alt,
+        "source": SOURCE, "width": WIDTH, "height": CONE_HEIGHT, "priced": percentile, "points": points,
     }
 
 
@@ -146,8 +163,10 @@ def _menu_rows(view, run) -> list[dict]:
 
 
 def heatmap_spec(view, run) -> dict:
+    _reject_monte_carlo_cone(run)
     reg, state, holidays = registry(), _state(run), _holidays(run)
-    base, p70 = Decimal(view.hours["P50"]), Decimal(view.hours["P70"])
+    percentile = view.priced_percentile
+    base, selected = Decimal(view.hours["P50"]), Decimal(view.hours[f"P{percentile}"])
     if base <= 0:
         raise ChartOmitted("the estimate has no hours")
     rows = _menu_rows(view, run)
@@ -159,7 +178,7 @@ def heatmap_spec(view, run) -> dict:
     weeks = [working_weeks(start, e, holidays) for e in ends]
     out_rows = []
     for r in rows:
-        rate = _rate(r, p70)
+        rate = _rate(r, selected)
         cells = [float(min(Decimal(1), max(Decimal(0), effort_cdf(rate * w, base, state, reg)))) for w in weeks]
         out_rows.append({"label": team(r["resources"], r["pace"]), "price": money(r["fee"]),
                          "offer": r["row_id"] == view.row["row_id"], "cells": [round(c, 3) for c in cells]})
@@ -171,12 +190,20 @@ def heatmap_spec(view, run) -> dict:
     offer_end = date.fromisoformat(view.row["end_date"])
     end_index = next((i for i, e in enumerate(ends) if e >= offer_end), len(ends) - 1)
     by_target = f" and {round(offer['cells'][target_index] * 100)}% by the target date" if target_index is not None else ""
-    alt = (f"Our offer ({offer['label']}, {offer['price']}) has a {round(offer['cells'][end_index] * 100)}% chance of finishing by "
-           f"{ends[end_index]:%B %Y}{by_target}.")
+    if not view.phase3 and percentile == 70:
+        title = "Chance of finishing by each month, by team size"
+        caption = "Each cell is the estimated chance of finishing by the end of that month. The outlined row is our offer."
+        alt = (f"Our offer ({offer['label']}, {offer['price']}) has a {round(offer['cells'][end_index] * 100)}% chance of finishing by "
+               f"{ends[end_index]:%B %Y}{by_target}.")
+    else:
+        title = "Modeled probability of finishing by each month, by team size"
+        caption = ("Each cell is a modeled probability under the run's uncertainty assumptions. "
+                   "Calibration is not validated; measured coverage is not assessed. The outlined row is our offer.")
+        alt = (f"Our offer ({offer['label']}, {offer['price']}) uses modeled P{percentile} effort; the modeled probability of "
+               f"finishing by {ends[end_index]:%B %Y} is {round(offer['cells'][end_index] * 100)}%{by_target}. "
+               "Calibration is not validated; measured coverage is not assessed.")
     return {
-        "kind": "heatmap", "title": "Chance of finishing by each month, by team size",
-        "caption": "Each cell is the estimated chance of finishing by the end of that month. The outlined row is our offer.",
-        "alt": alt,
+        "kind": "heatmap", "title": title, "caption": caption, "alt": alt,
         "source": SOURCE, "width": WIDTH, "height": row_height("heatmap", len(out_rows)),
         "months": [{"label": f"{e:%b %Y}", "end": e.isoformat()} for e in ends],
         "rows": out_rows, "target_index": target_index,
@@ -207,6 +234,32 @@ def timeline_spec(view) -> dict:
         "source": SOURCE, "width": WIDTH, "height": row_height("timeline", len(bars)),
         "start": view.start_date, "bars": bars, "final": view.row["end_date"], "target": target,
     }
+
+
+def story_points_spec(view) -> dict:
+    if view.bidding_methodology != "story_points":
+        raise ChartOmitted("only story-point offers have a story-point chart")
+    if not view.delivery_blocks:
+        raise ChartOmitted("the story-point offer has no delivery blocks")
+    blocks = []
+    for block in view.delivery_blocks:
+        points = float(Decimal(str(block["story_points"])))
+        effort = float(Decimal(str(block["hours"])))
+        blocks.append({
+            "id": block["id"], "label": f"{block['id']} {block['title']}",
+            "story_points": points, "hours": effort,
+            "story_points_label": f"{_num(points)} SP", "hours_label": f"{_num(effort)} h",
+        })
+    return {
+        "kind": "story_points", "title": "Story points and hours by delivery block",
+        "caption": "Each delivery block shows its story-point estimate and the hours derived from its task-specific rates.",
+        "alt": "; ".join(f"{block['id']}: {block['story_points_label']}, {block['hours_label']}" for block in blocks) + ".",
+        "source": SOURCE, "width": WIDTH, "height": 82 + 42 * len(blocks), "blocks": blocks,
+    }
+
+
+def engine_kinds_for(view) -> tuple[str, ...]:
+    return ENGINE_KINDS + (("story_points",) if view.bidding_methodology == "story_points" else ())
 
 
 def _num(value: float) -> str:

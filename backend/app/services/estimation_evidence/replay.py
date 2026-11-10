@@ -12,10 +12,12 @@ import yaml
 from sqlmodel import Session
 
 from app.estimation.canonical import canonical_json, sha256_of
+from app.estimation.methods.economics import ECONOMICS_CURRENCY
 from app.estimation.registry import registry
 from app.models.engine_run import EngineRun
 from app.services.engine_runs.pipeline import run_engines
 from app.services.engine_runs.schemas import EngineRunInput
+from app.services.estimation_evidence.artifacts import ArtifactIntegrityError
 from app.services.pricing.sliding_rate import load_plan
 
 MAX_DIFFERENCES = 50
@@ -88,7 +90,7 @@ def _not_replayable(reason: str) -> ReplayResult:
 
 
 def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResult:
-    from app.services.engine_runs.service import ENGINE_VERSION, METHODS_ENGINE, constants_hash, get_run
+    from app.services.engine_runs.service import ENGINE_VERSION, METHODS_ENGINE, SCENARIO_ENGINE, constants_hash, get_run
 
     run = get_run(session, proposal_id, run_id)
     if verify_run(run).status == "altered":
@@ -114,6 +116,8 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             reg, basis = registry_from_artifacts(session, manifest), "archived_artifacts"
         except (KeyError, TypeError):  # KeyError is a LookupError: catch it first
             return _not_replayable("the run's archived artifact manifest is missing or malformed")
+        except ArtifactIntegrityError as exc:
+            return _not_replayable(str(exc))
         except LookupError as exc:
             return _not_replayable(str(exc))
         except (RegistryError, yaml.YAMLError, ValueError) as exc:
@@ -134,15 +138,42 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
             catalog = catalog_from_artifacts(session, manifest)
         except (KeyError, TypeError):  # KeyError is a LookupError: catch it first
             return _not_replayable("the run's archived artifact manifest is missing or malformed")
+        except ArtifactIntegrityError as exc:
+            return _not_replayable(str(exc))
         except LookupError as exc:
             return _not_replayable(str(exc))
         except (yaml.YAMLError, ValueError) as exc:  # CatalogError is a ValueError
             return _not_replayable(f"the run's archived method catalog does not load: {type(exc).__name__}")
+    ai_catalog = risk_policy = compute_prices = None
+    if "scenario_engine" in versions:
+        if versions["scenario_engine"] != SCENARIO_ENGINE:
+            commit = manifest.get("git_commit", "unknown")
+            return _not_replayable(
+                f"run used scenario engine {versions['scenario_engine']}, current is {SCENARIO_ENGINE}; "
+                f"replay with the image built from {commit}"
+            )
+        from app.services.estimation_evidence.artifacts import (
+            ai_from_artifacts, compute_prices_from_artifacts, risk_from_artifacts,
+        )
+
+        try:
+            ai_catalog = ai_from_artifacts(session, manifest)
+            risk_policy = risk_from_artifacts(session, manifest)
+            compute_prices = compute_prices_from_artifacts(session, manifest)
+        except (KeyError, TypeError):
+            return _not_replayable("the run's archived Phase 3 artifact manifest is missing or malformed")
+        except ArtifactIntegrityError as exc:
+            return _not_replayable(str(exc))
+        except LookupError as exc:
+            return _not_replayable(str(exc))
+        except (yaml.YAMLError, ValueError) as exc:
+            return _not_replayable(f"the run's archived Phase 3 catalogs do not load: {type(exc).__name__}")
     try:
         inputs = EngineRunInput.model_validate_json(run.inputs_json)
     except ValueError:
         return _not_replayable("the run's stored inputs no longer validate")
     snapshot_text = snapshot_id = None
+    economics_currency = ECONOMICS_CURRENCY
     # The hashed inputs are authoritative: run.baseline_id is SET NULL when a baseline is deleted.
     if inputs.baseline_id is not None or run.baseline_id is not None:
         from app.services.estimation_evidence.baselines import bound_snapshot, get_baseline
@@ -158,7 +189,10 @@ def replay_run(session: Session, proposal_id: UUID, run_id: UUID) -> ReplayResul
         except ValueError as exc:
             return _not_replayable(str(exc))
         snapshot_text, snapshot_id = snap.text, str(snap.id)
-    result = run_engines(inputs, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog)
+        economics_currency = baseline.currency
+    result = run_engines(inputs, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog,
+                         ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices,
+                         economics_currency=economics_currency)
     recorded_sha, replayed_sha = sha256_of(recorded), sha256_of(result.outputs)
     if canonical_json(recorded) == canonical_json(result.outputs):
         return ReplayResult("reproduced", basis=basis, recorded_sha256=recorded_sha, replayed_sha256=replayed_sha)

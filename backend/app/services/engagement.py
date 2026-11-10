@@ -278,7 +278,8 @@ def from_offer_view(view: OfferView, terms: PaymentTerms | None) -> EngagementSc
     try:
         start = date.fromisoformat(view.start_date)
         ends = {d["id"]: date.fromisoformat(d["end_date"]) for d in view.milestone_dates}
-        fee, total_hours = float(view.row["fee"]), float(view.hours["P70"])
+        fee = float(view.row["fee"])
+        total_hours = float(view.hours[f"P{view.priced_percentile}"])
         amounts = view.row.get("milestone_amounts") or {}
         by_id = {i["milestone"]: i for i in view.row.get("invoices") or []}
         if not view.milestones or not (_finite_positive(fee) and _finite_positive(total_hours)):

@@ -228,7 +228,8 @@ def test_tampered_archived_constants_are_a_reason_not_a_500(db, http) -> None:
     session, proposal = db
     run = _adopted(session, proposal)
     service.set_offer(session, proposal.id, run.id, "R1@30")
-    sha = json.loads(run.artifacts_json)["files"][0]["sha256"]
+    entry = json.loads(run.artifacts_json)["files"][0]
+    sha = entry["sha256"]
     _raw(session, "UPDATE estimation_artifact SET content = :c WHERE sha256 = :s", c=b"constants: [: bad", s=sha)
     client, base = http
     status = client.get(f"{base}/engine-offer")
@@ -236,7 +237,8 @@ def test_tampered_archived_constants_are_a_reason_not_a_500(db, http) -> None:
     found = {f["code"]: f for f in status.json()["findings"]}
     assert "do not load" in found["unverified_constants"]["message"]
     result = replay_run(session, proposal.id, run.id)
-    assert result.status == "not_replayable" and "do not load" in result.reason
+    assert result.status == "not_replayable"
+    assert entry["name"] in result.reason and "content hash does not match the manifest" in result.reason
 
 
 def test_refused_offer_is_logged_without_text(db, caplog) -> None:

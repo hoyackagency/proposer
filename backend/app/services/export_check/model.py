@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -57,6 +58,8 @@ class ExportFacts:
     engine_run_changed: bool = False
     advance_wording_wide: bool = False
     chart_omissions: list[tuple[str, str]] = field(default_factory=list)
+    delivery_block_cap_hours: Decimal | None = None
+    delivery_blocks: list[dict] = field(default_factory=list)
     visual_pending: list[str] = field(default_factory=list)
     visual_ready: dict[str, int] = field(default_factory=dict)
 

@@ -2,7 +2,7 @@
 # the constants registry; a cohort names them by id. Bounds and numeric fields are quoted strings.
 # `includes` is inferred from the taxonomy note that ISBSG Level 1 includes project
 # management; open item O12.
-version: cohorts.v1
+version: cohorts.v2
 cohorts:
   - cohort_id: isbsg_sar2010_t7_team_1_4
     source: isbsg_sar2010_t7
@@ -16,6 +16,8 @@ cohorts:
     development_type: new_development
     effort_level: level_1
     includes: ["functional.*", delivery.project_management]
+    ai_inclusion: unknown
+    ai_inclusion_basis: Source effort AI inclusion not assessed; benchmark dates are not evidence of inclusion.
     selectable: true
     not_selectable_reason: null
     priority: "1"
@@ -31,6 +33,8 @@ cohorts:
     development_type: enhancement
     effort_level: level_1
     includes: ["functional.*", delivery.project_management]
+    ai_inclusion: unknown
+    ai_inclusion_basis: Source effort AI inclusion not assessed; benchmark dates are not evidence of inclusion.
     selectable: true
     not_selectable_reason: null
     priority: "1"
@@ -46,6 +50,8 @@ cohorts:
     development_type: enhancement
     effort_level: level_1
     includes: ["functional.*", delivery.project_management]
+    ai_inclusion: unknown
+    ai_inclusion_basis: Source effort AI inclusion not assessed; benchmark dates are not evidence of inclusion.
     selectable: true
     not_selectable_reason: null
     priority: "2"
@@ -61,6 +67,8 @@ cohorts:
     development_type: new_development
     effort_level: level_1
     includes: ["functional.*", delivery.project_management]
+    ai_inclusion: unknown
+    ai_inclusion_basis: Source effort AI inclusion not assessed; benchmark dates are not evidence of inclusion.
     selectable: false
     not_selectable_reason: "D22 holds the row at team 1-4"
     priority: "9"
@@ -76,6 +84,8 @@ cohorts:
     development_type: new_development
     effort_level: level_1
     includes: ["functional.*", delivery.project_management]
+    ai_inclusion: unknown
+    ai_inclusion_basis: Source effort AI inclusion not assessed; benchmark dates are not evidence of inclusion.
     selectable: false
     not_selectable_reason: "D22 holds the row at team 1-4"
     priority: "9"
@@ -91,6 +101,8 @@ cohorts:
     development_type: new_development
     effort_level: level_1
     includes: ["functional.*", delivery.project_management]
+    ai_inclusion: unknown
+    ai_inclusion_basis: Source effort AI inclusion not assessed; benchmark dates are not evidence of inclusion.
     selectable: false
     not_selectable_reason: "chart-read band values, open item O11; not used for selection"
     priority: "9"
@@ -106,6 +118,8 @@ cohorts:
     development_type: new_development
     effort_level: level_1
     includes: ["functional.*", delivery.project_management]
+    ai_inclusion: unknown
+    ai_inclusion_basis: Source effort AI inclusion not assessed; benchmark dates are not evidence of inclusion.
     selectable: false
     not_selectable_reason: "chart-read band values, open item O11; not used for selection"
     priority: "9"

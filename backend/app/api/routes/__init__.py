@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.routes import agent_configs, agents, assets, campaigns, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, planning_pricing, pricing, proposals, transcripts
+from app.api.routes import agent_configs, agents, assets, campaigns, clients, dashboard, documents, engine_runs, imports, integrations, interviews, llm, model_bindings, msa_templates, planning_documents, planning_pricing, pricing, proposals, transcripts
 
 api_router = APIRouter()
 api_router.include_router(agent_configs.router)
@@ -14,6 +14,7 @@ api_router.include_router(transcripts.router)
 api_router.include_router(agents.router)
 api_router.include_router(pricing.router)
 api_router.include_router(planning_pricing.router)
+api_router.include_router(planning_documents.router)
 api_router.include_router(documents.router)
 api_router.include_router(msa_templates.router)
 api_router.include_router(integrations.router)
@@ -32,6 +33,8 @@ from app.api.routes import estimate_baselines
 api_router.include_router(estimate_baselines.router)
 from app.api.routes import estimate_checks
 api_router.include_router(estimate_checks.router)
+from app.api.routes import estimate_comparisons
+api_router.include_router(estimate_comparisons.router)
 
 from app.api.routes import visuals
 api_router.include_router(visuals.router)

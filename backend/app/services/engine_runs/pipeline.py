@@ -11,13 +11,15 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import BaseModel
 
+from app.estimation.compute.budget import exact_sum
 from app.estimation.engine.errors import EstimationError
-from app.estimation.engine.estimate import EstimateOptions, build_estimate
+from app.estimation.engine.estimate import EstimateOptions, build_estimate, plan_line_hours
 from app.estimation.engine.milestones import PlanLineSpec, PlanMilestoneSpec, PlanRuleSpec
 from app.estimation.engine.repeatability import majority_list
 from app.estimation.engine.schemas import FunctionList, ItemClassification
 from app.estimation.engine.sizing import _normalise_ws, sfp, validate_function_list
 from app.estimation.methods.catalog_loader import MethodCatalog, load_catalog
+from app.estimation.methods.economics import ECONOMICS_CURRENCY
 from app.estimation.registry import Registry, registry
 from app.estimation.trace import build_trace
 from app.services.engine_runs.calendar import end_date, working_weeks
@@ -31,6 +33,11 @@ PERCENTILES = (50, 70, 80)
 PRICED = 70
 
 logger = logging.getLogger(__name__)
+
+
+def priced_percentile(inputs: EngineRunInput) -> int:
+    """The run's explicit quote policy, or the historical P70 behavior when it has none."""
+    return inputs.quote_policy.percentile if inputs.quote_policy is not None else PRICED
 
 
 @dataclass
@@ -67,6 +74,9 @@ def jsonable(value):
 
 
 def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict, snapshot: str | None = None) -> None:
+    if inputs.bidding_methodology == "story_points":
+        out["validate"] = {"status": "not_applicable", "reason": "story-point bottom-up lines do not use SFP identification"}
+        return
     block = []
     for index, run in enumerate(inputs.runs, start=1):
         issues = validate_function_list(run, requirements, reg, snapshot=snapshot)
@@ -83,6 +93,14 @@ def _validate(inputs: EngineRunInput, requirements, reg: Registry, out: dict, sn
 
 
 def _gate_and_classify(inputs: EngineRunInput, reg: Registry, out: dict) -> tuple[FunctionList, list[ItemClassification]]:
+    if inputs.bidding_methodology == "story_points":
+        out["gate"] = {
+            "status": "not_applicable",
+            "adopted": "not_applicable",
+            "reason": "story-point bottom-up lines do not use SFP repeatability or classification",
+        }
+        out["classify"] = {"status": "not_applicable", "items": 0, "missing": []}
+        return FunctionList(), []
     result = majority_list(inputs.runs, reg)
     gate = {
         "run_sfp": [str(x) for x in result.run_sfp],
@@ -137,18 +155,29 @@ def _plan_specs(entries) -> tuple | None:
     return tuple(specs)
 
 
-def _estimate_milestones(estimate) -> list[dict]:
-    """The estimate's milestones for the run outputs: today's {id, r_ids}, or the plan's labelled lines with P70 hours."""
+def _estimate_milestones(estimate, capped: bool = False) -> list[dict]:
+    """The estimate's milestones for the run outputs: today's {id, r_ids}, or the plan's labelled lines with P70 hours.
+    A capped run also records each milestone's base hours, the basis the engine enforces the delivery-block cap on, so
+    the export check compares the same hours (internal only: client milestones are built field by field)."""
     if estimate.plan is None:
-        return [{"id": mid, "r_ids": list(group)} for mid, group in zip(estimate.milestone_ids, estimate.milestone_groups)]
+        out = [{"id": mid, "r_ids": list(group)} for mid, group in zip(estimate.milestone_ids, estimate.milestone_groups)]
+        if capped:
+            for entry, group in zip(out, estimate.milestone_groups, strict=True):
+                entry["base_hours"] = str(sum((estimate.base_by_requirement[r] for r in group), Decimal(0)))
+        return out
     shown = estimate.plan_displayed[PRICED]
-    return [
+    out = [
         {"id": m.milestone_id, "label": m.label, "note": m.note,
          "r_ids": list(dict.fromkeys(line.r_id for line in m.lines)), "hours": str(shown.milestones[m.milestone_id]),
          "lines": [{"key": line.key, "r_id": line.r_id, "activities": list(line.activities),
                     "hours": str(shown.requirements[line.key])} for line in m.lines]}
         for m in estimate.plan
     ]
+    if capped:
+        for entry, m in zip(out, estimate.plan, strict=True):
+            entry["base_hours"] = str(sum((plan_line_hours(estimate.items, estimate.item_hours[50], line) for line in m.lines),
+                                          Decimal(0)))
+    return out
 
 
 def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Registry, plan: Plan, out: dict):
@@ -162,6 +191,7 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
         strike=tuple(inputs.estimate.strike),
         dependencies=dependencies or None,
         milestone_plan=_plan_specs(inputs.estimate.milestone_plan),
+        delivery_block_cap_hours=inputs.delivery_block_cap_hours,
     )
     estimate = build_estimate(requirements, adopted, classes, reg, options)
     role_mix = m_role(estimate.role_hours, plan)
@@ -173,7 +203,7 @@ def _estimate(inputs: EngineRunInput, requirements, adopted, classes, reg: Regis
         "requirement_hours": {f"P{p}": {r: str(h) for r, h in estimate.displayed[p].requirements.items()} for p in PERCENTILES},
         "role_hours": jsonable(estimate.role_hours),
         "m_role": str(role_mix),
-        "milestones": _estimate_milestones(estimate),
+        "milestones": _estimate_milestones(estimate, capped=inputs.delivery_block_cap_hours is not None),
         "flags": list(estimate.flags),
     }
     return estimate, role_mix
@@ -183,7 +213,7 @@ def _critical_path(inputs: EngineRunInput, estimate, out: dict, depends_on: dict
                    known: set[str] | None = None) -> Decimal:
     """The heaviest dependency chain over the priced lines. Legacy runs read the requirements' depends_on; a mixed run
     passes its merged line-to-line map and its line keys."""
-    hours = dict(estimate.displayed[PRICED].requirements)
+    hours = dict(estimate.displayed[priced_percentile(inputs)].requirements)
     if depends_on is None:
         depends_on = {item.requirement.r_id: list(item.depends_on) for item in inputs.requirements if item.depends_on}
     if known is None:
@@ -219,7 +249,7 @@ def _row_id(resources: int, pace: Decimal) -> str:
 def _menu(inputs: EngineRunInput, estimate, role_mix: Decimal, cp_hours: Decimal, plan: Plan, out: dict) -> tuple[list[dict], list[dict]]:
     premium = frozenset(item.requirement.r_id for item in inputs.requirements if item.requirement.premium)
     premium |= frozenset(p.package_id for p in inputs.packages or () if p.premium)  # a premium package line (mixed runs)
-    groups = estimate.displayed_milestone_requirements(PRICED)
+    groups = estimate.displayed_milestone_requirements(priced_percentile(inputs))
     # A plan line is premium when its requirement is: line keys are "R-042" or "R-042 plan+specify+design".
     milestones = milestone_inputs(groups, frozenset(key for _, lines in groups for key, _ in lines if key.partition(" ")[0] in premium))
     cap_in = inputs.capacity
@@ -325,13 +355,35 @@ def _target(inputs: EngineRunInput, cp_hours: Decimal, client_rows: list[dict], 
     return {"date": cap.target_date.isoformat(), "verdict": verdict, "chain_end": chain_end.isoformat()}
 
 
-def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict, target: dict | None = None) -> None:
+def _adjusted_story_blocks(inputs: EngineRunInput, estimate) -> list:
+    packages = {package.package_id: package for package in estimate.packages}
+    adjusted = []
+    for block in inputs.delivery_blocks or []:
+        package = packages[block.package_id]
+        tasks = [
+            task.model_copy(update={"hours": line.hours})
+            for task, line in zip(block.tasks, package.lines, strict=True)
+        ]
+        hours = exact_sum(task.hours for task in tasks)
+        if inputs.delivery_block_cap_hours is not None and hours > inputs.delivery_block_cap_hours:
+            raise EstimationError(
+                f"{block.id} has {hours} adjusted hours, exceeding the "
+                f"{inputs.delivery_block_cap_hours}-hour delivery-block cap; decompose it explicitly",
+                status="needs_review",
+            )
+        adjusted.append(block.model_copy(update={"tasks": tasks, "hours": hours}))
+    return adjusted
+
+
+def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dict], internal_rows: list[dict], out: dict,
+              estimate, target: dict | None = None) -> None:
     titles = {item.requirement.r_id: item.title for item in inputs.requirements}
     titles.update({p.package_id: p.title for p in inputs.packages or ()})  # package lines (mixed runs, P3)
     est = out["estimate"]
-    priced_hours = est["requirement_hours"][f"P{PRICED}"]
+    percentile = priced_percentile(inputs)
+    priced_hours = est["requirement_hours"][f"P{percentile}"]
     out["client"] = {
-        "priced_percentile": PRICED,
+        "priced_percentile": percentile,
         "maturity_state": inputs.maturity.state,
         "start_date": inputs.capacity.start_date.isoformat(),
         "target_date": inputs.capacity.target_date.isoformat() if inputs.capacity.target_date else None,
@@ -342,12 +394,20 @@ def _assemble(inputs: EngineRunInput, cp_chain: list[str], client_rows: list[dic
         "menu": client_rows,
         "recommended": next((r["row_id"] for r in client_rows if r.get("recommended")), None),
     }
+    if inputs.bidding_methodology == "story_points":
+        out["client"]["bidding_methodology"] = "story_points"
+        out["client"]["delivery_blocks"] = jsonable(_adjusted_story_blocks(inputs, estimate))
+    if "uncertainty" in out:
+        out["client"]["percentile_label"] = f"modeled P{percentile}"
+        out["client"]["uncertainty"] = out["uncertainty"]
+        out["client"]["use_status"] = out["uncertainty"]["use_status"]
     if target is not None:
         out["client"]["target"] = target
     if inputs.packages:
         out["client"]["packages"] = [{"package_id": p.package_id, "title": p.title, "package_class": p.package_class,
                                       "method": p.method} for p in inputs.packages]
-    out["internal"] = {"m_role": est["m_role"], "pdr": est["pdr"], "gate": out["gate"], "rows": internal_rows}
+    out["internal"] = {**out.get("internal", {}), "m_role": est["m_role"], "pdr": est["pdr"],
+                       "gate": out["gate"], "rows": internal_rows}
 
 
 def _trace(estimate, reg: Registry, classes: list[ItemClassification], state: str, adopted: str) -> tuple[list[dict] | None, str | None]:
@@ -374,7 +434,9 @@ def _locators(adopted: FunctionList, snapshot: str, snapshot_id: str | None) -> 
 
 
 def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan | None = None,
-                snapshot: str | None = None, snapshot_id: str | None = None, catalog: MethodCatalog | None = None) -> RunResult:
+                snapshot: str | None = None, snapshot_id: str | None = None, catalog: MethodCatalog | None = None,
+                *, ai_catalog=None, risk_policy=None, compute_prices=None,
+                economics_currency: str = ECONOMICS_CURRENCY) -> RunResult:
     """A run with work packages takes the mixed estimate stage (with ``catalog``, the live one when None); a run
     without them is the legacy pipeline, byte for byte."""
     reg = reg or registry()
@@ -393,8 +455,11 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
 
             trace_error = MIXED_TRACE_STOPPED  # until the estimate exists
             estimate, role_mix = mixed_estimate_stage(inputs, requirements, adopted, classes, reg, plan,
-                                                      catalog or load_catalog(), out)
-            trace, trace_error = mixed_trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"])
+                                                      catalog or load_catalog(), out, ai_catalog=ai_catalog,
+                                                      risk_policy=risk_policy, compute_prices=compute_prices)
+            trace, trace_error = mixed_trace(estimate, reg, classes, inputs.maturity.state, out["gate"]["adopted"],
+                                             compute=out.get("internal", {}).get("compute"),
+                                             exact=inputs.bidding_methodology == "story_points")
             cp_hours = _critical_path(inputs, estimate, out, {k: sorted(v) for k, v in estimate.dependencies.items()},
                                       set(estimate.line_order))
         else:
@@ -412,11 +477,11 @@ def run_engines(inputs: EngineRunInput, reg: Registry | None = None, plan: Plan 
                 raise _Stop("needs_review", str(exc)) from exc
         target = _target(inputs, cp_hours, client_rows, chain_weeks)
         out["menu"] = {"rows": len(client_rows)}
-        _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, target)
+        _assemble(inputs, out["critical_path"]["r_ids"], client_rows, internal_rows, out, estimate, target)
         if inputs.packages:
             from app.services.engine_runs.mixed import add_correlated_diagnostic, add_economics  # mixed imports this module
 
-            add_economics(inputs, estimate, internal_rows, out)
+            add_economics(inputs, estimate, internal_rows, out, currency=economics_currency)
             add_correlated_diagnostic(estimate, reg, out)
     except _Stop as stop:
         return RunResult(stop.status, stop.reason, out, trace, locators, trace_error)

@@ -1,4 +1,4 @@
-"""Archive the constants and plan files a run used, content-addressed, so a run can be replayed later (BOE-04)."""
+"""Archive the constants, method and opt-in Phase 3 catalogs used by a run for replay (BOE-04)."""
 
 import hashlib
 import io
@@ -10,8 +10,15 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session
 
+from app.estimation.ai.catalog_loader import AiCatalog, catalog_paths as ai_catalog_paths, load_ai_catalog
+from app.estimation.compute.catalog_loader import (
+    ComputePriceCatalog,
+    catalog_paths as compute_catalog_paths,
+    load_compute_prices,
+)
 from app.estimation.methods.catalog_loader import MethodCatalog, catalog_paths, load_catalog
 from app.estimation.registry import Registry, default_paths, load_registry
+from app.estimation.risk.catalog_loader import RiskPolicy, catalog_paths as risk_catalog_paths, load_risk_policy
 from app.models.estimation_evidence import EstimationArtifact
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[3]
@@ -39,6 +46,19 @@ def archive_catalog(session: Session) -> list[dict]:
     return sorted(files, key=lambda f: f["name"])
 
 
+def _archive_paths(session: Session, paths) -> list[dict]:
+    files = [{"name": p.name, "sha256": _store(session, p.name, p.read_bytes())} for p in paths]
+    return sorted(files, key=lambda f: f["name"])
+
+
+def archive_phase3_catalogs(session: Session) -> dict[str, list[dict]]:
+    return {
+        "ai_files": _archive_paths(session, ai_catalog_paths()),
+        "risk_files": _archive_paths(session, risk_catalog_paths()),
+        "compute_price_files": _archive_paths(session, compute_catalog_paths()),
+    }
+
+
 def _uv_lock_sha256() -> str | None:
     try:
         return hashlib.sha256((_BACKEND_ROOT / "uv.lock").read_bytes()).hexdigest()
@@ -46,12 +66,12 @@ def _uv_lock_sha256() -> str | None:
         return None
 
 
-def artifact_manifest(session: Session) -> dict:
+def artifact_manifest(session: Session, phase3: bool = False, archived: dict | None = None) -> dict:
     from app.services.engine_runs.service import ENGINE_VERSION, PLAN_VERSION  # service imports this module
 
-    return {
-        "files": archive_constants(session),
-        "method_files": archive_catalog(session),
+    manifest = {
+        "files": archived["files"] if archived is not None else archive_constants(session),
+        "method_files": archived["method_files"] if archived is not None else archive_catalog(session),
         "engine_version": ENGINE_VERSION,
         "plan_version": PLAN_VERSION,
         "git_commit": os.environ.get("PROPOSER_GIT_COMMIT", "unknown"),
@@ -59,6 +79,16 @@ def artifact_manifest(session: Session) -> dict:
         "uv_lock_sha256": _uv_lock_sha256(),
         "precision": dict(PRECISION),
     }
+    if phase3:
+        if archived is not None:
+            manifest.update({key: archived[key] for key in ("ai_files", "risk_files", "compute_price_files")})
+        else:
+            manifest.update(archive_phase3_catalogs(session))
+    return manifest
+
+
+class ArtifactIntegrityError(ValueError):
+    """Archived bytes do not match the content hash recorded in the run manifest."""
 
 
 class _ArchivedFile:
@@ -76,21 +106,39 @@ class _ArchivedFile:
         return self.name
 
 
-def registry_from_artifacts(session: Session, manifest: dict[str, Any]) -> Registry:
+def _verified_paths(session: Session, entries, kind: str) -> list[_ArchivedFile]:
     paths = []
-    for entry in manifest["files"]:
+    for entry in entries:
         row = session.get(EstimationArtifact, entry["sha256"])
         if row is None:
-            raise LookupError(f"archived constants file {entry['name']} ({entry['sha256']}) is missing")
+            raise LookupError(f"archived {kind} file {entry['name']} ({entry['sha256']}) is missing")
+        if hashlib.sha256(row.content).hexdigest() != entry["sha256"]:
+            raise ArtifactIntegrityError(
+                f"archived {kind} file {entry['name']} ({entry['sha256']}) content hash does not match the manifest"
+            )
         paths.append(_ArchivedFile(entry["name"], row.content))
-    return load_registry(paths)
+    return paths
+
+
+def registry_from_artifacts(session: Session, manifest: dict[str, Any]) -> Registry:
+    return load_registry(_verified_paths(session, manifest["files"], "constants"))
 
 
 def catalog_from_artifacts(session: Session, manifest: dict[str, Any]) -> MethodCatalog:
-    paths = []
-    for entry in manifest["method_files"]:
-        row = session.get(EstimationArtifact, entry["sha256"])
-        if row is None:
-            raise LookupError(f"archived catalog file {entry['name']} ({entry['sha256']}) is missing")
-        paths.append(_ArchivedFile(entry["name"], row.content))
-    return load_catalog(paths)
+    return load_catalog(_verified_paths(session, manifest["method_files"], "catalog"))
+
+
+def _phase3_from_artifacts(session: Session, manifest: dict[str, Any], key: str, loader):
+    return loader(_verified_paths(session, manifest[key], "Phase 3 catalog"))
+
+
+def ai_from_artifacts(session: Session, manifest: dict[str, Any]) -> AiCatalog:
+    return _phase3_from_artifacts(session, manifest, "ai_files", load_ai_catalog)
+
+
+def risk_from_artifacts(session: Session, manifest: dict[str, Any]) -> RiskPolicy:
+    return _phase3_from_artifacts(session, manifest, "risk_files", load_risk_policy)
+
+
+def compute_prices_from_artifacts(session: Session, manifest: dict[str, Any]) -> ComputePriceCatalog:
+    return _phase3_from_artifacts(session, manifest, "compute_price_files", load_compute_prices)

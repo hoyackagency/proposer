@@ -248,7 +248,7 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
         from app.services.company_profile import get_profile
         from app.services.engine_pricing import draft_run_mismatch, engine_offer_view, offer_applies, stale_reason
         from app.services.export_check.facts import resolve_terms
-        from app.services.export_check.facts import gov_facts
+        from app.services.export_check.facts import gov_facts, priced_delivery_block_facts
         from app.services.export_check.gate import finish
 
         if format == "md":
@@ -270,4 +270,6 @@ def export(session, proposal, draft, format, *, force=False, output_dir=None, pe
                       text=text, facts=gov_facts(proposal, client, format, pricing_total=engine_fee, engine_stale=engine_stale,
                                         payment_terms=terms, engine_run_changed=draft_run_mismatch(session, proposal, draft),
                                         chart_omissions=(_charts(draft) or {}).get("omitted", []),
-                                        msa_placeholders=msa_placeholders), force=force, persist=persist, cleanup=cleanup)
+                                        msa_placeholders=msa_placeholders,
+                                        **priced_delivery_block_facts(session, proposal, draft)),
+                      force=force, persist=persist, cleanup=cleanup)

@@ -12,6 +12,7 @@ from sqlmodel import Session, select
 from app.estimation.methods.packages import LaborCostBasis
 from app.estimation.canonical import canonical_json, sha256_of
 from app.estimation.methods.catalog_loader import load_catalog
+from app.estimation.methods.economics import ECONOMICS_CURRENCY
 from app.estimation.registry import default_paths, registry
 from app.models import Proposal
 from app.models.engine_run import EngineRun
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 ENGINE_VERSION = "ws3a-1"
 METHODS_ENGINE = "mm-1"  # the mixed-method path (work packages); recorded only on runs that take it
+SCENARIO_ENGINE = "airisk-1"
 PLAN_VERSION = "v1.4"
 
 
@@ -92,12 +94,22 @@ def current_labor_cost(session: Session) -> LaborCostBasis:
     return LaborCostBasis(rates=None if not rates else {role: Decimal(str(rate)) for role, rate in rates.items()})
 
 
-def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp") -> EngineRun:
+def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, created_by: str = "mcp", *,
+               allow_scenario: bool = False, restamp: bool = True, commit: bool = True,
+               catalog_bundle: dict | None = None) -> EngineRun:
     proposal = _proposal(session, proposal_id)
-    # labor cost is service-stamped, never trusted from the caller: only a run with work packages carries it
-    stamped = inputs.model_copy(update={"commercial": current_commercial(session, proposal),
-                                        "labor_cost": current_labor_cost(session) if inputs.packages else None})
+    if inputs.scenario is not None and not allow_scenario:
+        raise ValueError("scenario metadata is service-stamped; create an estimate comparison instead")
+    # Public runs never trust caller commercials or labor rates. Comparisons preserve the base's already-stamped values.
+    stamped = inputs.model_copy(update={
+        "commercial": current_commercial(session, proposal),
+        "labor_cost": current_labor_cost(session) if inputs.packages else None,
+        "delivery_block_cap_hours": (
+            Decimal(proposal.max_block_hours) if proposal.max_block_hours is not None else inputs.delivery_block_cap_hours
+        ),
+    }) if restamp else inputs.model_copy(deep=True)
     snapshot_text = snapshot_id = None
+    economics_currency = ECONOMICS_CURRENCY
     if inputs.baseline_id is not None:
         from app.services.estimation_evidence.baselines import bound_snapshot, get_baseline  # engine_pricing imports this module
 
@@ -108,20 +120,42 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
             raise ValueError(f"the run's requirements differ from baseline revision {baseline.revision}")
         snapshot = bound_snapshot(session, baseline)  # re-hashes the stored baseline and snapshot (ValueError -> 409)
         snapshot_text, snapshot_id = snapshot.text, str(snapshot.id)
+        economics_currency = baseline.currency
     from app.services.estimation_evidence.artifacts import artifact_manifest  # it reads ENGINE_VERSION from here
 
-    reg = registry()
-    catalog = load_catalog() if stamped.packages else None  # the live catalog; the manifest archives the same files
-    result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog)
+    from app.services.engine_runs.mixed import _phase3_requested
+
+    reg = catalog_bundle["reg"] if catalog_bundle is not None else registry()
+    catalog = catalog_bundle["catalog"] if catalog_bundle is not None else (load_catalog() if stamped.packages else None)
+    phase3 = bool(stamped.packages) and _phase3_requested(stamped)
+    ai_catalog = risk_policy = compute_prices = None
+    if phase3:
+        if catalog_bundle is not None:
+            ai_catalog = catalog_bundle["ai_catalog"]
+            risk_policy = catalog_bundle["risk_policy"]
+            compute_prices = catalog_bundle["compute_prices"]
+        else:
+            from app.estimation.ai.catalog_loader import load_ai_catalog
+            from app.estimation.compute.catalog_loader import load_compute_prices
+            from app.estimation.risk.catalog_loader import load_risk_policy
+
+            ai_catalog, risk_policy, compute_prices = load_ai_catalog(), load_risk_policy(), load_compute_prices()
+    result = run_engines(stamped, reg, load_plan(reg), snapshot=snapshot_text, snapshot_id=snapshot_id, catalog=catalog,
+                         ai_catalog=ai_catalog, risk_policy=risk_policy, compute_prices=compute_prices,
+                         economics_currency=economics_currency)
     # Payload columns are write-once (ImmutablePayloadError): compute every one before the first INSERT.
     inputs_json = stamped.model_dump_json()
-    manifest = {**artifact_manifest(session), "quote_locators": result.quote_locators}
+    archived = catalog_bundle["manifest"] if catalog_bundle is not None else None
+    manifest = {**artifact_manifest(session, phase3=phase3, archived=archived), "quote_locators": result.quote_locators}
     if result.trace_error is not None:
         manifest["trace_error"] = result.trace_error
-    versions = {"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_hash()}
+    constants_sha256 = catalog_bundle["constants_sha256"] if catalog_bundle is not None else constants_hash()
+    versions = {"engine": ENGINE_VERSION, "plan": PLAN_VERSION, "constants_sha256": constants_sha256}
     if catalog is not None:
         versions["methods_engine"] = METHODS_ENGINE
         versions["methods_catalog"] = catalog.version
+    if phase3:
+        versions["scenario_engine"] = SCENARIO_ENGINE
     run = EngineRun(
         proposal_id=proposal_id,
         schema_version=2,
@@ -143,7 +177,10 @@ def create_run(session: Session, proposal_id: UUID, inputs: EngineRunInput, crea
         session.flush()  # the run row first: the trace's run_id references it; one transaction, one commit
         session.add(EngineRunTrace(run_id=run.id, nodes_json=canonical_json(result.trace), sha256=sha256_of(result.trace),
                                    node_count=len(result.trace)))
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     session.refresh(run)
     return run
 
@@ -152,6 +189,8 @@ def adopt(session: Session, proposal_id: UUID, run_id: UUID, channel: str = "ui"
     proposal = _proposal(session, proposal_id)
     _require_review_settled(session, proposal_id)
     run = get_run(session, proposal_id, run_id)
+    if run.inputs.get("scenario") is not None:
+        raise ValueError("sensitivity comparison runs cannot be adopted or offered")
     if run.status != "complete":
         raise ValueError(f"only a complete run can be adopted; this run is {run.status}")
     for other in session.exec(select(EngineRun).where(EngineRun.proposal_id == proposal_id, EngineRun.adopted == True)).all():  # noqa: E712
@@ -185,6 +224,8 @@ def set_offer(session: Session, proposal_id: UUID, run_id: UUID, row_id: str, ex
     proposal = _proposal(session, proposal_id)
     _require_review_settled(session, proposal_id)
     run = get_run(session, proposal_id, run_id)
+    if run.inputs.get("scenario") is not None:
+        raise ConflictError("sensitivity comparison runs cannot be adopted or offered")
     if not run.adopted:
         raise ValueError("the offer must come from the adopted run")
     rows = {r["row_id"]: r for r in run.outputs.get("client", {}).get("menu", [])}
@@ -239,4 +280,5 @@ def client_view(run: EngineRun) -> dict:
 def summary(run: EngineRun) -> dict:
     hours = run.outputs.get("estimate", {}).get("hours", {})
     return {"id": str(run.id), "created_at": run.created_at.isoformat(), "created_by": run.created_by, "status": run.status,
-            "reason": run.reason, "p70_hours": hours.get("P70"), "adopted": run.adopted}
+            "reason": run.reason, "p70_hours": hours.get("P70"), "adopted": run.adopted,
+            "scenario_only": run.inputs.get("scenario") is not None}

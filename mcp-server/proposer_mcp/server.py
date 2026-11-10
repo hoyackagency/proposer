@@ -82,7 +82,16 @@ Drive the Hoyack proposal-writing app. Typical authoring flow:
    wording before sending.
 To price from the engines (WS3a), call run_engines with requirements, three identification runs, classifications,
 the maturity state and capacity settings; adopt the complete run and set_engine_offer to the chosen row; quote only
-get_engine_client_view figures.
+get_engine_client_view figures. Phase 3 work-package runs may also supply ai, risk_model, compute and quote_policy;
+read their exact shapes and limits in run_engines. list_ai_assumptions and list_compute_price_catalog expose the live
+catalog versions and limitations; run artifacts identify the archived versions. Never claim AI applicability approval
+or set approved_for_offer from your own judgment: do so only on explicit owner instruction with the owner's rationale
+and reviewer label. Never create an owner exception or write exception_reason yourself: set one only when the owner
+explicitly instructs you to offer that row and quote the owner's reason word for word. Warn and info findings remain
+visible and are not Phase 4 blocks. create_estimate_comparison creates a separate immutable sensitivity run;
+get_estimate_comparison and list_estimate_comparisons read it. Sensitivity runs cannot be adopted or offered, even with
+an owner exception.
+Compute prices, delivery cost, margin, markup, labor and sensitivity cost deltas are internal, never client figures.
 For a fixed-price planning engagement (greenfield build, brownfield takeover, or technical
 audit) pass engagement_kind to write_proposal_from_input; Proposer sizes the scope and prices
 it from the planning catalog. get_planning_catalog and quote_planning_scope price a scope
@@ -98,6 +107,14 @@ no tool here can upload, start, cancel or retry one. Once transcripts exist: lis
 cut to 2,000 characters; chars is the full length), review_source (reviewed, then selected) after reading each
 transcript, get_definition_preview (the full writer input and its definition_hash), create_definition_snapshot with
 that hash, then write_proposal_from_input(definition_snapshot_id=...) instead of input_text.
+Optional planning documents: get_planning_document_catalog, then update_planning_document_settings with
+apply_profile=true only when deliberately replacing selections, methodology and cap with profile defaults. Generate
+from an immutable definition snapshot with generate_planning_documents and poll get_write_job. Generated content needs
+review: read each exact version with get_planning_document or download_planning_document, then review_planning_document
+and set_planning_document_selection. Agent review is recorded in the visible agent channel and is not owner approval.
+Edits create new drafts and archive old sources; old definition snapshots remain immutable. A failed job can preserve
+earlier successful drafts; inspect its linked planning_documents agent run for per-kind failures and do not resubmit
+paid successes blindly.
 Use list_msa_templates to choose a contract, and manage reusable settings with the
 campaign and agent-config tools.
 """

@@ -1,0 +1,146 @@
+# Synthetic arithmetic fixture only. These are not provider quotes or current prices.
+version: compute-prices.synthetic.v1
+prices:
+  - price_id: synthetic.input
+    version: synthetic.v1
+    provider: synthetic-provider
+    model: synthetic-model
+    unit: input_token
+    price_per_unit: "0.00000125"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: Input-token arithmetic only.
+  - price_id: synthetic.output
+    version: synthetic.v1
+    provider: synthetic-provider
+    model: synthetic-model
+    unit: output_token
+    price_per_unit: "0.000010"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: Output-token arithmetic only.
+  - price_id: synthetic.cached
+    version: synthetic.v1
+    provider: synthetic-provider
+    model: synthetic-model
+    unit: cached_input_token
+    price_per_unit: "0.000000125"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: Cached-input-token arithmetic only.
+  - price_id: synthetic.call
+    version: synthetic.v1
+    provider: synthetic-provider
+    model: null
+    unit: call
+    price_per_unit: "0.002"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: Call arithmetic only.
+  - price_id: synthetic.retry
+    version: synthetic.v1
+    provider: synthetic-provider
+    model: null
+    unit: retry
+    price_per_unit: "0.003"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: Retry arithmetic only.
+  - price_id: synthetic.tool
+    version: synthetic.v1
+    provider: synthetic-tool
+    model: null
+    unit: tool_call
+    price_per_unit: "0.015"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: Tool-call arithmetic only.
+  - price_id: synthetic.gpu
+    version: synthetic.v1
+    provider: synthetic-infrastructure
+    model: synthetic-gpu
+    unit: gpu_hour
+    price_per_unit: "0.75"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: GPU-runtime arithmetic only.
+  - price_id: synthetic.storage
+    version: synthetic.v1
+    provider: synthetic-infrastructure
+    model: null
+    unit: gb_month
+    price_per_unit: "0.02"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: Storage arithmetic only.
+  - price_id: synthetic.egress
+    version: synthetic.v1
+    provider: synthetic-infrastructure
+    model: null
+    unit: gib
+    price_per_unit: "0.09"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic archived fixture; not a real provider price.
+    billing_role: charged
+    bundle_id: null
+    note: Egress arithmetic only.
+  - price_id: synthetic.bundle
+    version: synthetic.v1
+    provider: synthetic-provider
+    model: synthetic-model
+    unit: bundle_call
+    price_per_unit: "1"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic duplicate-billing fixture; not a real provider price.
+    billing_role: bundled
+    bundle_id: synthetic-suite
+    note: Bundled charge used only to test duplicate prevention.
+  - price_id: synthetic.included
+    version: synthetic.v1
+    provider: synthetic-provider
+    model: synthetic-model
+    unit: included_call
+    price_per_unit: "0.10"
+    currency: USD
+    effective_from: "2000-01-01"
+    effective_to: null
+    basis: Synthetic duplicate-billing fixture; not a real provider price.
+    billing_role: included_component
+    bundle_id: synthetic-suite
+    note: Included component used only to test duplicate prevention.

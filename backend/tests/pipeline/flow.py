@@ -164,6 +164,16 @@ KIND_CALLERS = {
     "pricing_cost_model": "gov.cost",
     "milestone_scopes": "engine.milestones",
     "layout_kit": "layout.kit",
+    "planning_lean_canvas": "planning.documents",
+    "planning_brd": "planning.documents",
+    "planning_frd": "planning.documents",
+    "planning_nfr": "planning.documents",
+    "planning_ux": "planning.documents",
+    "planning_backend": "planning.documents",
+    "planning_openapi": "planning.documents",
+    "planning_database": "planning.documents",
+    "planning_jira_plan": "planning.documents",
+    "planning_jira_register": "planning.documents",
 }
 
 
@@ -198,13 +208,16 @@ def assert_ledger_parity(p: Pipeline, *, expected_callers: set[str], answer_pass
     # the Docker gate runs these scenarios on Postgres, where parity is exact).
     sqlite_locked = {"gov.cost"} if db.engine.dialect.name == "sqlite" else set()
     missing = 0
+    expected: dict[str, int] = {}
     for kind, count in kinds.items():
         caller = KIND_CALLERS[kind]
+        expected[caller] = expected.get(caller, 0) + count
+    for caller, count in expected.items():
         if caller in sqlite_locked:
-            assert count - 1 <= by_caller.get(caller, 0) <= count, (kind, count, by_caller)
+            assert count - 1 <= by_caller.get(caller, 0) <= count, (caller, count, by_caller)
             missing += count - by_caller.get(caller, 0)
         else:
-            assert by_caller.get(caller, 0) == count, (kind, count, by_caller)
+            assert by_caller.get(caller, 0) == count, (caller, count, by_caller)
     assert len(rows) == len(p.gateway.calls) - missing, (len(rows), len(p.gateway.calls), by_caller)
     assert expected_callers - sqlite_locked <= set(by_caller), (expected_callers, by_caller)
     review = [r for r in rows if r.caller == "review.attempt"]

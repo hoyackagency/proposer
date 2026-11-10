@@ -43,7 +43,10 @@ def proposal_binding(proposal: Proposal) -> dict:
     """Proposal settings that bind a review. The engine offer itself is left out; its effect on the review is
     through the rendered proposal, which carries the bound engine pricing (WS3c), so an offer change that
     changes the client's figures changes the packet hash."""
-    return proposal.model_dump(mode="json", exclude={"updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed"})
+    return proposal.model_dump(mode="json", exclude={
+        "updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals",
+        "source_backed", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours",
+    })
 
 
 def _revision_run(session: Session, revision_id: str) -> AgentRun | None:
@@ -68,14 +71,19 @@ def engine_offer_evidence(view) -> dict:
     from app.services.engine_pricing_render import hours, money, team
 
     row = view.row
+    effort_hours = {}
+    for percentile in (50, 70, 80):
+        label = f"P{percentile}"
+        if percentile == view.priced_percentile:
+            label = f"P{percentile} (modeled, priced)" if view.phase3 else "P70 (priced)"
+        effort_hours[label] = hours(view.hours[f"P{percentile}"])
     evidence = {
         "source": "Hoyack estimating engine offer (adopted run)",
         "team": team(row["resources"], row["pace"]),
         "rate_per_hour": money(row["unit"]),
         "billed_hours": hours(row["billed_hours"]),
         "total_price": money(row["fee"]),
-        "estimated_effort_hours": {"P50": hours(view.hours["P50"]), "P70 (priced)": hours(view.hours["P70"]),
-                                   "P80": hours(view.hours["P80"])},
+        "estimated_effort_hours": effort_hours,
         "milestones": [_milestone_evidence(m, row) for m in view.milestones],
         "payment_schedule": [{"milestone": i["milestone"], "advance_at_start": money(i["advance"]),
                               "balance_on_acceptance": money(i["balance"])} for i in row["invoices"]],
@@ -85,6 +93,12 @@ def engine_offer_evidence(view) -> dict:
         "alternatives": [{"team": team(r["resources"], r["pace"]), "total_price": money(r["fee"]),
                           "estimated_completion": r["end_date"]} for r in view.alternatives],
     }
+    if view.phase3:
+        evidence["uncertainty"] = {
+            "quote": f"modeled P{view.priced_percentile}",
+            "calibration": "not_validated",
+            "measured_coverage": "not_assessed",
+        }
     if view.uses_premium:
         evidence["specialized_items_rate_per_hour"] = money(row["premium_unit"])
     if view.target_date:

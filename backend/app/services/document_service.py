@@ -36,7 +36,7 @@ from app.services.company_profile import get_profile
 from app.services.export_check import extract
 from app.services.engine_pricing import bind_standard, draft_run_mismatch, stale_reason
 from app.services.engine_pricing_render import MARKER_RE as CHART_MARKER_RE
-from app.services.export_check.facts import standard_facts
+from app.services.export_check.facts import priced_delivery_block_facts, standard_facts
 from app.services.export_check.gate import finish
 from app.services.document_storage import _slug, artifact_name, claim, discarded_on_failure
 from app.services.visuals import placement as visual_placement
@@ -347,7 +347,8 @@ def generate_docx(session: Session, proposal_id: UUID, *, force: bool = False, o
         facts = standard_facts(proposal, client, pricing, draft, "docx", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
-                              visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
+                              visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
+                              **priced_delivery_block_facts(session, proposal, draft))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="docx", path=path, filename=filename,
                       version=proposal.version, text=extract.from_docx(path), facts=facts, force=force, persist=persist)
 
@@ -418,7 +419,8 @@ def generate_markdown(session: Session, proposal_id: UUID, *, force: bool = Fals
         facts = standard_facts(proposal, client, pricing, draft, "md", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                                engine_run_changed=draft_run_mismatch(session, proposal, draft),
                                chart_omissions=(_guard_chart_text(_draft_charts(draft)) or {}).get("omitted", []),
-                               visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
+                               visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
+                               **priced_delivery_block_facts(session, proposal, draft))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="md", path=path, filename=path.name,
                       version=proposal.version, text=extract.from_markdown(path.read_text(encoding="utf-8")), facts=facts,
                       force=force, persist=persist)
@@ -530,7 +532,8 @@ def generate_pdf(session: Session, proposal_id: UUID, *, force: bool = False, ou
         facts = standard_facts(proposal, client, pricing, draft, "pdf", get_profile(session), engine_stale=stale_reason(session, proposal, draft),
                               engine_run_changed=draft_run_mismatch(session, proposal, draft),
                               chart_omissions=(charts or {}).get("omitted", []),
-                              visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None)
+                              visual_pending=visuals.pending if visuals else (), visual_ready=visuals.ready if visuals else None,
+                              **priced_delivery_block_facts(session, proposal, draft))
         text = extract.from_print_html(print_html, pdf_pages=_pdf_page_text(pdf_path))
         return finish(session, proposal_id=proposal_id, document_id=document_id, fmt="pdf", path=pdf_path, filename=pdf_path.name,
                       version=proposal.version, text=text, facts=facts, force=force, persist=persist,
