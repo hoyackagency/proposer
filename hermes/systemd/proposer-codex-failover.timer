@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Codex account every 5 minutes and fail Proposer over to Grok when it is spent
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
