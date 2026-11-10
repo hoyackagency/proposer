@@ -471,7 +471,13 @@ export function PlanningDocuments({ proposalId, onChanged }: Props) {
     onError: mutationError,
   });
   const jiraRun = jiraRunQuery.data ?? createJiraRun.data;
-  const jiraRunActive = ["queued", "running", "pending", "in_progress"].includes(jiraRun?.status ?? "");
+  const jiraRunStatus = jiraRun?.status;
+  const jiraRunActive = ["queued", "running", "pending", "in_progress"].includes(jiraRunStatus ?? "");
+  useEffect(() => {
+    if (!engineRunId || !jiraRunStatus || jiraRunActive) return;
+    queryClient.invalidateQueries({ queryKey: ["engine-runs", proposalId] });
+    queryClient.invalidateQueries({ queryKey: ["engine-run", proposalId, engineRunId] });
+  }, [engineRunId, jiraRunStatus, jiraRunActive, proposalId, queryClient]);
 
   const saveJson = () => {
     try {

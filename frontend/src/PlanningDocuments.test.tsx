@@ -329,13 +329,20 @@ it("creates a run from the reviewed Jira version, polls it and shows engine resu
   const poll = vi.spyOn(api, "engineRun")
     .mockResolvedValueOnce(engineRun("running"))
     .mockResolvedValueOnce(engineRun("complete"));
-  setup(SOFTWARE, [jiraDocument()]);
+  const { client } = setup(SOFTWARE, [jiraDocument()]);
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  const listInvalidations = () => invalidate.mock.calls.filter(([options]) => (
+    JSON.stringify(options) === JSON.stringify({ queryKey: ["engine-runs", "p"] })
+  )).length;
   const user = await openJiraWorkspace();
 
   await user.click(screen.getByRole("button", { name: "Generate Engine Run" }));
   await waitFor(() => expect(create).toHaveBeenCalledWith("p", "doc-jira_plan", "version-jira_plan-1"));
+  await waitFor(() => expect(listInvalidations()).toBe(1));
   await waitFor(() => expect(poll).toHaveBeenCalledTimes(2), { timeout: 4000 });
   expect(await screen.findByText("Engine run complete", {}, { timeout: 4000 })).toBeTruthy();
+  await waitFor(() => expect(listInvalidations()).toBe(2));
+  expect(invalidate).toHaveBeenCalledWith({ queryKey: ["engine-run", "p", "engine-run-jira"] });
   expect(screen.getByText("P70: 100 hours")).toBeTruthy();
   expect(screen.getByText(/Results are available in Engine Runs below/)).toBeTruthy();
 });
