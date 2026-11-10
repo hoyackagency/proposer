@@ -589,6 +589,9 @@ def apply_units(changes: list[Change]) -> None:
             _systemctl("restart", "proposer-model-rotation.path")
         # Reads only (hermes usage, auth list, GET presets); it applies a preset through the API like the screen.
         _systemctl("enable", "--now", "proposer-codex-failover.timer")
+        # Like the watcher: an active timer keeps its old schedule after daemon-reload until restarted (NEXT n/a).
+        if any(path.name.startswith("proposer-codex-failover.") for change in changes for path in change.files):
+            _systemctl("restart", "proposer-codex-failover.timer")
 
 
 STATE_QUEUE_DIRS = ("requests", "results")

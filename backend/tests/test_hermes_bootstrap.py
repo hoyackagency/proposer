@@ -592,6 +592,20 @@ def test_the_rotation_watcher_restarts_only_when_its_units_changed(env, runner):
     assert runner.systemctl() == []
 
 
+def test_the_failover_timer_restarts_only_when_its_units_changed(env, runner):
+    timer = ["restart", "proposer-codex-failover.timer"]
+    assert run(env, "--apply", systemd=True) == 0
+    assert timer in runner.systemctl()
+    (env["units"] / "proposer-review-manifest.timer").write_text("[Timer]\n")  # another unit: no timer restart
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert ["daemon-reload"] in runner.systemctl() and timer not in runner.systemctl()
+    (env["units"] / "proposer-codex-failover.timer").write_text("[Timer]\n")  # a changed schedule: re-armed
+    runner.calls.clear()
+    assert run(env, "--apply", systemd=True) == 0
+    assert timer in runner.systemctl()
+
+
 def test_an_installed_gateway_unit_keeps_its_path(env):
     env["units"].mkdir()
     (env["units"] / "hermes-gateway.service").write_text('[Service]\nEnvironment="PATH=/machine/bin:/usr/bin"\n')
@@ -608,6 +622,7 @@ def test_the_gateway_restarts_only_when_something_changed(env, runner, capsys):
                                   ["enable", "--now", "proposer-model-rotation.path"],
                                   ["restart", "proposer-model-rotation.path"],
                                   ["enable", "--now", "proposer-codex-failover.timer"],
+                                  ["restart", "proposer-codex-failover.timer"],
                                   ["restart", "hermes-gateway.service"], ["start", "proposer-review-manifest.timer"]]
     verify_at = next(i for i, call in enumerate(runner.calls) if call[1:2] == [str(bootstrap.VERIFY_SCRIPT)])
     start_at = runner.calls.index(["systemctl", "--user", "start", "proposer-review-manifest.timer"])
