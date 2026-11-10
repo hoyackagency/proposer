@@ -23,6 +23,7 @@ class OfferingMatchCriteria(BaseModel):
     include_signals: list[str] = []
     exclude_signals: list[str] = []
     example_titles: list[str] = []
+    updraft_lanes: list[str] = []
 
 
 class OfferingPlanning(BaseModel):

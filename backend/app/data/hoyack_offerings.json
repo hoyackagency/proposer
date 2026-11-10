@@ -1,0 +1,357 @@
+{
+  "updraft_lane_map": {
+    "greenfield_fullstack": "greenfield",
+    "mobile_pwa": "greenfield",
+    "orphan_adoption": "orphan_adoption",
+    "existing_product_evolution": "orphan_adoption",
+    "devops_platform": "managed_devops",
+    "coaching_cto": "ai_governance",
+    "ai_agents_automation": "ai_augmented_development",
+    "integrations_data": "data_pipelines"
+  },
+  "structure": {
+    "version": 1,
+    "can_do_mode": "scoped",
+    "moves": [
+      {
+        "id": "can_do",
+        "instruction": "Open with a confident first-person statement that I can do exactly what the client asked, scoped to their stated need. No 'Thank you' opener."
+      },
+      {
+        "id": "past_work",
+        "instruction": "One sentence of past work taken only from a sourced fact supplied with the request; if none, use the capability fallback claim."
+      },
+      {
+        "id": "how",
+        "instruction": "A short how or next step: what I would do first, in plain words."
+      },
+      {
+        "id": "close",
+        "instruction": "Close with my availability to start or talk. No price, rate or hours anywhere in the letter."
+      }
+    ],
+    "capability_fallback": {
+      "claim": "I lead architecture, technical direction and delivery on AI systems and software projects."
+    }
+  },
+  "offerings": [
+    {
+      "key": "greenfield",
+      "name": "Greenfield application development",
+      "family": "build",
+      "description": "You have an idea; experienced professional engineers build it, idea to MVP to product.",
+      "match_criteria": {
+        "description": "A new application built from an idea or spec, through MVP to a product.",
+        "include_signals": [
+          "new app",
+          "build from scratch",
+          "MVP",
+          "prototype",
+          "startup",
+          "greenfield",
+          "web app",
+          "mobile app",
+          "PWA",
+          "full-stack",
+          "idea"
+        ],
+        "exclude_signals": [
+          "existing codebase",
+          "maintenance only",
+          "legacy",
+          "inherited",
+          "take over",
+          "one-off script",
+          "data entry"
+        ],
+        "example_titles": [
+          "Full-stack developer to build our MVP",
+          "Build a mobile app from scratch",
+          "Progressive web app development"
+        ],
+        "updraft_lanes": [
+          "greenfield_fullstack",
+          "mobile_pwa"
+        ]
+      },
+      "planning": {
+        "enabled": true,
+        "document_profile": "software_development",
+        "kinds": [
+          "lean_canvas",
+          "brd",
+          "frd",
+          "nfr",
+          "ux",
+          "backend",
+          "openapi",
+          "database",
+          "jira_plan",
+          "jira_register"
+        ],
+        "methodology": "story_points",
+        "max_block_hours": 100,
+        "generate": "before_write"
+      },
+      "review_gate_default": false
+    },
+    {
+      "key": "orphan_adoption",
+      "name": "Orphaned application adoption",
+      "family": "build",
+      "description": "An existing MVP that lost its team and is rusting: we adopt it, stabilize it, improve its security and carry development on.",
+      "match_criteria": {
+        "description": "An existing application with no team behind it that needs taking over, stabilizing and developing further.",
+        "include_signals": [
+          "existing codebase",
+          "inherited",
+          "take over",
+          "abandoned",
+          "legacy",
+          "rescue",
+          "previous developer left",
+          "no documentation",
+          "security fixes",
+          "stabilize"
+        ],
+        "exclude_signals": [
+          "from scratch",
+          "new idea",
+          "greenfield",
+          "design only"
+        ],
+        "example_titles": [
+          "Take over and stabilize our abandoned web app",
+          "Developer to inherit existing codebase",
+          "Rescue a legacy application"
+        ],
+        "updraft_lanes": [
+          "orphan_adoption",
+          "existing_product_evolution"
+        ]
+      },
+      "planning": {
+        "enabled": true,
+        "document_profile": "software_development",
+        "kinds": [
+          "brd",
+          "frd",
+          "nfr",
+          "backend",
+          "database",
+          "jira_plan",
+          "jira_register"
+        ],
+        "methodology": "story_points",
+        "max_block_hours": 100,
+        "generate": "before_write"
+      },
+      "review_gate_default": false
+    },
+    {
+      "key": "managed_devops",
+      "name": "Managed DevOps",
+      "family": "operate",
+      "description": "A managed service for deployment gating, pipeline hygiene and launch readiness: getting code launchable and shipped, with some infrastructure defense and moving information between islands. It also loops back to support the other offerings.",
+      "match_criteria": {
+        "description": "Ongoing or project DevOps work: CI/CD, deployment, launch readiness and infrastructure hygiene.",
+        "include_signals": [
+          "DevOps",
+          "CI/CD",
+          "deployment",
+          "pipeline",
+          "launch",
+          "release",
+          "Kubernetes",
+          "Docker",
+          "Terraform",
+          "infrastructure",
+          "AWS",
+          "monitoring",
+          "hardening"
+        ],
+        "exclude_signals": [
+          "pure design",
+          "copywriting",
+          "UI mockups",
+          "data entry"
+        ],
+        "example_titles": [
+          "DevOps engineer for CI/CD and deployments",
+          "Help us get our app launch-ready",
+          "Cloud infrastructure and pipeline cleanup"
+        ],
+        "updraft_lanes": [
+          "devops_platform"
+        ]
+      },
+      "planning": {
+        "enabled": true,
+        "document_profile": "software_development",
+        "kinds": [
+          "brd",
+          "nfr",
+          "backend",
+          "jira_plan",
+          "jira_register"
+        ],
+        "methodology": "story_points",
+        "max_block_hours": 100,
+        "generate": "before_write"
+      },
+      "review_gate_default": false
+    },
+    {
+      "key": "ai_governance",
+      "name": "AI governance",
+      "family": "advise",
+      "description": "First-time AI adoption with compliance: ISO 42001, NIST AI RMF and SOC 2; monitoring AI systems, controlling who can do what with what, and mitigating harm.",
+      "match_criteria": {
+        "description": "Advisory work to adopt AI under a compliance framework, with monitoring and access control around AI systems.",
+        "include_signals": [
+          "ISO 42001",
+          "NIST AI RMF",
+          "SOC 2",
+          "AI policy",
+          "AI compliance",
+          "AI governance",
+          "model monitoring",
+          "access control for AI",
+          "responsible AI",
+          "risk",
+          "audit"
+        ],
+        "exclude_signals": [
+          "build an app",
+          "frontend",
+          "mobile app",
+          "data entry"
+        ],
+        "example_titles": [
+          "AI governance consultant for ISO 42001",
+          "Help us adopt AI with SOC 2 compliance",
+          "AI policy and risk framework"
+        ],
+        "updraft_lanes": [
+          "coaching_cto"
+        ]
+      },
+      "planning": {
+        "enabled": true,
+        "document_profile": "general",
+        "kinds": [
+          "lean_canvas",
+          "brd",
+          "frd",
+          "nfr"
+        ],
+        "methodology": "bottom_up",
+        "max_block_hours": null,
+        "generate": "before_write"
+      },
+      "review_gate_default": false
+    },
+    {
+      "key": "ai_augmented_development",
+      "name": "AI-augmented software development",
+      "family": "advise/build",
+      "description": "Helping an organization adopt AI-assisted software development for the first time; proven with past clients and often paired with Managed DevOps.",
+      "match_criteria": {
+        "description": "Helping a team adopt AI-assisted software development, or building AI agents and automation.",
+        "include_signals": [
+          "AI-assisted development",
+          "AI coding",
+          "Claude Code",
+          "Copilot",
+          "LLM",
+          "AI agent",
+          "automation",
+          "developer productivity",
+          "adopt AI",
+          "agents"
+        ],
+        "exclude_signals": [
+          "no AI",
+          "manual only",
+          "data entry"
+        ],
+        "example_titles": [
+          "Help our engineering team adopt AI coding tools",
+          "Build an AI agent for our workflow",
+          "AI automation developer"
+        ],
+        "updraft_lanes": [
+          "ai_agents_automation"
+        ]
+      },
+      "planning": {
+        "enabled": true,
+        "document_profile": "software_development",
+        "kinds": [
+          "brd",
+          "frd",
+          "nfr",
+          "jira_plan",
+          "jira_register"
+        ],
+        "methodology": "story_points",
+        "max_block_hours": 100,
+        "generate": "before_write"
+      },
+      "review_gate_default": false
+    },
+    {
+      "key": "data_pipelines",
+      "name": "ETL pipelines and data aggregation",
+      "family": "operate",
+      "description": "Treated as DevOps, not software development: ETL, aggregation and integration of data islands.",
+      "match_criteria": {
+        "description": "ETL, data aggregation and integration of separate data sources, run as a DevOps-style service.",
+        "include_signals": [
+          "ETL",
+          "data pipeline",
+          "aggregation",
+          "warehouse",
+          "integration of data sources",
+          "data integration",
+          "Airflow",
+          "ingest",
+          "sync",
+          "API integration",
+          "data islands"
+        ],
+        "exclude_signals": [
+          "dashboard design",
+          "frontend",
+          "mobile app",
+          "copywriting"
+        ],
+        "example_titles": [
+          "Data engineer to build ETL pipelines",
+          "Integrate our data sources into a warehouse",
+          "Data aggregation and sync"
+        ],
+        "updraft_lanes": [
+          "integrations_data"
+        ]
+      },
+      "planning": {
+        "enabled": true,
+        "document_profile": "software_development",
+        "kinds": [
+          "brd",
+          "frd",
+          "nfr",
+          "backend",
+          "database",
+          "jira_plan",
+          "jira_register"
+        ],
+        "methodology": "story_points",
+        "max_block_hours": 100,
+        "generate": "before_write"
+      },
+      "review_gate_default": false
+    }
+  ]
+}
