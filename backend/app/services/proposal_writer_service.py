@@ -141,10 +141,21 @@ STYLE_EXEMPLARS_RULE = (
     "sentences, numbers, tools, clients or claims"
 )
 CODE_FENCE = "`" * 3
+# How a sourced fact reads when its detail is missing or only a count (Updraft sends a technology's repository
+# count as detail; a bare number in the prompt would invite an unsourced quantity in the letter).
+SOURCED_BASIS_TEXT = {"repository_implementation": "implemented in my own code repositories"}
 
 
 def _one_line(text: object) -> str:
     return " ".join(str(text or "").split())
+
+
+def _sourced_fact(item) -> str:
+    name, detail = _one_line(item.name), _one_line(item.detail)
+    if detail and not detail.isdigit():
+        return f"{name} ({detail})"
+    basis = SOURCED_BASIS_TEXT.get(_one_line(item.basis))
+    return f"{name} ({basis})" if basis else name
 
 
 def letter_structure_instruction(request: ProposalWriterRequest) -> str:
@@ -163,11 +174,7 @@ def letter_structure_instruction(request: ProposalWriterRequest) -> str:
     lines += [f"{n}. {move.id}: {_one_line(move.instruction)}" for n, move in enumerate(structure.moves, 1)]
     if structure.can_do_mode == "scoped" and not any(SCOPED_CAN_DO_PREFIX in move.instruction for move in structure.moves):
         lines.append(SCOPED_CAN_DO_RULE)
-    facts = [
-        f"{_one_line(item.name)} ({_one_line(item.detail)})" if _one_line(item.detail) else _one_line(item.name)
-        for item in structure.sourced_experience
-        if _one_line(item.name)
-    ]
+    facts = [_sourced_fact(item) for item in structure.sourced_experience if _one_line(item.name)]
     claim = _one_line(structure.capability_fallback.claim) if structure.capability_fallback else ""
     if facts:
         rule = "Past work: when the letter mentions past work, cite only these sourced facts: " + "; ".join(facts) + "."
