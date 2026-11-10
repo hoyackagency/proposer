@@ -523,3 +523,183 @@ def test_upwork_summary_guard_accepts_everything_but_a_dollar_amount(session, su
     proposal.upwork_safe = True
     draft = writer_draft().model_copy(update={"executive_summary": summary})
     assert pws._upwork_summary_review(draft, ProposalWriterRequest(short_upwork_summary=True)) is None
+
+
+# --- Updraft 16.2 (CORP-03, D-WB7): letter_structure and style_exemplars on the writer request ---------------
+# Synthetic markers only: no real client, letter or job text. The caps mirror Updraft's
+# app/services/letter_structure.py FIELD_CAPS; a mismatch turns every Updraft generate into a 422.
+
+LS_INSTRUCTIONS = {
+    "can_do": "LS-CANDO open with one confident first-person sentence that I can do exactly this work.",
+    "past_work": "LS-PAST follow with one sentence about similar work I have done, citing only a sourced fact.",
+    "how": "LS-HOW give one brief sentence on how I would approach it.",
+    "close": "LS-CLOSE close by inviting a short chat.",
+}
+LS_EXEMPLARS = [
+    "LS-EXEMPLAR-ONE I have built three intake bots like this. Glad to walk through how.",
+    "LS-EXEMPLAR-TWO I can take this on now. I shipped a similar SMS flow last year.",
+    "LS-EXEMPLAR-THREE I do this kind of migration often and can start with the first workflow.",
+]
+
+
+def _letter_structure(**overrides) -> dict:
+    data = {
+        "version": 1,
+        "can_do_mode": "direct",
+        "moves": [{"id": key, "instruction": text} for key, text in LS_INSTRUCTIONS.items()],
+        "sourced_experience": [{"name": "LS-Twilio", "basis": "first_party_confirmation", "detail": "LS-DETAIL SMS reminders"}],
+        "capability_fallback": {"claim": "LS-CLAIM I lead architecture and delivery on software projects.",
+                                "source": "knowledge/policy/brandon-cross.md"},
+        "length": {"min_words": 60, "max_words": 140},
+    }
+    data.update(overrides)
+    return data
+
+
+def _ls_request(**overrides) -> ProposalWriterRequest:
+    data = {"short_upwork_summary": True, "letter_structure": _letter_structure(), "style_exemplars": list(LS_EXEMPLARS)}
+    data.update(overrides)
+    return ProposalWriterRequest.model_validate(data)
+
+
+def test_a_valid_letter_structure_and_three_exemplars_validate_and_dump():
+    request = _ls_request()
+    dumped = request.model_dump(mode="json")
+    assert dumped["letter_structure"]["moves"] == [{"id": key, "instruction": text} for key, text in LS_INSTRUCTIONS.items()]
+    assert dumped["letter_structure"]["can_do_mode"] == "direct"
+    assert dumped["letter_structure"]["sourced_experience"][0]["name"] == "LS-Twilio"
+    assert dumped["letter_structure"]["capability_fallback"]["claim"].startswith("LS-CLAIM")
+    assert dumped["letter_structure"]["length"] == {"min_words": 60, "max_words": 140}
+    assert dumped["style_exemplars"] == LS_EXEMPLARS
+
+
+def test_the_caps_accept_exactly_updrafts_field_caps():
+    moves = [{"id": "can_do", "instruction": "x" * 400}] * 6
+    experience = [{"name": "n" * 80, "basis": "b" * 80, "detail": "d" * 80}] * 5
+    request = _ls_request(
+        letter_structure=_letter_structure(moves=moves, sourced_experience=experience,
+                                           capability_fallback={"claim": "c" * 300, "source": "s" * 200}),
+        style_exemplars=["e" * 1500] * 3,
+    )
+    assert len(request.model_dump()["letter_structure"]["moves"]) == 6
+    assert len(request.model_dump()["style_exemplars"]) == 3
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"letter_structure": _letter_structure(moves=[{"id": "can_do", "instruction": "x"}] * 7)},
+        {"letter_structure": _letter_structure(moves=[{"id": "can_do", "instruction": "x" * 401}])},
+        {"letter_structure": _letter_structure(moves=[{"id": "opening", "instruction": "x"}])},
+        {"letter_structure": _letter_structure(moves=[])},
+        {"letter_structure": _letter_structure(can_do_mode="loose")},
+        {"letter_structure": _letter_structure(sourced_experience=[{"name": "n", "basis": "b", "detail": "d"}] * 6)},
+        {"letter_structure": _letter_structure(sourced_experience=[{"name": "n" * 81, "basis": "b", "detail": "d"}])},
+        {"letter_structure": _letter_structure(sourced_experience=[{"name": "n", "basis": "b" * 81, "detail": "d"}])},
+        {"letter_structure": _letter_structure(sourced_experience=[{"name": "n", "basis": "b", "detail": "d" * 81}])},
+        {"letter_structure": _letter_structure(capability_fallback={"claim": "c" * 301, "source": "s"})},
+        {"letter_structure": _letter_structure(capability_fallback={"claim": "c", "source": "s" * 201})},
+        {"style_exemplars": ["e"] * 4},
+        {"style_exemplars": ["e" * 1501]},
+    ],
+    ids=["7-moves", "401-char-instruction", "unknown-move-id", "no-moves", "unknown-can-do-mode", "6-experiences",
+         "81-char-name", "81-char-basis", "81-char-detail", "301-char-claim", "201-char-source", "4-exemplars",
+         "1501-char-exemplar"],
+)
+def test_each_cap_breach_is_refused(overrides):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        _ls_request(**overrides)
+
+
+def test_an_over_cap_request_is_a_422_and_a_valid_one_is_accepted():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.schemas.proposal_writer import ProposalWriterInputRequest
+
+    app = FastAPI()
+
+    @app.post("/probe")
+    def probe(request: ProposalWriterInputRequest) -> dict:
+        return {"moves": len(request.model_dump()["letter_structure"]["moves"])}
+
+    client = TestClient(app)
+    body = {"input_text": "x", "short_upwork_summary": True, "letter_structure": _letter_structure(),
+            "style_exemplars": LS_EXEMPLARS}
+    assert client.post("/probe", json=body).json() == {"moves": 4}
+    assert client.post("/probe", json={**body, "style_exemplars": ["e"] * 4}).status_code == 422
+
+
+def test_unknown_keys_inside_the_structure_are_ignored_not_refused():
+    structure = _letter_structure(future_key={"a": 1})
+    structure["moves"][0]["weight"] = 3
+    structure["sourced_experience"][0]["year"] = 2026
+    structure["capability_fallback"]["kind"] = "policy"
+    structure["length"]["p50"] = 100
+    dumped = _ls_request(letter_structure=structure).model_dump(mode="json")["letter_structure"]
+    assert "future_key" not in dumped and "weight" not in dumped["moves"][0]
+    assert "year" not in dumped["sourced_experience"][0] and "kind" not in dumped["capability_fallback"]
+    assert dumped["length"] == {"min_words": 60, "max_words": 140}
+
+
+def test_rc3_fields_carry_both_and_the_run_round_trip_rebuilds_the_model():
+    from app.models import AgentRun
+
+    request = _ls_request()
+    fields = pws._rc3_request_fields(request)
+    assert fields["letter_structure"] == request.model_dump(mode="json")["letter_structure"]
+    assert fields["style_exemplars"] == LS_EXEMPLARS
+    bare = pws._rc3_request_fields(ProposalWriterRequest(short_upwork_summary=True))
+    assert "letter_structure" not in bare and "style_exemplars" not in bare
+
+    run = AgentRun(proposal_id=Client().id, agent_name="proposal_writer", input_json=json.dumps(fields), output_json="{}",
+                   model_used="test", status="completed")
+    recovered = pws._writer_request_from_run(run)
+    assert type(recovered.letter_structure).__name__ == "LetterStructure"
+    assert recovered.letter_structure == request.letter_structure
+    assert recovered.style_exemplars == request.style_exemplars
+
+
+def test_the_write_persists_both_fields_and_regeneration_and_write_jobs_inherit_them(session, monkeypatch):
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    from app.services import write_jobs
+
+    inputs, _output, sent = _write(session, monkeypatch, _ls_request(force_llm=True))
+    assert inputs["letter_structure"] == _ls_request().model_dump(mode="json")["letter_structure"]
+    assert inputs["style_exemplars"] == LS_EXEMPLARS
+    assert sent.letter_structure == _ls_request().letter_structure
+
+    seen = []
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda proposal, client, qa, pricing, request, run_id=None, *, session, **kw:
+                        seen.append(request) or writer_draft())
+    proposal_id = pws._latest_writer_run(session, _latest_proposal_id(session)).proposal_id
+    regenerated = pws.regenerate_proposal_section(session, proposal_id, ProposalSectionRegenerateRequest(section_key="executive_summary"))
+    assert seen and seen[-1].letter_structure == _ls_request().letter_structure and seen[-1].style_exemplars == LS_EXEMPLARS
+    assert json.loads(regenerated.input_json)["style_exemplars"] == LS_EXEMPLARS
+    assert pws._inherited_request_fields(regenerated)["letter_structure"] == inputs["letter_structure"]
+
+    body = {"input_text": "Intake pilot.", **_ls_request().model_dump(mode="json", exclude_none=True)}
+    writer_request, _definition = write_jobs.prepare(session, proposal_id, "write_from_input", body)
+    assert writer_request.letter_structure == _ls_request().letter_structure
+    assert writer_request.style_exemplars == LS_EXEMPLARS
+
+
+def _latest_proposal_id(session):
+    from sqlmodel import select
+
+    return session.exec(select(Proposal).order_by(Proposal.created_at.desc())).first().id
+
+
+def test_the_log_record_carries_move_ids_and_an_exemplar_count_never_their_text():
+    record = pws._json_safe_log_record("writer.kickoff.start", {"request": _ls_request()})
+    assert record["request"]["letter_structure_moves"] == ["can_do", "past_work", "how", "close"]
+    assert record["request"]["style_exemplars_count"] == 3
+    line = json.dumps(record, sort_keys=True)
+    for text in [*LS_INSTRUCTIONS.values(), *LS_EXEMPLARS, "LS-Twilio", "LS-DETAIL", "LS-CLAIM"]:
+        assert text not in line
+    assert "LS-" not in line
+
+    bare = pws._json_safe_log_record("writer.kickoff.start", {"request": ProposalWriterRequest(short_upwork_summary=True)})
+    assert "letter_structure_moves" not in bare["request"] and "style_exemplars_count" not in bare["request"]
