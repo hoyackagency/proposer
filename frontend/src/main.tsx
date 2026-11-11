@@ -1067,7 +1067,7 @@ function CampaignManager() {
             <Textarea rows={2} placeholder="Who this campaign is for" value={form.target_client_profile} onChange={(e) => patch({ target_client_profile: e.target.value })} />
           </FormControl>
           <StringListEditor label="Win themes / value props" items={form.win_themes} placeholder="A differentiator to emphasize" onChange={(win_themes) => patch({ win_themes })} />
-          <StringListEditor label="Tools / stack" items={form.tools} placeholder="e.g. CrewAI" onChange={(tools) => patch({ tools })} />
+          <StringListEditor label="Tools / stack" items={form.tools} placeholder="e.g. Microsoft 365" onChange={(tools) => patch({ tools })} />
           <StringListEditor label="Default deliverables" items={form.deliverables} placeholder="A typical deliverable" onChange={(deliverables) => patch({ deliverables })} />
           <StringListEditor label="Default exclusions" items={form.exclusions} placeholder="A standard exclusion" onChange={(exclusions) => patch({ exclusions })} />
 
@@ -1491,7 +1491,7 @@ function AgentConfigManager() {
             </Button>
           </Stack>
         ) : (
-          <Text color="gray.600">Select an agent config to edit CrewAI variables and defaults.</Text>
+          <Text color="gray.600">Select an agent config to edit its settings and defaults.</Text>
         )}
       </Panel>
     </Grid>
