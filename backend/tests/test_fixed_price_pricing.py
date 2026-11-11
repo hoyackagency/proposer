@@ -320,3 +320,86 @@ def test_a_background_job_error_carries_the_code():
     from app.services import write_jobs
 
     assert write_jobs.describe_error(pws.PricingZeroScopeError("pricing_zero_scope: x")).startswith("Proposal writer failed: pricing_zero_scope:")
+
+
+# Final-review fix wave
+
+POSITIVE_TOTALS_NO_HOURS = reply_json(milestones(0, 0), total_hours=40, total_budget=6000, weekly_burn=3000)
+
+
+def test_f1_milestones_without_hours_are_refused_even_with_positive_totals(monkeypatch):
+    model, corrections = run_validated(POSITIVE_TOTALS_NO_HOURS, good_reply(), checks(), monkeypatch)
+    assert len(corrections) == 1 and "no milestone or task carries hours above 0" in corrections[0]
+    assert model.total_hours == 40 and model.total_budget == 6000.0
+
+
+def test_f1_the_same_reply_twice_is_the_terminal_error(monkeypatch):
+    with pytest.raises(pws.PricingZeroScopeError):
+        run_validated(POSITIVE_TOTALS_NO_HOURS, POSITIVE_TOTALS_NO_HOURS, checks(), monkeypatch)
+
+
+def test_f1_t_and_m_is_unchanged(monkeypatch):
+    model, corrections = run_validated(POSITIVE_TOTALS_NO_HOURS, good_reply(), checks(method="t_and_m", rate=None), monkeypatch)
+    assert "no milestone or task carries hours above 0" not in " ".join(corrections)
+
+
+@pytest.mark.parametrize("echo,declined", [
+    ({}, False),
+    ({"total_hours": 40, "total_budget": 6000}, False),
+    ({"total_hours": 0, "total_budget": 0, "milestones": [{"hours": 0}]}, True),
+    ({"total_hours": None, "total_budget": None, "milestones": []}, True),
+    ({"total_hours": 40, "total_budget": None}, True),
+])
+def test_f2_declined_means_missing_hours_and_a_blank_or_zero_total(echo, declined):
+    assert pws._writer_declined_price({"pricing_model": echo}) is declined
+
+
+def test_f2_an_abbreviated_echo_is_accepted_without_a_follow_up(db_session, monkeypatch):
+    draft, follow_ups = writer_run(db_session, monkeypatch, "fixed_price", [draft_json({})])
+    assert follow_ups == [] and draft.pricing_model.total_budget == 6000
+
+
+def test_f3_the_writer_correction_runs_under_the_writer_caller(db_session, monkeypatch):
+    from app.services import llm_ledger
+
+    callers = []
+
+    request = ProposalWriterRequest(pricing_method="fixed_price")
+    prop, client, _t = captured_tasks(db_session, monkeypatch, request)
+    replies = [draft_json(NULL_ECHO), draft_json()]
+    monkeypatch.setattr(pws.llm_tasks, "run_sequence",
+                        lambda profile, specs, **kw: {"writer": replies.pop(0)} if specs[0].name == "writer"
+                        else {"estimate": "Facts.", "pricing": priced_model().model_dump_json()})
+    monkeypatch.setattr(pws.llm_tasks, "follow_up", lambda *a, **k: callers.append(llm_ledger.current().caller) or replies.pop(0))
+    pws._run_writer_tasks(prop, client, [], None, request, session=db_session)
+    assert callers == ["writer.draft"]
+
+
+def test_f4_the_proposals_override_is_the_approved_rate(db_session):
+    from tests.test_exhibits_writer import seed
+
+    prop = seed(db_session)
+    prop.billing_rate_override = 175
+    request = ProposalWriterRequest(pricing_method="fixed_price")
+    assert pws._pricing_checks(request, prop).billing_rate == 175
+    assert pws._pricing_checks(request.model_copy(update={"billing_rate_override": 160}), prop).billing_rate == 160
+    assert pws._pricing_checks(request.model_copy(update={"pricing_method": "t_and_m"}), prop).billing_rate is None
+    prop.billing_rate_override = None
+    assert pws._pricing_checks(request, prop).billing_rate is None
+
+
+def test_f4_a_reply_priced_at_125_is_accepted_at_the_proposals_175(db_session, monkeypatch):
+    from tests.test_exhibits_writer import seed
+
+    prop = seed(db_session)
+    prop.billing_rate_override = 175
+    check = pws._pricing_checks(ProposalWriterRequest(pricing_method="fixed_price"), prop)
+    model, corrections = run_validated(good_reply(rate=125), good_reply(), check, monkeypatch)
+    assert corrections == [] and model.billing_rate == 175 and model.total_budget == 7000.0
+
+
+def test_f5_prompt_wording():
+    assert "that neither the client nor the selected campaign calls for." in pws.FIXED_PRICE_SCOPE_RULE
+    assert "did not ask for" not in pws.FIXED_PRICE_SCOPE_RULE
+    for rule in RULES:
+        assert "in the discovery record that drafting, pricing or bidding is paused" in rule and "in the source that" not in rule
