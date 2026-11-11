@@ -46,6 +46,7 @@ def proposal_binding(proposal: Proposal) -> dict:
     return proposal.model_dump(mode="json", exclude={
         "updated_at", "status", "created_at", "engine_offer_json", "include_charts", "include_glance", "include_visuals",
         "source_backed", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours",
+        "offering_id", "review_gate",
     })
 
 

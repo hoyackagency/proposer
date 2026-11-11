@@ -160,3 +160,26 @@ def test_proposal_detail_skips_junk_campaign_id(api, db_session):
     res = api.get(f"/api/v1/proposals/{proposal.id}")
     assert res.status_code == 200, res.text
     assert [c["id"] for c in res.json()["campaigns"]] == [str(bound.id), str(other.id)]
+
+
+def test_offering_binding_fields_stay_out_of_the_writer_context_and_review_binding(db_session, monkeypatch):
+    """offering_id and review_gate are workflow settings: the offering reaches the writer through its campaign text,
+    and the gate only decides whether the chain waits for the owner. Neither is a fact for the writer or a reviewer."""
+    from uuid import uuid4
+
+    from app.schemas.proposal_writer import ProposalWriterRequest
+    from app.services import proposal_writer_service as pws
+    from app.services.adversarial.packet import proposal_binding
+
+    monkeypatch.setattr(pws, "_active_agent_settings", lambda _session, _key: {})
+    owner = Client(company_name="Co")
+    bound = Proposal(client_id=owner.id, title="Bound", offering_id=uuid4(), review_gate=True)
+    dumped = bound.model_dump(mode="json")
+    assert dumped["offering_id"] and dumped["review_gate"] is True
+    binding = proposal_binding(bound)
+    assert "offering_id" not in binding and "review_gate" not in binding
+    for excerpt_chars in (None, 400):  # the write, and the master revision's excerpted context
+        context = pws._proposal_context(bound, owner, [], None, ProposalWriterRequest(), excerpt_chars=excerpt_chars,
+                                        session=db_session)
+        assert "offering_id" not in context and "review_gate" not in context
+        assert str(bound.offering_id) not in context

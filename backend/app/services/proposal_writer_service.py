@@ -2298,7 +2298,7 @@ def _proposal_context(
         f"- {record.question}: {context_excerpt(record.answer, excerpt_chars)}"
         for record in qa_records
     )
-    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed"}
+    proposal_exclude = {"proposal_template", "bid_context_json", "gov_attach_msa", "document_profile", "planning_document_kinds_json", "bidding_methodology", "max_block_hours", "msa_fields_json", "support_annual_percent", "payment_terms_json", "experience_json", "engine_offer_json", "include_charts", "include_glance", "include_visuals", "source_backed", "offering_id", "review_gate"}
     if excerpt_chars is None:
         client_text = client.model_dump_json(exclude={"legal_name", "entity_type", "formation_jurisdiction"} | CLIENT_INTERNAL_FIELDS) if client else "{}"
         proposal_text = proposal.model_dump_json(exclude=proposal_exclude)
