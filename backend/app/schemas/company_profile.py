@@ -15,6 +15,8 @@ class ExperienceEntry(BaseModel):
     outcomes: list[str] = []
     tags: list[str] = []
     active: bool = True
+    # Offering keys this entry supports; a bid under one of them prefers its entries.
+    offerings: list[str] = []
 
 
 class CompanyProfile(BaseModel):

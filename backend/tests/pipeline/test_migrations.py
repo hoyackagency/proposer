@@ -65,6 +65,8 @@ CASCADE_FKS_0014 = ("estimate_comparison_proposal_id_fkey", "estimate_comparison
 CASCADE_FKS_0015 = ("planning_document_proposal_id_fkey", "planning_document_version_document_id_fkey")
 SET_NULL_FKS_0015 = ("planning_document_version_definition_snapshot_id_fkey",
                      "planning_document_version_agent_run_id_fkey")
+# 0016_offerings: deleting an offering leaves its proposals, unowned.
+SET_NULL_FKS_0016 = ("proposal_offering_id_fkey",)
 # 0009_conch_sources: the submission outlives its proposal as a tombstone; the rest of these links just go null.
 SET_NULL_FKS = (
     "conchsubmission_proposal_id_fkey", "concheventinbox_submission_id_fkey", "proposalsource_supersedes_id_fkey",
@@ -231,10 +233,10 @@ def test_upgrade_from_baseline_with_live_shaped_rows(postgres) -> None:
     assert _documents(postgres) == documents  # a second run changes nothing
 
     actions = _delete_actions(postgres)
-    assert len(actions) == 46
+    assert len(actions) == 47
     cascades = (CASCADE_FKS + CASCADE_FKS_0009 + CASCADE_FKS_0010 + CASCADE_FKS_0011 + CASCADE_FKS_0012 +
                 CASCADE_FKS_0013 + CASCADE_FKS_0014 + CASCADE_FKS_0015)
-    set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015
+    set_null = SET_NULL_FKS + SET_NULL_FKS_0011 + SET_NULL_FKS_0015 + SET_NULL_FKS_0016
     assert actions == {**{name: "c" for name in cascades}, **{name: "n" for name in set_null}, RESTRICT_FK: "r"}
     with postgres.begin() as connection:  # the live rows cascade: proposal_a's agentrun, panel and round go with it
         connection.execute(text("DELETE FROM proposal WHERE id = :id"), {"id": ids["proposal_a"]})
@@ -384,7 +386,7 @@ def test_0015_planning_documents_up_down(postgres) -> None:
     assert not {"planning_document", "planning_document_version"} & set(inspect(postgres).get_table_names())
 
     _alembic(postgres, "upgrade", "0015")
-    assert _head() == _revision(postgres) == "0015"
+    assert _revision(postgres) == "0015"
     with postgres.connect() as connection:
         settings = connection.execute(text(
             "SELECT document_profile, planning_document_kinds_json, bidding_methodology, max_block_hours "
@@ -495,3 +497,33 @@ def test_baseline_refuses_incomplete_pre_alembic_schema(postgres) -> None:
     with pytest.raises(RuntimeError, match=re.escape(REFUSAL)):
         run_migrations(postgres)
     assert not inspect(postgres).has_table("alembic_version")  # the refused upgrade rolled back whole
+
+
+def test_0016_offerings_up_down(postgres) -> None:
+    """0016 backfills campaigns as kind=campaign and adds the offering columns, index and set-null foreign key."""
+    _alembic(postgres, "upgrade", "0015")
+    with postgres.begin() as connection:
+        connection.execute(text(
+            "INSERT INTO campaign (id, name, variant, is_active, default_pricing_method, default_billing_rate, "
+            "tools_json, workflow_schema_json, pricing_schema_json, win_themes_json, default_deliverables_json, "
+            "default_exclusions_json, default_pricing_table_json, thunderstaff_defaults_json, created_at, updated_at) "
+            "VALUES (gen_random_uuid(), 'Old', 'hoyack_consultative', true, 'auto', 125, '[]', '{}', '{}', '[]', '[]', "
+            "'[]', '[]', '{}', now(), now())"))
+    _alembic(postgres, "upgrade", "0016")
+    assert _head() == _revision(postgres) == "0016"
+    with postgres.connect() as connection:
+        row = connection.execute(text(
+            "SELECT kind, offering_key, planning_json, review_gate_default FROM campaign")).one()
+    assert tuple(row) == ("campaign", None, "{}", False)
+    inspector = inspect(postgres)
+    for name in ("campaign", "proposal"):
+        assert {c["name"] for c in inspector.get_columns(name)} == {
+            c.name for c in SQLModel.metadata.tables[name].columns}
+    assert {actions for actions in [_delete_actions(postgres)[n] for n in SET_NULL_FKS_0016]} == {"n"}
+    indexes = {i["name"]: i for i in inspector.get_indexes("campaign")}
+    assert indexes["ix_campaign_offering_key"]["unique"] and "ix_campaign_kind" in indexes
+
+    _alembic(postgres, "downgrade", "0015")
+    inspector = inspect(postgres)
+    assert "offering_key" not in {c["name"] for c in inspector.get_columns("campaign")}
+    assert "offering_id" not in {c["name"] for c in inspector.get_columns("proposal")}

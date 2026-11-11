@@ -41,6 +41,10 @@ class Proposal(SQLModel, table=True):
     planning_document_kinds_json: str = Field(default="[]", sa_type=Text)
     bidding_methodology: str = "sfp"
     max_block_hours: int | None = None
+    # The owning offering (a campaign with kind="offering"); null for a bid shaped by no offering (migration 0016).
+    offering_id: UUID | None = Field(default=None, foreign_key="campaign.id", ondelete="SET NULL")
+    # Per-proposal override of the offering's review gate; null follows the offering default.
+    review_gate: bool | None = None
 
     @property
     def bid_context(self) -> dict:

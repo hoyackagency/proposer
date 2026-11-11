@@ -409,3 +409,42 @@ def test_restart_recovery_settles_planning_run_and_preserves_completed_draft(eng
         assert run.completed_at is not None
     assert [row.kind for row in documents(engine, proposal.id)] == ["lean_canvas"]
     assert len(versions(engine, proposal.id)) == 1
+
+
+def test_generation_stops_between_kinds_when_deadline_passes(engine, scripted, monkeypatch):
+    """R9: the chain's deadline is asked before each next kind; drafts already generated are kept."""
+    from app.services.planning_documents.generate import generate_documents
+    from app.services.proposal_definition import DefinitionInput
+
+    proposal, snapshot = seed(engine)
+    clock = {"now": 0.0}
+    real = hermes_client.chat_json
+
+    def slow(*args, **kwargs):  # each model call takes 400 s on the injected clock
+        clock["now"] += 400.0
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hermes_client, "chat_json", slow)
+    with Session(engine) as session:
+        run = generate_documents(session, proposal.id, request(snapshot, ["lean_canvas", "brd", "frd"]),
+                                 definition=DefinitionInput(snapshot.id, snapshot.text),
+                                 should_stop=lambda: clock["now"] > 700.0)
+    output = json.loads(run.output_json)
+    assert run.status == "failed" and "before frd" in run.error_message
+    assert output["stopped_before"] == "frd"
+    assert sorted(output["versions"]) == ["brd", "lean_canvas"] and output["failures"] == {}
+    assert [call["kind"] for call in scripted["calls"]] == ["lean_canvas", "brd"]
+    assert [row.kind for row in documents(engine, proposal.id)] == ["lean_canvas", "brd"]
+
+
+def test_generation_without_deadline_runs_every_kind(engine, scripted):
+    from app.services.planning_documents.generate import generate_documents
+    from app.services.proposal_definition import DefinitionInput
+
+    proposal, snapshot = seed(engine)
+    with Session(engine) as session:
+        run = generate_documents(session, proposal.id, request(snapshot, ["lean_canvas", "brd", "frd"]),
+                                 definition=DefinitionInput(snapshot.id, snapshot.text))
+    assert run.status == "completed"
+    assert "stopped_before" not in json.loads(run.output_json)
+    assert [call["kind"] for call in scripted["calls"]] == ["lean_canvas", "brd", "frd"]

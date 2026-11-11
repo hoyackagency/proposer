@@ -339,7 +339,8 @@ def _selected_pricing_method(request: ProposalWriterRequest | None, proposal: Pr
     if request is not None and _is_planning_request(request):
         return "fixed_price"
     return ((request.pricing_method if request else None) or (proposal.pricing_method if proposal else None)
-            or _campaign_pricing_method(_proposal_campaigns(proposal) if proposal else []))
+            or _campaign_pricing_method(_proposal_campaigns(proposal) if proposal else [],
+                                        getattr(proposal, "offering_id", None)))
 
 
 def _pricing_checks(request, proposal, *, pace: float | None = None, today: date | None = None) -> PricingChecks:
@@ -898,7 +899,8 @@ def _write_run(session, proposal_id, proposal, client, qa_records, pricing, requ
         session.add(proposal)
 
     run.input_json = json.dumps(_writer_run_input_payload(request, proposal, cost_model_record, llm_config, status,
-                                                          definition_snapshot_id=definition_snapshot_id))
+                                                          definition_snapshot_id=definition_snapshot_id,
+                                                          offering_key=_proposal_offering_key(session, proposal)))
     run.output_json = draft.model_dump_json()
     run.model_used = model_used
     run.status = status
@@ -971,6 +973,11 @@ def _create_running_writer_run(
     return run
 
 
+def _proposal_offering_key(session: Session, proposal: Proposal) -> str | None:
+    campaign = session.get(Campaign, proposal.offering_id) if proposal.offering_id else None
+    return campaign.offering_key if campaign is not None else None
+
+
 def _writer_run_input_payload(
     request: ProposalWriterRequest,
     proposal: Proposal,
@@ -979,9 +986,11 @@ def _writer_run_input_payload(
     status: str,
     *,
     definition_snapshot_id: UUID | None = None,
+    offering_key: str | None = None,
 ) -> dict:
     payload = {
         "target_budget": request.target_budget,
+        "offering_key": offering_key,
         **_rc3_request_fields(request),
         "adversarial_constraints": request.adversarial_constraints,
         "allow_research_plan": request.allow_research_plan,
@@ -2181,7 +2190,7 @@ def _proposal_context(
         short=bool(request.short_bid),
     )
     research_mode = (request.research_mode or ("plan" if request.allow_research_plan else "off")).lower().strip()
-    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience) if standard_path else ""
+    experience_block = "\n\n" + experience_service.prompt_block(company_profile.get_profile(session), proposal.experience, _proposal_offering_key(session, proposal)) if standard_path else ""
     planning_suffix = ""
     planning_rules = ""
     if _is_planning_request(request):
@@ -2718,7 +2727,7 @@ def effective_pricing_method(request: ProposalWriterRequest | None, proposal: Pr
     if request is not None and _is_planning_request(request):
         return "fixed_price"
     for method in (request.pricing_method if request else None, proposal.pricing_method if proposal else None,
-                   _campaign_pricing_method(campaigns)):
+                   _campaign_pricing_method(campaigns, getattr(proposal, "offering_id", None))):
         if method and method != "auto":
             return method
     return "t_and_m"
@@ -2899,14 +2908,23 @@ def _proposal_campaigns(proposal: Proposal) -> list[Campaign]:
         return []
     campaigns: list[Campaign] = []
     for campaign_id in ids:
-        campaign = session.get(Campaign, campaign_id)
+        try:
+            campaign = session.get(Campaign, UUID(str(campaign_id)))  # the stored ids are strings; SQLite binds only UUIDs
+        except ValueError:
+            continue
         if campaign:
             campaigns.append(campaign)
     return campaigns
 
 
-def _campaign_pricing_method(campaigns: list[Campaign]) -> str:
-    return campaigns[0].default_pricing_method if campaigns else "auto"
+def _campaign_pricing_method(campaigns: list[Campaign], offering_id: UUID | None = None) -> str:
+    """The first campaign's default pricing method. The bound offering campaign (prepended to campaign_ids for its
+    voice and variant) is passed over when its method is "auto", so a co-attached campaign's explicit method wins."""
+    for campaign in campaigns:
+        if offering_id is not None and str(campaign.id) == str(offering_id) and campaign.default_pricing_method == "auto":
+            continue
+        return campaign.default_pricing_method
+    return "auto"
 
 
 def _loads_list(raw: str | None) -> list:

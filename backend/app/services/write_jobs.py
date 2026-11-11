@@ -5,11 +5,12 @@ Proposal writes and planning-document generation queue a WriteJob and answer 202
 ``settings.pipeline_concurrency`` jobs are running and runs each in a daemon thread of its own.
 
 The synchronous routes and the job run the same body: ``prepare`` (the kind-specific request and immutable snapshot,
-saving write-from-input notes only for that legacy kind) then ``call_writer``; ``run_write`` is the two together. A
-write survives a client disconnect. A backend restart cannot finish a write, so at startup ``recover_interrupted``
-settles every running job by its recorded writer run: completed if the run completed, failed with the run's error if
-it failed, otherwise failed (with the run while that is still running) with one message asking for the write again.
-Queued jobs wait for the worker.
+saving write-from-input notes only for that legacy kind, then, on the background path only, running the offering's
+unattended planning chain, see app.services.offering_planning_chain) then ``call_writer``; ``run_write`` is the two
+together. A write survives a client disconnect. A backend restart cannot finish a write, so at startup
+``recover_interrupted`` settles every running job by its recorded writer run: completed if the run completed, failed
+with the run's error if it failed, otherwise failed (with the run while that is still running) with one message asking
+for the write again. Queued jobs wait for the worker.
 
 Every stored error is redacted (hermes_client.redact); payloads, prompts and model output never reach a log line.
 """
@@ -36,6 +37,7 @@ from app.models.write_job import ACTIVE, WRITE_KINDS, WriteJob
 from app.schemas.planning_document import PlanningGenerateRequest
 from app.schemas.proposal_writer import ProposalWriterInputRequest, ProposalWriterRequest
 from app.services import llm_ledger, proposal_writer_service
+from app.services.offering_letter import offering_letter_structure
 from app.services.hermes_client import redact
 from app.services.import_service import strip_nul_bytes
 from app.services.proposal_definition import DefinitionInput
@@ -71,7 +73,18 @@ def _now() -> datetime:
 
 # --- the shared body ----------------------------------------------------------------------------------------------
 
-Prepared = tuple[ProposalWriterRequest | PlanningGenerateRequest | None, DefinitionInput | None]
+class Prepared(tuple):
+    """(writer request, definition) for one write; a write-from-input also carries its planning chain's result."""
+
+    planning_chain: Any = None
+
+    def __new__(cls, request: ProposalWriterRequest | PlanningGenerateRequest | None,
+                definition: DefinitionInput | None, planning_chain: Any = None) -> "Prepared":
+        item = super().__new__(cls, (request, definition))
+        item.planning_chain = planning_chain
+        return item
+
+
 WritePayload = dict | ProposalWriterRequest | PlanningGenerateRequest | None
 
 
@@ -82,12 +95,16 @@ def snapshot_definition(session: Session, proposal_id: UUID, snapshot_id: UUID) 
     return DefinitionInput(snapshot.id, snapshot.text)
 
 
-def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayload) -> Prepared:
-    """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here."""
+def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayload, *,
+            background: bool = False) -> Prepared:
+    """The writer request (and snapshot, if any) for one write. write-from-input also saves its notes here, and on the
+    background (queued) path only runs the offering's planning chain; a synchronous request skips it ("sync_request")."""
     if kind == "write_proposal":
         if payload is None or isinstance(payload, ProposalWriterRequest):
-            return payload, None
-        return (ProposalWriterRequest.model_validate(payload) if payload else None), None
+            request = payload
+        else:
+            request = ProposalWriterRequest.model_validate(payload) if payload else None
+        return _with_offering_structure(session, proposal_id, request), None
     if kind == "planning_documents":
         request = (payload if isinstance(payload, PlanningGenerateRequest)
                    else PlanningGenerateRequest.model_validate(payload or {}))
@@ -96,13 +113,21 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
         raise ValueError(f"unknown write kind {kind!r}")
     request = (payload if isinstance(payload, ProposalWriterInputRequest)
                else ProposalWriterInputRequest.model_validate(payload or {}))
+    from app.services.offering_planning_chain import ChainResult
+
     definition = None
     if request.definition_snapshot_id is not None:
         # Source-backed Generate (guide §7): the writer reads the immutable snapshot; meeting_notes is not written.
         definition = snapshot_definition(session, proposal_id, request.definition_snapshot_id)
+        chain = ChainResult(status="skipped", reason="definition_snapshot_supplied")
     else:
         upsert_input_record(session, proposal_id, request.input_text)
         LOGGER.info("write_from_input.input_saved proposal_id=%s", proposal_id)
+        if background:
+            chain = _planning_chain(session, proposal_id)
+            definition = _post_chain_definition(session, proposal_id, chain)
+        else:
+            chain = ChainResult(status="skipped", reason="sync_request")
     from app.services.proposal_writer_service import RC3_REQUEST_FIELDS
 
     writer_request = ProposalWriterRequest(
@@ -121,7 +146,45 @@ def prepare(session: Session, proposal_id: UUID, kind: str, payload: WritePayloa
         planning_billing=request.planning_billing,
         planning_scope_override=request.planning_scope_override,
     )
-    return writer_request, definition
+    return Prepared(_with_offering_structure(session, proposal_id, writer_request), definition, chain)
+
+
+def _planning_chain(session: Session, proposal_id: UUID):
+    """The offering's unattended planning chain, after the notes are saved and before the writer request is built.
+    It never raises; the writer's session is reloaded afterwards so the writer sees what the chain committed."""
+    from app.core.config import get_settings
+    from app.services.offering_planning_chain import run_planning_chain
+
+    chain = run_planning_chain(session, proposal_id, budget_seconds=get_settings().offering_planning_budget_seconds)
+    session.expire_all()
+    LOGGER.info("write_from_input.planning_chain proposal_id=%s status=%s", proposal_id, chain.status)
+    return chain
+
+
+def _post_chain_definition(session: Session, proposal_id: UUID, chain) -> DefinitionInput | None:
+    """Documents the chain reviewed are now proposal sources; the writer reads them, with the saved notes, from a
+    snapshot built after the chain. Without any (no offering, skipped, gated, failed before review) the write stays the
+    legacy notes-only write. A snapshot that can't be built never blocks the write."""
+    if not chain.reviewed:
+        return None
+    from app.services.offering_planning_chain import input_definition
+
+    try:
+        return input_definition(session, proposal_id, include_smartform=False)
+    except Exception as exc:
+        session.rollback()
+        LOGGER.warning("write_from_input.chain_definition_failed proposal_id=%s error=%s", proposal_id,
+                       redact(str(exc)))
+        return None
+
+
+def _with_offering_structure(session: Session, proposal_id: UUID, request):
+    """The proposal's offering supplies the letter structure only when the request has none and wants a short letter."""
+    if request is None or request.letter_structure is not None or not request.short_upwork_summary:
+        return request
+    proposal = session.get(Proposal, proposal_id)
+    structure = offering_letter_structure(session, proposal) if proposal is not None else None
+    return request.model_copy(update={"letter_structure": structure}) if structure is not None else request
 
 
 def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writer=None,
@@ -129,6 +192,7 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
     """Run the writer on a prepared request. ``writer`` is the route's own name for it, so a patch there applies.
     ``on_run_created`` (background writes only) gets the writer's running run as soon as it is saved."""
     request, definition = prepared
+    chain = getattr(prepared, "planning_chain", None)
     if isinstance(request, PlanningGenerateRequest):
         from app.services.planning_documents.generate import generate_documents
 
@@ -136,16 +200,65 @@ def call_writer(session: Session, proposal_id: UUID, prepared: Prepared, *, writ
     else:
         writer = writer or proposal_writer_service.run_proposal_writer
     kwargs = {"definition": definition} if definition else {}
-    if on_run_created is not None:
-        kwargs["on_run_created"] = on_run_created
-    return writer(session, proposal_id, request, **kwargs)
+    if on_run_created is None:
+        if chain is None:
+            return writer(session, proposal_id, request, **kwargs)
+        run = writer(session, proposal_id, request, **kwargs)  # the synchronous route: its call is unchanged
+        _record_chain(session, run, chain)
+        return run
+    if chain is None:
+        return writer(session, proposal_id, request, **kwargs, on_run_created=on_run_created)
+
+    created: list[UUID] = []
+
+    def remember(run: AgentRun) -> None:
+        created.append(run.id)
+        on_run_created(run)
+
+    kwargs["on_run_created"] = remember
+    try:
+        run = writer(session, proposal_id, request, **kwargs)
+    except BaseException:
+        if created:
+            _record_chain_safely(session.get_bind(), created[0], chain)
+        raise
+    _record_chain(session, run, chain)
+    return run
+
+
+def _record_chain(session: Session, run: AgentRun, chain) -> None:
+    """The planning chain's result under the writer run's input_json["planning_chain"], after the writer has recorded
+    its own input (the writer rewrites input_json when it finishes)."""
+    try:
+        data = json.loads(run.input_json or "{}")
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    run.input_json = json.dumps({**data, "planning_chain": chain.model_dump(mode="json")})
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+
+
+def _record_chain_safely(bind, run_id: UUID, chain) -> None:
+    """A failed writer's run still records the chain, in a session of its own; never masks the writer's error."""
+    try:
+        with Session(bind) as own:
+            run = own.get(AgentRun, run_id)
+            if run is not None:
+                _record_chain(own, run, chain)
+    except Exception:
+        LOG.warning("write_job.planning_chain_not_recorded run=%s", run_id)
 
 
 def run_write(session: Session, proposal_id: UUID, kind: str, payload: WritePayload,
-              *, writer=None, on_run_created: Callable[[AgentRun], None] | None = None) -> AgentRun:
-    """One write, exactly as the synchronous route runs it (the route calls the same two steps)."""
-    return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload), writer=writer,
-                       on_run_created=on_run_created)
+              *, writer=None, on_run_created: Callable[[AgentRun], None] | None = None,
+              background: bool = False) -> AgentRun:
+    """One write, exactly as the synchronous route runs it (the route calls the same two steps). ``background`` is the
+    queued job's call: only it runs the offering planning chain."""
+    return call_writer(session, proposal_id, prepare(session, proposal_id, kind, payload, background=background),
+                       writer=writer, on_run_created=on_run_created)
 
 
 def upsert_input_record(session: Session, proposal_id: UUID, input_text: str) -> QARecord:
@@ -327,7 +440,7 @@ def execute(engine, job_id: UUID) -> None:
         try:
             if session.get(Proposal, proposal_id) is None:
                 raise ValueError("Proposal not found")
-            run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"),
+            run = run_write(session, proposal_id, kind, json.loads(job.payload_json or "{}"), background=True,
                             on_run_created=lambda created: _record_run(engine, job_id, created.id))
         except Exception as exc:
             session.rollback()

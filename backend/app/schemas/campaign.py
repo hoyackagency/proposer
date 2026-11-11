@@ -1,10 +1,30 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, model_validator
+
+OFFERING_FIELDS = ("kind", "offering_key", "match_criteria_json", "planning_json", "structure_json",
+                   "review_gate_default")
+
+
+def _refuse_offering_fields(values: Any) -> Any:
+    """Offering profile fields are written only through /offerings, which validates them."""
+    if not isinstance(values, dict):
+        return values
+    for name in OFFERING_FIELDS:
+        if name not in values:
+            continue
+        if name == "kind" and values[name] == "campaign":
+            continue
+        raise ValueError(f"{name} is an offering field: create and change offerings through /offerings")
+    return values
 
 
 class CampaignCreate(BaseModel):
+    _no_offering_fields = model_validator(mode="before")(_refuse_offering_fields)
+
     name: str
     description: str | None = None
     philosophy: str | None = None
@@ -25,6 +45,8 @@ class CampaignCreate(BaseModel):
 
 
 class CampaignUpdate(BaseModel):
+    _no_offering_fields = model_validator(mode="before")(_refuse_offering_fields)
+
     name: str | None = None
     description: str | None = None
     philosophy: str | None = None
@@ -47,6 +69,12 @@ class CampaignUpdate(BaseModel):
 class CampaignRead(CampaignCreate):
     model_config = ConfigDict(from_attributes=True)
 
+    kind: str = "campaign"
+    offering_key: str | None = None
+    match_criteria_json: str = "{}"
+    planning_json: str = "{}"
+    structure_json: str = "{}"
+    review_gate_default: bool = False
     id: UUID
     created_at: datetime
     updated_at: datetime

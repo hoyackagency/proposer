@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     hermes_writer_profiles: str = "proposal-writer"
     hermes_model_alias: str = "hermes-agent"
     hermes_timeout_seconds: float = 1800.0
+    # The unattended offering planning chain a write-from-input runs before writing: checked between its steps.
+    offering_planning_budget_seconds: float = 1800
     # Gov proposals write their sections in parallel: how many run at once, and the reasoning effort each section asks
     # of the writer (empty keeps the profile's own default).
     gov_section_workers: int = Field(default=4, ge=1, le=8)
