@@ -670,3 +670,76 @@ def test_actual_hours_planning_request_is_billed_at_real_hours_end_to_end(sessio
     assert stored_input["planning_billing"] == "actual_hours"
     assert stored_input["engagement_kind"] == "audit"
     assert pws._writer_request_from_run(run).planning_billing == "actual_hours"
+
+
+def small_script_scope(**overrides) -> PlanningScopeInputs:
+    """The job 2119657152489131855 shape: 59.8 raw hours, 100 h at the catalog sprint floor, 60 h actual."""
+    base = dict(engagement_kind="greenfield", functional_areas=5, has_ux=False, external_integrations=0, research_items=4, rationale="A small script.")
+    base.update(overrides)
+    return PlanningScopeInputs(**base)
+
+
+def test_planning_billing_is_validated_and_blank_is_none() -> None:
+    assert ProposalWriterRequest(planning_billing="actual_hours").planning_billing == "actual_hours"
+    assert ProposalWriterRequest(planning_billing=" ").planning_billing is None
+    assert ProposalWriterRequest().planning_billing is None
+    with pytest.raises(ValidationError):
+        ProposalWriterRequest(engagement_kind="audit", planning_billing="hourly")
+
+
+def test_writer_request_rebuilds_planning_billing_from_a_stored_run() -> None:
+    stored = AgentRun(proposal_id=UUID(int=1), agent_name="proposal_writer", input_json=json.dumps({
+        "engagement_kind": "greenfield", "planning_billing": "actual_hours", "pricing_method": "fixed_price",
+    }))
+    request = pws._writer_request_from_run(stored)
+    assert request.planning_billing == "actual_hours"
+    assert pws._planning_request_fields(request)["planning_billing"] == "actual_hours"
+    assert "planning_billing" not in pws._planning_request_fields(ProposalWriterRequest(engagement_kind="greenfield"))
+    assert pws._planning_request_fields(ProposalWriterRequest(planning_billing="actual_hours")) == {}
+    # The mode is recovered from the stored table when the input dropped it (with or without engagement_kind).
+    actual = price_planning_scope(small_script_scope(), 150, rules=RULES, billing="actual_hours")
+    draft = PlanningDraft(**narrative().model_dump(), planning_table=actual, planning_scope=small_script_scope())
+    for input_json in ({"edited_from_run_id": "x"}, {"engagement_kind": "greenfield"}):
+        derived = AgentRun(proposal_id=UUID(int=1), agent_name="proposal_writer", input_json=json.dumps(input_json), output_json=draft.model_dump_json())
+        assert pws._writer_request_from_run(derived).planning_billing == "actual_hours"
+    # A run without the key, over a catalog table or an older table with no billing_mode, rebuilds with None.
+    catalog = price_planning_scope(small_script_scope(), 150, rules=RULES)
+    older = json.loads(PlanningDraft(**narrative().model_dump(), planning_table=catalog, planning_scope=small_script_scope()).model_dump_json())
+    older["planning_table"].pop("billing_mode")
+    for output_json in (PlanningDraft(**narrative().model_dump(), planning_table=catalog, planning_scope=small_script_scope()).model_dump_json(), json.dumps(older)):
+        for input_json in ({"edited_from_run_id": "x"}, {"engagement_kind": "greenfield"}):
+            run = AgentRun(proposal_id=UUID(int=1), agent_name="proposal_writer", input_json=json.dumps(input_json), output_json=output_json)
+            rebuilt = pws._writer_request_from_run(run)
+            assert rebuilt.engagement_kind == "greenfield" and rebuilt.planning_billing is None
+
+
+def test_regenerating_an_actual_hours_draft_keeps_the_mode(session, fake_llm) -> None:
+    fake_llm.setattr(planning_writer, "_size_scope_with_llm", lambda context, request, kind, **_: small_script_scope(engagement_kind=kind))
+    proposal = seed(session)
+    first = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(engagement_kind="greenfield", planning_billing="actual_hours"))
+    table = json.loads(first.output_json)["planning_table"]
+    assert table["billing_mode"] == "actual_hours" and table["billed_hours"] == 60 and table["fixed_fee"] == 9000
+    from app.schemas.proposal_writer import ProposalSectionRegenerateRequest
+    regenerated = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    stored = json.loads(regenerated.output_json)
+    assert stored["planning_table"]["billing_mode"] == "actual_hours"
+    assert stored["planning_table"]["billed_hours"] == 60 and stored["planning_table"]["fixed_fee"] == 9000
+    assert stored["pricing_model"]["total_budget"] == 9000 and "$9,000" in stored["pricing"]
+    assert json.loads(regenerated.input_json)["planning_billing"] == "actual_hours"
+    # An edit, then a regeneration derived from the edited run, still never falls back to the 100-hour floor.
+    pws.update_latest_proposal_draft(session, proposal.id, ProposalDraftUpdate(overview_objectives="Edited by hand."))
+    again = pws.regenerate_proposal_section(session, proposal.id, ProposalSectionRegenerateRequest(section_key="pricing"))
+    again_table = json.loads(again.output_json)["planning_table"]
+    assert again_table["billing_mode"] == "actual_hours" and again_table["fixed_fee"] == 9000
+    assert json.loads(again.input_json)["planning_billing"] == "actual_hours"
+
+
+def test_planning_billing_without_an_engagement_kind_never_enters_the_planning_path(session, fake_llm, monkeypatch) -> None:
+    def explode(*args, **kwargs):
+        raise AssertionError("planning path must not run without a planning engagement_kind")
+    monkeypatch.setattr(planning_writer, "run_planning_writer", explode)
+    monkeypatch.setattr(pws, "_run_writer_tasks", lambda *args, **kwargs: narrative(pricing_model=None))
+    proposal = seed(session)
+    run = pws.run_proposal_writer(session, proposal.id, ProposalWriterRequest(planning_billing="actual_hours"))
+    assert run.status == "completed"
+    assert "planning_table" not in json.loads(run.output_json)

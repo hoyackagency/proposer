@@ -393,3 +393,110 @@ def test_no_internal_words_in_planning_labels():
     text = json.dumps(planning_table_to_cost_model(price_planning_scope(typical_saas(), 137.5, rules=RULES)).model_dump())
     assert "agent pipeline" not in text and "maximum-thinking" not in text
     assert REVIEW_ITERATION_LABEL in text
+
+
+# Updraft 16.3 (D-FPP2): opt-in actual-hours billing. A planning-only engagement the client asked for is
+# billed at its real hours; every caller that does not ask keeps the catalog tier rounding unchanged.
+from app.schemas.planning import PlanningPricingTable
+from app.services.pricing.planning import _billed_hours
+
+
+def small_script_plan(**overrides) -> PlanningScopeInputs:
+    """The job 2119657152489131855 shape: 52 deliverable hours plus 15% review is 59.8 raw hours."""
+    base = dict(engagement_kind="greenfield", functional_areas=5, has_ux=False, external_integrations=0, research_items=4)
+    base.update(overrides)
+    return PlanningScopeInputs(**base)
+
+
+def test_actual_hours_bills_whole_hours_with_no_tier_floor() -> None:
+    assert _billed_hours("sprint", 59.8, RULES, "actual_hours") == 60
+    assert _billed_hours("sprint", 60.0, RULES, "actual_hours") == 60
+    assert _billed_hours("sprint", 60.01, RULES, "actual_hours") == 61
+    assert _billed_hours("poc", 8.5, RULES, "actual_hours") == 9  # below the 16-hour POC floor
+    assert _billed_hours("program", 412.3, RULES, "actual_hours") == 413
+    assert _billed_hours("sprint", 59.8, RULES) == 100  # the catalog default is unchanged
+    assert _billed_hours("sprint", 59.8, RULES, "catalog_tier") == 100
+
+
+def test_small_script_job_is_billed_sixty_hours_not_a_hundred() -> None:
+    """Job 2119657152489131855 (a small Python lookup script) was priced 100 h / $15,000 for documents only.
+
+    Billed at its actual hours it is 60 h, $9,000 at $150.
+    """
+    catalog = price_planning_scope(small_script_plan(), 150, rules=RULES)
+    assert catalog.subtotal_hours == 52 and catalog.raw_hours == 59.8
+    assert catalog.billed_hours == 100 and catalog.fixed_fee == 15000 and catalog.billing_mode == "catalog_tier"
+    actual = price_planning_scope(small_script_plan(), 150, rules=RULES, billing="actual_hours")
+    assert actual.billing_mode == "actual_hours"
+    assert actual.subtotal_hours == 52 and actual.review_iteration_hours == 7.8 and actual.raw_hours == 59.8
+    assert actual.billed_hours == 60
+    assert actual.fixed_fee == 9000.0 == actual.billed_hours * 150
+    assert actual.timeline_weeks == 2 and actual.sprints == 0.6
+    assert actual.rounding_note == (
+        "52 deliverable hours plus 7.8 review and iteration hours (15%) total 59.8 hours, "
+        "billed as 60 whole hours with no tier minimum."
+    )
+    assert "sprint" not in actual.rounding_note.lower()
+    assert actual.review_scope == "Review and iteration of the planning documents."
+    assert "sprint" not in actual.review_scope.lower()
+    model = planning_table_to_cost_model(actual)
+    assert model.total_budget == 9000 and model.total_hours == 60
+    assert sum(m.hours for m in model.milestones) == 60 and sum(m.estimate for m in model.milestones) == 9000
+    review = model.milestones[-1]
+    assert review.milestone == REVIEW_GROUP_LABEL
+    assert [task.task for task in review.tasks] == ["Review and iteration of the planning documents", "Whole-hour rounding"]
+    assert review.tasks[1].hours == 0.2
+    assert [task.task for task in planning_table_to_cost_model(catalog).milestones[-1].tasks][1] == "Tier rounding"
+
+
+def test_actual_hours_drops_the_poc_floor_and_still_respects_the_ceiling() -> None:
+    tiny = PlanningScopeInputs(engagement_kind="greenfield", tier="poc", functional_areas=1, has_ux=False)
+    actual = price_planning_scope(tiny, 150, rules=RULES, billing="actual_hours")
+    assert actual.raw_hours == 13.8 and actual.billed_hours == 14 and actual.fixed_fee == 2100
+    assert actual.timeline_weeks == 1
+    assert "minimum for a planning proof of concept" not in actual.review_scope
+    with pytest.raises(PlanningPricingError, match="ceiling"):
+        price_planning_scope(typical_saas(ux_views=2000), 150, rules=RULES, billing="actual_hours")
+    program = price_planning_scope(typical_saas(ux_views=80, functional_areas=30), 150, rules=RULES, billing="actual_hours")
+    assert program.tier == "program" and program.raw_hours == 165.03 and program.billed_hours == 166
+    assert program.timeline_weeks == 4 and "sprint" not in program.rounding_note.lower()
+
+
+def test_unknown_billing_mode_raises() -> None:
+    with pytest.raises(PlanningPricingError, match="billing mode"):
+        price_planning_scope(poc_plan(), 150, rules=RULES, billing="hourly")
+    with pytest.raises(PlanningPricingError, match="billing mode"):
+        _billed_hours("sprint", 10, RULES, "bogus")
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        typical_saas(),
+        poc_plan(),
+        poc_plan(research_items=5),
+        typical_saas(ux_views=40),
+        typical_saas(ux_views=80, functional_areas=30),
+        typical_saas(tier="poc"),
+        typical_saas(tier="program", ux_views=0, prototype=False),
+        PlanningScopeInputs(engagement_kind="greenfield", tier="poc", functional_areas=1, has_ux=False),
+        PlanningScopeInputs(engagement_kind="audit", functional_areas=2, repos_or_locations=1),
+        small_script_plan(),
+    ],
+)
+def test_the_catalog_default_is_unchanged_for_every_caller(scope) -> None:
+    default = price_planning_scope(scope, 150, rules=RULES)
+    explicit = price_planning_scope(scope, 150, rules=RULES, billing="catalog_tier")
+    assert default.billing_mode == "catalog_tier"
+    assert default.model_dump() == explicit.model_dump()
+    assert "whole hours" not in default.rounding_note
+    assert [task.task for task in planning_table_to_cost_model(default).milestones[-1].tasks][1] == "Tier rounding"
+
+
+def test_a_table_without_billing_mode_reads_as_catalog_tier() -> None:
+    stored = price_planning_scope(typical_saas(), 150, rules=RULES).model_dump()
+    stored.pop("billing_mode")
+    assert PlanningPricingTable.model_validate(stored).billing_mode == "catalog_tier"
+    actual = price_planning_scope(small_script_plan(), 150, rules=RULES, billing="actual_hours")
+    older = actual.model_copy(update={"review_scope": ""})
+    assert review_row_scope(older) == "Review and iteration of the planning documents."
